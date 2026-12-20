@@ -26,6 +26,8 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use scarab_storage::ChunkedRead;
+
+use super::download_body::{self, Deadline};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The upload endpoint's limits.
@@ -247,115 +249,13 @@ impl DownloadSlot {
         Body::from_stream(self.hold(read))
     }
 
-    /// The body as a stream. The deadline is fixed here, when the response
-    /// is built, not when the timer task or the body is first polled: a
-    /// timer task that starts late, or a body the connection never polls
-    /// (a client that stopped reading), still lets go at the deadline. A
-    /// body that is polled checks the deadline itself as well.
+    /// The body as a stream, with [`DownloadLimits::send_timeout`] as its
+    /// total deadline ([`download_body::send`]).
     fn hold(
         self,
         read: ChunkedRead,
     ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
-        let deadline = tokio::time::Instant::now() + self.send_timeout;
-        let len = read.size();
-        let held = Arc::new(Mutex::new(Some(Held {
-            read: Some(read),
-            _slot: self.slot,
-        })));
-        let timer = Arc::downgrade(&held);
-        tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            if let Some(held) = timer.upgrade() {
-                release(&held);
-            }
-        });
-        let sending = Sending {
-            held,
-            sent: 0,
-            len,
-            deadline,
-        };
-        futures::stream::unfold(Some(sending), |state| async move {
-            let mut sending = state?;
-            match sending.next().await {
-                Ok(Some(chunk)) if sending.len == Some(sending.sent) => {
-                    release(&sending.held);
-                    Some((Ok(chunk), None))
-                }
-                Ok(Some(chunk)) => Some((Ok(chunk), Some(sending))),
-                Ok(None) => {
-                    release(&sending.held);
-                    None
-                }
-                Err(e) => {
-                    release(&sending.held);
-                    Some((Err(e), None))
-                }
-            }
-        })
-    }
-}
-
-/// What a download body holds until it is sent: the read and the slot.
-/// The read is out of it while a chunk is being read.
-struct Held {
-    read: Option<ChunkedRead>,
-    _slot: UploadSlot,
-}
-
-/// Drop the read and the slot.
-fn release(held: &Mutex<Option<Held>>) {
-    held.lock().unwrap_or_else(|e| e.into_inner()).take();
-}
-
-/// A download body being sent.
-struct Sending {
-    held: Arc<Mutex<Option<Held>>>,
-    sent: u64,
-    len: Option<u64>,
-    deadline: tokio::time::Instant,
-}
-
-impl Sending {
-    /// The next chunk, `None` at the end, or why the body ends here.
-    async fn next(&mut self) -> Result<Option<Bytes>, std::io::Error> {
-        let timed_out = || {
-            std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "the download was not read in time",
-            )
-        };
-        if tokio::time::Instant::now() >= self.deadline {
-            return Err(timed_out());
-        }
-        let taken = self
-            .held
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
-            .and_then(|h| h.read.take());
-        let Some(mut read) = taken else {
-            return Err(timed_out());
-        };
-        let chunk = match tokio::time::timeout_at(self.deadline, read.next_chunk()).await {
-            Err(_) => return Err(timed_out()),
-            Ok(Err(e)) => {
-                // The text may name the Data Depot's address: logged, and
-                // the body ends with a fixed one.
-                tracing::warn!(error = %e, "file download: the read failed after the first byte");
-                return Err(std::io::Error::other("the file could not be read"));
-            }
-            Ok(Ok(None)) => return Ok(None),
-            Ok(Ok(Some(chunk))) => chunk,
-        };
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(h) = held.as_mut() else {
-            // The timer let go while the chunk was being read.
-            return Err(timed_out());
-        };
-        h.read = Some(read);
-        self.sent += chunk.len() as u64;
-        Ok(Some(Bytes::from(chunk)))
+        download_body::send(read, Deadline::Total(self.send_timeout), Some(self.slot))
     }
 }
 

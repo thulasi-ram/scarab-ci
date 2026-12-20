@@ -1,7 +1,7 @@
 //! Browsing what a Run produced: artifacts, Step results, what an attempt
 //! consumed, and the files of a Step's Workspace Snapshot.
 
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -139,12 +139,12 @@ pub(crate) async fn download_artifact(
         .open(&artifact.meta.object_key)
         .await
         .map_err(|_| ApiError::NotFound)?;
-    let mut resp = streamed(Vec::new(), read);
+    let mut resp = streamed(read);
     let content_type = axum::http::HeaderValue::from_str(&artifact.meta.content_type).unwrap_or(
         axum::http::HeaderValue::from_static("application/octet-stream"),
     );
-    resp.headers_mut()
-        .insert(axum::http::header::CONTENT_TYPE, content_type);
+    let h = resp.headers_mut();
+    h.insert(axum::http::header::CONTENT_TYPE, content_type);
     Ok(resp)
 }
 
@@ -210,46 +210,33 @@ pub(crate) async fn download_file_input(
     // The file streams from the store, so its bytes are checked in two
     // places. Before the first byte: a blob's address is the SHA-256 of
     // its bytes, so a blob whose address or length is not the Run's record
-    // is refused with 500. As it streams: the bytes are hashed and the
-    // last chunk is held back until they match, so a store that hands out
-    // other bytes under the address cuts the body short of its last chunk.
+    // is refused with 500. As it streams: the bytes are hashed and counted
+    // against the record, the last chunk held back until they match, and a
+    // read past the recorded size fails at once, so a store that hands out
+    // other bytes cuts the body short and never fills `Content-Length` with
+    // them. The store's own read is checked against the address too; this
+    // check is kept anyway, so the Run's record does not rest on each
+    // store keeping that promise (a second SHA-256 over at most the upload
+    // cap).
     if blob.0 != stored.sha256() || read.size().is_some_and(|len| len != stored.size()) {
         return Err(ApiError::Internal(
             "the stored file does not match the SHA-256 and size the Run recorded".into(),
         ));
     }
-    let read = read.verified(stored.sha256());
+    let read = read.verified(stored.sha256(), Some(stored.size()));
     attachment(slot.into_body(read), stored.size(), stored.filename())
 }
 
 /// How much of a workspace file is read to decide whether it is text.
 const SNIFF_BYTES: usize = 64 * 1024;
 
-/// `head`, then the rest of `read`, as a response body, chunk by chunk,
-/// with `Content-Length` when the store said the length (`head` is part of
-/// it). A read error ends the body with an error: the connection is cut,
-/// so the client sees a short body, never one that looks complete.
-fn streamed(head: Vec<u8>, read: ChunkedRead) -> Response {
+/// `read` as a response body, chunk by chunk, with `Content-Length` when
+/// the store said the length. The body lets go of the read when the client
+/// does not take its next chunk in time, and a read error ends it with an
+/// error ([`crate::state::idle_limited`]).
+fn streamed(read: ChunkedRead) -> Response {
     let len = read.size();
-    let first = (!head.is_empty()).then(|| Bytes::from(head));
-    let rest = futures::stream::unfold(Some(read), |state| async move {
-        let mut read = state?;
-        match read.next_chunk().await {
-            Ok(Some(chunk)) => Some((Ok(Bytes::from(chunk)), Some(read))),
-            Ok(None) => None,
-            Err(e) => {
-                // The text may name the Data Depot's address: logged, and
-                // the body ends with a fixed one.
-                tracing::warn!(error = %e, "download: the read failed after the first byte");
-                Some((
-                    Err(std::io::Error::other("the stored file could not be read")),
-                    None,
-                ))
-            }
-        }
-    });
-    let body = futures::StreamExt::chain(futures::stream::iter(first.map(Ok)), rest);
-    let mut resp = Body::from_stream(body).into_response();
+    let mut resp = crate::state::idle_limited(read).into_response();
     if let Some(len) = len {
         resp.headers_mut()
             .insert(axum::http::header::CONTENT_LENGTH, len.into());
@@ -738,7 +725,7 @@ pub(crate) async fn get_workspace_file(
             .insert(axum::http::header::CONTENT_LENGTH, len.into());
         resp
     } else {
-        streamed(head, read)
+        streamed(read.put_back(head))
     };
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
