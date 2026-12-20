@@ -185,7 +185,9 @@ release.yml uses that version's section as the GitHub Release text. See
 - **An org admin can suspend one plugin connection.** `POST …/plugins/{name}/slots/{slot}/connections/{connection}/suspend`
   (no passkey) and `…/resume` (passkey). The broker refuses a suspended connection's requests and
   step credential exchanges with 403 `suspended`, journaled, and cuts its open streams within
-  about 5 seconds; the binding and its open waits stay, and carry on after a resume. Each
+  about 5 seconds; the binding and its open waits stay, and carry on after a resume. While a
+  connection is suspended, a plugin's pass of a wait that chose it answers 409
+  `connection_suspended` and the wait stays open; a fail goes through. Each
   connection has its own broker budget of 16 requests in flight and 600 a minute per server
   replica; `whoami`, requests that name no bound connection, and a connection's first request
   after a minute unused use the installation's (600 a minute, 16 in flight). See
@@ -207,7 +209,9 @@ release.yml uses that version's section as the GitHub Release text. See
   may hold it. The path must be relative, under neither `.git` nor `.scarab`, and must not
   overlap another file input, or a cache dir or an output of a Step that receives the file. A
   Pipeline with a file input may start only on `manual` or `api`. The file is not secret: anyone
-  who can read the Run can download it. An inline `POST /v1/runs` cannot declare a file input.
+  who can read the Run can download it. The download is its own operation, `run.files.read`, so a
+  token or a plugin given `run.read` to follow Runs cannot download files unless it also names
+  `run.files.read`. An inline `POST /v1/runs` cannot declare a file input.
   See [File parameters](https://thulasi-ram.github.io/scarab-ci/usage/file-parameters/).
 - **`scarab run --file` gives a file input.** `--file notes=./release.md` uploads the file, checks
   the size and SHA-256 the server stored, and starts the Run with it; `--file notes=run:<run id>`

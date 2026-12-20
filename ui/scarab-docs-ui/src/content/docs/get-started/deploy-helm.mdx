@@ -1324,7 +1324,11 @@ one Pod share, such as prod and staging, in separate installations.
 
 A step chooses a connection with `connections:` beside `invoke: { plugin: … }`, and a step that
 names none uses `default`. The Run decides it when it is created, and keeps it for its reruns (see
-[Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)).
+[Choosing a connection](/scarab-ci/usage/pipeline-syntax/#choosing-a-connection)). The Run keeps
+the name, not the binding: a rerun uses whatever is bound under that name when its gate waits. If
+you rebind `qa` to another address, or remove `qa` and bind a new `qa`, a rerun of an earlier Run
+calls the new one. If the name is no longer bound, the plugin's calls on it answer 404 and the
+gate waits until it expires.
 
 #### Suspend a connection
 
@@ -1340,8 +1344,10 @@ curl -X POST "$SCARAB/v1/orgs/acme/plugins/argocd-nonprod/slots/argocd/connectio
   within about 5 seconds. A step credential exchange through a suspended passthrough connection
   is refused the same way, so a step that needs it fails at launch with that reason.
 - The binding stays, and so do the open waits that chose it. Run creation does not refuse a Run
-  that chooses a suspended connection. After a resume, the plugin's calls go through again and
-  the waits carry on.
+  that chooses a suspended connection. While a connection is suspended, a plugin cannot pass a
+  wait that chose it: a pass answers 409 `connection_suspended` and the wait stays open. A fail
+  still goes through. After a resume, the plugin's calls go through again and the waits carry on
+  and can pass.
 - Suspending asks for no passkey, as turning a plugin off does. Resuming asks for your passkey, as
   turning a plugin back on does. Suspending or resuming one connection does not touch the slot's
   other connections.
@@ -1403,7 +1409,8 @@ This part is for plugin authors.
   Read it again on your standby check, and stop calling a suspended connection until it is not.
   A call to a suspended connection answers 403, refused as `suspended`. Leave the waits that
   chose it open and read them again once `whoami` lists it as not suspended: a suspension keeps
-  the waits, and their `expires_after` still runs. A connection that is gone answers 404; never
+  the waits, and their `expires_after` still runs. A pass of such a wait answers 409
+  `connection_suspended` until the connection is resumed; a fail goes through. A connection that is gone answers 404; never
   send that wait's read to another connection instead.
   It reads Scarab's database, so each call spends one request of the installation's broker
   budget (600 a minute per server replica) and is refused with 429 once that is spent. It holds
