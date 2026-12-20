@@ -4,7 +4,7 @@
 #
 # Multi-stage: a full Rust toolchain builds the release binary, then a slim
 # Debian runtime carries only the binary + CA certs. Everything is rustls
-# (tls-rustls-ring / reqwest rustls), so no OpenSSL runtime dependency — the
+# (sqlx tls-rustls-aws-lc-rs / reqwest rustls), so no OpenSSL runtime dependency — the
 # binary needs nothing but libc and CA roots for outbound TLS.
 
 # --- builder ---------------------------------------------------------------
