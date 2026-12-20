@@ -54,16 +54,20 @@ jobs:
       - name: Mutate ${{ matrix.package }}
         if: ${{ env.skip != '1' }}
         # Report-only: swallow the exit code; the artifact + summary are the output.
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
-          mkdir -p "mutants-out/${{ matrix.package }}"
-          cargo mutants --package "${{ matrix.package }}" --timeout 300 --no-shuffle \
-            --output "mutants-out/${{ matrix.package }}" || true
+          mkdir -p "mutants-out/$PACKAGE"
+          cargo mutants --package "$PACKAGE" --timeout 300 --no-shuffle \
+            --output "mutants-out/$PACKAGE" || true
       - name: Summarize survivors
         if: ${{ env.skip != '1' }}
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
-          out="mutants-out/${{ matrix.package }}/mutants.out"
+          out="mutants-out/$PACKAGE/mutants.out"
           {
-            echo "## cargo-mutants: ${{ matrix.package }}"
+            echo "## cargo-mutants: $PACKAGE"
             for f in missed.txt timeout.txt unviable.txt; do
               if [ -f "$out/$f" ]; then
                 echo "### ${f%.txt} ($(wc -l < "$out/$f"))"

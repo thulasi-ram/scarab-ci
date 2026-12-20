@@ -423,9 +423,11 @@ jobs:
           persist-credentials: false
       - name: Name the tested tree
         id: tree
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-          echo "${{ github.event.pull_request.head.sha }}" > validated-head.txt
+          echo "$HEAD_SHA" > validated-head.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-validated-${{ steps.tree.outputs.tree }}
