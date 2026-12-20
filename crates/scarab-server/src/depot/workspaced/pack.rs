@@ -90,6 +90,10 @@ pub(super) struct PackSession {
     /// `committed = FALSE`, per-pack bytes-before-pointers, so another
     /// replica's drain POST can see this replica's sealed bytes mid-drain.
     db: sqlx::PgPool,
+    /// The cold store the packs land in — held so a sealed pack whose rows
+    /// may not be staged (its fence already has a success record; see
+    /// [`Self::seal_open`]) can be deleted again at once.
+    cold: Arc<S3Storage>,
     /// Unique per in-memory session (R2). The sequence alone restarts at 1
     /// with every session, so two sessions for one fence — concurrent
     /// duplicate POSTs on two replicas, or a restart-recreated session — would
@@ -136,10 +140,11 @@ impl PackSession {
         }
     }
 
-    fn new(fence_key: String, db: sqlx::PgPool) -> Self {
+    fn new(fence_key: String, db: sqlx::PgPool, cold: Arc<S3Storage>) -> Self {
         Self {
             fence_key,
             db,
+            cold,
             session: uuid::Uuid::new_v4().simple().to_string(),
             next_seq: 1,
             open: None,
@@ -230,6 +235,18 @@ impl PackSession {
     /// (the fence's own POST re-inserts it, `ON CONFLICT DO NOTHING`), and
     /// its members leave `packed` so a retried PUT re-packs them — the path
     /// a cross-replica POST needs when this replica's rows never landed.
+    ///
+    /// A pack sealed after its fence's SUCCESS record committed (git-bug
+    /// 10502a1) is not staged at all: a success record is write-once, so no
+    /// record transaction will ever flip such rows, and staged they would sit
+    /// `committed = FALSE` under a success record for good — a state the
+    /// pack reclaimer leaves alone on purpose. The pack is left out of
+    /// `sealed` (no commit pack may name it and no record transaction may
+    /// insert its rows), its members leave `packed`, and its object is
+    /// deleted at once: it never had a row, so no read can resolve into it.
+    /// The usual source is a re-driven drain whose first run already posted
+    /// its record: its re-PUT trees fill a new session, and the linger ticker
+    /// seals that session after the POST answered 409.
     pub(super) async fn seal_open(&mut self) -> Result<(), StorageError> {
         if self.aborted {
             return Err(StorageError::Backend(format!(
@@ -254,8 +271,22 @@ impl PackSession {
             finished.members.iter().map(|m| m.address.clone()).collect(),
         );
         match stage_pack_rows(&self.db, &self.fence_key, &finished).await {
-            Ok(()) => {
+            Ok(Staging::Staged) => {
                 in_flight.keep();
+            }
+            Ok(Staging::FenceRecorded) => {
+                drop(in_flight);
+                let deleted = self.cold.delete(&finished.key).await;
+                tracing::info!(
+                    fence_key = %self.fence_key,
+                    pack_key = %finished.key,
+                    deleted = deleted.is_ok(),
+                    delete_error = ?deleted.err(),
+                    "a pack sealed after its fence's success record was not staged \
+                     (git-bug 10502a1): no record can commit it; its object was \
+                     deleted, or stays rowless until the fence expires"
+                );
+                return Ok(());
             }
             Err(e) => {
                 tracing::warn!(
@@ -376,6 +407,7 @@ pub(super) fn pack_session(
             Arc::new(tokio::sync::Mutex::new(PackSession::new(
                 fence_key.to_string(),
                 state.db.clone(),
+                state.cold.clone(),
             )))
         })
         .clone()
@@ -580,14 +612,63 @@ async fn staged_body_packs(
 /// staging fence until its record transaction flips the rows (see
 /// [`durable_present_of`]); `ON CONFLICT DO NOTHING` keeps the POST-time
 /// re-insert of the same pack idempotent.
+///
+/// Writes nothing when the fence already has a SUCCESS record (git-bug
+/// 10502a1): rows staged after the record's flip would stay uncommitted
+/// forever. The check runs under [`lock_fence_commit`], the lock the record
+/// transaction takes before its flip, so every staging lands on one side of
+/// the flip: committed before it (and flipped by it), or after the record
+/// committed (and seeing the record here).
 async fn stage_pack_rows(
     db: &sqlx::PgPool,
     fence_key: &str,
     pack: &FinishedPack,
-) -> Result<(), sqlx::Error> {
+) -> Result<Staging, sqlx::Error> {
     let mut tx = db.begin().await?;
+    lock_fence_commit(&mut tx, fence_key).await?;
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM depot_drain_records \
+                        WHERE fence_key = $1 AND record->>'error' IS NULL)",
+    )
+    .bind(fence_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    if recorded {
+        tx.rollback().await?;
+        return Ok(Staging::FenceRecorded);
+    }
     insert_one_body_pack(&mut tx, fence_key, pack).await?;
-    tx.commit().await
+    tx.commit().await?;
+    Ok(Staging::Staged)
+}
+
+/// What [`stage_pack_rows`] did with one sealed pack.
+enum Staging {
+    /// The rows are in, `committed = FALSE`, for the fence's record
+    /// transaction to flip.
+    Staged,
+    /// The fence already has a success record, so nothing would ever flip
+    /// these rows: none were written (git-bug 10502a1).
+    FenceRecorded,
+}
+
+/// Take the fence's commit lock for the rest of `tx` (git-bug 10502a1): a
+/// transaction-scoped advisory lock keyed on the fence, held by seal-time
+/// staging ([`stage_pack_rows`]) and by the record transaction's commit flip
+/// ([`insert_pack_rows`]). It orders the two. A staging that commits first
+/// is visible to the flip's UPDATE, which runs after the lock is granted (at
+/// READ COMMITTED each statement takes a new snapshot); a record that
+/// commits first is visible to the staging's record check, for the same
+/// reason. Both take it before any row lock, so it adds no lock cycle.
+async fn lock_fence_commit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    fence_key: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("depot_fence_commit:{fence_key}"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// One body pack's `depot_packs` + `depot_pack_members` rows, into an open
@@ -652,12 +733,19 @@ async fn insert_one_body_pack(
 /// another — turns `committed = TRUE` inside the same transaction, atomically
 /// with the record that makes the drain real. Until this runs, staged rows
 /// are visible only to their own fence (see [`durable_present_of`]).
+///
+/// Takes the fence's commit lock first ([`lock_fence_commit`]), so a pack
+/// staged concurrently is either flipped here or refused by its staging
+/// (git-bug 10502a1).
 pub(super) async fn insert_pack_rows(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     fence_key: &str,
     sealed: &[FinishedPack],
     commit: &Option<(String, u64)>,
 ) -> Result<(), WsError> {
+    lock_fence_commit(tx, fence_key)
+        .await
+        .map_err(|e| pack_rows_error("take the fence's commit lock", e))?;
     for pack in sealed {
         insert_one_body_pack(tx, fence_key, pack)
             .await

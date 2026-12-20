@@ -465,3 +465,87 @@ async fn a_row_pass_deletion_keeps_its_bytes_for_a_full_cadence() {
         "reclaimed two full cadences after its rows"
     );
 }
+
+/// Every object under one fence's `packs/` prefix, sorted.
+async fn fence_objects(h: &DepotHarness, fence_key: &str) -> Vec<String> {
+    let mut keys: Vec<String> = h
+        .cold
+        .list_objects(&format!("packs/{fence_key}/"))
+        .await
+        .expect("list the fence's packs")
+        .into_iter()
+        .map(|o| o.key)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// A drain re-driven after its fence's success record (git-bug 10502a1,
+/// found by chaos I10 in `depot-down`): the re-drive's PUTs fill a NEW pack
+/// session (the first one ended with the record), its POST answers 409, and
+/// the linger ticker seals the session afterwards. That pack must leave
+/// nothing behind: no staged row (no record transaction can ever flip it,
+/// and the row pass protects success-recorded fences), no object, and no
+/// place in the session's `sealed` list (a commit pack must not name it).
+///
+/// Mutations killed: drop the record check in `stage_pack_rows` and an
+/// uncommitted row appears; skip the delete and the bucket holds one more
+/// object; push the refused pack into `sealed` and the last assert fails.
+#[tokio::test]
+async fn a_pack_sealed_after_its_fence_has_a_success_record_leaves_nothing() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let token = h.step_token("rre", "build", "a1");
+    let root = seed_fenced_snapshot(&h, &token).await;
+    let (status, body) = h
+        .call_as(&token, "POST", "/v1/drains", Some(drain_record_body(&root)))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the first drain must succeed: {body}"
+    );
+    let key = fence_key(&Fence {
+        run: "rre".into(),
+        step: "build".into(),
+        attempt: "a1".into(),
+    });
+    let rows_before = pack_rows_of(db, &key).await;
+    let objects_before = fence_objects(&h, &key).await;
+
+    // The re-drive: the same snapshot PUT again under the same fence, then
+    // the seal the linger ticker would run.
+    seed_fenced_snapshot(&h, &token).await;
+    let session = pack_session(&h.state, &key);
+    let mut guard = session.lock().await;
+    assert!(
+        guard.open.is_some(),
+        "precondition: the re-drive's PUTs opened a new pack"
+    );
+    guard.seal_open().await.expect("the seal itself succeeds");
+
+    let staged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM depot_packs WHERE fence_key = $1 AND NOT committed",
+    )
+    .bind(&key)
+    .fetch_one(db)
+    .await
+    .expect("count staged rows");
+    assert_eq!(staged, 0, "no uncommitted row under a success record");
+    assert_eq!(
+        pack_rows_of(db, &key).await,
+        rows_before,
+        "the committed rows are untouched"
+    );
+    assert_eq!(
+        fence_objects(&h, &key).await,
+        objects_before,
+        "the refused pack's object is deleted; the committed ones stay"
+    );
+    assert!(
+        guard.sealed.is_empty(),
+        "no commit pack may name the refused pack"
+    );
+}

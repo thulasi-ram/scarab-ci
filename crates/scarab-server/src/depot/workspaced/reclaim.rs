@@ -289,7 +289,9 @@ pub(super) async fn pack_reclaim_pass(
 /// and no drain record that is either recent or a SUCCESS). Success records
 /// are protected unconditionally: their staging was flipped committed in the
 /// record transaction, and any uncommitted remainder under a success record
-/// is a state this pass must leave for a human, never collect.
+/// is a state this pass must leave for a human, never collect. Seal-time
+/// staging refuses to write rows once a fence has a success record (git-bug
+/// 10502a1), so no code path is known to produce that state.
 ///
 /// Answers `(member_rows_deleted, pack_keys_deleted)`; the keys are the
 /// pass's in-memory SKIP SET — the byte scan must not touch objects whose
