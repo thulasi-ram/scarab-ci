@@ -2,7 +2,7 @@
 //! scan just wrote from memory.
 
 use async_trait::async_trait;
-use scarab_storage::{BlobHash, Cas, Snapshot, StorageError, TreeEntry, TreeHash};
+use scarab_storage::{BlobHash, Cas, ChunkedRead, Snapshot, StorageError, TreeEntry, TreeHash};
 
 use crate::canonical::canonical_tree;
 use crate::client::WorkspaceClient;
@@ -49,6 +49,10 @@ impl Cas for MemoCas<'_> {
 
     async fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>, StorageError> {
         self.client.get_blob(hash).await
+    }
+
+    async fn open_blob(&self, hash: &BlobHash) -> Result<ChunkedRead, StorageError> {
+        self.client.open_blob(hash).await
     }
 
     async fn put_tree(&self, entries: Vec<TreeEntry>) -> Result<TreeHash, StorageError> {

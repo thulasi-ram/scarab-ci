@@ -7,7 +7,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures::stream::StreamExt;
 use scarab_storage::content::{ContentSource, FlatManifest};
-use scarab_storage::{BlobHash, Cas, Snapshot, StorageError, TreeEntry, TreeHash};
+use scarab_storage::{
+    BlobHash, Cas, ChunkSource, ChunkedRead, Snapshot, StorageError, TreeEntry, TreeHash,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::canonical::{canonical_tree, hash_hex};
@@ -1044,6 +1046,19 @@ const fn scarab_storage_workspace_token_header() -> &'static str {
     "x-scarab-workspace-token"
 }
 
+/// A response body as a [`ChunkSource`].
+struct ResponseChunks(reqwest::Response);
+
+#[async_trait]
+impl ChunkSource for ResponseChunks {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+        match self.0.chunk().await.map_err(WorkspaceClient::transport)? {
+            Some(chunk) => Ok(Some(chunk.into())),
+            None => Ok(None),
+        }
+    }
+}
+
 #[async_trait]
 impl Cas for WorkspaceClient {
     async fn put_blob(&self, data: &[u8]) -> Result<BlobHash, StorageError> {
@@ -1070,6 +1085,23 @@ impl Cas for WorkspaceClient {
             return Err(StorageError::HashMismatch);
         }
         Ok(bytes)
+    }
+
+    /// The blob's body as the service sends it, chunk by chunk, checked
+    /// against the address as [`get_blob`](Cas::get_blob) checks it. The
+    /// length is the response's `Content-Length`. A chunk that does not come
+    /// within the client's read timeout ends the read with an error.
+    async fn open_blob(&self, hash: &BlobHash) -> Result<ChunkedRead, StorageError> {
+        let resp = self
+            .request(reqwest::Method::GET, &format!("/v1/cas/blobs/{}", hash.0))
+            .send()
+            .await
+            .map_err(Self::transport)?;
+        if !resp.status().is_success() {
+            return Err(Self::status_error(resp).await);
+        }
+        let len = resp.content_length();
+        Ok(ChunkedRead::new(len, Box::new(ResponseChunks(resp))).verified(&hash.0))
     }
 
     async fn put_tree(&self, entries: Vec<TreeEntry>) -> Result<TreeHash, StorageError> {

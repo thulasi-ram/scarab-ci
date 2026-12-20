@@ -79,6 +79,8 @@
 //!
 //! Warm; on [`StorageError::NotFound`] go cold and **backfill warm
 //! best-effort** — a backfill failure is never an error, only a counter.
+//! A chunked read (`open_blob`, `open`) backfills only a value of at most
+//! [`REFILL_MAX_BYTES`]: a larger one would have to be held in memory whole.
 //!
 //! # Two compositions, and they want different read failure modes
 //!
@@ -136,6 +138,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::read::{ChunkSource, ChunkedRead};
 use crate::{
     BlobHash, Cas, ObjectStore, Snapshot, StorageError, StoredObject, TreeEntry, TreeHash,
 };
@@ -258,6 +261,83 @@ fn note_warm_write_failure(op: &str, err: &StorageError) {
     }
 }
 
+/// The largest value a chunked read from cold copies back into warm
+/// (`open_blob`, `open`). A refill needs the whole value in memory, which a
+/// chunked read exists to avoid, so a larger value is served from cold and
+/// left out of warm: its next read goes to cold again.
+const REFILL_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Where a chunked cold read refills warm.
+enum Refill {
+    Blob(Arc<dyn Cas>),
+    Object(Arc<dyn ObjectStore>, String),
+}
+
+impl Refill {
+    /// Write `bytes` into warm, best-effort, as the whole-value reads do.
+    async fn write(self, bytes: Vec<u8>) {
+        let (op, result) = match self {
+            Refill::Blob(warm) => ("open_blob", warm.put_blob(&bytes).await.map(|_| ())),
+            Refill::Object(warm, key) => ("open", warm.put(&key, bytes).await),
+        };
+        if let Err(e) = result {
+            WARM_BACKFILL_FAILED.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(op, error = %e, "warm backfill failed");
+        }
+    }
+}
+
+/// A chunked read from cold that keeps a copy of its chunks while the value
+/// stays within [`REFILL_MAX_BYTES`], and writes the copy into warm once
+/// the read ends without an error.
+struct Refilling {
+    inner: ChunkedRead,
+    copy: Option<Vec<u8>>,
+    refill: Option<Refill>,
+}
+
+impl Refilling {
+    fn read(inner: ChunkedRead, refill: Refill) -> ChunkedRead {
+        let fits = inner
+            .len()
+            .is_none_or(|len| len <= REFILL_MAX_BYTES as u64);
+        let len = inner.len();
+        ChunkedRead::new(
+            len,
+            Box::new(Refilling {
+                inner,
+                copy: fits.then(Vec::new),
+                refill: fits.then_some(refill),
+            }),
+        )
+    }
+}
+
+#[async_trait]
+impl ChunkSource for Refilling {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+        match self.inner.next_chunk().await? {
+            Some(chunk) => {
+                if let Some(copy) = &mut self.copy {
+                    if copy.len() + chunk.len() <= REFILL_MAX_BYTES {
+                        copy.extend_from_slice(&chunk);
+                    } else {
+                        self.copy = None;
+                        self.refill = None;
+                    }
+                }
+                Ok(Some(chunk))
+            }
+            None => {
+                if let (Some(copy), Some(refill)) = (self.copy.take(), self.refill.take()) {
+                    refill.write(copy).await;
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
 /// A [`Cas`] that is warm-backed and cold-guaranteed (ADR-0061).
 ///
 /// Read: warm, on miss cold **and backfill warm**. Write: **both**, and the
@@ -371,6 +451,23 @@ impl Cas for TieredCas {
                     tracing::debug!(op = "get_blob", error = %e, "warm backfill failed");
                 }
                 Ok(data)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Warm, else cold, as [`get_blob`](Cas::get_blob). Only the start of
+    /// the read can fall through: once warm has answered, an error from a
+    /// later chunk ends the read (the caller may have passed bytes on). A
+    /// blob read from cold is copied back into warm when it is at most
+    /// [`REFILL_MAX_BYTES`].
+    async fn open_blob(&self, hash: &BlobHash) -> Result<ChunkedRead, StorageError> {
+        match self.warm.open_blob(hash).await {
+            Ok(read) => Ok(read),
+            Err(e) if self.warm_read_miss(&e) => {
+                self.note_warm_read_miss("open_blob", &e);
+                let read = self.cold.open_blob(hash).await?;
+                Ok(Refilling::read(read, Refill::Blob(self.warm.clone())))
             }
             Err(other) => Err(other),
         }
@@ -493,6 +590,24 @@ impl ObjectStore for TieredObjectStore {
                     tracing::debug!(key, error = %e, "warm backfill failed");
                 }
                 Ok(bytes)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Warm, else cold on `NotFound`, as [`get`](ObjectStore::get); a value
+    /// read from cold is copied back into warm when it is at most
+    /// [`REFILL_MAX_BYTES`].
+    async fn open(&self, key: &str) -> Result<ChunkedRead, StorageError> {
+        match self.warm.open(key).await {
+            Ok(read) => Ok(read),
+            Err(StorageError::NotFound) => {
+                COLD_FALLBACKS.fetch_add(1, Ordering::Relaxed);
+                let read = self.cold.open(key).await?;
+                Ok(Refilling::read(
+                    read,
+                    Refill::Object(self.warm.clone(), key.to_string()),
+                ))
             }
             Err(other) => Err(other),
         }

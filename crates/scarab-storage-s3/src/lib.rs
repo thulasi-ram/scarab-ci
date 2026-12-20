@@ -71,8 +71,8 @@ use async_trait::async_trait;
 use object_store::path::Path as ObjPath;
 use object_store::{ObjectStore as OsObjectStore, ObjectStoreExt};
 use scarab_storage::{
-    system_time_from_unix_ms, BlobHash, Cas, ObjectStore, Snapshot, StorageError, TreeEntry,
-    TreeHash, TreeTarget,
+    system_time_from_unix_ms, BlobHash, Cas, ChunkSource, ChunkedRead, ObjectStore, Snapshot,
+    StorageError, TreeEntry, TreeHash, TreeTarget,
 };
 
 /// How many object-store round-trips a single CAS leg keeps in flight.
@@ -829,6 +829,21 @@ fn write_file(
     Ok(())
 }
 
+/// An `object_store` read's body as a [`ChunkSource`]. Generic over the
+/// chunk type (`bytes::Bytes`) so this crate need not name `bytes`.
+struct ObjectChunks<B>(futures::stream::BoxStream<'static, object_store::Result<B>>);
+
+#[async_trait]
+impl<B: Into<Vec<u8>> + Send> ChunkSource for ObjectChunks<B> {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+        use futures::StreamExt;
+        match self.0.next().await {
+            Some(chunk) => Ok(Some(chunk.map_err(map_err)?.into())),
+            None => Ok(None),
+        }
+    }
+}
+
 #[async_trait]
 impl ObjectStore for S3Storage {
     async fn get(&self, key: &str) -> Result<Vec<u8>, StorageError> {
@@ -839,6 +854,22 @@ impl ObjectStore for S3Storage {
             .map_err(map_err)?;
         let bytes = result.bytes().await.map_err(map_err)?;
         Ok(bytes.to_vec())
+    }
+
+    /// The object as `object_store` streams it: network chunks from S3,
+    /// 8 KiB reads from a local directory. The length is the object's
+    /// metadata, known before the first chunk.
+    async fn open(&self, key: &str) -> Result<ChunkedRead, StorageError> {
+        let result = self
+            .backend()?
+            .get(&ObjPath::from(key))
+            .await
+            .map_err(map_err)?;
+        let len = result.range.end - result.range.start;
+        Ok(ChunkedRead::new(
+            Some(len),
+            Box::new(ObjectChunks(result.into_stream())),
+        ))
     }
 
     async fn put(&self, key: &str, data: Vec<u8>) -> Result<(), StorageError> {
@@ -894,6 +925,13 @@ impl Cas for S3Storage {
             return Err(StorageError::HashMismatch);
         }
         Ok(data)
+    }
+
+    async fn open_blob(&self, hash: &BlobHash) -> Result<ChunkedRead, StorageError> {
+        Ok(self
+            .open(&format!("blobs/{}", hash.0))
+            .await?
+            .verified(&hash.0))
     }
 
     async fn tree_entries(&self, hash: &TreeHash) -> Result<Vec<TreeEntry>, StorageError> {
