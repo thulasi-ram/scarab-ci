@@ -17,12 +17,12 @@ use object_store::{
 use tokio::sync::Notify;
 
 use scarab_executor_k8s::workspace_token::Fence;
-use scarab_storage_s3::pack::{PackMemberKind, PACK_PART_BYTES};
+use scarab_storage_s3::pack::{FinishedPack, PackMemberKind, PACK_PART_BYTES};
 use scarab_storage_s3::S3Storage;
 
 use super::TestPg;
 use crate::depot::workspaced::pack::{pack_append, pack_session};
-use crate::depot::workspaced::{fence_key, hash_hex, open_state};
+use crate::depot::workspaced::{fence_key, hash_hex, open_state, WorkspaceState};
 
 /// The local backend, except that once armed, the next part handed to a
 /// multipart upload takes its slot (S3 numbers parts as they are handed
@@ -125,100 +125,189 @@ impl MultipartUpload for StallingUpload {
     }
 }
 
-/// The first try of a blob larger than a part is dropped while its first
-/// part uploads; the client retries it, then sends the next blob. The
-/// sealed pack must range back to exactly those bytes at the offsets its
-/// footer records.
-///
-/// Mutation killed: keep the writer in the session while its append awaits
-/// (the 0.24.0 shape). The retry is filed into the writer that lost a
-/// part: every offset after the lost part is wrong, so the readback below
-/// fails (or, with the size check in `PackWriter::finish`, the seal does).
-#[tokio::test]
-async fn a_put_dropped_mid_part_upload_leaves_no_corrupt_pack() {
-    let Some(pg) = TestPg::provision().await else {
-        return;
-    };
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let warm_dir = tmp.path().join("warm");
-    let cold_dir = tmp.path().join("cold");
-    std::fs::create_dir_all(&warm_dir).expect("mkdir warm");
-    std::fs::create_dir_all(&cold_dir).expect("mkdir cold");
+/// A Depot over a [`StallingStore`] and a throwaway database.
+struct Cut {
+    state: WorkspaceState,
+    cold: Arc<S3Storage>,
+    stall_next_part: Arc<AtomicBool>,
+    stalled: Arc<Notify>,
+    fence: Fence,
+    _tmp: tempfile::TempDir,
+    _pg: TestPg,
+}
 
-    let stall_next_part = Arc::new(AtomicBool::new(false));
-    let stalled = Arc::new(Notify::new());
-    let store = StallingStore {
-        inner: Arc::new(
-            object_store::local::LocalFileSystem::new_with_prefix(&cold_dir)
-                .expect("local backend"),
-        ),
-        stall_next_part: stall_next_part.clone(),
-        stalled: stalled.clone(),
-    };
-    let cold = Arc::new(S3Storage::with_backend("stalling", Arc::new(store)));
-    let state = open_state(
-        &warm_dir,
-        cold.clone(),
-        b"export-secret".to_vec(),
-        pg.pool.clone(),
-    )
-    .expect("open the workspace state");
-
-    let fence = Fence {
-        run: "r-cut".into(),
-        step: "build".into(),
-        attempt: "a1".into(),
-    };
-    let big: Vec<u8> = (0..PACK_PART_BYTES + PACK_PART_BYTES / 2)
-        .map(|i| (i % 251) as u8)
-        .collect();
-    let small = b"the next blob".to_vec();
-    let (big_hex, small_hex) = (hash_hex(&big), hash_hex(&small));
-
-    // The first try: its part upload never finishes, and the handler's
-    // future is dropped as the connection closes.
-    stall_next_part.store(true, Ordering::SeqCst);
-    {
-        let put = pack_append(&state, &fence, PackMemberKind::Blob, &big_hex, &big);
-        tokio::pin!(put);
-        tokio::select! {
-            result = &mut put => panic!(
-                "the stalled append must not return (ok: {})",
-                result.is_ok()
+impl Cut {
+    async fn start() -> Option<Self> {
+        let pg = TestPg::provision().await?;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let warm_dir = tmp.path().join("warm");
+        let cold_dir = tmp.path().join("cold");
+        std::fs::create_dir_all(&warm_dir).expect("mkdir warm");
+        std::fs::create_dir_all(&cold_dir).expect("mkdir cold");
+        let stall_next_part = Arc::new(AtomicBool::new(false));
+        let stalled = Arc::new(Notify::new());
+        let store = StallingStore {
+            inner: Arc::new(
+                object_store::local::LocalFileSystem::new_with_prefix(&cold_dir)
+                    .expect("local backend"),
             ),
-            () = stalled.notified() => {}
+            stall_next_part: stall_next_part.clone(),
+            stalled: stalled.clone(),
+        };
+        let cold = Arc::new(S3Storage::with_backend("stalling", Arc::new(store)));
+        let state = open_state(
+            &warm_dir,
+            cold.clone(),
+            b"export-secret".to_vec(),
+            pg.pool.clone(),
+        )
+        .expect("open the workspace state");
+        Some(Self {
+            state,
+            cold,
+            stall_next_part,
+            stalled,
+            fence: Fence {
+                run: "r-cut".into(),
+                step: "build".into(),
+                attempt: "a1".into(),
+            },
+            _tmp: tmp,
+            _pg: pg,
+        })
+    }
+
+    /// A durable PUT of `data` reaching the pack, as the blob route sends it.
+    async fn put(&self, data: &[u8]) {
+        pack_append(
+            &self.state,
+            &self.fence,
+            PackMemberKind::Blob,
+            &hash_hex(data),
+            data,
+        )
+        .await
+        .expect("the PUT is filed");
+    }
+
+    /// Run `work` until the next part handed to the store stalls, then drop
+    /// it, as hyper drops a handler whose connection closed.
+    async fn cut_off<F: std::future::Future>(&self, work: F) {
+        self.stall_next_part.store(true, Ordering::SeqCst);
+        tokio::pin!(work);
+        tokio::select! {
+            _ = &mut work => panic!("the stalled work must not finish"),
+            () = self.stalled.notified() => {}
         }
     }
 
-    // The client's retry, then the drain's next blob.
-    pack_append(&state, &fence, PackMemberKind::Blob, &big_hex, &big)
-        .await
-        .expect("the retried PUT is filed");
-    pack_append(&state, &fence, PackMemberKind::Blob, &small_hex, &small)
-        .await
-        .expect("the next PUT is filed");
-
-    let session = pack_session(&state, &fence_key(&fence));
-    let mut session = session.lock().await;
-    session.seal_open().await.expect("seal the pack");
-    let sealed = session.sealed.last().cloned().expect("a sealed pack");
-    drop(session);
-
-    let addresses: Vec<&str> = sealed.members.iter().map(|m| m.address.as_str()).collect();
-    assert_eq!(
-        addresses,
-        [format!("sha256:{big_hex}"), format!("sha256:{small_hex}")],
-        "the sealed pack holds the retried blob and the next one, once each"
-    );
-    for (member, data) in sealed.members.iter().zip([&big, &small]) {
-        let got = cold
-            .get_range(&sealed.key, member.offset, member.len)
-            .await
-            .expect("ranged read");
-        assert!(
-            got == **data,
-            "member {} must range back to its own bytes",
-            member.address
-        );
+    async fn seal(&self) -> FinishedPack {
+        let session = pack_session(&self.state, &fence_key(&self.fence));
+        let mut session = session.lock().await;
+        session.seal_open().await.expect("seal the pack");
+        session.sealed.last().cloned().expect("a sealed pack")
     }
+
+    /// The sealed pack holds exactly `want`, in order, and each member
+    /// ranges back to its own bytes.
+    async fn assert_holds(&self, sealed: &FinishedPack, want: &[&[u8]]) {
+        let got: Vec<&str> = sealed.members.iter().map(|m| m.address.as_str()).collect();
+        let want_addresses: Vec<String> = want
+            .iter()
+            .map(|d| format!("sha256:{}", hash_hex(d)))
+            .collect();
+        assert_eq!(got, want_addresses, "the sealed pack's members");
+        for (member, data) in sealed.members.iter().zip(want) {
+            let bytes = self
+                .cold
+                .get_range(&sealed.key, member.offset, member.len)
+                .await
+                .expect("ranged read");
+            assert!(
+                bytes == *data,
+                "member {} must range back to its own bytes",
+                member.address
+            );
+        }
+    }
+}
+
+fn big_blob() -> Vec<u8> {
+    (0..PACK_PART_BYTES + PACK_PART_BYTES / 2)
+        .map(|i| (i % 251) as u8)
+        .collect()
+}
+
+/// A blob is filed; the first try of the next, larger than a part, is
+/// dropped while its first part uploads. The drain then sends the earlier
+/// blob again (its record is refused while the blob is in no sealed pack),
+/// retries the cut one and sends one more. The sealed pack must hold all
+/// three and range back to exactly their bytes.
+///
+/// Mutations killed: keep the writer in the session while its append
+/// awaits (the 0.24.0 shape): the retry is filed into the writer that lost
+/// a part, so the readback fails, or the size check in `PackWriter::finish`
+/// fails the seal. Keep the cut writer's earlier members in `packed`: the
+/// earlier blob's second PUT is skipped as already packed, and the pack
+/// lacks it.
+#[tokio::test]
+async fn a_put_dropped_mid_part_upload_leaves_no_corrupt_pack() {
+    let Some(cut) = Cut::start().await else {
+        return;
+    };
+    let (first, big, last) = (
+        b"filed before the cut".to_vec(),
+        big_blob(),
+        b"after".to_vec(),
+    );
+
+    cut.put(&first).await;
+    let fence = cut.fence.clone();
+    let big_hex = hash_hex(&big);
+    cut.cut_off(pack_append(
+        &cut.state,
+        &fence,
+        PackMemberKind::Blob,
+        &big_hex,
+        &big,
+    ))
+    .await;
+    cut.put(&first).await;
+    cut.put(&big).await;
+    cut.put(&last).await;
+
+    let sealed = cut.seal().await;
+    cut.assert_holds(&sealed, &[&first, &big, &last]).await;
+}
+
+/// A seal dropped while the pack's last part uploads forgets the pack's
+/// members, so the drain's next PUTs of them are filed into a new pack and
+/// the next seal holds them.
+///
+/// Mutation killed: keep the members in `packed` when a seal is cut off.
+/// The next PUTs are skipped as already packed, nothing is open, and the
+/// next seal has no pack to seal.
+#[tokio::test]
+async fn a_seal_dropped_mid_upload_forgets_its_members() {
+    let Some(cut) = Cut::start().await else {
+        return;
+    };
+    let (a, b) = (b"first".to_vec(), b"second".to_vec());
+    cut.put(&a).await;
+    cut.put(&b).await;
+
+    let session = pack_session(&cut.state, &fence_key(&cut.fence));
+    {
+        let mut guard = session.lock().await;
+        cut.cut_off(guard.seal_open()).await;
+    }
+    assert!(
+        session.lock().await.sealed.is_empty(),
+        "the cut-off seal left nothing sealed"
+    );
+
+    cut.put(&a).await;
+    cut.put(&b).await;
+    let sealed = cut.seal().await;
+    cut.assert_holds(&sealed, &[&a, &b]).await;
 }

@@ -116,6 +116,9 @@ pub struct PackWriter {
     /// dropped is counted here but never reached `body_bytes`.
     handed: u64,
     members: Vec<PackMember>,
+    /// Set when [`Self::finish`] starts: the footer is in the buffer from
+    /// then on, so nothing more may be appended and it may not run again.
+    finishing: bool,
 }
 
 impl PackWriter {
@@ -147,6 +150,7 @@ impl PackWriter {
         address: String,
         data: &[u8],
     ) -> Result<(), StorageError> {
+        self.refuse_if_finishing()?;
         let offset = self.body_bytes;
         // One part at a time: fill the buffer to a part, ship it, go on. A
         // member is never copied whole, so a large blob costs one part of
@@ -208,7 +212,13 @@ impl PackWriter {
     /// upload — the atomic instant the pack starts to exist. Returns the rows
     /// the caller's index transaction inserts (bytes before pointers,
     /// ADR-0067 part 10: this must have returned before any row names the key).
-    pub async fn finish(mut self) -> Result<FinishedPack, StorageError> {
+    ///
+    /// It takes `&mut self` so that a caller can still [`Self::abort`] the
+    /// upload when this fails or its future is dropped. It runs once: on
+    /// `Err` discard the writer, as after a failed [`Self::append`].
+    pub async fn finish(&mut self) -> Result<FinishedPack, StorageError> {
+        self.refuse_if_finishing()?;
+        self.finishing = true;
         let footer = serde_json::to_vec(&self.members)
             .map_err(|e| StorageError::Backend(format!("pack footer serialise: {e}")))?;
         self.buf.extend_from_slice(&footer);
@@ -224,12 +234,11 @@ impl PackWriter {
         }
         let expected = self.body_bytes + footer.len() as u64 + PACK_TRAILER_BYTES;
         if self.handed != expected {
-            let (key, handed) = (self.key.clone(), self.handed);
-            self.abort().await;
             return Err(StorageError::Backend(format!(
-                "pack {key} not completed: {handed} bytes were handed to the upload but \
-                 its members, footer and trailer add up to {expected} (a part upload was \
-                 cut off, so the offsets in the footer are wrong)"
+                "pack {} not completed: {} bytes were handed to the upload but its \
+                 members, footer and trailer add up to {expected} (a part upload was cut \
+                 off, so the offsets in the footer are wrong)",
+                self.key, self.handed
             )));
         }
         self.upload
@@ -237,10 +246,20 @@ impl PackWriter {
             .await
             .map_err(|e| StorageError::Backend(format!("pack multipart complete: {e}")))?;
         Ok(FinishedPack {
-            key: self.key,
-            bytes: self.body_bytes + footer.len() as u64 + PACK_TRAILER_BYTES,
-            members: self.members,
+            key: self.key.clone(),
+            bytes: expected,
+            members: self.members.clone(),
         })
+    }
+
+    fn refuse_if_finishing(&self) -> Result<(), StorageError> {
+        if self.finishing {
+            return Err(StorageError::Backend(format!(
+                "pack {} is being finished; it takes no more writes",
+                self.key
+            )));
+        }
+        Ok(())
     }
 
     /// Abort the upload, best-effort — an incomplete multipart publishes
@@ -268,6 +287,7 @@ impl S3Storage {
             body_bytes: 0,
             handed: 0,
             members: Vec::new(),
+            finishing: false,
         })
     }
 

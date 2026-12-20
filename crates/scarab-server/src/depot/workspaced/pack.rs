@@ -208,7 +208,7 @@ impl PackSession {
             self.open = Some(cold.open_pack(&key).await?);
         }
         let writer = self.open.take().expect("opened above");
-        let mut in_flight = InFlightWriter::appending(&mut self.packed, writer);
+        let mut in_flight = InFlightWriter::holding(&mut self.packed, writer);
         in_flight
             .writer()
             .append(kind, tagged.clone(), data)
@@ -246,12 +246,16 @@ impl PackSession {
         };
         // Armed until the pack is in `sealed` with its rows staged: a seal
         // that fails, or whose future is dropped before then, forgets the
-        // members so retried PUTs re-pack them.
-        let in_flight = InFlightWriter::sealing(
+        // members so retried PUTs re-pack them. Until the upload completes
+        // the guard holds the writer, so it aborts the upload too.
+        let mut in_flight = InFlightWriter::holding(&mut self.packed, writer);
+        let finished = in_flight.writer().finish().await?;
+        // Completed: nothing is left to abort, only the members to forget.
+        drop(in_flight.keep());
+        let in_flight = InFlightWriter::forgetting(
             &mut self.packed,
-            writer.members().iter().map(|m| m.address.clone()).collect(),
+            finished.members.iter().map(|m| m.address.clone()).collect(),
         );
-        let finished = writer.finish().await?;
         match stage_pack_rows(&self.db, &self.fence_key, &finished).await {
             Ok(()) => {
                 in_flight.keep();
@@ -284,14 +288,15 @@ impl PackSession {
 /// them into a fresh writer instead of being deduped into loss.
 struct InFlightWriter<'a> {
     packed: &'a mut HashSet<String>,
-    /// The writer of an append in progress.
+    /// The writer of an append or a finish in progress.
     writer: Option<PackWriter>,
-    /// The members of a writer already moved into [`PackWriter::finish`].
+    /// The members of a pack whose upload completed and whose rows are
+    /// being staged.
     members: Vec<String>,
 }
 
 impl<'a> InFlightWriter<'a> {
-    fn appending(packed: &'a mut HashSet<String>, writer: PackWriter) -> Self {
+    fn holding(packed: &'a mut HashSet<String>, writer: PackWriter) -> Self {
         Self {
             packed,
             writer: Some(writer),
@@ -299,7 +304,7 @@ impl<'a> InFlightWriter<'a> {
         }
     }
 
-    fn sealing(packed: &'a mut HashSet<String>, members: Vec<String>) -> Self {
+    fn forgetting(packed: &'a mut HashSet<String>, members: Vec<String>) -> Self {
         Self {
             packed,
             writer: None,
@@ -310,7 +315,7 @@ impl<'a> InFlightWriter<'a> {
     fn writer(&mut self) -> &mut PackWriter {
         self.writer
             .as_mut()
-            .expect("an appending guard holds its writer")
+            .expect("a holding guard holds its writer")
     }
 
     /// The await returned `Ok`: disarm, and hand back the writer, if any.
