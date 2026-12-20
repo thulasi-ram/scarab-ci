@@ -1,7 +1,9 @@
 //! The forms a condition reads a matrix Step's legs in, as a list
 //! (ADR-0095 §1): `outputs.<id>` of a matrix need, `run.steps.<id>` of a
-//! matrix Step. The checks in `checks.rs` and `condition_reads.rs` call it,
-//! and `render/condition.rs` when a Run decides a condition.
+//! matrix Step. The compile checks (`validate/checks.rs`,
+//! `validate/condition_reads.rs`) call it, and `render/condition.rs` when a
+//! Run decides a condition. It reads only the CEL tree, so it sits in
+//! `cel`, below both `validate` and `render`.
 //!
 //! - [`list_uses`]: the forms an `approve_when` may read a list in, so no
 //!   form can ask whether a Result is missing or name a leg by its place.

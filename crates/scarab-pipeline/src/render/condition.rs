@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use super::{condition_context, Results, StepStatuses};
 use crate::cel;
 use crate::scope::{condition_exprs, Scope};
-use crate::validate::list_forms;
+use crate::cel::list_forms;
 
 /// What a gate's `approve_when` decided when the gate was reached (ADR-0091
 /// §2): [`decide_condition`].
