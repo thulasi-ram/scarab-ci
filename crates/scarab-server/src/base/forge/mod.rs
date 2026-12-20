@@ -17,6 +17,8 @@ pub(crate) mod delivery_ids;
 pub(crate) mod github_apps;
 /// The forge side of a Forgejo connection's webhooks.
 pub(crate) mod hooks;
+/// Whether a GitHub connection's App reaches the installation it names.
+pub(crate) mod installation_check;
 pub mod router;
 /// The forge scope of the secret store.
 pub(crate) mod secret_store;

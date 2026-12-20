@@ -123,6 +123,23 @@ export async function connectionPreflight(id: string): Promise<ConnectionPreflig
   return data;
 }
 
+export type ConnectionInstallation = components["schemas"]["ConnectionInstallationDto"];
+
+/**
+ * Ask GitHub whether the App a connection mints with reaches the connection's
+ * installation (`GET /v1/connections/{id}/installation`). A live GitHub call;
+ * the connection list shows the last answer without asking.
+ */
+export async function connectionInstallation(id: string): Promise<ConnectionInstallation> {
+  const { data, error, response } = await api.GET("/v1/connections/{id}/installation", {
+    params: { path: { id } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not check the installation (${response.status})`);
+  }
+  return data;
+}
+
 /**
  * Create a forge connection (`POST /v1/connections`), writing its credential
  * through to the secret store. The token leaves the browser once and never comes

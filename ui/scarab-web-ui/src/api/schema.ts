@@ -334,6 +334,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/connections/{id}/installation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ask GitHub whether the App a connection mints with reaches the connection's installation
+         * @description A live GitHub call each time. A failed call is `unknown`, not
+         *     `not_found`.
+         */
+        get: operations["connection_installation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/connections/{id}/org": {
         parameters: {
             query?: never;
@@ -4342,6 +4363,7 @@ export interface components {
              */
             github_app_id?: number | null;
             id: string;
+            installation_check?: null | components["schemas"]["ConnectionInstallationDto"];
             /**
              * Format: int64
              * @description The GitHub App installation this connection is (`github-install-<n>`);
@@ -4387,6 +4409,36 @@ export interface components {
             supports_resync: boolean;
             /** @description The forge's own web host, for deep links out of the UI. */
             web_url: string;
+        };
+        /**
+         * @description Whether the GitHub App a connection mints with reaches the installation
+         *     the connection names, as GitHub answered (git-bug 1a98a32).
+         */
+        ConnectionInstallationDto: {
+            /**
+             * Format: int64
+             * @description The App asked: the one the connection mints with.
+             */
+            app_id: number;
+            /**
+             * Format: int64
+             * @description When GitHub was asked (unix ms).
+             */
+            checked_at: number;
+            /** @description Why the status is `unknown`. */
+            detail?: string | null;
+            /** Format: int64 */
+            installation_id: number;
+            /** @description The App is the server's own, not one the org registered. */
+            server_app: boolean;
+            /**
+             * @description `reachable`: GitHub lists the installation as the App's.
+             *     `not_found`: GitHub answers 404 to the App, so the installation is
+             *     another App's (or was removed) and every token request for this
+             *     connection fails. `unknown`: GitHub could not be asked, or answered
+             *     with another error; `detail` says why.
+             */
+            status: string;
         };
         /** @description `PUT /v1/connections/{id}/org` result. */
         ConnectionOrgDto: {
@@ -10132,6 +10184,49 @@ export interface operations {
             };
             /** @description GitHub could not be asked */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    connection_installation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description connection id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionInstallationDto"];
+                };
+            };
+            /** @description not a GitHub App installation connection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description requires Administer on the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such connection, or no registry wired */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

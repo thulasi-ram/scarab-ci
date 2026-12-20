@@ -349,6 +349,9 @@ pub struct AppState {
     pub github_api_base: String,
     /// The registered Apps' webhook secrets this replica read lately.
     pub(crate) app_hook_secrets: AppHookSecretCache,
+    /// The last answer, per GitHub connection, to whether its App reaches
+    /// its installation, as this replica asked it.
+    pub(crate) installation_checks: Arc<crate::base::forge::installation_check::InstallationChecks>,
     /// Who this replica recorded opening which org lately. Written only by
     /// [`AppState::note_org_visit`].
     pub(crate) org_visits: Arc<OrgVisits>,
@@ -446,6 +449,7 @@ impl AppState {
             server_github_app_id: None,
             github_api_base: crate::base::orgs::GITHUB_API_BASE.to_string(),
             app_hook_secrets: Default::default(),
+            installation_checks: Arc::default(),
             org_visits: Arc::default(),
             uploads: Arc::default(),
             downloads: Arc::default(),
