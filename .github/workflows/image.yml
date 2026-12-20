@@ -48,9 +48,12 @@ env:
   REGISTRY: ghcr.io
 
 # One build per ref; a newer push supersedes an in-flight one. A run started by
-# a change to any other label gets a group of its own and cancels nothing.
+# a label change gets a group of its own, so it cancels nothing and nothing
+# cancels it: it is on the same commit as the run it would cancel, and a
+# cancelled run left as the commit's latest blocks the merge (see ci.yml's
+# concurrency note, git-bug 408e931).
 concurrency:
-  group: image-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full' && format('-label-{0}', github.run_id) || '' }}
+  group: image-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:

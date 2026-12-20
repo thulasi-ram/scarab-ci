@@ -12,18 +12,24 @@ on:
   #   ci:full  the path filters are ignored and every job runs.
   # ci:skip wins when both are set. A change to any other label also starts a
   # run (GitHub cannot filter triggers by label name); in that run every job
-  # skips, and the concurrency group below keeps it from cancelling a real run.
+  # skips.
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 # No token permissions by default; each job asks for what it uses.
 permissions: {}
 
-# A newer run on the same ref cancels the one in flight, so adding ci:skip also
-# stops a run already in progress. A run started by another label's change gets
-# a group of its own and cancels nothing.
+# A push to the PR cancels the run in flight for the commit it replaced. A run
+# started by a label change (ci:skip, ci:full or any other) gets a group of its
+# own: it cancels nothing and nothing cancels it (git-bug 408e931). The Main
+# ruleset reads only the latest ci run on the head commit, and a label run is
+# on the same commit as the run it would cancel. Which of two runs created in
+# the same second (`gh pr create --label`) GitHub cancels is not ordered, so a
+# shared group could leave a cancelled `changes` as the latest run and block
+# the merge. The cost: adding ci:skip no longer stops a run already in
+# progress, and a label run keeps going after a push makes its commit stale.
 concurrency:
-  group: ci-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full' && format('-label-{0}', github.run_id) || '' }}
+  group: ci-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
