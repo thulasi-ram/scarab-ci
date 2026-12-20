@@ -343,7 +343,7 @@ mod tests {
         message: &'static str,
     ) -> [ExecError; 3] {
         use axum::http::{Method, StatusCode};
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let status = |code: u16, reason: &str, message: &str| {
             (
                 StatusCode::from_u16(code).unwrap(),
@@ -409,7 +409,7 @@ mod tests {
         use axum::http::{Method, StatusCode, Uri};
         use axum::response::IntoResponse;
         use std::sync::{Arc, Mutex};
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         // As the API server answers: the `reason` goes with the code (kube's
         // `get_opt` reads a missing Pod from `reason: NotFound`).
         let status = |code: u16, message: &str| {

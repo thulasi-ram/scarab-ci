@@ -155,16 +155,16 @@ pub(crate) fn enter_tier() -> String {
     std::env::var("SCARAB_TEST_KUBE_NS").unwrap_or_else(|_| "default".to_string())
 }
 
-/// Install `ring` as the process-level rustls CryptoProvider (git-bug
-/// 2852828). This test binary's graph links more than one provider (`ring`
-/// and `aws-lc-rs`), so rustls 0.23 refuses to auto-select and panics ("Could
-/// not automatically determine the process-level CryptoProvider") at the first
-/// TLS handshake — the kube client dialing the API server. Same call as
+/// Install `aws-lc-rs` as the process-level rustls CryptoProvider (git-bug
+/// 2852828, a5f2d1b). If a graph links more than one provider, rustls 0.23
+/// refuses to auto-select and panics ("Could not automatically determine the
+/// process-level CryptoProvider") at the first TLS handshake — the kube
+/// client dialing the API server. Same call as
 /// `scarab-server`'s `main.rs` and `scarab-plugin-k8s`'s cluster tier; the
 /// `Err` (a provider is already installed, by an earlier case in this
 /// process) is ignored.
 fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// The kube client every case uses: the ambient-config client. Only ever

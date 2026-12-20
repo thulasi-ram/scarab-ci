@@ -2,8 +2,9 @@
 // inside the settings frame with Connections marked in the sidebar.
 //
 // It holds what the list row summarises and everything done to the
-// connection: its id and addresses, whether its credential resolves, its last
-// webhook delivery, the app configuration check (GitHub), Re-sync, Manage
+// connection: its id and addresses, whether its credential resolves, whether
+// its GitHub App reaches its installation (asked of GitHub on each visit), its
+// last webhook delivery, the app configuration check (GitHub), Re-sync, Manage
 // repositories (the org page narrowed to it), Manage on GitHub, and Remove,
 // which asks for the id to be typed. A connection managed by configuration is
 // read-only here: the `connections:` block is authoritative, and an edit made
@@ -16,6 +17,7 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
 import {
+  connectionInstallation,
   deleteConnection,
   listConnections,
   listGithubApps,
@@ -29,6 +31,7 @@ import {
   connectionHost,
   enabledReposLabel,
   forgeName,
+  installationLine,
   lastDeliveryNote,
   resyncNote,
 } from "../connections";
@@ -195,6 +198,10 @@ function Details(props: {
             <Icon icon={c().credential_present ? "shield-check" : "alert-triangle"} size={12} />{" "}
             {c().credential_present ? "Resolves." : "Missing: Scarab cannot reach the forge."}
           </dd>
+          <Show when={c().kind === "github" && c().installation_id != null && c().credential_present}>
+            <dt>Installation</dt>
+            <InstallationStatus id={c().id} />
+          </Show>
         </dl>
         <p class="kv-note">The token is stored encrypted and is never shown.</p>
       </Section>
@@ -250,6 +257,42 @@ function Details(props: {
         />
       </Show>
     </>
+  );
+}
+
+/** Whether the GitHub App the connection mints with reaches its
+ *  installation, asked of GitHub when the page opens. A key that resolves
+ *  does not prove it: an installation of another App fails every token
+ *  request. */
+function InstallationStatus(props: { id: string }) {
+  const [check] = createResource(() => props.id, connectionInstallation);
+  return (
+    <Show
+      when={!check.error && check()}
+      fallback={
+        <dd class="subtle">
+          {check.error
+            ? `Could not check: ${check.error instanceof Error ? check.error.message : "the request failed"}.`
+            : "Asking GitHub…"}
+        </dd>
+      }
+    >
+      {(r) => (
+        <dd
+          classList={{
+            "conn-ok": r().status === "reachable",
+            "conn-bad": r().status === "not_found",
+            subtle: r().status !== "reachable" && r().status !== "not_found",
+          }}
+        >
+          <Icon
+            icon={r().status === "reachable" ? "shield-check" : r().status === "not_found" ? "alert-triangle" : "circle-dot"}
+            size={12}
+          />{" "}
+          {installationLine(r())}
+        </dd>
+      )}
+    </Show>
   );
 }
 

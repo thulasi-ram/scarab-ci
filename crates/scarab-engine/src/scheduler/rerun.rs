@@ -4,6 +4,7 @@ use super::gate_wait::open_gate_attempt;
 use super::gates::{fork_run_approval_gate_ids, NeedsGraph};
 use super::run_status::{ensure_creation_finished, run_transition_writes};
 use super::*;
+use crate::inputs::Recorded;
 use crate::{guarded_off_steps, skipped_by_condition};
 
 /// One expired input on a rerun: the Workspace Snapshot `consumer` would have
@@ -16,7 +17,9 @@ pub struct ExpiredInput {
     /// The upstream step that produced the missing snapshot — the step the rerun
     /// is widened to include, so the data comes back.
     pub produced_by: StepId,
-    /// The CAS merkle root that is gone.
+    /// The CAS merkle root that is gone. Empty when retention deleted the
+    /// Run's record of the root with the snapshot (git-bug 12831fc): the
+    /// producer's content identity is still recorded, its root is not.
     pub root: String,
 }
 
@@ -285,17 +288,17 @@ async fn plan_rerun_over(
         // An allowed failure passes its own inputs through.
         let through = super::pass_through(db, run, steps).await?;
         let mut consumed_of: HashMap<StepId, Vec<StepId>> = HashMap::new();
-        let mut output_of: HashMap<StepId, String> = HashMap::new();
         for s in steps {
             let explicit = db.step_inputs(run, &s.step).await?;
             consumed_of.insert(
                 s.step.clone(),
                 crate::inputs::consumed_steps(&s.needs, explicit.as_deref(), &through),
             );
-            if let Some(o) = db.step_output(run, &s.step).await? {
-                output_of.insert(s.step.clone(), o);
-            }
         }
+        // The same record launch reads (git-bug 12831fc): a producer whose
+        // root retention forgot is gone without asking the oracle, as launch
+        // refuses to start its consumer.
+        let recorded = crate::inputs::RecordedOutputs::read(db, run, steps).await?;
 
         // Fixpoint. For the current set, look at its BOUNDARY — the producers it
         // consumes that are NOT themselves re-running, and whose recorded snapshot
@@ -313,13 +316,18 @@ async fn plan_rerun_over(
                 if !invalid.contains(&s.step) {
                     continue;
                 }
-                for p in consumed_of.get(&s.step).into_iter().flatten() {
+                let consumed = consumed_of.get(&s.step).map(Vec::as_slice).unwrap_or(&[]);
+                for p in consumed {
                     if invalid.contains(p) {
                         continue; // producer re-runs too — its old snapshot is moot
                     }
-                    if let Some(root) = output_of.get(p) {
-                        boundary.push((s.step.clone(), p.clone(), root.clone()));
-                    }
+                    // A gone root needs no probe: it is the empty root below.
+                    let root = match recorded.of(p) {
+                        Some(Recorded::Root(root)) => root.to_string(),
+                        Some(Recorded::Gone) => String::new(),
+                        None => continue,
+                    };
+                    boundary.push((s.step.clone(), p.clone(), root));
                 }
             }
             // Deterministic order, so the recorded plan and the reported diagnostic
@@ -329,6 +337,7 @@ async fn plan_rerun_over(
             for (consumer, producer, root) in boundary {
                 let ok = match present.get(&root) {
                     Some(ok) => *ok,
+                    None if root.is_empty() => false,
                     None => {
                         let ok = oracle.snapshot_present(&root).await;
                         present.insert(root.clone(), ok);

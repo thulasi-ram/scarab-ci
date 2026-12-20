@@ -133,13 +133,14 @@ clap = { version = "4", features = ["derive", "env"] }
 # in the allowed block above. `tracing-subscriber` IS infra: it is the backend
 # that actually writes, installed only by the composition root.
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring", "migrate", "macros", "json"] }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "migrate", "macros", "json"] }
 # `stream`: the CredentialBroker streams an upstream response body to the
 # Plugin as it arrives (ADR-0072 §5 — Argo CD's watch API never ends).
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
-# Pin the rustls default CryptoProvider (ring) at the composition root; see the
-# note in scarab-server/src/main.rs. `ring` matches sqlx's `tls-rustls-ring`.
-rustls = { version = "0.23", features = ["ring"] }
+# The rustls CryptoProvider is aws-lc-rs, installed at the composition root;
+# see the note in scarab-server/src/main.rs. It matches sqlx's
+# `tls-rustls-aws-lc-rs` and what reqwest, kube and object_store ask for.
+rustls = { version = "0.23", features = ["aws_lc_rs"] }
 object_store = { version = "0.14", features = ["aws"] }
 # NB `sha2` is NOT here — see the allowed block above. `hmac` stays: it needs a
 # key, which is a deployment secret, so it belongs to a boundary not a domain.
@@ -162,9 +163,9 @@ tempfile = "3"
 reflink-copy = "0.1"
 rsa = { version = "0.9", features = ["pem"] }
 # ADR-0073 step-up: the WebAuthn relying party (`crates/scarab-webauthn`)
-# verifies ES256 / EdDSA / RS256 assertion signatures with ring. Not a new
-# crate: ring 0.17 is already in the tree as the rustls/sqlx provider, and
-# webauthn-rs was rejected because it needs OpenSSL.
+# verifies ES256 / EdDSA / RS256 assertion signatures with ring. webauthn-rs
+# was rejected because it needs OpenSSL. TLS and certificates use aws-lc-rs
+# (git-bug a5f2d1b); this crate is what keeps ring in the normal tree.
 ring = "0.17"
 # The one new external dep of ADR-0073: CBOR, to decode a WebAuthn
 # attestationObject and the COSE public key inside authenticatorData. There is
@@ -177,9 +178,10 @@ minicbor = { version = "2.3", features = ["alloc"] }
 # ticket (457b3fd), because no X.509 writer or CSR reader was in the tree:
 # `rcgen` writes the leaf and the CA's own certificate; `x509-parser` reads
 # the CSR and the configured CA and checks the CSR's signature (`verify`).
-# Both run on ring, already the rustls provider; neither needs OpenSSL.
-rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
-x509-parser = { version = "0.18.1", features = ["verify"] }
+# Both run on aws-lc-rs, the rustls provider (git-bug a5f2d1b); neither
+# needs OpenSSL.
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "aws_lc_rs", "pem", "x509-parser"] }
+x509-parser = { version = "0.18.1", features = ["verify-aws"] }
 # rcgen's own dependencies, named at its versions: a certificate's validity
 # is a `time::OffsetDateTime`, and a key file or CA bundle is several PEM
 # blocks.

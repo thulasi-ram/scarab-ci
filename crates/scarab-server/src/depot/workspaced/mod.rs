@@ -978,7 +978,9 @@ enum WsError {
     /// A blob PUT waited [`BLOB_PUT_BUDGET_WAIT`] and the replica's PUT body
     /// budget stayed full. 503 with `Retry-After`: the clients retry it.
     Busy,
-    /// A blob PUT whose length, or body, is over `MAX_BLOB_BYTES`.
+    /// A blob PUT with no length: no exact body size and no `Content-Length`.
+    LengthRequired,
+    /// A blob PUT whose length is over `MAX_BLOB_BYTES`.
     PayloadTooLarge,
     /// A blob PUT body that stopped arriving ([`BLOB_BODY_IDLE`]) or took
     /// longer than its length allows.
@@ -1018,6 +1020,16 @@ impl IntoResponse for WsError {
                 [(axum::http::header::RETRY_AFTER, "5")],
                 "the Data Depot is holding as many upload bodies as its memory budget \
                  allows; retry shortly",
+            )
+                .into_response(),
+            // The body is not read to its end (see `blob_body`), so the
+            // connection closes after the answer rather than being reused.
+            WsError::LengthRequired => (
+                StatusCode::LENGTH_REQUIRED,
+                [(axum::http::header::CONNECTION, "close")],
+                "a blob PUT must carry a Content-Length; a scarab-wsfetch image older \
+                 than 0.25.0 sends none on one of its PUTs: use the wsfetch image that \
+                 matches the server",
             )
                 .into_response(),
             WsError::PayloadTooLarge => (

@@ -1185,6 +1185,11 @@ fn route_list(routes: Routes) -> Routes {
             connection_preflight,
         )
         .get(
+            "/v1/connections/{id}/installation",
+            &ops::SETTINGS_READ,
+            crate::api::forge::connections::connection_installation,
+        )
+        .get(
             "/v1/forges/github/app",
             &ops::SETTINGS_READ,
             github_app_info,

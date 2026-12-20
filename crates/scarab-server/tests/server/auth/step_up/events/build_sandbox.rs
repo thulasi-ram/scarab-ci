@@ -48,7 +48,7 @@ async fn fake_kube(drops: bool) -> String {
 /// The executor the server makes with no setting (the sandbox on), against
 /// the fake.
 fn executor(url: &str) -> K8sExecutor {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = kube::Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
     K8sExecutor::with_client("scarab-steps", client)
 }

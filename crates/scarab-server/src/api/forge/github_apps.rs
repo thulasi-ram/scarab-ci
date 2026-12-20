@@ -29,6 +29,7 @@ use crate::auth::{authorize_scoped_caller, Caller};
 use crate::base::error::ApiError;
 use crate::base::forge::connections_config;
 use crate::base::forge::github_apps::{app_client, AppSecrets};
+use crate::base::forge::installation_check::{server_app_client, ServerKeyError};
 use crate::base::orgs::{
     note_org, refuse_reserved_org, secret_err, validate_org_name, GITHUB_APP_CREDENTIAL_REF,
 };
@@ -1189,20 +1190,19 @@ pub(crate) async fn set_connection_github_app(
             let server = st.server_github_app_id.ok_or_else(|| {
                 ApiError::Conflict("this server runs no GitHub App of its own".into())
             })?;
-            let server_conn = ForgeConnection {
-                credential_ref: GITHUB_APP_CREDENTIAL_REF.into(),
-                ..conn.clone()
-            };
-            let pem = connections_config::resolve_connection_credential(
+            server_app_client(
                 &st.credential_overrides,
                 Some(s.secrets),
-                &server_conn,
+                &conn,
+                &st.github_api_base,
+                server,
             )
             .await
-            .map_err(secret_err)?;
-            let pem = String::from_utf8(pem)
-                .map_err(|_| ApiError::BadRequest("the server App's key is not UTF-8".into()))?;
-            app_client(&st.github_api_base, server, pem)
+            .map_err(|e| match e {
+                // A stored key that is not text is the admin's to replace (400).
+                ServerKeyError::NotUtf8 => ApiError::BadRequest(e.to_string()),
+                ServerKeyError::Secret(e) => secret_err(e),
+            })?
         }
     };
     let target = req.app_id.map_or_else(

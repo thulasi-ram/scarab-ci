@@ -974,6 +974,114 @@ async fn a_connection_moves_to_an_app_github_confirms() {
     assert_eq!(github_app_of(&conn), Some(APP));
 }
 
+/// The connection page asks GitHub, with the key of the App the connection
+/// mints with, whether that App reaches the connection's installation: a
+/// 404 is another App's installation, a 5xx is not known (never "another
+/// App"), and the list shows the last answer without asking GitHub.
+#[tokio::test]
+async fn the_installation_check_tells_another_apps_installation_from_a_failed_call() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    s.register(&app).await;
+    s.app_connection().await;
+    let check = || async {
+        let resp = app
+            .clone()
+            .oneshot(api(
+                "GET",
+                "/v1/connections/github-install-5/installation",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        serde_json::from_str::<serde_json::Value>(&text(resp).await).unwrap()
+    };
+
+    let reachable = check().await;
+    assert_eq!(reachable["status"], "reachable", "{reachable}");
+    assert_eq!(reachable["app_id"], APP);
+    assert_eq!(reachable["installation_id"], 5);
+    let asked = s.github.seen("GET /app/installations/5");
+    assert_eq!(jwt_issuer(&asked.last().unwrap().auth), APP.to_string());
+
+    // Within a minute the answer is reused: GitHub is not asked again.
+    s.github.script(
+        "GET /app/installations/5",
+        404,
+        r#"{"message":"Not Found"}"#,
+    );
+    assert_eq!(check().await["status"], "reachable");
+    assert_eq!(s.github.seen("GET /app/installations/5").len(), 1);
+
+    s.clock.advance(60_000);
+    assert_eq!(check().await["status"], "not_found");
+
+    // A failure says what kind it was, never GitHub's text.
+    s.clock.advance(60_000);
+    s.github
+        .script("GET /app/installations/5", 502, "upstream body text");
+    let failed = check().await;
+    assert_eq!(failed["status"], "unknown", "{failed}");
+    let detail = failed["detail"].as_str().unwrap_or_default();
+    assert!(
+        !detail.is_empty() && !detail.contains("upstream"),
+        "{detail}"
+    );
+
+    let asked_before = s.github.seen("GET /app/installations/5").len();
+    let resp = app
+        .clone()
+        .oneshot(api("GET", "/v1/connections?org=acme", None))
+        .await
+        .unwrap();
+    let list: serde_json::Value = serde_json::from_str(&text(resp).await).unwrap();
+    assert_eq!(list[0]["installation_check"]["status"], "unknown", "{list}");
+    assert_eq!(
+        s.github.seen("GET /app/installations/5").len(),
+        asked_before,
+        "the list does not ask GitHub"
+    );
+}
+
+/// A server App key in the secret store that is not text cannot be a PEM
+/// key: moving a connection to the server's App is refused with 400, the
+/// admin's to fix, not a server error.
+#[tokio::test]
+async fn a_move_to_the_server_app_with_a_key_that_is_not_text_is_400() {
+    let s = Stack::new().await;
+    let app = s.replica();
+    s.register(&app).await;
+    s.app_connection().await;
+    s.secrets
+        .put(
+            &SecretScope::Org {
+                org: FORGE_CREDENTIALS_ORG.into(),
+            },
+            scarab_secrets::Secret {
+                key: "github-app".into(),
+                value: vec![0xff, 0xfe, 0x00],
+            },
+        )
+        .await
+        .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(api(
+            "PUT",
+            "/v1/connections/github-install-5/github-app",
+            Some(serde_json::json!({ "app_id": null })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "{}",
+        text(resp).await
+    );
+}
+
 /// A secret store that counts its reads.
 struct CountingSecrets {
     inner: FakeSecrets,

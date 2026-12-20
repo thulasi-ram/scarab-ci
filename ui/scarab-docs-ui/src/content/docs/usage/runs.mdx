@@ -312,3 +312,26 @@ reads them, and so does a plugin acting for you. A pull
 request Run's `origin_pr_head` is the branch name the forge sent; for a pull request from a fork,
 it is the fork's branch name, chosen by whoever opened the pull request. Scarab shows it and
 filters on it, and never uses it to decide what runs.
+
+### Downloading artifacts and workspace files
+
+An artifact (`GET /v1/runs/{id}/artifacts/{name}`) and a file from a Step's workspace
+(`GET /v1/runs/{id}/steps/{step}/workspace/file?path=`) are sent from storage in chunks as you
+read them. A download you stop reading for 5 minutes is cut off: the connection closes before the
+last byte, and you start the download again. Scarab does not answer `Range` requests, so a
+download cannot resume where it stopped.
+
+A download must also send at least 64 KiB in each 5-minute stretch, so a client that reads a
+chunk now and then is cut off too. A pause shorter than 5 minutes survives when the download read
+64 KiB in the same stretch before it.
+
+Each server replica sends up to 16 of these downloads at once for one person and 128 for
+everyone. Past that, a download is refused with 429 (your 16) or 503 (the replica's 128) and a
+`Retry-After` header. 16 leaves room for an HTML report artifact, whose CSS and images are other
+artifacts the browser loads at the same time, and for a script that fetches several artifacts in
+parallel. A Run's file input downloads have their own, smaller counts (see
+[Uploads](/scarab-ci/get-started/deploy-helm/#uploads)), so browsing a Run never uses them up.
+
+These calls, and the workspace listing (`GET /v1/runs/{id}/steps/{step}/workspace`), answer 404
+when the file is not there and 503 when Scarab could not read its storage (S3 or the Data Depot).
+Try a 503 again later.

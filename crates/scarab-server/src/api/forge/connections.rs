@@ -21,6 +21,9 @@ use crate::base::forge::connections_config;
 use crate::base::forge::connections_config::{
     connection_adapter, remove_connection_secrets, resolve_connection_credential,
 };
+use crate::base::forge::installation_check::{
+    self, minted_installation, InstallationCheck, InstallationReach,
+};
 use crate::base::forge::webhook_secrets;
 use crate::base::oauth::forge_account::{prove_unproven_ids, record_forgejo_account, AccountProof};
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
@@ -220,6 +223,12 @@ pub struct ConnectionDto {
     /// installation belongs to; `null` for the server's own App and for
     /// every other kind.
     pub github_app_id: Option<u64>,
+    /// The last answer to `GET /v1/connections/{id}/installation` this
+    /// server replica has for the connection: whether the App it mints with
+    /// reaches its installation. Not asked here: the list makes no GitHub
+    /// call. `null` until the check ran on this replica, after a restart,
+    /// and once the connection moved to another App.
+    pub installation_check: Option<ConnectionInstallationDto>,
 }
 
 /// `POST /v1/connections` body (the manual path): the forge to
@@ -449,7 +458,11 @@ pub(crate) async fn list_connections(
         // perfectly healthy from every other angle.
         let supports_preflight = (st.forge.is_some() || st.forge_adapters.is_some())
             && conn.kind == scarab_forge::ForgeKind::GitHub;
+        let installation_check = minted_installation(&conn, st.server_github_app_id)
+            .and_then(|now| st.installation_checks.last(&conn.id, now))
+            .map(|c| ConnectionInstallationDto::from(&c));
         out.push(ConnectionDto {
+            installation_check,
             github_app_id: scarab_forge::github_app_of(&conn),
             web_url: forge_web_host(conn.kind, &conn.base_url),
             id: conn.id,
@@ -703,6 +716,105 @@ pub(crate) async fn connection_preflight(
             .collect(),
         subscribed_events: granted.events.iter().cloned().collect(),
     }))
+}
+
+/// Whether the GitHub App a connection mints with reaches the installation
+/// the connection names, as GitHub answered (git-bug 1a98a32).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ConnectionInstallationDto {
+    /// `reachable`: GitHub lists the installation as the App's.
+    /// `not_found`: GitHub answers 404 to the App, so the installation is
+    /// another App's (or was removed) and every token request for this
+    /// connection fails. `unknown`: GitHub could not be asked, or answered
+    /// with another error; `detail` says why.
+    pub status: String,
+    pub installation_id: u64,
+    /// The App asked: the one the connection mints with.
+    pub app_id: u64,
+    /// The App is the server's own, not one the org registered.
+    pub server_app: bool,
+    /// Why the status is `unknown`, as a fixed sentence per kind of failure
+    /// (the private key could not be read, GitHub answered with a status,
+    /// GitHub did not answer). The full error is in the server log.
+    pub detail: Option<String>,
+    /// When GitHub was asked (unix ms).
+    pub checked_at: i64,
+}
+
+impl From<&InstallationCheck> for ConnectionInstallationDto {
+    fn from(c: &InstallationCheck) -> Self {
+        let (status, detail) = match &c.reach {
+            InstallationReach::Reachable => ("reachable", None),
+            InstallationReach::NotFound => ("not_found", None),
+            InstallationReach::Unknown(why) => ("unknown", Some(why.clone())),
+        };
+        Self {
+            status: status.into(),
+            installation_id: c.asked.installation_id,
+            app_id: c.asked.app_id,
+            server_app: c.asked.server_app,
+            detail,
+            checked_at: c.checked_at,
+        }
+    }
+}
+
+/// **Can the connection's App reach its installation?** GitHub is asked,
+/// with the JWT of the App the connection mints with, for the installation
+/// the connection names (`GET /app/installations/{id}`). A connection whose
+/// installation is another App's resolves its credential, yet every token
+/// request fails; this is the check that shows it. The answer is kept on
+/// this replica, and the connection list shows the last one.
+///
+/// A live GitHub call, except that an answer younger than a minute for the
+/// same App and installation is returned again. A failed call is `unknown`,
+/// not `not_found`, and its `detail` is a fixed sentence; the error text is
+/// in the server log.
+#[utoipa::path(
+    get,
+    path = "/v1/connections/{id}/installation",
+    summary = "Ask GitHub whether the App a connection mints with reaches the connection's installation",
+    params(("id" = String, Path, description = "connection id")),
+    responses(
+        (status = 200, body = ConnectionInstallationDto),
+        (status = 400, description = "not a GitHub App installation connection"),
+        (status = 403, description = "requires Administer on the org"),
+        (status = 404, description = "no such connection, or no registry wired")
+    )
+)]
+pub(crate) async fn connection_installation(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ConnectionInstallationDto>, ApiError> {
+    let conn = authorize_connection(&st, &headers, &id).await?;
+    let asked = minted_installation(&conn, st.server_github_app_id).ok_or_else(|| {
+        ApiError::BadRequest(format!(
+            "connection `{id}` is not a GitHub App installation"
+        ))
+    })?;
+    // One GitHub call per connection at a time: a request that waited here
+    // finds the answer the one before it recorded.
+    let flight = st.installation_checks.flight(&conn.id);
+    let _one_at_a_time = flight.lock().await;
+    let now = st.clock.now().await.0;
+    if let Some(recent) = st.installation_checks.recent(&conn.id, asked, now) {
+        return Ok(Json(ConnectionInstallationDto::from(&recent)));
+    }
+    let check = InstallationCheck {
+        asked,
+        reach: installation_check::check(
+            asked,
+            &conn,
+            &st.credential_overrides,
+            st.secrets.as_deref(),
+            &st.github_api_base,
+        )
+        .await,
+        checked_at: now,
+    };
+    st.installation_checks.record(&conn.id, check.clone());
+    Ok(Json(ConnectionInstallationDto::from(&check)))
 }
 
 /// How this server takes GitHub connections: whether it runs a GitHub App,

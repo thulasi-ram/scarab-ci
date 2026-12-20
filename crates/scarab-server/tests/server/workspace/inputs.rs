@@ -460,3 +460,101 @@ async fn a_collision_sample_resolves_against_the_launch_time_roots() {
         "the fetcher's root 1 was C and root 0 was B at launch"
     );
 }
+
+/// A consumed need whose snapshot retention forgot (git-bug 12831fc). The
+/// depot-down chaos run of 2026-12-12 found it: `produce` succeeded and
+/// recorded an output identity, then the CAS GC cleared its root mid-Run, and
+/// `consume` launched with an empty `/workspace`. Now `consume` fails before
+/// launch, classified `MissingInputs`, naming the Step a Rerun runs again. A need
+/// that made no workspace at all still launches its consumer
+/// (`a_reported_collision_becomes_an_event_with_step_ids_resolved`, need `a`).
+#[tokio::test]
+async fn a_consumed_snapshot_forgotten_mid_run_fails_the_consumer_before_launch() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let clock: Arc<FakeClock> = Arc::new(FakeClock::new(1_000));
+    let exec = Arc::new(FakeExecutor::new());
+    let app = app(db.clone(), clock.clone());
+
+    let resp = post_run(
+        &app,
+        json!({
+            "pipeline": {
+                "ir_version": 1,
+                "steps": [
+                    { "id": "produce", "image": "busybox", "command": ["true"] },
+                    {
+                        "id": "consume",
+                        "image": "busybox",
+                        "command": ["true"],
+                        "needs": ["produce"]
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let run = RunId(body_json(resp).await["id"].as_str().unwrap().to_string());
+
+    exec.set_output("produce", "snap-produce");
+    exec.set_output_identity("produce", "content-produce");
+    // One success, for `produce`; `consume` would poll Running.
+    exec.script_outcome(ExecState::Succeeded);
+    let sched = Scheduler::new(&*db as &dyn Db, &*clock as &dyn Clock, &*exec, "sched");
+    let status_of = |steps: &[StepRun], id: &str| {
+        steps
+            .iter()
+            .find(|s| s.step == StepId(id.into()))
+            .unwrap_or_else(|| panic!("step {id} exists"))
+            .status
+    };
+
+    // Drive until `produce` has settled. A launch is drained only by the
+    // reconcile at the start of a tick, so `consume` has not launched yet.
+    let mut settled = false;
+    for _ in 0..8 {
+        sched.tick_all().await.unwrap();
+        let steps = db.steps_of_run(&run).await.unwrap();
+        if status_of(&steps, "produce") == scarab_engine::StepStatus::Succeeded {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "`produce` succeeds");
+    assert_eq!(
+        db.step_output(&run, &StepId("produce".into()))
+            .await
+            .unwrap(),
+        Some("snap-produce".to_string())
+    );
+
+    // Retention forgets the root as dangling; the identity stays.
+    db.forget_workspace_root("snap-produce").await.unwrap();
+
+    for _ in 0..4 {
+        sched.tick_all().await.unwrap();
+    }
+
+    let steps = db.steps_of_run(&run).await.unwrap();
+    let consume = steps
+        .iter()
+        .find(|s| s.step == StepId("consume".into()))
+        .unwrap();
+    assert_eq!(consume.status, scarab_engine::StepStatus::Failed);
+    let attempt = consume.attempts.last().expect("consume has an attempt");
+    assert_eq!(
+        attempt.failure,
+        Some(scarab_engine::FailureKind::MissingInputs),
+        "a gone input is MissingInputs: retrying the same spec cannot bring it back"
+    );
+    let detail = attempt.failure_detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("runs `produce` again first"),
+        "the cause names the Step a Rerun runs again: {detail}"
+    );
+    assert!(
+        exec.launched_spec(&FakeExecutor::handle_for(consume))
+            .is_none(),
+        "`consume` must not reach the executor with an empty workspace"
+    );
+}

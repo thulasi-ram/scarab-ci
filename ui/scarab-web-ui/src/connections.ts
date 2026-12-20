@@ -75,6 +75,43 @@ export interface ConnectionSummaryLike {
   credential_ref?: string;
   /** The GitHub App the org registered that the connection mints with; absent for the server's App. */
   github_app_id?: number | null;
+  /** The last check, on this server, of whether that App reaches the connection's installation. */
+  installation_check?: InstallationCheckLike | null;
+}
+
+/** What GitHub answered when asked, with the minting App's key, about a
+ *  connection's installation. */
+export interface InstallationCheckLike {
+  status: string;
+  installation_id: number;
+  app_id: number;
+  server_app: boolean;
+  detail?: string | null;
+}
+
+/** "the server's GitHub App (6093020)", "GitHub App 4743618". */
+function appName(c: Pick<InstallationCheckLike, "app_id" | "server_app">): string {
+  return c.server_app ? `the server's GitHub App (${c.app_id})` : `GitHub App ${c.app_id}`;
+}
+
+/** Whether the check found a problem: the App has no such installation. */
+export function installationUnreachable(c: InstallationCheckLike): boolean {
+  return c.status === "not_found";
+}
+
+/**
+ * The connection page's line for an installation check. A failed call says
+ * it could not check; only GitHub's 404 says the installation is not the
+ * App's.
+ */
+export function installationLine(c: InstallationCheckLike): string {
+  const app = appName(c);
+  if (c.status === "reachable") return `${app} reaches installation ${c.installation_id}.`;
+  if (c.status === "not_found") {
+    const first = app.charAt(0).toUpperCase() + app.slice(1);
+    return `${first} has no installation ${c.installation_id}, so every token request for this connection fails. The installation probably belongs to another GitHub App, or was removed.`;
+  }
+  return `Could not ask GitHub about installation ${c.installation_id}${c.detail ? `: ${c.detail}` : "."}`;
 }
 
 /**
@@ -117,8 +154,9 @@ export function connectionHref(org: string, id: string): string {
 
 /**
  * The state tags of a connection, most urgent first: a credential that does
- * not resolve, no webhook delivery recorded, and managed by configuration.
- * A healthy connection that has had a delivery carries none.
+ * not resolve, an installation the minting App could not reach (or could not
+ * ask about) at the last check, no webhook delivery recorded, and managed by
+ * configuration. A healthy connection that has had a delivery carries none.
  */
 export function connectionChips(c: ConnectionSummaryLike): Chip[] {
   const out: Chip[] = [];
@@ -127,6 +165,20 @@ export function connectionChips(c: ConnectionSummaryLike): Chip[] {
       label: "credential missing",
       tone: "danger",
       title: "The credential's handle does not resolve, so Scarab cannot reach the forge.",
+    });
+  }
+  const check = c.installation_check ?? null;
+  if (check != null && installationUnreachable(check)) {
+    out.push({
+      label: "installation unreachable",
+      tone: "danger",
+      title: `At the last check, ${appName(check)} had no installation ${check.installation_id}, so token requests fail. The installation probably belongs to another GitHub App.`,
+    });
+  } else if (check != null && check.status === "unknown") {
+    out.push({
+      label: "installation check failed",
+      tone: "muted",
+      title: `The last check of installation ${check.installation_id} could not ask GitHub${check.detail ? `: ${check.detail}` : "."}`,
     });
   }
   if (c.last_delivery_at == null) {

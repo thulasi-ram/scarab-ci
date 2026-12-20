@@ -286,7 +286,7 @@ async fn check_dir(conn: &Conn, file: &Path) -> Result<check::Outcome, String> {
 }
 
 async fn main_inner() -> Result<check::Outcome, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Run {

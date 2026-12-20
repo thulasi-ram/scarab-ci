@@ -415,30 +415,41 @@ impl<'a> Scheduler<'a> {
                                 explicit_inputs.as_deref(),
                                 &through,
                             );
-                            let mut output_of = HashMap::new();
-                            for s in &all {
-                                if let Some(o) = self.db.step_output(&run, &s.step).await? {
-                                    output_of.insert(s.step.clone(), o);
-                                }
+                            let recorded =
+                                crate::inputs::RecordedOutputs::read(self.db, &run, &all).await?;
+                            // A consumed need that made a workspace whose
+                            // snapshot is gone (git-bug 12831fc): retention
+                            // forgot the root and kept its content identity.
+                            // Launched anyway, this step would get an empty
+                            // `/workspace` and fail on its own, or pass on
+                            // nothing. Fail it before launch instead, with
+                            // the producer to rerun from. A need with no
+                            // identity made no workspace and adds no root.
+                            let gone = recorded.gone_of(&consumed);
+                            if !gone.is_empty() {
+                                self.finalize_step(
+                                    &run,
+                                    &step,
+                                    &attempt,
+                                    StepStatus::Failed,
+                                    Some(AttemptFailure::new(
+                                        FailureKind::MissingInputs,
+                                        Some(gone_inputs_reason(&gone)),
+                                    )),
+                                )
+                                .await?;
+                                self.db.mark_dispatched(msg.id).await?;
+                                return Ok(NextPoll::AfterWindow);
                             }
-                            spec.workspace_inputs = crate::workspace_inputs(
-                                &me.needs,
-                                explicit_inputs.as_deref(),
-                                &output_of,
-                                &through,
-                            );
                             // The steps behind those roots, in root order —
                             // stamped so settle resolves a collision sample
                             // against what was LAUNCHED (git-bug b6b8510):
                             // an upstream gaining or losing an output before
                             // settle would shift a re-derived index space.
-                            // Same function, same `output_of` as the roots.
-                            let input_steps = crate::workspace_input_steps(
-                                &me.needs,
-                                explicit_inputs.as_deref(),
-                                &output_of,
-                                &through,
-                            );
+                            // One reading gives both.
+                            let (roots, input_steps) =
+                                recorded.inputs_of(&me.needs, explicit_inputs.as_deref(), &through);
+                            spec.workspace_inputs = roots;
                             if !input_steps.is_empty() {
                                 self.db
                                     .set_attempt_workspace_input_steps(
@@ -1686,5 +1697,27 @@ impl<'a> Scheduler<'a> {
             return Ok(Err(why));
         }
         Ok(crate::render::render_launch_spec(self.db, run, step, spec).await?)
+    }
+}
+
+/// The failure cause of a Step whose consumed workspaces are gone
+/// ([`RecordedOutputs::gone_of`](crate::inputs::RecordedOutputs::gone_of)):
+/// which producers, and the recovery. A Rerun or Retry of this Step widens
+/// to those producers (the rerun planner reads the same record), so the
+/// cause says so.
+fn gone_inputs_reason(gone: &[StepId]) -> String {
+    let names: Vec<String> = gone.iter().map(|s| format!("`{}`", s.0)).collect();
+    if let [one] = names.as_slice() {
+        format!(
+            "the workspace of {one} is gone (its snapshot was deleted), so this Step \
+             would start without it; a Rerun or Retry of this Step runs {one} again first"
+        )
+    } else {
+        let all = names.join(", ");
+        format!(
+            "the workspaces of {all} are gone (their snapshots were deleted), so this \
+             Step would start without them; a Rerun or Retry of this Step runs them \
+             again first"
+        )
     }
 }

@@ -798,6 +798,73 @@ async fn a_success_record_is_write_once_and_an_error_record_is_overwritable() {
     );
 }
 
+/// Write-once holds inside the record transaction too (git-bug 10502a1):
+/// an error POST that passed the 409 read before a success record
+/// committed must not overwrite it. The window between the read and the
+/// transaction is a few queries wide, so the success record is written in
+/// it through the after-gate hook rather than by a scheduled race.
+///
+/// Mutation killed: make the record upsert unconditional again and the
+/// error POST answers 200, replacing the success record.
+#[tokio::test]
+async fn an_error_post_that_raced_a_success_record_gets_409_and_changes_nothing() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let token = h.step_token("rw", "build", "a1");
+    let key = fence_key(&Fence {
+        run: "rw".into(),
+        step: "build".into(),
+        attempt: "a1".into(),
+    });
+    let success_root = "a".repeat(64);
+    {
+        let key_for_hook = key.clone();
+        let record = drain_record_body(&success_root);
+        *AFTER_DRAIN_GATE_HOOK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((
+            key.clone(),
+            Box::new(move |pool: sqlx::PgPool| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO depot_drain_records \
+                             (fence_key, run, step, attempt, version, posted_at, record) \
+                         VALUES ($1, 'rw', 'build', 'a1', 1, \
+                                 EXTRACT(EPOCH FROM now())::bigint, $2)",
+                    )
+                    .bind(&key_for_hook)
+                    .bind(&record)
+                    .execute(&pool)
+                    .await
+                    .expect("hook: commit the racing success record");
+                })
+            }),
+        ));
+    }
+
+    let error_record = serde_json::json!({
+        "root": "", "pruned_root": null, "identity": null,
+        "files": 0, "tree_bytes": 0, "blobs_uploaded": 0, "bytes_uploaded": 0,
+        "have_hits": 0, "ingest_ms": 0, "prune_ms": 0,
+        "error": { "kind": "Ingest", "detail": "the depot hung up" }
+    });
+    let (status, body) = h
+        .call_as(&token, "POST", "/v1/drains", Some(error_record))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "an error POST must not replace a success record: {body}"
+    );
+    let record = h.json("GET", &drains_uri("rw", "build", "a1"), None).await;
+    assert!(
+        record["error"].is_null(),
+        "the stored record is still the success: {record}"
+    );
+    assert_eq!(record["root"], serde_json::json!(success_root));
+}
+
 /// The record read is Browse-gated, and the record survives a Depot
 /// restart — the disk is the truth, because the control plane may not have
 /// consumed it yet when the process dies.

@@ -137,6 +137,92 @@ pub fn workspace_input_steps(
         .collect()
 }
 
+/// The workspace each step of a Run has on record, read once: its output
+/// snapshot root, or that its root is gone (git-bug 12831fc).
+///
+/// A root is gone when the step made a workspace, so it has a content
+/// identity on record, and its root is not: retention's
+/// `forget_workspace_root` clears a dangling root and keeps the identity. A
+/// step with neither made no workspace (a gate, a Step that wrote nothing)
+/// and is not gone. A row from before content identities has no identity
+/// to go by, so its forgotten root reads as "made no workspace".
+///
+/// Launch fails a Step that consumes a gone root, and the rerun planner
+/// widens to the step that made it, both through this one reading.
+pub(crate) struct RecordedOutputs {
+    roots: HashMap<StepId, String>,
+    gone: HashSet<StepId>,
+}
+
+/// One step's entry in [`RecordedOutputs`].
+pub(crate) enum Recorded<'a> {
+    /// The snapshot root it made.
+    Root(&'a str),
+    /// It made a workspace whose root retention forgot.
+    Gone,
+}
+
+impl RecordedOutputs {
+    /// Read the record of every step in `steps`.
+    pub(crate) async fn read(
+        db: &dyn crate::Db,
+        run: &crate::RunId,
+        steps: &[StepRun],
+    ) -> Result<Self, crate::DbError> {
+        let mut roots = HashMap::new();
+        let mut gone = HashSet::new();
+        for s in steps {
+            match db.step_output(run, &s.step).await? {
+                Some(root) => {
+                    roots.insert(s.step.clone(), root);
+                }
+                // `step_output_identity` falls back to the root, which is
+                // NULL here, so `Some` is a recorded identity.
+                None => {
+                    if db.step_output_identity(run, &s.step).await?.is_some() {
+                        gone.insert(s.step.clone());
+                    }
+                }
+            }
+        }
+        Ok(Self { roots, gone })
+    }
+
+    /// The roots a step that consumes `needs` (or its explicit `inputs`)
+    /// gets, and the steps behind them in the same order: [`workspace_inputs`]
+    /// and [`workspace_input_steps`] over this record.
+    pub(crate) fn inputs_of(
+        &self,
+        needs: &[StepId],
+        inputs: Option<&[StepId]>,
+        through: &PassThrough,
+    ) -> (Vec<String>, Vec<StepId>) {
+        (
+            workspace_inputs(needs, inputs, &self.roots, through),
+            workspace_input_steps(needs, inputs, &self.roots, through),
+        )
+    }
+
+    /// What `step` has on record: its root, that its root is gone, or
+    /// nothing (it made no workspace).
+    pub(crate) fn of(&self, step: &StepId) -> Option<Recorded<'_>> {
+        match self.roots.get(step) {
+            Some(root) => Some(Recorded::Root(root)),
+            None if self.gone.contains(step) => Some(Recorded::Gone),
+            None => None,
+        }
+    }
+
+    /// The steps of `consumed` whose root is gone, in `consumed`'s order.
+    pub(crate) fn gone_of(&self, consumed: &[StepId]) -> Vec<StepId> {
+        consumed
+            .iter()
+            .filter(|s| self.gone.contains(*s))
+            .cloned()
+            .collect()
+    }
+}
+
 /// Fold the **cache key** (ADR-0065 s1): sha256 over the project, the Run's
 /// cache `scope` ([`CacheScope`](crate::CacheScope)) and the sorted `(key-file path, blob hash)`
 /// pairs, length-prefixed so no crafted path/hash pair can collide with

@@ -1035,13 +1035,7 @@ pub(crate) async fn github_webhook(
                 .map_err(|_| bad_signature("/webhooks/github"))?;
             None
         }
-        DeliveryApp::Unknown(id) => {
-            tracing::debug!(
-                app = id,
-                "a delivery named a GitHub App this server does not know"
-            );
-            return Err(bad_signature("/webhooks/github"));
-        }
+        DeliveryApp::Unknown(id) => return Err(unknown_app("/webhooks/github", id, &st)),
     };
 
     let payload: serde_json::Value = serde_json::from_slice(body.as_ref())
@@ -1652,6 +1646,38 @@ static BAD_SIGNATURES_UNLOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic
 /// since: the post is unauthenticated, so nothing is stored for it and a
 /// flood of them does not flood the log.
 fn bad_signature(endpoint: &str) -> ApiError {
+    refuse_unverified(|unlogged| {
+        tracing::warn!(
+            endpoint,
+            unlogged_since_last = unlogged,
+            "a webhook delivery's signature did not verify; refused with 401 (a forge with an \
+             old or wrong secret, or a forged post)"
+        )
+    })
+}
+
+/// The answer to a delivery that names a GitHub App this server neither
+/// runs nor has registered: the same bare 401 a bad signature gets, so a
+/// post cannot learn which App ids are registered. The log names the App,
+/// under the same once-a-minute limit (git-bug 1a98a32).
+fn unknown_app(endpoint: &str, app: u64, st: &AppState) -> ApiError {
+    let server_app = st.server_github_app_id;
+    refuse_unverified(|unlogged| {
+        tracing::warn!(
+            endpoint,
+            app,
+            server_app,
+            unlogged_since_last = unlogged,
+            "a webhook delivery named GitHub App {app}, which is not this server's App and \
+             no org registered; refused with 401 (an installation of another App sends its \
+             deliveries here, or a forged post)"
+        )
+    })
+}
+
+/// A 401 for an unverified delivery, with `log` run at most once a minute
+/// and given how many such refusals were not logged since.
+fn refuse_unverified(log: impl FnOnce(u64)) -> ApiError {
     use std::sync::atomic::Ordering;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1662,13 +1688,7 @@ fn bad_signature(endpoint: &str) -> ApiError {
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     {
-        let unlogged = BAD_SIGNATURES_UNLOGGED.swap(0, Ordering::Relaxed);
-        tracing::warn!(
-            endpoint,
-            unlogged_since_last = unlogged,
-            "a webhook delivery's signature did not verify; refused with 401 (a forge with an \
-             old or wrong secret, or a forged post)"
-        );
+        log(BAD_SIGNATURES_UNLOGGED.swap(0, Ordering::Relaxed));
     } else {
         BAD_SIGNATURES_UNLOGGED.fetch_add(1, Ordering::Relaxed);
     }

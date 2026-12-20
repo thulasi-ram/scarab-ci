@@ -300,3 +300,54 @@ async fn a_fork_gate_re_arm_never_hides_an_expired_producer() {
     }
     assert_eq!(of("test").reason, PlanReason::Target);
 }
+
+/// A producer whose root retention forgot (git-bug 12831fc): its content
+/// identity is recorded and its root is not, so launch fails its consumer as
+/// missing inputs. A Rerun of that consumer must run the producer again,
+/// though the oracle holds every root it is asked about: the plan reads the
+/// same record launch does, not only the oracle.
+///
+/// ```text
+///   a → b → c(target)
+/// ```
+///
+/// `b`'s root is forgotten: `b` is a Regenerate root attributed to `c`, the
+/// expired input names no root, and `a` (root live) stays out.
+#[tokio::test]
+async fn a_forgotten_root_widens_the_rerun_to_its_producer() {
+    let db = InMemoryDb::new();
+    let run = RunId("r1".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    step(&db, &run, "a", &[], "root-a").await;
+    step(&db, &run, "b", &["a"], "root-b").await;
+    step(&db, &run, "c", &["b"], "root-c").await;
+    db.forget_workspace_root("root-b").await.unwrap();
+
+    // Every root present, so only the record can widen the plan.
+    let oracle = FixedRoots(
+        ["root-a", "root-b", "root-c"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    );
+    let plan = plan_rerun(&db as &dyn Db, Some(&oracle), &run, &StepId("c".into()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        plan.invalidated,
+        vec![StepId("b".into()), StepId("c".into())],
+        "the producer of the forgotten root re-runs; `a` does not"
+    );
+    assert_eq!(plan.starts_from, vec![StepId("b".into())]);
+    assert_eq!(plan.expired.len(), 1);
+    assert_eq!(plan.expired[0].produced_by, StepId("b".into()));
+    assert_eq!(plan.expired[0].consumer, StepId("c".into()));
+    assert_eq!(
+        plan.expired[0].root, "",
+        "the forgotten root is not on record"
+    );
+    let b = plan.steps.iter().find(|s| s.step.0 == "b").unwrap();
+    assert_eq!(b.reason, PlanReason::Regenerate);
+    assert_eq!(b.because_of, Some(StepId("c".into())));
+}

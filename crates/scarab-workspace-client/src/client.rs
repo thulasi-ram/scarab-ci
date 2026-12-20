@@ -534,8 +534,8 @@ impl WorkspaceClient {
             return Err(Self::status_error(got).await);
         }
         // The streamed body has no length of its own, and the Depot
-        // budgets a blob PUT by its Content-Length (a PUT with none takes
-        // the whole budget), so the size is sent. hyper then writes a
+        // budgets a blob PUT by its Content-Length (a PUT with none is
+        // refused with 411), so the size is sent. hyper then writes a
         // length-delimited body: a stream that ends short fails the PUT
         // ("not eof"), one that runs long is cut at the length and the
         // Depot's hash check refuses it, and `put_timeout` bounds both.

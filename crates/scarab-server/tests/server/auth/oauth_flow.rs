@@ -80,6 +80,13 @@ struct IdToken {
     email_verified: Option<serde_json::Value>,
     /// Sign with the key the JWKS does not publish.
     rogue_signature: bool,
+    /// The JOSE header verbatim, for shapes `jsonwebtoken::Header` cannot
+    /// hold (a non-string custom field, `alg: none`). `None` = an RS256
+    /// header naming the published key.
+    header: Option<serde_json::Value>,
+    /// Claims set (`Some`) or removed (`None`) after the others, for shapes
+    /// the fields above cannot make: no `iss`, a numeric `aud`, an `azp`.
+    claims: Vec<(&'static str, Option<serde_json::Value>)>,
 }
 
 impl Default for IdToken {
@@ -93,6 +100,8 @@ impl Default for IdToken {
             email: None,
             email_verified: None,
             rogue_signature: false,
+            header: None,
+            claims: Vec::new(),
         }
     }
 }
@@ -120,15 +129,42 @@ fn sign_id_token(spec: &IdToken, issuer: &str) -> String {
     if let Some(verified) = &spec.email_verified {
         claims["email_verified"] = verified.clone();
     }
-    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
-    header.kid = Some(k.kid.clone());
+    for (name, value) in &spec.claims {
+        match value {
+            Some(v) => claims[*name] = v.clone(),
+            None => {
+                claims.as_object_mut().unwrap().remove(*name);
+            }
+        }
+    }
     let pem = if spec.rogue_signature {
         &k.rogue_pem
     } else {
         &k.private_pem
     };
     let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
-    jsonwebtoken::encode(&header, &claims, &key).unwrap()
+    let Some(raw) = &spec.header else {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some(k.kid.clone());
+        return jsonwebtoken::encode(&header, &claims, &key).unwrap();
+    };
+    let signing_input = format!(
+        "{}.{}",
+        b64url(raw.to_string().as_bytes()),
+        b64url(claims.to_string().as_bytes())
+    );
+    // An unsigned token (`alg: none`) carries an empty signature segment.
+    let signature = if raw["alg"] == "none" {
+        String::new()
+    } else {
+        jsonwebtoken::crypto::sign(
+            signing_input.as_bytes(),
+            &key,
+            jsonwebtoken::Algorithm::RS256,
+        )
+        .unwrap()
+    };
+    format!("{signing_input}.{signature}")
 }
 
 /// A running stub provider: exchanges the fixed code `good-code`, knows one
@@ -866,6 +902,65 @@ async fn invalid_id_token_fails_login_and_never_falls_back_to_userinfo() {
                 ..Default::default()
             },
         ),
+        (
+            "alg none",
+            IdToken {
+                header: Some(serde_json::json!({"alg": "none", "kid": keys().kid})),
+                ..Default::default()
+            },
+        ),
+        (
+            "alg HS256",
+            IdToken {
+                header: Some(serde_json::json!({"alg": "HS256", "kid": keys().kid})),
+                ..Default::default()
+            },
+        ),
+        (
+            "crit header",
+            IdToken {
+                header: Some(serde_json::json!({
+                    "alg": "RS256", "kid": keys().kid, "crit": ["exp-ext"], "exp-ext": 1,
+                })),
+                ..Default::default()
+            },
+        ),
+        (
+            "no iss",
+            IdToken {
+                claims: vec![("iss", None)],
+                ..Default::default()
+            },
+        ),
+        (
+            "no aud",
+            IdToken {
+                claims: vec![("aud", None)],
+                ..Default::default()
+            },
+        ),
+        (
+            "numeric aud",
+            IdToken {
+                claims: vec![("aud", Some(serde_json::json!(123)))],
+                ..Default::default()
+            },
+        ),
+        (
+            "not yet valid",
+            IdToken {
+                claims: vec![("nbf", Some(serde_json::json!(4_102_444_800_i64)))],
+                ..Default::default()
+            },
+        ),
+        (
+            "forged signature under a header with a non-string custom field",
+            IdToken {
+                header: Some(custom_field_header()),
+                rogue_signature: true,
+                ..Default::default()
+            },
+        ),
     ];
     for (name, spec) in cases {
         let p = provider(Some(spec)).await;
@@ -882,6 +977,61 @@ async fn invalid_id_token_fails_login_and_never_falls_back_to_userinfo() {
             "{name} must not fall back to userinfo"
         );
     }
+}
+
+/// OIDC Core 3.1.3.7: an id_token for several audiences is this client's
+/// only with `azp` naming it, and an `azp` naming another client is refused.
+#[tokio::test]
+async fn a_multi_audience_id_token_needs_azp_naming_this_client() {
+    let token = |azp: Option<&str>| IdToken {
+        claims: vec![
+            ("aud", Some(serde_json::json!(["cid", "other-client"]))),
+            ("azp", azp.map(|a| serde_json::json!(a))),
+        ],
+        ..Default::default()
+    };
+    for (name, spec, want) in [
+        ("no azp", token(None), StatusCode::UNAUTHORIZED),
+        (
+            "another client's azp",
+            token(Some("other-client")),
+            StatusCode::UNAUTHORIZED,
+        ),
+        ("this client's azp", token(Some("cid")), StatusCode::OK),
+    ] {
+        let p = provider(Some(spec)).await;
+        let app = app_for(&p, vec![], true);
+        assert_eq!(api_login(&app, "good-code").await.status(), want, "{name}");
+        assert_eq!(*p.userinfo_hits.lock().unwrap(), 0, "{name}");
+    }
+}
+
+/// A JOSE header with a custom field that is not a string, as some issuers
+/// send. jsonwebtoken 10's `decode_header` refuses it.
+fn custom_field_header() -> serde_json::Value {
+    serde_json::json!({
+        "alg": "RS256",
+        "kid": keys().kid,
+        "typ": "JWT",
+        "x-custom": {"a": 1},
+    })
+}
+
+/// A header field the check does not read, of any JSON type, does not fail
+/// an otherwise valid id_token.
+#[tokio::test]
+async fn an_id_token_header_with_a_non_string_custom_field_verifies() {
+    let p = provider(Some(IdToken {
+        header: Some(custom_field_header()),
+        ..Default::default()
+    }))
+    .await;
+    let app = app_for(&p, vec![], true);
+
+    let resp = api_login(&app, "good-code").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["handle"], "8f3c-opaque-uuid");
+    assert_eq!(*p.userinfo_hits.lock().unwrap(), 0);
 }
 
 /// The nonce binds the id_token to THIS authorize request. The browser flow

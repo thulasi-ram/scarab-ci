@@ -445,20 +445,12 @@ pub(super) async fn post_drain(
     };
 
     // Write-once for success: a stale retry must never overwrite a newer good
-    // record. Checked before the (possibly expensive) closure walk.
+    // record. Checked before the (possibly expensive) closure walk; the
+    // record upsert below enforces it again inside the transaction, for a
+    // POST that raced past this read.
     if let Some(existing) = read_drain_record(&state, &fence).await? {
         if existing.record.error.is_none() {
-            tracing::warn!(
-                run = %fence.run,
-                step = %fence.step,
-                attempt = %fence.attempt,
-                "workspace service: 409 — a success drain record already exists for this fence"
-            );
-            return Ok((
-                StatusCode::CONFLICT,
-                "a success drain record already exists for this fence",
-            )
-                .into_response());
+            return Ok(success_record_exists_409(&fence));
         }
     }
 
@@ -694,14 +686,26 @@ pub(super) async fn post_drain(
         // and pins nothing.
         record_borrow_edges(&mut tx, &key, &stored.run, &closure_tagged, now).await?;
     }
-    sqlx::query(
+    // Write-once, atomically (git-bug 10502a1): the upsert overwrites only an
+    // ERROR record. A POST that passed the 409 read above before another
+    // POST's success record committed affects no row here, and is rolled
+    // back and answered 409 like the read would have: an error record must
+    // not replace a success record (the control plane would re-drive a
+    // finished drain, and seal-time staging would again stage rows no record
+    // will commit), and a second success record must not replace the first.
+    // The rollback also undoes this transaction's commit flip and borrow
+    // edges; the flip changed nothing that matters, because every row staged
+    // before the first record's flip was flipped by it, and every later
+    // staging is refused.
+    let persisted = sqlx::query(
         "INSERT INTO depot_drain_records \
              (fence_key, run, step, attempt, version, posted_at, record) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) \
          ON CONFLICT (fence_key) DO UPDATE SET \
              run = EXCLUDED.run, step = EXCLUDED.step, attempt = EXCLUDED.attempt, \
              version = EXCLUDED.version, posted_at = EXCLUDED.posted_at, \
-             record = EXCLUDED.record",
+             record = EXCLUDED.record \
+         WHERE depot_drain_records.record->>'error' IS NOT NULL",
     )
     .bind(&key)
     .bind(&stored.run)
@@ -712,7 +716,13 @@ pub(super) async fn post_drain(
     .bind(&record_json)
     .execute(&mut *tx)
     .await
-    .map_err(|e| fence_rows_error("persist drain record", e))?;
+    .map_err(|e| fence_rows_error("persist drain record", e))?
+    .rows_affected();
+    if persisted == 0 {
+        // The answer is known; a dropped transaction rolls back anyway.
+        let _ = tx.rollback().await;
+        return Ok(success_record_exists_409(&fence));
+    }
     tx.commit()
         .await
         .map_err(|e| fence_rows_error("commit drain transaction", e))?;
@@ -737,6 +747,23 @@ pub(super) async fn post_drain(
         "drain record deposited (git-bug 212bb13)"
     );
     Ok(StatusCode::OK.into_response())
+}
+
+/// The `409` for a POST to a fence that already has a success record. The
+/// client reads it as "already posted", which is true: the fence's drain is
+/// recorded.
+fn success_record_exists_409(fence: &Fence) -> Response {
+    tracing::warn!(
+        run = %fence.run,
+        step = %fence.step,
+        attempt = %fence.attempt,
+        "workspace service: 409 — a success drain record already exists for this fence"
+    );
+    (
+        StatusCode::CONFLICT,
+        "a success drain record already exists for this fence",
+    )
+        .into_response()
 }
 
 /// `GET /v1/drains/{fence_key}` — the control plane reads a fence's drain

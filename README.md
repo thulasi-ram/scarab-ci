@@ -278,7 +278,7 @@ Pushes to `main` and `v*` tags ignore both.
 | Label | Effect |
 |---|---|
 | none | `ci` runs the workspace suite and the other jobs its path filters select; `image` builds the images whose inputs changed. No cluster job runs. |
-| `ci:skip` | Every job in `ci`, `e2e` and `image` skips without starting a runner. Adding it cancels a run in progress. Removing it starts a run. |
+| `ci:skip` | Every job in `ci`, `e2e` and `image` skips without starting a runner. A `ci` or `image` run already in progress finishes. Removing it starts a run. |
 | `ci:full` | `ci` and `image` ignore the path filters and run every job, and `e2e` runs `just test e2e` (every live suite on a kind cluster; it makes network calls through a cloudflared quick tunnel). Adding it starts a run. |
 
 `ci:skip` wins when both are set. A PR with `ci:skip` never passes
@@ -296,8 +296,19 @@ For a stack of PRs, where only the tip's run matters:
    once the tip is green, then remove `ci:skip` from the bottom PR and merge it.
 
 A change to any other label also starts a run, because GitHub cannot filter
-triggers by label name. In that run every job skips, it does not cancel a run
-in progress, and `just pr` ignores it when the commit has a real run.
+triggers by label name. In `ci` that run does what a push does: the path
+filters decide, or `ci:full` if the PR has it; the same holds in `image`. The
+`Main` ruleset requires the `changes` job, which both workflows have, reads
+only the latest run of each on the head commit, and counts a skipped job as
+passing, so a run that skipped would hide a failed run before it. In `e2e`
+every job skips; it is not in the ruleset, and `just pr` ignores a skipped run
+when the commit has a real one. `ci:skip` is the one deliberate override:
+labelling needs triage access, and `just pr` refuses a PR that has it.
+
+A run that a label change starts in `ci` or `image` never cancels another run
+and is never cancelled: it is on the same commit as the run in progress, and
+the `Main` ruleset blocks a merge when the latest run on the head commit was
+cancelled. A push to the PR still cancels the run for the commit it replaced.
 
 ## License
 

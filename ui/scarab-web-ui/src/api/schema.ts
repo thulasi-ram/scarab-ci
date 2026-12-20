@@ -334,6 +334,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/connections/{id}/installation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ask GitHub whether the App a connection mints with reaches the connection's installation
+         * @description A live GitHub call, except that an answer younger than a minute for the
+         *     same App and installation is returned again. A failed call is `unknown`,
+         *     not `not_found`, and its `detail` is a fixed sentence; the error text is
+         *     in the server log.
+         */
+        get: operations["connection_installation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/connections/{id}/org": {
         parameters: {
             query?: never;
@@ -4342,6 +4365,7 @@ export interface components {
              */
             github_app_id?: number | null;
             id: string;
+            installation_check?: null | components["schemas"]["ConnectionInstallationDto"];
             /**
              * Format: int64
              * @description The GitHub App installation this connection is (`github-install-<n>`);
@@ -4387,6 +4411,40 @@ export interface components {
             supports_resync: boolean;
             /** @description The forge's own web host, for deep links out of the UI. */
             web_url: string;
+        };
+        /**
+         * @description Whether the GitHub App a connection mints with reaches the installation
+         *     the connection names, as GitHub answered (git-bug 1a98a32).
+         */
+        ConnectionInstallationDto: {
+            /**
+             * Format: int64
+             * @description The App asked: the one the connection mints with.
+             */
+            app_id: number;
+            /**
+             * Format: int64
+             * @description When GitHub was asked (unix ms).
+             */
+            checked_at: number;
+            /**
+             * @description Why the status is `unknown`, as a fixed sentence per kind of failure
+             *     (the private key could not be read, GitHub answered with a status,
+             *     GitHub did not answer). The full error is in the server log.
+             */
+            detail?: string | null;
+            /** Format: int64 */
+            installation_id: number;
+            /** @description The App is the server's own, not one the org registered. */
+            server_app: boolean;
+            /**
+             * @description `reachable`: GitHub lists the installation as the App's.
+             *     `not_found`: GitHub answers 404 to the App, so the installation is
+             *     another App's (or was removed) and every token request for this
+             *     connection fails. `unknown`: GitHub could not be asked, or answered
+             *     with another error; `detail` says why.
+             */
+            status: string;
         };
         /** @description `PUT /v1/connections/{id}/org` result. */
         ConnectionOrgDto: {
@@ -5020,7 +5078,10 @@ export interface components {
             consumer: string;
             /** @description The upstream step that produced the missing snapshot. */
             produced_by: string;
-            /** @description The CAS merkle root the store no longer holds. */
+            /**
+             * @description The CAS merkle root the store no longer holds. Empty when the Run
+             *     no longer records the root either: the snapshot was deleted with it.
+             */
             root: string;
         };
         /**
@@ -10132,6 +10193,49 @@ export interface operations {
             };
             /** @description GitHub could not be asked */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    connection_installation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description connection id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionInstallationDto"];
+                };
+            };
+            /** @description not a GitHub App installation connection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description requires Administer on the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such connection, or no registry wired */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17937,6 +18041,20 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the artifact store could not be read now, or this server is sending as many files as it allows (with `Retry-After`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     cancel_run: {
@@ -19110,6 +19228,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description the workspace store could not be read now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     get_workspace_file: {
@@ -19140,6 +19265,20 @@ export interface operations {
             };
             /** @description no such file or browse disabled */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the workspace store could not be read now, or this server is sending as many files as it allows (with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

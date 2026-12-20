@@ -21,12 +21,18 @@
     "@fontsource-variable/geist": "^5.2.9",
     "@fontsource/jetbrains-mono": "^5.2.8",
     "@fontsource/space-grotesk": "^5.2.10",
-    "astro": "^7.0.2",
+    "astro": "^7.4.14",
     "lucode-starlight": "^0.1.6",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.6",
     "starlight-openapi": "^0.26.0"
   },
   "devDependencies": {
     "lucide": "^1.24.0"
+  },
+  "//overrides": "httpsnippet 3.0.10 (via starlight-openapi, the newest release) pins form-data 4.0.4, which has CVE-2026-12143 (high); 4.0.6 fixes it. Drop the override once httpsnippet takes form-data >= 4.0.6.",
+  "overrides": {
+    "httpsnippet": {
+      "form-data": "^4.0.6"
+    }
   }
 }

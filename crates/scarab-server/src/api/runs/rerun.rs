@@ -366,7 +366,8 @@ pub struct ExpiredInputDto {
     pub consumer: String,
     /// The upstream step that produced the missing snapshot.
     pub produced_by: String,
-    /// The CAS merkle root the store no longer holds.
+    /// The CAS merkle root the store no longer holds. Empty when the Run
+    /// no longer records the root either: the snapshot was deleted with it.
     pub root: String,
 }
 

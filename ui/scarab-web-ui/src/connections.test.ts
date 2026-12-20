@@ -6,6 +6,7 @@ import {
   connectionHref,
   enabledReposLabel,
   forgeName,
+  installationLine,
   lastDeliveryNote,
   newOrgNameProblem,
   orgNameProblem,
@@ -113,6 +114,21 @@ describe("a connection's list row", () => {
       ["managed by configuration", "muted"],
     ]);
     expect(chips[1]!.title).toContain("GitHub");
+  });
+
+  it("tells an installation of another App from a check that could not ask GitHub", () => {
+    const check = { installation_id: 157109213, app_id: 6093020, server_app: true };
+    const notFound = { ...check, status: "not_found" };
+    const failed = { ...check, status: "unknown", detail: "GitHub's answer is not known: timed out" };
+    expect(connectionChips({ ...healthy, installation_check: notFound }).map((c) => [c.label, c.tone])).toEqual([
+      ["installation unreachable", "danger"],
+    ]);
+    expect(installationLine(notFound)).toContain("another GitHub App");
+    expect(connectionChips({ ...healthy, installation_check: failed }).map((c) => [c.label, c.tone])).toEqual([
+      ["installation check failed", "muted"],
+    ]);
+    expect(installationLine(failed)).not.toContain("another GitHub App");
+    expect(connectionChips({ ...healthy, installation_check: { ...check, status: "reachable" } })).toEqual([]);
   });
 
   it("says whose deliveries the last delivery counts", () => {

@@ -79,6 +79,12 @@ upgrade:
   (`a`, `# c`, `b`) keeps only `a`.
 - Error messages change wording. They still name the field and the line, as in
   `steps[0].env: unexpected event: expected sequence start at line 8, column 10`.
+- The Data Depot answers 411 Length Required to a blob PUT that has no `Content-Length`.
+  `scarab-wsfetch` has sent the length on every blob PUT since 0.25.0, and the chart runs the
+  wsfetch image with the server's own tag unless `workspace.fetcherImage` is set. A Step that
+  still runs an older wsfetch fails its drain, so upgrade from 0.25.x, or let the Runs in flight
+  finish before you upgrade from an older release. If you pin `workspace.fetcherImage`, pin
+  0.25.0 or later (git-bug 2edc898).
 
 ### Security
 
@@ -86,6 +92,56 @@ upgrade:
   release). It parsed every Pipeline, library and Policy file, which repositories and org
   admins write. Its `deny.toml` exception is removed. The Policy reader's check for anchors,
   tags, directives and nesting now walks serde-saphyr's parser events, in safe Rust.
+- Scarab uses aws-lc-rs for TLS and for cloud identity certificates, in place of ring: rustls
+  0.23.49 deprecates its ring provider, which has no post-quantum key exchange. The database
+  connection, the Kubernetes client and every HTTPS call install the aws-lc-rs provider. ring
+  stays only in the passkey verifier (git-bug a5f2d1b).
+- The docs site moves to astro 7.4.14 and sharp 0.35.6, which fix GHSA-26w7-cxv4-gfx2 (astro),
+  CVE-2026-140097 (vite) and the high-severity advisories Trivy reported in its lockfile.
+- The web UI moves to solid-js 1.9.20, which takes seroval 1.6.12 and fixes CVE-2026-104846.
+
+### Bug Fixes
+
+- A Step whose need's workspace snapshot was deleted mid-Run (by retention) no longer starts
+  with an empty `/workspace`. It fails before launch as missing inputs. A Rerun or Retry of that
+  Step now also runs the Step that made the deleted workspace again, and the rerun preview lists
+  it as regenerated (git-bug 12831fc).
+- Artifact downloads, the workspace listing and workspace file reads answer 503 when Scarab
+  cannot read its storage (S3 or the Data Depot). They answered 404, so an outage looked like a
+  missing file (git-bug 16d3986).
+- An artifact or workspace file download now waits 5 minutes for a client that stops reading,
+  up from 60 seconds, so a paused browser download can pick up again. Downloads still do not
+  support `Range`. See
+  [Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#downloading-artifacts-and-workspace-files)
+  (git-bug b2ce2d6).
+- Artifact and workspace file downloads take a download slot, as a Run's file input downloads
+  do: up to 16 at once per person and 128 per server replica. Past that, a download gets 429 or
+  503 with `Retry-After`. A download that reads less than 64 KiB in a 5-minute stretch is
+  ended. See
+  [Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#downloading-artifacts-and-workspace-files)
+  (git-bug b2ce2d6).
+- An OIDC sign-in whose `id_token` header carries a custom field that is not a string (an
+  object, a number) works again. jsonwebtoken 10 refused such a header. Scarab now reads only
+  `alg`, `kid` and `crit` from the header and still checks the RS256 signature, `exp`, `nbf`
+  and the nonce; `alg: none`, any other algorithm and a `crit` header are refused
+  (git-bug 1b4f16f).
+- An OIDC `id_token` with no `iss` or no `aud`, or an `aud` that is not text, is refused; a
+  missing claim used to go unchecked. A token for several audiences must name this client in
+  `azp`, and keys the issuer marks for encryption or for another algorithm are not used to
+  verify it (git-bug 1b4f16f).
+- A GitHub connection's page now asks GitHub whether the App the connection mints with reaches
+  its installation, under Credential. Before, the page said the credential resolves while every
+  token request failed because the installation belonged to another GitHub App. A failed call to
+  GitHub says the check could not run; only GitHub's 404 says the installation is not the App's.
+  The Connections list shows the last answer as a State tag (`installation unreachable`,
+  `installation check failed`) without calling GitHub. The page reuses an answer younger than a
+  minute. New endpoint: `GET /v1/connections/{id}/installation` (git-bug 1a98a32).
+- A GitHub delivery that names an App the server neither runs nor has registered now logs that
+  App's id, instead of the log line for a bad signature. The answer is still a bare 401
+  (git-bug 1a98a32).
+- A workspace drain that ran again after its first run had posted its record no longer leaves
+  an uncommitted pack in the Data Depot's index. The Depot deletes such a pack right away
+  (git-bug 10502a1).
 
 ### Dependency
 
@@ -97,6 +153,19 @@ upgrade:
   secrets). `serde_path_to_error`, already in the tree through axum, puts the field path in
   error messages. ADR-0031 lists the pure crates' dependencies as having no clock and no random
   numbers; serde-saphyr seeds an `ahash` random state for its key sets. No result depends on it.
+
+### Misc
+
+- CI actions are on their current major versions (checkout 7, setup-node 7, paths-filter 4,
+  upload-pages-artifact 5, deploy-pages 5, build-push-action 7, setup-helm 5).
+- A label change on a pull request no longer cancels a `ci` or `image` run, so the `Main`
+  ruleset no longer blocks a merge on a cancelled `changes` check. Adding `ci:skip` lets a run
+  in progress finish. A change to a label other than `ci:skip` or `ci:full` runs the `ci` and
+  `image` jobs the path filters select, as a push does, instead of skipping them, so the latest
+  run on a commit never reports green over a failed one. `just pr` requires `image/changes`,
+  which the ruleset already matched (git-bug 408e931).
+- main's push run skips its jobs only on a validated-tree record from a pull request run of
+  this repository; a fork's run can no longer provide one (git-bug 408e931).
 
 ## [0.25.0] - 2026-12-20
 

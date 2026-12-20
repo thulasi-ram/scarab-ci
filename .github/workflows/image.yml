@@ -48,9 +48,12 @@ env:
   REGISTRY: ghcr.io
 
 # One build per ref; a newer push supersedes an in-flight one. A run started by
-# a change to any other label gets a group of its own and cancels nothing.
+# a label change gets a group of its own, so it cancels nothing and nothing
+# cancels it: it is on the same commit as the run it would cancel, and a
+# cancelled run left as the commit's latest blocks the merge (see ci.yml's
+# concurrency note, git-bug 408e931).
 concurrency:
-  group: image-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full' && format('-label-{0}', github.run_id) || '' }}
+  group: image-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -79,16 +82,21 @@ jobs:
   # can never be papered over by a stale image. Tags and dispatches always
   # build every image.
   #
-  # On a PR with the ci:skip label, or one started by another label's change,
-  # this job skips with no runner started, and every job below skips with it.
+  # On a PR with the ci:skip label this job skips with no runner started, and
+  # every job below skips with it.
+  #
+  # THE MAIN RULESET MATCHES THIS JOB TOO. It requires a GitHub Actions check
+  # named `changes`, and a name matches in every workflow, so this job counts
+  # as well as ci.yml's (git-bug 408e931: on #340 a cancelled image run had to
+  # be re-run as well). The ruleset reads only the latest image run on the head
+  # commit and counts a skipped job as passing, so a run started by another
+  # label's change does what a push does: the path filters decide which images
+  # build (or ci:full builds all), and every image run on the commit reaches
+  # the same verdict. Renaming this job would take it out of the ruleset.
   changes:
     if: >-
-      github.event_name != 'pull_request' || (
-        !contains(github.event.pull_request.labels.*.name, 'ci:skip') && !(
-          (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
-          github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full'
-        )
-      )
+      github.event_name != 'pull_request' ||
+      !contains(github.event.pull_request.labels.*.name, 'ci:skip')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -102,7 +110,7 @@ jobs:
       retag_from: ${{ steps.select.outputs.retag_from }}
       chart: ${{ steps.filter.outputs.chart == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The main-push diff below compares against `github.event.before`.
           fetch-depth: 0
@@ -162,7 +170,7 @@ jobs:
           fi
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
 
-      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         if: github.event_name == 'pull_request' || steps.prev.outputs.ok == 'true'
         with:
@@ -241,7 +249,7 @@ jobs:
         # pull — so an arm-only break surfaces on the merge, not in a deploy.
         platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux/amd64"]' || '["linux/amd64","linux/arm64"]') }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -283,7 +291,7 @@ jobs:
       # PR => build-only (validate). push/tag => push by digest (tags come later).
       - name: Build ${{ matrix.image }} (${{ matrix.platform }})
         id: build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ steps.target.outputs.context }}
           file: ${{ steps.target.outputs.dockerfile }}
@@ -410,11 +418,11 @@ jobs:
     env:
       CHART_DIR: deploy/helm/scarab
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.16.4
 

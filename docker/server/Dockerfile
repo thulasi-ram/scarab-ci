@@ -4,14 +4,16 @@
 #
 # Multi-stage: a full Rust toolchain builds the release binary, then a slim
 # Debian runtime carries only the binary + CA certs. Everything is rustls
-# (tls-rustls-ring / reqwest rustls), so no OpenSSL runtime dependency — the
+# (sqlx tls-rustls-aws-lc-rs / reqwest rustls), so no OpenSSL runtime dependency — the
 # binary needs nothing but libc and CA roots for outbound TLS.
 
 # --- builder ---------------------------------------------------------------
 FROM rust:1-bookworm AS chef
 
-# ring (via rustls) compiles C; the bookworm base ships gcc, but install the
-# essentials explicitly so the build never silently depends on base contents.
+# aws-lc-sys (rustls, jsonwebtoken, rcgen) and ring (scarab-webauthn) compile
+# C; the bookworm base ships gcc, and aws-lc-sys's default build needs no
+# cmake. Install the essentials explicitly so the build never silently
+# depends on base contents.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         pkg-config \
     && rm -rf /var/lib/apt/lists/*
