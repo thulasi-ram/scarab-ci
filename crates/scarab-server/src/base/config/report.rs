@@ -21,9 +21,10 @@ impl Config {
         }
         if !self.oauth_plain_http.is_empty() {
             warnings.push(format!(
-                "⚠ PLAIN-HTTP LOGIN — login provider(s) {} have an http:// endpoint off \
-                 loopback: the client secret and people's tokens cross the network \
-                 unencrypted (SCARAB_OAUTH_ALLOW_HTTP=1)",
+                "⚠ PLAIN-HTTP LOGIN — login provider(s) {} have an http:// URL off loopback: \
+                 what sign-in sends through it (the client secret, the authorization code or \
+                 people's access tokens) crosses the network unencrypted \
+                 (SCARAB_OAUTH_ALLOW_HTTP=1)",
                 self.oauth_plain_http.join(", ")
             ));
         }
@@ -240,7 +241,7 @@ impl Config {
                         "OAuth/OIDC login enabled — {} ({} owner(s), ADR-0049/0069)",
                         providers
                             .iter()
-                            .map(|o| format!("{}={}", o.provider_id, o.authorize_url))
+                            .map(|o| o.provider_id.as_str())
                             .collect::<Vec<_>>()
                             .join(", "),
                         providers[0].owners.len(),
