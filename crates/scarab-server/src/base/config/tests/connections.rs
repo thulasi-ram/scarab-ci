@@ -658,8 +658,15 @@ connections:
       file: /nope/token
 "#,
     )]);
-    let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap_err();
-    assert!(err.to_string().contains("/nope/token"), "{err}");
+    let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), env)
+        .unwrap_err()
+        .to_string();
+    // The error names the entry and the problem, never the path.
+    assert!(
+        err.contains("connection 1: cannot read credential file"),
+        "{err}"
+    );
+    assert!(!err.contains("/nope/token"), "{err}");
 
     std::fs::remove_dir_all(&dir).ok();
 }
