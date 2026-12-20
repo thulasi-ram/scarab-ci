@@ -110,6 +110,18 @@ fn a_condition_compiles_is_stored_beside_its_gate_and_decides_from_upstream_valu
     assert!(!low.approved);
     assert_eq!(low.reason, None);
 
+    // A need that did not run, skipped by its `when:`: waits, and says so.
+    let skipped = decide(
+        gate,
+        json!({}),
+        json!({ "coverage": "skipped", "trivy": "succeeded" }),
+    );
+    assert!(!skipped.approved);
+    assert_eq!(
+        skipped.reason.as_deref(),
+        Some("`coverage` is skipped, not succeeded")
+    );
+
     // A Result the Step did not publish: waits, and says which.
     let missing = decide(
         gate,
@@ -1295,6 +1307,8 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
         };
         for ok in [
             "size(outputs.plan.filter(i, has(i.results.changes) && i.results.changes > 0)) == 0",
+            // A map literal holding a condition over the list.
+            "{'ok': outputs.plan.all(i, i.status == 'succeeded')}['ok']",
             "outputs.plan.filter(i, i.matrix.phase == 'app').all(j, j.results.changes == 0)",
             "size(outputs.plan) == 2 && outputs.plan.exists(i, i.matrix.phase == 'app')",
         ] {
@@ -1327,6 +1341,27 @@ fn an_approve_when_reads_a_list_only_in_the_allowed_forms() {
                 declared,
                 "[outputs.plan].all(l, size(l) > 0)",
                 "uses the list `outputs.plan` whole",
+            ),
+            (
+                declared,
+                "outputs.plan.exists(i, size(i) > 2)",
+                "uses the entry `i` of `outputs.plan` whole",
+            ),
+            // A two-variable macro over the list binds a leg's place.
+            (
+                declared,
+                "outputs.plan.all(n, i, i.status == 'succeeded')",
+                "uses the list `outputs.plan` whole",
+            ),
+            (
+                declared,
+                "size(outputs) > 0 && outputs.plan.all(i, i.status == 'succeeded')",
+                "reads `outputs` whole; name the Step you read, `outputs.<id>`",
+            ),
+            (
+                declared,
+                "outputs['pl' + 'an'].all(i, i.status == 'succeeded')",
+                "reads `outputs` with a computed name; name the Step you read",
             ),
             (
                 "",

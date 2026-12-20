@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use ::cel::common::ast::{operators, EntryExpr, Expr, IdedExpr, LiteralValue};
+use ::cel::common::ast::{operators, EntryExpr, Expr, IdedExpr, LiteralValue, MapExpr, StructExpr};
 
 use crate::cel::{eval_node_bools, member_of, read_walk, with_ast};
 use crate::PipelineError;
@@ -784,10 +784,11 @@ pub(crate) fn empty_filter_at_run(expr: &str, ctx: &serde_json::Value) -> Option
         ("run.steps", ctx.get("run").and_then(|run| run.get("steps"))),
     ];
     for (prefix, map) in lists {
-        let Some(map) = map.and_then(serde_json::Value::as_object) else {
-            continue;
-        };
-        for (name, list) in map {
+        for (name, list) in map
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flatten()
+        {
             // A list of legs holds a `matrix` in each entry; a plain need's
             // Results are an object.
             let Some(entries) = list.as_array() else {
@@ -1216,16 +1217,12 @@ fn outside_walk(
             outside_walk(&c.accu_init, bound, out);
             let mut inner = bound.clone();
             inner.insert(c.accu_var.clone(), MacroVar::Other);
-            let var = match (&c.iter_var2, list_range(&c.iter_range)) {
-                (None, Some(list)) => MacroVar::Entry {
-                    list,
-                    filter: filter_condition(c).is_some(),
-                },
-                _ => MacroVar::Other,
-            };
-            inner.insert(c.iter_var.clone(), var);
-            if let Some(v) = &c.iter_var2 {
-                inner.insert(v.clone(), MacroVar::Other);
+            inner.insert(c.iter_var.clone(), MacroVar::Other);
+            // Over a list, a two-variable macro binds the index first.
+            let entry = c.iter_var2.as_ref().unwrap_or(&c.iter_var);
+            if let Some(list) = list_range(&c.iter_range) {
+                let filter = filter_condition(c).is_some();
+                inner.insert(entry.clone(), MacroVar::Entry { list, filter });
             }
             for part in [&c.loop_cond, &c.loop_step, &c.result] {
                 outside_walk(part, &inner, out);
@@ -1255,20 +1252,10 @@ fn outside_walk(
         }
         Expr::Select(s) => outside_walk(&s.operand, bound, out),
         Expr::List(l) => l.elements.iter().for_each(|x| outside_walk(x, bound, out)),
-        Expr::Map(m) => m.entries.iter().for_each(|x| match &x.expr {
-            EntryExpr::StructField(f) => outside_walk(&f.value, bound, out),
-            EntryExpr::MapEntry(m) => {
-                outside_walk(&m.key, bound, out);
-                outside_walk(&m.value, bound, out);
-            }
-        }),
-        Expr::Struct(st) => st.entries.iter().for_each(|x| match &x.expr {
-            EntryExpr::StructField(f) => outside_walk(&f.value, bound, out),
-            EntryExpr::MapEntry(m) => {
-                outside_walk(&m.key, bound, out);
-                outside_walk(&m.value, bound, out);
-            }
-        }),
+        Expr::Map(MapExpr { entries }) | Expr::Struct(StructExpr { entries, .. }) => entries
+            .iter()
+            .flat_map(|x| entry_parts(&x.expr))
+            .for_each(|p| outside_walk(p, bound, out)),
         Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
     }
 }
@@ -1301,10 +1288,8 @@ fn reads_outside(e: &IdedExpr, bound: &BTreeMap<String, MacroVar>) -> bool {
         Expr::Select(s) => reads_outside(&s.operand, bound),
         Expr::Comprehension(c) => {
             let mut inner = bound.clone();
-            for v in [Some(&c.accu_var), Some(&c.iter_var), c.iter_var2.as_ref()]
-                .into_iter()
-                .flatten()
-            {
+            let vars = [Some(&c.accu_var), Some(&c.iter_var), c.iter_var2.as_ref()];
+            for v in vars.into_iter().flatten() {
                 inner.insert(v.clone(), MacroVar::Other);
             }
             // A list of legs it ranges over is not read from outside them.
@@ -1322,19 +1307,19 @@ fn reads_outside(e: &IdedExpr, bound: &BTreeMap<String, MacroVar>) -> bool {
             .chain(&c.args)
             .any(|x| reads_outside(x, bound)),
         Expr::List(l) => l.elements.iter().any(|x| reads_outside(x, bound)),
-        Expr::Map(m) => m.entries.iter().any(|x| match &x.expr {
-            EntryExpr::StructField(f) => reads_outside(&f.value, bound),
-            EntryExpr::MapEntry(m) => {
-                reads_outside(&m.key, bound) || reads_outside(&m.value, bound)
-            }
-        }),
-        Expr::Struct(st) => st.entries.iter().any(|x| match &x.expr {
-            EntryExpr::StructField(f) => reads_outside(&f.value, bound),
-            EntryExpr::MapEntry(m) => {
-                reads_outside(&m.key, bound) || reads_outside(&m.value, bound)
-            }
-        }),
+        Expr::Map(MapExpr { entries }) | Expr::Struct(StructExpr { entries, .. }) => entries
+            .iter()
+            .flat_map(|x| entry_parts(&x.expr))
+            .any(|p| reads_outside(p, bound)),
         Expr::Literal(_) | Expr::Unspecified => false,
+    }
+}
+
+/// The expressions an entry of a map or message literal holds.
+fn entry_parts(e: &EntryExpr) -> Vec<&IdedExpr> {
+    match e {
+        EntryExpr::StructField(f) => vec![&f.value],
+        EntryExpr::MapEntry(m) => vec![&m.key, &m.value],
     }
 }
 

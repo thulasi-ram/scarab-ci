@@ -472,6 +472,24 @@ fn a_filter_on_coordinates_must_keep_a_leg() {
         )),
         "{e:?}"
     );
+    // Nor with any other literal that is not text.
+    for (literal, kind, hint) in [
+        ("true", "a bool", "quote the value"),
+        ("null", "null", "quote the value"),
+        ("b'base'", "bytes", "quote the value"),
+        (
+            "{'base': 1}",
+            "a map",
+            "to test several values, write `in [...]`",
+        ),
+    ] {
+        let e = errors(&gate(&over(&format!("i.matrix.phase == {literal}"))));
+        let want = format!(
+            "compares `i.matrix.phase` of `run.steps.plan` with {kind}; matrix coordinates are \
+             text, so they are never equal: {hint}"
+        );
+        assert!(e.iter().any(|d| d.contains(&want)), "{literal}: {e:?}");
+    }
     // In a `skip_when` and in a template.
     for step in [
         format!(
@@ -495,6 +513,12 @@ fn a_filter_on_coordinates_must_keep_a_leg() {
             "env=dev,phase=base, env=dev,phase=app, env=prod,phase=base",
         ),
         ("{ dimensions: { phase: [base] } }", "i.matrix.phase != 'base'", "phase=base"),
+        // A message lists at most eight legs.
+        (
+            "{ dimensions: { phase: [a, b, c, d, e, f, g, h, i] } }",
+            "i.matrix.phase == 'a' && i.matrix.phase == 'b'",
+            "phase=a, phase=b, phase=c, phase=d, phase=e, phase=f, phase=g, phase=h, and 1 more",
+        ),
     ] {
         let e = errors(&format!(
             "steps:\n  - {{ id: plan, image: busybox, matrix: {matrix} }}\n  - {{ id: s, needs: [plan], gate: {{ kind: manual, approve_when: \"{}\" }} }}\n",
@@ -591,10 +615,13 @@ fn a_filter_on_a_run_value_that_keeps_no_leg_neither_approves_nor_skips() {
         let d = approve("hed");
         assert!(!d.approved, "{condition}: {d:?}");
         assert_eq!(d.reason.as_deref(), Some(not_met), "{condition}");
-        match skip("hed") {
+        let skipped = skip("hed");
+        match &skipped {
             SkipDecision::NoSkip { reason, .. } => assert_eq!(reason, not_met, "{condition}"),
             other => panic!("{condition}: {other:?}"),
         }
+        // The values it read are kept, for the Run's record.
+        assert!(skipped.values().contains_key("outputs.plan"), "{condition}");
         // A leg the filter keeps decides as it reads.
         assert!(approve("base").approved, "{condition}");
         assert!(skip("base").skips(), "{condition}");
@@ -604,22 +631,42 @@ fn a_filter_on_a_run_value_that_keeps_no_leg_neither_approves_nor_skips() {
     }
 }
 
+/// The message for a coordinate `<var>.matrix.<name>` of `path`, compared
+/// in `step` with a value that is not a literal outside a `filter`.
+fn outside_filter(step: &str, coordinate: &str, path: &str) -> String {
+    format!(
+        "step `{step}`: compares `{coordinate}` of `{path}` with a value that is not a literal, \
+         outside a `filter`; compare a matrix coordinate with a non-literal value inside \
+         `filter(...)`; a leg it drops is then not counted"
+    )
+}
+
 /// A coordinate compared with a value that is not a literal, an input or
 /// another Step's Result, in `all`, `exists`, `exists_one` or `map` over
 /// the legs, is refused in `approve_when` and `skip_when`: when the value
-/// matches no leg, `all` holds whatever the legs did. Inside `filter(...)`
-/// it compiles, and the Run decides a filter that keeps no leg.
+/// matches no leg, `all` holds whatever the legs did. However the
+/// comparison is reached: a two-variable macro, `run.steps`, a value built
+/// by another macro, a map literal, `in` a list-valued Result. Inside
+/// `filter(...)` it compiles, and the Run decides a filter that keeps no
+/// leg; so do a literal and another leg's coordinate.
 #[test]
 fn a_coordinate_compared_with_a_run_value_outside_a_filter_is_refused() {
     let pipeline = |condition: &str| {
         format!(
             "interface:\n  inputs:\n    - {{ name: phase, type: string }}\n{}",
             plan_then(&format!(
-                "{{ id: choose, image: busybox, results: [phase] }}\n  \
+                "{{ id: choose, image: busybox, results: [phase, phases] }}\n  \
                  - {{ id: approve, needs: [plan, choose], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n  \
                  - {{ id: apply, needs: [plan, choose], image: busybox, skip_when: \"{condition}\" }}"
             ))
         )
+    };
+    let refused = |condition: &str, path: &str| {
+        let e = errors(&pipeline(condition));
+        for step in ["approve", "apply"] {
+            let want = outside_filter(step, "i.matrix.phase", path);
+            assert!(e.contains(&want), "{condition}: {e:?}");
+        }
     };
     for value in ["inputs.phase", "outputs.choose.phase"] {
         for form in [
@@ -627,31 +674,91 @@ fn a_coordinate_compared_with_a_run_value_outside_a_filter_is_refused() {
             "!outputs.plan.exists(i, i.matrix.phase == VALUE && i.results.changes != 0)",
             "outputs.plan.exists_one(i, VALUE == i.matrix.phase)",
             "size(outputs.plan.map(i, i.matrix.phase in [VALUE, 'base'])) > 0",
+            // The entry of a two-variable macro is its second variable.
+            "outputs.plan.all(n, i, i.matrix.phase != VALUE || i.results.changes == 0)",
+            // A value another macro builds from it.
+            "outputs.plan.exists(i, i.matrix.phase in [VALUE].map(p, p))",
+            // A key of a map literal.
+            "outputs.plan.exists(i, i.matrix.phase in {VALUE: true})",
+            // Inside a map literal.
+            "{'ok': outputs.plan.all(i, i.matrix.phase != VALUE || i.results.changes == 0)}['ok']",
         ] {
-            let condition = form.replace("VALUE", value);
-            let e = errors(&pipeline(&condition));
-            for step in ["approve", "apply"] {
-                let want = format!(
-                    "step `{step}`: compares `i.matrix.phase` of `outputs.plan` with a value \
-                     that is not a literal, outside a `filter`; compare a matrix coordinate \
-                     with a non-literal value inside `filter(...)`; a leg it drops is then not \
-                     counted"
-                );
-                assert!(e.contains(&want), "{condition}: {e:?}");
-            }
+            refused(&form.replace("VALUE", value), "outputs.plan");
         }
+        refused(
+            &format!("run.steps.plan.all(i, i.matrix.phase != {value} || i.status == 'succeeded')"),
+            "run.steps.plan",
+        );
         // The same inside `filter(...)` compiles.
         compile(&pipeline(&format!(
             "outputs.plan.filter(i, i.matrix.phase == {value}).all(i, i.results.changes == 0)"
         )));
     }
-    // A literal, or another leg's coordinate, compiles as before.
-    compile(&pipeline(
+    // `in` a Result that holds a list.
+    refused(
+        "outputs.plan.exists(i, i.matrix.phase in outputs.choose.phases)",
+        "outputs.plan",
+    );
+    // A literal, or another leg's coordinate, compiles as before, also
+    // through what `map` over the legs returns.
+    for condition in [
         "outputs.plan.all(i, i.matrix.phase != 'app' || i.results.changes == 0)",
-    ));
-    compile(&pipeline(
         "outputs.plan.all(i, outputs.plan.exists(j, j.matrix.phase == i.matrix.phase))",
-    ));
+        "outputs.plan.all(i, i.matrix.phase in outputs.plan.map(j, j.matrix.phase))",
+        "{'ok': outputs.plan.all(i, i.matrix.phase != 'app' || i.results.changes == 0)}['ok']",
+    ] {
+        compile(&pipeline(condition));
+    }
+}
+
+/// The same comparison is refused in every template, `env`, `command` and
+/// a caller's `with:`, and in a library, whose inputs are its caller's.
+#[test]
+fn a_coordinate_compared_with_an_input_is_refused_in_templates_and_libraries() {
+    let with_input = |step: &str| {
+        format!(
+            "interface:\n  inputs:\n    - {{ name: phase, type: string }}\n{}",
+            plan_then(step)
+        )
+    };
+    let exists = "outputs.plan.exists(i, i.matrix.phase == inputs.phase)";
+    for (step, reader) in [
+        (
+            format!("{{ id: report, needs: [plan], image: busybox, env: [[A, \"${{{{ {exists} }}}}\"]] }}"),
+            "report",
+        ),
+        (
+            format!("{{ id: report, needs: [plan], image: busybox, command: [sh, -c, \"echo ${{{{ {exists} }}}}\"] }}"),
+            "report",
+        ),
+    ] {
+        let e = errors(&with_input(&step));
+        let want = outside_filter(reader, "i.matrix.phase", "outputs.plan");
+        assert!(e.contains(&want), "{step}: {e:?}");
+    }
+    let lib = libs(&[(
+        ".scarab/lib/l.yaml",
+        "interface:\n  inputs:\n    - { name: x, type: string }\nsteps:\n  - { id: s, image: busybox, env: [[X, \"${{ inputs.x }}\"]] }\n",
+    )]);
+    let e = errors_with(
+        &with_input(&format!(
+            "{{ id: c, needs: [plan], invoke: file:.scarab/lib/l.yaml, with: {{ x: \"${{{{ {exists} }}}}\" }} }}"
+        )),
+        &lib,
+    );
+    let want = outside_filter("c", "i.matrix.phase", "outputs.plan");
+    assert!(e.contains(&want), "{e:?}");
+    // A library's gate, whose input its caller binds.
+    let lib = libs(&[(
+        ".scarab/lib/q.yaml",
+        "interface:\n  inputs:\n    - { name: arch, type: string }\nsteps:\n  - { id: build, image: busybox, matrix: { dimensions: { arch: [amd64, arm64] } } }\n  - { id: approve, needs: [build], gate: { kind: manual, approve_when: \"outputs.build.all(i, i.matrix.arch != inputs.arch || i.status == 'succeeded')\" } }\n",
+    )]);
+    let e = errors_with(
+        "steps:\n  - { id: q, invoke: file:.scarab/lib/q.yaml, with: { arch: amd64 } }\n",
+        &lib,
+    );
+    let want = outside_filter("q/approve", "i.matrix.arch", "outputs.build");
+    assert!(e.contains(&want), "{e:?}");
 }
 
 /// A `with:` template reads a matrix need as the list of its legs too, so a
