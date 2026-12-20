@@ -220,7 +220,7 @@ fn a_caller_output_is_read_in_the_callers_scope() {
 
 #[test]
 fn an_inputs_read_in_a_field_that_does_not_render_is_refused() {
-    let step: StepSpec = serde_yaml::from_str(
+    let step: StepSpec = scarab_yaml::from_str(
         r#"
             id: s
             image: "${{ .inputs.x }}"

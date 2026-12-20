@@ -1,0 +1,17 @@
+[package]
+name = "scarab-yaml"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# The one YAML reader every crate uses (Pipelines, libraries, Policies, plugin
+# manifests, server config), so a file means the same thing wherever it is
+# read. Pure: it parses text and does no I/O.
+[dependencies]
+serde = { workspace = true }
+# Admitted per ADR-0031 (pure computation, no I/O with the `include` feature
+# off), already in the tree through kube.
+serde-saphyr = { workspace = true }
+serde_path_to_error = { workspace = true }
+# `to_string` reads its text back and compares it with the value as JSON.
+serde_json = { workspace = true }

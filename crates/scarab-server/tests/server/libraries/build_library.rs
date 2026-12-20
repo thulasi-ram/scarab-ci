@@ -1624,7 +1624,7 @@ steps:
         ("size(steps) == 3", true),
     ] {
         let policies = scarab_testkit::InMemoryPolicies::new();
-        let body: scarab_policy::policy::Policy = serde_yaml::from_str(&format!(
+        let body: scarab_policy::policy::Policy = scarab_yaml::from_str(&format!(
             "kind: policy\nname: shape\ncheckpoint: run.create\nmode: enforce\nrules:\n  - when: \"{when}\"\n    effect: deny\n    message: \"matched\"\n"
         ))
         .unwrap();

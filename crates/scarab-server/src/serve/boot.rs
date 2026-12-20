@@ -143,7 +143,7 @@ pub async fn spawn_retention(
         Some(path) => {
             let raw = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read SCARAB_RETENTION_CONFIG_FILE {path}: {e}"))?;
-            let file: crate::depot_expiry::RetentionConfigFile = serde_yaml::from_str(&raw)
+            let file: crate::depot_expiry::RetentionConfigFile = scarab_yaml::from_str(&raw)
                 .map_err(|e| format!("invalid retention config {path}: {e}"))?;
             crate::depot_expiry::RetentionRegistry::new(file.profiles, flat_ttls)
                 .map_err(|e| format!("invalid retention config {path}: {e}"))?

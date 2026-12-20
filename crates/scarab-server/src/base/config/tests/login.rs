@@ -99,7 +99,8 @@ fn several_login_providers_and_what_refuses_boot() {
 /// CodeQL #275: a bad `SCARAB_OAUTH_PROVIDERS` refuses the boot, and the
 /// boot error, which reaches the Pod log, names the place and the shape but
 /// never repeats a value. A list quoted by mistake parses as one string, and
-/// serde_yaml's own message quoted that whole string, inline secret included.
+/// the YAML reader's own message could quote that whole string, inline
+/// secret included.
 #[test]
 fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
     const SECRET: &str = "sekret-6f1c";
@@ -151,8 +152,9 @@ fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
         assert!(!err.contains(SECRET), "the error repeats a value: {err}");
     }
 
-    // serde_yaml still decides what is accepted: an unquoted number in a
-    // string field (Helm's `toJson` of a numeric client id) boots as before.
+    // The typed read decides what is accepted: an unquoted number in a
+    // string field (Helm's `toJson` of a numeric client id) boots as its
+    // text.
     const NUMERIC_CLIENT_ID: &[(&str, &str)] = &[(
         "SCARAB_OAUTH_PROVIDERS",
         r#"[{"id":"okta","client_id":12345,"client_secret":"y","authorize_url":"https://u","token_url":"https://u","userinfo_url":"https://u"}]"#,

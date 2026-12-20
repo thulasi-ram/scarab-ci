@@ -254,7 +254,7 @@ fn the_build_library_asks_for_no_insecure_entitlement_and_one_credential() {
     for word in ["security.insecure", "--allow", "allow-insecure-entitlement"] {
         assert!(!BUILD_LIBRARY.contains(word), "build.yaml mentions {word}");
     }
-    let lib: PipelineIr = serde_yaml::from_str(BUILD_LIBRARY).unwrap();
+    let lib: PipelineIr = scarab_yaml::from_str(BUILD_LIBRARY).unwrap();
     let by_id = |id: &str| lib.steps.iter().find(|s| s.id == id).unwrap();
     assert!(!by_id("build").registry_auth.asks());
     assert_eq!(by_id("build").sandbox(), Some(Sandbox::RootlessBuildkit));
@@ -468,7 +468,7 @@ fn a_forge_token_step_gets_no_placement_profile_in_either_form() {
 /// lists round-trips through JSON unchanged.
 #[test]
 fn placement_profiles_round_trip_in_both_forms() {
-    let step: StepSpec = serde_yaml::from_str(
+    let step: StepSpec = scarab_yaml::from_str(
         "{ id: p, invoke: file:x.yaml, placement_profiles: { push: [ecr-push], image: [a, b] } }",
     )
     .unwrap();
@@ -493,7 +493,7 @@ fn placement_profiles_round_trip_in_both_forms() {
     let json = serde_json::to_string(&ir).unwrap();
     assert_eq!(serde_json::from_str::<PipelineIr>(&json).unwrap(), ir);
     assert!(
-        serde_yaml::from_str::<StepSpec>("{ id: a, image: b, placement_profiles: oops }").is_err()
+        scarab_yaml::from_str::<StepSpec>("{ id: a, image: b, placement_profiles: oops }").is_err()
     );
 }
 
@@ -504,9 +504,16 @@ fn placement_profiles_round_trip_in_both_forms() {
 #[test]
 fn the_build_library_refuses_inputs_that_leave_the_workspace_or_add_options() {
     let refused = |input: &str, value: &str| {
+        // `image` is required; the input under test replaces it rather than
+        // repeating the key (a duplicate key is a parse error).
+        let base = if input == "image" {
+            String::new()
+        } else {
+            "image: registry.example/app:1\n      ".to_string()
+        };
         let yaml = format!(
             "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    with:\n      \
-             image: registry.example/app:1\n      {input}: {}\n",
+             {base}{input}: {}\n",
             serde_json::to_string(value).unwrap()
         );
         let errs = library_errors(&yaml, &with_build_library());

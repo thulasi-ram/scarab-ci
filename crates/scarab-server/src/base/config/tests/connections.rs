@@ -691,7 +691,7 @@ fn a_misplaced_value_is_not_repeated_in_the_refusal() {
             // A token written where the credential mapping belongs.
             "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
              base_url: https://git.example.com\n    credential: tok-9a1f\n",
-            "invalid type: string (value not shown), expected",
+            "connections[0].credential: unexpected event: expected mapping start",
         ),
         (
             "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \

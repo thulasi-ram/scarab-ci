@@ -2,6 +2,7 @@
 //! connections read from `SCARAB_CONNECTIONS` or its file, and their
 //! credentials.
 
+use scarab_yaml as yaml;
 use serde::Deserialize;
 
 use crate::base::config::error::{
@@ -136,32 +137,35 @@ pub fn connections_from_env(
         },
     };
 
-    // YAML is a superset of JSON, so one parser accepts both shapes. The shape
-    // is checked before serde_yaml reports on fields: a block quoted by
-    // mistake parses as one string, and serde_yaml's message would repeat it
+    // An empty document, or one with every line commented out, declares no
+    // connections: an install that mounts an empty placeholder file boots.
+    // The YAML reader refuses a text with no document, so this is checked
+    // first.
+    if yaml::holds_no_document(&raw) {
+        return Ok(Vec::new());
+    }
+    // YAML is a superset of JSON, so one reader accepts both shapes. The shape
+    // is checked before the reader reports on fields: a block quoted by
+    // mistake parses as one string, and a message about it could repeat it
     // whole into the Pod log. A syntax error reports its place only.
-    let shape: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|e| {
+    let shape: serde_json::Value = yaml::from_str(&raw).map_err(|e| {
         ConfigError::InvalidConnections(match e.location() {
-            Some(at) => format!(
-                "{source}: not valid YAML or JSON (line {}, column {})",
-                at.line(),
-                at.column()
-            ),
+            Some((line, column)) => {
+                format!("{source}: not valid YAML or JSON (line {line}, column {column})")
+            }
             None => format!("{source}: not valid YAML or JSON"),
         })
     })?;
-    // An empty document, or one with every line commented out, declares no
-    // connections: an install that mounts an empty placeholder file boots.
     if shape.is_null() {
         return Ok(Vec::new());
     }
-    if !shape.is_mapping() {
+    if !shape.is_object() {
         return Err(ConfigError::InvalidConnections(format!(
             "{source}: want a mapping with a `connections:` list, found {}",
             yaml_kind(&shape)
         )));
     }
-    let doc: RawConnectionsDoc = serde_yaml::from_str(&raw).map_err(|e| {
+    let doc: RawConnectionsDoc = yaml::from_str(&raw).map_err(|e| {
         ConfigError::InvalidConnections(format!(
             "{source}: {}",
             serde_message_without_values(&e.to_string())

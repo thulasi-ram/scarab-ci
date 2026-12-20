@@ -178,7 +178,6 @@ fn an_expiry_is_positive_and_fits() {
         "4294967295",
         "2592001",
         "1e9",
-        "\"600\"",
         "600.5",
     ] {
         let yaml = pipeline("", "").replace(
@@ -194,6 +193,18 @@ fn an_expiry_is_positive_and_fits() {
         "gate: { expires_after: 2592000 }",
     );
     compile(&yaml).expect("30 days compiles");
+    // A quoted number reads as the number (serde-saphyr, owner pick Q4); the
+    // same bounds then apply to it.
+    let yaml = pipeline("", "").replace(
+        "gate: { expires_after: 600 }",
+        "gate: { expires_after: \"600\" }",
+    );
+    compile(&yaml).expect("a quoted 600 compiles");
+    let yaml = pipeline("", "").replace(
+        "gate: { expires_after: 600 }",
+        "gate: { expires_after: \"0\" }",
+    );
+    assert!(!refused(&yaml).is_empty(), "a quoted 0 is still refused");
 }
 
 // ------------------------------------------------------- inputs at the wait

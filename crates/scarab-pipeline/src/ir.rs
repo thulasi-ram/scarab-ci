@@ -857,7 +857,10 @@ pub struct Requires {
 /// `x` needs Scarab >=0.15.0; this Scarab is 0.14.0").
 ///
 /// `None` when the file has no `requires:`, when it is in range, or when the
-/// file is not YAML at all (the strict parse reports that). The version is
+/// file is not YAML at all (the strict parse reports that). Not YAML at all
+/// includes what the YAML reader refuses anywhere in the file, such as a key
+/// written twice: a later Scarab refuses those too, so the parse error is
+/// the right message. The version is
 /// checked before the other keys under `requires:`, so a library that adds
 /// a key a later Scarab knows still gets the version message here.
 pub(crate) fn requires_refusal(src: &str) -> Option<String> {
@@ -869,10 +872,10 @@ pub(crate) fn requires_refusal_on(src: &str, version: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct Shallow {
         #[serde(default)]
-        requires: Option<serde_yaml::Value>,
+        requires: Option<serde_json::Value>,
     }
-    let requires = serde_yaml::from_str::<Shallow>(src).ok()?.requires?;
-    let serde_yaml::Value::Mapping(map) = requires else {
+    let requires = scarab_yaml::from_str::<Shallow>(src).ok()?.requires?;
+    let serde_json::Value::Object(map) = requires else {
         return Some(
             "has a `requires` that is not a map; write `requires: { scarab: \">=0.14.0\" }`"
                 .to_string(),
@@ -883,20 +886,17 @@ pub(crate) fn requires_refusal_on(src: &str, version: &str) -> Option<String> {
             return Some(why);
         }
     }
-    map.keys()
-        .find(|k| k.as_str() != Some("scarab"))
-        .map(|key| {
-            let key = serde_yaml::to_string(key).unwrap_or_default();
-            format!(
-                "has `requires.{}`, which Scarab does not know; the only key is `scarab`",
-                shown(key.trim())
-            )
-        })
+    map.keys().find(|k| *k != "scarab").map(|key| {
+        format!(
+            "has `requires.{}`, which Scarab does not know; the only key is `scarab`",
+            shown(key.trim())
+        )
+    })
 }
 
 /// Why `requires.scarab: <range>` refuses this build, or `None` when it
 /// matches.
-fn requires_out_of_range(range: &serde_yaml::Value, version: &str) -> Option<String> {
+fn requires_out_of_range(range: &serde_json::Value, version: &str) -> Option<String> {
     let Some(written) = range.as_str() else {
         return Some(
             "has a `requires.scarab` that is not a string; quote the requirement: \

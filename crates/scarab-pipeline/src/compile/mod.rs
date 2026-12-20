@@ -220,7 +220,7 @@ impl Work {
             // syntax this one cannot read.
             Err(why)
         } else {
-            serde_yaml::from_str::<PipelineIr>(src)
+            scarab_yaml::from_str::<PipelineIr>(src)
                 .map(|ir| (std::rc::Rc::new(ir), sha256_hex(src.as_bytes())))
                 .map_err(|e| format!("failed to parse: {e}"))
         };
@@ -241,7 +241,7 @@ impl Work {
         }
         let done = self
             .admit(written, src)
-            .then(|| serde_yaml::from_str::<Shallow>(src).ok())
+            .then(|| scarab_yaml::from_str::<Shallow>(src).ok())
             .flatten()
             .map(|l| l.interface.output_names());
         self.exposed.insert(written.to_string(), done.clone());
@@ -296,7 +296,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         )]));
     }
     let authored: PipelineIr =
-        serde_yaml::from_str(yaml).map_err(|e| PipelineError::Parse(e.to_string()))?;
+        scarab_yaml::from_str(yaml).map_err(|e| PipelineError::Parse(e.to_string()))?;
 
     // A library is only ever inlined (ADR-0076 §2).
     if authored.kind == Some(PipelineKind::Library) {
@@ -783,7 +783,10 @@ fn calls_join(ir: &PipelineIr) -> bool {
 /// authority that turns those into diagnostics. This function only answers
 /// "what is safe to fetch?".
 pub fn invoke_refs(yaml: &str) -> Vec<String> {
-    let Ok(authored) = serde_yaml::from_str::<PipelineIr>(yaml) else {
+    if yaml.len() > MAX_SOURCE_BYTES {
+        return Vec::new();
+    }
+    let Ok(authored) = scarab_yaml::from_str::<PipelineIr>(yaml) else {
         return Vec::new();
     };
     let mut out: Vec<String> = Vec::new();
@@ -807,7 +810,9 @@ pub fn is_library(yaml: &str) -> bool {
         #[serde(default)]
         kind: Option<PipelineKind>,
     }
-    serde_yaml::from_str::<ShallowKind>(yaml).is_ok_and(|k| k.kind == Some(PipelineKind::Library))
+    yaml.len() <= MAX_SOURCE_BYTES
+        && scarab_yaml::from_str::<ShallowKind>(yaml)
+            .is_ok_and(|k| k.kind == Some(PipelineKind::Library))
 }
 
 /// For a check with no server (`scarab validate` offline): a stand-in for
@@ -824,7 +829,7 @@ pub fn unresolved_library_stubs<'a>(
     // name -> (input names, output names)
     let mut wanted: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
     for src in sources {
-        let Ok(authored) = serde_yaml::from_str::<PipelineIr>(src) else {
+        let Ok(authored) = scarab_yaml::from_str::<PipelineIr>(src) else {
             continue;
         };
         for step in &authored.steps {
@@ -875,7 +880,7 @@ pub fn unresolved_library_stubs<'a>(
                 },
                 "steps": steps,
             });
-            let content = serde_yaml::to_string(&stub).unwrap_or_default();
+            let content = scarab_yaml::to_string(&stub).unwrap_or_default();
             (
                 name,
                 InstalledLibrary {
@@ -898,7 +903,7 @@ pub fn unresolved_plugin_gate_stubs<'a>(
 ) -> BTreeMap<String, PluginGateDef> {
     let mut wanted: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
     for src in sources {
-        let Ok(authored) = serde_yaml::from_str::<PipelineIr>(src) else {
+        let Ok(authored) = scarab_yaml::from_str::<PipelineIr>(src) else {
             continue;
         };
         for step in &authored.steps {
@@ -972,7 +977,7 @@ pub fn check_installed_library(
     if let Some(why) = requires_refusal(content) {
         return Err(vec![format!("library `{qualified}` {why}")]);
     }
-    let lib: PipelineIr = serde_yaml::from_str(content)
+    let lib: PipelineIr = scarab_yaml::from_str(content)
         .map_err(|e| vec![format!("the library failed to parse: {e}")])?;
     if lib.kind != Some(PipelineKind::Library) {
         return Err(vec![
@@ -1010,7 +1015,7 @@ pub fn check_installed_library(
         "interface": { "inputs": inputs },
         "steps": [{ "id": "library", "invoke": format!("lib:{qualified}"), "with": with }],
     });
-    let yaml = serde_yaml::to_string(&wrapper).map_err(|e| vec![e.to_string()])?;
+    let yaml = scarab_yaml::to_string(&wrapper).map_err(|e| vec![e.to_string()])?;
     let mut all = installed.clone();
     all.insert(
         qualified.to_string(),
@@ -1050,7 +1055,13 @@ pub fn triggers_of(yaml: &str) -> Result<Triggers, PipelineError> {
         #[serde(default, rename = "on")]
         on: Triggers,
     }
-    serde_yaml::from_str::<ShallowOn>(yaml)
+    if yaml.len() > MAX_SOURCE_BYTES {
+        return Err(PipelineError::Validation(vec![source_too_large(
+            "the pipeline file",
+            yaml.len(),
+        )]));
+    }
+    scarab_yaml::from_str::<ShallowOn>(yaml)
         .map(|s| s.on)
         .map_err(|e| PipelineError::Parse(e.to_string()))
 }

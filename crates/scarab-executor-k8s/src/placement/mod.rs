@@ -653,12 +653,12 @@ mod tests {
                 (None, _) => {}
             }
         }
-        let chart: Vec<serde_yaml::Value> = values
+        let chart: Vec<serde_json::Value> = values
             .iter()
-            .map(|b| serde_yaml::from_str::<serde_yaml::Value>(b).unwrap())
+            .map(|b| scarab_yaml::from_str::<serde_json::Value>(b).unwrap())
             .filter(|v| {
                 v["scarab"]["placement"]["profiles"]
-                    .as_sequence()
+                    .as_array()
                     .is_some_and(|ps| ps.iter().any(|p| p["name"] == "ecr-push"))
             })
             .collect();
@@ -668,7 +668,7 @@ mod tests {
             "one chart-values block holds the ecr-push profile"
         );
         let placement: PlacementConfig =
-            serde_yaml::from_value(chart[0]["scarab"]["placement"].clone())
+            serde_json::from_value(chart[0]["scarab"]["placement"].clone())
                 .expect("the page's placement values parse as the server's config");
         assert_eq!(placement.validate(), Ok(()));
         placement

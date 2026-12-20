@@ -111,7 +111,7 @@ async fn a_third_party_plugin_installs_through_the_same_path_as_argocd() {
     assert_eq!(slack["config"], json!({ "SLACK_CHANNEL": "deploys" }));
 
     let row = pg.installation("acme", "slack").await.unwrap().unwrap();
-    let file: scarab_plugin::PluginManifest = serde_yaml::from_str(SLACK_MANIFEST).unwrap();
+    let file: scarab_plugin::PluginManifest = scarab_yaml::from_str(SLACK_MANIFEST).unwrap();
     assert_eq!(row.manifest, file);
     assert_eq!(row.manifest_sha256, sha);
     assert_eq!(row.image, slack_image());

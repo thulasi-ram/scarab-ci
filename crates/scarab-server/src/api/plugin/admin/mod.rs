@@ -153,7 +153,7 @@ async fn read_manifest(
     let manifest: PluginManifest = if src.path.ends_with(".json") {
         serde_json::from_str(&content).map_err(|e| e.to_string())
     } else {
-        serde_yaml::from_str(&content).map_err(|e| e.to_string())
+        scarab_yaml::from_str(&content).map_err(|e| e.to_string())
     }
     .map_err(|e| ApiError::BadRequest(format!("{src} is not a plugin manifest: {e}")))?;
     let manifest = AdmittedManifest::admit(manifest)

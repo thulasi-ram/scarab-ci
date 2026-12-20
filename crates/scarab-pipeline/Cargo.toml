@@ -8,7 +8,8 @@ license.workspace = true
 cel = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = { workspace = true }
+# The one YAML reader, with the options every crate shares.
+scarab-yaml = { workspace = true }
 thiserror = { workspace = true }
 # Admitted per ADR-0031 (I/O-free library, listed for pure crates in the root
 # manifest): an inlined Step's `origin` records the SHA-256 of the library

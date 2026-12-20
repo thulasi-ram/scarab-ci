@@ -424,7 +424,7 @@ fn outputs_are_checked_against_their_declared_types() {
 
 #[test]
 fn an_output_is_a_bare_name_or_a_typed_map() {
-    let iface: Interface = serde_yaml::from_str(
+    let iface: Interface = scarab_yaml::from_str(
         "outputs: [url, { name: ok, type: boolean, description: whether it passed }]",
     )
     .unwrap();
@@ -434,11 +434,11 @@ fn an_output_is_a_bare_name_or_a_typed_map() {
     let json = serde_json::to_value(&iface).unwrap();
     assert_eq!(json["outputs"][0], json!("url"));
     assert_eq!(json["outputs"][1]["type"], json!("boolean"));
-    assert!(serde_yaml::from_str::<Interface>("outputs: [{ name: x, kind: string }]").is_err());
+    assert!(scarab_yaml::from_str::<Interface>("outputs: [{ name: x, kind: string }]").is_err());
 
     let mut d = Vec::new();
     scarab_pipeline::validate_gate_interface(
-        &serde_yaml::from_str("outputs: [{ name: c, type: choice }, a, a, 'b c']").unwrap(),
+        &scarab_yaml::from_str("outputs: [{ name: c, type: choice }, a, a, 'b c']").unwrap(),
         "gate",
         &mut d,
     );
