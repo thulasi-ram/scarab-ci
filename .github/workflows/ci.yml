@@ -11,8 +11,11 @@ on:
   #            starts a run. `just pr` refuses a PR that has it.
   #   ci:full  the path filters are ignored and every job runs.
   # ci:skip wins when both are set. A change to any other label also starts a
-  # run (GitHub cannot filter triggers by label name); in that run every job
-  # skips.
+  # run (GitHub cannot filter triggers by label name), and that run does what a
+  # push would: the path filters decide (or ci:full, if the PR has it). The
+  # Main ruleset reads only the latest ci run on the head commit, and a skipped
+  # `changes` counts as passing there, so a run that skipped would turn a
+  # failed run before it green (git-bug 408e931).
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
@@ -69,16 +72,15 @@ jobs:
   # The ci:skip label skips THIS job (a job-level `if:` is evaluated without a
   # runner), and every job below skips with it. So under ci:skip the anchor
   # itself reports skipped, and `just pr` fails the PR until the label is
-  # removed and a run passes. A run started by another label's change skips the
-  # same way; the gate ignores a skipped run when the commit has a real one.
+  # removed and a run passes. ci:skip is the one deliberate override: only
+  # people with triage access can label. A run started by any other label's
+  # change runs this job like a push does, so every run on the head commit
+  # reaches the same verdict and the latest one never hides a failure from the
+  # ruleset.
   changes:
     if: >-
-      github.event_name != 'pull_request' || (
-        !contains(github.event.pull_request.labels.*.name, 'ci:skip') && !(
-          (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
-          github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full'
-        )
-      )
+      github.event_name != 'pull_request' ||
+      !contains(github.event.pull_request.labels.*.name, 'ci:skip')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -431,9 +433,9 @@ jobs:
   # `changes` trusts only records from PRs whose head is in this repository;
   # a fork PR's run uploads one too, and it is ignored.
   #
-  # `changes` must have SUCCEEDED: under ci:skip (or a run started by another
-  # label's change) every need is `skipped`, which is neither a failure nor a
-  # cancel, and a tree nothing tested must never be recorded as validated.
+  # `changes` must have SUCCEEDED: under ci:skip every need is `skipped`, which
+  # is neither a failure nor a cancel, and a tree nothing tested must never be
+  # recorded as validated.
   record-validated-tree:
     needs: [changes, test-and-coverage, ui-tests, openapi-drift, docs-build]
     if: >-

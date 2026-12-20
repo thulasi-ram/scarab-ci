@@ -84,6 +84,10 @@ jobs:
   #
   # On a PR with the ci:skip label, or one started by another label's change,
   # this job skips with no runner started, and every job below skips with it.
+  # (ci.yml runs its jobs on another label's change, because the Main ruleset
+  # requires ci's `changes`; no image check is in the ruleset, and `just pr`
+  # ignores a skipped run when the commit has a real one, so rebuilding the
+  # images on every label change would buy nothing.)
   changes:
     if: >-
       github.event_name != 'pull_request' || (

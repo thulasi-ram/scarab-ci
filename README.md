@@ -296,8 +296,13 @@ For a stack of PRs, where only the tip's run matters:
    once the tip is green, then remove `ci:skip` from the bottom PR and merge it.
 
 A change to any other label also starts a run, because GitHub cannot filter
-triggers by label name. In that run every job skips, and `just pr` ignores it
-when the commit has a real run.
+triggers by label name. In `ci` that run does what a push does: the path
+filters decide, or `ci:full` if the PR has it. The `Main` ruleset reads only
+the latest `ci` run on the head commit and counts a skipped job as passing, so
+a run that skipped would hide a failed run before it. In `image` and `e2e`
+every job skips; neither is in the ruleset, and `just pr` ignores a skipped run
+when the commit has a real one. `ci:skip` is the one deliberate override:
+labelling needs triage access, and `just pr` refuses a PR that has it.
 
 A run that a label change starts in `ci` or `image` never cancels another run
 and is never cancelled: it is on the same commit as the run in progress, and
