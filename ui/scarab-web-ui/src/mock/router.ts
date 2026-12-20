@@ -7,6 +7,12 @@ import { type OrgEnvironmentDto, json, min, now } from "./base";
 import {
   ENV_GATE_RUN_ID,
   FILE_RUN_ID,
+  FILE_REUSED_RUN_ID,
+  FILE_EXPIRED_RUN_ID,
+  fileExpiredRefusal,
+  fileExpiredRunStatus,
+  fileReusedRunStatus,
+  fileRunEvents,
   fileRunStatus,
   GATES_RUN_ID,
   REJECTED_RUN_ID,
@@ -960,11 +966,27 @@ export function route(pathname: string, search: string, method: string, body = "
   if (p === `/v1/runs/${REJECTED_RUN_ID}/artifacts`) return json([]);
   if (p === `/v1/runs/${REJECTED_RUN_ID}/services`) return json([]);
   // the FILE run (started with a file input; in no run list)
-  if (p === `/v1/runs/${FILE_RUN_ID}`) return json(withStepKeys(fileRunStatus));
-  if (p === `/v1/runs/${FILE_RUN_ID}/events`)
-    return new Response("", { status: 200, headers: { "content-type": "text/event-stream" } });
-  if (p === `/v1/runs/${FILE_RUN_ID}/artifacts`) return json([]);
-  if (p === `/v1/runs/${FILE_RUN_ID}/services`) return json([]);
+  // and the runs that reused its file and whose file expired. A run whose
+  // file expired cannot be rerun.
+  for (const [id, run] of [
+    [FILE_RUN_ID, fileRunStatus],
+    [FILE_REUSED_RUN_ID, fileReusedRunStatus],
+    [FILE_EXPIRED_RUN_ID, fileExpiredRunStatus],
+  ] as const) {
+    if (p === `/v1/runs/${id}`) return json(withStepKeys(run));
+    if (p === `/v1/runs/${id}/events`) {
+      const at = run.steps[0]?.attempt_list?.[0]?.started_at ?? now;
+      return new Response(fileRunEvents(id, at), { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    if (p === `/v1/runs/${id}/artifacts`) return json([]);
+    if (p === `/v1/runs/${id}/services`) return json([]);
+  }
+  if (
+    p.startsWith(`/v1/runs/${FILE_EXPIRED_RUN_ID}/`) &&
+    /\/(steps\/[^/]+\/(rerun|retry|rerun-plan)|gates\/[^/]+\/ask-anyway)$/.test(p)
+  ) {
+    return fileExpiredRefusal();
+  }
   // the ENVIRONMENT GATE run
   if (p === `/v1/runs/${ENV_GATE_RUN_ID}`) return json(withStepKeys(withSecretsWithheld(envGateRunStatus)));
   if (p === `/v1/runs/${ENV_GATE_RUN_ID}/events`)

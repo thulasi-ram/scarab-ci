@@ -42,6 +42,13 @@ export const REJECTED_RUN_ID = "0190f8a2000071fb8c00d3e9107a2727";
 // Inputs tab shows the file's name and size. Served by its own route only,
 // in no run list. /acme/scarab/runs/<id>.
 export const FILE_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d41";
+// The REUSED FILE run: a later `release-notes` run that took the FILE run's
+// file over ("New run with these inputs"). /acme/scarab/runs/<id>.
+export const FILE_REUSED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d42";
+// The EXPIRED FILE run: a failed `release-notes` run past its retention, so
+// its file has expired: its Rerun, Retry and rerun preview answer 409
+// `file_expired`, and a new run from it asks for the file again.
+export const FILE_EXPIRED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d43";
 
 // ── Run pipeline launcher ─────────────────────────────────────────────────
 // The manual catalog at any ref: `release` takes a spread of typed inputs,
@@ -111,8 +118,19 @@ export function mockMovedSha(): string | undefined {
 
 export function mockDispatch(raw: string): Response {
   const knobs = dispatchKnobs();
-  const body = JSON.parse(raw || "{}") as { ref?: string; sha?: string };
+  const body = JSON.parse(raw || "{}") as { ref?: string; sha?: string; params?: Record<string, unknown> };
   (knobs.__scarabMockDispatches ??= []).push(body);
+  // A file input names an Upload or the run to reuse its file from; the
+  // expired run's file is refused as the server refuses it.
+  for (const [name, v] of Object.entries(body.params ?? {})) {
+    const reuse = v as { from_run?: unknown };
+    if (reuse && typeof reuse === "object" && reuse.from_run === FILE_EXPIRED_RUN_ID) {
+      return new Response(
+        `invalid launch parameters:\n  - \`${name}\`: the file of Run #98 has expired; upload the file again`,
+        { status: 400 },
+      );
+    }
+  }
   if (body.sha !== undefined && !FULL_SHA.test(body.sha)) {
     return new Response("`sha` must be a full commit SHA: 40 lowercase hex characters", { status: 400 });
   }
@@ -1084,3 +1102,143 @@ export const scheduleRefused: RefusedRunDto[] = [
     errors: [{ kind: "other", message: missedSlotMessage }],
   },
 ];
+
+// ── File inputs ──────────────────────────────────────────────────────────
+// The upload endpoint (`POST …/uploads`): the mock's fake XMLHttpRequest
+// (index.ts) answers with this. `?upload=busy|unavailable|drop` in the page
+// URL picks a refusal: 429, 503, or a connection lost halfway; `slow`
+// holds the upload at a third of the file, to see it running.
+export function uploadScene(): string {
+  return new URLSearchParams(window.location.search).get("upload") ?? "ok";
+}
+let uploads = 0;
+export function mockUpload(search: string, size: number): { status: number; body: string } {
+  const scene = uploadScene();
+  if (scene === "busy") return { status: 429, body: JSON.stringify({ code: "upload_slots_full", message: "too many uploads" }) };
+  if (scene === "unavailable") return { status: 503, body: "uploads are not available" };
+  const q = new URLSearchParams(search);
+  const max = Number(q.get("max_size") ?? Infinity);
+  if (size > max) {
+    return {
+      status: 413,
+      body: JSON.stringify({ code: "upload_too_large", message: `the file is larger than the ${max} bytes this input takes` }),
+    };
+  }
+  uploads += 1;
+  return {
+    status: 201,
+    body: JSON.stringify({
+      id: `upl_mock${uploads}`,
+      filename: q.get("filename") ?? "file",
+      size,
+      sha256: "9b1d0f3c2a4e6d8f0b1c3e5a7d9f2b4c6e8a0d2f4b6c8e0a2c4e6f8a0b2d4f6e",
+      expires_at: now + 24 * 60 * min,
+    }),
+  };
+}
+
+/** One run of the `release-notes` pipeline, triggered by a push to main, with
+ * a file input. */
+function fileRun(id: string, number: number, title: string, file: Record<string, unknown>, opts: {
+  status: "succeeded" | "failed";
+  at: number;
+  expired?: boolean;
+}): RunStatusDto {
+  const sha = "3f0c6d2b9a8e7f1c4d5b6a7e8f9c0d1b2a3e4f5c6d7b8a9e0f1c2d3b4a5e6f7c";
+  const fromRun = file.from_run as { id: string; number: number } | undefined;
+  return {
+    id,
+    status: opts.status,
+    run_number: number,
+    pipeline: "release-notes",
+    trigger_title: title,
+    origin_pr_base: null,
+    params: {
+      notes: { filename: "release.md", size: 1234, sha256: sha, ...(fromRun ? { from_run: fromRun.id } : {}) },
+      version: "0.8.1",
+    } as unknown as RunStatusDto["params"],
+    file_params: [
+      { name: "notes", filename: "release.md", size: 1234, sha256: sha, path: "notes/release.md", ...file },
+    ],
+    snapshot_retention: opts.expired
+      ? { retention_days: 14, expired: true, pinned: false, expires_at: ago(2 * 24 * 60 * min) }
+      : { retention_days: 14, expired: false, pinned: false, expires_at: now + 13 * 24 * 60 * min },
+    steps: [
+      {
+        id: "publish",
+        status: opts.status,
+        attempts: 1,
+        needs: [],
+        attempt_list: [
+          {
+            id: "a1",
+            started_at: opts.at,
+            finished_at: opts.at + min,
+            failed: opts.status === "failed",
+            outcome: opts.status,
+          },
+        ],
+      },
+    ],
+  } as RunStatusDto;
+}
+
+// The FILE run's file_params; the REUSED run took it over; the EXPIRED one
+// is past its retention.
+Object.assign(fileRunStatus, {
+  file_params: [
+    {
+      name: "notes",
+      filename: "release.md",
+      size: 1234,
+      sha256: "3f0c6d2b9a8e7f1c4d5b6a7e8f9c0d1b2a3e4f5c6d7b8a9e0f1c2d3b4a5e6f7c",
+      path: "notes/release.md",
+      uploader: "a.kim",
+      uploaded_at: ago(12 * min),
+    },
+  ],
+});
+export const fileReusedRunStatus = fileRun(
+  FILE_REUSED_RUN_ID,
+  126,
+  "Notes for 0.8.1, again",
+  { uploader: "a.kim", uploaded_at: ago(12 * min), from_run: { id: FILE_RUN_ID, number: 121 } },
+  { status: "succeeded", at: ago(4 * min) },
+);
+export const fileExpiredRunStatus = fileRun(
+  FILE_EXPIRED_RUN_ID,
+  98,
+  "Notes for 0.7.0",
+  { uploader: "j.lee", uploaded_at: ago(17 * 24 * 60 * min) },
+  { status: "failed", at: ago(16 * 24 * 60 * min), expired: true },
+);
+
+/** The events of a file run: a push to main, so "New run with these
+ * inputs" reads the form at main. */
+export function fileRunEvents(id: string, at: number): string {
+  const e = sse(id);
+  return [
+    e(at - 5000, {
+      Raw: {
+        trigger: {
+          event: {
+            kind: "push",
+            actor: "a.kim",
+            branch: "main",
+            ref: "refs/heads/main",
+            sha: MOCK_PIPELINE_SHA,
+            repo: { owner: "acme", name: "scarab" },
+          },
+        },
+      },
+    }),
+    e(at, { AttemptStarted: { step: "publish", attempt: "a1" } }),
+    e(at + min, { AttemptFinished: { step: "publish", attempt: "a1" } }),
+  ].join("");
+}
+
+/** The 409 the server answers a Rerun, a Retry, Ask anyway or the rerun
+ * preview of a run whose file has expired. */
+export function fileExpiredRefusal(): Response {
+  return json({ code: "file_expired", message: "the file has expired; start a new Run" }, { status: 409 });
+}

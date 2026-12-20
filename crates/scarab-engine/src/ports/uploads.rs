@@ -231,8 +231,12 @@ pub struct RunFileRoot {
     pub path: String,
     /// The tree root: a content hash.
     pub root: String,
-    /// The Upload the bytes came from, when they came from one.
+    /// The Upload the bytes came from, when they came from one. For a
+    /// reused file, the original Upload: each reuse copies it forward.
     pub upload_id: Option<String>,
+    /// The Run whose file this Run reused (`{"from_run": ..}`); `None` for
+    /// a file uploaded for this Run.
+    pub from_run: Option<RunId>,
 }
 
 /// Each Run's stored file inputs: written once while the Run is created,

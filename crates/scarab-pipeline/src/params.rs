@@ -153,6 +153,11 @@ pub const FILE_PARAM_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Policy reads them as a list capped at this length (`file_inputs`).
 pub const MAX_FILE_INPUTS: usize = 8;
 
+/// The most places one Run stores its files at: each file input at its
+/// declared path, and each library file input at the library's path
+/// (ADR 0096 §4). Each is one Depot write when the Run is created.
+pub const MAX_FILE_PLACEMENTS: usize = 16;
+
 /// Whether `c` is a character a person cannot see in a name or a path, or
 /// that changes how the text around it reads: a control character, a bidi
 /// control (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069), a
@@ -595,7 +600,8 @@ pub fn resolve_params(
 
 /// The hint a file input's refusal names: how a caller gives a Run a file.
 pub const FILE_INPUT_HINT: &str = "upload the file with `POST /v1/repos/{org}/{repo}/uploads`, \
-     then pass `{\"upload\": \"<id>\"}`";
+     then pass `{\"upload\": \"<id>\"}`, or reuse a Run's file with \
+     `{\"from_run\": \"<run id>\", \"param\": \"<input>\"}`";
 
 /// Resolve a `type: file` input (ADR 0096 §1). The value a caller supplies is
 /// an object naming the file (`{"upload": "<id>"}`); its shape is the

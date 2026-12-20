@@ -236,3 +236,24 @@ export function planDivergence(
     extra.length === 1 ? "s" : ""
   }.`;
 }
+
+/** The `code` of the 409 a Rerun, a Retry, Ask anyway or the rerun preview
+ * answers for a run whose file input has expired: a Rerun never takes a new
+ * file, so only a new run can. */
+export const RERUN_FILE_EXPIRED = "file_expired";
+
+/** Whether a refused rerun request (`RunActionError`) was refused because the
+ * run's file has expired. */
+export function isFileExpired(e: unknown): boolean {
+  return !!e && typeof e === "object" && (e as { code?: unknown }).code === RERUN_FILE_EXPIRED;
+}
+
+/** What the confirm dialog says in place of the plan when the run's file has
+ * expired, naming the run's file inputs when they are known. */
+export function fileExpiredText(files: readonly { name: string; filename: string }[]): string {
+  const tail = "so this run can't be rerun. Start a new run and upload the file again.";
+  if (files.length === 0) return `The run's file has expired, ${tail}`;
+  if (files.length === 1) return `The file in ${files[0]!.name} (${files[0]!.filename}) has expired, ${tail}`;
+  const names = files.map((f) => `${f.name} (${f.filename})`).join(", ");
+  return `The files in ${names} have expired, so this run can't be rerun. Start a new run and upload the files again.`;
+}

@@ -271,18 +271,24 @@ impl RunFileStore for PostgresDb {
         let paths: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
         let roots: Vec<&str> = rows.iter().map(|r| r.root.as_str()).collect();
         let uploads: Vec<Option<&str>> = rows.iter().map(|r| r.upload_id.as_deref()).collect();
+        let from_runs: Vec<Option<&str>> = rows
+            .iter()
+            .map(|r| r.from_run.as_ref().map(|f| f.0.as_str()))
+            .collect();
         // One statement: every row or none.
         sqlx::query(
-            "INSERT INTO run_file_inputs (run_id, param, path, root, upload_id, created_at)
-             SELECT $1, t.param, t.path, t.root, t.upload_id, $6
-             FROM UNNEST($2::TEXT[], $3::TEXT[], $4::TEXT[], $5::TEXT[])
-                  AS t(param, path, root, upload_id)",
+            "INSERT INTO run_file_inputs
+                 (run_id, param, path, root, upload_id, from_run, created_at)
+             SELECT $1, t.param, t.path, t.root, t.upload_id, t.from_run, $7
+             FROM UNNEST($2::TEXT[], $3::TEXT[], $4::TEXT[], $5::TEXT[], $6::TEXT[])
+                  AS t(param, path, root, upload_id, from_run)",
         )
         .bind(&run.0)
         .bind(&params)
         .bind(&paths)
         .bind(&roots)
         .bind(&uploads)
+        .bind(&from_runs)
         .bind(now.0)
         .execute(self.pool())
         .await
@@ -297,7 +303,7 @@ impl RunFileStore for PostgresDb {
 
     async fn run_file_roots(&self, run: &RunId) -> Result<Vec<RunFileRoot>, DbError> {
         let rows = sqlx::query(
-            r#"SELECT param, path, root, upload_id FROM run_file_inputs
+            r#"SELECT param, path, root, upload_id, from_run FROM run_file_inputs
                WHERE run_id = $1
                ORDER BY path COLLATE "C", param COLLATE "C""#,
         )
@@ -312,6 +318,7 @@ impl RunFileStore for PostgresDb {
                 path: r.get("path"),
                 root: r.get("root"),
                 upload_id: r.get("upload_id"),
+                from_run: r.get::<Option<String>, _>("from_run").map(RunId),
             })
             .collect())
     }

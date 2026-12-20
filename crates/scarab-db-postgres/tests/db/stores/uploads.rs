@@ -333,6 +333,7 @@ fn file_root(param: &str, path: &str, root: &str) -> RunFileRoot {
         path: path.into(),
         root: root.into(),
         upload_id: Some(format!("up-{param}")),
+        from_run: None,
     }
 }
 
@@ -348,7 +349,8 @@ fn file_root(param: &str, path: &str, root: &str) -> RunFileRoot {
 /// a repeated id claimed once and answered as all; an exact org or Project
 /// compare that refuses a dispatch spelled `ACME`; a release that frees
 /// another Run's claim, or a finished creation's; roots in insertion or
-/// locale order; a partial insert.
+/// locale order; a partial insert; a `from_run` bound out of order (into
+/// `upload_id`) or not read back.
 async fn claim_contract(db: &dyn Db) {
     let rows = [
         upload_in("u1", "amy", "acme", "Web", 200, None),
@@ -462,7 +464,12 @@ async fn claim_contract(db: &dyn Db) {
     assert!(db.run_file_roots(&r1).await.unwrap().is_empty());
     let a = file_root("notes", "a.md", "t-a");
     let b = file_root("cfg", "B.md", "t-b");
-    let z = file_root("notes", "z/b.md", "t-z");
+    // One input at two paths; the second a reused file, which records the
+    // Run it came from beside the original Upload.
+    let z = RunFileRoot {
+        from_run: Some(RunId("r0".into())),
+        ..file_root("notes", "z/b.md", "t-z")
+    };
     db.insert_run_file_roots(&r1, &[z.clone(), a.clone()], now)
         .await
         .unwrap();

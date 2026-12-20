@@ -18,6 +18,7 @@
 // The fixtures live in the files beside this one, one per domain; router.ts
 // maps a request to them. This file installs the fetch and EventSource patch.
 import { route } from "./router";
+import { mockUpload, uploadScene } from "./runs";
 import { mockLogEvents } from "./rich-runs";
 import { me } from "./identity";
 import { setGateScene } from "./gates";
@@ -204,6 +205,87 @@ export function installMock() {
     },
   });
 
+  installUploads();
+
   // eslint-disable-next-line no-console
   console.log("[scarab-mock] installed — acme fixture, dark theme");
+}
+
+/** The upload endpoint, which the app calls with XMLHttpRequest for its
+ * progress events: a stand-in that reports the bytes going out over about a
+ * second, then answers from `mockUpload`. `?upload=drop` loses the
+ * connection halfway, `?upload=slow` holds at a third. Any other request
+ * goes to the real XMLHttpRequest. */
+function installUploads() {
+  const RealXhr = window.XMLHttpRequest;
+  class MockUploadXhr {
+    status = 0;
+    responseText = "";
+    withCredentials = false;
+    upload: { onprogress: ((e: { loaded: number }) => void) | null } = { onprogress: null };
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    private search = "";
+    private timers: ReturnType<typeof setTimeout>[] = [];
+    open(_method: string, url: string) {
+      this.search = new URL(url, window.location.origin).search;
+    }
+    setRequestHeader() {}
+    send(body: Blob) {
+      const size = body?.size ?? 0;
+      const scene = uploadScene();
+      const steps = 8;
+      const stopAt = scene === "drop" ? 5 : scene === "slow" ? 3 : steps;
+      for (let i = 1; i <= stopAt; i++) {
+        this.timers.push(setTimeout(() => this.upload.onprogress?.({ loaded: Math.round((size * i) / steps) }), i * 120));
+      }
+      if (scene === "slow") return;
+      this.timers.push(
+        setTimeout(() => {
+          if (scene === "drop") {
+            this.onerror?.();
+            return;
+          }
+          const a = mockUpload(this.search, size);
+          this.status = a.status;
+          this.responseText = a.body;
+          this.onload?.();
+        }, (stopAt + 1) * 120),
+      );
+    }
+    abort() {
+      for (const t of this.timers) clearTimeout(t);
+      this.onabort?.();
+    }
+  }
+  window.XMLHttpRequest = new Proxy(RealXhr, {
+    construct(target) {
+      const real = new target();
+      const open = real.open.bind(real);
+      // Decided at `open`: an upload goes to the stand-in, the rest through.
+      let mock: MockUploadXhr | null = null;
+      return new Proxy(real, {
+        get(t, k) {
+          if (k === "open") {
+            return (method: string, url: string, ...rest: unknown[]) => {
+              if (/\/v1\/repos\/[^/]+\/[^/]+\/uploads(\?|$)/.test(url)) {
+                mock = new MockUploadXhr();
+                mock.open(method, url);
+                return;
+              }
+              (open as (...a: unknown[]) => void)(method, url, ...rest);
+            };
+          }
+          const src = (mock ?? t) as unknown as Record<string | symbol, unknown>;
+          const v = src[k];
+          return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(src) : v;
+        },
+        set(t, k, v) {
+          (((mock ?? t) as unknown) as Record<string | symbol, unknown>)[k] = v;
+          return true;
+        },
+      });
+    },
+  });
 }

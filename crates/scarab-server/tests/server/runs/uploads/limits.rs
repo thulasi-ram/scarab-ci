@@ -12,6 +12,19 @@ use scarab_server::state::UploadLimits;
 
 use super::*;
 
+/// Send `req`; its status and its `Retry-After` header, if any.
+async fn status_and_retry_after(
+    h: &Harness,
+    req: axum::http::Request<Body>,
+) -> (StatusCode, Option<String>) {
+    let resp = h.app.clone().oneshot(req).await.unwrap();
+    let retry = resp
+        .headers()
+        .get(axum::http::header::RETRY_AFTER)
+        .map(|v| v.to_str().unwrap().to_string());
+    (resp.status(), retry)
+}
+
 /// A cap of 1 KiB from the setting: one byte over is 413 and stores
 /// nothing, the cap itself is stored, a lower `max_size` applies and a
 /// higher one does not raise the cap. A declared `Content-Length` over the
@@ -59,10 +72,12 @@ async fn the_cap_refuses_a_larger_file_and_stores_nothing() {
 }
 
 /// Four uploads of one person in progress hold the replica's four slots: a
-/// fifth of hers is 429 and another person's is 503, both at once. A client
+/// fifth of hers is 429 and another person's is 503, both at once, each
+/// with `Retry-After: 2`, since a slot frees up as an upload ends. A client
 /// that goes away frees its slot, and the held uploads then finish.
 /// Kills: a slot leaked by a dropped request (the replica would refuse
-/// everyone for good); a queue that makes a request over a limit wait.
+/// everyone for good); a queue that makes a request over a limit wait; a
+/// slot refusal a client cannot tell from one that waiting does not clear.
 #[tokio::test]
 async fn uploads_in_progress_are_limited_per_person_and_per_replica() {
     let w = world(UploadLimits {
@@ -83,22 +98,16 @@ async fn uploads_in_progress_are_limited_per_person_and_per_replica() {
         held.push((task, tx));
     }
 
-    let (st, answer) =
-        w.h.send(upload_req(
-            &uri("fifth", ""),
-            Auth::Cookie(&wes),
-            Body::from("x"),
-        ))
-        .await;
-    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{answer}");
-    let (st, answer) =
-        w.h.send(upload_req(
-            &uri("other", ""),
-            Auth::Cookie(&amy),
-            Body::from("x"),
-        ))
-        .await;
-    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    let fifth = upload_req(&uri("fifth", ""), Auth::Cookie(&wes), Body::from("x"));
+    assert_eq!(
+        status_and_retry_after(&w.h, fifth).await,
+        (StatusCode::TOO_MANY_REQUESTS, Some("2".to_string()))
+    );
+    let other = upload_req(&uri("other", ""), Auth::Cookie(&amy), Body::from("x"));
+    assert_eq!(
+        status_and_retry_after(&w.h, other).await,
+        (StatusCode::SERVICE_UNAVAILABLE, Some("2".to_string()))
+    );
 
     // One client goes away: its request is dropped mid-body.
     let (task, _tx) = held.pop().unwrap();
@@ -250,8 +259,11 @@ async fn a_file_that_cannot_be_stored_leaves_no_row() {
 /// A person's unclaimed Uploads are capped by count and by bytes, counted
 /// in the database, so slots that free up do not let one person fill the
 /// bucket.
+/// The 429 carries no `Retry-After`: waiting does not clear it, so a client
+/// that retries on the header does not retry it.
 /// Kills: a cap counted only in memory per replica, or not at all; a byte
-/// cap that ignores the file being sent.
+/// cap that ignores the file being sent; a `Retry-After` that sends a
+/// client into a retry loop that cannot succeed.
 #[tokio::test]
 async fn unclaimed_uploads_are_capped_per_person() {
     let w = world(UploadLimits {
@@ -272,10 +284,11 @@ async fn unclaimed_uploads_are_capped_per_person() {
         assert_eq!(st, StatusCode::CREATED, "{answer}");
     }
     let (body, polled) = tripwire_body();
-    let (st, answer) =
-        w.h.send(upload_req(&uri("three", ""), Auth::Cookie(&wes), body))
-            .await;
-    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    let three = upload_req(&uri("three", ""), Auth::Cookie(&wes), body);
+    assert_eq!(
+        status_and_retry_after(&w.h, three).await,
+        (StatusCode::TOO_MANY_REQUESTS, None)
+    );
     assert!(!polled.load(Ordering::SeqCst));
     // Another person's count is their own.
     let (st, answer) =

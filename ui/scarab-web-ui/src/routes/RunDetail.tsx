@@ -42,6 +42,8 @@ import {
   isTerminal,
   relaunchParams,
   runParams,
+  runFileParams,
+  filePrefill,
   listArtifacts,
   artifactUrl,
   repoForgeUrl,
@@ -84,7 +86,7 @@ import {
   skipConditionLines,
 } from "../gates";
 import { isWidened, rerunLabel, rerunTitle, retentionNote, widenedNote } from "../snapshot-retention";
-import { planDivergence, type ConfirmKind } from "../rerun-confirm";
+import { isFileExpired, planDivergence, type ConfirmKind } from "../rerun-confirm";
 import { clock, isYankRefusal, rerunYank, yankNote } from "../run-origin";
 import {
   clampRunUrl,
@@ -232,6 +234,9 @@ export default function RunDetail() {
   // "Preview still loading" vs "preview FAILED", for the confirm dialog: both
   // still allow confirm (disclosure, never prevention).
   const [planFailed, setPlanFailed] = createSignal(false);
+  // The server refused the preview or the rerun because the run's file has
+  // expired: the confirm dialog offers a new run instead.
+  const [fileGone, setFileGone] = createSignal(false);
   // The workspace-snapshot pin, mirrored locally so the toggle re-renders from
   // what the pin endpoint returned.
   const [pinState, setPinState] = createSignal<RetentionInfo | null>(null);
@@ -765,6 +770,7 @@ export default function RunDetail() {
     // this step's headline.
     setPlan(null);
     setPlanFailed(false);
+    setFileGone(false);
     if (!step || isServiceSel() || timeTraveling()) {
       return;
     }
@@ -775,8 +781,10 @@ export default function RunDetail() {
       })
       // A failed preview must NOT relabel or block the rerun: unknown is not
       // "expired".
-      .catch(() => {
-        if (sel() === step && id() === forRun) setPlanFailed(true);
+      .catch((e: unknown) => {
+        if (sel() !== step || id() !== forRun) return;
+        setPlanFailed(true);
+        setFileGone(isFileExpired(e));
       });
   });
 
@@ -874,6 +882,7 @@ export default function RunDetail() {
     const out = await againAct.run(kind, step);
     if (out.kind !== "failed") return;
     const msg = failureText(out.error);
+    if (isFileExpired(out.error)) setFileGone(true);
     // In the dialog when it is still open for this request; otherwise it
     // was closed meanwhile, and the refusal shows as a toast.
     const c = confirming();
@@ -999,6 +1008,7 @@ export default function RunDetail() {
     at: FormRef;
     branchMayBeGone: boolean;
     params: Record<string, unknown>;
+    from: ReturnType<typeof filePrefill>;
   } | null>(null);
   const newRunWithInputs = async () => {
     const r = run();
@@ -1007,7 +1017,7 @@ export default function RunDetail() {
     if (r?.pipeline && start) {
       const manifest = await loadRunManifest(r.id).catch(() => null);
       const pipeline = relaunchPipeline(r.pipeline, manifest) ?? r.pipeline;
-      setRelaunch({ pipeline, label: r.pipeline, ...start, params: relaunchParams(r) });
+      setRelaunch({ pipeline, label: r.pipeline, ...start, params: relaunchParams(r), from: filePrefill(r) });
       return;
     }
     // The launcher says why the inputs did not come along.
@@ -1729,6 +1739,11 @@ export default function RunDetail() {
                   loading={!planFor(c.step) && !planFailed()}
                   busy={againAct.busy()}
                   error={againError()}
+                  fileExpired={fileGone() ? runFileParams(r()) : null}
+                  onNewRun={() => {
+                    setConfirming(null);
+                    void newRunWithInputs();
+                  }}
                   onCancel={() => setConfirming(null)}
                   onConfirm={() => void runAgain(c.kind, c.step)}
                 />
@@ -1780,7 +1795,16 @@ export default function RunDetail() {
               />
             </Show>
             <Show when={runTab() === "inputs"}>
-              <RunInputs params={runParams(r())} pipeline={r().pipeline ?? null} onNewRun={newRunWithInputs} />
+              <RunInputs
+                org={org()}
+                repo={repo()}
+                runId={id()}
+                params={runParams(r())}
+                files={runFileParams(r())}
+                retention={retention()}
+                pipeline={r().pipeline ?? null}
+                onNewRun={newRunWithInputs}
+              />
             </Show>
             <Show when={runTab() === "manifest"}>
               <RunManifest
@@ -1813,6 +1837,7 @@ export default function RunDetail() {
                   at={rl().at}
                   branchMayBeGone={rl().branchMayBeGone}
                   prefill={rl().params}
+                  prefillFrom={rl().from}
                   onClose={() => setRelaunch(null)}
                 />
               )}

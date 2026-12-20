@@ -74,3 +74,47 @@ test("a run whose steps get no secrets says so, on the run and on the step", asy
   await page.getByRole("button", { name: /^build/ }).first().click();
   await expect(page.getByText("so this step gets none of the secrets it declares")).toHaveCount(0);
 });
+
+// A file input: the picked file waits in a confirm card with the download
+// warning until Upload is pressed; the run then names the Upload. The mock's
+// upload endpoint answers from src/mock/runs.ts (`mockUpload`).
+test("a file input is picked, confirmed, uploaded, and the run names the upload", async ({ page }) => {
+  await page.goto("/acme/scarab/run");
+  // The catalog row's name ends with its API pill ("release-notes API").
+  await page.getByRole("button", { name: /^release-notes\b/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Run release-notes" });
+  await expect(dialog).toContainText("Upload notes to start the run.");
+  const chooser = page.waitForEvent("filechooser");
+  await dialog.getByRole("button", { name: "Choose file" }).click();
+  await (await chooser).setFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# 0.8.2\n") });
+  await expect(dialog).toContainText("Upload this file?");
+  await expect(dialog).toContainText("Anyone who can view this project's Runs will be able to download notes.md.");
+  await dialog.getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Replace" })).toBeVisible();
+  await dialog.getByRole("textbox", { name: "version" }).fill("0.8.2");
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  const [body] = (await dispatches(page)) as { pipeline: string; params: Record<string, unknown> }[];
+  expect(body).toMatchObject({ pipeline: "release-notes", params: { notes: { upload: "upl_mock1" }, version: "0.8.2" } });
+});
+
+// "New run with these inputs" on a run with a file: the file field starts
+// folded on that run's file, linking the run whose page this was (#126,
+// FILE_REUSED_RUN_ID in src/mock/runs.ts), and the run sends a reference to
+// it, not the bytes.
+test("a new run with a run's inputs reuses its file", async ({ page }) => {
+  await page.goto("/acme/scarab/runs/0190f8a2000071fb8c00f11e5a7c9d42");
+  await page.getByRole("tab", { name: /^Inputs/ }).click();
+  await page.locator(".ri-bar").getByRole("button", { name: "New run with these inputs" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run release-notes" });
+  const card = dialog.locator(".fp-done");
+  await expect(card.getByRole("link", { name: "Run #126" })).toHaveAttribute(
+    "href",
+    "/acme/scarab/runs/0190f8a2000071fb8c00f11e5a7c9d42",
+  );
+  await expect(card).toContainText("release.md");
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  const [body] = (await dispatches(page)) as { params: Record<string, unknown> }[];
+  expect(body.params.notes).toEqual({ from_run: "0190f8a2000071fb8c00f11e5a7c9d42", param: "notes" });
+});

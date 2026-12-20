@@ -276,10 +276,12 @@ pub(crate) struct StepOriginView {
 pub struct BoundInputDto {
     pub name: String,
     /// `literal` (a value known at compile: the caller's literal or the
-    /// input's default) or `template` (the caller's `${{ … }}`, rendered at
-    /// launch).
+    /// input's default), `template` (the caller's `${{ … }}`, rendered at
+    /// launch) or `file` (a library file input bound to the Run's file
+    /// input).
     pub kind: String,
-    /// The literal value, or the template text.
+    /// The literal value, the template text, or for a file
+    /// `{input, path}`: the Run's file input and where the Step finds it.
     #[schema(value_type = Object)]
     pub bound: serde_json::Value,
 }
@@ -633,6 +635,11 @@ fn bound_inputs(scope: Option<&serde_json::Value>) -> Vec<BoundInputDto> {
             let v = b.get("value")?;
             let (kind, bound) = if let Some(l) = v.get("literal") {
                 ("literal", l.clone())
+            } else if let Some(f) = v.get("file") {
+                (
+                    "file",
+                    serde_json::json!({ "input": f.get("input")?, "path": f.get("path")? }),
+                )
             } else {
                 ("template", v.get("template")?.clone())
             };
@@ -712,4 +719,48 @@ pub(crate) async fn get_step_origin(
         rendered,
         render_note,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bound_inputs;
+
+    /// Each kind of binding a Step's scope stores reads as its kind: a
+    /// library file input as `file` with the Run's input and its path.
+    /// Kills: a `{"file": …}` binding dropped from the Step's origin, or
+    /// shown as a literal.
+    #[test]
+    fn a_file_binding_reads_as_a_file() {
+        let scope = serde_json::json!({ "inputs": { "bound": {
+            "doc": { "value": { "file": {
+                "input": "notes", "path": "docs/in.md", "max_size": 4
+            } } },
+            "env": { "value": { "literal": "prod" } },
+            "tag": { "value": { "template": "${{ inputs.v }}" } },
+        } } });
+        let got: Vec<(String, String, serde_json::Value)> = bound_inputs(Some(&scope))
+            .into_iter()
+            .map(|b| (b.name, b.kind, b.bound))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "doc".to_string(),
+                    "file".to_string(),
+                    serde_json::json!({ "input": "notes", "path": "docs/in.md" })
+                ),
+                (
+                    "env".to_string(),
+                    "literal".to_string(),
+                    serde_json::json!("prod")
+                ),
+                (
+                    "tag".to_string(),
+                    "template".to_string(),
+                    serde_json::json!("${{ inputs.v }}")
+                ),
+            ]
+        );
+    }
 }

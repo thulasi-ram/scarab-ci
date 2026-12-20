@@ -46,6 +46,7 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
     match res {
         Ok(v) => Ok(v),
         Err(RerunError::StepNotFound(_)) => Err(ApiError::NotFound),
+        Err(e @ RerunError::FileExpired { .. }) => Err(file_expired(e)),
         Err(e @ RerunError::DependencyNotSatisfied { .. }) => {
             Err(ApiError::Conflict(e.to_string()))
         }
@@ -74,6 +75,20 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
     }
 }
 
+/// The `code` of the 409 a Rerun, a Retry, ask anyway or the plan preview
+/// answers when a file the Run took has expired
+/// ([`RerunError::FileExpired`]): the client offers a new Run instead.
+pub const RERUN_FILE_EXPIRED: &str = "file_expired";
+
+/// [`RerunError::FileExpired`] as its coded 409.
+fn file_expired(e: RerunError) -> ApiError {
+    ApiError::Coded {
+        status: StatusCode::CONFLICT,
+        code: RERUN_FILE_EXPIRED,
+        message: e.to_string(),
+    }
+}
+
 /// Rerun a step and its transitive descendants (smart invalidation) —
 /// **forks a new Take**. The target and every step depending on it are
 /// re-armed and re-run in dependency order; siblings and ancestors are left
@@ -90,7 +105,7 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
         (status = 202, description = "rerun accepted — the body is the EXECUTED plan", body = RerunPlanResponse),
         (status = 400, description = "a body was sent; the route takes none"),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again)")
+        (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
     )
 )]
 pub(crate) async fn rerun_step(
@@ -146,7 +161,7 @@ pub(crate) async fn rerun_step(
         (status = 202, description = "the gate is re-armed: the body is the EXECUTED plan", body = RerunPlanResponse),
         (status = 400, description = "a body was sent; the route takes none"),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again)")
+        (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
     )
 )]
 pub(crate) async fn ask_anyway(
@@ -208,7 +223,7 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
         (status = 202, description = "retry accepted — the body is the EXECUTED plan", body = RerunPlanResponse),
         (status = 400, description = "a body was sent; the route takes none"),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again)")
+        (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
     )
 )]
 pub(crate) async fn retry_step(
@@ -367,7 +382,7 @@ pub struct ExpiredInputDto {
     responses(
         (status = 200, body = RerunPlanResponse),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused")
+        (status = 409, description = "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
     )
 )]
 pub(crate) async fn rerun_plan(
@@ -386,6 +401,7 @@ pub(crate) async fn rerun_plan(
         .map_err(|e| match e {
             RerunError::StepNotFound(_) => ApiError::NotFound,
             RerunError::Db(e) => ApiError::Db(e),
+            e @ RerunError::FileExpired { .. } => file_expired(e),
             other => ApiError::Conflict(other.to_string()),
         })?;
     Ok(Json(plan_response(plan)))

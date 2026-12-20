@@ -29,6 +29,11 @@ export function absTime(ms: number): string {
   return new Date(ms).toLocaleString();
 }
 
+/** A day as its date and short month (`18 Dec`). */
+export function dayMonth(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
 /** Human duration between two epoch-millis timestamps. */
 export function duration(fromMs: number, toMs: number): string {
   const s = Math.max(0, Math.round((toMs - fromMs) / 1000));

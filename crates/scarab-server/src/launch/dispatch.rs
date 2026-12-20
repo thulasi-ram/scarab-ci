@@ -9,7 +9,7 @@ use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_path_filter_note,
 };
-use crate::launch::file_inputs::{self, Claimant, FileRefusal};
+use crate::launch::file_inputs::{self, Claimant, FileDispatch, FileRefusal};
 use crate::launch::governance::{Admission, AdmissionPorts, AdmissionRefusal};
 use crate::launch::origin::{config_ref, is_pipeline_file, TriggerError, CONFIG_DIR};
 use crate::launch::persist::{forge_delegation_trail, DispatchKind, PipelineRead};
@@ -192,6 +192,7 @@ impl From<DispatchError> for ApiError {
             DispatchError::File(refused @ FileRefusal::App) => {
                 ApiError::Denied(refused.to_string())
             }
+            DispatchError::File(FileRefusal::AgentReuse(why)) => ApiError::Denied(why),
             DispatchError::File(claimed @ FileRefusal::Claimed { .. }) => {
                 ApiError::Conflict(claimed.to_string())
             }
@@ -766,20 +767,24 @@ pub async fn dispatch_run_via(
     // supply creates **no** run.
     let resolved = scarab_pipeline::params::resolve_params(&ir.interface, &params)
         .map_err(DispatchError::Params)?;
-    // A file input's Upload, checked before any row of the Run (ADR 0096
-    // §3): whose it is, its size, and its bytes. `resolved` holds each file
-    // input's path, which every check below reads.
+    // A file input's Upload or reused Run file, checked before any row of
+    // the Run (ADR 0096 §3, §7): whose it is, its size, and its bytes.
+    // `resolved` holds each file input's path, which every check below
+    // reads.
     let files = file_inputs::check(
         db,
         ports.file_storage,
         ports.connections,
         claimant,
-        event
-            .repo()
-            .expect("a dispatch event always carries its repository"),
-        &ir.interface,
-        &params,
-        clock.now().await,
+        FileDispatch::new(
+            event
+                .repo()
+                .expect("a dispatch event always carries its repository"),
+            &path,
+            &ir,
+            &params,
+            clock.now().await,
+        ),
     )
     .await
     .map_err(DispatchError::File)?;

@@ -96,8 +96,8 @@ pub struct UploadResponse {
         (status = 408, description = "the body was not received within 2 minutes, or no bytes arrived for 30 seconds; nothing is stored. JSON `{code: \"upload_timed_out\", message}`"),
         (status = 409, description = "the repository is unreachable: its forge connection no longer covers it, so no Run of it could take the file"),
         (status = 413, description = "the body is larger than the server's cap (`SCARAB_FILE_PARAM_MAX_BYTES`, at most 10 MiB) or the request's `max_size`; nothing is stored. JSON `{code: \"upload_too_large\", message}`"),
-        (status = 429, description = "the caller has as many uploads in progress on this server as allowed, or as many unclaimed Uploads, or bytes in them, as allowed; try again later"),
-        (status = 503, description = "this server reads as many uploads as it allows at once, has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later")
+        (status = 429, description = "the caller has as many uploads in progress on this server as allowed: then with `Retry-After`; or as many unclaimed Uploads, or bytes in them, as allowed: no `Retry-After`, since waiting does not clear it"),
+        (status = 503, description = "this server reads as many uploads as it allows at once (with `Retry-After`), has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later")
     )
 )]
 pub(crate) async fn upload(

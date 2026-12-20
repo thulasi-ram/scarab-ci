@@ -20,7 +20,7 @@ no standing of its own: it installs and runs like any other plugin that register
 | `get_step_logs` | the end of a Step's log: the last 32 KiB by default, 256 KiB at most, optionally one try and only lines containing a pattern | `run.read`, `step.logs.read` |
 | `get_step_results` | the named results a Step published | `run.read` |
 | `list_artifacts` | a Run's artifacts by name, size and Step | `run.artifacts.read` |
-| `trigger_run` | start a pipeline on a ref, as a manual dispatch by you | `repo.dispatch` |
+| `trigger_run` | start a pipeline on a ref, as a manual dispatch by you; a file input takes `run:<run id>`, that Run's file for the same input | `repo.read`, `repo.dispatch`, `run.read` |
 | `rerun_step` | rerun a Step and the Steps that depend on it | `step.rerun` |
 | `retry_step` | try a failed Step again | `step.retry` |
 | `cancel_run` | cancel a Run that has not finished | `run.cancel` |
@@ -29,9 +29,18 @@ The consent page ticks the reads and leaves the four writes unticked. Tick a wri
 want Claude to be able to do it. Each write tool makes one write per call, and the Run's events
 record that it came through this app, beside your name.
 
+`trigger_run` reads the pipeline's interface when it is given parameters, so it then needs
+`repo.read` as well as `repo.dispatch`, and starts the Run at the commit it read. It reuses a file
+only from a Run of the same pipeline file, for the same input (see
+[Agents](/scarab-ci/usage/file-parameters/#agents)). An installation of an earlier plugin commit
+cannot reuse a file: upgrade it to a commit whose manifest gives `trigger_run` `repo.read` and
+`run.read` ([Upgrade a plugin](/scarab-ci/get-started/deploy-helm/#upgrade-a-plugin)).
+
 ## What Claude cannot do
 
 - Approve a gate. No tool does, and no plugin can be granted `gate.approve`.
+- Upload a file. For a file Claude chooses, have it commit the file through a pull request and
+  pass the file's path as a text input.
 - Read or change secrets, settings, Policies, Environments, tokens, plugins or libraries.
 - Read artifact contents or a Step's workspace files.
 - Do more than you can. Every call is checked against your role in the org at the time of the

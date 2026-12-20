@@ -407,6 +407,7 @@ fn file_inputs_are_listed_and_a_long_file_name_is_refused() {
         size: 5,
         sha256: "ab".repeat(32),
         uploader: "p_wes".into(),
+        from_run: None,
     };
 
     let none = input_value(&ir, facts()).unwrap();

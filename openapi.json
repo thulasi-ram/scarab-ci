@@ -10029,19 +10029,19 @@
             }
           },
           "400": {
-            "description": "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record. The body says why. No run is created"
+            "description": "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"
           },
           "403": {
-            "description": "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created"
+            "description": "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created"
           },
           "409": {
             "description": "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it"
           },
           "429": {
-            "description": "the caller has as many uploads or file dispatches in progress on this server as allowed. No run is created"
+            "description": "the caller has as many uploads or file dispatches in progress on this server as allowed, with `Retry-After`. No run is created"
           },
           "503": {
-            "description": "a file input names an Upload and this server has no object storage or no Data Depot, or is handling as many files as it allows: no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it"
+            "description": "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it"
           }
         },
         "security": [
@@ -10847,10 +10847,10 @@
             "description": "the body is larger than the server's cap (`SCARAB_FILE_PARAM_MAX_BYTES`, at most 10 MiB) or the request's `max_size`; nothing is stored. JSON `{code: \"upload_too_large\", message}`"
           },
           "429": {
-            "description": "the caller has as many uploads in progress on this server as allowed, or as many unclaimed Uploads, or bytes in them, as allowed; try again later"
+            "description": "the caller has as many uploads in progress on this server as allowed: then with `Retry-After`; or as many unclaimed Uploads, or bytes in them, as allowed: no `Retry-After`, since waiting does not clear it"
           },
           "503": {
-            "description": "this server reads as many uploads as it allows at once, has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later"
+            "description": "this server reads as many uploads as it allows at once (with `Retry-After`), has no object storage, or could not store the file within 60 seconds; nothing is kept. Try again later"
           }
         },
         "security": [
@@ -11306,7 +11306,7 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again)"
+            "description": "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
           }
         },
         "security": [
@@ -11567,13 +11567,13 @@
             "description": "the file has expired; it is kept 14 days after the Run ends"
           },
           "429": {
-            "description": "the caller has as many file downloads in progress on this server as allowed; try again later"
+            "description": "the caller has as many file downloads in progress on this server as allowed; try again after `Retry-After`"
           },
           "500": {
             "description": "the stored file does not match the SHA-256 or size the Run recorded"
           },
           "503": {
-            "description": "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows. A download's own slots: downloads never use up the slots uploads and dispatches take"
+            "description": "this server has no Data Depot to read the file from, could not read it now, or is sending as many files as it allows (with `Retry-After`). A download's own slots: downloads never use up the slots uploads and dispatches take"
           }
         },
         "security": [
@@ -12414,7 +12414,7 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again)"
+            "description": "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
           }
         },
         "security": [
@@ -12469,7 +12469,7 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused"
+            "description": "the step is guarded off by its `when:`, or skipped behind a guarded-off step: a Rerun of it is refused; or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
           }
         },
         "security": [
@@ -12643,7 +12643,7 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again)"
+            "description": "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
           }
         },
         "security": [
@@ -13909,11 +13909,11 @@
         "properties": {
           "bound": {
             "type": "object",
-            "description": "The literal value, or the template text."
+            "description": "The literal value, the template text, or for a file\n`{input, path}`: the Run's file input and where the Step finds it."
           },
           "kind": {
             "type": "string",
-            "description": "`literal` (a value known at compile: the caller's literal or the\ninput's default) or `template` (the caller's `${{ … }}`, rendered at\nlaunch)."
+            "description": "`literal` (a value known at compile: the caller's literal or the\ninput's default), `template` (the caller's `${{ … }}`, rendered at\nlaunch) or `file` (a library file input bound to the Run's file\ninput)."
           },
           "name": {
             "type": "string"
@@ -15170,7 +15170,7 @@
           },
           "params": {
             "type": "object",
-            "description": "Supplied launch parameters, `name → value`. Resolved against\nthe pipeline's `interface.inputs` at the resolved commit: coerced,\ndefaulted, validated fail-closed. A `type: file` input takes exactly\n`{\"upload\": \"<id>\"}`, an Upload of the caller's from\n`POST /v1/repos/{org}/{repo}/uploads` in this Project; the Run stores\nthe file before it starts. Absent = none supplied."
+            "description": "Supplied launch parameters, `name → value`. Resolved against\nthe pipeline's `interface.inputs` at the resolved commit: coerced,\ndefaulted, validated fail-closed. A `type: file` input takes exactly\n`{\"upload\": \"<id>\"}`, an Upload of the caller's from\n`POST /v1/repos/{org}/{repo}/uploads` in this Project, or\n`{\"from_run\": \"<run id>\", \"param\": \"<input>\"}`, the file input\n`param` of an earlier Run of this Project, whose file the Run stores\nagain. An app (an OAuth token or a Plugin) may only reuse, and only\nfrom a Run of the same Pipeline file for the same input. The Run\nstores the file before it starts. Absent = none supplied."
           },
           "pipeline": {
             "type": "string",
@@ -21540,6 +21540,67 @@
         ],
         "description": "A runs list row's gate stop: the verdict, and whether another step of the\nRun failed too."
       },
+      "RunFileParamDto": {
+        "type": "object",
+        "description": "One file a Run took for a `type: file` input. Whether it has expired is\nthe Run's `snapshot_retention`: the file expires with the Run's other\nfences.",
+        "required": [
+          "name",
+          "filename",
+          "size",
+          "sha256",
+          "path"
+        ],
+        "properties": {
+          "filename": {
+            "type": "string",
+            "description": "The name the uploader gave the file. Untrusted text."
+          },
+          "from_run": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunRefDto",
+                "description": "The Run whose file this Run reused. Absent for a file uploaded for\nthis Run."
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The input's name."
+          },
+          "path": {
+            "type": "string",
+            "description": "Where the Pipeline's Steps find it: the input's `path:`."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Its sha256, lowercase hex."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its size in bytes.",
+            "minimum": 0
+          },
+          "uploaded_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was uploaded, epoch millis; for a reused file, the first\nupload. Absent when unknown."
+          },
+          "uploader": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The handle of the person who uploaded it; for a reused file, the\nperson who uploaded it first. Absent when unknown."
+          }
+        }
+      },
       "RunListResponse": {
         "type": "object",
         "description": "`GET /v1/runs` body: the most recent runs, newest first.",
@@ -21597,6 +21658,26 @@
           }
         }
       },
+      "RunRefDto": {
+        "type": "object",
+        "description": "A Run named by id, with its per-repo number when it has one.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The Run's `#N`; absent for a Run with none."
+          }
+        }
+      },
       "RunStatusResponse": {
         "type": "object",
         "required": [
@@ -21616,6 +21697,13 @@
                 "description": "The Environment the Run names (its pipeline's `environment:`), with\nits display name. Absent for a Run that names none."
               }
             ]
+          },
+          "file_params": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunFileParamDto"
+            },
+            "description": "The files the Run took for its `type: file` inputs, one per input,\nin declaration order. Omitted when it took none. A file expires\nwith the Run's other fences: read `snapshot_retention`."
           },
           "id": {
             "type": "string"

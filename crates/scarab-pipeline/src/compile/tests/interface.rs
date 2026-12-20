@@ -1,10 +1,11 @@
 //! Library interfaces and typed parameters.
 
-use super::{compile, compile_with, errors, errors_with, launch, libs, parse_error};
-use crate::compile::compile_yaml;
+use super::{compile, compile_with, errors, errors_with, installed, launch, libs, parse_error};
+use crate::compile::{check_installed_library, compile_yaml};
 use crate::diagnostic::PipelineError;
 use crate::ir::{PipelineIr, IR_VERSION_FILE_PARAMS, IR_VERSION_MATRIX_LISTS};
 use crate::params::{OutputSpec, ParamType};
+use crate::scope::{file_placements, FilePlacement};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -637,7 +638,7 @@ fn nothing_written_in_the_pipeline_may_cache_or_publish_the_file() {
         "{ name: a, type: file, path: notes/a.md }, { name: b, type: file, path: notes2/b.md }",
         "{ id: a, image: busybox, outputs: [notes3], cache: { dirs: [notesx], key: [k] } }",
     ));
-    // A library's Steps never get the file: their Cache is their own.
+    // A library Step that binds no file gets none: its Cache is its own.
     compile_with(
         &with_inputs(
             MANUAL,
@@ -651,22 +652,268 @@ fn nothing_written_in_the_pipeline_may_cache_or_publish_the_file() {
     );
 }
 
+// --- library file inputs (ADR 0096 §4) ------------------------------------
+
+/// A library with one file input `doc` at `path`, whose Step reads it.
+fn doc_library(path: &str, extra: &str) -> String {
+    format!(
+        "interface: {{ inputs: [{{ name: doc, type: file, path: {path}{extra} }}] }}\n\
+         steps: [{{ id: s, image: busybox, command: [cat, \"${{{{ inputs.doc }}}}\"] }}]\n"
+    )
+}
+
+/// A Pipeline with the file input `notes` and the text input `version`,
+/// invoking `.scarab/lib/doc.yaml` with `with.doc` set to `doc` (JSON-quoted).
+fn invoking_doc(doc: &str, step_extra: &str) -> String {
+    let doc = serde_json::to_string(doc).unwrap();
+    with_inputs(
+        MANUAL,
+        &format!("{NOTES}, {{ name: version, type: string }}"),
+        &format!(
+            "{{ id: lib, invoke: file:.scarab/lib/doc.yaml, with: {{ doc: {doc} }}{step_extra} }}"
+        ),
+    )
+}
+
+/// A library file input binds only one of the caller's file inputs, by
+/// name: never a literal, a digest, built text, a matrix value, a Step's
+/// results or a text input.
+/// Kills: `bind_file` letting a template that renders a path through (the
+/// library Step would run on whatever is in the Workspace, with no root),
+/// or treating a text input as a file.
 #[test]
-fn a_library_or_a_plugin_gate_takes_no_file() {
+fn a_library_file_input_binds_only_a_file_input() {
+    let not_a_file = "step `lib`: `with.doc`: `doc` is a file input; bind it to one of your \
+                      file inputs as `${{ inputs.<name> }}`; a literal, a digest, an \
+                      expression or a `matrix` value is not a file";
+    let lib = libs(&[(
+        ".scarab/lib/doc.yaml",
+        doc_library("docs/in.md", "").as_str(),
+    )]);
+    let cases: &[(&str, &str, &str)] = &[
+        ("notes.md", "", not_a_file),
+        (
+            "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "",
+            not_a_file,
+        ),
+        ("${{ inputs.notes }}-x", "", not_a_file),
+        (
+            "${{ matrix.f }}",
+            ", matrix: { dimensions: { f: [a] } }",
+            not_a_file,
+        ),
+        ("${{ outputs.a.b }}", "", not_a_file),
+        (
+            "${{ inputs.version }}",
+            "",
+            "step `lib`: `with.doc`: `inputs.version` is a `string` input, not a file input",
+        ),
+        (
+            "${{ inputs.nope }}",
+            "",
+            "step `lib`: `with.doc`: `inputs.nope` is not an input of this pipeline",
+        ),
+    ];
+    for (doc, extra, want) in cases {
+        let errs = errors_with(&invoking_doc(doc, extra), &lib);
+        assert!(has(&errs, want), "{doc}: {errs:?}");
+    }
+
+    // A library passing its own text input on to an inner file input.
+    let nested = libs(&[
+        (
+            ".scarab/lib/outer.yaml",
+            "interface: { inputs: [s] }\n\
+             steps: [{ id: in, invoke: file:.scarab/lib/doc.yaml, with: { doc: \"${{ inputs.s }}\" } }]\n",
+        ),
+        (".scarab/lib/doc.yaml", doc_library("docs/in.md", "").as_str()),
+    ]);
     let errs = errors_with(
-        "steps: [{ id: lib, invoke: file:.scarab/lib/f.yaml }]",
-        &libs(&[(
-            ".scarab/lib/f.yaml",
-            "interface: { inputs: [{ name: doc, type: file, path: doc.md }] }\nsteps: [{ id: s, image: busybox }]",
-        )]),
+        &with_inputs(
+            MANUAL,
+            NOTES,
+            "{ id: lib, invoke: file:.scarab/lib/outer.yaml, with: { s: hi } }",
+        ),
+        &nested,
     );
     assert!(
         has(
             &errs,
-            "input `doc` is `type: file`; a library file input is not supported yet"
+            "library `.scarab/lib/outer.yaml`, step `in`: `with.doc`: `inputs.s` is not a file \
+             input of library `.scarab/lib/outer.yaml`"
         ),
         "{errs:?}"
     );
+
+    // Bound to the file input, it compiles to the Run's input at the
+    // library's path.
+    let ir = compile_with(&invoking_doc("${{ inputs.notes }}", ""), &lib);
+    let s = ir.steps.iter().find(|s| s.id == "lib/s").unwrap();
+    assert_eq!(
+        file_placements(s.scope.as_ref(), &ir.interface.inputs),
+        [FilePlacement::new("notes", "docs/in.md", None)]
+    );
+}
+
+/// Every placement names the Run's file input, through nested invokes,
+/// a library invoked twice with different inputs, and a matrix.
+/// Kills: a lookup keyed by library that gives the second invocation the
+/// first one's input; nested binding stopping at the outer library; a
+/// matrix leg that drops the binding; a placement no Step receives (a
+/// wasted drain) or one missing (a Config failure at launch).
+#[test]
+fn every_placement_resolves_to_the_runs_input_through_nested_and_repeated_invokes() {
+    let lib = libs(&[
+        (
+            ".scarab/lib/a.yaml",
+            "interface: { inputs: [{ name: doc, type: file, path: a/doc.md }] }\n\
+             steps:\n\
+             \x20 - { id: s, image: busybox, command: [cat, \"${{ inputs.doc }}\"] }\n\
+             \x20 - { id: inner, invoke: file:.scarab/lib/b.yaml, with: { x: \"${{ inputs.doc }}\" } }\n",
+        ),
+        (
+            ".scarab/lib/b.yaml",
+            "interface: { inputs: [{ name: x, type: file, path: b/x.md }] }\n\
+             steps: [{ id: t, image: busybox, command: [cat, \"${{ inputs.x }}\"] }]\n",
+        ),
+    ]);
+    let ir = compile_with(
+        &with_inputs(
+            MANUAL,
+            &format!("{NOTES}, {{ name: data, type: file, path: data/set.csv }}"),
+            "{ id: one, invoke: file:.scarab/lib/a.yaml, with: { doc: \"${{ inputs.notes }}\" } }, \
+             { id: two, invoke: file:.scarab/lib/a.yaml, with: { doc: \"${{ inputs.data }}\" } }, \
+             { id: legs, invoke: file:.scarab/lib/a.yaml, matrix: { dimensions: { k: [\"1\", \"2\"] } }, \
+               with: { doc: \"${{ inputs.notes }}\" } }, \
+             { id: p, image: busybox }",
+        ),
+        &lib,
+    );
+    assert_eq!(ir.ir_version, IR_VERSION_FILE_PARAMS);
+    let at = |input: &str, path: &str| FilePlacement::new(input, path, None);
+    assert_eq!(
+        ir.file_placements(),
+        [
+            at("data", "a/doc.md"),
+            at("notes", "a/doc.md"),
+            at("data", "b/x.md"),
+            at("notes", "b/x.md"),
+            at("data", "data/set.csv"),
+            at("notes", "notes/release.md"),
+        ]
+    );
+    let of = |id: &str| {
+        let s = ir.steps.iter().find(|s| s.id == id).unwrap();
+        file_placements(s.scope.as_ref(), &ir.interface.inputs)
+    };
+    assert_eq!(of("one/s"), [at("notes", "a/doc.md")]);
+    assert_eq!(of("one/inner/t"), [at("notes", "b/x.md")]);
+    assert_eq!(of("two/s"), [at("data", "a/doc.md")]);
+    assert_eq!(of("two/inner/t"), [at("data", "b/x.md")]);
+    assert_eq!(
+        of("p"),
+        [at("data", "data/set.csv"), at("notes", "notes/release.md")]
+    );
+    let legs: Vec<&crate::StepSpec> = ir
+        .steps
+        .iter()
+        .filter(|s| s.id.starts_with("legs"))
+        .collect();
+    assert_eq!(
+        legs.len(),
+        4,
+        "{:?}",
+        ir.steps.iter().map(|s| &s.id).collect::<Vec<_>>()
+    );
+    for s in legs {
+        let want = if s.id.contains("inner") {
+            at("notes", "b/x.md")
+        } else {
+            at("notes", "a/doc.md")
+        };
+        assert_eq!(
+            file_placements(s.scope.as_ref(), &ir.interface.inputs),
+            [want],
+            "{}",
+            s.id
+        );
+    }
+}
+
+/// A library file input is declared as the Pipeline's is: the path rule,
+/// the shell rule, no overlap among its own paths, and its Steps' Cache and
+/// `outputs:` clear of the file. A plugin gate still takes no file.
+/// Kills: a library path that skips the path or shell rule; the overlap
+/// check still keeping to Steps written in the Pipeline file.
+#[test]
+fn a_library_file_input_is_declared_as_a_pipelines_is() {
+    let bound = |lib: &str, doc: bool| {
+        let with = if doc {
+            ", with: { doc: \"${{ inputs.notes }}\" }"
+        } else {
+            ""
+        };
+        errors_with(
+            &with_inputs(
+                MANUAL,
+                NOTES,
+                &format!("{{ id: lib, invoke: file:.scarab/lib/f.yaml{with} }}"),
+            ),
+            &libs(&[(".scarab/lib/f.yaml", lib)]),
+        )
+    };
+    let shell = "each part of the path may hold only letters, digits, `.`, `_`, `+` and `-`";
+    for (path, why) in [
+        ("$(id).md", shell),
+        ("a;b.md", shell),
+        ("a`b", shell),
+        ("../x", "must not contain an empty, `.` or `..` segment"),
+    ] {
+        let quoted = serde_json::to_string(path).unwrap();
+        let errs = bound(&doc_library(&quoted, ""), true);
+        let prefix = format!(
+            "library `.scarab/lib/f.yaml`: file input `doc` path `{}` ",
+            path.escape_debug()
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.starts_with(&prefix) && e.contains(why)),
+            "{path:?}: {errs:?}"
+        );
+    }
+    let cases: &[(String, &str)] = &[
+        (
+            "interface: { inputs: [{ name: doc, type: file, path: d }, { name: e, type: file, path: d/x }] }\n\
+             steps: [{ id: s, image: busybox }]\n"
+                .to_string(),
+            "library `.scarab/lib/f.yaml`: file inputs `doc` and `e` overlap at `d`",
+        ),
+        (
+            "interface: { inputs: [{ name: doc, type: file, path: docs/in.md }] }\n\
+             steps: [{ id: s, image: busybox, outputs: [docs] }]\n"
+                .to_string(),
+            "step `lib/s`: output `docs` overlaps file input `doc` (`docs/in.md`)",
+        ),
+        (
+            "interface: { inputs: [{ name: doc, type: file, path: docs/in.md }] }\n\
+             steps: [{ id: s, image: busybox, cache: { dirs: [docs], key: [k] } }]\n"
+                .to_string(),
+            "step `lib/s`: cache dir `docs` overlaps file input `doc` (`docs/in.md`)",
+        ),
+        (
+            "interface: { inputs: [{ name: v, type: string, path: n }] }\n\
+             steps: [{ id: s, image: busybox }]\n"
+                .to_string(),
+            "library `.scarab/lib/f.yaml`: parameter `v` declares `path:`/`max_size:`, which \
+             only a `type: file` input takes",
+        ),
+    ];
+    for (lib, want) in cases {
+        let doc = lib.contains("name: doc");
+        let errs = bound(lib, doc);
+        assert!(has(&errs, want), "{want}: {errs:?}");
+    }
 
     let mut d = Vec::new();
     crate::validate_gate_interface(
@@ -691,6 +938,163 @@ fn a_library_or_a_plugin_gate_takes_no_file() {
         ),
         "{d:?}"
     );
+}
+
+/// A Run stores its files at no more than 16 places; each library file
+/// input adds one.
+/// Kills: an off-by-one cap, or one that counts declared inputs instead of
+/// placements.
+#[test]
+fn a_run_stores_at_most_16_placements() {
+    let pipeline = |n: usize| {
+        let inputs: Vec<String> = (0..n)
+            .map(|i| format!("{{ name: f{i}, type: file, path: l/f{i}.md }}"))
+            .collect();
+        let with: Vec<String> = (0..n)
+            .map(|i| format!("f{i}: \"${{{{ inputs.notes }}}}\""))
+            .collect();
+        let lib = format!(
+            "interface: {{ inputs: [{}] }}\nsteps: [{{ id: s, image: busybox }}]\n",
+            inputs.join(", ")
+        );
+        (
+            with_inputs(
+                MANUAL,
+                NOTES,
+                &format!(
+                    "{{ id: lib, invoke: file:.scarab/lib/m.yaml, with: {{ {} }} }}",
+                    with.join(", ")
+                ),
+            ),
+            libs(&[(".scarab/lib/m.yaml", lib.as_str())]),
+        )
+    };
+    // The Pipeline's own path and 15 library paths.
+    let (yaml, lib) = pipeline(15);
+    assert_eq!(compile_with(&yaml, &lib).file_placements().len(), 16);
+    let (yaml, lib) = pipeline(16);
+    let errs = errors_with(&yaml, &lib);
+    assert!(
+        has(
+            &errs,
+            "interface: file inputs land at 17 paths, more than the 16 a Run stores; each \
+             library file input adds its path"
+        ),
+        "{errs:?}"
+    );
+}
+
+/// A library input's own `max_size` holds: the Run input it is bound to
+/// must not allow more, at any level of nesting.
+/// Kills: a library that declares 4 bytes receiving 10 MiB, because the
+/// dispatch checks only the Run input's limit.
+#[test]
+fn a_library_max_size_is_enforced() {
+    let outer = "interface: { inputs: [{ name: doc, type: file, path: a/doc.md, max_size: 4 }] }\n\
+                 steps:\n\
+                 \x20 - { id: s, image: busybox }\n\
+                 \x20 - { id: inner, invoke: file:.scarab/lib/b.yaml, with: { x: \"${{ inputs.doc }}\" } }\n";
+    let inner = "interface: { inputs: [{ name: x, type: file, path: b/x.md }] }\n\
+                 steps: [{ id: t, image: busybox }]\n";
+    let lib = libs(&[(".scarab/lib/a.yaml", outer), (".scarab/lib/b.yaml", inner)]);
+    let pipeline = |notes_max: &str| {
+        with_inputs(
+            MANUAL,
+            &format!("{{ name: notes, type: file, path: notes/release.md{notes_max} }}"),
+            "{ id: lib, invoke: file:.scarab/lib/a.yaml, with: { doc: \"${{ inputs.notes }}\" } }",
+        )
+    };
+    let errs = errors_with(&pipeline(""), &lib);
+    assert!(
+        has(
+            &errs,
+            "step `lib/s`: library input `doc` takes at most 4 bytes, and file input `notes` \
+             allows 10485760 bytes; set `max_size` of `notes` to at most 4 bytes"
+        ),
+        "{errs:?}"
+    );
+    let errs = errors_with(&pipeline(", max_size: 5"), &lib);
+    assert!(
+        has(
+            &errs,
+            "step `lib/inner/t`: library input `x` takes at most 4 bytes, and file input \
+             `notes` allows 5 bytes; set `max_size` of `notes` to at most 4 bytes"
+        ),
+        "{errs:?}"
+    );
+    let ir = compile_with(&pipeline(", max_size: 4"), &lib);
+    assert!(ir
+        .file_placements()
+        .iter()
+        .filter(|p| p.path() != "notes/release.md")
+        .all(|p| p.max_size() == Some(4)));
+}
+
+/// Two libraries whose file inputs share a name but not a limit, bound to
+/// one Run input, each report their own limit.
+/// Kills: a check that reports once per library input name, so the second
+/// library's smaller limit goes unreported.
+#[test]
+fn each_library_limit_is_reported() {
+    let lib = |max: u64| {
+        format!(
+            "interface: {{ inputs: [{{ name: doc, type: file, path: d{max}/doc.md, max_size: {max} }}] }}\n\
+             steps: [{{ id: s, image: busybox }}]\n"
+        )
+    };
+    let (five, three) = (lib(5), lib(3));
+    let errs = errors_with(
+        &with_inputs(
+            MANUAL,
+            "{ name: notes, type: file, path: notes/release.md, max_size: 10 }",
+            "{ id: a, invoke: file:.scarab/lib/a.yaml, with: { doc: \"${{ inputs.notes }}\" } }, \
+             { id: b, invoke: file:.scarab/lib/b.yaml, with: { doc: \"${{ inputs.notes }}\" } }",
+        ),
+        &libs(&[
+            (".scarab/lib/a.yaml", five.as_str()),
+            (".scarab/lib/b.yaml", three.as_str()),
+        ]),
+    );
+    for (step, limit) in [("a/s", 5), ("b/s", 3)] {
+        assert!(
+            has(
+                &errs,
+                &format!(
+                    "step `{step}`: library input `doc` takes at most {limit} bytes, and file \
+                     input `notes` allows 10 bytes; set `max_size` of `notes` to at most {limit} \
+                     bytes"
+                )
+            ),
+            "{errs:?}"
+        );
+    }
+}
+
+/// An installed library with a file input passes the install check, alone
+/// and when it binds its file input to an inner installed library.
+/// Kills: the check's own wrapper declaring every input as `string`, which
+/// refuses every library with a file input.
+#[test]
+fn an_installed_library_with_a_file_input_passes_the_install_check() {
+    let inner = format!(
+        "kind: library\n{}",
+        doc_library("docs/in.md", ", max_size: 4")
+    );
+    check_installed_library("acme/doc", &inner, &BTreeMap::new())
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let outer = "kind: library\n\
+                 interface: { inputs: [{ name: doc, type: file, path: o/doc.md }] }\n\
+                 steps: [{ id: in, invoke: \"lib:acme/doc\", with: { doc: \"${{ inputs.doc }}\" } }]\n";
+    check_installed_library(
+        "acme/outer",
+        outer,
+        &installed(&[(
+            "acme/doc",
+            "github.com/acme/libs//doc.yaml@0",
+            inner.as_str(),
+        )]),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 #[test]

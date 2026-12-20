@@ -1,16 +1,35 @@
 // The Run page's Inputs tab: the launch inputs this run was started with, as
 // the server stored them, one row per input. A bar above names the pipeline
-// and starts a new run filled in with these inputs.
+// and starts a new run filled in with these inputs. File inputs get their own
+// table under the others: the file, who uploaded it or the run it came from,
+// and a Download link, or when it expired.
 import { For, Show } from "solid-js";
 import Icon from "./Icon";
-import { paramValueText } from "../params";
+import { paramValueText, type RunFileParam } from "../params";
+import { formatSize } from "../format";
+import { dayMonth } from "../fmt";
+import { runLabel } from "../file-upload";
 
 export default function RunInputs(props: {
+  org: string;
+  repo: string;
+  runId: string;
   params: Record<string, unknown>;
+  /** The run's file inputs (`file_params`). */
+  files: RunFileParam[];
+  /** Whether the run's files have passed their retention, and when. */
+  retention: { expired: boolean; expires_at?: number | null } | null;
   pipeline: string | null;
   onNewRun: () => void;
 }) {
-  const rows = () => Object.entries(props.params).sort(([a], [b]) => a.localeCompare(b));
+  const fileNames = () => new Set(props.files.map((f) => f.name));
+  const rows = () =>
+    Object.entries(props.params)
+      .filter(([k]) => !fileNames().has(k))
+      .sort(([a], [b]) => a.localeCompare(b));
+  const files = () => [...props.files].sort((a, b) => a.name.localeCompare(b.name));
+  const download = (name: string) =>
+    `/v1/runs/${encodeURIComponent(props.runId)}/params/${encodeURIComponent(name)}/file`;
   return (
     <div class="panel ri">
       <div class="ri-bar">
@@ -27,19 +46,95 @@ export default function RunInputs(props: {
           <Icon icon="play" size={13} /> New run with these inputs
         </button>
       </div>
-      <Show when={rows().length > 0} fallback={<p class="empty ri-empty">This run was started with no inputs.</p>}>
-        <dl class="ri-list">
-          <For each={rows()}>
-            {([k, v]) => (
-              <div class="ri-row">
-                <dt class="mono">{k}</dt>
-                <dd class="mono" classList={{ str: typeof v === "string" }}>
-                  {paramValueText(v)}
-                </dd>
-              </div>
-            )}
-          </For>
-        </dl>
+      <Show
+        when={rows().length > 0 || files().length > 0}
+        fallback={<p class="empty ri-empty">This run was started with no inputs.</p>}
+      >
+        <Show when={rows().length > 0}>
+          <dl class="ri-list">
+            <For each={rows()}>
+              {([k, v]) => (
+                <div class="ri-row">
+                  <dt class="mono">{k}</dt>
+                  <dd class="mono" classList={{ str: typeof v === "string" }}>
+                    {paramValueText(v)}
+                  </dd>
+                </div>
+              )}
+            </For>
+          </dl>
+        </Show>
+        <Show when={files().length > 0}>
+          <div class="ri-sub">
+            Files
+            <span class="sp" />
+            <span class="ri-sub-note">
+              <Icon icon="eye" size={13} /> Anyone who can view this project's Runs can download these.
+            </span>
+          </div>
+          <table class="ri-files">
+            <thead>
+              <tr>
+                <th>Input</th>
+                <th>File</th>
+                <th>Uploaded</th>
+                <th>
+                  <span class="sr-only">Download</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={files()}>
+                {(f) => (
+                  <tr>
+                    <td class="mono">{f.name}</td>
+                    <td>
+                      <div class="mono" classList={{ dim: !!props.retention?.expired }}>
+                        {f.filename}
+                      </div>
+                      <div class="mono dim">
+                        {formatSize(f.size)} · sha256 {f.sha256.slice(0, 8)}
+                      </div>
+                      <div class="mono dim">at {f.path}</div>
+                    </td>
+                    <td>
+                      <Show when={f.uploader}>{(u) => <div>by {u()}</div>}</Show>
+                      <Show
+                        when={f.from_run}
+                        fallback={
+                          <Show when={f.uploaded_at}>{(at) => <div class="dim">{dayMonth(at())}</div>}</Show>
+                        }
+                      >
+                        {(src) => (
+                          <div class="dim">
+                            from{" "}
+                            <a href={`/${props.org}/${props.repo}/runs/${src().id}`}>
+                              {runLabel(src().id, src().number)}
+                            </a>
+                          </div>
+                        )}
+                      </Show>
+                    </td>
+                    <td class="ri-dl">
+                      <Show
+                        when={!props.retention?.expired}
+                        fallback={
+                          <span class="ri-gone">
+                            {props.retention?.expires_at ? `Expired on ${dayMonth(props.retention.expires_at)}` : "Expired"}
+                          </span>
+                        }
+                      >
+                        <a class="btn btn-ghost btn-sm" href={download(f.name)} download={f.filename}>
+                          <Icon icon="download" size={13} /> Download
+                        </a>
+                      </Show>
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </Show>
       </Show>
     </div>
   );

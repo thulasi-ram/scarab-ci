@@ -4,6 +4,7 @@ use crate::ir::PipelineIr;
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::step::{exact_input_name, MatrixDimension, ReadyProbe, StepSpec};
 use crate::validate::checks::own_templates;
+use crate::validate::file_inputs::check_file_declarations;
 use crate::{cel, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,13 +24,9 @@ pub(crate) fn validate_interface(
     // Declared param specs must be well-formed (env-safe names, sensible
     // required/default/choice, a parsable `validate:`) — ADR-0043 §2.
     params::validate_param_specs(&iface.inputs, &format!("library `{key}`"), diagnostics);
-    for p in iface.inputs.iter().filter(|p| p.r#type == ParamType::File) {
-        diagnostics.push(format!(
-            "library `{key}`: input `{}` is `type: file`; a library file input is not \
-             supported yet",
-            p.name
-        ));
-    }
+    // A library file input is declared as the Pipeline's is: the same path
+    // rule, and no two of its own paths overlap (ADR 0096 §4).
+    check_file_declarations(&iface.inputs, &format!("library `{key}`"), diagnostics);
     // A default is a plain value. Only the caller's `with:` holds a template
     // the compiler renders; a `${{` in a default would reach the Step as
     // text, which is never what its author meant.
@@ -160,6 +157,9 @@ pub(crate) fn check_with(
                     ));
                 }
             }
+            // A file input is bound to the caller's file input, and
+            // checked where it is bound (`bind_file`).
+            Some(_) if p.r#type == ParamType::File => {}
             Some(raw) if raw.contains("${{") => {}
             Some(raw) => {
                 // `with:` values are authored as strings; coerce to the type.
