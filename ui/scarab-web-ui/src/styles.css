@@ -4343,9 +4343,10 @@ a.lgtog { text-decoration: none; }
 .pc-slot-meta { margin: 0; padding: 0 14px 8px; overflow-wrap: anywhere; }
 .pc-slot-empty { margin: 0; padding: 0 14px 12px; }
 .pc-table-wrap { overflow-x: auto; }
-.pc-table thead th { padding: 8px 10px; }
+.pc-table thead th { padding: 8px 6px; }
+.pc-table thead th:first-child, .pc-table tbody th { padding-left: 14px; }
 .pc-table tbody td, .pc-table tbody th {
-  padding: 9px 10px; vertical-align: top; text-align: left;
+  padding: 9px 6px; vertical-align: top; text-align: left;
   font: var(--t-body); color: var(--sage); border-bottom: 1px solid var(--border-soft);
 }
 .pc-table tbody tr:last-child th { border-bottom: none; }
@@ -4354,11 +4355,23 @@ a.lgtog { text-decoration: none; }
 .pc-table :is(td, th) .mono.subtle { color: var(--muted-sage); }
 .pc-table a, .pc-l2 a { color: var(--emerald); text-underline-offset: 3px; }
 .pc-sub { display: block; margin-top: 2px; }
-/* A long destination or link host wraps inside its cell, never to a
-   sliver. */
-.pc-url, .pc-table .pc-textbtn.mono { overflow-wrap: anywhere; text-align: left; }
-.pc-table td:nth-child(2) { min-width: 16ch; }
-.pc-ca, .pc-nowrap { white-space: nowrap; }
+/* An address stays on one line: cut with an ellipsis, the whole value in
+   its title. The Destination and Link columns take the width the others
+   leave (`max-width: 0` lets a percentage column shrink below its
+   content); every other column fits its content, and Name gets room for
+   its note in two lines. */
+.pc-trunc {
+  display: block; max-width: 100%; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+}
+.pc-table .pc-col-dest, .pc-table .pc-col-link { max-width: 0; }
+.pc-table thead th { white-space: nowrap; }
+/* Room for the Name column's note in two lines. */
+.pc-name { display: block; min-width: 8.5em; }
+.pc-table .pc-col-dest { width: 65%; }
+.pc-table .pc-col-link { width: 35%; }
+.pc-under { display: block; margin-top: 2px; white-space: nowrap; }
+.pc-nowrap { white-space: nowrap; }
 /* The actions stay in view when the table scrolls sideways. */
 .pc-acts { position: sticky; right: 0; text-align: right; white-space: nowrap; background: var(--emerald-surface); }
 .pc-acts .btn + .btn { margin-left: 2px; }
@@ -4386,13 +4399,14 @@ a.lgtog { text-decoration: none; }
 }
 .pc-nrow.pc-susp { background: color-mix(in srgb, var(--warn) 6%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
 .pc-l1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.pc-l2 { grid-column: 1; overflow-wrap: anywhere; color: var(--sage); }
+.pc-l2 { grid-column: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--sage); }
+.pc-l2 .pc-trunc { flex: 0 1 auto; }
 .pc-menu { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .pc-menu-pop { width: 200px; }
 .pc-menu-pop .rmenu-item { grid-template-columns: 14px minmax(0, 1fr); }
 .pc-menu-pop .rmenu-item.pc-danger, .pc-menu-pop .rmenu-item.pc-danger .rmenu-ico { color: var(--danger); }
 .pc-menu-rule { margin: 4px 0; border: 0; border-top: 1px solid var(--border-soft); }
-.btn-xs { padding: 2px 8px; }
+.btn-xs { padding: 2px 6px; }
 @media (max-width: 640px) {
   .pc-table-wrap { display: none; }
   .pc-nlist { display: block; }

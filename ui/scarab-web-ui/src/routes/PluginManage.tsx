@@ -113,7 +113,7 @@ import {
   journalConnectionKey,
   parseJournalConnectionKey,
 } from "../plugin-connections";
-import PluginConnections, { OpenWaitList, useScrollToJournal } from "../components/PluginConnections";
+import PluginConnections, { OpenWaitList, settled, useScrollToJournal } from "../components/PluginConnections";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { Section } from "./LibraryManage";
@@ -240,7 +240,7 @@ function Installation(props: {
   );
 
   const connectionCount = () =>
-    connections.error ? 0 : (connections.latest ?? []).reduce((n, s) => n + s.connections.length, 0);
+    (settled(connections) ?? []).reduce((n, s) => n + s.connections.length, 0);
 
   const enabling = useAction(async () => {
     try {
@@ -422,7 +422,7 @@ function Installation(props: {
           <BrokerJournal
             org={props.org}
             installation={p().name}
-            connections={() => (connections.error ? [] : (connections.latest ?? []))}
+            connections={() => settled(connections) ?? []}
           />
         </Section>
       </div>

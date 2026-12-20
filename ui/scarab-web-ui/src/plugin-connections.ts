@@ -170,6 +170,13 @@ export function linkCell(link: LinkFields, name: string): LinkCell {
   return { url, host, last: url ? null : (c?.last_base_url ?? null) };
 }
 
+/** A destination as a table cell shows it: without `https://`, which is
+ *  every address but a plain `http://` one (flagged beside it). The whole
+ *  URL is the cell's title. */
+export function shownUrl(url: string): string {
+  return url.replace(/^https:\/\//i, "");
+}
+
 /** `argocd / qa`: how a connection is named across slots. */
 export function connectionLabel(slot: string, name: string): string {
   return `${slot} / ${name}`;

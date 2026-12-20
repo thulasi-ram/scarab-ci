@@ -64,7 +64,7 @@ test("each connection slot is a table: a row per connection with its state, wait
   const qa = rowOf(page, "qa");
   await expect(qa.getByText("suspended", { exact: true })).toBeVisible();
   await expect(cell(qa, 0)).toContainText("by j.lee");
-  await expect(cell(qa, 1)).toContainText("https://argocd-qa.internal.acme.example:8443");
+  await expect(cell(qa, 1).getByTitle("https://argocd-qa.internal.acme.example:8443")).toBeVisible();
   await expect(cell(qa, 1)).toContainText("custom CA");
   await expect(qa.getByRole("button", { name: "Resume qa" })).toBeVisible();
   await expect(qa.getByRole("button", { name: "Set the argocd-ui link for qa" })).toHaveText("Set link");
@@ -108,7 +108,7 @@ test("Add checks the name, shows Saving… while it saves, then marks the new ro
   await expect(page.getByText("argocd / dev is bound to https://argocd.dev.acme.example.")).toBeVisible();
   const dev = rowOf(page, "dev");
   await expect(dev).toHaveClass(/pc-hl/);
-  await expect(cell(dev, 1)).toContainText("https://argocd.dev.acme.example");
+  await expect(cell(dev, 1).getByTitle("https://argocd.dev.acme.example")).toBeVisible();
   await expect(cell(dev, 4)).toHaveText("0");
   await expect(tableOf(page).locator("tbody tr")).toHaveCount(4);
   expect(errors).toEqual([]);
@@ -138,7 +138,7 @@ test("Rebind keeps the name, asks for the credential again, and updates the row"
   await expect(dialog).toBeHidden();
   await expect(page.getByText("argocd / staging is bound to https://argocd-staging.acme.example.")).toBeVisible();
   const staging = rowOf(page, "staging");
-  await expect(cell(staging, 1)).toContainText("https://argocd-staging.acme.example");
+  await expect(cell(staging, 1).getByTitle("https://argocd-staging.acme.example")).toBeVisible();
   await expect(staging).toHaveClass(/pc-hl/);
   expect(errors).toEqual([]);
 });

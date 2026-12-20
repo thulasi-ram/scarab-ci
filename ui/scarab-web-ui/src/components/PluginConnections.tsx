@@ -53,6 +53,7 @@ import {
   openWaitRunHref,
   removeRefusedLine,
   shortRunId,
+  shownUrl,
   resumeWaitsLine,
   slotView,
   suspendWaitsLine,
@@ -66,6 +67,18 @@ import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import Pill from "./Pill";
 import { confirmsName } from "../org-environments";
+
+/** A resource's last value, or `undefined` while it has none or after it
+ *  failed: Solid's `latest` (and the resource itself) throw a failed
+ *  load's error into the reader, which the page would not catch. */
+export function settled<T>(r: Resource<T | undefined>): T | undefined {
+  if (r.error) return undefined;
+  try {
+    return r.latest;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Which dialog is open, and on which connection. */
 type Dialog =
@@ -101,8 +114,8 @@ export default function PluginConnections(props: {
   );
   // The last list read stays while it is read again; `null` only when it
   // could not be read.
-  const openWaits = () => (waits.error ? null : (waits.latest?.waits ?? []));
-  const waitsTruncated = () => !waits.error && !!waits.latest?.truncated;
+  const openWaits = () => (waits.error ? null : (settled(waits)?.waits ?? []));
+  const waitsTruncated = () => !!settled(waits)?.truncated;
 
   const changed = (msg: string, at: { slot: string; name: string }, mark = false) => {
     setError(null);
@@ -113,10 +126,10 @@ export default function PluginConnections(props: {
     setWaitsEpoch((e) => e + 1);
   };
   // The last list read stays on screen while it is read again.
-  const slots = () => props.connections.latest ?? [];
+  const slots = () => settled(props.connections) ?? [];
   const slotOf = (slot: string) => slots().find((s) => s.slot === slot);
   const connectionOf = (slot: string, name: string) => slotOf(slot)?.connections.find((c) => c.name === name);
-  const links = () => (props.links.error ? [] : (props.links.latest ?? []));
+  const links = () => settled(props.links) ?? [];
 
   // A reload rebuilds the rows, so the button a dialog returned focus to is
   // gone: focus goes to the changed connection's row again (its Rebind, or
@@ -124,7 +137,7 @@ export default function PluginConnections(props: {
   const [refocus, setRefocus] = createSignal<{ slot: string; name: string } | null>(null);
   createEffect(
     on(
-      () => [props.connections.latest, props.links.latest] as const,
+      () => [settled(props.connections), settled(props.links)] as const,
       () => {
         const r = refocus();
         if (!r || props.connections.loading) return;
@@ -169,7 +182,7 @@ export default function PluginConnections(props: {
         }
       >
         <Show
-          when={props.connections.latest !== undefined}
+          when={settled(props.connections) !== undefined}
           fallback={
             <div class="plg-body" aria-busy="true">
               <span class="pc-skel" style={{ width: "40%" }} />
@@ -377,13 +390,13 @@ function SlotBlock(props: {
             <thead>
               <tr>
                 <th scope="col">Name</th>
-                <th scope="col">Destination</th>
+                <th scope="col" class="pc-col-dest">Destination</th>
                 <th scope="col">Credential</th>
                 <th scope="col">Last call</th>
-                <th scope="col">Open waits</th>
+                <th scope="col" title="Open waits">Waits</th>
                 <For each={props.links}>
                   {(l) => (
-                    <th scope="col">
+                    <th scope="col" class="pc-col-link">
                       Link <span class="mono subtle">{l.slot}</span>
                     </th>
                   )}
@@ -402,16 +415,16 @@ function SlotBlock(props: {
                     <th scope="row">
                       <NameCell connection={c} />
                     </th>
-                    <td>
+                    <td class="pc-col-dest">
                       <DestinationCell connection={c} />
                     </td>
-                    <td>
+                    <td class="pc-nowrap">
                       <CredentialPill connection={c} />
                     </td>
                     <td class="pc-nowrap">
                       <LastCall slot={s().slot} connection={c} href={props.journalHref(c.name)} />
                     </td>
-                    <td>
+                    <td class="pc-nowrap">
                       <WaitsCount
                         n={chose(c.name)}
                         more={props.waitsTruncated}
@@ -421,7 +434,7 @@ function SlotBlock(props: {
                     </td>
                     <For each={props.links}>
                       {(l) => (
-                        <td>
+                        <td class="pc-col-link">
                           <LinkCellView
                             link={l}
                             name={c.name}
@@ -478,11 +491,18 @@ function SlotBlock(props: {
                     <CredentialPill connection={c} />
                   </div>
                   <div class="pc-l2 mono">
-                    {c.base_url} ·{" "}
-                    <LastCall slot={s().slot} connection={c} href={props.journalHref(c.name)} />
+                    <span class="pc-trunc" title={c.base_url}>
+                      {shownUrl(c.base_url)}
+                    </span>
+                    <span class="pc-nowrap">
+                      ·{" "}
+                      <LastCall slot={s().slot} connection={c} href={props.journalHref(c.name)} />
+                    </span>
                     <Show when={n() != null && n()! > 0}>
-                      {" "}· {n()}
-                      {props.waitsTruncated ? "+" : ""} open {n() === 1 && !props.waitsTruncated ? "wait" : "waits"}
+                      <span class="pc-nowrap">
+                        · {n()}
+                        {props.waitsTruncated ? "+" : ""} open {n() === 1 && !props.waitsTruncated ? "wait" : "waits"}
+                      </span>
                     </Show>
                   </div>
                   <RowMenu
@@ -530,14 +550,14 @@ function CredentialPill(props: { connection: PluginSlotConnection }) {
 function NameCell(props: { connection: PluginSlotConnection }) {
   const c = () => props.connection;
   return (
-    <>
+    <span class="pc-name">
       <span class="mono">{c().name}</span>
       <Show when={c().suspended_at}>
         {(at) => (
           <>
             {" "}
             <SuspendedPill />
-            <span class="pc-sub plg-warn" title={absTime(at())}>
+            <span class="pc-sub pc-nowrap plg-warn" title={absTime(at())}>
               by {c().suspended_by ?? "?"} · {relTime(at())}
             </span>
           </>
@@ -546,7 +566,7 @@ function NameCell(props: { connection: PluginSlotConnection }) {
       <Show when={!c().suspended_at && c().name === DEFAULT_CONNECTION}>
         <span class="pc-sub subtle">used when a step names none</span>
       </Show>
-    </>
+    </span>
   );
 }
 
@@ -554,16 +574,16 @@ function DestinationCell(props: { connection: PluginSlotConnection }) {
   const c = () => props.connection;
   return (
     <>
-      <span class="mono pc-url">{c().base_url}</span>
+      <span class="mono pc-trunc" title={c().base_url}>
+        {shownUrl(c().base_url)}
+      </span>
       <Show when={c().ca_pem}>
-        {" "}
-        <span class="pc-ca subtle" title="These CA certificates are the only trust anchors for this destination.">
+        <span class="pc-under subtle" title="These CA certificates are the only trust anchors for this destination.">
           <Icon icon="shield-check" size={12} /> custom CA
         </span>
       </Show>
       <Show when={c().insecure_http}>
-        {" "}
-        <span class="plg-killed pc-nowrap" title={INSECURE_HTTP_WARNING}>
+        <span class="pc-under plg-killed" title={INSECURE_HTTP_WARNING}>
           <Icon icon="alert-triangle" size={12} /> plain http
         </span>
       </Show>
@@ -627,7 +647,7 @@ function LinkCellView(props: { link: PluginLink; name: string; onOpen: () => voi
       {(host) => (
         <button
           type="button"
-          class="pc-textbtn mono"
+          class="pc-textbtn mono pc-trunc"
           title={cell().url ?? undefined}
           aria-label={`Change the ${props.link.slot} link for ${props.name}: ${cell().url}`}
           onClick={props.onOpen}
