@@ -101,6 +101,7 @@ import {
   linkSavedNotice,
   toLinkBody,
   upgradeDrops,
+  linkIsSet,
   upgradeKeepsLine,
   type DiffGroupView,
   type UpgradeFetchForm,
@@ -1162,7 +1163,7 @@ function UpgradeDialog(props: {
     const known = <T,>(r: Resource<T[] | undefined>): T[] | null =>
       r.state === "ready" ? (r() ?? []) : r.state === "unresolved" ? [] : null;
     const bound = known(props.connections)?.filter((c) => c.base_url).map((c) => c.slot) ?? null;
-    const set = known(props.links)?.filter((l) => l.binding).map((l) => l.slot) ?? null;
+    const set = known(props.links)?.filter(linkIsSet).map((l) => l.slot) ?? null;
     return upgradeKeepsLine(upgradeDrops(f, { config: p().config, boundConnections: bound, setLinks: set }));
   };
   const imageProblem = () =>
@@ -1301,7 +1302,7 @@ function UpgradeDialog(props: {
             <UpgradeDiff groups={groups()} />
             <Show when={f().deleted_connections.length > 0}>
               <div class="pc-dangerbox" data-testid="upgrade-deleted-connections">
-                <p>The upgrade deletes these connections and their credentials:</p>
+                <p>The upgrade deletes these connections, with their credentials and the links set for them:</p>
                 <ul class="plg-diff-list">
                   <For each={f().deleted_connections}>{(c) => <li>{c.replace("/", " / ")}</li>}</For>
                 </ul>
