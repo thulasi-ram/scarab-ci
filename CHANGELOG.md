@@ -115,8 +115,9 @@ upgrade:
   [Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#downloading-artifacts-and-workspace-files)
   (git-bug b2ce2d6).
 - Artifact and workspace file downloads take a download slot, as a Run's file input downloads
-  do: up to 8 at once per person and 32 per server replica. Past that, a download gets 429 or
-  503 with `Retry-After`. See
+  do: up to 16 at once per person and 128 per server replica. Past that, a download gets 429 or
+  503 with `Retry-After`. A download that reads less than 64 KiB in a 5-minute stretch is
+  ended. See
   [Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#downloading-artifacts-and-workspace-files)
   (git-bug b2ce2d6).
 - An OIDC sign-in whose `id_token` header carries a custom field that is not a string (an
