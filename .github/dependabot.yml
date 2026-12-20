@@ -1,0 +1,22 @@
+# Dependabot keeps the commit-SHA pins in .github/workflows and
+# .github/actions current. It updates the SHA and its `# vX.Y.Z` comment
+# together. Only GitHub Actions: Cargo and npm updates stay manual, because a
+# lockfile change needs the full gate (see docs/security-scanning.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    # A release must be at least 14 days old before it is proposed: the same
+    # rule the hand-picked pins follow, after the March 2026 trivy-action tag
+    # compromise.
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
