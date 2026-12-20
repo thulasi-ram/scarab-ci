@@ -35,6 +35,11 @@ release.yml uses that version's section as the GitHub Release text. See
   `outputs.plan.all(i, i.status == 'succeeded' && i.results.changes == 0)`, waited for a person on
   every Run, because the list had no value there. It is now decided, and can approve the gate.
   Read your Pipelines' `approve_when` conditions before you upgrade.
+- A condition over a matrix list whose `filter` keeps no leg at Run time, such as
+  `outputs.plan.filter(i, i.matrix.env == inputs.env).all(i, i.results.changes == 0)` with an
+  `inputs.env` no leg has, is not met: a `gate.approve_when` waits for a person, and a
+  `skip_when` runs the step. A `skip_when` over a matrix need with no legs now runs the step too;
+  before, the step failed.
 - A condition's recorded values can hold a whole list: in the Run's events, on the Run page and
   in the `gate.resolve` Policy input (`condition`). A Policy that reads those values should
   expect a list.
@@ -298,6 +303,8 @@ release.yml uses that version's section as the GitHub Release text. See
   when a step needs both. Before, that step was never Skipped and the Run stayed Suspended on
   the waiting gate. Now the step is Skipped, the waiting gate is
   settled as no longer needed and the Run ends Failed.
+- The `scarab` CLI follows no redirect. Before, a 307 or 308 from the API host made it send the
+  request body again to the address the answer named; now it prints the status and exits.
 
 ### Documentation
 
