@@ -978,9 +978,7 @@ enum WsError {
     /// A blob PUT waited [`BLOB_PUT_BUDGET_WAIT`] and the replica's PUT body
     /// budget stayed full. 503 with `Retry-After`: the clients retry it.
     Busy,
-    /// A blob PUT with no `Content-Length`: its body cannot be budgeted.
-    LengthRequired,
-    /// A blob PUT whose length is over `MAX_BLOB_BYTES`.
+    /// A blob PUT whose length, or body, is over `MAX_BLOB_BYTES`.
     PayloadTooLarge,
     /// A blob PUT body that stopped arriving ([`BLOB_BODY_IDLE`]) or took
     /// longer than its length allows.
@@ -1020,11 +1018,6 @@ impl IntoResponse for WsError {
                 [(axum::http::header::RETRY_AFTER, "5")],
                 "the Data Depot is holding as many upload bodies as its memory budget \
                  allows; retry shortly",
-            )
-                .into_response(),
-            WsError::LengthRequired => (
-                StatusCode::LENGTH_REQUIRED,
-                "a blob PUT must declare its Content-Length",
             )
                 .into_response(),
             WsError::PayloadTooLarge => (
