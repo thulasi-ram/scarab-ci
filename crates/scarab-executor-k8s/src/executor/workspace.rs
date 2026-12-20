@@ -12,7 +12,7 @@ use crate::names::{
     ANNOTATION_FILE_INPUTS, ANNOTATION_WS_DRAIN_DEPOT_FULL, ANNOTATION_WS_DRAIN_FIRST_FAILURE,
     ANNOTATION_WS_IDENTITY, ANNOTATION_WS_OUTPUTS, ANNOTATION_WS_ROOT, WORKSPACE_EGRESS_CONTAINER,
 };
-use crate::pod::workspace::{egress_release_cmd, ARTIFACTS_MOUNT_PATH};
+use crate::pod::workspace::{EGRESS_RELEASE_CMD, HARVEST_ARTIFACTS_CMD};
 use crate::status::settle::{artifact_harvest_owed, init_container_running, step_terminated_exit};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, Patch, PatchParams};
@@ -413,7 +413,7 @@ impl K8sExecutor {
             pods,
             name,
             WORKSPACE_EGRESS_CONTAINER,
-            &egress_release_cmd(),
+            EGRESS_RELEASE_CMD,
             Vec::new(),
         )
         .await
@@ -584,10 +584,7 @@ impl K8sExecutor {
                 pods,
                 name,
                 WORKSPACE_EGRESS_CONTAINER,
-                &format!(
-                    "if [ -d {ARTIFACTS_MOUNT_PATH} ]; \
-                     then tar -cf - -C {ARTIFACTS_MOUNT_PATH} . 2>/dev/null; fi"
-                ),
+                HARVEST_ARTIFACTS_CMD,
             )
             .await?;
         let exec_drain_ms = t_leg.elapsed().as_millis();

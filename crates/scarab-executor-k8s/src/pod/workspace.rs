@@ -52,9 +52,11 @@ pub(crate) fn egress_done_marker() -> String {
     format!("{CTL_MOUNT_PATH}/egress-done")
 }
 
-pub(crate) fn egress_release_cmd() -> String {
-    format!("touch {}", egress_done_marker())
-}
+/// The release script: a literal, because it runs through `sh -c` and
+/// `K8sExecutor::exec_with_stdin` takes only a `&'static str`. The
+/// `egress_release_touches_the_marker_the_sidecar_waits_on` test pins it to
+/// [`egress_done_marker`].
+pub(crate) const EGRESS_RELEASE_CMD: &str = "touch /scarab-ctl/egress-done";
 
 /// The default wsfetch image (ADR-0061) — ONE knob, TWO containers: the
 /// s3-feed fetcher init container (a Step's input snapshots) and the s3-drain
@@ -413,6 +415,14 @@ pub(crate) fn workspace_token_volume(pod_name: &str) -> Volume {
 /// Where a step publishes artifacts of record (ADR-0008/0052 convention).
 pub const ARTIFACTS_MOUNT_PATH: &str = "/scarab/artifacts";
 
+/// The artifact harvest script: tar `/scarab/artifacts` to stdout when it
+/// exists. A literal, because it runs through `sh -c`; the
+/// `harvest_script_tars_the_artifacts_mount` test pins it to
+/// [`ARTIFACTS_MOUNT_PATH`]. An `if` with no `else` exits 0, so an absent
+/// directory is a successful, empty harvest, and a `tar` that fails is not.
+pub(crate) const HARVEST_ARTIFACTS_CMD: &str =
+    "if [ -d /scarab/artifacts ]; then tar -cf - -C /scarab/artifacts . 2>/dev/null; fi";
+
 pub(crate) const ARTIFACTS_VOLUME: &str = "scarab-artifacts";
 
 /// Grace period for workspace Pods: the egress sidecar ignores SIGTERM and
@@ -434,8 +444,9 @@ pub(crate) const RESULTS_VOLUME: &str = "scarab-results";
 #[cfg(test)]
 mod tests {
     use super::{
-        eager_fetch_this_thread, eager_fetch_total, egress_done_marker, egress_release_cmd,
-        workspace_feed_is_satisfiable, CTL_MOUNT_PATH, CTL_VOLUME, DEFAULT_STEP_TIMEOUT_SECS,
+        eager_fetch_this_thread, eager_fetch_total, egress_done_marker,
+        workspace_feed_is_satisfiable, ARTIFACTS_MOUNT_PATH, CTL_MOUNT_PATH, CTL_VOLUME,
+        DEFAULT_STEP_TIMEOUT_SECS, EGRESS_RELEASE_CMD, HARVEST_ARTIFACTS_CMD,
         WORKSPACE_TOKEN_VOLUME,
     };
     use crate::names::{WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER};
@@ -565,11 +576,27 @@ mod tests {
     /// it must match the helper's `hold`, and moving either side breaks this
     /// test rather than silently stranding Pods. The live tier proves the
     /// pair end-to-end.
+    /// The harvest script is a literal (it runs through `sh -c`), so this
+    /// pins it to the mount the artifacts volume is on.
+    #[test]
+    fn harvest_script_tars_the_artifacts_mount() {
+        assert_eq!(
+            HARVEST_ARTIFACTS_CMD,
+            format!(
+                "if [ -d {ARTIFACTS_MOUNT_PATH} ]; \
+                 then tar -cf - -C {ARTIFACTS_MOUNT_PATH} . 2>/dev/null; fi"
+            )
+        );
+    }
+
     #[test]
     fn egress_release_touches_the_marker_the_sidecar_waits_on() {
-        let cmd = egress_release_cmd();
         let marker = egress_done_marker();
-        assert_eq!(cmd, format!("touch {marker}"), "release is a bare touch");
+        assert_eq!(
+            EGRESS_RELEASE_CMD,
+            format!("touch {marker}"),
+            "release is a bare touch"
+        );
         assert_eq!(
             marker, "/scarab-ctl/egress-done",
             "this exact path is compiled into `scarab-wsfetch hold`; renaming \
