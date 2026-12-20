@@ -143,22 +143,39 @@ pub(crate) async fn download_artifact(
     let content_type = axum::http::HeaderValue::from_str(&artifact.meta.content_type).unwrap_or(
         axum::http::HeaderValue::from_static("application/octet-stream"),
     );
+    let pdf = is_pdf(&artifact.meta.content_type);
     let h = resp.headers_mut();
     h.insert(axum::http::header::CONTENT_TYPE, content_type);
     // A Step writes the artifact, and its type comes from the file name, so
     // an HTML or SVG report is shown in the browser on this server's
-    // origin. `sandbox` keeps its scripts from running there (the page
-    // still renders), and `nosniff` keeps a browser from reading another
-    // type into the bytes.
-    h.insert(
-        axum::http::header::CONTENT_SECURITY_POLICY,
-        axum::http::HeaderValue::from_static("sandbox"),
-    );
+    // origin. The sandbox keeps its scripts from running there; the page
+    // still renders. `allow-same-origin` keeps the page on this origin, so
+    // a report's own CSS and images (other artifacts of the Run) load with
+    // the viewer's session cookie; it lets scripts act as this origin only
+    // together with `allow-scripts`, which is never sent. Forms and popups
+    // stay blocked. A PDF gets no sandbox: browsers refuse to show a
+    // sandboxed PDF, and a PDF viewer runs no page script on this origin.
+    // `nosniff` on every type keeps a browser from reading HTML into bytes
+    // sent as another type (a `.pdf` that holds HTML stays a broken PDF).
+    if !pdf {
+        h.insert(
+            axum::http::header::CONTENT_SECURITY_POLICY,
+            axum::http::HeaderValue::from_static("sandbox allow-same-origin"),
+        );
+    }
     h.insert(
         axum::http::header::X_CONTENT_TYPE_OPTIONS,
         axum::http::HeaderValue::from_static("nosniff"),
     );
     Ok(resp)
+}
+
+/// Whether `content_type` is `application/pdf`, parameters aside.
+fn is_pdf(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/pdf"))
 }
 
 /// Download the file a Run took for its file input `name`. The bytes are

@@ -36,10 +36,11 @@ release.yml uses that version's section as the GitHub Release text. See
   accepted on its own. An upload waits up to 10 seconds for room, then gets 503 with
   `Retry-After`, and the drain retries it. A blob upload is no longer copied before it is
   written to the warm tier.
-- An artifact is sent with `Content-Security-Policy: sandbox` and `X-Content-Type-Options:
-  nosniff`. A Step could publish an HTML or SVG file whose scripts ran on the server's origin,
-  as the person who opened it; the file still shows in the browser, and its scripts no longer
-  run. A file from a Step's workspace is sent with `nosniff` too.
+- An artifact is sent with `Content-Security-Policy: sandbox allow-same-origin` and
+  `X-Content-Type-Options: nosniff`. A Step could publish an HTML or SVG file whose scripts ran
+  on the server's origin, as the person who opened it. The file still shows in the browser, with
+  its CSS and images, and its scripts no longer run. A PDF gets `nosniff` only, so browsers
+  still show it. A file from a Step's workspace is sent with `nosniff` too.
 
 ### Enhancement
 

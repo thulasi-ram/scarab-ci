@@ -124,14 +124,17 @@ async fn artifacts_are_listed_and_downloadable() {
             .and_then(|v| v.to_str().ok()),
         Some("text/html")
     );
-    // A Step wrote this HTML: it renders, but its scripts never run on the
-    // server's origin, and no other type is read into it.
-    // Kills: an artifact served inline with no sandbox (stored XSS).
+    // A Step wrote this HTML: it renders, with its own CSS and images from
+    // this origin, but its scripts never run, and no other type is read
+    // into it.
+    // Kills: an artifact served inline with no sandbox (stored XSS); a
+    // sandbox without `allow-same-origin`, whose subresource requests go
+    // without the session cookie.
     assert_eq!(
         resp.headers()
             .get("content-security-policy")
             .and_then(|v| v.to_str().ok()),
-        Some("sandbox")
+        Some("sandbox allow-same-origin")
     );
     assert_eq!(
         resp.headers()
@@ -228,6 +231,38 @@ async fn an_artifact_download_streams_the_whole_object() {
 
     let resp = get("/v1/runs/r1/artifacts/gone.zip").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // A PDF is sent with no sandbox (a browser will not show a sandboxed
+    // PDF), still with nosniff.
+    // Kills: a sandbox on PDFs, which stops them showing in the browser.
+    store
+        .put("artifacts/r1/manual.pdf", b"%PDF-1.7".to_vec())
+        .await
+        .unwrap();
+    db.put_artifacts(
+        &run,
+        &StepId("docs".into()),
+        &AttemptId("a1".into()),
+        true,
+        &[ArtifactMeta {
+            name: "manual.pdf".into(),
+            size: 8,
+            content_type: "application/pdf".into(),
+            object_key: "artifacts/r1/manual.pdf".into(),
+        }],
+        Timestamp(2),
+    )
+    .await
+    .unwrap();
+    let resp = get("/v1/runs/r1/artifacts/manual.pdf").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().get("content-security-policy").is_none());
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
 }
 
 /// ADR-0056: a retry never destroys a prior attempt's artifact version. The
