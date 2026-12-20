@@ -15830,7 +15830,7 @@
           },
           "root": {
             "type": "string",
-            "description": "The CAS merkle root the store no longer holds."
+            "description": "The CAS merkle root the store no longer holds. Empty when the Run\nno longer records the root either: the snapshot was deleted with it."
           }
         }
       },

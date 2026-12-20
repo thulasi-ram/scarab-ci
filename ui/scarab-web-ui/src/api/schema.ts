@@ -5072,7 +5072,10 @@ export interface components {
             consumer: string;
             /** @description The upstream step that produced the missing snapshot. */
             produced_by: string;
-            /** @description The CAS merkle root the store no longer holds. */
+            /**
+             * @description The CAS merkle root the store no longer holds. Empty when the Run
+             *     no longer records the root either: the snapshot was deleted with it.
+             */
             root: string;
         };
         /**
