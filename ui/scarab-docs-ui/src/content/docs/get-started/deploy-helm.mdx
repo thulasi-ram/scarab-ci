@@ -1280,7 +1280,9 @@ a link slot set once per connection, the address that link opens under. **Add co
 resuming ask for your passkey; suspending and removing do not. A removal that open waits refuse
 lists those waits and offers to suspend the connection instead. The last call links to the
 **Broker journal** below, filtered to that connection; the journal's **Connection** filter picks
-any connection. On a narrow screen each row folds onto two lines and its actions move into a menu.
+any connection. The last call and the filter go by the connection's slot and name: after you remove
+`qa` and bind a new `qa`, both show the old connection's calls beside the new one's until the
+journal drops them, 14 days after each call. On a narrow screen each row folds onto two lines and its actions move into a menu.
 
 ![The Connections section of a plugin's page in the Scarab UI](../../../assets/plugin-connections.jpg)
 
