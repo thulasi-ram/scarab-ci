@@ -96,7 +96,9 @@ import {
   brokerJournal,
   fetchedArgocdManifest,
   fetchedPluginUpgrade,
+  connectionList,
   pluginConnection,
+  pluginConnectionRoute,
   pluginConnections,
   pluginLink,
   pluginLinks,
@@ -617,11 +619,15 @@ export function route(pathname: string, search: string, method: string, body = "
     const before = q.get("before");
     const phase = q.get("phase");
     const denied = q.get("denied") === "true";
+    const slot = q.get("slot");
+    const connection = q.get("connection");
     const matching = (brokerJournal[found.name] ?? []).filter(
       (e) =>
         (before == null || e.id < Number(before)) &&
         (!phase || e.phase === phase) &&
-        (!denied || e.denied_reason != null),
+        (!denied || e.denied_reason != null) &&
+        (!slot || e.slot === slot) &&
+        (!connection || (e.connection || "default") === connection),
     );
     const entries = matching.slice(0, limit);
     return json({
@@ -629,11 +635,13 @@ export function route(pathname: string, search: string, method: string, body = "
       next_before: matching.length > limit ? entries[entries.length - 1]!.id : null,
     });
   }
+  const connectionAnswer = pluginConnectionRoute(p, method, body);
+  if (connectionAnswer) return connectionAnswer;
   if ((m = p.match(/^\/v1\/orgs\/[^/]+\/plugins\/([^/]+)\/connections(?:\/([^/]+))?$/))) {
     const found = plugins.find((x) => x.name === decodeURIComponent(m![1]!));
     if (!found) return new Response("no such installation", { status: 404 });
     const list = pluginConnections[found.name] ?? [];
-    if (!m[2]) return json(list);
+    if (!m[2]) return connectionList(found.name);
     const slot = decodeURIComponent(m[2]);
     if (method === "DELETE") return new Response(null, { status: 204 });
     // The body is not visible here; echo the slot as bound.

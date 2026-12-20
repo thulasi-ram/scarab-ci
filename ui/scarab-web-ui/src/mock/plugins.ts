@@ -10,7 +10,9 @@ import {
   type PluginManifestDto,
   type PluginSlotConnectionDto,
   ago,
+  json,
   min,
+  now,
 } from "./base";
 
 // ── Plugins — Settings › Plugins. `argocd` is running; `argocd-us` is
@@ -70,6 +72,11 @@ const argocdManifest: PluginManifestDto = {
       description: "The Application in Argo CD",
       prefill_from_connection: "argocd",
     },
+    {
+      name: "argocd-ui",
+      description: "The Application in the Argo CD of the connection the step chose",
+      per_connection_of: "argocd",
+    },
   ],
 };
 const ARGOCD_MANIFEST_SHA = "b7e3".padEnd(64, "9");
@@ -104,8 +111,15 @@ export const fetchedPluginUpgrade = (
     manifest_sha256: (wider ? "c4d1" : "a9f0").padEnd(64, "7"),
     current_manifest_sha256: installed.manifest_sha256,
     current_image: installed.image,
-    deleted_connections: [],
-    open_waits_on_deleted_connections: [],
+    // A commit that starts `de1e7e` reads a manifest that drops the `qa`
+    // connection's auth scheme: the upgrade deletes it, and lists the open
+    // wait that chose it.
+    ...(/@de1e7e/.test(source)
+      ? {
+          deleted_connections: ["argocd/qa"],
+          open_waits_on_deleted_connections: pluginOpenWaits(installed.name).filter((w) => w.connections.argocd === "qa"),
+        }
+      : { deleted_connections: [], open_waits_on_deleted_connections: [] }),
     diff: {
       capabilities: group([], [], [...argocdManifest.capabilities]),
       connections: group([], [], ["argocd"]),
@@ -121,7 +135,7 @@ export const fetchedPluginUpgrade = (
       image: group([], [], [ARGOCD_REPO]),
       endpoint_operations: group([], [], []),
       ui: group([], [], ["step_panel"]),
-      links: group([], [], ["dashboard"]),
+      links: group([], [], ["argocd-ui", "dashboard"]),
       step_credential: group([], [], []),
       links_changed: [],
       new_endpoint_operations: [],
@@ -318,21 +332,42 @@ export const pluginConnection = (
     : [];
   return { ...c, connections: [...own, ...others] };
 };
+/** One named connection of a slot, as the list carries it. */
+export const slotConnection = (name: string, o: Partial<PluginSlotConnectionDto> = {}): PluginSlotConnectionDto => ({
+  name,
+  base_url: `https://argocd.${name}.acme.example`,
+  auth_scheme: "bearer",
+  credential_set: true,
+  ca_pem: null,
+  insecure_http: false,
+  updated_by: "j.lee",
+  updated_at: ago(3 * 24 * 60 * min),
+  last_call_at: ago(14 * min),
+  suspended_at: null,
+  suspended_by: null,
+  ...o,
+});
+const MOCK_CA = "-----BEGIN CERTIFICATE-----\nMIIBmock\n-----END CERTIFICATE-----";
+// `argocd`'s slot holds `default`, `staging` and `qa` (suspended, behind an
+// internal CA); `argocd-staging`'s holds none yet. Writes are kept until the
+// page reloads. `?connections=cap` fills `argocd`'s slot to the 32 it may
+// hold, `?connections=error` makes the list answer 503, and
+// `?connections=loading` never answers it.
 export const pluginConnections: Record<string, PluginConnectionDto[]> = {
   argocd: [
     pluginConnection("argocd", { multiple: true }, [
-      {
-        name: "qa",
-        base_url: "https://argocd.qa.acme.example",
-        auth_scheme: "bearer",
-        credential_set: true,
-        ca_pem: null,
-        insecure_http: false,
-        updated_by: "j.lee",
-        updated_at: ago(3 * 24 * 60 * min),
-        last_call_at: ago(2 * 60 * min),
-      },
+      slotConnection("qa", {
+        base_url: "https://argocd-qa.internal.acme.example:8443",
+        ca_pem: MOCK_CA,
+        last_call_at: ago(3 * 60 * min),
+        suspended_at: ago(3 * 60 * min),
+        suspended_by: "j.lee",
+      }),
+      slotConnection("staging"),
     ]),
+  ],
+  "argocd-staging": [
+    pluginConnection("argocd", { multiple: true, configured: false, base_url: null, auth_scheme: null, credential_set: false }),
   ],
   "argocd-us": [
     pluginConnection("argocd", {
@@ -351,6 +386,38 @@ export const pluginConnections: Record<string, PluginConnectionDto[]> = {
     }),
   ],
 };
+export type ConnectionScene = "default" | "cap" | "error" | "loading";
+let connectionScene: ConnectionScene = "default";
+/** Pick the Connections section's state from `?connections=`. */
+export function setConnectionScene(name: string | null): void {
+  connectionScene = (["cap", "error", "loading"] as const).find((s) => s === name) ?? "default";
+  if (connectionScene === "cap") {
+    const slot = pluginConnections.argocd![0]!;
+    for (let i = 1; slot.connections.length < 32; i++) {
+      slot.connections.push(
+        slotConnection(`preview-${String(i).padStart(2, "0")}`, {
+          base_url: `https://argocd-preview-${String(i).padStart(2, "0")}.preview.acme.example`,
+          last_call_at: ago((i % 9) * 60 * min + 30 * min),
+        }),
+      );
+    }
+  }
+}
+// Open waits of each installation's gates, and the connection each chose.
+// `argocd`: three chose `default`, two `staging`, one `qa`, so removing
+// `staging` is refused.
+type OpenWait = { run_id: string; step: string; waiting_since: number; connections: Record<string, string> };
+const argocdWaits: OpenWait[] = [
+  { run_id: "0f3a9c41e7a2d6b8", step: "live-prod", waiting_since: ago(4 * min), connections: { argocd: "default" } },
+  { run_id: "2d9e48b0c1f37a55", step: "live-prod", waiting_since: ago(12 * min), connections: { argocd: "default" } },
+  { run_id: "4be2c90d7a1e3f60", step: "live-qa", waiting_since: ago(185 * min), connections: { argocd: "qa" } },
+  { run_id: "9c41e7a2b85d0f13", step: "live-staging", waiting_since: ago(25 * min), connections: { argocd: "staging" } },
+  { run_id: "c5f1e2a9d47b3c08", step: "live-prod", waiting_since: ago(40 * min), connections: { argocd: "default" } },
+  { run_id: "e07b5d1f62a94c3e", step: "live-staging", waiting_since: ago(70 * min), connections: { argocd: "staging" } },
+];
+export function pluginOpenWaits(name: string): OpenWait[] {
+  return name === "argocd" ? argocdWaits : [];
+}
 // Link slots: `argocd`'s `dashboard` is bound; `argocd-us`'s was never set,
 // so its form offers the `argocd` connection's base URL. A cleared slot
 // keeps its last base URL (`last`).
@@ -362,9 +429,30 @@ export const pluginLink = (slot: string, base_url: string | null, last: string |
   last_base_url: base_url ? null : last,
   connections: [],
 });
+// `argocd-ui` is set once per connection of `argocd`: for `default` and
+// `staging`; `qa` had one, since cleared.
+export const linkBinding = (base_url: string) => ({ base_url, updated_by: "a.kim", updated_at: ago(3 * 24 * 60 * min) });
+export const perConnectionLink = (
+  connections: PluginLinkDto["connections"],
+): PluginLinkDto => ({
+  slot: "argocd-ui",
+  description: "The Application in the Argo CD of the connection the step chose",
+  prefill_from_connection: null,
+  per_connection_of: "argocd",
+  binding: connections.find((c) => c.connection === "default")?.binding ?? null,
+  last_base_url: null,
+  connections,
+});
 export const pluginLinks: Record<string, PluginLinkDto[]> = {
-  argocd: [pluginLink("dashboard", "https://argocd.acme.example")],
-  "argocd-us": [pluginLink("dashboard", null)],
+  argocd: [
+    perConnectionLink([
+      { connection: "default", binding: linkBinding("https://argocd.acme.example") },
+      { connection: "qa", binding: null, last_base_url: "https://argocd-qa.old.acme.example" },
+      { connection: "staging", binding: linkBinding("https://argocd.staging.acme.example") },
+    ]),
+    pluginLink("dashboard", "https://argocd.acme.example"),
+  ],
+  "argocd-us": [perConnectionLink([]), pluginLink("dashboard", null)],
 };
 // Broker journal: `argocd`'s last few hours, newest first —
 // application reads (a `head` and an `end` row each), a watch stream cut by a
@@ -378,7 +466,8 @@ export const brokerJournal: Record<string, BrokerJournalEntryDto[]> = (() => {
   for (let i = 0; i < 70; i++) {
     const started = ago((6 * 60 - i * 5) * min);
     const req = `5c1e${(1000 + i).toString(16)}-7a2b-4c1d-9e3f-0b4a2d6c8e1f`;
-    const base = { request_id: req, slot: "argocd", connection: "default", method: "GET", started_at: started };
+    const connection = i % 5 === 1 ? "staging" : i % 7 === 3 && i < 30 ? "qa" : "default";
+    const base = { request_id: req, slot: "argocd", connection, method: "GET", started_at: started };
     if (i % 17 === 5) {
       rows.push({
         ...base,
@@ -427,6 +516,41 @@ export const brokerJournal: Record<string, BrokerJournalEntryDto[]> = (() => {
       denied_reason: stream ? "cut: the connection was re-bound" : null,
     });
   }
+  // Since `qa` was suspended: its calls refused, and the stream it had open
+  // cut.
+  const qa = { slot: "argocd", connection: "qa", method: "GET", upstream_path: null, rule: null, bytes: null };
+  rows.push({
+    ...qa,
+    id: id++,
+    request_id: "6a2f0c11-7a2b-4c1d-9e3f-0b4a2d6c8e1f",
+    phase: "end",
+    started_at: ago(3 * 60 * min + 2 * min),
+    path: "/api/v1/stream/applications",
+    upstream_path: "/api/v1/stream/applications",
+    query_keys: ["projects"],
+    rule: "GET /api/v1/stream/applications",
+    status: 200,
+    bytes: 52_118,
+    duration_ms: 2 * min,
+    denied_reason: "cut: suspended",
+  });
+  for (const [n, at] of [[0, 3 * 60 - 20], [1, 50], [2, 12]] as const) {
+    rows.push({
+      ...qa,
+      id: id++,
+      request_id: `6a2f0c2${n}-7a2b-4c1d-9e3f-0b4a2d6c8e1f`,
+      phase: "refused",
+      started_at: ago(at * min),
+      path: "/api/v1/applications/payments",
+      query_keys: ["appNamespace"],
+      status: 403,
+      duration_ms: 0,
+      denied_reason: "suspended",
+    });
+  }
+  // Ids follow time, as on the server, so `before` pages them.
+  rows.sort((x, y) => x.started_at - y.started_at || x.id - y.id);
+  rows.forEach((r, n) => (r.id = 4100 + n));
   return { argocd: rows.reverse(), "argocd-us": [] };
 })();
 
@@ -454,4 +578,153 @@ export function cloudIdentityPlugins() {
               : "connection_not_passthrough",
       settings: p.plugin === "aws" ? awsSettings : [],
     }));
+}
+
+// ── Connection writes: bind, suspend, resume and remove a named connection,
+// the open waits, and the per-connection link slots. Kept in memory until the
+// page reloads. No passkey is asked here: the mock cannot take one.
+
+const DNS1123_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+/** As the server stores a base URL: no trailing `/`. `null` when it is not
+ *  an http(s) URL. */
+const storedUrl = (raw: string) => {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href.replace(/\/+$/, "") : null;
+  } catch {
+    return null;
+  }
+};
+/** The slot's own fields describe its `default`. */
+function syncDefault(slot: PluginConnectionDto) {
+  const d = slot.connections.find((c) => c.name === "default");
+  Object.assign(slot, {
+    configured: !!d,
+    base_url: d?.base_url ?? null,
+    auth_scheme: d?.auth_scheme ?? null,
+    credential_set: d?.credential_set ?? false,
+    ca_pem: d?.ca_pem ?? null,
+    insecure_http: d?.insecure_http ?? false,
+    updated_by: d?.updated_by ?? null,
+    updated_at: d?.updated_at ?? null,
+  });
+  slot.connections.sort((a, b) => (a.name === "default" ? -1 : b.name === "default" ? 1 : a.name.localeCompare(b.name)));
+}
+
+/** `GET …/connections` under the scene `?connections=` picked. */
+export function connectionList(name: string): Response {
+  if (name === "argocd" && connectionScene === "error") {
+    return new Response("the plugin store is unavailable", { status: 503 });
+  }
+  if (name === "argocd" && connectionScene === "loading") {
+    // A body that never ends: the list stays loading.
+    return new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "application/json" } });
+  }
+  return json(pluginConnections[name] ?? []);
+}
+
+export function pluginConnectionRoute(p: string, method: string, body: string): Response | null {
+  let m = p.match(/^\/v1\/orgs\/[^/]+\/plugins\/([^/]+)\/open-waits$/);
+  if (m) return json({ waits: pluginOpenWaits(decodeURIComponent(m[1]!)), truncated: false });
+
+  m = p.match(/^\/v1\/orgs\/[^/]+\/plugins\/([^/]+)\/slots\/([^/]+)\/connections\/([^/]+)(?:\/(suspend|resume))?$/);
+  if (m) {
+    const [inst, slotName, name, verb] = [m[1], m[2], m[3], m[4]].map((x) => (x ? decodeURIComponent(x) : x)) as [
+      string,
+      string,
+      string,
+      string | undefined,
+    ];
+    if (!plugins.some((x) => x.name === inst)) return new Response("no such installation", { status: 404 });
+    const slot = (pluginConnections[inst] ?? []).find((c) => c.slot === slotName);
+    if (!slot) return new Response(`the manifest declares no connection slot \`${slotName}\``, { status: 400 });
+    const i = slot.connections.findIndex((c) => c.name === name);
+    if (verb) {
+      if (i < 0) return new Response(`no connection \`${name}\` in slot \`${slotName}\``, { status: 404 });
+      const c = slot.connections[i]!;
+      slot.connections[i] =
+        verb === "suspend"
+          ? { ...c, suspended_at: c.suspended_at ?? Date.now(), suspended_by: c.suspended_by ?? "a.kim" }
+          : { ...c, suspended_at: null, suspended_by: null };
+      return json(slot.connections[i]);
+    }
+    if (method === "DELETE") {
+      if (i < 0) return new Response(`no connection \`${name}\` in slot \`${slotName}\``, { status: 404 });
+      const chose = pluginOpenWaits(inst).filter((w) => (w.connections[slotName] ?? "default") === name);
+      if (chose.length > 0) {
+        return json(
+          {
+            code: "connection_chosen_by_open_waits",
+            message:
+              `connection \`${name}\` of slot \`${slotName}\` is the chosen connection of open waits: ` +
+              `${chose.map((w) => `Run \`${w.run_id}\` step \`${w.step}\``).join(", ")}; remove it once they end, or reject them first`,
+          },
+          { status: 409 },
+        );
+      }
+      slot.connections.splice(i, 1);
+      syncDefault(slot);
+      return new Response(null, { status: 204 });
+    }
+    // PUT: bind it, replacing any binding of that name.
+    if (!DNS1123_LABEL.test(name)) return new Response(`\`${name}\` is not a DNS-1123 label`, { status: 400 });
+    if (!slot.multiple && name !== "default") {
+      return new Response(`slot \`${slotName}\` holds only \`default\``, { status: 400 });
+    }
+    if (i < 0 && slot.connections.length >= 32) {
+      return new Response(`slot \`${slotName}\` already holds 32 connections, the most it may`, { status: 409 });
+    }
+    const req = JSON.parse(body || "{}") as { base_url?: string; credential?: string | null; ca_pem?: string | null };
+    const base = storedUrl(req.base_url ?? "");
+    if (!base) return new Response("base_url must be an http or https URL", { status: 400 });
+    const passthrough = slot.auth_schemes.includes("none");
+    const was = i >= 0 ? slot.connections[i] : undefined;
+    const bound = slotConnection(name, {
+      base_url: base,
+      auth_scheme: passthrough ? "none" : "bearer",
+      credential_set: !passthrough,
+      ca_pem: req.ca_pem ?? null,
+      insecure_http: base.startsWith("http://"),
+      updated_by: "a.kim",
+      updated_at: Date.now(),
+      last_call_at: was?.last_call_at ?? null,
+      suspended_at: was?.suspended_at ?? null,
+      suspended_by: was?.suspended_by ?? null,
+    });
+    if (i >= 0) slot.connections[i] = bound;
+    else slot.connections.push(bound);
+    syncDefault(slot);
+    return json(bound);
+  }
+
+  m = p.match(/^\/v1\/orgs\/[^/]+\/plugins\/([^/]+)\/links\/([^/]+)\/connections\/([^/]+)$/);
+  if (m) {
+    const [inst, slotName, name] = [m[1]!, m[2]!, m[3]!].map(decodeURIComponent) as [string, string, string];
+    const link = (pluginLinks[inst] ?? []).find((l) => l.slot === slotName && l.per_connection_of);
+    if (!link) return new Response(`no link slot \`${slotName}\` set per connection`, { status: 404 });
+    const at = link.connections.findIndex((c) => c.connection === name);
+    const had = at >= 0 ? link.connections[at]! : null;
+    let next: PluginLinkDto["connections"][number];
+    if (method === "DELETE") {
+      if (!had?.binding) {
+        return json(
+          { code: "link_not_set", message: `link slot \`${slotName}\` has no base URL for \`${name}\`` },
+          { status: 404 },
+        );
+      }
+      next = { connection: name, binding: null, last_base_url: had.binding.base_url };
+    } else {
+      const base = storedUrl((JSON.parse(body || "{}") as { base_url?: string }).base_url ?? "");
+      if (!base) return new Response("base_url must be an http or https URL", { status: 400 });
+      next = { connection: name, binding: linkBinding(base), last_base_url: null };
+    }
+    if (at >= 0) link.connections[at] = next;
+    else link.connections.push(next);
+    link.connections.sort((a, b) =>
+      a.connection === "default" ? -1 : b.connection === "default" ? 1 : a.connection.localeCompare(b.connection),
+    );
+    if (name === "default") link.binding = next.binding ?? null;
+    return method === "DELETE" ? new Response(null, { status: 204 }) : json(next);
+  }
+  return null;
 }

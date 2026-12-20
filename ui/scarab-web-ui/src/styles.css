@@ -4203,7 +4203,6 @@ a.lgtog { text-decoration: none; }
 /* An inline form outside a dialog (plugin storage and connections, the
    Environment page, library review): fields go full width, as in a dialog. */
 .token-form { display: flex; flex-direction: column; gap: 12px; }
-.plg-conn-row .token-form { flex-basis: 100%; }
 .token-form .form-r { display: flex; flex-direction: column; }
 .token-form .input { width: 100%; }
 .fieldnote {
@@ -4302,11 +4301,6 @@ a.lgtog { text-decoration: none; }
 /* A manage page panel's body: storage form, connection slots, journal. */
 .plg-body { display: grid; gap: 10px; padding: 12px 14px; }
 .plg-body .empty, .plg-body .error, .plg-body .notice-ok, .plg-body .subtle { margin: 0; }
-.plg-body .plg-conn-row + .plg-conn-row { padding-top: 10px; border-top: 1px solid var(--border-soft); }
-.plg-conn-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-/* A long destination or credential note wraps inside the row on a phone. */
-.plg-conn-row > * { min-width: 0; overflow-wrap: anywhere; }
-.plg-slot { color: var(--soft-white); }
 .plg-body .plg-link-row + .plg-link-row { padding-top: 10px; border-top: 1px solid var(--border-soft); }
 .plg-link-row { display: grid; gap: 4px; }
 .plg-link-row > * { min-width: 0; overflow-wrap: anywhere; }
@@ -4338,6 +4332,90 @@ a.lgtog { text-decoration: none; }
    character per line. */
 .plg-journal td.plg-journal-path,
 .plg-journal td.plg-journal-rule { white-space: normal; word-break: break-all; min-width: 22ch; }
+/* The Connections section of a plugin's page: a table per connection slot,
+   a row per connection. Below 640px each table folds into two-line rows
+   whose actions sit in one menu. */
+.pc-notice { margin: 12px 14px 0; }
+.pc-slot + .pc-slot { border-top: 1px solid var(--border); }
+.pc-slot-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px 6px; }
+.pc-slot-name { font: var(--t-mono); color: var(--soft-white); }
+.pc-sp { flex: 1; }
+.pc-slot-meta { margin: 0; padding: 0 14px 8px; overflow-wrap: anywhere; }
+.pc-slot-empty { margin: 0; padding: 0 14px 12px; }
+.pc-table-wrap { overflow-x: auto; }
+.pc-table thead th { padding: 8px 10px; }
+.pc-table tbody td { padding: 9px 10px; vertical-align: top; }
+.pc-table tbody tr { cursor: default; }
+.pc-table td .mono { color: var(--soft-white); }
+.pc-table td .mono.subtle { color: var(--muted-sage); }
+.pc-table a, .pc-l2 a { color: var(--emerald); text-underline-offset: 3px; }
+.pc-sub { display: block; margin-top: 2px; }
+/* A long destination or link host wraps inside its cell, never to a
+   sliver. */
+.pc-url, .pc-table .pc-textbtn.mono { overflow-wrap: anywhere; text-align: left; }
+.pc-table td:nth-child(2) { min-width: 16ch; }
+.pc-ca, .pc-nowrap { white-space: nowrap; }
+/* The actions stay in view when the table scrolls sideways. */
+.pc-acts { position: sticky; right: 0; text-align: right; white-space: nowrap; background: var(--emerald-surface); }
+.pc-acts .btn + .btn { margin-left: 2px; }
+.pc-danger { color: var(--danger); }
+/* A suspended connection: tinted, with a rule at its left edge. */
+.pc-table tr.pc-susp td { background: color-mix(in srgb, var(--warn) 6%, var(--emerald-surface)); }
+.pc-table tr.pc-susp td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+/* The connection the last add or rebind saved. */
+.pc-table tr.pc-hl td, .pc-nrow.pc-hl { background: color-mix(in srgb, var(--emerald) 8%, var(--emerald-surface)); }
+.pc-textbtn {
+  padding: 0; border: 0; background: none; cursor: pointer;
+  font: var(--t-body); color: var(--emerald); text-decoration: underline; text-underline-offset: 2px;
+}
+.pc-textbtn.mono { font: var(--t-mono); color: var(--soft-white); text-decoration: none; }
+.pc-textbtn.mono:hover { text-decoration: underline; }
+.pc-foot { margin: 0; padding: 10px 14px 12px; border-top: 1px solid var(--border-soft); }
+.pc-skel {
+  display: block; height: 10px; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--sage) 18%, transparent);
+}
+.pc-nlist { display: none; margin: 0; padding: 0; list-style: none; }
+.pc-nrow {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px;
+  padding: 10px 14px; border-top: 1px solid var(--border-soft);
+}
+.pc-nrow.pc-susp { background: color-mix(in srgb, var(--warn) 6%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
+.pc-l1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pc-l2 { grid-column: 1; overflow-wrap: anywhere; color: var(--sage); }
+.pc-menu { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.pc-menu-pop { width: 200px; }
+.pc-menu-pop .rmenu-item { grid-template-columns: 14px minmax(0, 1fr); }
+.pc-menu-pop .rmenu-item.pc-danger, .pc-menu-pop .rmenu-item.pc-danger .rmenu-ico { color: var(--danger); }
+.pc-menu-rule { margin: 4px 0; border: 0; border-top: 1px solid var(--border-soft); }
+.btn-xs { padding: 2px 8px; }
+@media (max-width: 640px) {
+  .pc-table-wrap { display: none; }
+  .pc-nlist { display: block; }
+}
+/* The Connections dialogs. */
+.pc-step { flex-basis: 100%; display: flex; gap: 6px; align-items: flex-start; margin: 0; color: var(--sage); }
+.pc-step svg { flex: none; margin-top: 2px; }
+.pc-m0 { margin: 0; }
+.pc-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0; }
+.pc-facts dt { font: var(--t-label); color: var(--muted-sage); }
+.pc-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dlg-msg.pc-refused { display: block; }
+.pc-refused-line { display: flex; gap: 6px; align-items: flex-start; margin: 0 0 8px; }
+.pc-refused-line svg { flex: none; margin-top: 2px; }
+.pc-waits {
+  margin: 0; padding: 0; list-style: none; color: var(--soft-white);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.pc-waits li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 7px 10px; border-bottom: 1px solid var(--border-soft); }
+.pc-waits li:last-child { border-bottom: 0; }
+.pc-warnbox, .pc-dangerbox { margin: 0 0 8px; padding: 10px 12px; border-radius: var(--radius-sm); color: var(--soft-white); }
+.pc-warnbox { border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border)); background: color-mix(in srgb, var(--warn) 7%, transparent); }
+.pc-warnbox b { font: var(--t-label); color: var(--warn); }
+.pc-dangerbox { border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 6%, transparent); }
+.pc-dangerbox p { margin: 0 0 6px; }
+/* The journal section a Last call link scrolls to clears the sticky top bar. */
+.pc-anchor { scroll-margin-top: 64px; }
 /* A manifest capability on the install dialog: edged, not filled. */
 .dep-tag {
   font: var(--t-label);

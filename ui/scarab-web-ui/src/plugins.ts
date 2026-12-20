@@ -12,6 +12,7 @@
 import { pinnedSourceError } from "./libraries";
 import { orgHref } from "./settings-nav";
 import { uiContributionLine } from "./plugin-frame";
+import { parseJournalConnectionKey } from "./plugin-connections";
 
 /** A PluginInstallation name: a DNS-1123 label, as the server checks it. */
 const DNS1123_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -564,7 +565,13 @@ export function upgradeDiffCounts(groups: readonly DiffGroupView[]): {
  *  nothing. A list the page could not read (`null`) is not taken as
  *  empty: each slot the upgrade drops is named, "if set". */
 export function upgradeDrops(
-  upgrade: { diff: { connections: DiffGroup; links: DiffGroup }; manifest: { config_keys: readonly string[] } },
+  upgrade: {
+    diff: { connections: DiffGroup; links: DiffGroup };
+    manifest: { config_keys: readonly string[] };
+    /** The connections the server says the upgrade deletes, `<slot>/<name>`:
+     *  when given, these are listed rather than the dropped slots. */
+    deleted_connections?: readonly string[];
+  },
   installed: {
     config: Record<string, string>;
     boundConnections: readonly string[] | null;
@@ -576,11 +583,9 @@ export function upgradeDrops(
     .map((k) => `the value of config key ${k}`);
   const dropped = (removed: readonly string[], set: readonly string[] | null, say: (s: string) => string) =>
     set === null ? removed.map((s) => `${say(s)}, if set`) : removed.filter((s) => set.includes(s)).map(say);
-  const connections = dropped(
-    upgrade.diff.connections.removed,
-    installed.boundConnections,
-    (s) => `connection ${s} and its credential`,
-  );
+  const connections = upgrade.deleted_connections
+    ? upgrade.deleted_connections.map((c) => `connection ${c.replace("/", " / ")} and its credential`)
+    : dropped(upgrade.diff.connections.removed, installed.boundConnections, (s) => `connection ${s} and its credential`);
   const links = dropped(upgrade.diff.links.removed, installed.setLinks, (s) => `the base URL of link ${s}`);
   return [...config, ...connections, ...links];
 }
@@ -920,7 +925,12 @@ export function toStorageBody(
 
 /** The phase filter as the panel holds it; `""` = every phase. */
 export type JournalPhaseFilter = "" | "refused" | "head" | "end";
-export type JournalFilter = { phase: JournalPhaseFilter; deniedOnly: boolean };
+export type JournalFilter = {
+  phase: JournalPhaseFilter;
+  deniedOnly: boolean;
+  /** `<slot>/<connection>`, or `""` (absent) for every connection. */
+  connection?: string;
+};
 
 /** The query parameters of `GET …/plugins/{name}/broker-journal`. */
 export type JournalParams = {
@@ -928,6 +938,8 @@ export type JournalParams = {
   before?: number;
   phase?: "refused" | "head" | "end";
   denied?: boolean;
+  slot?: string;
+  connection?: string;
 };
 
 export const JOURNAL_PAGE = 100;
@@ -940,6 +952,7 @@ export function journalParams(filter: JournalFilter, before?: number | null): Jo
     ...(before != null ? { before } : {}),
     ...(filter.phase ? { phase: filter.phase } : {}),
     ...(filter.deniedOnly ? { denied: true } : {}),
+    ...(parseJournalConnectionKey(filter.connection) ?? {}),
   };
 }
 
@@ -1012,7 +1025,7 @@ export function journalEntryView(e: {
 
 /** The empty-table text: plain when nothing is filtered. */
 export function journalEmptyText(filter: JournalFilter): string {
-  return filter.phase || filter.deniedOnly
+  return filter.phase || filter.deniedOnly || filter.connection
     ? "No requests match these filters in the last 14 days."
     : "No requests recorded in the last 14 days.";
 }
