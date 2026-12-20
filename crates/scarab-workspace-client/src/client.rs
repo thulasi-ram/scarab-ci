@@ -1101,7 +1101,7 @@ impl Cas for WorkspaceClient {
             return Err(Self::status_error(resp).await);
         }
         let len = resp.content_length();
-        Ok(ChunkedRead::new(len, Box::new(ResponseChunks(resp))).verified(&hash.0))
+        Ok(ChunkedRead::new(len, Box::new(ResponseChunks(resp))).verified(&hash.0, None))
     }
 
     async fn put_tree(&self, entries: Vec<TreeEntry>) -> Result<TreeHash, StorageError> {

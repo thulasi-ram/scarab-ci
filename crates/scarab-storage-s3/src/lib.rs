@@ -990,7 +990,7 @@ impl Cas for S3Storage {
         Ok(self
             .open(&format!("blobs/{}", hash.0))
             .await?
-            .verified(&hash.0))
+            .verified(&hash.0, None))
     }
 
     async fn tree_entries(&self, hash: &TreeHash) -> Result<Vec<TreeEntry>, StorageError> {

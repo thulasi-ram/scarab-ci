@@ -75,22 +75,41 @@ impl ChunkedRead {
     }
 
     /// This read, checked against `sha256_hex` (lowercase hex) and against
-    /// [`size`](Self::size) when known. The last chunk is held back until the
-    /// source ends and both checks pass, so a caller that sends chunks as
-    /// they come never sends the whole of a value that fails them: the
-    /// mismatch is an error in place of the last chunk
-    /// ([`StorageError::HashMismatch`]).
-    pub fn verified(self, sha256_hex: &str) -> Self {
+    /// a length: `size` when given, else [`size`](Self::size) when known.
+    /// The checked read's `size()` is that length. The last chunk is held
+    /// back until the source ends and the checks pass, so a caller that
+    /// sends chunks as they come never sends the whole of a value that fails
+    /// them: the mismatch is an error in place of the last chunk
+    /// ([`StorageError::HashMismatch`]). A source that sends more bytes than
+    /// the length fails as soon as it does, so a caller that stops at the
+    /// length (an HTTP body with `Content-Length`) never sends a first part
+    /// of other bytes as if it were the whole value.
+    pub fn verified(self, sha256_hex: &str, size: Option<u64>) -> Self {
+        let len = size.or(self.len);
+        let conflict = matches!((size, self.len), (Some(a), Some(b)) if a != b);
         Self {
-            len: self.len,
+            len,
             source: Box::new(Verified {
-                len: self.len,
+                len,
                 expected: sha256_hex.to_string(),
                 inner: self,
                 hasher: Sha256::new(),
                 read: 0,
                 held: None,
-                done: false,
+                done: conflict,
+                failed: conflict,
+            }),
+        }
+    }
+
+    /// `chunk` back in front of this read: what a caller that read the
+    /// first chunk to look at it hands on. The size is unchanged.
+    pub fn put_back(self, chunk: Vec<u8>) -> Self {
+        Self {
+            len: self.len,
+            source: Box::new(PutBack {
+                first: Some(chunk),
+                rest: self,
             }),
         }
     }
@@ -114,6 +133,22 @@ impl ChunkSource for Whole {
     }
 }
 
+/// [`ChunkedRead::put_back`]'s source.
+struct PutBack {
+    first: Option<Vec<u8>>,
+    rest: ChunkedRead,
+}
+
+#[async_trait]
+impl ChunkSource for PutBack {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+        match self.first.take() {
+            Some(chunk) => Ok(Some(chunk)),
+            None => self.rest.next_chunk().await,
+        }
+    }
+}
+
 /// [`ChunkedRead::verified`]'s source: hashes and counts every chunk, and
 /// holds one chunk back so the last one is handed out only after the
 /// checks.
@@ -125,11 +160,17 @@ struct Verified {
     read: u64,
     held: Option<Vec<u8>>,
     done: bool,
+    /// The read failed a check before it started (two lengths that
+    /// differ): the first call answers `HashMismatch`.
+    failed: bool,
 }
 
 #[async_trait]
 impl ChunkSource for Verified {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+        if std::mem::take(&mut self.failed) {
+            return Err(StorageError::HashMismatch);
+        }
         if self.done {
             return Ok(None);
         }
@@ -138,6 +179,11 @@ impl ChunkSource for Verified {
                 Ok(Some(chunk)) => {
                     self.hasher.update(&chunk);
                     self.read += chunk.len() as u64;
+                    if self.len.is_some_and(|len| self.read > len) {
+                        self.done = true;
+                        self.held = None;
+                        return Err(StorageError::HashMismatch);
+                    }
                     if let Some(previous) = self.held.replace(chunk) {
                         return Ok(Some(previous));
                     }
@@ -191,12 +237,12 @@ mod tests {
     #[tokio::test]
     async fn a_verified_read_holds_back_the_last_chunk_until_it_checks_out() {
         let good = crate::sha256_hex(b"hello world");
-        let mut read = read_of(&[b"hello", b"", b" world"], None).verified(&good);
+        let mut read = read_of(&[b"hello", b"", b" world"], None).verified(&good, None);
         assert_eq!(read.next_chunk().await.unwrap().unwrap(), b"hello");
         assert_eq!(read.next_chunk().await.unwrap().unwrap(), b" world");
         assert!(read.next_chunk().await.unwrap().is_none());
 
-        let mut bad = read_of(&[b"hello", b" there"], None).verified(&good);
+        let mut bad = read_of(&[b"hello", b" there"], None).verified(&good, None);
         assert_eq!(bad.next_chunk().await.unwrap().unwrap(), b"hello");
         assert!(matches!(
             bad.next_chunk().await,
@@ -205,10 +251,35 @@ mod tests {
         assert!(bad.next_chunk().await.unwrap().is_none());
 
         // The right bytes under a length the store got wrong.
-        let short = read_of(&[b"hello world"], Some(5)).verified(&good);
+        let short = read_of(&[b"hello world"], Some(5)).verified(&good, None);
         assert!(matches!(
             short.read_to_end().await,
             Err(StorageError::HashMismatch)
         ));
+    }
+
+    /// With the length given, a source that sends no length and too many
+    /// bytes fails at the chunk that passes the length, before anything
+    /// past it is handed out; a store length that differs from the given
+    /// one fails before the first chunk.
+    /// Kills: a check that waits for the end, which a caller that stops at
+    /// `Content-Length` never reaches.
+    #[tokio::test]
+    async fn a_verified_read_with_a_length_fails_at_the_first_byte_past_it() {
+        let good = crate::sha256_hex(b"hello");
+        let mut long = read_of(&[b"hel", b"lo", b" and more"], None).verified(&good, Some(5));
+        assert_eq!(long.size(), Some(5));
+        assert_eq!(long.next_chunk().await.unwrap().unwrap(), b"hel");
+        assert!(matches!(
+            long.next_chunk().await,
+            Err(StorageError::HashMismatch)
+        ));
+
+        let mut differs = read_of(&[b"hello"], Some(6)).verified(&good, Some(5));
+        assert!(matches!(
+            differs.next_chunk().await,
+            Err(StorageError::HashMismatch)
+        ));
+        assert!(differs.next_chunk().await.unwrap().is_none());
     }
 }
