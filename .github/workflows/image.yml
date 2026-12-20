@@ -106,6 +106,7 @@ jobs:
         with:
           # The main-push diff below compares against `github.event.before`.
           fetch-depth: 0
+          persist-credentials: false
 
       # A release tag must name ONE version everywhere: the image tags
       # (`metadata-action` semver), the chart version, and the chart's
@@ -241,6 +242,8 @@ jobs:
         platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux/amd64"]' || '["linux/amd64","linux/arm64"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # The one mapping from image name to build context.
       # `scarab-results-sidecar` is self-contained (its context IS its
@@ -406,6 +409,8 @@ jobs:
       CHART_DIR: deploy/helm/scarab
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:

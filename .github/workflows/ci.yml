@@ -90,6 +90,8 @@ jobs:
       docs_build: ${{ (github.event_name != 'pull_request' && steps.validated.outputs.hit != 'true') || contains(github.event.pull_request.labels.*.name, 'ci:full') || steps.filter.outputs.docs_site == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # Non-PR only: has a passing PR run already validated this exact tree?
       - name: Was this exact tree already validated?
         id: validated
@@ -207,6 +209,8 @@ jobs:
           fi
           df -h /
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # MinIO is a plain step, not a `services:` container: GitHub's service
       # containers cannot pass a command, and MinIO needs `server /data`.
       # MinIO upstream is ARCHIVED (minio/minio, read-only since 2026-04) and its
@@ -276,6 +280,8 @@ jobs:
     if: needs.changes.outputs.ui == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -304,6 +310,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -327,6 +335,8 @@ jobs:
     if: needs.changes.outputs.contracts == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:
           toolchain: stable
@@ -376,6 +386,8 @@ jobs:
     if: needs.changes.outputs.docs_build == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24 # as docs.yml
@@ -407,6 +419,8 @@ jobs:
       contents: read # check out the repository
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Name the tested tree
         id: tree
         run: |

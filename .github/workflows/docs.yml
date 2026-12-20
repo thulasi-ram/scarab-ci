@@ -52,6 +52,8 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0 # every tag: "latest" is decided against all of them
+          # A later step pushes with these credentials.
+          persist-credentials: true
 
       - name: Plan
         id: plan

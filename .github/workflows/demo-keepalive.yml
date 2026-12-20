@@ -81,6 +81,8 @@ jobs:
           # A shallow clone is enough — the commit is empty and the branch is
           # rebuilt from main's tip every time.
           fetch-depth: 1
+          # A later step pushes with these credentials.
+          persist-credentials: true
 
       - name: Push an empty commit to the keepalive branch
         run: |
