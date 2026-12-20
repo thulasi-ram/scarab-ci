@@ -40,6 +40,13 @@ impl Executor for CapturingExec {
         Ok(None)
     }
 
+    async fn plugin_wait_refusal(
+        &self,
+        _gate: &scarab_engine::StepRun,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        Ok(None)
+    }
+
     async fn check_condition(
         &self,
 
@@ -368,6 +375,13 @@ impl Executor for SpecCapturingExec {
         Ok(None)
     }
 
+    async fn plugin_wait_refusal(
+        &self,
+        _gate: &scarab_engine::StepRun,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        Ok(None)
+    }
+
     async fn check_condition(
         &self,
 
@@ -505,6 +519,13 @@ impl Executor for ConditionExec {
     }
 
     async fn gate_refusal(
+        &self,
+        _gate: &scarab_engine::StepRun,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        Ok(None)
+    }
+
+    async fn plugin_wait_refusal(
         &self,
         _gate: &scarab_engine::StepRun,
     ) -> Result<Option<String>, scarab_engine::ExecError> {

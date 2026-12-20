@@ -221,7 +221,8 @@ impl PluginsConfig {
             Some(raw) => Some(bare_origin(&raw).ok_or_else(|| {
                 invalid(format!(
                     "SCARAB_PLUGIN_FRAME_ORIGIN must be an origin, `http(s)://host[:port]` with \
-                     no path, query or credentials, got {raw:?}"
+                     no path, query or credentials; the value is not repeated here because it \
+                     may hold credentials"
                 ))
             })?),
         };

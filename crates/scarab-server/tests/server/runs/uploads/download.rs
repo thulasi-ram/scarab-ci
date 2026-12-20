@@ -48,6 +48,15 @@ impl MemTier {
         self.trees.lock().unwrap().clear();
     }
 
+    /// Hold `bytes` under the address `hash`, as a store whose copy was
+    /// changed after it was written.
+    pub(super) fn overwrite(&self, hash: &str, bytes: &[u8]) {
+        self.blobs
+            .lock()
+            .unwrap()
+            .insert(hash.to_string(), bytes.to_vec());
+    }
+
     /// Fail every read from now on with `why`.
     pub(super) fn go_down(&self, why: &str) {
         *self.down.lock().unwrap() = Some(why.into());
@@ -303,7 +312,7 @@ async fn a_name_with_no_stored_file_is_not_found() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
-/// A download reads the whole file into memory, so it takes a download
+/// A download holds a read open on the store, so it takes a download
 /// slot: with none free for the reader it is refused with 429 before any
 /// of the file is read.
 /// Kills: a download that skips the per-person slot, so many parallel
@@ -352,6 +361,27 @@ async fn bytes_that_differ_from_the_record_are_refused() {
     let resp = w.get("wes", &run, "notes").await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!body(resp).await.windows(BYTES.len()).any(|b| b == BYTES));
+}
+
+/// A store that hands out other bytes under the file's address (its copy
+/// changed after it was written): the address and length match the Run's
+/// record, so the response has started (200), but the body ends with an
+/// error in place of its last chunk and the client never gets the whole
+/// file.
+/// Kills: a streamed download that checks the bytes only before the first
+/// byte, or after the last one is sent.
+#[tokio::test]
+async fn bytes_changed_in_the_store_cut_the_body_short() {
+    let w = world().await;
+    let run = w.run("r1", pinned(FILENAME, BYTES), true).await;
+    w.cold
+        .overwrite(&scarab_storage::sha256_hex(BYTES), b"HELLO\n");
+
+    let resp = w.get("wes", &run, "notes").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .is_err());
 }
 
 /// The slot lives in the response body: while the first download's body

@@ -387,6 +387,10 @@ impl Executor for LiveLog {
     async fn gate_refusal(&self, _g: &StepRun) -> Result<Option<String>, ExecError> {
         Ok(None)
     }
+
+    async fn plugin_wait_refusal(&self, _g: &StepRun) -> Result<Option<String>, ExecError> {
+        Ok(None)
+    }
     async fn check_condition(
         &self,
         _gate: &scarab_engine::StepRun,

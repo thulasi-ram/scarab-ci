@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use scarab_engine::{AttemptId, RunId, StepId};
 use scarab_identity::Action;
+use scarab_storage::ChunkedRead;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
@@ -16,7 +17,7 @@ use super::read::file_params::declared_file_path;
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
-use crate::depot::run_files::{read_run_file, ReadFailed};
+use crate::depot::run_files::{open_run_file, ReadFailed};
 use crate::launch::file_inputs::PinnedFile;
 use crate::state::AppState;
 
@@ -134,17 +135,47 @@ pub(crate) async fn download_artifact(
             .map(|&i| &artifacts[i]),
     }
     .ok_or(ApiError::NotFound)?;
-    let bytes = store
-        .get(&artifact.meta.object_key)
+    let read = store
+        .open(&artifact.meta.object_key)
         .await
         .map_err(|_| ApiError::NotFound)?;
-    let content_type = artifact.meta.content_type.clone();
-    let mut resp = bytes.into_response();
-    if let Ok(v) = axum::http::HeaderValue::from_str(&content_type) {
-        resp.headers_mut()
-            .insert(axum::http::header::CONTENT_TYPE, v);
+    let mut resp = streamed(read);
+    let content_type = axum::http::HeaderValue::from_str(&artifact.meta.content_type).unwrap_or(
+        axum::http::HeaderValue::from_static("application/octet-stream"),
+    );
+    let pdf = is_pdf(&artifact.meta.content_type);
+    let h = resp.headers_mut();
+    h.insert(axum::http::header::CONTENT_TYPE, content_type);
+    // A Step writes the artifact, and its type comes from the file name, so
+    // an HTML or SVG report is shown in the browser on this server's
+    // origin. The sandbox keeps its scripts from running there; the page
+    // still renders. `allow-same-origin` keeps the page on this origin, so
+    // a report's own CSS and images (other artifacts of the Run) load with
+    // the viewer's session cookie; it lets scripts act as this origin only
+    // together with `allow-scripts`, which is never sent. Forms and popups
+    // stay blocked. A PDF gets no sandbox: browsers refuse to show a
+    // sandboxed PDF, and a PDF viewer runs no page script on this origin.
+    // `nosniff` on every type keeps a browser from reading HTML into bytes
+    // sent as another type (a `.pdf` that holds HTML stays a broken PDF).
+    if !pdf {
+        h.insert(
+            axum::http::header::CONTENT_SECURITY_POLICY,
+            axum::http::HeaderValue::from_static("sandbox allow-same-origin"),
+        );
     }
+    h.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
     Ok(resp)
+}
+
+/// Whether `content_type` is `application/pdf`, parameters aside.
+fn is_pdf(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/pdf"))
 }
 
 /// Download the file a Run took for its file input `name`. The bytes are
@@ -178,9 +209,9 @@ pub(crate) async fn download_file_input(
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Read, scope.as_ref()).await?;
-    // The file is read whole into memory: a download takes a per-person
-    // and per-replica download slot before any read, and its body holds
-    // the slot until the client has the file.
+    // A download takes a per-person and per-replica download slot before
+    // any read, and its body holds the slot (and the read from the store)
+    // until the client has the file.
     let slot = st.take_download_slot(&caller.principal.subject)?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);
@@ -198,7 +229,7 @@ pub(crate) async fn download_file_input(
     let cas = st.run_file_reader().ok_or_else(|| {
         ApiError::Unavailable("this server has no Data Depot to read the file from".into())
     })?;
-    let bytes = read_run_file(cas, scarab_storage::TreeHash(root), &path)
+    let (blob, read) = open_run_file(cas, scarab_storage::TreeHash(root), &path)
         .await
         .inspect_err(|e| {
             if let ReadFailed::Store(e) = e {
@@ -206,12 +237,41 @@ pub(crate) async fn download_file_input(
             }
         })
         .map_err(ApiError::from)?;
-    if !stored.matches(&bytes) {
+    // The file streams from the store, so its bytes are checked in two
+    // places. Before the first byte: a blob's address is the SHA-256 of
+    // its bytes, so a blob whose address or length is not the Run's record
+    // is refused with 500. As it streams: the bytes are hashed and counted
+    // against the record, the last chunk held back until they match, and a
+    // read past the recorded size fails at once, so a store that hands out
+    // other bytes cuts the body short and never fills `Content-Length` with
+    // them. The store's own read is checked against the address too; this
+    // check is kept anyway, so the Run's record does not rest on each
+    // store keeping that promise (a second SHA-256 over at most the upload
+    // cap).
+    if blob.0 != stored.sha256() || read.size().is_some_and(|len| len != stored.size()) {
         return Err(ApiError::Internal(
             "the stored file does not match the SHA-256 and size the Run recorded".into(),
         ));
     }
-    attachment(slot.into_body(bytes), stored.size(), stored.filename())
+    let read = read.verified(stored.sha256(), Some(stored.size()));
+    attachment(slot.into_body(read), stored.size(), stored.filename())
+}
+
+/// How much of a workspace file is read to decide whether it is text.
+const SNIFF_BYTES: usize = 64 * 1024;
+
+/// `read` as a response body, chunk by chunk, with `Content-Length` when
+/// the store said the length. The body lets go of the read when the client
+/// does not take its next chunk in time, and a read error ends it with an
+/// error ([`crate::state::idle_limited`]).
+fn streamed(read: ChunkedRead) -> Response {
+    let len = read.size();
+    let mut resp = crate::state::idle_limited(read).into_response();
+    if let Some(len) = len {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, len.into());
+    }
+    resp
 }
 
 impl From<ReadFailed> for ApiError {
@@ -662,18 +722,50 @@ pub(crate) async fn get_workspace_file(
         (TreeTarget::Blob(h), symlink) => (h, symlink),
         (TreeTarget::Tree(_), _) => return Err(ApiError::NotFound),
     };
-    let bytes = cas.get_blob(&blob).await.map_err(|_| ApiError::NotFound)?;
+    let mut read = cas.open_blob(&blob).await.map_err(|_| ApiError::NotFound)?;
     // Serve text inline where it looks like UTF-8 (logs, source, configs); fall
     // back to octet-stream so a binary triggers a download rather than mojibake.
-    let content_type = if std::str::from_utf8(&bytes).is_ok() {
+    // The file streams, so only its first `SNIFF_BYTES` are looked at: a read
+    // error before then is still a 404, as nothing has been sent.
+    let mut head = Vec::new();
+    let mut ended = false;
+    while head.len() < SNIFF_BYTES {
+        match read.next_chunk().await.map_err(|_| ApiError::NotFound)? {
+            Some(chunk) => head.extend_from_slice(&chunk),
+            None => {
+                ended = true;
+                break;
+            }
+        }
+    }
+    let text = match std::str::from_utf8(&head) {
+        Ok(_) => true,
+        // A character cut at the end of the window is still text.
+        Err(e) => !ended && e.error_len().is_none(),
+    };
+    let content_type = if text {
         "text/plain; charset=utf-8"
     } else {
         "application/octet-stream"
     };
-    let mut resp = bytes.into_response();
+    let mut resp = if ended {
+        let len = head.len() as u64;
+        let mut resp = Body::from(head).into_response();
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, len.into());
+        resp
+    } else {
+        streamed(read.put_back(head))
+    };
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static(content_type),
+    );
+    // The type is picked from the bytes above; a browser must not pick
+    // another (HTML) from them.
+    resp.headers_mut().insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
     );
     // A symlink's blob is the link TARGET PATH, not the target's content
     // (ADR-0061 s7). Streaming it is honest — that IS everything the snapshot

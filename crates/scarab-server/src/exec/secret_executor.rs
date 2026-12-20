@@ -72,6 +72,10 @@ pub struct SecretInjectingExecutor {
     /// Cloud identities (ADR-0090). `None` (a hand-built executor) withholds
     /// every identity a Step asks for.
     cloud_identities: Option<crate::exec::cloud_identity::CloudIdentityLaunch>,
+    /// Plugin installations and their connections: a plugin gate whose
+    /// chosen connection is no longer bound opens no wait. `None` (a
+    /// hand-built executor) checks nothing.
+    plugins: Option<Arc<dyn scarab_plugin::PluginStore>>,
 }
 
 /// The stores [`ApproverStanding`](crate::base::approval_standing::ApproverStanding)
@@ -653,7 +657,16 @@ impl SecretInjectingExecutor {
             identities: None,
             approver_standing: None,
             cloud_identities: None,
+            plugins: None,
         }
+    }
+
+    /// Fail a plugin gate at its reach when a connection it chose is no
+    /// longer bound (git-bug 5a5a191), instead of opening a wait the plugin
+    /// cannot answer.
+    pub fn with_plugins(mut self, plugins: Arc<dyn scarab_plugin::PluginStore>) -> Self {
+        self.plugins = Some(plugins);
+        self
     }
 
     /// Decide at every launch the cloud identities a Step asks for
@@ -1287,6 +1300,21 @@ impl Executor for SecretInjectingExecutor {
             Err(ExecError::Refused(refusal)) => Ok(Some(refusal)),
             Err(e) => Err(e),
         }
+    }
+
+    async fn plugin_wait_refusal(
+        &self,
+        gate: &scarab_engine::StepRun,
+    ) -> Result<Option<String>, ExecError> {
+        if let Some(plugins) = self.plugins.as_deref() {
+            let refusal = crate::plugin::store::unbound_choice(self.db.as_ref(), plugins, gate)
+                .await
+                .map_err(ExecError::Other)?;
+            if refusal.is_some() {
+                return Ok(refusal);
+            }
+        }
+        self.inner.plugin_wait_refusal(gate).await
     }
 
     async fn check_condition(

@@ -65,14 +65,14 @@ pub mod pack;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use object_store::path::Path as ObjPath;
-use object_store::{ObjectStore as OsObjectStore, ObjectStoreExt};
+use object_store::{ClientOptions, ObjectStore as OsObjectStore, ObjectStoreExt};
 use scarab_storage::{
-    system_time_from_unix_ms, BlobHash, Cas, ObjectStore, Snapshot, StorageError, TreeEntry,
-    TreeHash, TreeTarget,
+    system_time_from_unix_ms, BlobHash, Cas, ChunkSource, ChunkedRead, ObjectStore, Snapshot,
+    StorageError, TreeEntry, TreeHash, TreeTarget,
 };
 
 /// How many object-store round-trips a single CAS leg keeps in flight.
@@ -109,6 +109,10 @@ pub struct S3Storage {
     bucket: String,
     /// The underlying `object_store` backend, wired at composition time.
     inner: Option<Arc<dyn OsObjectStore>>,
+    /// The backend [`ObjectStore::open`] reads through: for S3, a client
+    /// with no whole-request timeout (see [`stream_client_options`]); for
+    /// any other backend, `inner`.
+    streaming: Option<Arc<dyn OsObjectStore>>,
     /// In-flight round-trips per CAS leg (see [`DEFAULT_CAS_CONCURRENCY`]).
     concurrency: usize,
 }
@@ -119,6 +123,7 @@ impl S3Storage {
         Self {
             bucket: bucket.into(),
             inner: None,
+            streaming: None,
             concurrency: DEFAULT_CAS_CONCURRENCY,
         }
     }
@@ -128,6 +133,7 @@ impl S3Storage {
     pub fn with_backend(bucket: impl Into<String>, inner: Arc<dyn OsObjectStore>) -> Self {
         Self {
             bucket: bucket.into(),
+            streaming: Some(inner.clone()),
             inner: Some(inner),
             concurrency: DEFAULT_CAS_CONCURRENCY,
         }
@@ -167,8 +173,17 @@ impl S3Storage {
         static_keys: Option<(&str, &str)>,
     ) -> Result<Self, StorageError> {
         let bucket = bucket.into();
-        let s3 = s3_client(&bucket, endpoint, region, static_keys)?;
-        Ok(Self::with_backend(bucket, Arc::new(s3)))
+        let s3 = s3_client(&bucket, endpoint, region, static_keys, ClientOptions::new())?;
+        let streaming = s3_client(
+            &bucket,
+            endpoint,
+            region,
+            static_keys,
+            stream_client_options(),
+        )?;
+        let mut store = Self::with_backend(bucket, Arc::new(s3));
+        store.streaming = Some(Arc::new(streaming));
+        Ok(store)
     }
 
     fn backend(&self) -> Result<&Arc<dyn OsObjectStore>, StorageError> {
@@ -176,6 +191,31 @@ impl S3Storage {
             .as_ref()
             .ok_or_else(|| StorageError::Backend("no object-store backend wired".into()))
     }
+
+    fn streaming_backend(&self) -> Result<&Arc<dyn OsObjectStore>, StorageError> {
+        self.streaming
+            .as_ref()
+            .ok_or_else(|| StorageError::Backend("no object-store backend wired".into()))
+    }
+}
+
+/// How long a streamed read may wait for the next bytes from S3.
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The client options [`ObjectStore::open`] reads with. object_store's
+/// default `timeout` (30 s) covers the whole request, body included, and a
+/// body error is retried with ranged requests for at most 3 minutes. That
+/// suits a read the server finishes at store speed (`get`), but `open` is
+/// read at the pace of the client it is sent to, so a large download on a
+/// slow link would be cut short. Here there is no whole-request timeout;
+/// [`STREAM_READ_TIMEOUT`] bounds the wait for each read instead. Its timer
+/// runs only while a read is pending, so a client that reads slowly does
+/// not trip it; a client that stops reading is the server's send deadline
+/// to end.
+fn stream_client_options() -> ClientOptions {
+    ClientOptions::new()
+        .with_timeout_disabled()
+        .with_read_timeout(STREAM_READ_TIMEOUT)
 }
 
 /// Build the `object_store` S3 client behind [`S3Storage::s3`].
@@ -189,18 +229,37 @@ impl S3Storage {
 ///   Identity, then the instance metadata service. The bucket, region and
 ///   endpoint below are still set explicitly, so they win over any `AWS_*`
 ///   equivalents; an `AWS_ENDPOINT` is honoured only when `endpoint` is empty.
+///
+/// `options` are the HTTP client's options. In the `None` case the `AWS_*`
+/// variables are applied after them, exactly as `from_env()` applies them
+/// (its loop is repeated here because `from_env()` starts from default
+/// options), so an `AWS_*` client setting still wins.
 fn s3_client(
     bucket: &str,
     endpoint: &str,
     region: &str,
     static_keys: Option<(&str, &str)>,
+    options: ClientOptions,
 ) -> Result<object_store::aws::AmazonS3, StorageError> {
     use object_store::aws::AmazonS3Builder;
+    let builder = AmazonS3Builder::new().with_client_options(options);
     let builder = match static_keys {
-        Some((access_key, secret_key)) => AmazonS3Builder::new()
+        Some((access_key, secret_key)) => builder
             .with_access_key_id(access_key)
             .with_secret_access_key(secret_key),
-        None => AmazonS3Builder::from_env(),
+        None => {
+            let mut builder = builder;
+            for (os_key, os_value) in std::env::vars_os() {
+                if let (Some(key), Some(value)) = (os_key.to_str(), os_value.to_str()) {
+                    if key.starts_with("AWS_") {
+                        if let Ok(config_key) = key.to_ascii_lowercase().parse() {
+                            builder = builder.with_config(config_key, value);
+                        }
+                    }
+                }
+            }
+            builder
+        }
     };
     let mut builder = builder.with_bucket_name(bucket).with_region(region);
     if !endpoint.is_empty() {
@@ -829,6 +888,21 @@ fn write_file(
     Ok(())
 }
 
+/// An `object_store` read's body as a [`ChunkSource`]. Generic over the
+/// chunk type (`bytes::Bytes`) so this crate need not name `bytes`.
+struct ObjectChunks<B>(futures::stream::BoxStream<'static, object_store::Result<B>>);
+
+#[async_trait]
+impl<B: Into<Vec<u8>> + Send> ChunkSource for ObjectChunks<B> {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+        use futures::StreamExt;
+        match self.0.next().await {
+            Some(chunk) => Ok(Some(chunk.map_err(map_err)?.into())),
+            None => Ok(None),
+        }
+    }
+}
+
 #[async_trait]
 impl ObjectStore for S3Storage {
     async fn get(&self, key: &str) -> Result<Vec<u8>, StorageError> {
@@ -839,6 +913,22 @@ impl ObjectStore for S3Storage {
             .map_err(map_err)?;
         let bytes = result.bytes().await.map_err(map_err)?;
         Ok(bytes.to_vec())
+    }
+
+    /// The object as `object_store` streams it: network chunks from S3,
+    /// 8 KiB reads from a local directory. The length is the object's
+    /// metadata, known before the first chunk.
+    async fn open(&self, key: &str) -> Result<ChunkedRead, StorageError> {
+        let result = self
+            .streaming_backend()?
+            .get(&ObjPath::from(key))
+            .await
+            .map_err(map_err)?;
+        let len = result.range.end - result.range.start;
+        Ok(ChunkedRead::new(
+            Some(len),
+            Box::new(ObjectChunks(result.into_stream())),
+        ))
     }
 
     async fn put(&self, key: &str, data: Vec<u8>) -> Result<(), StorageError> {
@@ -894,6 +984,13 @@ impl Cas for S3Storage {
             return Err(StorageError::HashMismatch);
         }
         Ok(data)
+    }
+
+    async fn open_blob(&self, hash: &BlobHash) -> Result<ChunkedRead, StorageError> {
+        Ok(self
+            .open(&format!("blobs/{}", hash.0))
+            .await?
+            .verified(&hash.0, None))
     }
 
     async fn tree_entries(&self, hash: &TreeHash) -> Result<Vec<TreeEntry>, StorageError> {
@@ -1083,7 +1180,24 @@ impl Cas for S3Storage {
 
 #[cfg(test)]
 mod tests {
-    use super::s3_client;
+    use super::{s3_client, stream_client_options};
+    use object_store::{ClientConfigKey, ClientOptions};
+
+    /// A streamed read has no whole-request timeout, only a wait per read.
+    /// Kills: `open` on the default client, whose 30 s request timeout cuts a
+    /// download that the client reads for longer.
+    #[test]
+    fn a_streamed_read_has_no_whole_request_timeout() {
+        let options = stream_client_options();
+        assert_eq!(options.get_config_value(&ClientConfigKey::Timeout), None);
+        assert_eq!(
+            options.get_config_value(&ClientConfigKey::ReadTimeout),
+            Some("30s".into())
+        );
+        assert!(ClientOptions::new()
+            .get_config_value(&ClientConfigKey::Timeout)
+            .is_some());
+    }
 
     /// The credential precedence an IRSA deployment depends on: operator keys
     /// win even with a web identity in the environment, and with no keys the
@@ -1094,11 +1208,18 @@ mod tests {
         std::env::set_var("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/secrets/token");
         std::env::set_var("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/scarab");
 
-        let keyed = s3_client("b", "", "us-east-1", Some(("AKIA", "secret"))).unwrap();
+        let keyed = s3_client(
+            "b",
+            "",
+            "us-east-1",
+            Some(("AKIA", "secret")),
+            ClientOptions::new(),
+        )
+        .unwrap();
         let provider = format!("{:?}", keyed.credentials());
         assert!(provider.contains("StaticCredentialProvider"), "{provider}");
 
-        let ambient = s3_client("b", "", "us-east-1", None).unwrap();
+        let ambient = s3_client("b", "", "us-east-1", None, ClientOptions::new()).unwrap();
         let provider = format!("{:?}", ambient.credentials());
         assert!(provider.contains("WebIdentityProvider"), "{provider}");
     }

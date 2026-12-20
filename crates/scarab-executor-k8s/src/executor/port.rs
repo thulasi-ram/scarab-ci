@@ -814,6 +814,13 @@ impl Executor for K8sExecutor {
         Ok(None)
     }
 
+    async fn plugin_wait_refusal(
+        &self,
+        _gate: &scarab_engine::StepRun,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        Ok(None)
+    }
+
     /// The Policies an approval by condition passes are the server's, which
     /// wraps this backend; the backend itself refuses none.
     async fn check_condition(

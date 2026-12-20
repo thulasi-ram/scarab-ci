@@ -124,6 +124,24 @@ async fn artifacts_are_listed_and_downloadable() {
             .and_then(|v| v.to_str().ok()),
         Some("text/html")
     );
+    // A Step wrote this HTML: it renders, with its own CSS and images from
+    // this origin, but its scripts never run, and no other type is read
+    // into it.
+    // Kills: an artifact served inline with no sandbox (stored XSS); a
+    // sandbox without `allow-same-origin`, whose subresource requests go
+    // without the session cookie.
+    assert_eq!(
+        resp.headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("sandbox allow-same-origin")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
     assert_eq!(body_bytes(resp).await, b"<h1>ok</h1>");
 
     // Unknown artifact / unknown run.
@@ -149,6 +167,102 @@ async fn artifacts_are_listed_and_downloadable() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// A download streams from the object store: a 100 KiB artifact in the
+/// local-directory store (read in 8 KiB chunks) comes back whole, with the
+/// object's length as `Content-Length` and its recorded content type. An
+/// artifact whose object is gone is still 404, as nothing has been sent.
+/// Kills: a stream that drops or repeats a chunk; a missing or wrong
+/// `Content-Length`; a 200 with an empty body for a missing object.
+#[tokio::test]
+async fn an_artifact_download_streams_the_whole_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(scarab_storage_s3::S3Storage::local(dir.path()).unwrap());
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let logs = Arc::new(LogService::new(store.clone(), db.clone()));
+    let run = RunId("r1".into());
+    db.seed_run(&run, RunStatus::Succeeded);
+    let data: Vec<u8> = (0..100 * 1024).map(|i| (i % 251) as u8).collect();
+    let meta = |name: &str| ArtifactMeta {
+        name: name.into(),
+        size: data.len() as u64,
+        content_type: "application/zip".into(),
+        object_key: format!("artifacts/r1/{name}"),
+    };
+    store
+        .put("artifacts/r1/dist.zip", data.clone())
+        .await
+        .unwrap();
+    db.put_artifacts(
+        &run,
+        &StepId("build".into()),
+        &AttemptId("a1".into()),
+        true,
+        &[meta("dist.zip"), meta("gone.zip")],
+        Timestamp(1),
+    )
+    .await
+    .unwrap();
+    let app = router(
+        AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
+            .with_artifact_store(store.clone()),
+    );
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+        }
+    };
+
+    let resp = get("/v1/runs/r1/artifacts/dist.zip").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    assert_eq!(header("content-length"), Some(data.len().to_string()));
+    assert_eq!(header("content-type").as_deref(), Some("application/zip"));
+    assert_eq!(body_bytes(resp).await, data);
+
+    let resp = get("/v1/runs/r1/artifacts/gone.zip").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // A PDF is sent with no sandbox (a browser will not show a sandboxed
+    // PDF), still with nosniff.
+    // Kills: a sandbox on PDFs, which stops them showing in the browser.
+    store
+        .put("artifacts/r1/manual.pdf", b"%PDF-1.7".to_vec())
+        .await
+        .unwrap();
+    db.put_artifacts(
+        &run,
+        &StepId("docs".into()),
+        &AttemptId("a1".into()),
+        true,
+        &[ArtifactMeta {
+            name: "manual.pdf".into(),
+            size: 8,
+            content_type: "application/pdf".into(),
+            object_key: "artifacts/r1/manual.pdf".into(),
+        }],
+        Timestamp(2),
+    )
+    .await
+    .unwrap();
+    let resp = get("/v1/runs/r1/artifacts/manual.pdf").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().get("content-security-policy").is_none());
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
 }
 
 /// ADR-0056: a retry never destroys a prior attempt's artifact version. The

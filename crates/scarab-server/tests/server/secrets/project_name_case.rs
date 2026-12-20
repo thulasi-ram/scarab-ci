@@ -39,6 +39,10 @@ impl Executor for CapturingExec {
     async fn gate_refusal(&self, _: &StepRun) -> Result<Option<String>, ExecError> {
         Ok(None)
     }
+
+    async fn plugin_wait_refusal(&self, _: &StepRun) -> Result<Option<String>, ExecError> {
+        Ok(None)
+    }
     async fn check_condition(
         &self,
         _gate: &scarab_engine::StepRun,

@@ -12,8 +12,9 @@ use axum::response::{IntoResponse, Response};
 
 use scarab_storage_s3::pack::PackMemberKind;
 
-use crate::depot::workspaced::auth::{authenticate, fence_claim, valid_address};
+use crate::depot::workspaced::auth::{fence_claim, valid_address, Authenticated};
 use crate::depot::workspaced::blob_authz::authorize_blob;
+use crate::depot::workspaced::blob_body::read_blob_body;
 use crate::depot::workspaced::hash_hex;
 use crate::depot::workspaced::pack::{
     blob_size_via_pack_then_loose, blob_via_pack_then_loose, durability_of, pack_append, Durability,
@@ -65,10 +66,10 @@ fn parse_range(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
 /// property. A ranged request answers `206` with `content-range`.
 pub(super) async fn get_blob(
     State(state): State<WorkspaceState>,
+    Authenticated(claims): Authenticated,
     headers: HeaderMap,
     Path(hash): Path<String>,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     let hash = valid_address(&hash)?;
     // Authorized, not just authenticated (ticket 52ef3aa) — and ONE gate for
     // the plain and the ranged read alike (amendment F7): the range branch
@@ -232,10 +233,10 @@ fn file_chunks(
 /// `getattr` without transferring content.
 pub(super) async fn head_blob(
     State(state): State<WorkspaceState>,
+    Authenticated(claims): Authenticated,
     headers: HeaderMap,
     Path(hash): Path<String>,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     let hash = valid_address(&hash)?;
     // Same gate as the GETs (ticket 52ef3aa amendment F7): a HEAD answers
     // the blob's SIZE, which is disclosure enough to authorize. No fenced
@@ -278,18 +279,34 @@ pub(super) async fn head_blob(
 /// upload at all.
 ///
 /// `201` stored · `200` already had it · `400` the body does not hash to
-/// `{hash}`.
+/// `{hash}` or its length · `408` the body stalled · `413` over
+/// `MAX_BLOB_BYTES` · `503` the PUT budget stayed full (see
+/// [`read_blob_body`]).
+///
+/// The token is checked by the `Authenticated` extractor before the handler
+/// runs; the body is read only by [`read_blob_body`], after its length is
+/// known and its share of the budget is held.
 pub(super) async fn put_blob(
     State(state): State<WorkspaceState>,
+    Authenticated(claims): Authenticated,
     headers: HeaderMap,
     Path(hash): Path<String>,
-    body: axum::body::Bytes,
+    body: Body,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     let hash = valid_address(&hash)?;
     let durability = durability_of(&headers, fence_claim(&claims))?;
 
-    let actual = hash_hex(&body);
+    // One owned buffer for the whole handler; the warm write consumes it
+    // last, below. It used to get its own `to_vec()` copy, so a 2 GiB PUT
+    // held 4 GiB. `_share` lives to the end of the handler, as the body does.
+    let (body, _share) = read_blob_body(&state, &headers, body).await?;
+    // Hashing 2 GiB takes seconds of CPU: off the async workers.
+    let (body, actual) = tokio::task::spawn_blocking(move || {
+        let actual = hash_hex(&body);
+        (body, actual)
+    })
+    .await
+    .map_err(|e| WsError::Backend(format!("hashing a blob body: {e}")))?;
     if actual != hash {
         tracing::warn!(
             claimed = %hash,
@@ -316,6 +333,25 @@ pub(super) async fn put_blob(
     // write here would restore the old cost silently, because nothing would
     // fail.
     let already = warm_has(&warm_blob_path(&state, &hash)).await?;
+
+    // ADR-0067 parts 4–6: a fence's DURABLE bytes stream into its pack as
+    // they arrive — durable-at-the-drain, no second pass. Cache-only is only
+    // the warm seed below, unpromised. `durability_of` already guarantees
+    // Durable implies a fence (a fenceless durable label is a 400 at the
+    // door): there is no fenceless durable arm here, because without a pack
+    // nothing could keep the promise — the fenceless warm seed is a cache
+    // entry, full stop.
+    //
+    // Before the warm write, so the warm write can take the buffer without a
+    // copy. Either failure fails the PUT, and the client's re-PUT is
+    // idempotent on both sides: the session skips a member it already packed,
+    // and the warm write overwrites identical bytes.
+    if durability == Durability::Durable {
+        if let Some(fence) = fence_claim(&claims) {
+            pack_append(&state, fence, PackMemberKind::Blob, &hash, &body).await?;
+        }
+    }
+
     // A warm ENOSPC here fails the PUT loudly — durable label or not — even
     // though the LRU sweep (git-bug cba7165) now bounds the volume: the sweep
     // evicts ahead on its own cadence, and a fill rate that outruns it keeps
@@ -323,20 +359,7 @@ pub(super) async fn put_blob(
     // retries). Letting a DURABLE put skip the warm seed and survive on its
     // pack alone would be honest post-ADR-0067, but it is a contract change —
     // a separate ticket (cba7165 OQ2), not a side effect of eviction.
-    warm_put(&state, &format!("blobs/{hash}"), body.to_vec()).await?;
-
-    // ADR-0067 parts 4–6: a fence's DURABLE bytes stream into its pack as
-    // they arrive — durable-at-the-drain, no second pass. Cache-only stays
-    // the warm seed above, unpromised. `durability_of` already guarantees
-    // Durable implies a fence (a fenceless durable label is a 400 at the
-    // door): there is no fenceless durable arm here, because without a pack
-    // nothing could keep the promise — the fenceless warm seed above is a
-    // cache entry, full stop.
-    if durability == Durability::Durable {
-        if let Some(fence) = fence_claim(&claims) {
-            pack_append(&state, fence, PackMemberKind::Blob, &hash, &body).await?;
-        }
-    }
+    warm_put(&state, &format!("blobs/{hash}"), body).await?;
 
     Ok(if already {
         StatusCode::OK.into_response()

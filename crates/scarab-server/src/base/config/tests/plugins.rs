@@ -238,12 +238,13 @@ fn the_frame_origin_is_a_bare_origin_or_unset() {
     ] {
         let pairs: &'static [(&'static str, &'static str)] =
             Box::leak(Box::new([("SCARAB_PLUGIN_FRAME_ORIGIN", raw)]));
+        let refused = plugins_from(pairs, false);
         assert!(
-            matches!(
-                plugins_from(pairs, false),
-                Err(ConfigError::InvalidPlugins(_))
-            ),
+            matches!(&refused, Err(ConfigError::InvalidPlugins(_))),
             "{raw}"
         );
+        // The value can carry credentials, and a boot error goes to the Pod log.
+        let msg = refused.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(!msg.contains(raw), "the refusal repeats the value: {msg}");
     }
 }

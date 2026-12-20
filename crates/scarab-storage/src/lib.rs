@@ -16,9 +16,13 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+pub use read::{ChunkSource, ChunkedRead};
+
 /// The data-plane content port (ADR-0061): byte ranges, sizes, batched
 /// existence and one-call tree manifests. Additive — [`Cas`] is unchanged.
 pub mod content;
+/// Reading a stored value in chunks, for callers that pass the bytes on.
+pub mod read;
 /// Warm-then-cold tiering (ADR-0061): the workspace service's volume in front
 /// of the cold object-storage archive.
 pub mod tiered;
@@ -566,6 +570,19 @@ pub enum StorageError {
 #[async_trait]
 pub trait ObjectStore: Send + Sync {
     async fn get(&self, key: &str) -> Result<Vec<u8>, StorageError>;
+
+    /// The value at `key`, read in chunks: what a download passes on without
+    /// holding the whole value. A missing key is `NotFound` here, before any
+    /// chunk.
+    ///
+    /// The default reads the whole value with [`get`](Self::get) and hands it
+    /// out as one chunk. That is correct, and it holds the value in memory,
+    /// so it is only for stores that hold values in memory anyway (test
+    /// stores); every store that serves downloads overrides it.
+    async fn open(&self, key: &str) -> Result<ChunkedRead, StorageError> {
+        Ok(ChunkedRead::whole(self.get(key).await?))
+    }
+
     async fn put(&self, key: &str, data: Vec<u8>) -> Result<(), StorageError>;
     async fn delete(&self, key: &str) -> Result<(), StorageError>;
 
@@ -583,6 +600,20 @@ pub trait Cas: Send + Sync {
 
     /// Fetch a file blob by content hash.
     async fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>, StorageError>;
+
+    /// A file blob read in chunks, checked against its hash as
+    /// [`get_blob`](Self::get_blob) checks it: a blob whose bytes do not
+    /// match ends with [`StorageError::HashMismatch`] in place of its last
+    /// chunk ([`ChunkedRead::verified`]). A missing blob is `NotFound` here,
+    /// before any chunk.
+    ///
+    /// The default reads the whole blob with `get_blob` and hands it out as
+    /// one chunk. That is correct, and it holds the blob in memory, so it is
+    /// only for stores that hold blobs in memory anyway (test stores) or
+    /// never serve them; every store that serves downloads overrides it.
+    async fn open_blob(&self, hash: &BlobHash) -> Result<ChunkedRead, StorageError> {
+        Ok(ChunkedRead::whole(self.get_blob(hash).await?))
+    }
 
     /// Store a tree object (a hashed list of entries), returning its hash.
     async fn put_tree(&self, entries: Vec<TreeEntry>) -> Result<TreeHash, StorageError>;

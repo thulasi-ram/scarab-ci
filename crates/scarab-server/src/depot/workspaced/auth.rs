@@ -4,6 +4,8 @@
 use crate::depot::workspaced::fence_key;
 use std::collections::HashSet;
 
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
 use axum::http::HeaderMap;
 
 use scarab_executor_k8s::workspace_token::{
@@ -17,16 +19,36 @@ use crate::depot::workspaced::{now_secs, WorkspaceState, WsError};
 // Authentication
 // ---------------------------------------------------------------------------
 
-/// Verify the `x-scarab-workspace-token` header. Every `/v1/cas/*` handler
-/// starts here.
+/// The verified claims of a request's workspace token, as an extractor.
+///
+/// Every `/v1/cas/*` and `/v1/drains` handler takes this, **before** its body
+/// extractor. axum runs a handler's extractors in argument order and polls the
+/// body only in the last one, so a request with no token or a bad one gets its
+/// 401 before a byte of its body is read. When the check sat on a handler's
+/// first line, the `Bytes` or `Json` extractor had already buffered the body
+/// (up to 2 GiB on the blob route) for any client that could reach the
+/// Service, which every Step Pod can.
+pub(super) struct Authenticated(pub(super) WorkspaceClaims);
+
+impl FromRequestParts<WorkspaceState> for Authenticated {
+    type Rejection = WsError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &WorkspaceState,
+    ) -> Result<Self, Self::Rejection> {
+        authenticate(state, &parts.headers).map(Authenticated)
+    }
+}
+
+/// Verify the `x-scarab-workspace-token` header. Reached only through
+/// [`Authenticated`], so no handler can check the token after reading its
+/// body.
 ///
 /// A rejection is logged with the fence when one is legible, because "a Step is
 /// getting 401s from the workspace service" is otherwise indistinguishable from
 /// "the service is down" in an incident.
-pub(super) fn authenticate(
-    state: &WorkspaceState,
-    headers: &HeaderMap,
-) -> Result<WorkspaceClaims, WsError> {
+fn authenticate(state: &WorkspaceState, headers: &HeaderMap) -> Result<WorkspaceClaims, WsError> {
     let raw = headers
         .get(WORKSPACE_TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -151,7 +173,7 @@ pub(super) enum TreeRead {
     Flat,
 }
 
-/// Authenticate, then check the token may read this tree: the snapshot roots it
+/// Check an authenticated token may read this tree: the snapshot roots it
 /// was minted with, or — for a fenced token, on the **single-tree GET only** —
 /// a tree **its own fence wrote** (the write ledger, git-bug `212bb13`: the
 /// drain canonicalises trees locally and its residual read-backs are of trees
@@ -169,11 +191,10 @@ pub(super) enum TreeRead {
 /// the drain helper never calls `/flat` (MemoCas plus single GETs).
 pub(super) async fn authorize_tree(
     state: &WorkspaceState,
-    headers: &HeaderMap,
+    claims: WorkspaceClaims,
     hash: &str,
     read: TreeRead,
 ) -> Result<WorkspaceClaims, WsError> {
-    let claims = authenticate(state, headers)?;
     if claims.may_read_tree(hash) {
         return Ok(claims);
     }

@@ -79,6 +79,14 @@
 //!
 //! Warm; on [`StorageError::NotFound`] go cold and **backfill warm
 //! best-effort** — a backfill failure is never an error, only a counter.
+//! A chunked read (`open_blob`) backfills only a blob of at most
+//! [`REFILL_MAX_BYTES`]: a larger one would have to be held in memory whole.
+//! It reads warm's first chunk before it answers, so a warm miss or a warm
+//! error up to and including the first chunk falls through to cold as
+//! `get_blob` does (for a blob of one chunk that covers the hash check,
+//! which a verified read makes before it hands out its last chunk). An error
+//! from a later chunk cannot fall through: the caller may already have sent
+//! the earlier chunks, so the read ends with the error.
 //!
 //! # Two compositions, and they want different read failure modes
 //!
@@ -136,6 +144,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::read::{ChunkSource, ChunkedRead};
 use crate::{
     BlobHash, Cas, ObjectStore, Snapshot, StorageError, StoredObject, TreeEntry, TreeHash,
 };
@@ -258,6 +267,85 @@ fn note_warm_write_failure(op: &str, err: &StorageError) {
     }
 }
 
+/// The largest blob a chunked read from cold copies back into warm
+/// ([`TieredCas::open_blob`]). A refill needs the whole blob in memory,
+/// which a chunked read exists to avoid, so a larger blob is served from
+/// cold and left out of warm: its next read goes to cold again.
+const REFILL_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// A chunked read from cold that keeps a copy of its chunks while the blob
+/// stays within [`REFILL_MAX_BYTES`], and writes the copy into warm once it
+/// holds the whole blob.
+///
+/// The copy is written in the call that hands out the blob's last chunk:
+/// when the length is known, as soon as that many bytes were read, because
+/// a caller that knows the length (an HTTP body with `Content-Length`)
+/// stops there and never asks for the end; else at the end. The write is
+/// awaited before the chunk is handed out, as `get_blob` awaits its
+/// backfill before it answers (this crate cannot spawn a task). The cold
+/// read is the verified one, which hands out its last chunk only after the
+/// hash check, so only checked bytes reach warm.
+struct Refilling {
+    inner: ChunkedRead,
+    copy: Option<Vec<u8>>,
+    warm: Arc<dyn Cas>,
+}
+
+impl Refilling {
+    fn read(inner: ChunkedRead, warm: Arc<dyn Cas>) -> ChunkedRead {
+        let size = inner.size();
+        let fits = size.is_none_or(|len| len <= REFILL_MAX_BYTES as u64);
+        ChunkedRead::new(
+            size,
+            Box::new(Refilling {
+                inner,
+                copy: fits.then(Vec::new),
+                warm,
+            }),
+        )
+    }
+
+    /// Write the copy into warm, best-effort, as `get_blob`'s backfill.
+    async fn refill(&mut self) {
+        let Some(copy) = self.copy.take() else {
+            return;
+        };
+        if let Err(e) = self.warm.put_blob(&copy).await {
+            WARM_BACKFILL_FAILED.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(op = "open_blob", error = %e, "warm backfill failed");
+        }
+    }
+}
+
+#[async_trait]
+impl ChunkSource for Refilling {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StorageError> {
+        match self.inner.next_chunk().await? {
+            Some(chunk) => {
+                if let Some(copy) = &mut self.copy {
+                    if copy.len() + chunk.len() <= REFILL_MAX_BYTES {
+                        copy.extend_from_slice(&chunk);
+                    } else {
+                        self.copy = None;
+                    }
+                }
+                let whole = self
+                    .copy
+                    .as_ref()
+                    .is_some_and(|copy| self.inner.size() == Some(copy.len() as u64));
+                if whole {
+                    self.refill().await;
+                }
+                Ok(Some(chunk))
+            }
+            None => {
+                self.refill().await;
+                Ok(None)
+            }
+        }
+    }
+}
+
 /// A [`Cas`] that is warm-backed and cold-guaranteed (ADR-0061).
 ///
 /// Read: warm, on miss cold **and backfill warm**. Write: **both**, and the
@@ -376,6 +464,32 @@ impl Cas for TieredCas {
         }
     }
 
+    /// Warm, else cold, as [`get_blob`](Cas::get_blob). Warm's first chunk
+    /// is read before this answers, so an error up to and including it
+    /// falls through to cold under the same rule as `get_blob`; an error
+    /// from a later chunk ends the read (see the module docs). A blob read
+    /// from cold is copied back into warm when it is at most
+    /// [`REFILL_MAX_BYTES`].
+    async fn open_blob(&self, hash: &BlobHash) -> Result<ChunkedRead, StorageError> {
+        let warm = match self.warm.open_blob(hash).await {
+            Ok(mut read) => match read.next_chunk().await {
+                Ok(Some(first)) => Ok(read.put_back(first)),
+                Ok(None) => Ok(ChunkedRead::whole(Vec::new())),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        match warm {
+            Ok(read) => Ok(read),
+            Err(e) if self.warm_read_miss(&e) => {
+                self.note_warm_read_miss("open_blob", &e);
+                let read = self.cold.open_blob(hash).await?;
+                Ok(Refilling::read(read, self.warm.clone()))
+            }
+            Err(other) => Err(other),
+        }
+    }
+
     async fn put_tree(&self, entries: Vec<TreeEntry>) -> Result<TreeHash, StorageError> {
         let hash = self.cold.put_tree(entries.clone()).await?;
         // No warm-vs-cold hash comparison here: both hashes would come from one
@@ -469,6 +583,11 @@ impl Cas for TieredCas {
 /// reads fall through and backfill, `list_objects` answers from **cold** (it
 /// feeds GC's sweep, ADR-0050, which must see the durable set and not a cache),
 /// and `delete` removes from both.
+///
+/// [`ObjectStore::open`] stays on its whole-value default: nothing streams
+/// from this type (the Depot reads its raw objects with `get`), and a
+/// chunked read would need the fall-through and refill rules
+/// [`TieredCas::open_blob`] has.
 pub struct TieredObjectStore {
     warm: Arc<dyn ObjectStore>,
     cold: Arc<dyn ObjectStore>,
@@ -719,6 +838,53 @@ mod tests {
             WarmReadErrors::Propagate,
         );
         assert_eq!(tiered.get_blob(&hash).await.unwrap(), b"payload");
+    }
+
+    /// The control plane's chunked read: a warm copy whose first chunk
+    /// fails its hash check is served from cold, and the cold bytes are
+    /// written back into warm as soon as the read has handed out as many
+    /// bytes as its length, with no call for the end (an HTTP body with
+    /// `Content-Length` stops there).
+    /// Kills: a fall-through only when warm fails to start the read; a
+    /// refill written only at the end of the read.
+    #[tokio::test]
+    async fn a_chunked_read_falls_through_a_bad_first_chunk_and_refills_warm_at_its_length() {
+        /// A warm tier whose copy of every blob has other bytes.
+        #[derive(Default)]
+        struct BadCopy(FakeCas);
+        #[async_trait]
+        impl Cas for BadCopy {
+            async fn put_blob(&self, data: &[u8]) -> Result<BlobHash, StorageError> {
+                self.0.put_blob(data).await
+            }
+            async fn get_blob(&self, _: &BlobHash) -> Result<Vec<u8>, StorageError> {
+                Err(StorageError::HashMismatch)
+            }
+            async fn open_blob(&self, _: &BlobHash) -> Result<ChunkedRead, StorageError> {
+                Ok(ChunkedRead::whole(b"other bytes".to_vec()).verified("00", None))
+            }
+            async fn put_tree(&self, e: Vec<TreeEntry>) -> Result<TreeHash, StorageError> {
+                self.0.put_tree(e).await
+            }
+            async fn tree_entries(&self, h: &TreeHash) -> Result<Vec<TreeEntry>, StorageError> {
+                self.0.tree_entries(h).await
+            }
+            async fn materialize(&self, _: &TreeHash, _: &str) -> Result<(), StorageError> {
+                Ok(())
+            }
+            async fn ingest(&self, _: &str) -> Result<Snapshot, StorageError> {
+                Err(StorageError::NotFound)
+            }
+        }
+        let cold = Arc::new(FakeCas::default());
+        let hash = cold.put_blob(b"cold bytes").await.unwrap();
+        let warm = Arc::new(BadCopy::default());
+        let tiered = TieredCas::new(warm.clone(), cold, WarmReadErrors::FallThrough);
+
+        let mut read = tiered.open_blob(&hash).await.unwrap();
+        assert_eq!(read.size(), Some(10));
+        assert_eq!(read.next_chunk().await.unwrap().unwrap(), b"cold bytes");
+        assert_eq!(warm.0.get_blob(&hash).await.unwrap(), b"cold bytes");
     }
 
     /// A read error that is NOT `NotFound` is a real error and must not be

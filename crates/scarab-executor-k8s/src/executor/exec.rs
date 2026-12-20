@@ -10,12 +10,14 @@ use kube::api::{Api, AttachParams};
 
 impl K8sExecutor {
     /// Run `sh -c cmd` in `container`, streaming `stdin_bytes` to it.
+    /// `cmd` is `&'static str` because a shell parses it: a literal script
+    /// cannot carry text from a pipeline file, a parameter or a forge payload.
     pub(crate) async fn exec_with_stdin(
         &self,
         pods: &Api<Pod>,
         pod: &str,
         container: &str,
-        cmd: &str,
+        cmd: &'static str,
         stdin_bytes: Vec<u8>,
     ) -> Result<(), String> {
         // No read timeout: the command can run quietly for minutes.
@@ -27,6 +29,7 @@ impl K8sExecutor {
             .stdout(true)
             .stderr(true);
         let mut proc = pods
+            // nosemgrep: shell-c-with-non-literal-command -- cmd is &'static str, a literal script
             .exec(pod, ["sh", "-c", cmd], &params)
             .await
             .map_err(|e| format!("exec in {container}: {e}"))?;
@@ -64,6 +67,9 @@ impl K8sExecutor {
 
     /// Run `sh -c cmd` in `container` and capture its stdout **only if the
     /// capture is provably complete** (git-bug `a3e7845`).
+    ///
+    /// `cmd` is `&'static str` for the reason given on
+    /// [`exec_with_stdin`](Self::exec_with_stdin).
     ///
     /// Since ADR-0061 s3-drain this framing survives for **artifacts only**:
     /// [`harvest_artifacts`](Self::harvest_artifacts) is the one remaining
@@ -110,7 +116,7 @@ impl K8sExecutor {
         pods: &Api<Pod>,
         pod: &str,
         container: &str,
-        cmd: &str,
+        cmd: &'static str,
     ) -> Result<Vec<u8>, String> {
         // No read timeout: the command can run quietly for minutes.
         let pods = &self.stream_pods_or(pods);
@@ -122,6 +128,7 @@ impl K8sExecutor {
             .stdout(true)
             .stderr(false);
         let mut proc = pods
+            // nosemgrep: shell-c-with-non-literal-command -- cmd is &'static str; the sentinel is a hex nonce
             .exec(pod, ["sh", "-c", framed.as_str()], &params)
             .await
             .map_err(|e| format!("exec in {container}: {e}"))?;

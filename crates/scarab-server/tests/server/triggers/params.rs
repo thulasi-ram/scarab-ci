@@ -51,6 +51,13 @@ impl Executor for RecordingExec {
         Ok(None)
     }
 
+    async fn plugin_wait_refusal(
+        &self,
+        _gate: &scarab_engine::StepRun,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        Ok(None)
+    }
+
     async fn check_condition(
         &self,
 

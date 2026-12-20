@@ -85,15 +85,84 @@ fn several_login_providers_and_what_refuses_boot() {
     for (env, needle) in [
         (BARE_EMAIL_TWO_PROVIDERS, "bare email"),
         (TWO_UNQUALIFIED, "both unqualified_ids"),
-        (ONE_FORGE_TWICE, "both claim forge_url"),
+        (ONE_FORGE_TWICE, "both claim the same forge_url"),
         (DUP_ID, "configured twice"),
-        (BAD_ID, "provider id `Git:Hub`"),
+        (BAD_ID, "provider 1: `id` must be lowercase"),
     ] {
         let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(env))
             .unwrap_err()
             .to_string();
         assert!(err.contains(needle), "want `{needle}` in: {err}");
     }
+}
+
+/// CodeQL #275: a bad `SCARAB_OAUTH_PROVIDERS` refuses the boot, and the
+/// boot error, which reaches the Pod log, names the place and the shape but
+/// never repeats a value. A list quoted by mistake parses as one string, and
+/// serde_yaml's own message quoted that whole string, inline secret included.
+#[test]
+fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
+    const SECRET: &str = "sekret-6f1c";
+    let cases: [(String, &str); 6] = [
+        (
+            format!(
+                r#""[{{\"id\":\"okta\",\"client_id\":\"o\",\"client_secret\":\"{SECRET}\"}}]""#
+            ),
+            "want a list of providers, found a string",
+        ),
+        (
+            format!("[{{\"id\": \"okta\", \"client_secret\": \"{SECRET}\", "),
+            "not valid YAML or JSON (line ",
+        ),
+        (
+            format!(
+                r#"[{{"id":"okta","client_id":"o","client_secret":["{SECRET}"],"authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+            ),
+            "provider 1 field `client_secret` is a list, want a string",
+        ),
+        (
+            format!(
+                r#"[{{"id":"okta","client_id":"o","client_secret":"x","authorize_url":"u","token_url":"u","userinfo_url":"u","{SECRET}":"x"}}]"#
+            ),
+            "provider 1 has a field that is not one of id, name,",
+        ),
+        (
+            format!(
+                r#"[{{"id":"okta","client_secret":"{SECRET}","authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+            ),
+            "provider 1 is missing field `client_id`",
+        ),
+        (
+            // The secret pasted where the variable's name belongs.
+            format!(
+                r#"[{{"id":"okta","client_id":"o","client_secret_env":"{SECRET}","authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+            ),
+            "client_secret_env names a variable that is unset",
+        ),
+    ];
+    for (value, needle) in cases {
+        // `dev_env` takes a static table; a few leaked bytes in a test are fine.
+        let value: &'static str = Box::leak(value.into_boxed_str());
+        let env: &'static [(&str, &str)] = Box::leak(Box::new([("SCARAB_OAUTH_PROVIDERS", value)]));
+        let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(env))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(needle), "want `{needle}` in: {err}");
+        assert!(!err.contains(SECRET), "the error repeats a value: {err}");
+    }
+
+    // serde_yaml still decides what is accepted: an unquoted number in a
+    // string field (Helm's `toJson` of a numeric client id) boots as before.
+    const NUMERIC_CLIENT_ID: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"okta","client_id":12345,"client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u"}]"#,
+    )];
+    let cfg = Config::resolve_from(
+        &cli(Some("postgres://l/scarab")),
+        dev_env(NUMERIC_CLIENT_ID),
+    )
+    .unwrap();
+    assert_eq!(cfg.oauth[0].client_id, "12345");
 }
 
 /// Issue 308: `login: false` makes a provider link-only. Default `true`, so

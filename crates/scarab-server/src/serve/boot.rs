@@ -1,0 +1,434 @@
+//! The boot steps the server binary runs once its configuration is
+//! resolved: the background loops it starts, the CredentialBroker's own
+//! listener, the sign-in wiring of the [`AppState`], and the shutdown
+//! signal every listener drains on.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::{Clock, Db};
+use scarab_executor_k8s::K8sExecutor;
+use scarab_storage::ObjectStore;
+
+use crate::config::{Config, ExecutorKind, StepUpMode};
+use crate::forge::router::RegistryForge;
+use crate::AppState;
+
+/// The retention sweeper (ADR-0050) and the Depot's committed-fence expiry,
+/// on a replica that drives Runs. `depot_index` is the sweeper's Depot
+/// durable-index probe; `None` without a Depot.
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_retention(
+    config: &Config,
+    database_url: &str,
+    db: &Arc<dyn Db>,
+    pg: &Arc<PostgresDb>,
+    store: &Arc<dyn ObjectStore>,
+    workspace_cas: &Arc<dyn scarab_storage::Cas>,
+    widening_cas: &Option<Arc<dyn scarab_storage::Cas>>,
+    clock: &Arc<dyn Clock>,
+    replica_id: &str,
+    secrets: &Arc<dyn scarab_secrets::SecretProvider>,
+    depot_index: Option<Arc<dyn crate::retention::DepotDurableIndex>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The step Pod sweep (git-bug 986542a) needs the step namespace: a
+    // kube client of its own, like the debug shell's below. Any other
+    // executor leaves no Pods, so the sweep does not run; no reachable
+    // cluster means the driver is off too (reported there).
+    let step_pods = match config.executor {
+        ExecutorKind::K8s => match K8sExecutor::connect(config.namespace.clone()).await {
+            Ok(exec) => Some(crate::step_pods::StepPodSweep {
+                cluster: Arc::new(
+                    exec.with_buildkit_process_sandbox(config.buildkit_process_sandbox),
+                ),
+                grace_ms: i64::from(config.retention_step_pod_minutes) * 60 * 1000,
+            }),
+            Err(e) => {
+                tracing::warn!(error = %e, "step pod sweep off: no kubernetes cluster reachable");
+                None
+            }
+        },
+        ExecutorKind::Local => None,
+    };
+    let step_pod_sweep_on = step_pods.is_some();
+    crate::retention::spawn_sweeper(
+        db.clone(),
+        // The strict handle: a Depot outage aborts a GC pass rather than
+        // reading as "every root is missing".
+        widening_cas
+            .clone()
+            .unwrap_or_else(|| workspace_cas.clone()),
+        Arc::clone(store),
+        clock.clone(),
+        replica_id.to_string(),
+        crate::retention::RetentionConfig {
+            log_ttl_ms: (config.retention_log_days as i64) * 24 * 60 * 60 * 1000,
+            artifact_ttl_ms: (config.retention_artifact_days as i64) * 24 * 60 * 60 * 1000,
+            webhook_delivery_ttl_ms: (config.retention_webhook_delivery_days as i64)
+                * 24
+                * 60
+                * 60
+                * 1000,
+        },
+        crate::retention::GcConfig {
+            workspace_ttl_ms: (config.retention_workspace_days as i64) * 24 * 60 * 60 * 1000,
+            // Never sweep objects younger than a day: protects an
+            // in-flight ingest whose root is not yet recorded.
+            grace_ms: 24 * 60 * 60 * 1000,
+        },
+        // The Depot durable-index probe; main.rs says why it is there.
+        depot_index,
+        // The CredentialBroker journal (ADR-0072 §5): its retention window.
+        Some(pg.clone() as Arc<dyn scarab_plugin::PluginStore>),
+        // PluginApi's expired handles and its journal (ADR-0086 §4).
+        Some(pg.clone() as Arc<dyn scarab_plugin::DelegatedCallStore>),
+        // Plugin frame sessions no longer live.
+        Some(pg.clone() as Arc<dyn scarab_plugin::PluginFrameSessionStore>),
+        // Orphaned PluginConnection credentials (git-bug 4711823).
+        Some(secrets.clone()),
+        // Step-up rows (ADR-0073): expired challenges and confirmations,
+        // settled requests after 30 days. Nothing is deleted from the
+        // security event log; the sweep appends `request.failed` to it
+        // for a request left executing.
+        Some((
+            pg.clone() as Arc<dyn scarab_identity::ChallengeStore>,
+            pg.clone() as Arc<dyn scarab_identity::StepUpStore>,
+            pg.clone() as Arc<dyn scarab_identity::OrgSecurityEventLog>,
+        )),
+        step_pods,
+        // Expired OAuth authorization codes (ADR-0086 §7), when the
+        // authorization server is on.
+        config
+            .oauth_server
+            .is_some()
+            .then(|| pg.clone() as Arc<dyn scarab_identity::OAuthStore>),
+        Some(pg.clone() as Arc<dyn scarab_forge::GithubAppStore>),
+        Duration::from_secs(300),
+    );
+    if step_pod_sweep_on {
+        tracing::info!(
+            namespace = %config.namespace,
+            grace_minutes = config.retention_step_pod_minutes,
+            "step pod sweep on (deletes a finished Run's Pods after the grace; \
+             Pods of Runs this database does not know are left alone)"
+        );
+    }
+    tracing::info!(
+        "retention sweeper on (logs {}d, workspace CAS {}d mark-sweep; metadata retained, ADR-0050)",
+        config.retention_log_days,
+        config.retention_workspace_days,
+    );
+
+    // Committed-fence expiry (git-bug 6499fb1, ADR-0065/0067): the
+    // control plane selects AND executes — pointers only; the Depot's
+    // rowless reclaimer collects the bytes a cadence later. On its own
+    // small pool (a composition-root concern: `PgDb`'s pool stays
+    // private, and the pass holds one connection for the reclaimer's
+    // advisory lock plus one per victim transaction), on the sweeper's
+    // cadence; cross-replica and cross-pass serialization is the
+    // advisory lock itself, so no lease is needed.
+    let expiry_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_lazy(database_url)
+        .map_err(|e| format!("depot expiry pool: {e}"))?;
+    // The per-run TTL source (ADR-0065 s2): the operator RetentionProfile
+    // registry over the flat env fallbacks. A bad path/parse/validation
+    // is a boot failure (ADR-0048), mirroring the placement config.
+    let flat_ttls = crate::depot_expiry::ExpiryTtls {
+        pack_ttl_secs: (config.retention_pack_days as i64) * 24 * 60 * 60,
+        workspace_ttl_secs: (config.retention_workspace_days as i64) * 24 * 60 * 60,
+    };
+    let retention_registry = match &config.retention_config_file {
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read SCARAB_RETENTION_CONFIG_FILE {path}: {e}"))?;
+            let file: crate::depot_expiry::RetentionConfigFile = serde_yaml::from_str(&raw)
+                .map_err(|e| format!("invalid retention config {path}: {e}"))?;
+            crate::depot_expiry::RetentionRegistry::new(file.profiles, flat_ttls)
+                .map_err(|e| format!("invalid retention config {path}: {e}"))?
+        }
+        None => crate::depot_expiry::RetentionRegistry::flat(flat_ttls),
+    };
+    crate::depot_expiry::spawn_expiry(expiry_pool, retention_registry, Duration::from_secs(300));
+    tracing::info!(
+        "depot committed-fence expiry on (packs {}d default, per-run RetentionProfile \
+         honoured; pin wins, borrow edges gate, pre-epoch floor — git-bug 6499fb1)",
+        config.retention_pack_days,
+    );
+    Ok(())
+}
+
+/// Real authn (ADR-0049) wired into `state`: OAuth/OIDC login, PG-backed
+/// sessions, scoped RBAC, issued API tokens and, under
+/// `SCARAB_STEP_UP=enforce`, step-up. Called only when a login provider is
+/// configured.
+pub async fn wire_login(
+    mut state: AppState,
+    config: &Config,
+    pg: &Arc<PostgresDb>,
+    pg_secrets: &Arc<scarab_secrets_postgres::PostgresSecrets>,
+    registry_forge: &Arc<RegistryForge>,
+    replica_id: &str,
+) -> Result<AppState, Box<dyn std::error::Error>> {
+    // Someone the forge says left an org loses the roles a forge import
+    // seeded there, their place on its Environments' approver lists and
+    // their API tokens scoped to it (flow audit 0.14.0 M9).
+    let left_org = Arc::new(crate::oauth::LeftOrg::new(pg.clone()));
+    // Every sign-in is pinned to a Principal by the provider's immutable id
+    // (ADR-0069), so a recycled login can never inherit someone's grants.
+    let providers: Vec<_> = config
+        .oauth
+        .iter()
+        .cloned()
+        .map(|cfg| {
+            Arc::new(
+                crate::oauth::OAuthAuthenticator::new(cfg)
+                    .with_identities(pg.clone())
+                    // A forge's sign-in records the orgs the person
+                    // belongs to there (git-bug 205c39b).
+                    .with_forge_org_memberships(pg.clone(), registry_forge.clone())
+                    .with_left_org(left_org.clone()),
+            )
+        })
+        .collect();
+    // A forge host with more than 5 GitHub org connections has its orgs'
+    // members listed in the background instead of asked at each sign-in
+    // (git-bug 14e1dd0): one replica, under its own lease.
+    if config.role.runs_driver() {
+        crate::oauth::OrgMemberListing::new(
+            pg.clone(),
+            registry_forge.clone(),
+            pg.clone(),
+            pg.clone(),
+            providers
+                .iter()
+                .filter_map(|p| Some((p.provider_id().to_string(), p.forge_url()?.to_string())))
+                .collect(),
+            replica_id.to_string(),
+        )
+        .with_left_org(left_org)
+        .spawn();
+        tracing::info!(
+            "org listing: loop started (lease {})",
+            crate::oauth::ORG_LISTING_LEASE
+        );
+    }
+    // The port-level authenticator is the DEFAULT sign-in provider (the
+    // unqualified one if people sign in with it, else the first that
+    // does; config refuses a set with none); every login path that names
+    // its provider routes by id instead, and an unnamed login with
+    // several providers and no default is refused by `sign_in_provider`.
+    let default = providers
+        .iter()
+        .find(|p| p.unqualified_ids() && p.login())
+        .or_else(|| providers.iter().find(|p| p.login()))
+        .unwrap_or(&providers[0])
+        .clone();
+    // Who signed in through a provider that is link-only now: they
+    // cannot sign in again until they sign in another way and link it,
+    // and what they were issued before still works.
+    let link_only: Vec<&str> = providers
+        .iter()
+        .filter(|p| !p.login())
+        .map(|p| p.provider_id())
+        .collect();
+    if !link_only.is_empty() {
+        match pg.principals_holding_only(&link_only).await {
+            Ok(n) => tracing::info!(
+                providers = %link_only.join(","),
+                people = n,
+                "login: link-only providers configured; {n} people hold only accounts on \
+                 them and cannot sign in until they sign in another way and link them \
+                 (their sessions and API tokens are not revoked)"
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e, "login: could not count people holding only link-only accounts")
+            }
+        }
+    }
+    state = state
+        .with_auth(default, pg.clone())
+        // Admin-typed subjects must name a Principal (ADR-0069 §3).
+        .with_identities(pg.clone());
+    for login in providers {
+        state = state.with_oauth_login(login);
+    }
+    state = state
+        // Scoped RBAC (ADR-0049 C2): per-request role-in-Org/Project from
+        // the native bindings in Postgres.
+        .with_rbac(pg.clone())
+        // Issued API tokens (ADR-0049 amendment): the credential a machine
+        // can hold. Gated on the SAME OAuth config as sessions, because a
+        // token is a narrowing of a human's authority — with no login there
+        // is no minter for it to be bounded by.
+        .with_api_tokens(pg.clone())
+        // Operations record to the security event log even when
+        // step-up is not enforced (the leaked-value check's record and
+        // its hourly and daily limits).
+        .with_security_events(pg.clone());
+    tracing::info!(
+        "authn: OAuth/OIDC login + PG sessions + scoped RBAC + issued API tokens wired (ADR-0049)"
+    );
+    // Step-up confirmation (ADR-0073): with a human to confirm (login
+    // wired) and the mode enforce, every crown jewel needs a passkey.
+    if config.step_up == StepUpMode::Enforce {
+        // Passkeys bind to the origin people open the UI at.
+        let rp = scarab_webauthn::RelyingParty::from_public_url(&config.ui_url, "Scarab")
+            .map_err(|e| format!("SCARAB_UI_URL: {e}"))?;
+        state = state.with_step_up(crate::step_up::StepUpService::new(
+            pg.clone(),
+            pg.clone(),
+            pg.clone(),
+            pg.clone(),
+            pg_secrets.clone(),
+            rp,
+        ));
+        // "step-up enforced; N admins have no passkey" (ADR-0073 §8):
+        // every Admin/Owner binding holder plus the Principals the
+        // bootstrap owners entries name, minus those holding a usable
+        // passkey. An entry that only matches a verified email is
+        // reported on its own line, never counted (git-bug 08d676d).
+        let mut admins = pg.admin_subjects().await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "step-up: could not list admins for the boot count");
+            Default::default()
+        });
+        let entries: Vec<String> = config
+            .oauth
+            .iter()
+            .flat_map(|p| p.owners.iter().cloned())
+            .collect();
+        let owners = crate::step_up::resolve_owner_entries(
+            Some(pg.as_ref() as &dyn scarab_identity::IdentityStore),
+            &entries,
+        )
+        .await;
+        admins.extend(owners.principals);
+        let admins: Vec<String> = admins.into_iter().collect();
+        let without = crate::step_up::admins_without_passkey(pg.as_ref(), &admins)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "step-up: could not read passkeys for the boot count");
+                admins.clone()
+            })
+            .len();
+        let line = crate::step_up::step_up_boot_line(without);
+        tracing::info!("startup: {line}");
+        println!("startup: {line}");
+        if let Some(line) = crate::step_up::step_up_owner_matchers_line(owners.email_matchers.len())
+        {
+            tracing::info!("startup: {line}");
+            println!("startup: {line}");
+        }
+    }
+    Ok(state)
+}
+
+/// The CredentialBroker's own listener (ADR-0072 §11), bound to
+/// `SCARAB_BROKER_ADDR` and served until the shutdown signal, its journal
+/// written after a bounded drain.
+pub async fn serve_broker(
+    state: &AppState,
+    config: &Config,
+    database_url: &str,
+) -> Result<tokio::task::JoinHandle<()>, Box<dyn std::error::Error>> {
+    // Its own small pool (red-team F-1): a plugin flood exhausts THIS
+    // one — answered 503 — never the pool the API, the engine and an
+    // admin's kill switch use.
+    let broker_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(crate::broker::BROKER_POOL_MAX_CONNECTIONS)
+        .acquire_timeout(crate::broker::BROKER_POOL_ACQUIRE_TIMEOUT)
+        .connect_lazy(database_url)
+        .map_err(|e| format!("broker pool: {e}"))?;
+    // PluginApi (ADR-0086 §4) keeps its handles and journal on the same
+    // small pool: a plugin's delegated calls exhaust only it.
+    let broker_db = Arc::new(PostgresDb::with_pool(broker_pool));
+    let (broker, broker_journal) = crate::broker::router_with_journal(
+        state
+            .clone()
+            .with_broker_plugin_store(broker_db.clone())
+            .with_step_credential_exchanges(broker_db.clone())
+            .with_delegated_calls(broker_db),
+    );
+    let listener = tokio::net::TcpListener::bind(&config.plugins.broker_addr).await?;
+    println!("broker listening on {}", config.plugins.broker_addr);
+    Ok(tokio::spawn(async move {
+        // Its own drain, bounded: 10s after the signal the broker
+        // journal is written (git-bug 4711823) whether or not every
+        // connection has closed, and whatever the public API's drain is
+        // doing. A watch stream still open then loses only its end row.
+        let served = axum::serve(listener, broker).with_graceful_shutdown(shutdown_signal());
+        let drain_window = async {
+            shutdown_signal().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        };
+        tokio::select! {
+            served = served => {
+                if let Err(e) = served {
+                    tracing::error!(error = %e, "broker listener failed");
+                }
+            }
+            _ = drain_window => {}
+        }
+        if let Some(journal) = broker_journal {
+            // Long enough for a read still waiting on its upstream's
+            // response head to send its row.
+            if !journal.finish(Duration::from_secs(15)).await {
+                tracing::warn!("shutdown: the broker journal was not written within 15s");
+            }
+        }
+    }))
+}
+
+/// The API token call-count flusher (git-bug a4cb94f), when API tokens are
+/// wired: the sender that stops it, and its task.
+pub fn spawn_token_uses_flusher(
+    state: &AppState,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    Option<tokio::task::JoinHandle<()>>,
+) {
+    let (token_uses_stop, mut token_uses_stopped) = tokio::sync::oneshot::channel::<()>();
+    let token_uses_flusher = state.api_tokens.is_some().then(|| {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            let signal = shutdown_signal();
+            tokio::pin!(signal);
+            let mut signalled = false;
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = &mut signal, if !signalled => signalled = true,
+                    _ = &mut token_uses_stopped => break,
+                }
+                // Each flush runs to the end: the stop is only seen between
+                // flushes.
+                crate::flush_api_token_uses(&st).await;
+            }
+        })
+    });
+    (token_uses_stop, token_uses_flusher)
+}
+
+/// Resolves on SIGTERM (k8s rollout), ctrl-c (dev), or the converged
+/// driver stopping (git-bug afa9f07).
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler");
+        sig.recv().await;
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+        _ = super::converged::driver_stopped() => {},
+    }
+    tracing::info!("shutdown signal received — draining");
+}

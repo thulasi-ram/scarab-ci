@@ -1,0 +1,155 @@
+//! What a blob PUT must pass before the Depot holds its body: a known
+//! length, a share of the replica's PUT budget, and a read that keeps moving.
+//!
+//! The handler takes the raw [`Body`] and hands it here, so nothing reads it
+//! before these checks. The route's body limit is enforced here too: axum's
+//! `DefaultBodyLimit` applies to the `Bytes` and `Json` extractors, not to a
+//! raw `Body`.
+
+use std::sync::atomic::AtomicU64;
+
+use axum::body::{Body, HttpBody};
+use axum::http::HeaderMap;
+use futures::StreamExt;
+
+use crate::depot::workspaced::{rate_limited, WorkspaceState, WsError};
+use crate::depot::workspaced::{
+    BLOB_BODY_IDLE, BLOB_PUT_BUDGET_BYTES, BLOB_PUT_BUDGET_WAIT, MAX_BLOB_BYTES,
+};
+
+/// A blob PUT's share of the replica's PUT budget
+/// (`WorkspaceState::blob_put_budget`). The handler keeps it until it
+/// returns, because the body it pays for lives that long.
+pub(super) struct BlobPutShare {
+    _held: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// Read a blob PUT's body, in this order:
+///
+/// 1. **The length, if known.** The body's exact size (hyper reports the
+///    `Content-Length` it frames the body by), else the `Content-Length`
+///    header. Over `MAX_BLOB_BYTES` is 413, before a byte is read.
+/// 2. **A share of the budget**: the length, capped at the whole budget, so
+///    a blob larger than the budget runs alone. A body of unknown length
+///    takes the whole budget, because it may grow to `MAX_BLOB_BYTES`.
+///    That case is accepted, not refused with 411, for one reason: a Step
+///    Pod running a `scarab-wsfetch` image from before the client set the
+///    length on `make_durable`'s streamed PUT (4c06a321b) sends none, and a
+///    411 is a 4xx it does not retry, so its drain would fail during a
+///    rollout. The deadlines in step 3 bound how long such a body holds the
+///    budget. Once a release has shipped the client that sends the length,
+///    the no-length case can be refused with 411. A request waits up to
+///    [`BLOB_PUT_BUDGET_WAIT`], then 503 with `Retry-After`. The wait holds a
+///    connection and no body bytes, and only a caller with a valid token
+///    reaches it: the handler's `Authenticated` extractor runs first.
+/// 3. **A read that keeps moving**: 408 when no bytes arrive for
+///    [`BLOB_BODY_IDLE`], or when the whole body takes longer than the
+///    client's own bound for it (`put_timeout` of its length, or of
+///    `MAX_BLOB_BYTES` when the length is unknown: at least 60 s, and at
+///    least 1 s per MiB). More bytes than the length is 400, more than
+///    `MAX_BLOB_BYTES` without one is 413. Dropping the request releases the share, so a caller that
+///    stops sending cannot hold the budget past these bounds.
+pub(super) async fn read_blob_body(
+    state: &WorkspaceState,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<(Vec<u8>, BlobPutShare), WsError> {
+    let len = declared_len(headers, &body)?;
+    let share = take_share(state, len).await?;
+    let bytes = read_within_deadlines(body, len).await?;
+    Ok((bytes, share))
+}
+
+fn declared_len(headers: &HeaderMap, body: &Body) -> Result<Option<u64>, WsError> {
+    let header = || {
+        headers
+            .get(axum::http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let len = body.size_hint().exact().or_else(header);
+    if len.is_some_and(|len| len > MAX_BLOB_BYTES as u64) {
+        return Err(WsError::PayloadTooLarge);
+    }
+    Ok(len)
+}
+
+async fn take_share(state: &WorkspaceState, len: Option<u64>) -> Result<BlobPutShare, WsError> {
+    // Fits a u32: capped at the budget, which is a u32.
+    let share = len
+        .unwrap_or(u64::MAX)
+        .min(u64::from(BLOB_PUT_BUDGET_BYTES)) as u32;
+    let acquire = state.blob_put_budget.clone().acquire_many_owned(share);
+    match tokio::time::timeout(BLOB_PUT_BUDGET_WAIT, acquire).await {
+        Ok(Ok(held)) => Ok(BlobPutShare { _held: held }),
+        // The semaphore is never closed; refuse rather than run unbounded.
+        Ok(Err(_closed)) => Err(WsError::Backend("the blob PUT budget is closed".into())),
+        Err(_elapsed) => {
+            if rate_limited(&BLOB_PUT_BUSY_LOGGED, 10) {
+                tracing::warn!(
+                    share,
+                    budget = BLOB_PUT_BUDGET_BYTES,
+                    wait_secs = BLOB_PUT_BUDGET_WAIT.as_secs(),
+                    "workspace service: 503 — the blob PUT budget stayed full; the \
+                     client retries. Many large uploads at once (logged at most every 10 s)"
+                );
+            }
+            Err(WsError::Busy)
+        }
+    }
+}
+
+async fn read_within_deadlines(body: Body, len: Option<u64>) -> Result<Vec<u8>, WsError> {
+    let started = tokio::time::Instant::now();
+    let limit = len.unwrap_or(MAX_BLOB_BYTES as u64);
+    let total = scarab_workspace_client::put_timeout(limit);
+    let mut chunks = body.into_data_stream();
+    // A known length: the share already pays for it, and the pages of an
+    // untouched capacity are not resident until written. An unknown one
+    // grows as bytes arrive.
+    let mut bytes = Vec::with_capacity(len.unwrap_or(0) as usize);
+    loop {
+        let idle_end = tokio::time::Instant::now() + BLOB_BODY_IDLE;
+        let deadline = idle_end.min(started + total);
+        let chunk = match tokio::time::timeout_at(deadline, chunks.next()).await {
+            Ok(None) => break,
+            Ok(Some(Ok(chunk))) => chunk,
+            Ok(Some(Err(e))) => {
+                return Err(WsError::BadRequest(format!("reading the blob body: {e}")))
+            }
+            Err(_elapsed) => {
+                let idle = deadline == idle_end;
+                tracing::warn!(
+                    received = bytes.len(),
+                    len = ?len,
+                    idle,
+                    "workspace service: 408 — a blob PUT body stopped arriving (no bytes \
+                     for {} s) or took longer than {} s; the request is dropped",
+                    BLOB_BODY_IDLE.as_secs(),
+                    total.as_secs()
+                );
+                return Err(WsError::BodyTimeout);
+            }
+        };
+        if bytes.len() as u64 + chunk.len() as u64 > limit {
+            return Err(match len {
+                Some(len) => WsError::BadRequest(format!(
+                    "the body is longer than its {len}-byte Content-Length"
+                )),
+                None => WsError::PayloadTooLarge,
+            });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if let Some(len) = len.filter(|&len| bytes.len() as u64 != len) {
+        return Err(WsError::BadRequest(format!(
+            "the body ended at {} of its {len} bytes",
+            bytes.len()
+        )));
+    }
+    Ok(bytes)
+}
+
+/// When the last "blob PUT budget full" warning was logged (unix seconds),
+/// for [`rate_limited`].
+static BLOB_PUT_BUSY_LOGGED: AtomicU64 = AtomicU64::new(0);
