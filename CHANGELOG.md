@@ -32,10 +32,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - The Data Depot checks the workspace token before it reads a request body. Before, any client
   that could reach the Depot Service, which includes every Step Pod, could make it hold up to
   2 GiB per blob upload without a token.
-- The Data Depot holds at most 1 GiB of blob upload bodies at once; a single larger blob is
-  accepted on its own. An upload waits up to 10 seconds for room, then gets 503 with
-  `Retry-After`, and the drain retries it. A blob upload is no longer copied before it is
-  written to the warm tier.
+- The Data Depot holds at most 1 GiB of blob upload bodies at once; a single larger blob, or one
+  that does not declare its length, is accepted on its own. An upload waits up to 5 seconds for
+  room, then gets 503 with `Retry-After`, and the drain and the Run file store retry it. An
+  upload that stops sending for 30 seconds is dropped (408) and frees its room. A durable blob
+  upload is no longer copied whole in memory.
 - An artifact is sent with `Content-Security-Policy: sandbox allow-same-origin` and
   `X-Content-Type-Options: nosniff`. A Step could publish an HTML or SVG file whose scripts ran
   on the server's origin, as the person who opened it. The file still shows in the browser, with
