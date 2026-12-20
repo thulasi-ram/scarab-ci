@@ -1,8 +1,6 @@
 //! The top layer: what the process serves. The route list of the main API,
 //! the CredentialBroker listener, and the drivers a converged server runs.
 
-/// The boot steps the server binary runs: background loops, the broker's
-/// listener, the sign-in wiring and the shutdown signal.
 pub mod boot;
 /// ADR-0072: the CredentialBroker's plugin-facing router — its own listener,
 /// not part of the public API.

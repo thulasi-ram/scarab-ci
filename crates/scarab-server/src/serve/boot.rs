@@ -77,11 +77,7 @@ pub async fn spawn_retention(
             // in-flight ingest whose root is not yet recorded.
             grace_ms: 24 * 60 * 60 * 1000,
         },
-        // The Depot durable-index probe (ADR-0067): durable drains write
-        // packs, not loose objects, so the sweep must ask the pack index
-        // before alarming a marked object as torn-cold residue. No Depot
-        // configured = loose listing alone, status quo (this handle also
-        // being how the drain-less shape is detected).
+        // The Depot durable-index probe; main.rs says why it is there.
         depot_index,
         // The CredentialBroker journal (ADR-0072 §5): its retention window.
         Some(pg.clone() as Arc<dyn scarab_plugin::PluginStore>),

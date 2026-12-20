@@ -15,7 +15,7 @@
 //!   ("Forgejo ignores what it can't render", ADR-0046).
 //!
 //! Inbound webhook handling (HMAC verification + payload → canonical
-//! [`Event`]) is pure and free-standing so it unit-tests without a network.
+//! [`Event`](scarab_forge::Event)) is pure and free-standing so it unit-tests without a network.
 
 mod client;
 mod compare;
@@ -25,7 +25,7 @@ mod webhook;
 pub use compare::{compare_changed_paths, compare_lists_child_of};
 pub use webhook::{normalize, sign_hex, verify_signature};
 
-/// A Forgejo/Codeberg-backed [`ForgePort`] over real HTTP.
+/// A Forgejo/Codeberg-backed [`ForgePort`](scarab_forge::ForgePort) over real HTTP.
 pub struct ForgejoForge {
     client: reqwest::Client,
     /// The instance root (e.g. `https://codeberg.org`); `/api/v1` is appended.
