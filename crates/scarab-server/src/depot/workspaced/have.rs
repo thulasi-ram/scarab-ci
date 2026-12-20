@@ -4,14 +4,13 @@
 use std::collections::HashSet;
 
 use axum::extract::State;
-use axum::http::HeaderMap;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use scarab_storage::{tagged_address, HashAlgo};
 use scarab_storage_s3::pack::PackMemberKind;
 
-use crate::depot::workspaced::auth::{authenticate, fence_claim, valid_address};
+use crate::depot::workspaced::auth::{fence_claim, valid_address, Authenticated};
 use crate::depot::workspaced::fence_key;
 use crate::depot::workspaced::pack::pack_rows_error;
 use crate::depot::workspaced::{warm_blob_path, warm_has, warm_tree_path};
@@ -66,10 +65,9 @@ pub struct HaveResponse {
 /// "present" would skip an upload — the one unrecoverable direction.
 pub(super) async fn have(
     State(state): State<WorkspaceState>,
-    headers: HeaderMap,
+    Authenticated(claims): Authenticated,
     Json(req): Json<HaveRequest>,
 ) -> Result<Json<HaveResponse>, WsError> {
-    let claims = authenticate(&state, &headers)?;
     // A fenced caller (the drain helper) may count its own staged packs as
     // durable; everyone else sees committed rows only (git-bug afb13c2).
     let caller_fence = fence_claim(&claims).map(fence_key);

@@ -5,20 +5,24 @@ use crate::depot::workspaced::touch_warm_read;
 use crate::depot::workspaced::warm_blob_path;
 use crate::depot::workspaced::warm_has;
 use crate::depot::workspaced::warm_volume_error;
+use std::sync::atomic::AtomicU64;
+
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use scarab_storage_s3::pack::PackMemberKind;
 
-use crate::depot::workspaced::auth::{authenticate, fence_claim, valid_address};
+use crate::depot::workspaced::auth::{fence_claim, valid_address, Authenticated};
 use crate::depot::workspaced::blob_authz::authorize_blob;
 use crate::depot::workspaced::hash_hex;
 use crate::depot::workspaced::pack::{
     blob_size_via_pack_then_loose, blob_via_pack_then_loose, durability_of, pack_append, Durability,
 };
-use crate::depot::workspaced::{warm_put, WorkspaceState, WsError};
+use crate::depot::workspaced::{rate_limited, warm_put, WorkspaceState, WsError};
+use crate::depot::workspaced::{BLOB_PUT_BUDGET_BYTES, BLOB_PUT_BUDGET_WAIT};
 
 // ---------------------------------------------------------------------------
 // Blobs
@@ -65,10 +69,10 @@ fn parse_range(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
 /// property. A ranged request answers `206` with `content-range`.
 pub(super) async fn get_blob(
     State(state): State<WorkspaceState>,
+    Authenticated(claims): Authenticated,
     headers: HeaderMap,
     Path(hash): Path<String>,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     let hash = valid_address(&hash)?;
     // Authorized, not just authenticated (ticket 52ef3aa) — and ONE gate for
     // the plain and the ranged read alike (amendment F7): the range branch
@@ -232,10 +236,10 @@ fn file_chunks(
 /// `getattr` without transferring content.
 pub(super) async fn head_blob(
     State(state): State<WorkspaceState>,
+    Authenticated(claims): Authenticated,
     headers: HeaderMap,
     Path(hash): Path<String>,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     let hash = valid_address(&hash)?;
     // Same gate as the GETs (ticket 52ef3aa amendment F7): a HEAD answers
     // the blob's SIZE, which is disclosure enough to authorize. No fenced
@@ -278,18 +282,34 @@ pub(super) async fn head_blob(
 /// upload at all.
 ///
 /// `201` stored · `200` already had it · `400` the body does not hash to
-/// `{hash}`.
+/// `{hash}` · `503` the [`BlobPutPermit`] budget stayed full.
+///
+/// The extractor order is the memory bound: the token is checked, then the
+/// body's share of the PUT budget is taken, and only then is the body read.
 pub(super) async fn put_blob(
     State(state): State<WorkspaceState>,
+    Authenticated(claims): Authenticated,
     headers: HeaderMap,
     Path(hash): Path<String>,
+    _permit: BlobPutPermit,
     body: axum::body::Bytes,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     let hash = valid_address(&hash)?;
     let durability = durability_of(&headers, fence_claim(&claims))?;
 
-    let actual = hash_hex(&body);
+    // One owned buffer for the whole handler. `Vec::from(Bytes)` takes over
+    // the allocation without a copy when the `Bytes` is its only owner, which
+    // is the case for a body axum collected from several chunks (every large
+    // one). The warm write consumes it last, below; it used to get its own
+    // `to_vec()` copy, so a 2 GiB PUT held 4 GiB.
+    let body: Vec<u8> = Vec::from(body);
+    // Hashing 2 GiB takes seconds of CPU: off the async workers.
+    let (body, actual) = tokio::task::spawn_blocking(move || {
+        let actual = hash_hex(&body);
+        (body, actual)
+    })
+    .await
+    .map_err(|e| WsError::Backend(format!("hashing a blob body: {e}")))?;
     if actual != hash {
         tracing::warn!(
             claimed = %hash,
@@ -316,6 +336,25 @@ pub(super) async fn put_blob(
     // write here would restore the old cost silently, because nothing would
     // fail.
     let already = warm_has(&warm_blob_path(&state, &hash)).await?;
+
+    // ADR-0067 parts 4–6: a fence's DURABLE bytes stream into its pack as
+    // they arrive — durable-at-the-drain, no second pass. Cache-only is only
+    // the warm seed below, unpromised. `durability_of` already guarantees
+    // Durable implies a fence (a fenceless durable label is a 400 at the
+    // door): there is no fenceless durable arm here, because without a pack
+    // nothing could keep the promise — the fenceless warm seed is a cache
+    // entry, full stop.
+    //
+    // Before the warm write, so the warm write can take the buffer without a
+    // copy. Either failure fails the PUT, and the client's re-PUT is
+    // idempotent on both sides: the session skips a member it already packed,
+    // and the warm write overwrites identical bytes.
+    if durability == Durability::Durable {
+        if let Some(fence) = fence_claim(&claims) {
+            pack_append(&state, fence, PackMemberKind::Blob, &hash, &body).await?;
+        }
+    }
+
     // A warm ENOSPC here fails the PUT loudly — durable label or not — even
     // though the LRU sweep (git-bug cba7165) now bounds the volume: the sweep
     // evicts ahead on its own cadence, and a fill rate that outruns it keeps
@@ -323,20 +362,7 @@ pub(super) async fn put_blob(
     // retries). Letting a DURABLE put skip the warm seed and survive on its
     // pack alone would be honest post-ADR-0067, but it is a contract change —
     // a separate ticket (cba7165 OQ2), not a side effect of eviction.
-    warm_put(&state, &format!("blobs/{hash}"), body.to_vec()).await?;
-
-    // ADR-0067 parts 4–6: a fence's DURABLE bytes stream into its pack as
-    // they arrive — durable-at-the-drain, no second pass. Cache-only stays
-    // the warm seed above, unpromised. `durability_of` already guarantees
-    // Durable implies a fence (a fenceless durable label is a 400 at the
-    // door): there is no fenceless durable arm here, because without a pack
-    // nothing could keep the promise — the fenceless warm seed above is a
-    // cache entry, full stop.
-    if durability == Durability::Durable {
-        if let Some(fence) = fence_claim(&claims) {
-            pack_append(&state, fence, PackMemberKind::Blob, &hash, &body).await?;
-        }
-    }
+    warm_put(&state, &format!("blobs/{hash}"), body).await?;
 
     Ok(if already {
         StatusCode::OK.into_response()
@@ -344,3 +370,69 @@ pub(super) async fn put_blob(
         StatusCode::CREATED.into_response()
     })
 }
+
+/// A blob PUT's share of the replica's PUT budget
+/// (`WorkspaceState::blob_put_budget`), taken from its `Content-Length`
+/// before the body is read and held until the handler returns.
+///
+/// The share is the declared length, capped at the whole budget. A body with
+/// no `Content-Length` (a chunked upload: the client's file-input graft
+/// streams a GET into a PUT) takes the whole budget, because the body limit
+/// lets it grow to `MAX_BLOB_BYTES` and nothing smaller would be a bound.
+/// So a body larger than the budget, or of unknown length, runs alone, and
+/// the bodies a replica holds at once never pass the larger of the budget
+/// and one maximum-size blob.
+///
+/// A request waits up to [`BLOB_PUT_BUDGET_WAIT`] for its share, then gets
+/// 503 with `Retry-After`. `scarab-wsfetch` retries a 5xx inside its retry
+/// window (and so would a 429; 503 is the status for "this server is
+/// loaded", which is the case here). The wait holds a connection and no
+/// body bytes, and only a caller with a valid token reaches it: the
+/// [`Authenticated`] extractor runs first.
+///
+/// A `Content-Length` larger than `MAX_BLOB_BYTES` takes the whole budget
+/// and is then refused by the body extractor (413) without reading the body.
+pub(super) struct BlobPutPermit {
+    _held: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl FromRequestParts<WorkspaceState> for BlobPutPermit {
+    type Rejection = WsError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &WorkspaceState,
+    ) -> Result<Self, Self::Rejection> {
+        let declared = parts
+            .headers
+            .get(axum::http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        let share = declared
+            .unwrap_or(u64::MAX)
+            .min(u64::from(BLOB_PUT_BUDGET_BYTES)) as u32;
+        let acquire = state.blob_put_budget.clone().acquire_many_owned(share);
+        match tokio::time::timeout(BLOB_PUT_BUDGET_WAIT, acquire).await {
+            Ok(Ok(permit)) => Ok(BlobPutPermit { _held: permit }),
+            // The semaphore is never closed; refuse rather than run unbounded.
+            Ok(Err(_closed)) => Err(WsError::Backend("the blob PUT budget is closed".into())),
+            Err(_elapsed) => {
+                if rate_limited(&BLOB_PUT_BUSY_LOGGED, 10) {
+                    tracing::warn!(
+                        share,
+                        budget = BLOB_PUT_BUDGET_BYTES,
+                        wait_secs = BLOB_PUT_BUDGET_WAIT.as_secs(),
+                        "workspace service: 503 — the blob PUT budget stayed full; the \
+                         client retries. Many large uploads at once, or a slow client \
+                         holding its share (logged at most every 10 s)"
+                    );
+                }
+                Err(WsError::Busy)
+            }
+        }
+    }
+}
+
+/// When the last "blob PUT budget full" warning was logged (unix seconds),
+/// for [`rate_limited`].
+static BLOB_PUT_BUSY_LOGGED: AtomicU64 = AtomicU64::new(0);

@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use scarab_storage::{tagged_address, HashAlgo, ObjectStore, StorageError, TreeEn
 use scarab_storage_s3::pack::PackMemberKind;
 
 use crate::depot::workspaced::auth::{
-    authenticate, fence_claim, read_ledger, require_browse, valid_address, valid_hash,
+    fence_claim, read_ledger, require_browse, valid_address, valid_hash, Authenticated,
 };
 use crate::depot::workspaced::fence_key;
 use crate::depot::workspaced::have::{
@@ -431,10 +431,9 @@ async fn run_after_drain_gate_hook(state: &WorkspaceState, fence_key: &str) {
 /// one classification (`OutputContract`) the control plane must not lose.
 pub(super) async fn post_drain(
     State(state): State<WorkspaceState>,
-    headers: HeaderMap,
+    Authenticated(claims): Authenticated,
     Json(mut record): Json<DrainRecord>,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     // Step-id charset is unvalidated (workspace_token.rs:473 pins that `/`, `|` etc.
     // are legal) — safe here only because the record's address is the length-prefixed
     // [`fence_key`] hash, never the raw fields as path or filename components.
@@ -754,10 +753,9 @@ pub(super) async fn post_drain(
 /// a parse failure.
 pub(super) async fn get_drain(
     State(state): State<WorkspaceState>,
-    headers: HeaderMap,
+    Authenticated(claims): Authenticated,
     Path(fence_key): Path<String>,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     require_browse(
         &claims,
         "drain records are read by the control plane (browse scope)",

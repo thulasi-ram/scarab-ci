@@ -205,6 +205,30 @@ const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// replica allocate several GiB per request.
 const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Bytes of blob PUT bodies one replica holds at once: each `PUT /v1/cas/blobs/{hash}` takes its
+/// `Content-Length`, capped at this, before its body is read
+/// ([`blobs::BlobPutPermit`]). Before it, nothing limited how many 2 GiB
+/// bodies a token holder could send in parallel.
+///
+/// 1 GiB is half the chart's default Depot memory limit (2Gi), which leaves
+/// the other half for what the replica holds besides PUT bodies: the open
+/// pack writers' parts, tree PUTs (up to [`MAX_TREE_BYTES`] about three
+/// times each), the blob-authz allowlist ([`BLOB_AUTHZ_LRU_CAP_BYTES`]) and
+/// buffered cold reads. One blob larger than this still fits under
+/// [`MAX_BLOB_BYTES`]: it takes the whole budget and runs alone, so the
+/// bound on bodies held is the larger of this and one maximum-size blob, as
+/// it already was for a single PUT. It is a constant and not a knob because
+/// the body limits it sits beside are constants too; the memory limit to
+/// size against is `workspace.resources` in the chart.
+const BLOB_PUT_BUDGET_BYTES: u32 = 1024 * 1024 * 1024;
+
+/// How long a blob PUT waits for its share of [`BLOB_PUT_BUDGET_BYTES`]
+/// before it is refused with 503. Long enough that a burst of parallel
+/// uploads from one drain queues instead of failing (an in-cluster PUT of a
+/// few hundred MiB takes seconds), and well inside the client's smallest PUT
+/// timeout (60 s, `scarab_workspace_client::put_timeout`).
+const BLOB_PUT_BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Ceiling on a `POST /v1/cas/have` body. [`HAVE_MAX_HASHES`] addresses of
 /// at most 71 bytes (`sha256:` and 64 hex digits) plus quotes and commas
 /// come to about 740 KB; 2 MiB leaves room for whitespace.
@@ -458,6 +482,10 @@ struct WorkspaceState {
     /// (`SCARAB_DEPOT_BLOB_AUTHZ`). Replica-local, rebuildable, never
     /// correctness state — see [`BlobAllowlist`].
     blob_allow: Arc<BlobAllowlist>,
+    /// The blob PUT body budget, one permit per byte
+    /// ([`BLOB_PUT_BUDGET_BYTES`], [`blobs::BlobPutPermit`]). Replica-local,
+    /// like the memory it bounds.
+    blob_put_budget: Arc<tokio::sync::Semaphore>,
 }
 
 /// Serve the workspace service. Called from the composition root **before** it
@@ -829,6 +857,7 @@ fn open_state(
         // `SCARAB_DEPOT_BLOB_AUTHZ` via `router_and_state`; tests flip it
         // through `set_mode`.
         blob_allow: Arc::new(BlobAllowlist::new(BlobAuthzMode::Log)),
+        blob_put_budget: Arc::new(tokio::sync::Semaphore::new(BLOB_PUT_BUDGET_BYTES as usize)),
     })
 }
 
@@ -935,6 +964,9 @@ enum WsError {
     /// (`ENOSPC`/`EDQUOT`, git-bug 6daae1d). 507, not the generic 500, so a
     /// drain can tell the Step's Attempt that the Depot is full.
     WarmFull,
+    /// A blob PUT waited [`BLOB_PUT_BUDGET_WAIT`] and the replica's PUT body
+    /// budget stayed full. 503 with `Retry-After`: the client retries 5xx.
+    Busy,
     Backend(String),
 }
 
@@ -963,6 +995,13 @@ impl IntoResponse for WsError {
                 StatusCode::INSUFFICIENT_STORAGE,
                 "the Data Depot's warm tier is out of space (no space left on device); \
                  see the Depot's log and the scarab_workspace_warm_* metrics",
+            )
+                .into_response(),
+            WsError::Busy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(axum::http::header::RETRY_AFTER, "5")],
+                "the Data Depot is holding as many upload bodies as its memory budget \
+                 allows; retry shortly",
             )
                 .into_response(),
             WsError::Backend(m) => {
