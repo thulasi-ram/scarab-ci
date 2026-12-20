@@ -4,6 +4,7 @@ use super::gate_wait::open_gate_attempt;
 use super::gates::{fork_run_approval_gate_ids, NeedsGraph};
 use super::run_status::{ensure_creation_finished, run_transition_writes};
 use super::*;
+use crate::inputs::Recorded;
 use crate::{guarded_off_steps, skipped_by_condition};
 
 /// One expired input on a rerun: the Workspace Snapshot `consumer` would have
@@ -298,7 +299,6 @@ async fn plan_rerun_over(
         // root retention forgot is gone without asking the oracle, as launch
         // refuses to start its consumer.
         let recorded = crate::inputs::RecordedOutputs::read(db, run, steps).await?;
-        let output_of = recorded.roots();
 
         // Fixpoint. For the current set, look at its BOUNDARY — the producers it
         // consumes that are NOT themselves re-running, and whose recorded snapshot
@@ -321,15 +321,13 @@ async fn plan_rerun_over(
                     if invalid.contains(p) {
                         continue; // producer re-runs too — its old snapshot is moot
                     }
-                    if let Some(root) = output_of.get(p) {
-                        boundary.push((s.step.clone(), p.clone(), root.clone()));
-                    }
-                }
-                // A gone root needs no probe: it is the empty root below.
-                for p in recorded.gone_of(consumed) {
-                    if !invalid.contains(&p) {
-                        boundary.push((s.step.clone(), p, String::new()));
-                    }
+                    // A gone root needs no probe: it is the empty root below.
+                    let root = match recorded.of(p) {
+                        Some(Recorded::Root(root)) => root.to_string(),
+                        Some(Recorded::Gone) => String::new(),
+                        None => continue,
+                    };
+                    boundary.push((s.step.clone(), p.clone(), root));
                 }
             }
             // Deterministic order, so the recorded plan and the reported diagnostic

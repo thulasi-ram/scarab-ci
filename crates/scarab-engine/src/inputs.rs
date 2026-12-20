@@ -154,6 +154,14 @@ pub(crate) struct RecordedOutputs {
     gone: HashSet<StepId>,
 }
 
+/// One step's entry in [`RecordedOutputs`].
+pub(crate) enum Recorded<'a> {
+    /// The snapshot root it made.
+    Root(&'a str),
+    /// It made a workspace whose root retention forgot.
+    Gone,
+}
+
 impl RecordedOutputs {
     /// Read the record of every step in `steps`.
     pub(crate) async fn read(
@@ -180,10 +188,29 @@ impl RecordedOutputs {
         Ok(Self { roots, gone })
     }
 
-    /// Each step's root, for the steps that have one: the `output_of` of
-    /// [`workspace_inputs`] and [`workspace_input_steps`].
-    pub(crate) fn roots(&self) -> &HashMap<StepId, String> {
-        &self.roots
+    /// The roots a step that consumes `needs` (or its explicit `inputs`)
+    /// gets, and the steps behind them in the same order: [`workspace_inputs`]
+    /// and [`workspace_input_steps`] over this record.
+    pub(crate) fn inputs_of(
+        &self,
+        needs: &[StepId],
+        inputs: Option<&[StepId]>,
+        through: &PassThrough,
+    ) -> (Vec<String>, Vec<StepId>) {
+        (
+            workspace_inputs(needs, inputs, &self.roots, through),
+            workspace_input_steps(needs, inputs, &self.roots, through),
+        )
+    }
+
+    /// What `step` has on record: its root, that its root is gone, or
+    /// nothing (it made no workspace).
+    pub(crate) fn of(&self, step: &StepId) -> Option<Recorded<'_>> {
+        match self.roots.get(step) {
+            Some(root) => Some(Recorded::Root(root)),
+            None if self.gone.contains(step) => Some(Recorded::Gone),
+            None => None,
+        }
     }
 
     /// The steps of `consumed` whose root is gone, in `consumed`'s order.

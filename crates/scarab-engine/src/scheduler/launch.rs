@@ -417,7 +417,6 @@ impl<'a> Scheduler<'a> {
                             );
                             let recorded =
                                 crate::inputs::RecordedOutputs::read(self.db, &run, &all).await?;
-                            let output_of = recorded.roots();
                             // A consumed need that made a workspace whose
                             // snapshot is gone (git-bug 12831fc): retention
                             // forgot the root and kept its content identity.
@@ -442,24 +441,15 @@ impl<'a> Scheduler<'a> {
                                 self.db.mark_dispatched(msg.id).await?;
                                 return Ok(NextPoll::AfterWindow);
                             }
-                            spec.workspace_inputs = crate::workspace_inputs(
-                                &me.needs,
-                                explicit_inputs.as_deref(),
-                                output_of,
-                                &through,
-                            );
                             // The steps behind those roots, in root order —
                             // stamped so settle resolves a collision sample
                             // against what was LAUNCHED (git-bug b6b8510):
                             // an upstream gaining or losing an output before
                             // settle would shift a re-derived index space.
-                            // Same function, same `output_of` as the roots.
-                            let input_steps = crate::workspace_input_steps(
-                                &me.needs,
-                                explicit_inputs.as_deref(),
-                                output_of,
-                                &through,
-                            );
+                            // One reading gives both.
+                            let (roots, input_steps) =
+                                recorded.inputs_of(&me.needs, explicit_inputs.as_deref(), &through);
+                            spec.workspace_inputs = roots;
                             if !input_steps.is_empty() {
                                 self.db
                                     .set_attempt_workspace_input_steps(
