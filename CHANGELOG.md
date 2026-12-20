@@ -92,8 +92,8 @@ release.yml uses that version's section as the GitHub Release text. See
   while a manifest names `per_connection_of`, and deletes link base URLs of connections other
   than `default`. `0151_revert.sql` refuses while a plugin gate of a Run that has not ended chose
   a connection other than `default`; after it, do not rerun an ended Run whose plugin gate chose
-  one, since its plugin would then call `default`. `0150_revert.sql` refuses while a connection
-  is suspended.
+  one, since its plugin would then call `default`; it prints those Runs' ids. `0150_revert.sql`
+  refuses while a connection is suspended.
 - The plugin broker's `whoami` reads the database now. Each call spends one request of the
   installation's per-minute broker budget (429 once it is spent), and it answers 503 when the
   database does not answer.
@@ -112,9 +112,13 @@ release.yml uses that version's section as the GitHub Release text. See
   dispatch answers 409 and starts no Run; run the command again. A token without `repo.read` can
   still run `--param` alone: the CLI then skips the check and sends the dispatch as before;
   `--file` needs `repo.read`.
-- This release adds migration 0145 (`run_file_inputs`, and two indexes on `uploads`). To go back,
-  scale the servers to zero and run `rollback/0145_revert.sql`; it forgets where each Run's file is
-  stored, and the files stay in the Data Depot until they expire with the Run's other data.
+- This release adds migrations 0144 (`uploads`) and 0145 (`run_file_inputs`, and two indexes on
+  `uploads`). To roll back to 0.23.3, scale the servers to zero and run the scripts in `rollback/`
+  in this order: 0152, 0151, 0150, 0148, 0147, 0146, 0145, 0144 (`<n>_revert.sql`; there is no
+  migration 0149). `0146_revert.sql` refuses while a later migration is still recorded.
+  `0145_revert.sql` forgets where each Run's file is stored, and the files stay in the Data Depot
+  until they expire with the Run's other data. `0144_revert.sql` deletes the Upload rows, and
+  their files stay in the bucket until its lifecycle rule removes them.
 
 ### Features
 
