@@ -301,31 +301,32 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
-    use axum::http::StatusCode;
-    use axum::routing::put;
+    use axum::http::{Method, StatusCode, Uri};
 
     use super::*;
 
     /// A Depot whose blob PUT budget is full answers 503; the Run file store
     /// waits and puts again instead of failing the Run's creation. The stand-in
-    /// Depot answers 503 to the first PUT and 201 to the next.
+    /// Depot answers 503 to the first blob PUT and 201 to the next. It is one
+    /// fallback handler rather than a routed table, so it never counts as a
+    /// route the step-up guard must classify.
     #[tokio::test]
     async fn a_busy_depot_is_retried_until_it_takes_the_blob() {
         let puts = Arc::new(AtomicU32::new(0));
         let counter = puts.clone();
-        let app = axum::Router::new().route(
-            "/v1/cas/blobs/{hash}",
-            put(move || {
-                let counter = counter.clone();
-                async move {
-                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    } else {
-                        StatusCode::CREATED
-                    }
+        let app = axum::Router::new().fallback(move |method: Method, uri: Uri| {
+            let counter = counter.clone();
+            async move {
+                if method != Method::PUT || !uri.path().starts_with("/v1/cas/blobs/") {
+                    return StatusCode::NOT_FOUND;
                 }
-            }),
-        );
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::CREATED
+                }
+            }
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
