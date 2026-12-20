@@ -383,7 +383,9 @@ async fn a_reuse_the_dispatch_may_not_make_is_refused_before_any_row() {
     );
 
     // The store no longer holds the file: expired, for this Project's Run
-    // however its tenant is spelled, and for a token that may read Runs.
+    // however its tenant is spelled, and for a token that may read Runs
+    // (`run.read`, without `run.files.read`: reuse does not need the
+    // download's operation).
     tier.forget_all();
     let expired = |run: &str| {
         invalid(&format!(
