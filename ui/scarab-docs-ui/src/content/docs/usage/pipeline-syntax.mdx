@@ -984,6 +984,9 @@ A `filter` that compares a coordinate with a value only the Run knows, such as a
 checked when the Run reaches the step. If it keeps no instance, the condition is not met: an
 `approve_when` gate waits for a person, and a step with `skip_when` runs. A `filter` that keeps
 no instance because of their results or statuses, `i.results.changes > 0`, is read as written.
+Such a comparison is a compile error in `all`, `exists`, `exists_one` or `map`:
+`outputs.plan.all(i, i.matrix.env != inputs.env || i.results.changes == 0)` would hold when no
+instance has that `env`, so write the comparison inside `filter(...)`.
 
 One instance stays readable by its id: `outputs['plan[phase=base]']` is that instance's results
 (`outputs['plan[phase=base]'].changes`), and `run.steps['plan[phase=base]'].status` its status.

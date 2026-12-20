@@ -12,6 +12,8 @@
 //!   compiled legs' coordinates.
 //! - [`empty_filter_at_run`]: the same, decided when a Run decides the
 //!   condition, where a filter may also compare a coordinate with `inputs`.
+//! - [`outside_comparisons`]: a coordinate compared with a value that is not
+//!   a literal outside a `filter`, which `all` over no matching leg hides.
 //!
 //! All of it reads the parser's tree, never the text.
 
@@ -1155,6 +1157,182 @@ impl TestWalk<'_, '_> {
         if !self.out.contains(&list) {
             self.out.push(list);
         }
+    }
+}
+
+/// A comparison of a leg's coordinate, `<var>.matrix.<name>`, with a value
+/// read from outside the list (`inputs.env`, `outputs.choose.env`,
+/// `event`, the reader's own `matrix`), in the body of `all`, `exists`,
+/// `exists_one` or `map` over a list of matrix legs
+/// ([`outside_comparisons`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OutsideComparison {
+    /// The list the variable ranges over.
+    pub list: ListName,
+    /// The variable, as written.
+    pub var: String,
+    /// The dimension it reads.
+    pub name: String,
+}
+
+/// Each comparison of `expr` of a leg's coordinate with a value read from
+/// outside the list, in a macro over a list of matrix legs that is not a
+/// `filter`. When the value matches no leg, `all(i, i.matrix.env !=
+/// inputs.env || ...)` holds whatever the legs did, and neither the compile
+/// nor the Run can tell; inside `filter(...)` the Run sees the filter keep
+/// no leg and the condition is not met ([`empty_filter_at_run`]). A
+/// comparison with a literal is checked against the legs by
+/// [`loop_reads`]; one with another macro's variable (`j.matrix.env`, `p`
+/// of `map(v, v.matrix.env).exists(p, ...)`) compares legs with legs.
+pub(crate) fn outside_comparisons(expr: &str) -> Result<Vec<OutsideComparison>, PipelineError> {
+    with_ast(expr, |ast| {
+        let mut out = Vec::new();
+        outside_walk(ast, &BTreeMap::new(), &mut out);
+        out
+    })
+}
+
+/// What a macro's variable is bound to, for [`outside_comparisons`].
+#[derive(Clone)]
+enum MacroVar {
+    /// An entry of a list of legs, and whether the macro is a `filter`.
+    Entry { list: ListName, filter: bool },
+    /// Anything else a macro binds: its accumulator, an element of another
+    /// list.
+    Other,
+}
+
+/// The walk of [`outside_comparisons`].
+fn outside_walk(
+    e: &IdedExpr,
+    bound: &BTreeMap<String, MacroVar>,
+    out: &mut Vec<OutsideComparison>,
+) {
+    match &e.expr {
+        Expr::Comprehension(c) => {
+            outside_walk(&c.iter_range, bound, out);
+            outside_walk(&c.accu_init, bound, out);
+            let mut inner = bound.clone();
+            inner.insert(c.accu_var.clone(), MacroVar::Other);
+            let var = match (&c.iter_var2, list_range(&c.iter_range)) {
+                (None, Some(list)) => MacroVar::Entry {
+                    list,
+                    filter: filter_condition(c).is_some(),
+                },
+                _ => MacroVar::Other,
+            };
+            inner.insert(c.iter_var.clone(), var);
+            if let Some(v) = &c.iter_var2 {
+                inner.insert(v.clone(), MacroVar::Other);
+            }
+            for part in [&c.loop_cond, &c.loop_step, &c.result] {
+                outside_walk(part, &inner, out);
+            }
+        }
+        Expr::Call(c) => {
+            if TESTS.contains(&c.func_name.as_str()) {
+                let operands: Vec<&IdedExpr> =
+                    c.target.as_deref().into_iter().chain(&c.args).collect();
+                for (n, a) in operands.iter().enumerate() {
+                    let Some(found) = entry_coordinate(a, bound) else {
+                        continue;
+                    };
+                    let outside = operands
+                        .iter()
+                        .enumerate()
+                        .any(|(m, b)| m != n && reads_outside(b, bound));
+                    if outside && !out.contains(&found) {
+                        out.push(found);
+                    }
+                }
+            }
+            if let Some(t) = &c.target {
+                outside_walk(t, bound, out);
+            }
+            c.args.iter().for_each(|a| outside_walk(a, bound, out));
+        }
+        Expr::Select(s) => outside_walk(&s.operand, bound, out),
+        Expr::List(l) => l.elements.iter().for_each(|x| outside_walk(x, bound, out)),
+        Expr::Map(m) => m.entries.iter().for_each(|x| match &x.expr {
+            EntryExpr::StructField(f) => outside_walk(&f.value, bound, out),
+            EntryExpr::MapEntry(m) => {
+                outside_walk(&m.key, bound, out);
+                outside_walk(&m.value, bound, out);
+            }
+        }),
+        Expr::Struct(st) => st.entries.iter().for_each(|x| match &x.expr {
+            EntryExpr::StructField(f) => outside_walk(&f.value, bound, out),
+            EntryExpr::MapEntry(m) => {
+                outside_walk(&m.key, bound, out);
+                outside_walk(&m.value, bound, out);
+            }
+        }),
+        Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
+    }
+}
+
+/// The coordinate `<var>.matrix.<name>` that operand `e` reads, `var` an
+/// entry of a list in a macro that is not a `filter`.
+fn entry_coordinate(e: &IdedExpr, bound: &BTreeMap<String, MacroVar>) -> Option<OutsideComparison> {
+    let mut reads = Vec::new();
+    read_walk(e, &mut reads);
+    reads.into_iter().find_map(|r| match bound.get(&r.var) {
+        Some(MacroVar::Entry {
+            list,
+            filter: false,
+        }) if r.first.as_deref() == Some("matrix") => Some(OutsideComparison {
+            list: list.clone(),
+            name: r.second?,
+            var: r.var,
+        }),
+        _ => None,
+    })
+}
+
+/// Whether `e` reads a variable no macro binds (`inputs`, `outputs`,
+/// `event`, `run`, `matrix`), other than a list of legs it ranges over
+/// (`run.steps.plan.map(j, j.matrix.env)` is the legs, not a value from
+/// outside them).
+fn reads_outside(e: &IdedExpr, bound: &BTreeMap<String, MacroVar>) -> bool {
+    match &e.expr {
+        Expr::Ident(name) => !bound.contains_key(name.trim_start_matches('.')),
+        Expr::Select(s) => reads_outside(&s.operand, bound),
+        Expr::Comprehension(c) => {
+            let mut inner = bound.clone();
+            for v in [Some(&c.accu_var), Some(&c.iter_var), c.iter_var2.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                inner.insert(v.clone(), MacroVar::Other);
+            }
+            // A list of legs it ranges over is not read from outside them.
+            let range = named_list(&c.iter_range).is_none() && reads_outside(&c.iter_range, bound);
+            range
+                || reads_outside(&c.accu_init, bound)
+                || [&c.loop_cond, &c.loop_step, &c.result]
+                    .into_iter()
+                    .any(|p| reads_outside(p, &inner))
+        }
+        Expr::Call(c) => c
+            .target
+            .as_deref()
+            .into_iter()
+            .chain(&c.args)
+            .any(|x| reads_outside(x, bound)),
+        Expr::List(l) => l.elements.iter().any(|x| reads_outside(x, bound)),
+        Expr::Map(m) => m.entries.iter().any(|x| match &x.expr {
+            EntryExpr::StructField(f) => reads_outside(&f.value, bound),
+            EntryExpr::MapEntry(m) => {
+                reads_outside(&m.key, bound) || reads_outside(&m.value, bound)
+            }
+        }),
+        Expr::Struct(st) => st.entries.iter().any(|x| match &x.expr {
+            EntryExpr::StructField(f) => reads_outside(&f.value, bound),
+            EntryExpr::MapEntry(m) => {
+                reads_outside(&m.key, bound) || reads_outside(&m.value, bound)
+            }
+        }),
+        Expr::Literal(_) | Expr::Unspecified => false,
     }
 }
 

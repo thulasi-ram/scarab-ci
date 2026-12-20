@@ -562,6 +562,7 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                 };
                 if let Some(scope) = scope {
                     loop_read_problems(expr, scope, &declared, reader, diagnostics);
+                    outside_comparison_problems(expr, scope, reader, diagnostics);
                     // A library's legs depend on its caller's `with:`: only
                     // the Pipeline file's are known for every Run.
                     if scope.inputs == ScopeInputs::Run {
@@ -733,6 +734,45 @@ fn coordinate_problems(
         ));
     }
     for d in found {
+        if !diagnostics.contains(&d) {
+            diagnostics.push(d);
+        }
+    }
+}
+
+/// Each comparison of `expr` of a leg's coordinate with a value that is not
+/// a literal (`inputs.env`, another Step's Result), in `all`, `exists`,
+/// `exists_one` or `map` over the legs of a matrix Step in `scope`
+/// ([`list_forms::outside_comparisons`]). When the value matches no leg,
+/// `all(i, i.matrix.env != inputs.env || ...)` holds whatever the legs
+/// did. Inside `filter(...)` the Run sees the filter keep no leg, and the
+/// condition is not met. Refused in the Pipeline file and in a library
+/// alike: neither knows the value.
+fn outside_comparison_problems(
+    expr: &str,
+    scope: &Scope,
+    reader: &str,
+    diagnostics: &mut Vec<String>,
+) {
+    for r in list_forms::outside_comparisons(expr).unwrap_or_default() {
+        let is_list = match r.list.run {
+            true => scope.run_lists.contains_key(&r.list.name),
+            false => matches!(
+                scope.outputs.get(&r.list.name),
+                Some(OutputSource::Instances(_))
+            ),
+        };
+        if !is_list {
+            continue;
+        }
+        let d = format!(
+            "step `{reader}`: compares `{}.matrix.{}` of `{}` with a value that is not a \
+             literal, outside a `filter`; compare a matrix coordinate with a non-literal value \
+             inside `filter(...)`; a leg it drops is then not counted",
+            r.var,
+            r.name,
+            r.list.path()
+        );
         if !diagnostics.contains(&d) {
             diagnostics.push(d);
         }

@@ -59,6 +59,9 @@ release.yml uses that version's section as the GitHub Release text. See
     test on coordinates alone that is false for every leg, such as
     `i.matrix.phase.startsWith('hed')`; in any file, a coordinate compared with a number or a
     bool, such as `i.matrix.node == 18`;
+  - a coordinate compared with a value that is not a literal, such as `inputs.env` or another
+    step's result, in `all`, `exists`, `exists_one` or `map` over a matrix list; compare it inside
+    `filter(...)`;
   - in a `gate.approve_when`, what `map` or `filter` over a matrix list returns, read other than
     with `size`, `all`, `exists`, `exists_one`, `filter`, `map` or `in`: an index
     (`outputs.plan.map(i, i.status)[0]`), `join`, `+` or `==`; and, inside a condition over a

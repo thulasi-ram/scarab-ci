@@ -604,6 +604,56 @@ fn a_filter_on_a_run_value_that_keeps_no_leg_neither_approves_nor_skips() {
     }
 }
 
+/// A coordinate compared with a value that is not a literal, an input or
+/// another Step's Result, in `all`, `exists`, `exists_one` or `map` over
+/// the legs, is refused in `approve_when` and `skip_when`: when the value
+/// matches no leg, `all` holds whatever the legs did. Inside `filter(...)`
+/// it compiles, and the Run decides a filter that keeps no leg.
+#[test]
+fn a_coordinate_compared_with_a_run_value_outside_a_filter_is_refused() {
+    let pipeline = |condition: &str| {
+        format!(
+            "interface:\n  inputs:\n    - {{ name: phase, type: string }}\n{}",
+            plan_then(&format!(
+                "{{ id: choose, image: busybox, results: [phase] }}\n  \
+                 - {{ id: approve, needs: [plan, choose], gate: {{ kind: manual, approve_when: \"{condition}\" }} }}\n  \
+                 - {{ id: apply, needs: [plan, choose], image: busybox, skip_when: \"{condition}\" }}"
+            ))
+        )
+    };
+    for value in ["inputs.phase", "outputs.choose.phase"] {
+        for form in [
+            "outputs.plan.all(i, i.matrix.phase != VALUE || i.results.changes == 0)",
+            "!outputs.plan.exists(i, i.matrix.phase == VALUE && i.results.changes != 0)",
+            "outputs.plan.exists_one(i, VALUE == i.matrix.phase)",
+            "size(outputs.plan.map(i, i.matrix.phase in [VALUE, 'base'])) > 0",
+        ] {
+            let condition = form.replace("VALUE", value);
+            let e = errors(&pipeline(&condition));
+            for step in ["approve", "apply"] {
+                let want = format!(
+                    "step `{step}`: compares `i.matrix.phase` of `outputs.plan` with a value \
+                     that is not a literal, outside a `filter`; compare a matrix coordinate \
+                     with a non-literal value inside `filter(...)`; a leg it drops is then not \
+                     counted"
+                );
+                assert!(e.contains(&want), "{condition}: {e:?}");
+            }
+        }
+        // The same inside `filter(...)` compiles.
+        compile(&pipeline(&format!(
+            "outputs.plan.filter(i, i.matrix.phase == {value}).all(i, i.results.changes == 0)"
+        )));
+    }
+    // A literal, or another leg's coordinate, compiles as before.
+    compile(&pipeline(
+        "outputs.plan.all(i, i.matrix.phase != 'app' || i.results.changes == 0)",
+    ));
+    compile(&pipeline(
+        "outputs.plan.all(i, outputs.plan.exists(j, j.matrix.phase == i.matrix.phase))",
+    ));
+}
+
 /// A `with:` template reads a matrix need as the list of its legs too, so a
 /// field of it is refused.
 #[test]
