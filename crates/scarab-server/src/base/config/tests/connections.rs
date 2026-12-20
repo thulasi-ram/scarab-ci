@@ -643,6 +643,17 @@ fn a_misplaced_value_is_not_repeated_in_the_refusal() {
              base_url: https://git.example.com\n    credential: { env: tok-9a1f }\n",
             "credential env var is not set",
         ),
+        (
+            // A token written where the credential mapping belongs.
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: tok-9a1f\n",
+            "invalid type: string (value not shown), expected",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { file: tok-9a1f }\n",
+            "cannot read credential file:",
+        ),
     ] {
         let err = connections_from_env(&move |k: &str| match k {
             "SCARAB_CONNECTIONS" => Some(block.to_string()),

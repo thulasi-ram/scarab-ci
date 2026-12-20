@@ -4,7 +4,9 @@
 
 use serde::Deserialize;
 
-use crate::base::config::error::{env_var_name_shown, yaml_kind, ConfigError};
+use crate::base::config::error::{
+    env_var_name_shown, path_shown, serde_message_without_values, yaml_kind, ConfigError,
+};
 use crate::base::config::Redacted;
 
 /// One declaratively-provisioned forge connection (ADR-0060 part D): the
@@ -153,8 +155,12 @@ pub fn connections_from_env(
             yaml_kind(&shape)
         )));
     }
-    let doc: RawConnectionsDoc = serde_yaml::from_str(&raw)
-        .map_err(|e| ConfigError::InvalidConnections(format!("{source}: {e}")))?;
+    let doc: RawConnectionsDoc = serde_yaml::from_str(&raw).map_err(|e| {
+        ConfigError::InvalidConnections(format!(
+            "{source}: {}",
+            serde_message_without_values(&e.to_string())
+        ))
+    })?;
 
     let mut out: Vec<ConnectionSpec> = Vec::with_capacity(doc.connections.len());
     for raw_conn in doc.connections {
@@ -249,11 +255,15 @@ fn resolve_connection(
         (None, Some(path), _) => {
             let path = path.trim().to_string();
             let material = std::fs::read_to_string(&path).map_err(|e| {
-                format!("connection `{id}`: cannot read credential file {path}: {e}")
+                format!(
+                    "connection `{id}`: cannot read credential file{}: {e}",
+                    path_shown(&path)
+                )
             })?;
             if material.trim().is_empty() {
                 return Err(format!(
-                    "connection `{id}`: credential file {path} is empty"
+                    "connection `{id}`: credential file{} is empty",
+                    path_shown(&path)
                 ));
             }
             (
