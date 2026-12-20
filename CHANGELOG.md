@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-20
+
 ### Breaking changes
 
 - Upgrade every server replica before a Pipeline compiles at IR version 7. A Pipeline compiles at
@@ -83,6 +85,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - Upgrade every server replica before a Pipeline compiles at IR version 9. A Pipeline compiles at
   IR version 9 when an `invoke: { plugin: …, connections: … }` names a connection. A server before
   this one refuses to advance such a Run: its gates wait.
+- Migration 0147 adds `connection` to the broker journal, and 0152 keys link bindings and last
+  base URLs by connection; every row that existed gets `default`.
 - This release adds migrations 0150 (a plugin connection can be suspended), 0151 (each plugin
   gate's chosen connections, `step_runs.gate_connections`) and 0152 (link bindings keyed by
   connection). 0152 moves the link bindings' key, so an older server still running fails every
@@ -94,6 +98,11 @@ release.yml uses that version's section as the GitHub Release text. See
   a connection other than `default`; after it, do not rerun an ended Run whose plugin gate chose
   one, since its plugin would then call `default`. `0150_revert.sql` refuses while a connection
   is suspended.
+- Plugins need these versions for the features above. Named connections in Argo CD need
+  plugin-argocd 0.3.0 or later. The MCP plugin's `trigger_run` reuse of a Run's file needs the
+  plugin manifest that adds `repo.read` and `run.read`; an org admin upgrades the installation
+  (**Upgrade**, with a passkey) before agents use it. A plugin that read the old `whoami` keeps
+  working: `connections` is a new field beside the old ones.
 - The plugin broker's `whoami` reads the database now. Each call spends one request of the
   installation's per-minute broker budget (429 once it is spent), and it answers 503 when the
   database does not answer.
@@ -264,12 +273,11 @@ release.yml uses that version's section as the GitHub Release text. See
   expires_at}`. A person who can write in the Project may upload, from the web UI or with an API
   token; an app (an OAuth token or a Plugin) may not. One upload holds at most
   `scarab.fileParams.maxBytes` (`SCARAB_FILE_PARAM_MAX_BYTES`), which can only lower the 10 MiB
-  ceiling. Each replica handles 1 upload or file dispatch at a time per person and 4 in all; a body must arrive
-  within 2 minutes, with no gap over 30 seconds. A person holds at most 16 unused uploads, 64 MiB
+  ceiling. Each replica handles 1 upload or file dispatch at a time per person and 4 in all; a
+  body must arrive within 2 minutes, with no gap over 30 seconds. A person holds at most 16 unused uploads, 64 MiB
   in all, and the server deletes an unused one after 24 hours. A dispatch takes an upload for a
   `type: file` input (above). See
   [Uploads](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#uploads).
-
 - **A matrix need reads as a list in a Pipeline file.** `outputs.<id>` of a matrix step a step
   needs is the list of its instances in expansion order, each `{matrix, results, status}`, in
   every template and condition (`env`, `command`, `approve_when`, `skip_when`), as in a library.
@@ -5051,7 +5059,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.3...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.3...v0.24.0
 [0.23.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.2...v0.23.3
 [0.23.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.0...v0.23.1
