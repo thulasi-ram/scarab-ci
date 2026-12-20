@@ -85,7 +85,7 @@ fn several_login_providers_and_what_refuses_boot() {
     for (env, needle) in [
         (BARE_EMAIL_TWO_PROVIDERS, "bare email"),
         (TWO_UNQUALIFIED, "both unqualified_ids"),
-        (ONE_FORGE_TWICE, "both claim forge_url"),
+        (ONE_FORGE_TWICE, "both claim the same forge_url"),
         (DUP_ID, "configured twice"),
         (BAD_ID, "provider 1: `id` must be lowercase"),
     ] {
