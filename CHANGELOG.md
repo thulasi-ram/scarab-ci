@@ -234,6 +234,14 @@ release.yml uses that version's section as the GitHub Release text. See
   shows a long value a gate's condition read on several lines, in a box that scrolls. A Run
   stored before keeps the reading it was compiled with. See
   [Reading every instance](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#reading-every-instance).
+- **The plugin page manages named connections.** Its Connections section shows a table per
+  slot and a row per connection, with its destination, credential, last call, open waits,
+  suspended state and its per-connection links, and adds, rebinds, suspends, resumes and removes
+  connections in dialogs. A removal refused by open waits lists them. The last call links to the
+  broker journal filtered to that connection, and the journal gains a Connection column and
+  filter. The uninstall confirmation lists the open waits and the connection each chose, and the
+  upgrade review lists the connections it deletes. See
+  [Several connections in one slot](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot).
 
 ### Bug Fixes
 
