@@ -1307,10 +1307,9 @@ impl Executor for SecretInjectingExecutor {
         gate: &scarab_engine::StepRun,
     ) -> Result<Option<String>, ExecError> {
         if let Some(plugins) = self.plugins.as_deref() {
-            let refusal =
-                crate::launch::connections::unbound_choice(self.db.as_ref(), plugins, gate)
-                    .await
-                    .map_err(ExecError::Other)?;
+            let refusal = crate::plugin::store::unbound_choice(self.db.as_ref(), plugins, gate)
+                .await
+                .map_err(ExecError::Other)?;
             if refusal.is_some() {
                 return Ok(refusal);
             }
