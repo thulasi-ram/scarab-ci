@@ -345,14 +345,15 @@ mod tests {
             "  \n\n",
             "# only a comment\n",
             "\u{feff}# c\n  # d\n",
-            "# c\r# d\r",
+            "# c\r\n# d\r\n",
             "...\n",
         ] {
             let e = from_str::<Doc>(text).unwrap_err();
             assert_eq!(e.to_string(), "the YAML holds no document", "{text:?}");
         }
-        // Lone CR line ends: the comment ends at the CR.
-        let doc: Doc = from_str("# c\rname: a\r").unwrap();
+        // CRLF line ends: the comment ends at the CRLF. (A lone CR is refused;
+        // see `a_lone_carriage_return_is_refused_and_crlf_is_not`.)
+        let doc: Doc = from_str("# c\r\nname: a\r\n").unwrap();
         assert_eq!(doc.name, "a");
     }
 
