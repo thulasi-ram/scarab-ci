@@ -336,3 +336,34 @@ pub enum ConfigError {
     )]
     InvalidOAuthServer(String),
 }
+
+/// What a YAML value is, in words, without its content: for a boot error
+/// that must not repeat a value that may be a secret.
+pub(crate) fn yaml_kind(value: &serde_yaml::Value) -> &'static str {
+    match value {
+        serde_yaml::Value::Null => "empty",
+        serde_yaml::Value::Bool(_) => "true or false",
+        serde_yaml::Value::Number(_) => "a number",
+        serde_yaml::Value::String(_) => "a string",
+        serde_yaml::Value::Sequence(_) => "a list",
+        serde_yaml::Value::Mapping(_) => "a mapping",
+        serde_yaml::Value::Tagged(_) => "a tagged value",
+    }
+}
+
+/// `name` in backticks when it reads like an environment variable name
+/// (`[A-Z_][A-Z0-9_]*`), otherwise nothing. A field that should name a
+/// variable sometimes gets the secret pasted into it, and a boot error goes
+/// to the Pod log.
+pub(crate) fn env_var_name_shown(name: &str) -> String {
+    let mut chars = name.chars();
+    let looks_like_a_name = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if looks_like_a_name {
+        format!(" `{name}`")
+    } else {
+        String::new()
+    }
+}

@@ -627,3 +627,33 @@ connections:
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// CodeQL #275 follow-up: a boot error goes to the Pod log, so a block quoted
+/// by mistake (one YAML string) and a token pasted where the credential's
+/// variable name belongs are refused without repeating them.
+#[test]
+fn a_misplaced_value_is_not_repeated_in_the_refusal() {
+    for (block, expect) in [
+        (
+            "\"connections: [{id: c, kind: forgejo, credential: {env: tok-9a1f}}]\"",
+            "want a mapping with a `connections:` list, found a string",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { env: tok-9a1f }\n",
+            "credential env var is not set",
+        ),
+    ] {
+        let err = connections_from_env(&move |k: &str| match k {
+            "SCARAB_CONNECTIONS" => Some(block.to_string()),
+            _ => None,
+        })
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(expect), "want {expect:?} in: {msg}");
+        assert!(
+            !msg.contains("tok-9a1f"),
+            "the refusal repeats a value: {msg}"
+        );
+    }
+}

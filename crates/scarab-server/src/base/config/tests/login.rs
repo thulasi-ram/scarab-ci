@@ -87,7 +87,7 @@ fn several_login_providers_and_what_refuses_boot() {
         (TWO_UNQUALIFIED, "both unqualified_ids"),
         (ONE_FORGE_TWICE, "both claim forge_url"),
         (DUP_ID, "configured twice"),
-        (BAD_ID, "provider id `Git:Hub`"),
+        (BAD_ID, "provider 1: `id` must be lowercase"),
     ] {
         let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(env))
             .unwrap_err()
@@ -103,7 +103,7 @@ fn several_login_providers_and_what_refuses_boot() {
 #[test]
 fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
     const SECRET: &str = "sekret-6f1c";
-    let cases: [(String, &str); 5] = [
+    let cases: [(String, &str); 6] = [
         (
             format!(
                 r#""[{{\"id\":\"okta\",\"client_id\":\"o\",\"client_secret\":\"{SECRET}\"}}]""#
@@ -124,13 +124,20 @@ fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
             format!(
                 r#"[{{"id":"okta","client_id":"o","client_secret":"x","authorize_url":"u","token_url":"u","userinfo_url":"u","{SECRET}":"x"}}]"#
             ),
-            "provider 1 has an unknown field",
+            "provider 1 has a field that is not one of id, name,",
         ),
         (
             format!(
                 r#"[{{"id":"okta","client_secret":"{SECRET}","authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
             ),
             "provider 1 is missing field `client_id`",
+        ),
+        (
+            // The secret pasted where the variable's name belongs.
+            format!(
+                r#"[{{"id":"okta","client_id":"o","client_secret_env":"{SECRET}","authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+            ),
+            "client_secret_env names a variable that is unset",
         ),
     ];
     for (value, needle) in cases {
@@ -143,6 +150,19 @@ fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
         assert!(err.contains(needle), "want `{needle}` in: {err}");
         assert!(!err.contains(SECRET), "the error repeats a value: {err}");
     }
+
+    // serde_yaml still decides what is accepted: an unquoted number in a
+    // string field (Helm's `toJson` of a numeric client id) boots as before.
+    const NUMERIC_CLIENT_ID: &[(&str, &str)] = &[(
+        "SCARAB_OAUTH_PROVIDERS",
+        r#"[{"id":"okta","client_id":12345,"client_secret":"y","authorize_url":"u","token_url":"u","userinfo_url":"u"}]"#,
+    )];
+    let cfg = Config::resolve_from(
+        &cli(Some("postgres://l/scarab")),
+        dev_env(NUMERIC_CLIENT_ID),
+    )
+    .unwrap();
+    assert_eq!(cfg.oauth[0].client_id, "12345");
 }
 
 /// Issue 308: `login: false` makes a provider link-only. Default `true`, so
