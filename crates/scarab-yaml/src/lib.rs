@@ -10,9 +10,11 @@
 //! - merge keys (`<<: *base`) are refused;
 //! - `!!binary` on a string field keeps the text instead of decoding it;
 //! - mappings and sequences nest at most [`MAX_DEPTH`] levels, and aliases
-//!   are limited by serde-saphyr's alias-to-anchor ratio, so a small file
-//!   cannot expand into gigabytes;
-//! - a text with no document (empty, blank or comments only) is refused;
+//!   are limited by serde-saphyr's alias-to-anchor ratio and by a budget of
+//!   four times the text for the strings they repeat, so a small file cannot
+//!   expand into gigabytes;
+//! - a text with no document (empty, blank or comments only), and text
+//!   after a `...` document end, are refused;
 //! - a raw control character, other than tab, line feed and carriage
 //!   return, and U+FFFE and U+FFFF are refused, as libyaml refused them.
 //!
