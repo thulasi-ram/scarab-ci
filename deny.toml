@@ -1,0 +1,49 @@
+# cargo-deny policy, run by `just check sec` (scripts/sec/scan.sh) and the
+# `security` workflow. https://embarkstudios.github.io/cargo-deny/
+#
+# Three checks (`cargo deny check advisories licenses sources`):
+#   advisories  every crate in Cargo.lock against the RustSec advisory database
+#   licenses    every dependency's license is on the allow list below
+#   sources     crates come from crates.io only; no git or other registries
+# `bans` (duplicate versions, wildcards) is not run: it is not a security check.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# Unmaintained crates are reported only when a workspace crate depends on one
+# directly; a transitive one is for its parent crate to replace.
+unmaintained = "workspace"
+yanked = "warn"
+# To accept an advisory, add its id with the reason and the date it is reviewed
+# again, e.g. { id = "RUSTSEC-2026-0000", reason = "...; review 2027-03-01" }.
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# Scarab is AGPL-3.0-only. These licenses all allow use in an AGPL program.
+allow = [
+    "AGPL-3.0-only",
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "BSL-1.0",
+    "Unlicense",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "BlueOak-1.0.0",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

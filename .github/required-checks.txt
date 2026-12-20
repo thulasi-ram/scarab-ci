@@ -37,6 +37,13 @@
 # is what keeps a labelled PR red here.
 required         ci/changes             # the path-filter decision itself
 
+# Security scanners (`just check sec`, docs/security-scanning.md). Runs on every
+# PR. Fails only on a secret in the PR's commits, a license or crate source
+# outside deny.toml, or a broken scanner; other findings are reported in the
+# `security-report` artifact and the Security tab. CodeQL (`security/codeql`)
+# is not listed: its alerts go to code scanning, which marks the ones a PR adds.
+required         security/scan          # opengrep, betterleaks, cargo-deny, trivy, zizmor
+
 # Path-filtered by `changes` since git-bug 6729fc2 — a UI-only PR correctly
 # skips the Rust tier, a Rust-only PR correctly skips the UI tier, and a
 # Rust-or-UI PR always runs the contract gate. On a push to MAIN nothing is
