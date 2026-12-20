@@ -41,6 +41,9 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
 
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
+
 env:
   REGISTRY: ghcr.io
 

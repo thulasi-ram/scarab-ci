@@ -28,6 +28,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
+
 # One run per ref; a newer push cancels the one in flight. A run started by a
 # change to any label but ci:skip and ci:full gets a group of its own, so it
 # cannot cancel a real run.

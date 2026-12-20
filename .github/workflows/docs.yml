@@ -27,8 +27,8 @@ on:
         description: Release tag to (re)publish, e.g. v0.2.0. Only stable tags publish.
         required: true
 
-permissions:
-  contents: read
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
 
 # One in-flight publish at a time — runs push to the same gh-pages branch —
 # and never cancel one midway.

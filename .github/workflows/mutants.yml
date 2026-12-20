@@ -23,13 +23,15 @@ on:
         required: false
         default: ""
 
-permissions:
-  contents: read
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
 
 jobs:
   mutants:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: read # check out the repository
     strategy:
       fail-fast: false
       matrix:

@@ -58,6 +58,9 @@ on:
     - cron: "23 6 * * *"
   workflow_dispatch:
 
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
+
 # One at a time, and never cancel a running one: the point is that the run
 # actually happens, not that the newest one wins.
 concurrency:

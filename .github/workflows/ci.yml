@@ -16,6 +16,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
+
 # A newer run on the same ref cancels the one in flight, so adding ci:skip also
 # stops a run already in progress. A run started by another label's change gets
 # a group of its own and cancels nothing.
@@ -156,6 +159,8 @@ jobs:
   test-and-coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read # check out the repository
     needs: changes
     if: needs.changes.outputs.test_and_coverage == 'true'
     services:
@@ -265,6 +270,8 @@ jobs:
   ui-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     steps:
@@ -290,6 +297,8 @@ jobs:
   ui-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read # check out the repository
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     continue-on-error: true
@@ -312,6 +321,8 @@ jobs:
   openapi-drift:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read # check out the repository
     needs: changes
     if: needs.changes.outputs.contracts == 'true'
     steps:
@@ -359,6 +370,8 @@ jobs:
   docs-build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
     needs: changes
     if: needs.changes.outputs.docs_build == 'true'
     steps:
@@ -390,6 +403,8 @@ jobs:
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read # check out the repository
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Name the tested tree
