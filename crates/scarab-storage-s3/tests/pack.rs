@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use scarab_storage::StorageError;
-use scarab_storage_s3::pack::{PackMember, PackMemberKind, PACK_TRAILER_BYTES};
+use scarab_storage_s3::pack::{PackMember, PackMemberKind, PACK_PART_BYTES, PACK_TRAILER_BYTES};
 use scarab_storage_s3::S3Storage;
 
 static N: AtomicU32 = AtomicU32::new(0);
@@ -72,6 +72,48 @@ async fn members_range_read_back_exactly_and_the_footer_is_the_index() {
     assert_eq!(finished.members[2].kind, PackMemberKind::Tree);
 
     // The bucket alone rebuilds the index: footer == the finished members.
+    let index: Vec<PackMember> = store.pack_index(&finished.key).await.expect("pack index");
+    assert_eq!(index, finished.members);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Members that cross part boundaries range back exactly. `append` copies a
+/// member into the part buffer one part at a time and ships each full part
+/// as it fills, so a member larger than a part, starting mid-part, is cut
+/// across three parts here.
+///
+/// Mutations killed: dropping the tail of a member after its last full
+/// part; copying the same slice twice when a part fills; recording an
+/// offset after the copy.
+#[tokio::test]
+async fn members_across_part_boundaries_range_read_back_exactly() {
+    let dir = temp_dir();
+    let store = S3Storage::local(&dir).expect("local store");
+
+    let head = b"starts the first part".to_vec();
+    let big: Vec<u8> = (0..PACK_PART_BYTES * 2 + PACK_PART_BYTES / 2)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let tail = b"after the big one".to_vec();
+
+    let mut w = store.open_pack("packs/f2/000001.pack").await.expect("open");
+    for data in [&head, &big, &tail] {
+        w.append(PackMemberKind::Blob, tagged(data), data)
+            .await
+            .expect("append");
+    }
+    let finished = w.finish().await.expect("finish");
+
+    assert_eq!(finished.members[1].offset, head.len() as u64);
+    assert_eq!(finished.members[2].offset, (head.len() + big.len()) as u64);
+    for (member, data) in finished.members.iter().zip([&head, &big, &tail]) {
+        let got = store
+            .get_range(&finished.key, member.offset, member.len)
+            .await
+            .expect("ranged read");
+        assert!(got == **data, "member {} bytes differ", member.address);
+    }
     let index: Vec<PackMember> = store.pack_index(&finished.key).await.expect("pack index");
     assert_eq!(index, finished.members);
 
