@@ -20,6 +20,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Security
 
+- A Data Depot tree upload (`PUT /v1/cas/trees/{hash}`) is refused over 64 MiB, and a
+  `POST /v1/cas/have` over 2 MiB. Both shared the 2 GiB blob limit, so anyone holding a Depot
+  token could make a replica hold several GiB in memory with one request.
 - When `SCARAB_OAUTH_PROVIDERS` does not parse, the boot error names the provider, the field and
   the line, and no longer repeats the value. A list quoted by mistake used to come back whole in
   the Pod log, with any inline `client_secret` in it.

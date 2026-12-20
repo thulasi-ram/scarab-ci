@@ -194,6 +194,22 @@ const BLOB_AUTHZ_WARN_SAMPLE: u64 = 100;
 /// ADR-0029): the service must be able to hold one blob, not one workspace.
 const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
+/// Ceiling on a tree body (`PUT /v1/cas/trees/{hash}`, CodeQL #263). A tree
+/// is one directory level, so the largest legitimate body is the largest
+/// directory: one canonical JSON entry per name, about 130 bytes plus the
+/// name (a `sha256:` address, mode and mtime). 64 MiB holds about 450,000
+/// entries with 20-byte names, or about 170,000 with 255-byte names, the
+/// longest a Linux file name can be. The handler holds about three copies of
+/// the body (the bytes, the parsed entries and the re-serialised form it
+/// compares), so sharing the 2 GiB blob limit let any token holder make a
+/// replica allocate several GiB per request.
+const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Ceiling on a `POST /v1/cas/have` body. [`HAVE_MAX_HASHES`] addresses of
+/// at most 71 bytes (`sha256:` and 64 hex digits) plus quotes and commas
+/// come to about 740 KB; 2 MiB leaves room for whitespace.
+const MAX_HAVE_BYTES: usize = 2 * 1024 * 1024;
+
 /// Warm-volume reads that failed with something other than "not there".
 ///
 /// Broken out from every other counter because it is the one that says *the
@@ -818,16 +834,27 @@ fn open_state(
 
 fn build_router(state: WorkspaceState) -> Router {
     let cas = Router::new()
+        // A blob body is a whole file (ADR-0029), so the default 2 MB limit is
+        // far too small; the warm volume is the real bound. Trees and `/have`
+        // get their own, much smaller limits: see their constants.
         .route(
             "/v1/cas/blobs/{hash}",
-            get(get_blob).head(head_blob).put(put_blob),
+            get(get_blob)
+                .head(head_blob)
+                .put(put_blob)
+                .layer(DefaultBodyLimit::max(MAX_BLOB_BYTES)),
         )
-        .route("/v1/cas/trees/{hash}", get(get_tree).put(put_tree))
+        .route(
+            "/v1/cas/trees/{hash}",
+            get(get_tree)
+                .put(put_tree)
+                .layer(DefaultBodyLimit::max(MAX_TREE_BYTES)),
+        )
         .route("/v1/cas/trees/{hash}/flat", get(get_flat))
-        .route("/v1/cas/have", post(have))
-        // A blob body is a whole file (ADR-0029), so the default 2 MB limit is
-        // far too small; the warm volume is the real bound.
-        .layer(DefaultBodyLimit::max(MAX_BLOB_BYTES));
+        .route(
+            "/v1/cas/have",
+            post(have).layer(DefaultBodyLimit::max(MAX_HAVE_BYTES)),
+        );
 
     // The drain rendezvous (git-bug `212bb13`): the in-Pod drain POSTs its record
     // with its own fence-claimed token, the control plane GETs it with Browse.
