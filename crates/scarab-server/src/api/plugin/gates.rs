@@ -19,10 +19,11 @@
 //! Everything else is refused: another org's Run or gate list (404), a gate
 //! of another kind, a manual gate among them (404, the same answer as no
 //! gate), a gate another installation releases (404), a wait that passed its
-//! expiry (409), and a pass while a connection the wait chose is suspended
-//! (409 `connection_suspended`; a fail still goes through). A plugin never approves a manual gate: the approve route
-//! takes a person's session only. This is a machine path, like an external
-//! gate's token: no step-up.
+//! expiry (409), and a pass while a connection the wait chose is unbound
+//! (409 `connection_unbound`) or suspended (409 `connection_suspended`); a
+//! fail still goes through. A plugin never approves a manual gate: the
+//! approve route takes a person's session only. This is a machine path, like
+//! an external gate's token: no step-up.
 //!
 //! The installation, and so the org, comes only from the token's
 //! ServiceAccount, mapped by id and read from the store on every request
@@ -43,6 +44,7 @@ use crate::base::error::ApiError;
 use crate::govern::gate_release::GateRelease;
 use crate::plugin::gates::api_token_installation;
 use crate::plugin::state::PluginState;
+use crate::plugin::store::InstalledConnections;
 
 /// The page size of the pending-gates query when none is asked for, and the
 /// most it returns.
@@ -323,8 +325,9 @@ pub(crate) async fn release(
         release.environment?;
         // ADR-0076 §6: never one inlined from a yanked library version.
         release.step?;
-        // ADR 0097 §7: never while a connection the wait chose is suspended.
-        refuse_if_a_chosen_connection_is_suspended(st, &installation, &run, &step).await?;
+        // ADR 0097 §7: never while a connection the wait chose is unbound or
+        // suspended.
+        refuse_if_a_chosen_connection_is_unavailable(st, &installation, &run, &step).await?;
     }
     let resolved = scarab_engine::resolve_plugin_gate(
         st.db.as_ref(),
@@ -356,13 +359,18 @@ pub(crate) async fn release(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// Refuse a pass (409 `connection_suspended`) while a connection the wait
-/// of gate `step` chose is suspended: its stored choice in each slot of the
+/// Refuse a pass while a connection the wait of gate `step` chose is not
+/// bound in its slot (409 `connection_unbound`) or is suspended (409
+/// `connection_suspended`). The choice is the stored one in each slot of the
 /// manifest, `default` where it holds none, as the admin's open waits read
-/// it. The wait stays open: it can pass after a resume, or expire. A fail
-/// verdict is not checked, since it only stops the Run (flow audit 0.24.0
-/// L1).
-async fn refuse_if_a_chosen_connection_is_suspended(
+/// it. The wait stays open: it can pass after the connection is bound again
+/// or resumed, or expire. A fail verdict is not checked, since it only stops
+/// the Run (flow audit 0.24.0 L1).
+///
+/// An unbind is refused while an open wait chose the name, but the
+/// scheduler opens a wait before it checks the choice is still bound, so an
+/// unbind can commit in between (flow audit 0.25.0 L2).
+async fn refuse_if_a_chosen_connection_is_unavailable(
     st: &PluginState,
     installation: &PluginInstallation,
     run: &RunId,
@@ -374,6 +382,19 @@ async fn refuse_if_a_chosen_connection_is_suspended(
         .gate_connections(run, step)
         .await
         .map_err(ApiError::Db)?;
+    let installed = InstalledConnections::of(store, installation.clone())
+        .await
+        .map_err(crate::plugin::store::plugin_store_api_error)?;
+    if let Some((slot, name)) = installed.unserved(stored.as_ref()) {
+        return Err(ApiError::Coded {
+            status: StatusCode::CONFLICT,
+            code: "connection_unbound",
+            message: format!(
+                "connection `{name}` of slot `{slot}`, which this wait chose, is not bound; \
+                 the gate passes only after an admin binds it again"
+            ),
+        });
+    }
     let chosen = scarab_plugin::chosen_connections(&installation.manifest, stored.as_ref());
     for (slot, name) in &chosen {
         let connection = store

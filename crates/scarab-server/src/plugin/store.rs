@@ -65,18 +65,25 @@ impl InstalledConnections {
         else {
             return Ok(None);
         };
-        let mut bound: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for c in store
-            .connections(&installation.id)
+        Self::of(store, installation)
             .await
-            .map_err(|e| format!("plugin store: {e}"))?
-        {
+            .map(Some)
+            .map_err(|e| format!("plugin store: {e}"))
+    }
+
+    /// `installation` and the connections it holds now.
+    pub(crate) async fn of(
+        store: &dyn PluginStore,
+        installation: PluginInstallation,
+    ) -> Result<Self, PluginStoreError> {
+        let mut bound: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for c in store.connections(&installation.id).await? {
             bound.entry(c.slot).or_default().insert(c.name);
         }
-        Ok(Some(Self {
+        Ok(Self {
             installation,
             bound,
-        }))
+        })
     }
 
     /// The installation's name.
