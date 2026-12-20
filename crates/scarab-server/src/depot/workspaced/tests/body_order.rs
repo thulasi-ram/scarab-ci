@@ -186,12 +186,13 @@ async fn a_blob_put_without_a_length_answers_411() {
         &workspace_token::browse_claims(i64::MAX / 2),
     );
 
-    let polled = Arc::new(AtomicBool::new(false));
     let request = axum::http::Request::builder()
         .method("PUT")
         .uri(format!("/v1/cas/blobs/{}", hash_hex(b"{}")))
         .header(WORKSPACE_TOKEN_HEADER, token)
-        .body(watched_body(&polled))
+        .body(Body::from_stream(futures::stream::once(async {
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"{}"))
+        })))
         .expect("request");
     let response = build_router(state.clone())
         .oneshot(request)
