@@ -80,14 +80,14 @@ fn enter_tier() {
     }
 }
 
-/// Install `ring` as the process-level rustls CryptoProvider. This crate's
-/// graph links more than one provider (`ring` and `aws-lc-rs`), so rustls
-/// 0.23 refuses to auto-select and panics at the first TLS handshake — the
-/// kube client dialing the API server. Same call as `scarab-server`'s
+/// Install `aws-lc-rs` as the process-level rustls CryptoProvider. If a graph
+/// links more than one provider, rustls 0.23 refuses to auto-select and
+/// panics at the first TLS handshake — the kube client dialing the API
+/// server. Same call as `scarab-server`'s
 /// `main.rs`; the `Err` (a provider is already installed, by an earlier test
 /// in this process) is ignored.
 fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// A client for the kind cluster the tier was pointed at — and only that.

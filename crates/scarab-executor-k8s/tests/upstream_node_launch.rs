@@ -90,7 +90,7 @@ async fn fake_api(list_fails: bool, listed: Vec<Value>) -> (String, Arc<Fake>) {
 }
 
 fn executor(url: &str) -> K8sExecutor {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config = kube::Config::new(url.parse().unwrap());
     let client = kube::Client::try_from(config).expect("kube client");
     K8sExecutor::with_client(NS, client)

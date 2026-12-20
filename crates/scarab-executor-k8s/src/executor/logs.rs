@@ -212,7 +212,7 @@ mod tests {
     async fn fake_log_api(pod: String, uids: &'static [&'static str]) -> kube::Config {
         use axum::http::Uri;
         use futures::StreamExt as _;
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app = axum::Router::new().fallback(move |uri: Uri| {
             let gets = gets.clone();

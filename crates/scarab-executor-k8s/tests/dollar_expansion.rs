@@ -108,7 +108,7 @@ fn curl_spec() -> StepSpec {
 async fn a_param_naming_a_secret_reaches_the_pod_escaped() {
     // kube's client config builds a rustls connector even for plain http, and
     // this test graph links more than one CryptoProvider (git-bug 2852828).
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (url, created) = fake_api().await;
     let config = kube::Config::new(url.parse().unwrap());
     let client = kube::Client::try_from(config).expect("kube client");
