@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1797774468,"nonce":"/UnL4Z7Yp75MSKI69lsaRk/A4y8=","message":"Done: commit afa512596 (PR #300, released in v0.19.0). Closed in the 2026-12-20 ticket sweep.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1797774468,"nonce":"s+qqso+5GQiFo8vjqcAvcKDAtuU=","status":2}]}
