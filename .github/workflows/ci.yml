@@ -89,7 +89,7 @@ jobs:
       contracts: ${{ (github.event_name != 'pull_request' && steps.validated.outputs.hit != 'true') || contains(github.event.pull_request.labels.*.name, 'ci:full') || steps.filter.outputs.contracts == 'true' }}
       docs_build: ${{ (github.event_name != 'pull_request' && steps.validated.outputs.hit != 'true') || contains(github.event.pull_request.labels.*.name, 'ci:full') || steps.filter.outputs.docs_site == 'true' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Non-PR only: has a passing PR run already validated this exact tree?
@@ -126,7 +126,7 @@ jobs:
       # no history. On a push we do not filter at all (see above), so there is
       # nothing here to compute against `github.event.before` — which is also
       # what keeps this correct on a force-push or a multi-commit merge.
-      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         if: github.event_name == 'pull_request'
         with:
@@ -208,7 +208,7 @@ jobs:
             sudo docker system prune -af >/dev/null 2>&1 || true
           fi
           df -h /
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # MinIO is a plain step, not a `services:` container: GitHub's service
@@ -233,7 +233,7 @@ jobs:
           AWS_ACCESS_KEY_ID=scarab AWS_SECRET_ACCESS_KEY=scarabsecret \
             aws --endpoint-url http://127.0.0.1:9000 --region us-east-1 \
             s3 mb s3://scarab-test
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-11-15
         with:
           toolchain: stable
           components: llvm-tools-preview
@@ -279,10 +279,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -309,10 +309,10 @@ jobs:
     if: needs.changes.outputs.ui == 'true'
     continue-on-error: true
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -334,10 +334,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.contracts == 'true'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-11-15
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -356,7 +356,7 @@ jobs:
             echo '::error::openapi.json is stale — run: cargo run -p scarab-server -- --emit-openapi openapi.json'
             exit 1
           }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Regenerate the UI client
@@ -385,10 +385,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_build == 'true'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24 # as docs.yml
           cache: npm
@@ -418,7 +418,7 @@ jobs:
     permissions:
       contents: read # check out the repository
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Name the tested tree
