@@ -73,11 +73,14 @@ jobs:
         run: echo "::notice::not publishing docs — $REASON"
 
       # No npm cache: this job publishes the site, and a cache entry written
-      # by another run would feed the build that gets published.
+      # by another run would feed the build that gets published. setup-node
+      # v5+ turns caching on by itself when package.json names a
+      # packageManager, so it is switched off here by name.
       - if: steps.plan.outputs.publish == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0 # zizmor: ignore[cache-poisoning] v4 caches only with cache:
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       - if: steps.plan.outputs.publish == 'true'
         working-directory: ui/scarab-docs-ui
