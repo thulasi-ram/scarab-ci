@@ -569,7 +569,8 @@ export function upgradeDrops(
     diff: { connections: DiffGroup; links: DiffGroup };
     manifest: { config_keys: readonly string[] };
     /** The connections the server says the upgrade deletes, `<slot>/<name>`:
-     *  when given, these are listed rather than the dropped slots. */
+     *  when given, they are counted here (the dialog lists them) rather
+     *  than read from the dropped slots. */
     deleted_connections?: readonly string[];
   },
   installed: {
@@ -583,8 +584,11 @@ export function upgradeDrops(
     .map((k) => `the value of config key ${k}`);
   const dropped = (removed: readonly string[], set: readonly string[] | null, say: (s: string) => string) =>
     set === null ? removed.map((s) => `${say(s)}, if set`) : removed.filter((s) => set.includes(s)).map(say);
+  const n = upgrade.deleted_connections?.length ?? 0;
   const connections = upgrade.deleted_connections
-    ? upgrade.deleted_connections.map((c) => `connection ${c.replace("/", " / ")} and its credential`)
+    ? n > 0
+      ? [n === 1 ? "1 connection and its credential" : `${n} connections and their credentials`]
+      : []
     : dropped(upgrade.diff.connections.removed, installed.boundConnections, (s) => `connection ${s} and its credential`);
   const links = dropped(upgrade.diff.links.removed, installed.setLinks, (s) => `the base URL of link ${s}`);
   return [...config, ...connections, ...links];

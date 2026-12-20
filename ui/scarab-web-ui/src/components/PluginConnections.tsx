@@ -50,7 +50,9 @@ import {
   linkCell,
   MAX_CONNECTIONS_PER_SLOT,
   perConnectionLinks,
+  openWaitRunHref,
   removeRefusedLine,
+  shortRunId,
   resumeWaitsLine,
   slotView,
   suspendWaitsLine,
@@ -1102,7 +1104,7 @@ function RemoveDialog(
                   <span>{r().waits ? removeRefusedLine(c().name, r().waits!.length, r().more) : r().message}</span>
                 </p>
                 <Show when={r().waits && r().waits!.length > 0}>
-                  <OpenWaitList waits={r().waits!} />
+                  <OpenWaitList org={props.org} waits={r().waits!} />
                 </Show>
               </div>
             )}
@@ -1257,15 +1259,30 @@ function LinkDialog(props: {
   );
 }
 
-/** Open waits, one line each: the Run, the gate step, the connection each
- *  slot chose (when `showChoices`), and how long it has waited. */
-export function OpenWaitList(props: { waits: readonly PluginOpenWait[]; showChoices?: boolean; truncated?: boolean }) {
+/** Open waits, one line each: the Run (a link to its page, with its
+ *  repository), the gate step, the connection each slot chose (when
+ *  `showChoices`), and how long it has waited. */
+export function OpenWaitList(props: {
+  org: string;
+  waits: readonly PluginOpenWait[];
+  showChoices?: boolean;
+  truncated?: boolean;
+}) {
   return (
     <ul class="pc-waits">
       <For each={props.waits}>
         {(w) => (
           <li>
-            <span class="mono">Run {w.run_id}</span>
+            <Show when={w.project} fallback={<span class="mono" title={w.run_id}>Run {shortRunId(w.run_id)}</span>}>
+              {(project) => (
+                <>
+                  <A class="mono" href={openWaitRunHref(props.org, project(), w.run_id)} title={w.run_id}>
+                    Run {shortRunId(w.run_id)}
+                  </A>
+                  <span class="subtle">{project()}</span>
+                </>
+              )}
+            </Show>
             <span class="mono">step {w.step}</span>
             <Show when={props.showChoices}>
               <For each={Object.entries(w.connections)}>

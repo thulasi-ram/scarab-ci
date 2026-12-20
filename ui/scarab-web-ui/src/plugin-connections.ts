@@ -82,6 +82,17 @@ export function waitsChoosing<W extends OpenWaitFields>(waits: readonly W[], slo
   return waits.filter((w) => (w.connections[slot] ?? DEFAULT_CONNECTION) === name);
 }
 
+/** The page of the Run an open wait belongs to. */
+export function openWaitRunHref(org: string, project: string, runId: string): string {
+  return `/${encodeURIComponent(org)}/${encodeURIComponent(project)}/runs/${encodeURIComponent(runId)}`;
+}
+
+/** The first 8 characters of a Run id, as a list shows it (the whole id is
+ *  its title). */
+export function shortRunId(runId: string): string {
+  return runId.slice(0, 8);
+}
+
 /** `<n> wait` / `<n> waits`; `<n> or more waits` when the list was cut
  *  short (`more`). */
 export function waitCount(n: number, more = false): string {

@@ -652,6 +652,17 @@ describe("the upgrade dialog", () => {
       "the base URL of link docs, if set",
       "the base URL of link status, if set",
     ]);
+    // The server's list of deleted connections is counted, not listed: the
+    // dialog lists them once, in its own box.
+    expect(
+      upgradeDrops(
+        { ...upgrade, deleted_connections: ["argocd/qa", "github/default"] },
+        { config: {}, boundConnections: null, setLinks: [] },
+      ),
+    ).toEqual(["2 connections and their credentials"]);
+    expect(
+      upgradeDrops({ ...upgrade, deleted_connections: [] }, { config: {}, boundConnections: null, setLinks: [] }),
+    ).toEqual([]);
     expect(upgradeKeepsLine([]).label).toBe("Kept");
     // Before the new manifest is read, nothing is claimed as kept that it
     // may delete.

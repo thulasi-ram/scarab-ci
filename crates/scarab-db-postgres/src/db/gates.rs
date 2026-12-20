@@ -247,7 +247,7 @@ impl GateStore for PostgresDb {
         };
         let rows = sqlx::query(&format!(
             "SELECT a.run_id, a.step_id, a.attempt_id, a.started_at, a.gate_inputs,
-                    s.gate_connections
+                    s.gate_connections, r.tenant_project
              FROM step_runs s
              JOIN runs r ON r.id = s.run_id
              JOIN attempts a ON a.run_id = s.run_id AND a.step_id = s.step_id
@@ -283,6 +283,7 @@ impl GateStore for PostgresDb {
                     .map(|Json(chosen)| chosen);
                 Ok(scarab_engine::PendingGateWait {
                     run,
+                    project: r.get::<Option<String>, _>("tenant_project"),
                     step,
                     attempt: AttemptId(r.get("attempt_id")),
                     started_at: Timestamp(r.get::<i64, _>("started_at")),

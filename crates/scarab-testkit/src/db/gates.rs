@@ -184,6 +184,7 @@ impl InMemoryState {
                 };
                 out.push(scarab_engine::PendingGateWait {
                     run: run.clone(),
+                    project: self.run_tenant.get(run).map(|(_, project)| project.clone()),
                     step: step.clone(),
                     attempt: a.id.clone(),
                     started_at: a.started_at,

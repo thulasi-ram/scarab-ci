@@ -351,8 +351,11 @@ const MOCK_CA = "-----BEGIN CERTIFICATE-----\nMIIBmock\n-----END CERTIFICATE----
 // `argocd`'s slot holds `default`, `staging` and `qa` (suspended, behind an
 // internal CA); `argocd-staging`'s holds none yet. Writes are kept until the
 // page reloads. `?connections=cap` fills `argocd`'s slot to the 32 it may
-// hold, `?connections=error` makes the list answer 503, and
-// `?connections=loading` never answers it.
+// hold, `?connections=error` makes the list answer 503,
+// `?connections=loading` never answers it, and `?connections=stepup` answers
+// a bind, a resume and a per-connection link with the server's passkey
+// refusal, so the step-up dialog shows (the mock cannot take a passkey, so
+// Cancel returns the refusal to the dialog). Without it the mock asks none.
 export const pluginConnections: Record<string, PluginConnectionDto[]> = {
   argocd: [
     pluginConnection("argocd", { multiple: true }, [
@@ -386,11 +389,11 @@ export const pluginConnections: Record<string, PluginConnectionDto[]> = {
     }),
   ],
 };
-export type ConnectionScene = "default" | "cap" | "error" | "loading";
+export type ConnectionScene = "default" | "cap" | "error" | "loading" | "stepup";
 let connectionScene: ConnectionScene = "default";
 /** Pick the Connections section's state from `?connections=`. */
 export function setConnectionScene(name: string | null): void {
-  connectionScene = (["cap", "error", "loading"] as const).find((s) => s === name) ?? "default";
+  connectionScene = (["cap", "error", "loading", "stepup"] as const).find((s) => s === name) ?? "default";
   if (connectionScene === "cap") {
     const slot = pluginConnections.argocd![0]!;
     for (let i = 1; slot.connections.length < 32; i++) {
@@ -406,14 +409,20 @@ export function setConnectionScene(name: string | null): void {
 // Open waits of each installation's gates, and the connection each chose.
 // `argocd`: three chose `default`, two `staging`, one `qa`, so removing
 // `staging` is refused.
-type OpenWait = { run_id: string; step: string; waiting_since: number; connections: Record<string, string> };
+type OpenWait = {
+  run_id: string;
+  project: string;
+  step: string;
+  waiting_since: number;
+  connections: Record<string, string>;
+};
 const argocdWaits: OpenWait[] = [
-  { run_id: "0f3a9c41e7a2d6b8", step: "live-prod", waiting_since: ago(4 * min), connections: { argocd: "default" } },
-  { run_id: "2d9e48b0c1f37a55", step: "live-prod", waiting_since: ago(12 * min), connections: { argocd: "default" } },
-  { run_id: "4be2c90d7a1e3f60", step: "live-qa", waiting_since: ago(185 * min), connections: { argocd: "qa" } },
-  { run_id: "9c41e7a2b85d0f13", step: "live-staging", waiting_since: ago(25 * min), connections: { argocd: "staging" } },
-  { run_id: "c5f1e2a9d47b3c08", step: "live-prod", waiting_since: ago(40 * min), connections: { argocd: "default" } },
-  { run_id: "e07b5d1f62a94c3e", step: "live-staging", waiting_since: ago(70 * min), connections: { argocd: "staging" } },
+  { run_id: "0f3a9c41e7a2d6b8", project: "payments", step: "live-prod", waiting_since: ago(4 * min), connections: { argocd: "default" } },
+  { run_id: "2d9e48b0c1f37a55", project: "ledger", step: "live-prod", waiting_since: ago(12 * min), connections: { argocd: "default" } },
+  { run_id: "4be2c90d7a1e3f60", project: "payments", step: "live-qa", waiting_since: ago(185 * min), connections: { argocd: "qa" } },
+  { run_id: "9c41e7a2b85d0f13", project: "payments", step: "live-staging", waiting_since: ago(25 * min), connections: { argocd: "staging" } },
+  { run_id: "c5f1e2a9d47b3c08", project: "search", step: "live-prod", waiting_since: ago(40 * min), connections: { argocd: "default" } },
+  { run_id: "e07b5d1f62a94c3e", project: "payments", step: "live-staging", waiting_since: ago(70 * min), connections: { argocd: "staging" } },
 ];
 export function pluginOpenWaits(name: string): OpenWait[] {
   return name === "argocd" ? argocdWaits : [];
@@ -623,6 +632,31 @@ export function connectionList(name: string): Response {
   return json(pluginConnections[name] ?? []);
 }
 
+/** The server's `403 step_up_required` for `op`, as the step-up dialog reads
+ *  it. */
+function stepUpRefusal(op: string, operation: string, mode: "action" | "window", target: string, changes: string[]) {
+  return json(
+    {
+      code: "step_up_required",
+      message: "This needs a step-up confirmation: confirm with your passkey.",
+      mode,
+      op,
+      summary: { operation, target, changes },
+      challenge: {
+        id: "mock-challenge",
+        public_key: {
+          challenge: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          rpId: "localhost",
+          allowCredentials: [],
+          userVerification: "required",
+        },
+        expires_at: Date.now() + 2 * min,
+      },
+    },
+    { status: 403 },
+  );
+}
+
 export function pluginConnectionRoute(p: string, method: string, body: string): Response | null {
   let m = p.match(/^\/v1\/orgs\/[^/]+\/plugins\/([^/]+)\/open-waits$/);
   if (m) return json({ waits: pluginOpenWaits(decodeURIComponent(m[1]!)), truncated: false });
@@ -641,6 +675,10 @@ export function pluginConnectionRoute(p: string, method: string, body: string): 
     const i = slot.connections.findIndex((c) => c.name === name);
     if (verb) {
       if (i < 0) return new Response(`no connection \`${name}\` in slot \`${slotName}\``, { status: 404 });
+      // Resuming asks for a passkey (a window will do), as on the server.
+      if (verb === "resume" && connectionScene === "stepup") {
+        return stepUpRefusal("plugin_connection.resume", "Resume a suspended plugin connection", "window", `acme/${inst}/${slotName}/${name}`, []);
+      }
       const c = slot.connections[i]!;
       slot.connections[i] =
         verb === "suspend"
@@ -677,6 +715,15 @@ export function pluginConnectionRoute(p: string, method: string, body: string): 
     const req = JSON.parse(body || "{}") as { base_url?: string; credential?: string | null; ca_pem?: string | null };
     const base = storedUrl(req.base_url ?? "");
     if (!base) return new Response("base_url must be an http or https URL", { status: 400 });
+    // Every bind asks for its own passkey, as on the server; the credential
+    // is not in the summary.
+    if (connectionScene === "stepup") {
+      return stepUpRefusal("plugin_connection.put", "Set a plugin connection", "action", `acme/${inst}/${slotName}/${name}`, [
+        `base_url = ${base}`,
+        `base_url host = ${new URL(base).hostname}`,
+        "credential = (hidden)",
+      ]);
+    }
     const passthrough = slot.auth_schemes.includes("none");
     const was = i >= 0 ? slot.connections[i] : undefined;
     const bound = slotConnection(name, {
@@ -716,6 +763,15 @@ export function pluginConnectionRoute(p: string, method: string, body: string): 
     } else {
       const base = storedUrl((JSON.parse(body || "{}") as { base_url?: string }).base_url ?? "");
       if (!base) return new Response("base_url must be an http or https URL", { status: 400 });
+      // A base URL other than the one it has, or had last, asks for a
+      // passkey, as on the server.
+      const was = had?.binding?.base_url ?? had?.last_base_url;
+      if (connectionScene === "stepup" && (!was || storedUrl(was) !== base)) {
+        return stepUpRefusal("plugin_link.put", "Set a plugin link", "action", `acme/${inst}/${slotName}/${name}`, [
+          `base_url = ${base}`,
+          `base_url host = ${new URL(base).hostname}`,
+        ]);
+      }
       next = { connection: name, binding: linkBinding(base), last_base_url: null };
     }
     if (at >= 0) link.connections[at] = next;

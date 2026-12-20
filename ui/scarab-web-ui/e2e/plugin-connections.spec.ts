@@ -180,8 +180,12 @@ test("Remove is refused while open waits chose the connection, and works once no
   const refused = dialog.getByRole("alert");
   await expect(refused).toContainText("Refused: 2 waits chose staging.");
   await expect(refused.locator("li")).toHaveCount(2);
-  await expect(refused).toContainText("Run 9c41e7a2b85d0f13");
-  await expect(refused).toContainText("Run e07b5d1f62a94c3e");
+  for (const [short, id] of [
+    ["Run 9c41e7a2", "9c41e7a2b85d0f13"],
+    ["Run e07b5d1f", "e07b5d1f62a94c3e"],
+  ]) {
+    await expect(refused.getByRole("link", { name: short })).toHaveAttribute("href", `/acme/payments/runs/${id}`);
+  }
   await expect(tableOf(page).locator("tbody tr")).toHaveCount(3);
 
   await dialog.getByRole("button", { name: "Suspend instead" }).click();
@@ -273,5 +277,49 @@ test("on a narrow screen each row folds and its actions move into a menu", async
   await menu.getByRole("menuitem", { name: "Remove" }).click();
   await expect(menu).toBeHidden();
   await expect(page.getByRole("dialog", { name: "Remove qa?" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("adding, resuming and setting a connection's link ask for a passkey; Cancel keeps the dialog", async ({ page }) => {
+  const errors = collectErrors(page);
+  // `?connections=stepup`: the mock answers as the server does without a
+  // step-up window, with the passkey refusal.
+  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage?connections=stepup");
+  const slot = page.getByRole("region", { name: "Connection slot argocd" });
+
+  await slot.getByRole("button", { name: "Add connection" }).click();
+  const add = page.getByRole("dialog", { name: "Add a connection to argocd" });
+  await expect(add).toContainText("Saving asks for your passkey, unless a step-up window is open.");
+  await add.getByRole("textbox", { name: "Name" }).fill("dev");
+  await add.getByRole("textbox", { name: "Base URL" }).fill("https://argocd.dev.acme.example");
+  await add.getByLabel("Credential", { exact: true }).fill("token-123");
+  await add.getByRole("button", { name: "Save" }).click();
+  const stepUp = page.getByRole("dialog").filter({ hasText: "Set a plugin connection" });
+  await expect(stepUp).toBeVisible();
+  await expect(stepUp.getByText("base_url = https://argocd.dev.acme.example", { exact: true })).toBeVisible();
+  await expect(stepUp).not.toContainText("token-123");
+  await stepUp.getByRole("button", { name: "Cancel" }).click();
+  await expect(stepUp).toBeHidden();
+  // Nothing was saved: the Add dialog stays open with the refusal.
+  await expect(add).toBeVisible();
+  await expect(add.getByRole("alert")).toBeVisible();
+  await add.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("table", { name: "Connections of argocd" }).getByRole("row")).toHaveCount(4);
+
+  await slot.getByRole("button", { name: "Resume qa" }).click();
+  const resume = page.getByRole("dialog", { name: "Resume qa?" });
+  await resume.getByRole("button", { name: "Resume connection" }).click();
+  const resumeStepUp = page.getByRole("dialog").filter({ hasText: "Resume a suspended plugin connection" });
+  await expect(resumeStepUp).toBeVisible();
+  await resumeStepUp.getByRole("button", { name: "Cancel" }).click();
+  await expect(resume).toBeVisible();
+  await resume.getByRole("button", { name: "Cancel" }).click();
+  await expect(slot.getByRole("button", { name: "Resume qa" })).toBeVisible();
+
+  await slot.getByRole("button", { name: "Set the argocd-ui link for qa" }).click();
+  const link = page.getByRole("dialog", { name: "Set the argocd-ui link for qa" });
+  await link.getByRole("textbox", { name: "Opens under" }).fill("https://argocd-qa.new.acme.example");
+  await link.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("dialog").filter({ hasText: "Set a plugin link" })).toBeVisible();
   expect(errors).toEqual([]);
 });

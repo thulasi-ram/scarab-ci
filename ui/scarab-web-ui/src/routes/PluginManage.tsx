@@ -516,7 +516,7 @@ function UninstallWaits(props: { org: string; name: string }) {
             </b>{" "}
             Uninstalling does not stop them: each waits until it expires or someone rejects it.
           </div>
-          <OpenWaitList waits={waits()!.waits} showChoices truncated={waits()!.truncated} />
+          <OpenWaitList org={props.org} waits={waits()!.waits} showChoices truncated={waits()!.truncated} />
         </Show>
       </Show>
     </Show>
@@ -1313,7 +1313,7 @@ function UpgradeDialog(props: {
                     : `${f().open_waits_on_deleted_connections.length} open waits chose them. They keep waiting`}
                   , and the plugin's calls on those connections are refused once the upgrade is saved.
                 </p>
-                <OpenWaitList waits={f().open_waits_on_deleted_connections} showChoices />
+                <OpenWaitList org={props.org} waits={f().open_waits_on_deleted_connections} showChoices />
               </Show>
             </Show>
             <PluginChosenValues lines={f().manifest.step_credential_plugin_chosen} />
