@@ -64,7 +64,7 @@ upgrade:
 
 - serde-saphyr 0.0.29 replaces serde_yaml 0.9 (deprecated) and unsafe-libyaml. It is the
   version kube already uses, so the tree holds one copy and gains no crate. All YAML goes
-  through one reader (`scarab_pipeline::yaml`) with fixed options: only `true` and `false` are
+  through one reader (the `scarab-yaml` crate) with fixed options: only `true` and `false` are
   booleans (`yes`, `no`, `on` and `off` stay text), merge keys (`<<:`) are refused, `!!binary`
   on a text field keeps the text, and errors never quote source lines (a config file can hold
   secrets). `serde_path_to_error`, already in the tree through axum, puts the field path in
