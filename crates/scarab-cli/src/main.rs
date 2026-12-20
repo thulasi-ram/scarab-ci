@@ -277,13 +277,25 @@ fn lint(args: &FileArgs) -> i32 {
 /// `scarab logs <run>`: replay + live-tail the run's logs (the same SSE the
 /// UI streams), printing each event's payload as it arrives until the server
 /// closes the stream. An `error` event goes to stderr and exits 1.
+/// The client every API call goes through. It follows no redirect: a 307
+/// or 308 would resend a request body, an uploaded file among them, to
+/// wherever the answer points (flow audit 0.24.0 L6). A redirect is shown
+/// as the status it is.
+fn api_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        // As `reqwest::Client::new()`, which panics where this fails.
+        .expect("the HTTP client builds")
+}
+
 async fn logs(args: LogsArgs) -> i32 {
     let base = args.server.trim_end_matches('/');
     let url = format!(
         "{base}/v1/runs/{}/logs",
         scarab_pipeline::url_path_segment(&args.run)
     );
-    let client = reqwest::Client::new();
+    let client = api_client();
     let resp = match with_auth(client.get(&url), &args.token).send().await {
         Ok(r) => r,
         Err(e) => {
@@ -371,7 +383,7 @@ impl StepAction {
 /// or `…/retry`, with no body, as the Run page sends it.
 async fn step_action(args: RerunArgs, action: StepAction) -> i32 {
     let base = args.server.trim_end_matches('/');
-    let client = reqwest::Client::new();
+    let client = api_client();
     let run = scarab_pipeline::url_path_segment(&args.run);
     // The URL names the step by its key, read from the run: a Step id can
     // hold `/`, `[`, `]`, `,` or `=` (an invoked library's Steps, a matrix
@@ -434,7 +446,7 @@ async fn run(args: RunArgs) -> i32 {
         }
     };
     let base = args.server.trim_end_matches('/');
-    let client = reqwest::Client::new();
+    let client = api_client();
 
     let at = args.sha.as_deref().map(str::trim).unwrap_or(&args.r#ref);
     let target = files::Repo::new(&client, base, org, repo, &args.token);
@@ -597,7 +609,7 @@ async fn api(args: ApiArgs) -> i32 {
     let api = security::Api::new(&args.conn.server, &args.conn.token);
     let url = api.url(&path);
     let mut req = with_auth(
-        reqwest::Client::new().request(method.clone(), &url),
+        api_client().request(method.clone(), &url),
         &args.conn.token,
     );
     if let Some(b) = body {
