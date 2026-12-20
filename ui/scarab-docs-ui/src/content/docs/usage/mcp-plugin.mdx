@@ -77,7 +77,10 @@ the operations you ticked, so leave the writes unticked unless you need them.
 2. **Org admin:** install it like any other plugin
    ([Install a plugin](/scarab-ci/get-started/deploy-helm/#install-a-plugin)). Its manifest is
    `github.com/scarab-ci/plugin-mcp//manifest.json@<commit>`, from the plugin's repository
-   [scarab-ci/plugin-mcp](https://github.com/scarab-ci/plugin-mcp), at a full commit. It asks for no capability and registers one endpoint, `mcp`,
+   [scarab-ci/plugin-mcp](https://github.com/scarab-ci/plugin-mcp), at a full commit. For
+   `trigger_run` to reuse a Run's file, install commit
+   [6ea454c](https://github.com/scarab-ci/plugin-mcp/commit/6ea454c34d6e1ae6edaf78cebd6b164076ed58b5)
+   or later. It asks for no capability and registers one endpoint, `mcp`,
    with one operation per MCP message and per tool, each naming the operations in the table
    above. The plugin's repository publishes the image as `ghcr.io/scarab-ci/plugin-mcp` for
    linux/amd64 and linux/arm64, with the same tags as the Argo CD plugin. Install the build from the
