@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use axum::http::StatusCode;
 
-use scarab_executor_k8s::workspace_token::Fence;
+use scarab_executor_k8s::workspace_token::{Fence, WORKSPACE_TOKEN_HEADER};
 use scarab_storage::ObjectStore;
 
 use crate::depot::workspaced::fence_key;
@@ -547,5 +547,171 @@ async fn a_pack_sealed_after_its_fence_has_a_success_record_leaves_nothing() {
     assert!(
         guard.sealed.is_empty(),
         "no commit pack may name the refused pack"
+    );
+}
+
+/// Wait until `task` either finishes or waits on an advisory lock in this
+/// test's database. Answers whether it waited. Polls `pg_locks` rather than
+/// sleeping, so the answer does not depend on how fast the task runs.
+async fn waits_on_an_advisory_lock<T>(
+    db: &sqlx::PgPool,
+    task: &tokio::task::JoinHandle<T>,
+) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if task.is_finished() {
+            return false;
+        }
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+             WHERE d.datname = current_database() AND l.locktype = 'advisory' \
+               AND NOT l.granted",
+        )
+        .fetch_one(db)
+        .await
+        .expect("read pg_locks");
+        if waiting > 0 {
+            return true;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the task neither finished nor waited on a lock within 30 s"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The fence commit lock orders seal-time staging against the record
+/// transaction's commit flip (git-bug 10502a1), from both sides. A raw
+/// transaction holds the lock and plays the other side:
+///
+/// - staging side: the holder writes a success record. The seal must wait
+///   for it, then see the record and stage nothing.
+/// - record side: the holder stages an uncommitted pack row. The record
+///   POST must wait for it, then flip it committed.
+///
+/// Mutations killed: drop the lock from `stage_pack_rows` and the seal
+/// stages without waiting (an uncommitted row under the record); drop it
+/// from `insert_pack_rows` and the POST commits without waiting, its flip
+/// blind to the held row, which then commits uncommitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fence_commit_lock_orders_staging_against_the_commit_flip() {
+    use tower::ServiceExt;
+
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let lock_key = |key: &str| format!("depot_fence_commit:{key}");
+    let staged_rows = move |key: String| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM depot_packs WHERE fence_key = $1 AND NOT committed",
+        )
+        .bind(key)
+        .fetch_one(db)
+        .await
+        .expect("count staged rows")
+    };
+
+    // Staging side.
+    let ta = h.step_token("rla", "build", "a1");
+    let root_a = seed_fenced_snapshot(&h, &ta).await;
+    let ka = fence_key(&Fence {
+        run: "rla".into(),
+        step: "build".into(),
+        attempt: "a1".into(),
+    });
+    let mut holder = db.begin().await.expect("begin the holder");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_key(&ka))
+        .execute(&mut *holder)
+        .await
+        .expect("take the fence lock");
+    sqlx::query(
+        "INSERT INTO depot_drain_records \
+             (fence_key, run, step, attempt, version, posted_at, record) \
+         VALUES ($1, 'rla', 'build', 'a1', 1, EXTRACT(EPOCH FROM now())::bigint, $2)",
+    )
+    .bind(&ka)
+    .bind(drain_record_body(&root_a))
+    .execute(&mut *holder)
+    .await
+    .expect("write the success record");
+    let session = pack_session(&h.state, &ka);
+    let seal = tokio::spawn(async move { session.lock().await.seal_open().await });
+    let waited = waits_on_an_advisory_lock(db, &seal).await;
+    holder.commit().await.expect("commit the record");
+    seal.await
+        .expect("the seal task")
+        .expect("a refused staging is not a seal failure");
+    assert!(waited, "the seal must wait for the fence lock");
+    assert_eq!(
+        staged_rows(ka.clone()).await,
+        0,
+        "the seal saw the record and staged nothing"
+    );
+    assert!(
+        fence_objects(&h, &ka).await.is_empty(),
+        "the refused pack's object is deleted"
+    );
+
+    // Record side.
+    let tb = h.step_token("rlb", "build", "a1");
+    let root_b = seed_fenced_snapshot(&h, &tb).await;
+    let kb = fence_key(&Fence {
+        run: "rlb".into(),
+        step: "build".into(),
+        attempt: "a1".into(),
+    });
+    // Sealed up front, so the POST's own seal has nothing to stage and the
+    // only place it can take the lock is the commit flip.
+    pack_session(&h.state, &kb)
+        .lock()
+        .await
+        .seal_open()
+        .await
+        .expect("seal the drain's pack");
+    let mut holder = db.begin().await.expect("begin the holder");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_key(&kb))
+        .execute(&mut *holder)
+        .await
+        .expect("take the fence lock");
+    sqlx::query(
+        "INSERT INTO depot_packs (pack_key, fence_key, kind, created_at, bytes) \
+         VALUES ($1, $2, 'body', EXTRACT(EPOCH FROM now())::bigint, 0)",
+    )
+    .bind(format!("packs/{kb}/held-000001.pack"))
+    .bind(&kb)
+    .execute(&mut *holder)
+    .await
+    .expect("stage a pack row");
+    let state = h.state.clone();
+    let body = serde_json::to_vec(&drain_record_body(&root_b)).expect("body");
+    let post = tokio::spawn(async move {
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/drains")
+            .header(WORKSPACE_TOKEN_HEADER, &tb)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body))
+            .expect("request");
+        build_router(state)
+            .oneshot(request)
+            .await
+            .expect("response")
+            .status()
+    });
+    let waited = waits_on_an_advisory_lock(db, &post).await;
+    holder.commit().await.expect("commit the staged row");
+    assert_eq!(post.await.expect("the POST task"), StatusCode::OK);
+    assert!(
+        waited,
+        "the record transaction must wait for the fence lock"
+    );
+    assert_eq!(
+        staged_rows(kb.clone()).await,
+        0,
+        "the commit flip saw the held row and committed it"
     );
 }

@@ -90,9 +90,10 @@ pub(super) struct PackSession {
     /// `committed = FALSE`, per-pack bytes-before-pointers, so another
     /// replica's drain POST can see this replica's sealed bytes mid-drain.
     db: sqlx::PgPool,
-    /// The cold store the packs land in — held so a sealed pack whose rows
-    /// may not be staged (its fence already has a success record; see
-    /// [`Self::seal_open`]) can be deleted again at once.
+    /// The cold store the packs land in: where [`Self::append`] opens them,
+    /// and where a sealed pack whose rows may not be staged (its fence
+    /// already has a success record; see [`Self::seal_open`]) is deleted
+    /// again at once.
     cold: Arc<S3Storage>,
     /// Unique per in-memory session (R2). The sequence alone restarts at 1
     /// with every session, so two sessions for one fence — concurrent
@@ -181,7 +182,6 @@ impl PackSession {
     /// it awaits and comes back only when its append returned `Ok`.
     async fn append(
         &mut self,
-        cold: &S3Storage,
         kind: PackMemberKind,
         tagged: String,
         data: &[u8],
@@ -210,7 +210,7 @@ impl PackSession {
         }
         if self.open.is_none() {
             let key = self.next_key();
-            self.open = Some(cold.open_pack(&key).await?);
+            self.open = Some(self.cold.open_pack(&key).await?);
         }
         let writer = self.open.take().expect("opened above");
         let mut in_flight = InFlightWriter::holding(&mut self.packed, writer);
@@ -428,12 +428,7 @@ pub(super) async fn pack_append(
     let session = pack_session(state, &key);
     let mut session = session.lock().await;
     session
-        .append(
-            &state.cold,
-            kind,
-            tagged_address(HashAlgo::Sha256, hex),
-            data,
-        )
+        .append(kind, tagged_address(HashAlgo::Sha256, hex), data)
         .await
         .map_err(|e| {
             WsError::Backend(format!(
@@ -619,12 +614,18 @@ async fn staged_body_packs(
 /// transaction takes before its flip, so every staging lands on one side of
 /// the flip: committed before it (and flipped by it), or after the record
 /// committed (and seeing the record here).
+///
+/// The lock wait is capped by [`STAGING_LOCK_TIMEOUT_SQL`]; a timeout is an
+/// `Err`, which takes the caller's staging-failure path.
 async fn stage_pack_rows(
     db: &sqlx::PgPool,
     fence_key: &str,
     pack: &FinishedPack,
 ) -> Result<Staging, sqlx::Error> {
     let mut tx = db.begin().await?;
+    sqlx::query(STAGING_LOCK_TIMEOUT_SQL)
+        .execute(&mut *tx)
+        .await?;
     lock_fence_commit(&mut tx, fence_key).await?;
     let recorded: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM depot_drain_records \
@@ -634,13 +635,31 @@ async fn stage_pack_rows(
     .fetch_one(&mut *tx)
     .await?;
     if recorded {
-        tx.rollback().await?;
+        // The answer is known; the transaction wrote nothing, and a dropped
+        // transaction rolls back anyway. A failed rollback must not turn
+        // this pack into a staging failure, which would keep it in
+        // `sealed` and leave its object behind.
+        let _ = tx.rollback().await;
         return Ok(Staging::FenceRecorded);
     }
     insert_one_body_pack(&mut tx, fence_key, pack).await?;
     tx.commit().await?;
     Ok(Staging::Staged)
 }
+
+/// How long seal-time staging waits for the fence's commit lock
+/// ([`lock_fence_commit`]). The holder is either another staging (three
+/// short statements) or a record transaction, which holds it for Postgres
+/// statements only, never object store I/O: the commit flip, the closure
+/// re-check and the borrow-edge insert, milliseconds normally and about a
+/// second for a 20k-member closure. Ten seconds covers that on a slow
+/// database with margin, and bounds how long one stuck holder (an
+/// orphaned transaction) can stall the linger ticker, which seals one
+/// session at a time. A timeout takes the staging-failure path: the pack
+/// stays in `sealed`, its members leave `packed`, and the fence's own POST
+/// re-inserts its rows; under a committed record nothing can, and the
+/// object stays rowless until the fence expires.
+const STAGING_LOCK_TIMEOUT_SQL: &str = "SET LOCAL lock_timeout = '10s'";
 
 /// What [`stage_pack_rows`] did with one sealed pack.
 enum Staging {
