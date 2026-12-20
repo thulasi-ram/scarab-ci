@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1797749907,"nonce":"MqxQgkogEuPVMaokvSWEhQHBzuQ=","message":"Merged scarab-ci/plugin-argocd#4 (71bd2b726) and released as tag v0.3.0 on 2026-12-20, pinned to Scarab core v0.24.0. Crate version stays 0.9.0 (separate line from the image tags).","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1797749907,"nonce":"zU7iusmNuwOC57sC7dyaz7DWRUA=","status":2}]}
