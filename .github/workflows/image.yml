@@ -82,20 +82,21 @@ jobs:
   # can never be papered over by a stale image. Tags and dispatches always
   # build every image.
   #
-  # On a PR with the ci:skip label, or one started by another label's change,
-  # this job skips with no runner started, and every job below skips with it.
-  # (ci.yml runs its jobs on another label's change, because the Main ruleset
-  # requires ci's `changes`; no image check is in the ruleset, and `just pr`
-  # ignores a skipped run when the commit has a real one, so rebuilding the
-  # images on every label change would buy nothing.)
+  # On a PR with the ci:skip label this job skips with no runner started, and
+  # every job below skips with it.
+  #
+  # THE MAIN RULESET MATCHES THIS JOB TOO. It requires a GitHub Actions check
+  # named `changes`, and a name matches in every workflow, so this job counts
+  # as well as ci.yml's (git-bug 408e931: on #340 a cancelled image run had to
+  # be re-run as well). The ruleset reads only the latest image run on the head
+  # commit and counts a skipped job as passing, so a run started by another
+  # label's change does what a push does: the path filters decide which images
+  # build (or ci:full builds all), and every image run on the commit reaches
+  # the same verdict. Renaming this job would take it out of the ruleset.
   changes:
     if: >-
-      github.event_name != 'pull_request' || (
-        !contains(github.event.pull_request.labels.*.name, 'ci:skip') && !(
-          (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
-          github.event.label.name != 'ci:skip' && github.event.label.name != 'ci:full'
-        )
-      )
+      github.event_name != 'pull_request' ||
+      !contains(github.event.pull_request.labels.*.name, 'ci:skip')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

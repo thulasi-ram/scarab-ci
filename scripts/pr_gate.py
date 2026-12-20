@@ -55,7 +55,7 @@ SKIP_LABEL = "ci:skip"
 # suite) that made it. `gh pr checks` is not enough: it keeps one run per check
 # name, the most recent, and a run where the job was SKIPPED counts as recent.
 # With `labeled`/`unlabeled` in the workflows' triggers, a label change starts a
-# run, and in `image` and `e2e` (and in every workflow under ci:skip) its jobs
+# run, and in `e2e` (and in every workflow under ci:skip) its jobs
 # all skip; through `gh pr checks` that run would hide the result of the real
 # run before it, including a failure.
 QUERY = """
