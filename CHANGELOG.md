@@ -18,6 +18,26 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- Dependencies updated for RustSec advisories: `rustls` 0.23.49 and `rustls-webpki` 0.103.17
+  (handshake and certificate checks), `webpki-roots` 1.0.12 (distrusted emSign intermediates
+  removed), `h2` 0.4.21, `tokio` 1.54.2, `url` 2.5.9, `serde_json` 1.0.157, `quick-xml` 0.41
+  through `object_store` 0.14.2, and `kube` 4.2.1. The `kube` advisory covers its OpenSSL
+  connector, which Scarab does not use.
+- `jsonwebtoken` 10.4 replaces 9.3 for CVE-2026-25537: a token whose `exp` or `nbf` claim had the
+  wrong JSON type skipped that check unless the claim was also required. Scarab's sign-in token
+  check requires `exp` and does not check `nbf`, so it was not affected. JWT signing now runs in
+  aws-lc-rs instead of ring.
+
+### Dependency
+
+- `cargo deny check advisories` passes. Three advisories with no fixed release are listed in
+  `deny.toml` with the reason and a review date: `rsa` (RUSTSEC-2023-0071, used only to generate
+  and parse keys), `unsafe-libyaml` (RUSTSEC-2024-0449, through `serde_yaml`) and `chrono`
+  (RUSTSEC-2026-0543, unmaintained). Yanked `spin`, `pin-project-lite` and `chacha20` versions
+  are replaced.
+
 ## [0.24.0] - 2026-12-20
 
 ### Breaking changes
