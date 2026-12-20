@@ -27,6 +27,13 @@ release.yml uses that version's section as the GitHub Release text. See
   the line, and no longer repeats the value. A list quoted by mistake used to come back whole in
   the Pod log, with any inline `client_secret` in it.
 
+### Enhancement
+
+- Downloading a Run's artifact, a file input's file or a file from a Step's workspace sends the
+  file from storage in chunks instead of reading it whole into memory first. If storage fails
+  partway, the download ends early and the client sees an incomplete file, never one that looks
+  complete. A workspace file is shown as text when its first 64 KiB are UTF-8.
+
 ### Bug Fixes
 
 - A plugin gate fails when it is reached if a connection it chose is no longer bound, and the
