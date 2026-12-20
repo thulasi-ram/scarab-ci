@@ -76,8 +76,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
-      pull-requests: read
+      contents: read # check out the repository
+      pull-requests: read # paths-filter lists the PR's files
       actions: read # the validated-tree artifact lookup
     # One output per GATED JOB, named after it — not one per filter. The filter
     # file also defines `cargo` / `rust` / `ui_src`, which exist only as shared

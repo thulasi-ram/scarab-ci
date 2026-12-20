@@ -139,8 +139,8 @@ jobs:
     timeout-minutes: 10
     # Least privilege for Pages deploys via OIDC.
     permissions:
-      pages: write
-      id-token: write
+      pages: write # deploy the Pages artifact
+      id-token: write # deploy-pages proves the run's identity with OIDC
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

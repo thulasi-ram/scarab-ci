@@ -92,9 +92,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
-      pull-requests: read
-      packages: read
+      contents: read # check out the repository
+      pull-requests: read # paths-filter lists the PR's files
+      packages: read # check that the previous main build published sha-<before>
     outputs:
       images: ${{ steps.select.outputs.images }}
       # Unchanged images to re-tag from `retag_from` instead of building.
@@ -221,8 +221,8 @@ jobs:
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
-      contents: read
-      packages: write
+      contents: read # check out the repository
+      packages: write # push to ghcr.io
     strategy:
       fail-fast: false
       matrix:
@@ -330,8 +330,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      packages: write
+      contents: read # check out the repository
+      packages: write # push to ghcr.io
     steps:
       - name: Download the built digests
         if: needs.changes.outputs.images != '[]'
@@ -405,8 +405,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      packages: write
+      contents: read # check out the repository
+      packages: write # push to ghcr.io
     env:
       CHART_DIR: deploy/helm/scarab
     steps:
