@@ -23,13 +23,15 @@ on:
         required: false
         default: ""
 
-permissions:
-  contents: read
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
 
 jobs:
   mutants:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: read # check out the repository
     strategy:
       fail-fast: false
       matrix:
@@ -39,9 +41,11 @@ jobs:
     steps:
       - name: Free disk space
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-mutants,cargo-nextest
       - name: Skip if a single package was requested and this isn't it
@@ -50,16 +54,20 @@ jobs:
       - name: Mutate ${{ matrix.package }}
         if: ${{ env.skip != '1' }}
         # Report-only: swallow the exit code; the artifact + summary are the output.
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
-          mkdir -p "mutants-out/${{ matrix.package }}"
-          cargo mutants --package "${{ matrix.package }}" --timeout 300 --no-shuffle \
-            --output "mutants-out/${{ matrix.package }}" || true
+          mkdir -p "mutants-out/$PACKAGE"
+          cargo mutants --package "$PACKAGE" --timeout 300 --no-shuffle \
+            --output "mutants-out/$PACKAGE" || true
       - name: Summarize survivors
         if: ${{ env.skip != '1' }}
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
-          out="mutants-out/${{ matrix.package }}/mutants.out"
+          out="mutants-out/$PACKAGE/mutants.out"
           {
-            echo "## cargo-mutants: ${{ matrix.package }}"
+            echo "## cargo-mutants: $PACKAGE"
             for f in missed.txt timeout.txt unviable.txt; do
               if [ -f "$out/$f" ]; then
                 echo "### ${f%.txt} ($(wc -l < "$out/$f"))"
@@ -71,7 +79,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload full report
         if: ${{ env.skip != '1' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutants-${{ matrix.package }}
           path: mutants-out/

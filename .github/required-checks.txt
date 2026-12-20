@@ -1,12 +1,12 @@
 # The required-check set — the single source of truth for "may this merge?".
 #
-# WHY A FILE: GitHub's own required-status-checks live in branch protection /
-# rulesets, and BOTH are 403 on this repo (private on a free plan:
-# "Upgrade to GitHub Pro or make this repository public to enable this
-# feature"). So there is no server-side gate to configure. This file plus
-# `just pr <n>` (scripts/pr_gate.py) is the gate: run it before merging.
-# The moment protection becomes available, the `required*` lines below are
-# exactly the list to paste into it — no re-derivation.
+# WHY A FILE: GitHub keeps required status checks in branch protection or a
+# ruleset. The repository is public, so both are available, but neither
+# requires a status check today: the `Main` ruleset only blocks creating,
+# deleting and force-pushing main. This file plus `just pr <n>`
+# (scripts/pr_gate.py) is the gate: run it before merging. To have GitHub
+# enforce it, add a required-status-checks rule listing the `required` lines
+# below.
 #
 # Format:  <tier>  <workflow>/<job>   [# note]
 #   required         must exist and pass

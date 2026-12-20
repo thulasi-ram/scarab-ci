@@ -41,6 +41,9 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
 
+# No token permissions by default; each job asks for what it uses.
+permissions: {}
+
 env:
   REGISTRY: ghcr.io
 
@@ -89,9 +92,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
-      pull-requests: read
-      packages: read
+      contents: read # check out the repository
+      pull-requests: read # paths-filter lists the PR's files
+      packages: read # check that the previous main build published sha-<before>
     outputs:
       images: ${{ steps.select.outputs.images }}
       # Unchanged images to re-tag from `retag_from` instead of building.
@@ -99,10 +102,11 @@ jobs:
       retag_from: ${{ steps.select.outputs.retag_from }}
       chart: ${{ steps.filter.outputs.chart == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The main-push diff below compares against `github.event.before`.
           fetch-depth: 0
+          persist-credentials: false
 
       # A release tag must name ONE version everywhere: the image tags
       # (`metadata-action` semver), the chart version, and the chart's
@@ -158,7 +162,7 @@ jobs:
           fi
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
 
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         if: github.event_name == 'pull_request' || steps.prev.outputs.ok == 'true'
         with:
@@ -217,8 +221,8 @@ jobs:
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
-      contents: read
-      packages: write
+      contents: read # check out the repository
+      packages: write # push to ghcr.io
     strategy:
       fail-fast: false
       matrix:
@@ -237,7 +241,9 @@ jobs:
         # pull — so an arm-only break surfaces on the merge, not in a deploy.
         platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux/amd64"]' || '["linux/amd64","linux/arm64"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # The one mapping from image name to build context.
       # `scarab-results-sidecar` is self-contained (its context IS its
@@ -263,12 +269,12 @@ jobs:
           echo "context=$ctx" >> "$GITHUB_OUTPUT"
           echo "dockerfile=$df" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # Only authenticate when we intend to push (never on PRs from forks).
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -277,7 +283,7 @@ jobs:
       # PR => build-only (validate). push/tag => push by digest (tags come later).
       - name: Build ${{ matrix.image }} (${{ matrix.platform }})
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ${{ steps.target.outputs.context }}
           file: ${{ steps.target.outputs.dockerfile }}
@@ -294,14 +300,16 @@ jobs:
 
       - name: Export digest
         if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
+          digest="$DIGEST"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # One artifact per (image, job) — job-index is unique across the matrix.
           name: digests-${{ matrix.image }}-${{ strategy.job-index }}
@@ -322,23 +330,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      packages: write
+      contents: read # check out the repository
+      packages: write # push to ghcr.io
     steps:
       - name: Download the built digests
         if: needs.changes.outputs.images != '[]'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: digests-*
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # One metadata run for every image: `img` is a placeholder stripped below,
       # so each image gets exactly the tag set metadata-action computes.
       - name: Docker metadata (tags)
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: img
           tags: |
@@ -349,7 +357,7 @@ jobs:
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -397,14 +405,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      packages: write
+      contents: read # check out the repository
+      packages: write # push to ghcr.io
     env:
       CHART_DIR: deploy/helm/scarab
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v3.16.4
 
