@@ -16,7 +16,7 @@
 // CLI (used by docs.yml; both print KEY=VALUE lines for $GITHUB_OUTPUT):
 //   node scripts/docs-version.mjs plan <tag>        (all tags on stdin, one per line)
 //   node scripts/docs-version.mjs manifest <file> <tag> <latest:true|false>
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const STABLE = /^v(\d+)\.(\d+)\.(\d+)$/;
@@ -65,6 +65,17 @@ export function updateManifest(manifest, tag, latest) {
   return { latest: latest ? version : (manifest?.latest ?? version), versions };
 }
 
+/** The manifest at `file`, or null when there is none yet. Reads once rather
+ *  than checking existence first, so there is no check-then-use window. */
+function readManifest(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
 function main([cmd, ...args]) {
   if (cmd === 'plan') {
     const tags = readFileSync(0, 'utf8').split('\n').filter(Boolean);
@@ -72,7 +83,7 @@ function main([cmd, ...args]) {
     for (const [k, val] of Object.entries(p)) console.log(`${k}=${val}`);
   } else if (cmd === 'manifest') {
     const [file, tag, latest] = args;
-    const current = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+    const current = readManifest(file);
     const next = updateManifest(current, tag, latest === 'true');
     writeFileSync(file, JSON.stringify(next, null, 2) + '\n');
     console.log(`latest=${next.latest}`);
