@@ -4,9 +4,9 @@
 Usage:
     pr_gate.py <pr-number>            # or `just pr <n>`
 
-No ruleset or branch protection on this repo requires a status check, so
-GitHub does not enforce a required-check set server-side. This script is that
-enforcement, run by whoever merges: it reads `.github/required-checks.txt`,
+The `Main` ruleset requires only the checks that run on every PR (`changes`,
+`scan`); GitHub can't require the path-filtered ones. This script is the full
+gate, run by whoever merges: it reads `.github/required-checks.txt`,
 asks GitHub for every check run on the PR's head commit, and exits non-zero
 unless every required check passed.
 
