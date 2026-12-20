@@ -395,14 +395,20 @@ async fn bind_connection(
     if let Some(previous) = previous {
         delete_connection_credential(st, &previous).await;
     }
-    // Answer the row as stored: a re-bind keeps the connection's
-    // suspension, which the request's row does not carry (flow audit 0.24.0
-    // L14). An unbind that won the race leaves only the request's row.
-    let connection = store
+    // A re-bind keeps the connection's suspension, which the request's row
+    // does not carry: answer it from the stored row (flow audit 0.24.0 L14).
+    // Only while the stored row is this bind's (same credential key): a
+    // concurrent re-bind's destination is never answered, or logged below,
+    // as this one's.
+    let stored = store
         .connection(&installation.id, &slot.name, &connection.name)
         .await
         .map_err(plugin_store_api_error)?
-        .unwrap_or(connection);
+        .filter(|c| c.credential_ref == connection.credential_ref);
+    let mut connection = connection;
+    if let Some(stored) = stored {
+        connection.suspended = stored.suspended;
+    }
     // The destination is part of the authority: who aimed it where is the
     // audit line worth keeping. WARN, not INFO: the row keeps only the
     // current binding's `updated_by`, so this line is the only record of an
