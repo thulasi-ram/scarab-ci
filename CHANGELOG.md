@@ -18,6 +18,12 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- When `SCARAB_OAUTH_PROVIDERS` does not parse, the boot error names the provider, the field and
+  the line, and no longer repeats the value. A list quoted by mistake used to come back whole in
+  the Pod log, with any inline `client_secret` in it.
+
 ### Bug Fixes
 
 - A plugin gate fails when it is reached if a connection it chose is no longer bound, and the

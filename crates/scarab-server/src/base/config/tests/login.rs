@@ -96,6 +96,55 @@ fn several_login_providers_and_what_refuses_boot() {
     }
 }
 
+/// CodeQL #275: a bad `SCARAB_OAUTH_PROVIDERS` refuses the boot, and the
+/// boot error, which reaches the Pod log, names the place and the shape but
+/// never repeats a value. A list quoted by mistake parses as one string, and
+/// serde_yaml's own message quoted that whole string, inline secret included.
+#[test]
+fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
+    const SECRET: &str = "sekret-6f1c";
+    let cases: [(String, &str); 5] = [
+        (
+            format!(
+                r#""[{{\"id\":\"okta\",\"client_id\":\"o\",\"client_secret\":\"{SECRET}\"}}]""#
+            ),
+            "want a list of providers, found a string",
+        ),
+        (
+            format!("[{{\"id\": \"okta\", \"client_secret\": \"{SECRET}\", "),
+            "not valid YAML or JSON (line 1, column",
+        ),
+        (
+            format!(
+                r#"[{{"id":"okta","client_id":"o","client_secret":["{SECRET}"],"authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+            ),
+            "provider 1 field `client_secret` is a list, want a string",
+        ),
+        (
+            format!(
+                r#"[{{"id":"okta","client_id":"o","client_secret":"x","authorize_url":"u","token_url":"u","userinfo_url":"u","{SECRET}":"x"}}]"#
+            ),
+            "provider 1 has an unknown field",
+        ),
+        (
+            format!(
+                r#"[{{"id":"okta","client_secret":"{SECRET}","authorize_url":"u","token_url":"u","userinfo_url":"u"}}]"#
+            ),
+            "provider 1 is missing field `client_id`",
+        ),
+    ];
+    for (value, needle) in cases {
+        // `dev_env` takes a static table; a few leaked bytes in a test are fine.
+        let value: &'static str = Box::leak(value.into_boxed_str());
+        let env: &'static [(&str, &str)] = Box::leak(Box::new([("SCARAB_OAUTH_PROVIDERS", value)]));
+        let err = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(env))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(needle), "want `{needle}` in: {err}");
+        assert!(!err.contains(SECRET), "the error repeats a value: {err}");
+    }
+}
+
 /// Issue 308: `login: false` makes a provider link-only. Default `true`, so
 /// an install that never sets it is unchanged; the legacy single provider
 /// reads `SCARAB_OAUTH_LOGIN`. Refused at boot: a set nobody can sign in

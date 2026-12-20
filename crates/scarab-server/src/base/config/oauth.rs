@@ -108,6 +108,120 @@ fn sign_in_by_default() -> bool {
     true
 }
 
+/// `RawOAuthProvider` fields that take a string, required or optional; the
+/// optional ones also take `null`.
+const REQUIRED_STRING_FIELDS: &[&str] = &[
+    "id",
+    "client_id",
+    "authorize_url",
+    "token_url",
+    "userinfo_url",
+];
+const OPTIONAL_STRING_FIELDS: &[&str] = &[
+    "name",
+    "client_secret",
+    "client_secret_env",
+    "issuer",
+    "forge_url",
+];
+/// `RawOAuthProvider` fields that take a string or are left out, never `null`.
+const DEFAULTED_STRING_FIELDS: &[&str] = &["scopes"];
+/// `RawOAuthProvider` fields that take `true` or `false`.
+const BOOL_FIELDS: &[&str] = &["unqualified_ids", "login"];
+
+/// Parse the provider list without putting any of its text in an error.
+///
+/// The list can hold client secrets inline, and a boot error goes to the Pod
+/// log. serde_yaml's messages quote the value they choke on: a list quoted by
+/// mistake parses as one string, and the message then repeats the whole
+/// document, secrets included. So a syntax error reports only its line and
+/// column, and the shape is checked here field by field: an error names the
+/// entry and the field, never a value. YAML is a superset of JSON, so one
+/// parser accepts both shapes.
+fn parse_providers(raw: &str, source: &str) -> Result<Vec<RawOAuthProvider>, String> {
+    let doc: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|e| match e.location() {
+        Some(at) => format!(
+            "{source}: not valid YAML or JSON (line {}, column {})",
+            at.line(),
+            at.column()
+        ),
+        None => format!("{source}: not valid YAML or JSON"),
+    })?;
+    let serde_yaml::Value::Sequence(entries) = doc else {
+        return Err(format!(
+            "{source}: want a list of providers, found {}",
+            yaml_kind(&doc)
+        ));
+    };
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            parse_provider(entry).map_err(|m| format!("{source}: provider {} {m}", i + 1))
+        })
+        .collect()
+}
+
+/// One entry of the list; the error is a phrase that follows "provider <n>".
+fn parse_provider(entry: serde_yaml::Value) -> Result<RawOAuthProvider, String> {
+    let serde_yaml::Value::Mapping(fields) = &entry else {
+        return Err(format!(
+            "is {}, want a mapping of fields",
+            yaml_kind(&entry)
+        ));
+    };
+    for (key, value) in fields {
+        let Some(key) = key.as_str() else {
+            return Err(format!("has {} as a field name", yaml_kind(key)));
+        };
+        let (fits, want) = if BOOL_FIELDS.contains(&key) {
+            (value.is_bool(), "true or false")
+        } else if OPTIONAL_STRING_FIELDS.contains(&key) {
+            (value.is_string() || value.is_null(), "a string")
+        } else if REQUIRED_STRING_FIELDS.contains(&key) || DEFAULTED_STRING_FIELDS.contains(&key) {
+            (value.is_string(), "a string")
+        } else {
+            // A field name is echoed only when it reads like a misspelt one;
+            // anything else could be a value written where a key belongs.
+            let looks_like_a_field =
+                key.len() <= 40 && key.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+            return Err(if looks_like_a_field {
+                format!("has an unknown field `{key}`")
+            } else {
+                "has an unknown field".to_string()
+            });
+        };
+        if !fits {
+            return Err(format!(
+                "field `{key}` is {}, want {want}",
+                yaml_kind(value)
+            ));
+        }
+    }
+    if let Some(missing) = REQUIRED_STRING_FIELDS
+        .iter()
+        .find(|f| !fields.contains_key(**f))
+    {
+        return Err(format!("is missing field `{missing}`"));
+    }
+    // Every field was checked above, so this is not expected to fail; if it
+    // does, its message is dropped because it would quote a value.
+    serde_yaml::from_value(entry).map_err(|_| "does not match the provider fields".to_string())
+}
+
+/// What a YAML value is, in words, without its content.
+fn yaml_kind(value: &serde_yaml::Value) -> &'static str {
+    match value {
+        serde_yaml::Value::Null => "empty",
+        serde_yaml::Value::Bool(_) => "true or false",
+        serde_yaml::Value::Number(_) => "a number",
+        serde_yaml::Value::String(_) => "a string",
+        serde_yaml::Value::Sequence(_) => "a list",
+        serde_yaml::Value::Mapping(_) => "a mapping",
+        serde_yaml::Value::Tagged(_) => "a tagged value",
+    }
+}
+
 /// Every configured login provider (ADR-0069 §4): the legacy single-provider
 /// `SCARAB_OAUTH_*` set (if any) first, then `SCARAB_OAUTH_PROVIDERS` (inline
 /// YAML/JSON list, wins) or `SCARAB_OAUTH_PROVIDERS_FILE`. The install-wide
@@ -139,9 +253,7 @@ pub(super) fn oauth_providers(
         },
     };
     if let Some((raw, source)) = raw {
-        // YAML is a superset of JSON, so one parser accepts both shapes.
-        let entries: Vec<RawOAuthProvider> =
-            serde_yaml::from_str(&raw).map_err(|e| bad(format!("{source}: {e}")))?;
+        let entries = parse_providers(&raw, &source).map_err(bad)?;
         for e in entries {
             if !is_provider_id(&e.id) {
                 return Err(bad(format!(
