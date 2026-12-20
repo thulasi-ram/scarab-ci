@@ -97,12 +97,16 @@ export default function PluginConnections(props: {
     () => ({ org: props.org, name: props.installation, epoch: waitsEpoch() }),
     (k) => listPluginOpenWaits(k.org, k.name),
   );
-  const openWaits = () => (waits.state === "ready" ? waits().waits : null);
+  // The last list read stays while it is read again; `null` only when it
+  // could not be read.
+  const openWaits = () => (waits.error ? null : (waits.latest?.waits ?? []));
+  const waitsTruncated = () => !waits.error && !!waits.latest?.truncated;
 
-  const changed = (msg: string, mark: string | null = null) => {
+  const changed = (msg: string, at: { slot: string; name: string }, mark = false) => {
     setError(null);
     setNotice(msg);
-    setMarked(mark);
+    setMarked(mark ? `${at.slot}/${at.name}` : null);
+    setRefocus(at);
     props.onReload();
     setWaitsEpoch((e) => e + 1);
   };
@@ -110,18 +114,43 @@ export default function PluginConnections(props: {
   const slots = () => props.connections.latest ?? [];
   const slotOf = (slot: string) => slots().find((s) => s.slot === slot);
   const connectionOf = (slot: string, name: string) => slotOf(slot)?.connections.find((c) => c.name === name);
-  const links = () => (props.links.state === "ready" ? (props.links() ?? []) : []);
+  const links = () => (props.links.error ? [] : (props.links.latest ?? []));
+
+  // A reload rebuilds the rows, so the button a dialog returned focus to is
+  // gone: focus goes to the changed connection's row again (its Rebind, or
+  // its ⋯ on a narrow screen), or to the slot's Add after a removal.
+  const [refocus, setRefocus] = createSignal<{ slot: string; name: string } | null>(null);
+  createEffect(
+    on(
+      () => [props.connections.latest, props.links.latest] as const,
+      () => {
+        const r = refocus();
+        if (!r || props.connections.loading) return;
+        setRefocus(null);
+        queueMicrotask(() => {
+          const root = document.querySelector(`[data-slot="${CSS.escape(r.slot)}"]`);
+          for (const sel of [`[aria-label="Rebind ${r.name}"]`, `[aria-label="Actions for ${r.name}"]`, ".pc-slot-h button"]) {
+            const el = root?.querySelector<HTMLElement>(sel);
+            if (el && el.offsetParent !== null) return el.focus();
+          }
+        });
+      },
+      { defer: true },
+    ),
+  );
 
   return (
     <div class="pc">
-      <Show when={notice()}>
-        <p class="notice-ok pc-notice" role="status">
-          {notice()}
-        </p>
-      </Show>
-      <Show when={error()}>
-        <p class="error pc-notice">{error()}</p>
-      </Show>
+      <div role="status" aria-live="polite">
+        <Show when={notice()}>
+          <p class="notice-ok pc-notice">{notice()}</p>
+        </Show>
+      </div>
+      <div role="alert">
+        <Show when={error()}>
+          <p class="error pc-notice">{error()}</p>
+        </Show>
+      </div>
       <Show
         when={!props.connections.error || props.connections.loading}
         fallback={
@@ -154,6 +183,7 @@ export default function PluginConnections(props: {
                 slot={s}
                 links={perConnectionLinks(links(), s.slot)}
                 waits={openWaits()}
+                waitsTruncated={waitsTruncated()}
                 marked={marked()}
                 journalHref={(name) => journalConnectionHref(location.pathname, s.slot, name)}
                 open={setDialog}
@@ -183,7 +213,7 @@ export default function PluginConnections(props: {
                 {...base}
                 onSaved={(c) => {
                   close();
-                  changed(connectionNotice.bound(s.slot, c.name, c.base_url), `${s.slot}/${c.name}`);
+                  changed(connectionNotice.bound(s.slot, c.name, c.base_url), { slot: s.slot, name: c.name }, true);
                 }}
               />
             );
@@ -204,6 +234,7 @@ export default function PluginConnections(props: {
                   setError(null);
                   setNotice(msg);
                   setMarked(null);
+                  setRefocus({ slot: s.slot, name: c.name });
                   props.onLinksChanged();
                 }}
                 onStale={(msg) => {
@@ -228,7 +259,7 @@ export default function PluginConnections(props: {
                 connection={c}
                 onSaved={(saved) => {
                   close();
-                  changed(connectionNotice.bound(s.slot, saved.name, saved.base_url), `${s.slot}/${saved.name}`);
+                  changed(connectionNotice.bound(s.slot, saved.name, saved.base_url), { slot: s.slot, name: saved.name }, true);
                 }}
               />
             );
@@ -241,7 +272,7 @@ export default function PluginConnections(props: {
                 chose={chose()}
                 onDone={() => {
                   close();
-                  changed(connectionNotice.suspended(s.slot, c.name));
+                  changed(connectionNotice.suspended(s.slot, c.name), { slot: s.slot, name: c.name });
                 }}
               />
             );
@@ -254,7 +285,7 @@ export default function PluginConnections(props: {
                 chose={chose()}
                 onDone={() => {
                   close();
-                  changed(connectionNotice.resumed(s.slot, c.name));
+                  changed(connectionNotice.resumed(s.slot, c.name), { slot: s.slot, name: c.name });
                 }}
               />
             );
@@ -265,9 +296,10 @@ export default function PluginConnections(props: {
               connection={c}
               onDone={() => {
                 close();
-                changed(connectionNotice.removed(s.slot, c.name));
+                changed(connectionNotice.removed(s.slot, c.name), { slot: s.slot, name: c.name });
               }}
               onSuspendInstead={() => setDialog({ kind: "suspend", slot: s.slot, name: c.name })}
+              onWaitsRead={() => setWaitsEpoch((e) => e + 1)}
             />
           );
         }}
@@ -282,6 +314,8 @@ function SlotBlock(props: {
   slot: PluginConnection;
   links: PluginLink[];
   waits: PluginOpenWait[] | null;
+  /** The open waits listed are the first 100: counts are lower bounds. */
+  waitsTruncated: boolean;
   marked: string | null;
   journalHref: (name: string) => string;
   open: (d: Dialog) => void;
@@ -294,7 +328,7 @@ function SlotBlock(props: {
   const capTitle = `A slot holds at most ${MAX_CONNECTIONS_PER_SLOT} connections.`;
 
   return (
-    <section class="pc-slot" aria-label={`Connection slot ${s().slot}`}>
+    <section class="pc-slot" aria-label={`Connection slot ${s().slot}`} data-slot={s().slot}>
       <div class="pc-slot-h">
         <span class="mono pc-slot-name">{s().slot}</span>
         <span class="subtle">{v().summary}</span>
@@ -363,9 +397,9 @@ function SlotBlock(props: {
                   <tr
                     classList={{ "pc-susp": !!c.suspended_at, "pc-hl": props.marked === `${s().slot}/${c.name}` }}
                   >
-                    <td>
+                    <th scope="row">
                       <NameCell connection={c} />
-                    </td>
+                    </th>
                     <td>
                       <DestinationCell connection={c} />
                     </td>
@@ -373,10 +407,15 @@ function SlotBlock(props: {
                       <CredentialPill connection={c} />
                     </td>
                     <td class="pc-nowrap">
-                      <LastCall connection={c} href={props.journalHref(c.name)} />
+                      <LastCall slot={s().slot} connection={c} href={props.journalHref(c.name)} />
                     </td>
                     <td>
-                      <WaitsCount n={chose(c.name)} name={c.name} href={props.journalHref(c.name)} />
+                      <WaitsCount
+                        n={chose(c.name)}
+                        more={props.waitsTruncated}
+                        name={c.name}
+                        href={props.journalHref(c.name)}
+                      />
                     </td>
                     <For each={props.links}>
                       {(l) => (
@@ -438,8 +477,11 @@ function SlotBlock(props: {
                   </div>
                   <div class="pc-l2 mono">
                     {c.base_url} ·{" "}
-                    <LastCall connection={c} href={props.journalHref(c.name)} />
-                    <Show when={n() != null && n()! > 0}> · {n() === 1 ? "1 open wait" : `${n()} open waits`}</Show>
+                    <LastCall slot={s().slot} connection={c} href={props.journalHref(c.name)} />
+                    <Show when={n() != null && n()! > 0}>
+                      {" "}· {n()}
+                      {props.waitsTruncated ? "+" : ""} open {n() === 1 && !props.waitsTruncated ? "wait" : "waits"}
+                    </Show>
                   </div>
                   <RowMenu
                     label={`Actions for ${c.name}`}
@@ -529,13 +571,14 @@ function DestinationCell(props: { connection: PluginSlotConnection }) {
 
 /** When the plugin last called through it, linked to those calls in the
  *  broker journal. */
-function LastCall(props: { connection: PluginSlotConnection; href: string }) {
+function LastCall(props: { slot: string; connection: PluginSlotConnection; href: string }) {
   return (
     <Show when={props.connection.last_call_at} fallback={<span class="subtle">none in 14 days</span>}>
       {(at) => (
         <A
           href={props.href}
           title={`Last call ${absTime(at())}. Show ${props.connection.name}'s calls in the broker journal.`}
+          aria-label={`${connectionLabel(props.slot, props.connection.name)}: last call ${relTime(at())}, show its calls`}
         >
           {relTime(at())}
         </A>
@@ -544,16 +587,19 @@ function LastCall(props: { connection: PluginSlotConnection; href: string }) {
   );
 }
 
-function WaitsCount(props: { n: number | null; name: string; href: string }) {
+function WaitsCount(props: { n: number | null; more: boolean; name: string; href: string }) {
+  const label = () => `${waitCount(props.n!, props.more)} chose ${props.name}`;
   return (
     <Show when={props.n != null} fallback={<span class="subtle" title="The open waits could not be read.">?</span>}>
-      <Show when={props.n! > 0} fallback={<span class="mono subtle">0</span>}>
+      <Show when={props.n! > 0} fallback={<span class="mono subtle">{props.more ? "0+" : "0"}</span>}>
         <A
           class="mono"
           href={props.href}
-          title={`${waitCount(props.n!)} chose ${props.name}. Show its calls in the broker journal.`}
+          title={`${label()}. Show its calls in the broker journal.`}
+          aria-label={`${label()}, show its calls`}
         >
           {props.n}
+          {props.more ? "+" : ""}
         </A>
       </Show>
     </Show>
@@ -613,11 +659,20 @@ function RowMenu(props: { label: string; items: MenuItem[] }) {
     onCleanup(() => document.removeEventListener("keydown", onKey));
   });
   const onMenuKey = (e: KeyboardEvent) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    e.preventDefault();
     const rows = items();
     const i = rows.indexOf(document.activeElement as HTMLButtonElement);
-    const next = e.key === "ArrowDown" ? (i + 1) % rows.length : (i - 1 + rows.length) % rows.length;
+    const next =
+      e.key === "ArrowDown"
+        ? (i + 1) % rows.length
+        : e.key === "ArrowUp"
+          ? (i - 1 + rows.length) % rows.length
+          : e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? rows.length - 1
+              : null;
+    if (next == null) return;
+    e.preventDefault();
     rows[next]?.focus();
   };
   return (
@@ -640,7 +695,18 @@ function RowMenu(props: { label: string; items: MenuItem[] }) {
       </button>
       <Show when={open()}>
         <div class="vdrop-backdrop" aria-hidden="true" onClick={() => close(false)} />
-        <div class="rmenu-pop pc-menu-pop" role="menu" aria-label={props.label} ref={menu} onKeyDown={onMenuKey}>
+        <div
+          class="rmenu-pop pc-menu-pop"
+          role="menu"
+          aria-label={props.label}
+          ref={menu}
+          onKeyDown={onMenuKey}
+          onFocusOut={(e) => {
+            // Tab out of the menu closes it.
+            const to = e.relatedTarget as Node | null;
+            if (to && !menu?.contains(to) && to !== button) close(false);
+          }}
+        >
           <For each={props.items}>
             {(it) => (
               <>
@@ -977,13 +1043,23 @@ function ResumeDialog(props: DialogBase & { connection: PluginSlotConnection; ch
 
 /** Remove a connection: type its name to confirm. A refusal because open
  *  waits chose it lists them, and offers to suspend it instead. */
-function RemoveDialog(props: DialogBase & { connection: PluginSlotConnection; onDone: () => void; onSuspendInstead: () => void }) {
+function RemoveDialog(
+  props: DialogBase & {
+    connection: PluginSlotConnection;
+    onDone: () => void;
+    onSuspendInstead: () => void;
+    /** The open waits were read again: the table's counts follow. */
+    onWaitsRead: () => void;
+  },
+) {
   const c = () => props.connection;
   const [typed, setTyped] = createSignal("");
   const matches = () => confirmsName(typed(), c().name);
   // Set when the server refused because open waits chose it: those waits,
   // read again, or `null` when they could not be read.
-  const [refused, setRefused] = createSignal<{ message: string; waits: PluginOpenWait[] | null } | null>(null);
+  const [refused, setRefused] = createSignal<{ message: string; waits: PluginOpenWait[] | null; more: boolean } | null>(
+    null,
+  );
   const removing = useAction(async () => {
     setRefused(null);
     try {
@@ -991,12 +1067,16 @@ function RemoveDialog(props: DialogBase & { connection: PluginSlotConnection; on
     } catch (e) {
       if (!(e instanceof ConnectionChosenError)) throw e;
       let waits: PluginOpenWait[] | null = null;
+      let more = false;
       try {
-        waits = waitsChoosing((await listPluginOpenWaits(props.org, props.installation)).waits, props.slot.slot, c().name);
+        const all = await listPluginOpenWaits(props.org, props.installation);
+        waits = waitsChoosing(all.waits, props.slot.slot, c().name);
+        more = all.truncated;
       } catch {
         waits = null;
       }
-      setRefused({ message: e.message, waits });
+      setRefused({ message: e.message, waits, more });
+      props.onWaitsRead();
       return;
     }
     props.onDone();
@@ -1019,7 +1099,7 @@ function RemoveDialog(props: DialogBase & { connection: PluginSlotConnection; on
               <div class="dlg-msg pc-refused" role="alert">
                 <p class="pc-refused-line">
                   <Icon icon="alert-triangle" size={13} />
-                  <span>{r().waits ? removeRefusedLine(c().name, r().waits!.length) : r().message}</span>
+                  <span>{r().waits ? removeRefusedLine(c().name, r().waits!.length, r().more) : r().message}</span>
                 </p>
                 <Show when={r().waits && r().waits!.length > 0}>
                   <OpenWaitList waits={r().waits!} />
@@ -1126,6 +1206,7 @@ function LinkDialog(props: {
           <Show when={saving.failure() ?? clearing.failure()}>
             {(m) => <ModalMessage>{m()}</ModalMessage>}
           </Show>
+          <StepUpLine>Saving a new address asks for your passkey, unless a step-up window is open.</StepUpLine>
           <button class="btn btn-ghost" type="button" disabled={busy()} onClick={() => setUrl(c().base_url)}>
             Use the base URL
           </button>
@@ -1210,15 +1291,12 @@ export function OpenWaitList(props: { waits: readonly PluginOpenWait[]; showChoi
 }
 
 /** Scroll the Broker journal section into view when the address names a
- *  connection's calls (a Last call link was followed). */
+ *  connection's calls: a Last call link was followed, or the page opened
+ *  from one. */
 export function useScrollToJournal(key: () => string | null, id: string) {
   createEffect(
-    on(
-      key,
-      (k) => {
-        if (k) queueMicrotask(() => document.getElementById(id)?.scrollIntoView({ block: "start" }));
-      },
-      { defer: true },
-    ),
+    on(key, (k) => {
+      if (k) queueMicrotask(() => document.getElementById(id)?.scrollIntoView({ block: "start" }));
+    }),
   );
 }

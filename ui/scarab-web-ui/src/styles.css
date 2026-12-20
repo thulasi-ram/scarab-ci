@@ -4344,10 +4344,14 @@ a.lgtog { text-decoration: none; }
 .pc-slot-empty { margin: 0; padding: 0 14px 12px; }
 .pc-table-wrap { overflow-x: auto; }
 .pc-table thead th { padding: 8px 10px; }
-.pc-table tbody td { padding: 9px 10px; vertical-align: top; }
+.pc-table tbody td, .pc-table tbody th {
+  padding: 9px 10px; vertical-align: top; text-align: left;
+  font: var(--t-body); color: var(--sage); border-bottom: 1px solid var(--border-soft);
+}
+.pc-table tbody tr:last-child th { border-bottom: none; }
 .pc-table tbody tr { cursor: default; }
-.pc-table td .mono { color: var(--soft-white); }
-.pc-table td .mono.subtle { color: var(--muted-sage); }
+.pc-table :is(td, th) .mono { color: var(--soft-white); }
+.pc-table :is(td, th) .mono.subtle { color: var(--muted-sage); }
 .pc-table a, .pc-l2 a { color: var(--emerald); text-underline-offset: 3px; }
 .pc-sub { display: block; margin-top: 2px; }
 /* A long destination or link host wraps inside its cell, never to a
@@ -4360,10 +4364,10 @@ a.lgtog { text-decoration: none; }
 .pc-acts .btn + .btn { margin-left: 2px; }
 .pc-danger { color: var(--danger); }
 /* A suspended connection: tinted, with a rule at its left edge. */
-.pc-table tr.pc-susp td { background: color-mix(in srgb, var(--warn) 6%, var(--emerald-surface)); }
-.pc-table tr.pc-susp td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.pc-table tr.pc-susp :is(td, th) { background: color-mix(in srgb, var(--warn) 6%, var(--emerald-surface)); }
+.pc-table tr.pc-susp th:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 /* The connection the last add or rebind saved. */
-.pc-table tr.pc-hl td, .pc-nrow.pc-hl { background: color-mix(in srgb, var(--emerald) 8%, var(--emerald-surface)); }
+.pc-table tr.pc-hl :is(td, th), .pc-nrow.pc-hl { background: color-mix(in srgb, var(--emerald) 8%, var(--emerald-surface)); }
 .pc-textbtn {
   padding: 0; border: 0; background: none; cursor: pointer;
   font: var(--t-body); color: var(--emerald); text-decoration: underline; text-underline-offset: 2px;

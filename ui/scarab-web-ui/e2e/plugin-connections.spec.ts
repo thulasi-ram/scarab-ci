@@ -41,7 +41,7 @@ const rowOf = (page: Page, name: string) =>
     .filter({ has: page.getByRole("button", { name: `Rebind ${name}`, exact: true }) });
 /** Cell `i` of a row: 0 Name, 1 Destination, 2 Credential, 3 Last call,
  *  4 Open waits, 5 Link argocd-ui, 6 actions. */
-const cell = (row: Locator, i: number) => row.locator("td").nth(i);
+const cell = (row: Locator, i: number) => row.locator("th, td").nth(i);
 
 /** Add connection `name` through the Add dialog and wait for it to close. */
 async function addConnection(page: Page, name: string, baseUrl: string) {

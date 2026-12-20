@@ -733,12 +733,6 @@ export type ConnectionForm = {
  *  generated `PutPluginConnectionRequest`. */
 export type ConnectionBody = { base_url: string; credential?: string; ca_pem?: string };
 
-/** Is the slot a passthrough slot (`auth_schemes: [none]`): no credential,
- *  only the requests of a step credential exchange? */
-export function isPassthroughSlot(c: { auth_schemes: readonly string[] }): boolean {
-  return c.auth_schemes.includes("none");
-}
-
 /** Why `url` cannot be a connection's destination, or `null` if it can (or
  *  is still empty). Mirrors the server: an absolute http(s) URL with a host,
  *  no user/password, query or fragment. */

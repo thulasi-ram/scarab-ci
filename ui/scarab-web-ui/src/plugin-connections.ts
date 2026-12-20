@@ -82,8 +82,10 @@ export function waitsChoosing<W extends OpenWaitFields>(waits: readonly W[], slo
   return waits.filter((w) => (w.connections[slot] ?? DEFAULT_CONNECTION) === name);
 }
 
-/** `<n> wait` / `<n> waits`. */
-export function waitCount(n: number): string {
+/** `<n> wait` / `<n> waits`; `<n> or more waits` when the list was cut
+ *  short (`more`). */
+export function waitCount(n: number, more = false): string {
+  if (more) return `${n} or more waits`;
   return `${n} ${n === 1 ? "wait" : "waits"}`;
 }
 
@@ -176,8 +178,8 @@ export const connectionNotice = {
 
 /** The Remove dialog's line when the server refused because open waits
  *  chose the connection. */
-export function removeRefusedLine(name: string, waits: number): string {
-  const who = waits > 0 ? `${waitCount(waits)} chose ${name}` : `open waits chose ${name}`;
+export function removeRefusedLine(name: string, waits: number, more = false): string {
+  const who = waits > 0 ? `${waitCount(waits, more)} chose ${name}` : `open waits chose ${name}`;
   return `Refused: ${who}. Remove it when they close, or reject them from their Runs. To stop its calls now, suspend it.`;
 }
 

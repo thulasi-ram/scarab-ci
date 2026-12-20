@@ -240,7 +240,7 @@ function Installation(props: {
   );
 
   const connectionCount = () =>
-    connections.state === "ready" ? (connections() ?? []).reduce((n, s) => n + s.connections.length, 0) : 0;
+    connections.error ? 0 : (connections.latest ?? []).reduce((n, s) => n + s.connections.length, 0);
 
   const enabling = useAction(async () => {
     try {
@@ -422,7 +422,7 @@ function Installation(props: {
           <BrokerJournal
             org={props.org}
             installation={p().name}
-            connections={() => (connections.state === "ready" ? (connections() ?? []) : [])}
+            connections={() => (connections.error ? [] : (connections.latest ?? []))}
           />
         </Section>
       </div>
@@ -476,7 +476,7 @@ function Installation(props: {
         <ConfirmDestructive
           eyebrow={`${props.org} · plugins`}
           title={`Uninstall ${p().name}?`}
-          purpose="Its Pod stops and its connections are deleted."
+          purpose="Its Pod stops."
           name={p().name}
           confirmLabel="Uninstall plugin"
           busyLabel="Uninstalling plugin…"
@@ -698,14 +698,25 @@ function BrokerJournal(props: {
   const filter = createMemo<JournalFilter>(() => ({ ...local(), connection: connectionKey() }), local(), {
     equals: (a, b) => a.phase === b.phase && a.deniedOnly === b.deniedOnly && a.connection === b.connection,
   });
+  // A connection picked here does not scroll the page; one picked by
+  // following a Last call link does.
+  let pickedHere = false;
   const setFilter = (f: (old: JournalFilter) => JournalFilter) => {
     const next = f(filter());
     setLocal({ phase: next.phase, deniedOnly: next.deniedOnly });
     if ((next.connection ?? "") !== connectionKey()) {
+      pickedHere = true;
       setSearch({ [JOURNAL_CONNECTION_PARAM]: next.connection || undefined }, { replace: true, scroll: false });
     }
   };
-  useScrollToJournal(connectionKey, JOURNAL_SECTION_ID);
+  useScrollToJournal(() => {
+    const k = connectionKey();
+    if (pickedHere) {
+      pickedHere = false;
+      return null;
+    }
+    return k || null;
+  }, JOURNAL_SECTION_ID);
   // Every connection bound now, and the filtered one even when it is not
   // (removed, or named by an old link).
   const choices = () => {

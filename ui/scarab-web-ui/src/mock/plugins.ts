@@ -452,7 +452,7 @@ export const pluginLinks: Record<string, PluginLinkDto[]> = {
     ]),
     pluginLink("dashboard", "https://argocd.acme.example"),
   ],
-  "argocd-us": [perConnectionLink([]), pluginLink("dashboard", null)],
+  "argocd-us": [pluginLink("dashboard", null)],
 };
 // Broker journal: `argocd`'s last few hours, newest first —
 // application reads (a `head` and an `end` row each), a watch stream cut by a
