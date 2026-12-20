@@ -337,7 +337,8 @@ impl WorkspaceClient {
     /// on, such a PUT sleeps for the `Retry-After` (held between 0.5 s and
     /// 10 s) and is sent again, until [`put_timeout`] for its size has passed
     /// since the first try. Then, and for any other failure, the PUT fails as
-    /// it does without this.
+    /// it does without this. The last try keeps its own [`put_timeout`], so
+    /// one PUT takes at most about twice that.
     ///
     /// For the in-Pod drain (`scarab-wsfetch drain`), whose only other
     /// recourse is to restart its whole ingest inside its outage window. Off
@@ -586,8 +587,9 @@ impl WorkspaceClient {
                 wait_ms = wait.as_millis() as u64,
                 "the Data Depot is busy, sending the PUT again"
             );
-            // Read the short refusal so the connection can be used again.
-            let _ = resp.bytes().await;
+            // Not read: the refusal is short, but nothing bounds what a
+            // server sends, and dropping it only costs this connection.
+            drop(resp);
             tokio::time::sleep(wait).await;
         }
     }
