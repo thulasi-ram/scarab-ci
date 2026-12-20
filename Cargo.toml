@@ -142,7 +142,11 @@ hmac = "0.12"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 rand = "0.8"
 base64 = "0.22"
-jsonwebtoken = "9"
+# 10.3+ fixes CVE-2026-25537. 10 makes the crypto backend a feature: exactly
+# one of `aws_lc_rs` / `rust_crypto` must be on, or signing panics at run
+# time. aws-lc-rs is already linked (object_store, reqwest); `rust_crypto`
+# would sign RS256 with the `rsa` crate (RUSTSEC-2023-0071), so never add it.
+jsonwebtoken = { version = "10.4", features = ["aws_lc_rs"] }
 tar = "0.4"
 tempfile = "3"
 # Reflink/CoW copy — the blessed primitive for any future node-local cache
