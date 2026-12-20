@@ -140,8 +140,9 @@ pub(crate) async fn download_artifact(
         .await
         .map_err(|_| ApiError::NotFound)?;
     let mut resp = streamed(Vec::new(), read);
-    let content_type = axum::http::HeaderValue::from_str(&artifact.meta.content_type)
-        .unwrap_or(axum::http::HeaderValue::from_static("application/octet-stream"));
+    let content_type = axum::http::HeaderValue::from_str(&artifact.meta.content_type).unwrap_or(
+        axum::http::HeaderValue::from_static("application/octet-stream"),
+    );
     resp.headers_mut()
         .insert(axum::http::header::CONTENT_TYPE, content_type);
     Ok(resp)
