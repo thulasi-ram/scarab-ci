@@ -76,7 +76,13 @@ async fn a_chunked_read_streams_the_object_and_checks_a_blob() {
 
     let blob = store.put_blob(&data).await.unwrap();
     assert_eq!(
-        store.open_blob(&blob).await.unwrap().read_to_end().await.unwrap(),
+        store
+            .open_blob(&blob)
+            .await
+            .unwrap()
+            .read_to_end()
+            .await
+            .unwrap(),
         data
     );
     let mut changed = data.clone();
