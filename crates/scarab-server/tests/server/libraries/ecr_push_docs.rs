@@ -39,6 +39,7 @@ use scarab_policy::schema::Type;
 use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};
 use scarab_server::{trigger_runs_from_event, AdmissionPorts, TriggerOutcome};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryDb, InMemoryLibraries, InMemoryPolicies};
+use scarab_yaml as yaml;
 
 const PAGE: &str =
     include_str!("../../../../../ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx");
@@ -86,10 +87,10 @@ fn page_blocks(page: &str, lang: &str) -> Vec<String> {
     out
 }
 
-fn yaml_blocks() -> Vec<serde_yaml::Value> {
+fn yaml_blocks() -> Vec<serde_json::Value> {
     blocks("yaml")
         .iter()
-        .map(|b| serde_yaml::from_str(b).unwrap_or_else(|e| panic!("{e}:\n{b}")))
+        .map(|b| yaml::from_str(b).unwrap_or_else(|e| panic!("{e}:\n{b}")))
         .collect()
 }
 
@@ -98,7 +99,7 @@ fn the_block_with(key: &str) -> String {
     let found: Vec<String> = blocks("yaml")
         .into_iter()
         .filter(|b| {
-            serde_yaml::from_str::<serde_yaml::Value>(b)
+            yaml::from_str::<serde_json::Value>(b)
                 .unwrap()
                 .get(key)
                 .is_some()
@@ -119,25 +120,25 @@ fn page_policy() -> Policy {
     let policies: Vec<String> = blocks("yaml")
         .into_iter()
         .filter(|b| {
-            let v = serde_yaml::from_str::<serde_yaml::Value>(b).unwrap();
+            let v = yaml::from_str::<serde_json::Value>(b).unwrap();
             v["kind"].as_str() == Some("policy") && v["name"].as_str() == Some("ecr-push")
         })
         .collect();
     assert_eq!(policies.len(), 1, "{policies:?}");
-    serde_yaml::from_str(&policies[0]).expect("the page's Policy parses")
+    yaml::from_str(&policies[0]).expect("the page's Policy parses")
 }
 
 /// The page's Pipeline with its `on:` replaced, as an author who wants it to
 /// run elsewhere would change it, and `extra` Steps appended.
 fn pipeline_with(on: &str, extra: &str) -> String {
-    let mut doc: serde_yaml::Value = serde_yaml::from_str(&page_pipeline()).unwrap();
-    doc["on"] = serde_yaml::from_str(on).unwrap();
+    let mut doc: serde_json::Value = yaml::from_str(&page_pipeline()).unwrap();
+    doc["on"] = yaml::from_str(on).unwrap();
     if !extra.is_empty() {
-        let steps = doc["steps"].as_sequence_mut().unwrap();
-        let more: Vec<serde_yaml::Value> = serde_yaml::from_str(extra).unwrap();
+        let steps = doc["steps"].as_array_mut().unwrap();
+        let more: Vec<serde_json::Value> = yaml::from_str(extra).unwrap();
         steps.extend(more);
     }
-    serde_yaml::to_string(&doc).unwrap()
+    yaml::to_string(&doc).unwrap()
 }
 
 #[test]
@@ -472,12 +473,12 @@ fn two_architecture_pipeline() -> String {
         .filter(|b| b.contains("lib:scarab-ci::image::build") && b.contains("platforms:"))
         .collect();
     assert_eq!(found.len(), 1, "{found:?}");
-    let mut doc: serde_yaml::Value = serde_yaml::from_str(&page_pipeline()).unwrap();
-    let steps = doc["steps"].as_sequence_mut().unwrap();
+    let mut doc: serde_json::Value = yaml::from_str(&page_pipeline()).unwrap();
+    let steps = doc["steps"].as_array_mut().unwrap();
     steps.retain(|s| s["id"].as_str() != Some("image"));
-    let more: Vec<serde_yaml::Value> = serde_yaml::from_str(&found[0]).unwrap();
+    let more: Vec<serde_json::Value> = yaml::from_str(&found[0]).unwrap();
     steps.extend(more);
-    serde_yaml::to_string(&doc).unwrap()
+    yaml::to_string(&doc).unwrap()
 }
 
 /// Every library the pages name, installed.
@@ -504,21 +505,20 @@ fn the_libraries() -> Libraries {
 /// after the page's `checkout` Step when the list needs one it does not
 /// hold.
 fn as_pipeline(block: &str) -> String {
-    let v: serde_yaml::Value = serde_yaml::from_str(block).unwrap();
-    let Some(steps) = v.as_sequence() else {
+    let v: serde_json::Value = yaml::from_str(block).unwrap();
+    let Some(steps) = v.as_array() else {
         return block.to_string();
     };
     let mut steps = steps.clone();
     if !steps.iter().any(|s| s["id"].as_str() == Some("checkout")) {
         steps.insert(
             0,
-            serde_yaml::from_str("{ id: checkout, invoke: \"lib:scarab-ci::source::clone\" }")
-                .unwrap(),
+            yaml::from_str("{ id: checkout, invoke: \"lib:scarab-ci::source::clone\" }").unwrap(),
         );
     }
-    let mut doc = serde_yaml::Mapping::new();
-    doc.insert("steps".into(), serde_yaml::Value::Sequence(steps));
-    serde_yaml::to_string(&doc).unwrap()
+    let mut doc = serde_json::Map::new();
+    doc.insert("steps".into(), serde_json::Value::Array(steps));
+    yaml::to_string(&doc).unwrap()
 }
 
 /// The page block on `page` that invokes `lib:<lib>` (and holds `also`).

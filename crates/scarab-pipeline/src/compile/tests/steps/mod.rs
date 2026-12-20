@@ -769,8 +769,8 @@ fn exit_codes_are_any_or_a_list_and_round_trip() {
     let back: Vec<StepSpec> = serde_json::from_value(stored).unwrap();
     assert_eq!(back, ir.steps);
     // And YAML.
-    let yaml = serde_yaml::to_string(&ir.steps[1].allow_failure).unwrap();
-    let again: Option<AllowFailure> = serde_yaml::from_str(&yaml).unwrap();
+    let yaml = scarab_yaml::to_string(&ir.steps[1].allow_failure).unwrap();
+    let again: Option<AllowFailure> = scarab_yaml::from_str(&yaml).unwrap();
     assert_eq!(again, ir.steps[1].allow_failure);
 }
 

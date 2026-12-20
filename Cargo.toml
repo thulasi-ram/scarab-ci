@@ -27,11 +27,15 @@ license = "AGPL-3.0-only"
 # --- allowed inside pure domain crates -------------------------------------
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
-# libyaml, the parser serde_yaml runs on (already in the tree through it):
-# its event stream shows YAML anchors and aliases, which the Policy YAML
-# parser refuses and serde_yaml expands without saying.
-unsafe-libyaml = "0.2.11"
+# YAML: read only through `scarab-yaml`, which fixes the options.
+# The same version kube pins (a caret on 0.0.x pins the patch), so the tree
+# holds one copy. No I/O with the `include` feature off (keep it off: Cargo
+# unifies features across the workspace), `forbid(unsafe_code)`. It seeds an
+# ahash RandomState for its key sets; nothing observable depends on it.
+serde-saphyr = "0.0.29"
+# The field path (`steps[0].env`) in a YAML error message. Already in the
+# tree through axum.
+serde_path_to_error = "0.1.20"
 # CEL: pure computation (no I/O / clock / RNG / infra) → allowed in pure crates per ADR-0031.
 cel = { version = "0.16.1", features = ["json"] }
 thiserror = "2"
@@ -68,6 +72,7 @@ semver = "1"
 # --- internal crates (path deps) -------------------------------------------
 scarab-engine = { path = "crates/scarab-engine" }
 scarab-pipeline = { path = "crates/scarab-pipeline" }
+scarab-yaml = { path = "crates/scarab-yaml" }
 scarab-forge = { path = "crates/scarab-forge" }
 scarab-identity = { path = "crates/scarab-identity" }
 scarab-secrets = { path = "crates/scarab-secrets" }

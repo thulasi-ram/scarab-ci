@@ -195,25 +195,21 @@ async fn a_pushed_pipeline_that_does_not_parse_is_refused_with_its_error() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].pipeline, ".scarab/checks.yaml");
     assert_eq!(rows[0].reason_kind, "compile");
-    assert!(
-        rows[0].errors.to_string().contains("expected a sequence"),
-        "{:?}",
-        rows[0].errors
-    );
+    // The parser's error names the field, the shape it wanted and the line.
+    let errors = rows[0].errors.to_string();
+    for part in ["steps[0].env", "expected sequence start", "line 9"] {
+        assert!(errors.contains(part), "{part}: {errors}");
+    }
 
     let statuses = statuses_on_push(&forge, &db).await;
     assert_eq!(statuses.len(), 1, "{statuses:?}");
     assert_eq!(statuses[0].context, "scarab/checks");
     assert_eq!(statuses[0].state, scarab_forge::StatusState::Failure);
     assert_eq!(statuses[0].target_url, "https://scarab.example/acme/app");
-    assert!(
-        statuses[0]
-            .description
-            .as_deref()
-            .unwrap_or_default()
-            .contains("invalid type: map"),
-        "{statuses:?}"
-    );
+    let description = statuses[0].description.as_deref().unwrap_or_default();
+    for part in ["steps[0].env", "expected sequence start"] {
+        assert!(description.contains(part), "{part}: {statuses:?}");
+    }
 }
 
 /// git-bug 2a680c8: a `when:` that cannot be decided in the first Pipeline

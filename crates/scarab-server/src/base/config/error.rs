@@ -359,16 +359,16 @@ pub enum ConfigError {
 }
 
 /// What a YAML value is, in words, without its content: for a boot error
-/// that must not repeat a value that may be a secret.
-pub(crate) fn yaml_kind(value: &serde_yaml::Value) -> &'static str {
+/// that must not repeat a value that may be a secret. The value is read
+/// into a `serde_json::Value`, which drops YAML tags.
+pub(crate) fn yaml_kind(value: &serde_json::Value) -> &'static str {
     match value {
-        serde_yaml::Value::Null => "empty",
-        serde_yaml::Value::Bool(_) => "true or false",
-        serde_yaml::Value::Number(_) => "a number",
-        serde_yaml::Value::String(_) => "a string",
-        serde_yaml::Value::Sequence(_) => "a list",
-        serde_yaml::Value::Mapping(_) => "a mapping",
-        serde_yaml::Value::Tagged(_) => "a tagged value",
+        serde_json::Value::Null => "empty",
+        serde_json::Value::Bool(_) => "true or false",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::String(_) => "a string",
+        serde_json::Value::Array(_) => "a list",
+        serde_json::Value::Object(_) => "a mapping",
     }
 }
 
@@ -389,13 +389,13 @@ pub(crate) fn env_var_name_shown(name: &str) -> String {
     }
 }
 
-/// A serde_yaml message without the value it quotes. serde's "invalid
+/// A YAML reader message without the value it quotes. The messages "invalid
 /// type: string \"…\", expected …", "invalid value: …, expected …",
 /// "unknown variant `…`, expected …" and "unknown field `…`, expected …"
 /// repeat what was written, and what was written in the wrong place can be a
 /// secret: a value written where a key belongs is an unknown field. The kind
 /// of value (`string`, `integer`, …) is kept; the field path, what was
-/// expected and the line and column stay as serde_yaml wrote them.
+/// expected and the line and column stay as the reader wrote them.
 pub(crate) fn serde_message_without_values(msg: &str) -> String {
     const KINDS: &[&str] = &[
         "string", "integer", "floating", "boolean", "char", "sequence", "map", "unit", "bytes",

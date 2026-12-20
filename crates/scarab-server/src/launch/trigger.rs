@@ -1057,7 +1057,7 @@ fn declared_pipeline_name(yaml: &str, path: &str) -> String {
         #[serde(default)]
         name: Option<String>,
     }
-    serde_yaml::from_str::<ShallowName>(yaml)
+    scarab_yaml::from_str::<ShallowName>(yaml)
         .ok()
         .and_then(|s| s.name)
         .unwrap_or_else(|| bare_pipeline_name(path))
@@ -1457,9 +1457,10 @@ mod tests {
         );
         assert_eq!(
             compile_error_summary(
-                "pipeline: steps[0].env: invalid type: map,\n   expected a sequence at line 9"
+                "pipeline: steps[0].env: unexpected event:\n   expected sequence start at line 9, \
+                 column 10"
             ),
-            "steps[0].env: invalid type: map, expected a sequence at line 9"
+            "steps[0].env: unexpected event: expected sequence start at line 9, column 10"
         );
     }
 

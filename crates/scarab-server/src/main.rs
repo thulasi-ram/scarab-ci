@@ -504,7 +504,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => {
             let raw = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read SCARAB_PLACEMENT_CONFIG_FILE {path}: {e}"))?;
-            serde_yaml::from_str(&raw)
+            scarab_yaml::from_str(&raw)
                 .map_err(|e| format!("invalid placement config {path}: {e}"))?
         }
         None => PlacementConfig::default(),

@@ -917,7 +917,7 @@ fn a_library_file_input_is_declared_as_a_pipelines_is() {
 
     let mut d = Vec::new();
     crate::validate_gate_interface(
-        &serde_yaml::from_str(
+        &scarab_yaml::from_str(
             "inputs: [{ name: doc, type: file, path: doc.md }]\noutputs: [{ name: out, type: file }]",
         )
         .unwrap(),

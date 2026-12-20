@@ -1,7 +1,7 @@
 //! Triggers: event kinds, predicates, cron schedules and upstream pipelines.
 
 use super::{compile, errors, guarded_off};
-use crate::compile::{cron_schedules_of, upstream_pipeline_of};
+use crate::compile::{cron_schedules_of, triggers_of, upstream_pipeline_of};
 use crate::ir::{cron_schedules, PipelineIr};
 use crate::when::{changed_paths_unapplied, matches_trigger, reads_changed_paths};
 use serde_json::json;
@@ -85,6 +85,27 @@ fn schedules_are_read_from_a_file_that_does_not_compile() {
     assert!(cron_schedules_of("kind: library\non: { cron: { schedule: \"@daily\" } }").is_empty());
     assert!(cron_schedules_of(": not yaml").is_empty());
     assert!(cron_schedules_of("on: { push: {} }").is_empty());
+}
+
+#[test]
+fn the_catalog_marks_an_empty_or_comment_only_file_unreadable() {
+    // `triggers_of` reads every field as optional, so a file with no
+    // document must still be refused, not listed as a Pipeline with no
+    // triggers.
+    for text in [
+        "",
+        "\n\n",
+        "# a Pipeline, one day\n",
+        "  # indented\n\n# two\n",
+    ] {
+        match triggers_of(text) {
+            Err(crate::PipelineError::Parse(e)) => {
+                assert!(e.contains("no document"), "{text:?}: {e}")
+            }
+            other => panic!("{text:?}: {other:?}"),
+        }
+    }
+    assert!(triggers_of("on: { push: {} }\n").is_ok());
 }
 
 #[test]

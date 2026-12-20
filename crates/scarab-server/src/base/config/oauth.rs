@@ -1,6 +1,7 @@
 //! Login providers (ADR-0049, ADR-0069) and the OAuth authorization server
 //! for plugin endpoints (ADR-0086 §7).
 
+use scarab_yaml as yaml;
 use serde::Deserialize;
 
 use crate::base::config::connections::is_provider_id;
@@ -259,29 +260,29 @@ const ALL_FIELDS: &[&str] = &[
 /// Parse the provider list without putting any of its text in an error.
 ///
 /// The list can hold client secrets inline, and a boot error goes to the Pod
-/// log. serde_yaml's messages quote the value they fail on: a list quoted by
-/// mistake parses as one string, and the message then repeated the whole
-/// document, secrets included. So serde_yaml decides what is accepted, as
-/// before, and when it refuses, [`describe_refusal`] says why in terms of
-/// entries and fields, never values. YAML is a superset of JSON, so one parser
-/// accepts both shapes.
+/// log. The YAML reader's messages can quote the value they fail on: a list
+/// quoted by mistake parses as one string, and a message about it would
+/// repeat the whole document, secrets included. So the typed read decides
+/// what is accepted, and when it refuses, [`describe_refusal`] says why in
+/// terms of entries and fields, never values. YAML is a superset of JSON, so
+/// one reader accepts both shapes.
 fn parse_providers(raw: &str, source: &str) -> Result<Vec<RawOAuthProvider>, String> {
-    serde_yaml::from_str(raw).map_err(|e| format!("{source}: {}", describe_refusal(raw, &e)))
+    yaml::from_str(raw).map_err(|e| format!("{source}: {}", describe_refusal(raw, &e)))
 }
 
-/// Why serde_yaml refused the provider list, naming the line, the entry and
-/// the field but no value. The checks here only explain a refusal; they
-/// never refuse anything serde_yaml accepted.
-fn describe_refusal(raw: &str, e: &serde_yaml::Error) -> String {
+/// Why the typed read refused the provider list, naming the line, the entry
+/// and the field but no value. The checks here only explain a refusal; they
+/// never refuse anything the typed read accepted.
+fn describe_refusal(raw: &str, e: &yaml::Error) -> String {
     let at = e
         .location()
-        .map(|at| format!(" (line {}, column {})", at.line(), at.column()))
+        .map(|(line, column)| format!(" (line {line}, column {column})"))
         .unwrap_or_default();
-    let doc: serde_yaml::Value = match serde_yaml::from_str(raw) {
+    let doc: serde_json::Value = match yaml::from_str(raw) {
         Ok(doc) => doc,
         Err(_) => return format!("not valid YAML or JSON{at}"),
     };
-    let serde_yaml::Value::Sequence(entries) = &doc else {
+    let serde_json::Value::Array(entries) = &doc else {
         return format!("want a list of providers, found {}", yaml_kind(&doc));
     };
     for (n, entry) in entries.iter().enumerate() {
@@ -293,34 +294,36 @@ fn describe_refusal(raw: &str, e: &serde_yaml::Error) -> String {
 }
 
 /// What is wrong with one entry, as a phrase that follows "provider <n>", or
-/// `None` when nothing here explains the refusal.
-fn describe_entry(entry: &serde_yaml::Value) -> Option<String> {
-    let serde_yaml::Value::Mapping(fields) = entry else {
+/// `None` when nothing here explains the refusal. Fields are checked in
+/// name order.
+fn describe_entry(entry: &serde_json::Value) -> Option<String> {
+    let serde_json::Value::Object(fields) = entry else {
         return Some(format!("is {}, want a mapping of fields", yaml_kind(entry)));
     };
     for (key, value) in fields {
         // An unknown key is not repeated: it could be a value written where
         // a key belongs.
-        let Some(key) = key.as_str().filter(|k| ALL_FIELDS.contains(k)) else {
+        if !ALL_FIELDS.contains(&key.as_str()) {
             return Some(format!(
                 "has a field that is not one of {}",
                 ALL_FIELDS.join(", ")
             ));
+        }
+        // The typed read takes `true` and `false` quoted as well.
+        let boolean = match value {
+            serde_json::Value::Bool(_) => true,
+            serde_json::Value::String(s) => {
+                s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("false")
+            }
+            _ => false,
         };
-        let scalar = matches!(
-            value,
-            serde_yaml::Value::Null
-                | serde_yaml::Value::Bool(_)
-                | serde_yaml::Value::Number(_)
-                | serde_yaml::Value::String(_)
-        );
-        if BOOL_FIELDS.contains(&key) && !value.is_bool() {
+        if BOOL_FIELDS.contains(&key.as_str()) && !boolean {
             return Some(format!(
                 "field `{key}` is {}, want true or false",
                 yaml_kind(value)
             ));
         }
-        if !scalar {
+        if value.is_array() || value.is_object() {
             return Some(format!(
                 "field `{key}` is {}, want a string",
                 yaml_kind(value)

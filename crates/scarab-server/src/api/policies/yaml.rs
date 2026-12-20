@@ -1,30 +1,41 @@
 //! Reading Policies written as YAML: the one parser that check, create,
 //! update and import use, and the split of a file into its documents.
 //!
-//! The parser refuses what plain `serde_yaml` would let through:
+//! The text first goes through a scan of its parse events (granit-parser,
+//! the event parser under serde-saphyr, re-exported by
+//! [`scarab_yaml`]), then the shared reader
+//! [`scarab_yaml::from_str`] turns it into JSON. Between them they
+//! refuse:
 //!
 //! - **anchors and aliases.** An alias repeats the node it names, so a few
 //!   kilobytes can stand for gigabytes once expanded. A Policy has no use
-//!   for them. They are found in libyaml's event stream (the parser
-//!   `serde_yaml` runs on), not in the text: CEL writes `&&` and `*` inside
-//!   strings, where they are not YAML.
+//!   for them. They are found in the parse events, not in the text: CEL
+//!   writes `&&` and `*` inside strings, where they are not YAML.
 //! - **tags and directives** (`!!str`, `!custom`, `!<…>`, `%YAML`, `%TAG`).
 //!   A tag tells a reader to take a value as another type (`!!binary`
-//!   decodes base64); serde_yaml keeps the text and drops the tag, so the
-//!   Policy stored would not be the one another reader sees.
-//! - **duplicate keys.** Read straight into JSON, the last of two `when:`
-//!   keys would win without a word. Read into `serde_yaml`'s own mapping
-//!   first, a duplicate is an error.
+//!   decodes base64); the shared reader drops most tags, so the Policy
+//!   stored would not be the one another reader sees. Directives are found
+//!   in the scanner's tokens, since no parse event carries `%TAG`.
+//! - **duplicate keys**, at any depth (the shared reader). Read straight
+//!   into JSON, the last of two `when:` keys would win without a word.
 //! - **more than one document** where one Policy is expected.
-//! - **keys that are not strings**, which JSON cannot hold without changing
-//!   them (`1:` and `"1":` would become one key).
+//! - **keys that are not strings**: a mapping or sequence as a key, or a
+//!   plain key YAML reads as null, a boolean or a number (`~`, `true`,
+//!   `1`, `0x1F`, `.inf`). JSON would hold them as text, so `1:` and `"1":`
+//!   would become one key. A quoted key is a string.
+//! - **`.inf`, `-.inf` and `.nan` as plain values**, numbers JSON cannot
+//!   hold. The shared reader would keep them as the strings `".inf"` and
+//!   `".nan"`, which another YAML reader takes as numbers.
 //! - **nesting deeper than [`MAX_DEPTH`]**, refused while scanning, before
-//!   serde_yaml walks it.
+//!   the shared reader walks it.
 //! - **U+2028, U+2029, U+0085 and a carriage return not followed by a line
 //!   feed**, which YAML reads as line breaks and editors (and
 //!   [`split_documents`]) do not: a comment line could carry a key.
-//! - **text libyaml cannot read.** The scan stops at the first syntax error
-//!   and the text is refused there, with serde_yaml's account of where.
+//! - **characters YAML does not allow** (raw control characters, U+FFFE,
+//!   U+FFFF), through [`scarab_yaml::check_text`].
+//! - **text the parser cannot read.** The scan stops at the first syntax
+//!   error and the text is refused there, with the parser's account of
+//!   where.
 //!
 //! One byte order mark at the start of the text is dropped.
 //!
@@ -32,10 +43,12 @@
 //! off the async workers.
 
 use std::fmt;
-use std::mem::MaybeUninit;
 
-use serde_json::{Map, Value};
-use unsafe_libyaml as sys;
+use scarab_yaml as yaml;
+use scarab_yaml::granit_parser::{
+    Event, Parser, ScalarStyle, ScanError, Scanner, StrInput, Token, TokenType,
+};
+use serde_json::Value;
 
 /// The longest YAML one Policy may be, in bytes.
 pub const MAX_POLICY_YAML: usize = 64 * 1024;
@@ -99,8 +112,9 @@ pub(crate) fn hidden_line_break(text: &str) -> Option<String> {
 /// Parses one Policy written as YAML into the JSON a Policy is read from.
 /// Refuses text over [`MAX_POLICY_YAML`], anchors, aliases, tags,
 /// directives, duplicate keys, a second document, keys that are not
-/// strings, nesting deeper than [`MAX_DEPTH`], and the line breaks of
-/// [`hidden_line_break`]. One leading byte order mark is dropped.
+/// strings, `.inf` and `.nan`, nesting deeper than [`MAX_DEPTH`], the line
+/// breaks of [`hidden_line_break`] and the characters YAML does not allow.
+/// One leading byte order mark is dropped.
 pub(crate) fn parse_policy_yaml(text: &str) -> Result<Value, YamlRefusal> {
     if text.len() > MAX_POLICY_YAML {
         return Err(YamlRefusal::TooLarge(text.len()));
@@ -109,6 +123,12 @@ pub(crate) fn parse_policy_yaml(text: &str) -> Result<Value, YamlRefusal> {
     let invalid = YamlRefusal::Invalid;
     if let Some(why) = hidden_line_break(text) {
         return Err(invalid(why));
+    }
+    if let Err(e) = yaml::check_text(text) {
+        return Err(invalid(match e.location() {
+            Some((line, _)) => format!("line {line}: {}", e.message()),
+            None => e.message().to_string(),
+        }));
     }
     match scan(text) {
         Scan::Clean { documents: 0 } => return Err(invalid("the YAML holds no document".into())),
@@ -119,38 +139,27 @@ pub(crate) fn parse_policy_yaml(text: &str) -> Result<Value, YamlRefusal> {
             ))
         }
         Scan::Refused { line, what } => return Err(invalid(format!("line {line}: {what}"))),
-        // libyaml found a syntax error: refused here, whatever serde_yaml
-        // would make of it, which is asked only for its account of where.
-        Scan::Unreadable => {
-            return Err(invalid(
-                match serde_yaml::from_str::<serde_yaml::Value>(text) {
-                    Err(e) => format!("the YAML does not parse: {e}"),
-                    Ok(_) => "the YAML does not parse".into(),
-                },
-            ))
-        }
-        Scan::NoParser => {
-            return Err(invalid(
-                "the YAML parser could not start; nothing was read, try again".into(),
-            ))
+        Scan::Unreadable(e) => {
+            return Err(invalid(format!(
+                "the YAML does not parse: {} at line {}, column {}",
+                e.info(),
+                e.marker().line(),
+                e.marker().col() + 1
+            )))
         }
     }
-    let yaml: serde_yaml::Value =
-        serde_yaml::from_str(text).map_err(|e| invalid(format!("the YAML does not parse: {e}")))?;
-    to_json(yaml).map_err(invalid)
+    yaml::from_str::<Value>(text).map_err(|e| invalid(format!("the YAML does not parse: {e}")))
 }
 
-/// What libyaml's event stream showed.
+/// What the parse events showed.
 #[derive(Debug, PartialEq, Eq)]
 enum Scan {
     /// Nothing refused; this many documents.
     Clean { documents: usize },
     /// Something the parser refuses, at this 1-based line.
-    Refused { line: u64, what: Refused },
+    Refused { line: usize, what: Refused },
     /// A syntax error stopped the stream.
-    Unreadable,
-    /// libyaml could not set up a parser (it could not allocate).
-    NoParser,
+    Unreadable(ScanError),
 }
 
 /// What [`scan`] refuses.
@@ -160,6 +169,19 @@ enum Refused {
     Tag,
     Directive,
     TooDeep,
+    /// A key that is not a string; what it is instead.
+    Key(NotAString),
+    /// A plain `.inf` or `.nan` value, as written.
+    NotANumber(String),
+}
+
+/// What a key that is not a string is.
+#[derive(Debug, PartialEq, Eq)]
+enum NotAString {
+    Mapping,
+    Sequence,
+    /// A plain scalar YAML reads as another type: its text and that type.
+    Scalar(String, &'static str),
 }
 
 impl fmt::Display for Refused {
@@ -178,203 +200,199 @@ impl fmt::Display for Refused {
                 f,
                 "the YAML nests mappings and sequences more than {MAX_DEPTH} levels deep"
             ),
+            Refused::Key(NotAString::Mapping) => {
+                f.write_str("a key in a Policy is a string; found a mapping")
+            }
+            Refused::Key(NotAString::Sequence) => {
+                f.write_str("a key in a Policy is a string; found a sequence")
+            }
+            Refused::Key(NotAString::Scalar(text, _)) if text.is_empty() => f.write_str(
+                "a key in a Policy is a string; found an empty key, which YAML reads as null",
+            ),
+            Refused::Key(NotAString::Scalar(text, kind)) => write!(
+                f,
+                "a key in a Policy is a string; found `{text}`, which YAML reads as {kind}; \
+                 quote it (`\"{text}\"`) to make it a string"
+            ),
+            Refused::NotANumber(text) => write!(
+                f,
+                "`{text}` is not a number a Policy can hold; quote it (`\"{text}\"`) to make \
+                 it a string"
+            ),
         }
     }
 }
 
-/// Walks the YAML's events to the end of the stream, stopping at the first
-/// thing it refuses.
+/// An open mapping or sequence, as [`scan`] tracks it.
+enum Open {
+    /// A mapping; whether its next node is a key.
+    Mapping {
+        key_next: bool,
+    },
+    Sequence,
+}
+
+/// Walks the YAML's tokens for directives, then its parse events to the end
+/// of the stream, stopping at the first thing it refuses.
 fn scan(text: &str) -> Scan {
-    let Some(mut parser) = Parser::new(text) else {
-        return Scan::NoParser;
-    };
-    let mut documents = 0;
-    let mut depth = 0usize;
-    loop {
-        let Some((line, event)) = parser.next() else {
-            return Scan::Unreadable;
+    if let Some(line) = directive_line(text) {
+        return Scan::Refused {
+            line,
+            what: Refused::Directive,
         };
-        let what = match event {
-            Event::End => return Scan::Clean { documents },
-            Event::DocumentStart => {
+    }
+    let mut documents = 0;
+    // One entry per mapping and sequence the next node is inside.
+    let mut open: Vec<Open> = Vec::new();
+    for item in Parser::new_from_str(text) {
+        let (event, span) = match item {
+            Ok(x) => x,
+            // The scanner holds back a flow collection's events until it
+            // knows whether the collection is a key, so 256 open `{` or `[`
+            // can reach its own limit before this scan counts 65 of them.
+            // That limit is depth too.
+            Err(e) if e.info() == "recursion limit exceeded" => {
+                return Scan::Refused {
+                    line: e.marker().line(),
+                    what: Refused::TooDeep,
+                }
+            }
+            Err(e) => return Scan::Unreadable(e),
+        };
+        let line = span.start.line();
+        let refused = |what| Scan::Refused { line, what };
+        // A node with an anchor is refused first, then one with a tag.
+        let (anchor, tagged) = match &event {
+            Event::StreamEnd => return Scan::Clean { documents },
+            Event::DocumentStart(..) => {
                 documents += 1;
                 continue;
             }
-            Event::Open => {
-                depth += 1;
-                if depth <= MAX_DEPTH {
-                    continue;
-                }
-                Refused::TooDeep
-            }
-            Event::Close => {
-                depth = depth.saturating_sub(1);
+            Event::Alias(_) => return refused(Refused::Anchor),
+            Event::SequenceEnd | Event::MappingEnd => {
+                open.pop();
                 continue;
             }
-            Event::Other => continue,
-            Event::Refused(what) => what,
+            Event::Scalar(_, _, anchor, tag)
+            | Event::SequenceStart(_, anchor, tag)
+            | Event::MappingStart(_, anchor, tag) => (*anchor, tag.is_some()),
+            // StreamStart, DocumentEnd, Comment, Nothing.
+            _ => continue,
         };
-        return Scan::Refused { line, what };
-    }
-}
-
-/// One libyaml event, as far as [`scan`] needs it.
-enum Event {
-    End,
-    DocumentStart,
-    /// A mapping or sequence starts.
-    Open,
-    /// A mapping or sequence ends.
-    Close,
-    /// An alias, a node with an anchor or a tag, or a document with a
-    /// directive.
-    Refused(Refused),
-    Other,
-}
-
-/// A libyaml parser reading `text`. It stays in its box for its whole life
-/// (libyaml keeps pointers into it), and is freed on drop.
-struct Parser<'a> {
-    sys: Box<MaybeUninit<sys::yaml_parser_t>>,
-    _text: std::marker::PhantomData<&'a str>,
-}
-
-impl<'a> Parser<'a> {
-    fn new(text: &'a str) -> Option<Parser<'a>> {
-        let mut boxed = Box::<sys::yaml_parser_t>::new_uninit();
-        let p = boxed.as_mut_ptr();
-        // SAFETY: `p` points at a live, boxed `yaml_parser_t`, which
-        // `yaml_parser_initialize` fills in (it frees what it allocated when
-        // it fails, and then nothing else touches it). The input pointer
-        // stays valid while `text` is borrowed, which `'a` holds for the
-        // parser's whole life.
-        unsafe {
-            if sys::yaml_parser_initialize(p).fail {
-                return None;
-            }
-            sys::yaml_parser_set_encoding(p, sys::YAML_UTF8_ENCODING);
-            sys::yaml_parser_set_input_string(p, text.as_ptr(), text.len() as u64);
+        if anchor != 0 {
+            return refused(Refused::Anchor);
         }
-        Some(Parser {
-            sys: boxed,
-            _text: std::marker::PhantomData,
-        })
-    }
-
-    /// The next event and its 1-based line; `None` on a syntax error.
-    fn next(&mut self) -> Option<(u64, Event)> {
-        let p = self.sys.as_mut_ptr();
-        let mut event = MaybeUninit::<sys::yaml_event_t>::uninit();
-        let e = event.as_mut_ptr();
-        // SAFETY: the parser was initialised in `new` and is not used after
-        // a failure (the caller stops at `None`). On success `e` holds an
-        // event whose union field matches its type, read only for that type,
-        // and freed here before returning.
-        unsafe {
-            if sys::yaml_parser_parse(p, e).fail {
-                return None;
+        if tagged {
+            return refused(Refused::Tag);
+        }
+        // In a mapping, nodes alternate: key, value, key, …
+        let is_key = match open.last_mut() {
+            Some(Open::Mapping { key_next }) => {
+                let is_key = *key_next;
+                *key_next = !is_key;
+                is_key
             }
-            let line = (*e).start_mark.line + 1;
-            // A node with an anchor is refused first, then one with a tag.
-            let node = |anchor: *const u8, tag: *const u8, open: bool| {
-                if !anchor.is_null() {
-                    Event::Refused(Refused::Anchor)
-                } else if !tag.is_null() {
-                    Event::Refused(Refused::Tag)
-                } else if open {
-                    Event::Open
-                } else {
-                    Event::Other
-                }
-            };
-            let out = match (*e).type_ {
-                sys::YAML_STREAM_END_EVENT | sys::YAML_NO_EVENT => Event::End,
-                sys::YAML_DOCUMENT_START_EVENT => {
-                    let d = (*e).data.document_start;
-                    if d.version_directive.is_null()
-                        && d.tag_directives.start == d.tag_directives.end
-                    {
-                        Event::DocumentStart
-                    } else {
-                        Event::Refused(Refused::Directive)
+            _ => false,
+        };
+        let opened = match event {
+            Event::Scalar(text, ScalarStyle::Plain, ..) => {
+                if is_key {
+                    if let Some(kind) = plain_type(&text) {
+                        return refused(Refused::Key(NotAString::Scalar(text.into_owned(), kind)));
                     }
+                } else if is_inf_or_nan(&text) {
+                    return refused(Refused::NotANumber(text.into_owned()));
                 }
-                sys::YAML_ALIAS_EVENT => Event::Refused(Refused::Anchor),
-                sys::YAML_SCALAR_EVENT => {
-                    let s = (*e).data.scalar;
-                    node(s.anchor, s.tag, false)
-                }
-                sys::YAML_SEQUENCE_START_EVENT => {
-                    let s = (*e).data.sequence_start;
-                    node(s.anchor, s.tag, true)
-                }
-                sys::YAML_MAPPING_START_EVENT => {
-                    let m = (*e).data.mapping_start;
-                    node(m.anchor, m.tag, true)
-                }
-                sys::YAML_SEQUENCE_END_EVENT | sys::YAML_MAPPING_END_EVENT => Event::Close,
-                _ => Event::Other,
-            };
-            sys::yaml_event_delete(e);
-            Some((line, out))
+                continue;
+            }
+            Event::SequenceStart(..) if is_key => {
+                return refused(Refused::Key(NotAString::Sequence))
+            }
+            Event::MappingStart(..) if is_key => return refused(Refused::Key(NotAString::Mapping)),
+            Event::SequenceStart(..) => Open::Sequence,
+            Event::MappingStart(..) => Open::Mapping { key_next: true },
+            // A quoted or block scalar is a string.
+            _ => continue,
+        };
+        open.push(opened);
+        if open.len() > MAX_DEPTH {
+            return refused(Refused::TooDeep);
         }
     }
+    // The parser ends after StreamEnd or an error, both handled above.
+    Scan::Clean { documents }
 }
 
-impl Drop for Parser<'_> {
-    fn drop(&mut self) {
-        // SAFETY: only a parser `yaml_parser_initialize` set up is ever
-        // built, and it is deleted once, here.
-        unsafe { sys::yaml_parser_delete(self.sys.as_mut_ptr()) }
-    }
-}
-
-/// A YAML value as JSON. Refuses a key that is not a string, a tag, and a
-/// number JSON cannot hold.
-fn to_json(v: serde_yaml::Value) -> Result<Value, String> {
-    use serde_yaml::Value as Y;
-    Ok(match v {
-        Y::Null => Value::Null,
-        Y::Bool(b) => Value::Bool(b),
-        Y::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Value::from(i)
-            } else if let Some(u) = n.as_u64() {
-                Value::from(u)
-            } else {
-                let f = n.as_f64().unwrap_or(f64::NAN);
-                serde_json::Number::from_f64(f)
-                    .map(Value::Number)
-                    .ok_or_else(|| format!("`{n}` is not a number a Policy can hold"))?
-            }
-        }
-        Y::String(s) => Value::String(s),
-        Y::Sequence(items) => Value::Array(
-            items
-                .into_iter()
-                .map(to_json)
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        Y::Mapping(m) => {
-            let mut out = Map::new();
-            for (k, v) in m {
-                let Y::String(k) = k else {
-                    return Err(format!(
-                        "a key in a Policy is a string; found `{}`",
-                        serde_yaml::to_string(&k).unwrap_or_default().trim_end()
-                    ));
-                };
-                out.insert(k, to_json(v)?);
-            }
-            Value::Object(out)
-        }
-        Y::Tagged(t) => {
-            return Err(format!(
-                "YAML tags (`{}`) are not accepted in a Policy",
-                t.tag
-            ))
-        }
+/// The 1-based line of the first `%YAML` or `%TAG` directive. No parse
+/// event carries a `%TAG` directive, so this reads the scanner's tokens. A
+/// syntax error ends the tokens early; the parse that follows reports it.
+fn directive_line(text: &str) -> Option<usize> {
+    Scanner::new(StrInput::new(text)).find_map(|Token(span, kind)| {
+        matches!(
+            kind,
+            TokenType::VersionDirective(..) | TokenType::TagDirective(..)
+        )
+        .then(|| span.start.line())
     })
+}
+
+/// The type YAML reads a plain scalar as, when it is not a string: null
+/// (empty, `~`, `null`), a boolean (`true`, `false`) or a number. Cases are
+/// ignored, and numbers are those the shared reader takes: decimal,
+/// `0x`/`0o`/`0b` integers with `_` between digits, floats, `.inf` and
+/// `.nan`.
+fn plain_type(text: &str) -> Option<&'static str> {
+    if text.is_empty() || text == "~" || text.eq_ignore_ascii_case("null") {
+        Some("null")
+    } else if text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false") {
+        Some("a boolean")
+    } else if is_integer(text) || is_inf_or_nan(text) || is_float(text) {
+        Some("a number")
+    } else {
+        None
+    }
+}
+
+/// An integer as the shared reader reads one: an optional sign, then
+/// decimal digits with no leading zero, or `0x`, `0o` or `0b` and digits of
+/// that base; a `_` may sit between two digits.
+fn is_integer(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let prefixed = |p: &str, q: &str| {
+        unsigned
+            .strip_prefix(p)
+            .or_else(|| unsigned.strip_prefix(q))
+    };
+    let (digits, radix) = if let Some(d) = prefixed("0x", "0X") {
+        (d, 16)
+    } else if let Some(d) = prefixed("0o", "0O") {
+        (d, 8)
+    } else if let Some(d) = prefixed("0b", "0B") {
+        (d, 2)
+    } else if unsigned.starts_with('0') && unsigned != "0" {
+        return false;
+    } else {
+        (unsigned, 10)
+    };
+    !digits.is_empty()
+        && !digits.starts_with('_')
+        && !digits.ends_with('_')
+        && !digits.contains("__")
+        && digits.chars().all(|c| c == '_' || c.is_digit(radix))
+}
+
+/// A float as the shared reader reads one: what Rust's float parser takes
+/// (`1.5`, `1e3`, `012`), finite, or with a digit in it (`1e999`). `inf`
+/// and `nan` without a dot are strings.
+fn is_float(text: &str) -> bool {
+    text.parse::<f64>()
+        .is_ok_and(|f| f.is_finite() || text.bytes().any(|b| b.is_ascii_digit()))
+}
+
+/// `.inf`, `+.inf`, `-.inf`, `.nan`, `+.nan` or `-.nan`, in any case.
+fn is_inf_or_nan(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    unsigned.eq_ignore_ascii_case(".inf") || unsigned.eq_ignore_ascii_case(".nan")
 }
 
 /// The longest file an import reads, in bytes.
@@ -534,7 +552,29 @@ mod tests {
     fn one_document_and_string_keys_only() {
         assert!(invalid("name: a\n---\nname: b\n").contains("more than one document"));
         assert!(invalid("# only a comment\n").contains("no document"));
-        assert!(invalid("1: a\n\"1\": b\n").contains("key in a Policy is a string"));
+        for text in [
+            "1: a\n\"1\": b\n",
+            "1: a\n",
+            "true: x\n",
+            "name: a\nmatch:\n  ~: x\n",
+            "name: a\n0x1F: b\n",
+            "name: a\n1_000: b\n",
+            "name: a\n.inf: b\n",
+            "{[a]: b}\n",
+            "? {a: b}\n: c\n",
+        ] {
+            assert!(
+                invalid(text).contains("key in a Policy is a string"),
+                "{text}"
+            );
+        }
+        assert!(invalid("name: a\nTRUE: x\n").starts_with("line 2:"));
+        // A quoted key is a string, and so is a plain one YAML reads as text.
+        let v = parse_policy_yaml("\"1\": a\n'true': b\nyes: c\nnan: d\n").unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "1": "a", "true": "b", "yes": "c", "nan": "d" })
+        );
         assert_eq!(
             parse_policy_yaml(&"#".repeat(MAX_POLICY_YAML + 1)),
             Err(YamlRefusal::TooLarge(MAX_POLICY_YAML + 1))
@@ -600,18 +640,42 @@ mod tests {
     }
 
     #[test]
-    fn text_libyaml_cannot_read_is_refused_by_the_scan() {
-        assert_eq!(scan("name: [unclosed\n"), Scan::Unreadable);
+    fn text_the_parser_cannot_read_is_refused_by_the_scan() {
+        assert!(matches!(scan("name: [unclosed\n"), Scan::Unreadable(_)));
         assert!(invalid("name: [unclosed\n").starts_with("the YAML does not parse"));
     }
 
     #[test]
-    fn noncharacters_and_a_mid_text_byte_order_mark() {
-        // U+FFFE and U+FFFF are not characters libyaml reads.
-        for c in ['\u{fffe}', '\u{ffff}'] {
+    fn inf_and_nan_values_are_refused() {
+        for text in [
+            "name: a\nx: .inf\n",
+            "name: a\nx: -.Inf\n",
+            "name: a\nx: +.INF\n",
+            "name: a\nx: [.nan]\n",
+            "name: a\nx: .NaN\n",
+        ] {
+            let why = invalid(text);
             assert!(
-                invalid(&format!("name: a\nmessage: \"x{c}y\"\n")).contains("does not parse"),
-                "{c:?}"
+                why.starts_with("line 2:") && why.contains("is not a number a Policy can hold"),
+                "{text}: {why}"
+            );
+        }
+        // Quoted, they are strings.
+        let v = parse_policy_yaml("name: a\nx: \".inf\"\ny: 'nan'\n").unwrap();
+        assert_eq!(
+            (&v["x"], &v["y"]),
+            (&serde_json::json!(".inf"), &serde_json::json!("nan"))
+        );
+    }
+
+    #[test]
+    fn noncharacters_and_a_mid_text_byte_order_mark() {
+        // YAML does not allow U+FFFE and U+FFFF in a stream.
+        for (c, name) in [('\u{fffe}', "U+FFFE"), ('\u{ffff}', "U+FFFF")] {
+            let why = invalid(&format!("name: a\nmessage: \"x{c}y\"\n"));
+            assert!(
+                why.starts_with("line 2:") && why.contains(name) && why.contains("does not allow"),
+                "{why}"
             );
         }
         // U+FEFF inside a value is text, kept as it is.
@@ -659,9 +723,9 @@ mod tests {
         let deep = |n: usize| format!("name: {}a{}\n", "[".repeat(n), "]".repeat(n));
         assert!(parse_policy_yaml(&deep(MAX_DEPTH - 1)).is_ok());
         assert!(invalid(&deep(MAX_DEPTH)).contains("levels deep"));
-        // 64 KiB of open flow mappings stops at the first level too many,
-        // before serde_yaml walks it (whose own refusal names its recursion
-        // limit).
+        // 64 KiB of open flow mappings is refused for its depth before the
+        // shared reader walks it (by the parser's own limit of 255 open flow
+        // collections, which it reaches before it hands this scan level 65).
         assert!(invalid(&"{a: ".repeat(MAX_POLICY_YAML / 4)).contains("levels deep"));
     }
 
