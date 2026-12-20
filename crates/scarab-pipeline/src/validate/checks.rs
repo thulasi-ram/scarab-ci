@@ -2,6 +2,7 @@
 //! other steps' outputs.
 
 use crate::cel;
+use crate::cel::list_forms::{self, Compared, Coordinate, MAX_FILTER_LEG_CHECKS};
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, Scope, ScopeInputs};
 use crate::step::{
@@ -9,7 +10,6 @@ use crate::step::{
     MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES,
     RESERVED_SECRET_FILES, SECRETS_DIR,
 };
-use crate::cel::list_forms::{self, Compared, Coordinate, MAX_FILTER_LEG_CHECKS};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `id` split at its last `/` outside a matrix leg's `[…]`: an inlined
