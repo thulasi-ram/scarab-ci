@@ -40,8 +40,9 @@ use tokio::time::Instant;
 ///
 /// What the window still bounds: a stalled body holds one store read (an
 /// S3 connection or a Depot response) and one of its person's and its
-/// replica's download slots, and a client that takes one chunk per window
-/// keeps both. The slots cap how many it can hold that way
+/// replica's download slots. A client that takes one chunk per window is
+/// ended by the minimum rate ([`MIN_RATE_BYTES`]), and the slots cap how
+/// many it holds meanwhile
 /// ([`DownloadLimits::browse_per_person`](super::DownloadLimits::browse_per_person)). A file input's download keeps its shorter total
 /// deadline, because it holds a download slot that other readers wait for
 /// ([`DownloadSlot::into_body`](super::DownloadSlot::into_body)).
@@ -50,6 +51,23 @@ use tokio::time::Instant;
 /// bytes (reqwest's read timeout, as locked), so a client's pause does not
 /// end them.
 pub(crate) const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The least an idle-limited download must send in each stretch of
+/// [`MIN_RATE_WINDOW`] (git-bug b2ce2d6, security recheck R1): 64 KiB.
+/// Without it, a reader that takes one chunk every few minutes keeps its
+/// slot and store read for as long as it likes. A paused download keeps
+/// the bytes it took before the pause in its stretch, so a pause shorter
+/// than the idle window survives; a trickle does not.
+///
+/// The stretch is the idle window, not a shorter one: measured over wall
+/// time, a 60 s stretch ends every pause longer than 60 s, which is what
+/// the 5-minute window is for. Measured only while the body is polled, it
+/// would time the store, not the client: the body is polled when the
+/// client's socket takes bytes.
+const MIN_RATE_BYTES: u64 = 64 * 1024;
+
+/// See [`MIN_RATE_BYTES`].
+const MIN_RATE_WINDOW: Duration = DOWNLOAD_IDLE_TIMEOUT;
 
 /// When a download body lets go of its read.
 #[derive(Debug, Clone, Copy)]
@@ -106,6 +124,7 @@ pub(super) fn send<G: Send + 'static>(
         sent: 0,
         len,
         idle,
+        stretch: (Instant::now(), 0),
     };
     futures::stream::unfold(Some(sending), |state| async move {
         let mut sending = state?;
@@ -147,6 +166,9 @@ struct Sending<G> {
     len: Option<u64>,
     /// `Some` for [`Deadline::Idle`]: each chunk sent moves the deadline.
     idle: Option<Duration>,
+    /// For an idle-limited body: when the current stretch of
+    /// [`MIN_RATE_WINDOW`] began, and the bytes sent in it.
+    stretch: (Instant, u64),
 }
 
 impl<G> Sending<G> {
@@ -189,6 +211,19 @@ impl<G> Sending<G> {
         h.read = Some(read);
         if let Some(idle) = self.idle {
             h.deadline = Instant::now() + idle;
+            // The minimum rate, checked as each stretch ends.
+            let (began, bytes) = &mut self.stretch;
+            *bytes += chunk.len() as u64;
+            if Instant::now() >= *began + MIN_RATE_WINDOW {
+                if *bytes < MIN_RATE_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "the download was read too slowly",
+                    ));
+                }
+                *began = Instant::now();
+                *bytes = 0;
+            }
         }
         self.sent += chunk.len() as u64;
         Ok(Some(Bytes::from(chunk)))
@@ -265,5 +300,26 @@ mod tests {
         assert!(body.next().await.unwrap().is_ok());
         tokio::time::advance(DOWNLOAD_IDLE_TIMEOUT).await;
         assert!(body.next().await.unwrap().is_err());
+    }
+
+    /// A reader that takes a 1 KiB chunk every 4 minutes stays inside the
+    /// idle window, and is ended once a stretch of [`MIN_RATE_WINDOW`] has
+    /// sent under [`MIN_RATE_BYTES`] (security recheck R1 of b2ce2d6).
+    /// Kills: an idle-limited body a trickle keeps open for ever, holding
+    /// its slot and store read.
+    #[tokio::test(start_paused = true)]
+    async fn a_trickle_reader_is_ended_by_the_minimum_rate() {
+        let body = send(chunks(100), Deadline::Idle(DOWNLOAD_IDLE_TIMEOUT), ());
+        let mut body = std::pin::pin!(body);
+        assert!(body.next().await.unwrap().is_ok());
+        tokio::time::advance(Duration::from_secs(4 * 60)).await;
+        assert!(
+            body.next().await.unwrap().is_ok(),
+            "4 min in: within the stretch"
+        );
+        tokio::time::advance(Duration::from_secs(4 * 60)).await;
+        let err = body.next().await.unwrap().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(body.next().await.is_none());
     }
 }

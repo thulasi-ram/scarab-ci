@@ -203,18 +203,20 @@ impl DownloadLimits {
     pub const DEFAULT_PER_PERSON: usize = 2;
     pub const DEFAULT_REPLICA: usize = 4;
     pub const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-    /// 8: an HTML report artifact loads its CSS and images as other
-    /// artifacts of the Run, and a browser opens 6 connections to one host
-    /// at once, so a person viewing one report and downloading a file or
-    /// two fits. A file input's 2 is for files a person downloads one by
-    /// one.
-    pub const DEFAULT_BROWSE_PER_PERSON: usize = 8;
-    /// 32, four people at their full count: each download holds one store
-    /// read (an S3 connection or a Data Depot response) and about one chunk
-    /// in memory, so 32 stay well inside the server's 512Mi. The same ratio
-    /// as a file input's 2 per person and 4 per replica would let two
-    /// people viewing reports fill a replica.
-    pub const DEFAULT_BROWSE_REPLICA: usize = 32;
+    /// 16: an HTML report artifact loads its CSS and images as other
+    /// artifacts of the Run, all at once over HTTP/2, and a service token
+    /// may fetch several artifacts in parallel. A file input's 2 is for
+    /// files a person downloads one by one.
+    pub const DEFAULT_BROWSE_PER_PERSON: usize = 16;
+    /// 128, eight people at their full count, so a few slow readers cannot
+    /// fill a replica. Each download holds, in the server, at most hyper's
+    /// read buffer (408 KiB), one chunk and the 64 KiB a workspace file is
+    /// sniffed with: about 0.5 MiB, so 128 hold about 64 MiB of the
+    /// server's 512Mi. Each holds one store connection too: the S3 client
+    /// speaks HTTP/1 with no cap on its pool, so 128 are 128 sockets.
+    /// The minimum rate ([`download_body`]) ends a reader that keeps a
+    /// slot by taking a chunk now and then.
+    pub const DEFAULT_BROWSE_REPLICA: usize = 128;
 }
 
 impl Default for DownloadLimits {
