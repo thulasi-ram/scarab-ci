@@ -907,8 +907,11 @@ impl OAuthAuthenticator {
     }
 
     /// Verify an `id_token`: RS256 signature against the issuer's JWKS, plus
-    /// `iss`, `aud == client_id`, and `exp` (jsonwebtoken enforces the last
-    /// three once `set_issuer`/`set_audience` mark them required).
+    /// `exp`, `iss` and `aud`, each required (`set_issuer`/`set_audience`
+    /// alone only reject a claim that is present and differs), `nbf` when
+    /// present, and OIDC Core 3.1.3.7's `azp`: required and equal to
+    /// `client_id` when `aud` names more than one audience, and equal to it
+    /// whenever present.
     ///
     /// jsonwebtoken 10 refuses a JOSE header with a custom field that is not a
     /// string (9.x ignored it), in `decode_header` and again inside `decode`.
@@ -968,7 +971,11 @@ impl OAuthAuthenticator {
         let trimmed = issuer.trim_end_matches('/').to_string();
         validation.set_issuer(&[issuer.to_string(), trimmed]);
         validation.set_audience(&[self.cfg.client_id.clone()]);
+        // A token missing one of these, or with one that does not parse (a
+        // numeric `aud`), is refused rather than passed unchecked.
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
         validation.validate_exp = true;
+        validation.validate_nbf = true;
         let claims_only = format!(
             "{}.{}.{}",
             b64url(br#"{"alg":"RS256"}"#),
@@ -977,6 +984,9 @@ impl OAuthAuthenticator {
         );
         let data = decode::<serde_json::Value>(&claims_only, &key, &validation)
             .map_err(|_| IdentityError::AuthFailed)?;
+        if !authorized_party_ok(&data.claims, &self.cfg.client_id) {
+            return Err(IdentityError::AuthFailed);
+        }
         Ok(data.claims)
     }
 
@@ -1026,7 +1036,13 @@ impl OAuthAuthenticator {
             ) else {
                 continue;
             };
-            if kty != "RSA" {
+            // Only RSA signing keys: a key marked for encryption, or for
+            // another algorithm, never verifies an id_token.
+            let field = |name: &str| k.get(name).and_then(|v| v.as_str());
+            if kty != "RSA"
+                || field("use").is_some_and(|u| u != "sig")
+                || field("alg").is_some_and(|a| a != "RS256")
+            {
                 continue;
             }
             let kid = k
@@ -1067,6 +1083,20 @@ impl OAuthAuthenticator {
         read_json(resp)
             .await
             .map_err(|e| IdentityError::Issuance(format!("{}: {e}", url_shown(url))))
+    }
+}
+
+/// OIDC Core 3.1.3.7 (rules 4 and 5): an `id_token` whose `aud` names more
+/// than one audience must carry `azp`, and an `azp`, when present, must be
+/// this client's id.
+fn authorized_party_ok(claims: &serde_json::Value, client_id: &str) -> bool {
+    let several_audiences = claims
+        .get("aud")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| a.len() > 1);
+    match claims.get("azp") {
+        Some(azp) => azp.as_str() == Some(client_id),
+        None => !several_audiences,
     }
 }
 
