@@ -60,7 +60,7 @@ async fn a_chunked_read_streams_the_object_and_checks_a_blob() {
     store.put("artifacts/big.bin", data.clone()).await.unwrap();
 
     let mut read = store.open("artifacts/big.bin").await.expect("open");
-    assert_eq!(read.len(), Some(data.len() as u64));
+    assert_eq!(read.size(), Some(data.len() as u64));
     let mut got = Vec::new();
     let mut chunks = 0;
     while let Some(chunk) = read.next_chunk().await.unwrap() {

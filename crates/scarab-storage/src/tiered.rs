@@ -299,9 +299,9 @@ struct Refilling {
 impl Refilling {
     fn read(inner: ChunkedRead, refill: Refill) -> ChunkedRead {
         let fits = inner
-            .len()
+            .size()
             .is_none_or(|len| len <= REFILL_MAX_BYTES as u64);
-        let len = inner.len();
+        let len = inner.size();
         ChunkedRead::new(
             len,
             Box::new(Refilling {

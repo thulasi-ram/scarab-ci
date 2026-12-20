@@ -48,8 +48,9 @@ impl ChunkedRead {
         }
     }
 
-    /// The value's size, when the store said it before the first chunk.
-    pub fn len(&self) -> Option<u64> {
+    /// The value's size in bytes, when the store said it before the first
+    /// chunk.
+    pub fn size(&self) -> Option<u64> {
         self.len
     }
 
@@ -74,7 +75,7 @@ impl ChunkedRead {
     }
 
     /// This read, checked against `sha256_hex` (lowercase hex) and against
-    /// [`len`](Self::len) when known. The last chunk is held back until the
+    /// [`size`](Self::size) when known. The last chunk is held back until the
     /// source ends and both checks pass, so a caller that sends chunks as
     /// they come never sends the whole of a value that fails them: the
     /// mismatch is an error in place of the last chunk
