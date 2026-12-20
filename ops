@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":5,"timestamp":1797683745,"nonce":"f38VT/Dou2v7oMyBwm3U21TFsEs=","added":["area:plugins","enhancement"],"removed":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1797736039,"nonce":"/1ZxGBXCkBL6K8ag2IAQv9bmSdo=","message":"Owner 2026-12-20: plugin-argocd releases as 0.3.0 alongside Scarab 0.24.0; keep the note posted on a wait whose connection is suspended.","files":null}]}
