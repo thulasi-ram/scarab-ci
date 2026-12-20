@@ -99,19 +99,38 @@ jobs:
         with:
           persist-credentials: false
       # Non-PR only: has a passing PR run already validated this exact tree?
+      #
+      # Only a record from a trusted run counts. A pull request from a fork runs
+      # its own copy of this workflow, and that copy can upload an artifact with
+      # any name, including `ci-validated-<tree>` for the merge tree of someone
+      # else's PR; the push to main would then skip its jobs over a tree nothing
+      # tested. So an artifact counts only when the run that uploaded it is a
+      # `pull_request` run of .github/workflows/ci.yml whose head repository is
+      # this repository (a branch here, which only people with write access can
+      # push). Records from fork PRs are ignored, and a merged fork PR gets the
+      # full run on main.
       - name: Was this exact tree already validated?
         id: validated
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           tree=$(git rev-parse 'HEAD^{tree}')
-          n=$(gh api "repos/$REPO/actions/artifacts?name=ci-validated-$tree" \
-                -q '[.artifacts[] | select(.expired == false)] | length')
-          echo "tree $tree: validated by $n passing PR run(s)" | tee -a "$GITHUB_STEP_SUMMARY"
+          runs=$(gh api "repos/$REPO/actions/artifacts?name=ci-validated-$tree&per_page=100" \
+                   -q ".artifacts[] | select(.expired == false and .workflow_run.repository_id == $REPO_ID and .workflow_run.head_repository_id == $REPO_ID) | .workflow_run.id")
+          n=0
+          for run in $runs; do
+            # The artifact's own fields say which repository the head came from;
+            # the run says which workflow and event produced it.
+            ok=$(gh api "repos/$REPO/actions/runs/$run" \
+                   -q "(.path == \".github/workflows/ci.yml\" and .event == \"pull_request\" and .head_repository.id == $REPO_ID)")
+            if [ "$ok" = true ]; then n=$((n + 1)); fi
+          done
+          echo "tree $tree: validated by $n passing PR run(s) from this repository" | tee -a "$GITHUB_STEP_SUMMARY"
           # Never skip a push that moves the rust-cache key (lockfile, manifests,
           # toolchain): PRs cannot read each other's caches, only main's, so a
           # skipped main run there would leave every later PR compiling cold.
@@ -409,6 +428,8 @@ jobs:
   # gates all passed — or were correctly skipped by the path filter — records
   # the exact tree it tested. Expires in 7 days; a merge older than that just
   # gets the full run. `ui-e2e` is advisory and not waited on, as in the gate.
+  # `changes` trusts only records from PRs whose head is in this repository;
+  # a fork PR's run uploads one too, and it is ignored.
   #
   # `changes` must have SUCCEEDED: under ci:skip (or a run started by another
   # label's change) every need is `skipped`, which is neither a failure nor a
