@@ -72,12 +72,12 @@ jobs:
           REASON: ${{ steps.plan.outputs.reason }}
         run: echo "::notice::not publishing docs — $REASON"
 
+      # No npm cache: this job publishes the site, and a cache entry written
+      # by another run would feed the build that gets published.
       - if: steps.plan.outputs.publish == 'true'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 # zizmor: ignore[cache-poisoning] v4 caches only with cache:
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: ui/scarab-docs-ui/package-lock.json
 
       - if: steps.plan.outputs.publish == 'true'
         working-directory: ui/scarab-docs-ui
