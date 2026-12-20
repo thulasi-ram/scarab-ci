@@ -20,10 +20,11 @@ const contextMd = join(repoRoot, 'CONTEXT.md');
 const outTech = resolve(here, '..', 'src', 'content', 'docs', 'tech');
 const outAdr = join(outTech, 'adr');
 
-/** First markdown H1 (`# ...`) → title, else fallback. */
+/** First markdown H1 (`# ...`) → title, else fallback, escaped for a YAML
+ *  double-quoted scalar: backslashes first, then quotes. */
 function h1Title(body, fallback) {
   const m = body.match(/^#\s+(.+?)\s*$/m);
-  return (m ? m[1] : fallback).replace(/"/g, '\\"');
+  return (m ? m[1] : fallback).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 /** Drop the leading H1 — Starlight renders the title from frontmatter, so the
