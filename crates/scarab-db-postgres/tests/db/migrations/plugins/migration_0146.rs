@@ -9,7 +9,8 @@
 use crate::common::{fresh_db, wait_until_blocked};
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_plugin::{
-    PluginConnection, PluginConnectionAuthScheme, PluginStore, DEFAULT_CONNECTION,
+    ConnectionSuspension, PluginConnection, PluginConnectionAuthScheme, PluginStore,
+    DEFAULT_CONNECTION,
 };
 use sqlx::PgPool;
 
@@ -378,5 +379,114 @@ async fn the_0146_revert_refuses_multiple_keeps_default_only_and_runs_twice() {
             "bearer"
         )]
     );
+    tdb.cleanup().await;
+}
+
+async fn recorded(pool: &PgPool, version: i64) -> bool {
+    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM _sqlx_migrations WHERE version = $1")
+        .bind(version)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        == 1
+}
+
+/// Run before 0150's revert, the 0146 revert refuses and changes nothing:
+/// the suspended connection, its table and both migration rows stay, so
+/// 0150's revert still refuses on the suspension. In order, the chain
+/// reverts.
+/// Kills: a 0146 revert without its order check, which drops the table
+/// with the suspension; 0150's revert then finds no column, skips its
+/// refusal, and the older server calls the suspended connection.
+#[tokio::test]
+async fn the_0146_revert_refuses_before_the_0150_revert_and_changes_nothing() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = tdb.pool.clone();
+    let db = PostgresDb::with_pool(pool.clone());
+    db.migrate().await.unwrap();
+    seed_installation(
+        &pool,
+        "0000000001",
+        "argocd",
+        &manifest("argocd", "bearer", false),
+    )
+    .await;
+    db.put_connection(&connection(
+        "0000000001",
+        "argocd",
+        DEFAULT_CONNECTION,
+        "bearer",
+    ))
+    .await
+    .unwrap();
+    db.set_connection_suspended(
+        "0000000001",
+        "argocd",
+        DEFAULT_CONNECTION,
+        Some(&ConnectionSuspension {
+            by: "amy".into(),
+            at: 8,
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let [revert_0152, revert_0151, revert_0150] = REVERT_LATER;
+    sqlx::raw_sql(revert_0152).execute(&pool).await.unwrap();
+    sqlx::raw_sql(revert_0151).execute(&pool).await.unwrap();
+
+    // The refusals raise inside the script's transaction: run each on one
+    // connection and roll that back, so the pool gets no aborted one.
+    let refused = |script: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            let refused = sqlx::raw_sql(script)
+                .execute(&mut *conn)
+                .await
+                .expect_err("refused")
+                .to_string();
+            sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+            refused
+        }
+    };
+    let message = refused(REVERT).await;
+    assert!(message.contains("150, 148, 147"), "{message}");
+    assert!(
+        has_table(&pool, "plugin_slot_connections").await,
+        "nothing changed"
+    );
+    assert!(!has_table(&pool, "plugin_connections").await);
+    assert!(recorded(&pool, 146).await && recorded(&pool, 150).await);
+    let kept = db
+        .connection("0000000001", "argocd", DEFAULT_CONNECTION)
+        .await
+        .unwrap()
+        .expect("the connection is kept");
+    assert!(kept.suspended.is_some(), "still suspended");
+    let message = refused(revert_0150).await;
+    assert!(message.contains("suspended"), "{message}");
+
+    db.set_connection_suspended("0000000001", "argocd", DEFAULT_CONNECTION, None)
+        .await
+        .unwrap()
+        .unwrap();
+    for revert in [
+        revert_0150,
+        REVERT_JOURNAL_INDEX,
+        REVERT_JOURNAL_COLUMN,
+        REVERT,
+    ] {
+        sqlx::raw_sql(revert).execute(&pool).await.unwrap();
+    }
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version >= 146")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
     tdb.cleanup().await;
 }
