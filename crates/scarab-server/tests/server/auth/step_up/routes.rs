@@ -226,7 +226,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     (
         "GET",
         "/v1/runs/{id}/params/{name}/file",
-        "run.read",
+        "run.files.read",
         "READ",
     ),
     (

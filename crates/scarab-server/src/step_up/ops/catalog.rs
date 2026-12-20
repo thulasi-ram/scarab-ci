@@ -103,6 +103,10 @@ pub static STEP_WORKSPACE_READ: Op = read("step.workspace.read", "Read a Step's 
 /// A Run's artifacts: the list and the files.
 pub static RUN_ARTIFACTS_READ: Op = read("run.artifacts.read", "Read a Run's artifacts");
 
+/// The file a Run took for a `type: file` input, downloaded. Seeing that a
+/// Run has a file (its name, size and SHA-256) is `run.read`.
+pub static RUN_FILES_READ: Op = read("run.files.read", "Download a Run's file inputs");
+
 /// Role bindings, members, Principal search and the org's API tokens.
 pub static ACCESS_READ: Op = read("access.read", "Read role bindings, members and API tokens");
 
@@ -1647,7 +1651,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 126] = [
+pub static ALL: [&Op; 127] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1655,6 +1659,7 @@ pub static ALL: [&Op; 126] = [
     &STEP_LOGS_READ,
     &STEP_WORKSPACE_READ,
     &RUN_ARTIFACTS_READ,
+    &RUN_FILES_READ,
     &ACCESS_READ,
     &SECURITY_READ,
     &SECRET_NAMES_READ,

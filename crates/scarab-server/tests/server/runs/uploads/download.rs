@@ -272,8 +272,8 @@ async fn a_reader_downloads_the_runs_file_as_an_attachment() {
 
 /// A signed-in person who may not read the Run is refused with 403, as
 /// every Run read answers; nothing of the file is sent.
-/// Kills: a download route that skips the Run's tenant check, or one
-/// registered outside `run.read`.
+/// Kills: a download route that skips the Run's tenant check. (The route's
+/// operation, `run.files.read`, is held by the step-up route table test.)
 #[tokio::test]
 async fn a_non_reader_is_refused() {
     let w = world().await;

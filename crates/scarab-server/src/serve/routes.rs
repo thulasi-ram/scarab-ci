@@ -591,7 +591,7 @@ fn route_list(routes: Routes) -> Routes {
         )
         .get(
             "/v1/runs/{id}/params/{name}/file",
-            &ops::RUN_READ,
+            &ops::RUN_FILES_READ,
             download_file_input,
         )
         .get(

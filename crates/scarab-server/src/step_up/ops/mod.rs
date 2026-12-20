@@ -335,17 +335,18 @@ pub fn by_id(id: &str) -> Option<&'static Op> {
 
 /// The only ApiOperations a Plugin's DelegatedCallerHandle may ever use
 /// (ADR-0086 §4): a closed list, so a new route is not delegable until it is
-/// added here on purpose. Reads of Runs, Steps, logs, workspaces, artifacts
-/// and repositories, and the Run writes an agent may make for its caller.
-/// Settings, access, security, account, Policy, Environment, token, plugin
-/// and library operations, an inline `run.create`, and the snapshot pin are
-/// not on it.
-pub const DELEGABLE_OPERATIONS: [&str; 10] = [
+/// added here on purpose. Reads of Runs, Steps, logs, workspaces, artifacts,
+/// a Run's files and repositories, and the Run writes an agent may make for
+/// its caller. Settings, access, security, account, Policy, Environment,
+/// token, plugin and library operations, an inline `run.create`, and the
+/// snapshot pin are not on it.
+pub const DELEGABLE_OPERATIONS: [&str; 11] = [
     "repo.read",
     "run.read",
     "step.logs.read",
     "step.workspace.read",
     "run.artifacts.read",
+    "run.files.read",
     "repo.dispatch",
     "step.rerun",
     "step.retry",
