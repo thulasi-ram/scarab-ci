@@ -1,0 +1,84 @@
+# Scarab's own Opengrep rules. `just check sec` runs them over crates/ and
+# `just check sec-rules` runs each rule against scarab.rs beside it: a line
+# under `// ruleid: <id>` must match and a line under `// ok: <id>` must not.
+#
+# What is NOT here, and why: SQL built with format!. The workspace has ~130
+# such calls, and they splice constants (column lists, `*_sql()` helpers), not
+# input. A pattern rule cannot tell a constant from input and would bury the
+# real findings. CodeQL's rust/sql-injection follows the data into sqlx calls,
+# so it is the check for that.
+rules:
+  - id: tls-verification-disabled
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      This turns off the TLS certificate or hostname check, so anyone on the
+      network path can read and change the traffic. Add the CA to the client's
+      trust roots instead.
+    metadata:
+      cwe: "CWE-295: Improper Certificate Validation"
+      category: security
+    pattern-either:
+      - pattern: $B.danger_accept_invalid_certs(true)
+      - pattern: $B.danger_accept_invalid_hostnames(true)
+      - pattern: $B.dangerous().set_certificate_verifier(...)
+
+  - id: shell-c-with-non-literal-command
+    languages: [rust]
+    severity: WARNING
+    message: >-
+      The script passed to `sh -c` is built at run time. If any part of it
+      comes from a user, a pipeline file or a forge payload, that part can run
+      its own commands. Pass the values as separate arguments or environment
+      variables and keep the script a literal.
+    metadata:
+      cwe: "CWE-78: OS Command Injection"
+      category: security
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: '[$SH, "-c", $CMD]'
+              - metavariable-regex:
+                  metavariable: $SH
+                  regex: '^"(/bin/|/usr/bin/)?(ba|da)?sh"$'
+          - pattern: $C.arg("-c").arg($CMD)
+          - pattern: $C.args(["-c", $CMD])
+      - pattern-not: '[$SH, "-c", "..."]'
+      - pattern-not: $C.arg("-c").arg("...")
+      - pattern-not: $C.args(["-c", "..."])
+
+  - id: secret-compared-with-eq
+    languages: [rust]
+    severity: WARNING
+    message: >-
+      `==` on a secret returns at the first differing byte, so the time it
+      takes tells a caller how much of a guess was right. Compare secrets with
+      a constant-time function (`scarab_identity::ct_eq`, `Mac::verify_slice`).
+    metadata:
+      cwe: "CWE-208: Observable Timing Discrepancy"
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: $A == $B
+          - pattern: $A != $B
+      - metavariable-regex:
+          metavariable: $A
+          # The compared value itself must be named as a secret: `a.token`,
+          # `signature`, `hook_secret` — not `token.kind` or `token.scope.org()`,
+          # which are facts about a token. Anchored at the start like Python's
+          # re.match, hence the `.*`.
+          regex: '(?i).*(signature|hmac|secret|token|password|api_key)(\.as_bytes\(\)|\.as_str\(\)|\.expose_secret\(\))?$'
+      # Lengths, presence checks and comparisons with literals reveal nothing.
+      - pattern-not: $X.len() == $Y
+      - pattern-not: $X.len() != $Y
+      - pattern-not: $X.is_empty() == $Y
+      - pattern-not: $A == None
+      - pattern-not: $A != None
+      - pattern-not: $A == "..."
+      - pattern-not: $A != "..."
+      # An enum variant (`scarab_identity::TokenKind::Bearer`) is a kind, not a secret. Not
+      # `pattern-not: $A == $N::$V`: Opengrep matches that against field
+      # access too, so it would hide `a.token == b.token`.
+      - metavariable-regex:
+          metavariable: $B
+          regex: '^(?!.*::[A-Z])'
