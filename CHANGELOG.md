@@ -114,18 +114,27 @@ upgrade:
   support `Range`. See
   [Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#downloading-artifacts-and-workspace-files)
   (git-bug b2ce2d6).
+- Artifact and workspace file downloads take a download slot, as a Run's file input downloads
+  do: up to 8 at once per person and 32 per server replica. Past that, a download gets 429 or
+  503 with `Retry-After`. See
+  [Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/#downloading-artifacts-and-workspace-files)
+  (git-bug b2ce2d6).
 - An OIDC sign-in whose `id_token` header carries a custom field that is not a string (an
   object, a number) works again. jsonwebtoken 10 refused such a header. Scarab now reads only
-  `alg`, `kid` and `crit` from the header and still checks the RS256 signature, `iss`, `aud`,
-  `exp` and the nonce; `alg: none`, any other algorithm and a `crit` header are refused
+  `alg`, `kid` and `crit` from the header and still checks the RS256 signature, `exp`, `nbf`
+  and the nonce; `alg: none`, any other algorithm and a `crit` header are refused
   (git-bug 1b4f16f).
+- An OIDC `id_token` with no `iss` or no `aud`, or an `aud` that is not text, is refused; a
+  missing claim used to go unchecked. A token for several audiences must name this client in
+  `azp`, and keys the issuer marks for encryption or for another algorithm are not used to
+  verify it (git-bug 1b4f16f).
 - A GitHub connection's page now asks GitHub whether the App the connection mints with reaches
   its installation, under Credential. Before, the page said the credential resolves while every
   token request failed because the installation belonged to another GitHub App. A failed call to
   GitHub says the check could not run; only GitHub's 404 says the installation is not the App's.
   The Connections list shows the last answer as a State tag (`installation unreachable`,
-  `installation not checked`) without calling GitHub. New endpoint:
-  `GET /v1/connections/{id}/installation` (git-bug 1a98a32).
+  `installation check failed`) without calling GitHub. The page reuses an answer younger than a
+  minute. New endpoint: `GET /v1/connections/{id}/installation` (git-bug 1a98a32).
 - A GitHub delivery that names an App the server neither runs nor has registered now logs that
   App's id, instead of the log line for a bad signature. The answer is still a bare 401
   (git-bug 1a98a32).
@@ -150,7 +159,12 @@ upgrade:
   upload-pages-artifact 5, deploy-pages 5, build-push-action 7, setup-helm 5).
 - A label change on a pull request no longer cancels a `ci` or `image` run, so the `Main`
   ruleset no longer blocks a merge on a cancelled `changes` check. Adding `ci:skip` lets a run
-  in progress finish (git-bug 408e931).
+  in progress finish. A change to a label other than `ci:skip` or `ci:full` runs the `ci` and
+  `image` jobs the path filters select, as a push does, instead of skipping them, so the latest
+  run on a commit never reports green over a failed one. `just pr` requires `image/changes`,
+  which the ruleset already matched (git-bug 408e931).
+- main's push run skips its jobs only on a validated-tree record from a pull request run of
+  this repository; a fork's run can no longer provide one (git-bug 408e931).
 
 ## [0.25.0] - 2026-12-20
 
