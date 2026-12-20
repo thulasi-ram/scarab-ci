@@ -205,6 +205,35 @@ impl<'a> Scheduler<'a> {
             .is_some_and(|s| !s.is_terminal()))
     }
 
+    /// The consumed producers (`consumed`, from
+    /// [`consumed_steps`](crate::inputs::consumed_steps)) that made a
+    /// workspace whose snapshot is gone (git-bug 12831fc): no root in
+    /// `output_of`, yet a content identity on record. Retention's
+    /// `forget_workspace_root` clears the root and keeps the identity, so the
+    /// identity is what shows a workspace existed. A producer with neither
+    /// made no workspace (a gate, a Step that wrote nothing) and is not gone.
+    /// A row from before content identities has no identity to go by, so its
+    /// forgotten root still reads as "made no workspace".
+    async fn consumed_snapshots_gone(
+        &self,
+        run: &RunId,
+        consumed: &[StepId],
+        output_of: &HashMap<StepId, String>,
+    ) -> Result<Vec<StepId>, SchedulerError> {
+        let mut gone = Vec::new();
+        for producer in consumed {
+            if output_of.contains_key(producer) {
+                continue;
+            }
+            // `step_output_identity` falls back to the root, which is NULL
+            // here, so `Some` is a recorded identity.
+            if self.db.step_output_identity(run, producer).await?.is_some() {
+                gone.push(producer.clone());
+            }
+        }
+        Ok(gone)
+    }
+
     /// The teardown of a unit launched for an attempt that stopped being
     /// wanted while it launched ([`process_launch_intent`](Self::process_launch_intent)),
     /// when nothing else owes it one.
@@ -420,6 +449,32 @@ impl<'a> Scheduler<'a> {
                                 if let Some(o) = self.db.step_output(&run, &s.step).await? {
                                     output_of.insert(s.step.clone(), o);
                                 }
+                            }
+                            // A consumed need that made a workspace whose
+                            // snapshot is gone (git-bug 12831fc): retention
+                            // forgot the root and kept its content identity.
+                            // Launched anyway, this step would get an empty
+                            // `/workspace` and fail on its own, or pass on
+                            // nothing. Fail it before launch instead, with
+                            // the producer to rerun from. A need with no
+                            // identity made no workspace and adds no root.
+                            let gone = self
+                                .consumed_snapshots_gone(&run, &consumed, &output_of)
+                                .await?;
+                            if !gone.is_empty() {
+                                self.finalize_step(
+                                    &run,
+                                    &step,
+                                    &attempt,
+                                    StepStatus::Failed,
+                                    Some(AttemptFailure::new(
+                                        FailureKind::MissingInputs,
+                                        Some(gone_inputs_reason(&gone)),
+                                    )),
+                                )
+                                .await?;
+                                self.db.mark_dispatched(msg.id).await?;
+                                return Ok(NextPoll::AfterWindow);
                             }
                             spec.workspace_inputs = crate::workspace_inputs(
                                 &me.needs,
@@ -1686,5 +1741,25 @@ impl<'a> Scheduler<'a> {
             return Ok(Err(why));
         }
         Ok(crate::render::render_launch_spec(self.db, run, step, spec).await?)
+    }
+}
+
+/// The failure cause of a Step whose consumed workspaces are gone
+/// ([`Scheduler::consumed_snapshots_gone`]): which producers, and the
+/// recovery. A Retry of this Step would find the same snapshots gone, so the
+/// cause names the Step to rerun from.
+fn gone_inputs_reason(gone: &[StepId]) -> String {
+    let names: Vec<String> = gone.iter().map(|s| format!("`{}`", s.0)).collect();
+    if let [one] = names.as_slice() {
+        format!(
+            "the workspace of {one} is gone (its snapshot was deleted), so this Step \
+             would start without it; rerun from {one} to make it again"
+        )
+    } else {
+        let all = names.join(", ");
+        format!(
+            "the workspaces of {all} are gone (their snapshots were deleted), so this \
+             Step would start without them; rerun from each of {all} to make them again"
+        )
     }
 }
