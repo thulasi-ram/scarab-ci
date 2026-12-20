@@ -481,6 +481,18 @@ pub trait Executor: Send + Sync {
     /// wraps refuses, and nothing would fail. Decorators forward it.
     async fn gate_refusal(&self, gate: &StepRun) -> Result<Option<String>, ExecError>;
 
+    /// Why gate `gate` of kind `plugin` may not open a new wait, or
+    /// `Ok(None)`. The scheduler asks once per wait, when it reaches the
+    /// gate and before its inputs render: at the first reach, and again
+    /// each time a Rerun or a Retry re-arms it. On a `Some` it fails the
+    /// gate with this reason instead of opening a wait that no plugin can
+    /// answer, such as one whose chosen connection is no longer bound
+    /// (git-bug 5a5a191). An `Err` holds the gate for the next pass.
+    ///
+    /// **Deliberately REQUIRED — no default**, as for
+    /// [`gate_refusal`](Self::gate_refusal). Decorators forward it.
+    async fn plugin_wait_refusal(&self, gate: &StepRun) -> Result<Option<String>, ExecError>;
+
     /// Whether `manual` gate `gate` may be **approved by its condition**
     /// now (ADR-0091 §2): the `gate.resolve` Policies' decision, made with
     /// no actor and `condition` (the condition and the values it read) in

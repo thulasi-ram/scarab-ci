@@ -224,3 +224,63 @@ fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
         names.join(", ")
     }
 }
+
+/// Why plugin gate `gate` may not open a new wait: a connection it chose
+/// is no longer bound in its slot. The choice is the one Run creation
+/// stored, `default` in a slot it holds none for
+/// ([`scarab_plugin::chosen_connections`]). A Rerun or a Retry reaches the
+/// gate again with the same names, and a gate behind other Steps is reached
+/// after an admin may have removed one; no plugin can answer such a wait,
+/// so the scheduler fails the gate with this reason (git-bug 5a5a191). As
+/// at Run creation ([`choose`]), `default` in a slot that holds nothing is
+/// not refused: the plugin may not use that slot.
+///
+/// `Ok(None)` too for a gate whose installation is no longer installed: the
+/// wait opens and expires, as before. An `Err` is a store failure.
+pub(crate) async fn unbound_choice(
+    db: &dyn scarab_engine::Db,
+    plugins: &dyn PluginStore,
+    gate: &scarab_engine::StepRun,
+) -> Result<Option<String>, String> {
+    let store = |e: scarab_engine::DbError| format!("run store: {e}");
+    let Some((org, _)) = db.run_tenant(&gate.run).await.map_err(store)? else {
+        return Ok(None);
+    };
+    let ir = db.run_ir(&gate.run).await.map_err(store)?;
+    let name = ir
+        .as_ref()
+        .and_then(|ir| ir.get("steps"))
+        .and_then(|s| s.as_array())
+        .and_then(|steps| {
+            steps
+                .iter()
+                .find(|s| s.get("id").and_then(|i| i.as_str()) == Some(gate.step.0.as_str()))
+        })
+        .and_then(|s| s.pointer("/plugin_gate/installation"))
+        .and_then(|n| n.as_str());
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let Some(installed) = read_installed(plugins, &org, name).await? else {
+        return Ok(None);
+    };
+    let stored = db
+        .gate_connections(&gate.run, &gate.step)
+        .await
+        .map_err(store)?;
+    let chosen =
+        scarab_plugin::chosen_connections(&installed.installation.manifest, stored.as_ref());
+    for (slot, connection) in &chosen {
+        let holds = installed.bound.get(slot);
+        if holds.is_some_and(|h| h.contains(connection))
+            || (connection == DEFAULT_CONNECTION && holds.is_none_or(BTreeSet::is_empty))
+        {
+            continue;
+        }
+        return Ok(Some(format!(
+            "connection `{connection}` of slot `{slot}`, which this gate chose, is no longer \
+             bound in plugin `{name}`; bind `{connection}` again, then rerun the gate"
+        )));
+    }
+    Ok(None)
+}

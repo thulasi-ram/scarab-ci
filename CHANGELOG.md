@@ -18,6 +18,13 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- A plugin gate fails when it is reached if a connection it chose is no longer bound, and the
+  Run page shows which connection and slot. Before, a Rerun or a Retry opened the wait again
+  under the removed name: the plugin's calls through the broker got a 404 and the gate waited
+  until it expired. The check is made each time the gate is reached, the first time included.
+
 ## [0.24.0] - 2026-12-20
 
 ### Breaking changes

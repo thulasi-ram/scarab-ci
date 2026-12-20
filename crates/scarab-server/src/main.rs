@@ -1025,7 +1025,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .with_identities(pg.clone())
                     // ADR-0090: the cloud identities a Step asks for, decided
                     // again at each launch.
-                    .with_cloud_identities(pg.clone(), cloud_identity_signer.clone());
+                    .with_cloud_identities(pg.clone(), cloud_identity_signer.clone())
+                    // A plugin gate whose chosen connection is unbound fails.
+                    .with_plugins(pg.clone());
                     // ADR-0090: a `certificate` identity's credential comes
                     // from the plugin that serves it, which runs only with
                     // plugins on.
