@@ -80,6 +80,10 @@ struct IdToken {
     email_verified: Option<serde_json::Value>,
     /// Sign with the key the JWKS does not publish.
     rogue_signature: bool,
+    /// The JOSE header verbatim, for shapes `jsonwebtoken::Header` cannot
+    /// hold (a non-string custom field, `alg: none`). `None` = an RS256
+    /// header naming the published key.
+    header: Option<serde_json::Value>,
 }
 
 impl Default for IdToken {
@@ -93,6 +97,7 @@ impl Default for IdToken {
             email: None,
             email_verified: None,
             rogue_signature: false,
+            header: None,
         }
     }
 }
@@ -120,15 +125,34 @@ fn sign_id_token(spec: &IdToken, issuer: &str) -> String {
     if let Some(verified) = &spec.email_verified {
         claims["email_verified"] = verified.clone();
     }
-    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
-    header.kid = Some(k.kid.clone());
     let pem = if spec.rogue_signature {
         &k.rogue_pem
     } else {
         &k.private_pem
     };
     let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
-    jsonwebtoken::encode(&header, &claims, &key).unwrap()
+    let Some(raw) = &spec.header else {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some(k.kid.clone());
+        return jsonwebtoken::encode(&header, &claims, &key).unwrap();
+    };
+    let signing_input = format!(
+        "{}.{}",
+        b64url(raw.to_string().as_bytes()),
+        b64url(claims.to_string().as_bytes())
+    );
+    // An unsigned token (`alg: none`) carries an empty signature segment.
+    let signature = if raw["alg"] == "none" {
+        String::new()
+    } else {
+        jsonwebtoken::crypto::sign(
+            signing_input.as_bytes(),
+            &key,
+            jsonwebtoken::Algorithm::RS256,
+        )
+        .unwrap()
+    };
+    format!("{signing_input}.{signature}")
 }
 
 /// A running stub provider: exchanges the fixed code `good-code`, knows one
@@ -866,6 +890,28 @@ async fn invalid_id_token_fails_login_and_never_falls_back_to_userinfo() {
                 ..Default::default()
             },
         ),
+        (
+            "alg none",
+            IdToken {
+                header: Some(serde_json::json!({"alg": "none", "kid": keys().kid})),
+                ..Default::default()
+            },
+        ),
+        (
+            "alg HS256",
+            IdToken {
+                header: Some(serde_json::json!({"alg": "HS256", "kid": keys().kid})),
+                ..Default::default()
+            },
+        ),
+        (
+            "forged signature under a header with a non-string custom field",
+            IdToken {
+                header: Some(custom_field_header()),
+                rogue_signature: true,
+                ..Default::default()
+            },
+        ),
     ];
     for (name, spec) in cases {
         let p = provider(Some(spec)).await;
@@ -882,6 +928,34 @@ async fn invalid_id_token_fails_login_and_never_falls_back_to_userinfo() {
             "{name} must not fall back to userinfo"
         );
     }
+}
+
+/// A JOSE header with a custom field that is not a string, as some issuers
+/// send. jsonwebtoken 10's `decode_header` refuses it.
+fn custom_field_header() -> serde_json::Value {
+    serde_json::json!({
+        "alg": "RS256",
+        "kid": keys().kid,
+        "typ": "JWT",
+        "x-custom": {"a": 1},
+    })
+}
+
+/// A header field the check does not read, of any JSON type, does not fail
+/// an otherwise valid id_token.
+#[tokio::test]
+async fn an_id_token_header_with_a_non_string_custom_field_verifies() {
+    let p = provider(Some(IdToken {
+        header: Some(custom_field_header()),
+        ..Default::default()
+    }))
+    .await;
+    let app = app_for(&p, vec![], true);
+
+    let resp = api_login(&app, "good-code").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["handle"], "8f3c-opaque-uuid");
+    assert_eq!(*p.userinfo_hits.lock().unwrap(), 0);
 }
 
 /// The nonce binds the id_token to THIS authorize request. The browser flow

@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::Engine;
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use rand::RngCore;
 use scarab_identity::{
     Authenticator, IdentityError, IdentityStore, Principal, ProviderIdentity, Role,
@@ -909,18 +909,32 @@ impl OAuthAuthenticator {
     /// Verify an `id_token`: RS256 signature against the issuer's JWKS, plus
     /// `iss`, `aud == client_id`, and `exp` (jsonwebtoken enforces the last
     /// three once `set_issuer`/`set_audience` mark them required).
+    ///
+    /// jsonwebtoken 10 refuses a JOSE header with a custom field that is not a
+    /// string (9.x ignored it), in `decode_header` and again inside `decode`.
+    /// So the header is read here into [`IdTokenHeader`] (only `alg`, `kid`,
+    /// `crit`), and the check runs in two jsonwebtoken calls:
+    ///
+    /// 1. `crypto::verify` checks the RS256 signature over the token's own
+    ///    signing input (`header.payload`, as sent). The algorithm is fixed
+    ///    here, never taken from the header.
+    /// 2. `decode` checks the claims of that same payload under a minimal
+    ///    `{"alg":"RS256"}` header, with its signature check turned off. That
+    ///    is sound only because step 1 already passed: the payload and the
+    ///    signature are the bytes step 1 verified, only the header is swapped.
     async fn verify_id_token(
         &self,
         token: &str,
         issuer: &str,
     ) -> Result<serde_json::Value, IdentityError> {
-        let header = decode_header(token).map_err(|_| IdentityError::AuthFailed)?;
+        let parts = IdTokenParts::split(token).ok_or(IdentityError::AuthFailed)?;
         // Fail closed on anything but RS256 — `none`/HMAC would let the token
-        // be forged with data the caller controls.
-        if header.alg != Algorithm::RS256 {
+        // be forged with data the caller controls. A `crit` header names
+        // extensions the reader must understand; this reader understands none.
+        if parts.header.alg != "RS256" || parts.header.crit.is_some() {
             return Err(IdentityError::AuthFailed);
         }
-        let kid = header.kid.as_deref();
+        let kid = parts.header.kid.as_deref();
         let (n, e) = match self.cached_jwk(kid).await {
             Some(k) => k,
             None => {
@@ -932,14 +946,36 @@ impl OAuthAuthenticator {
         };
         let key =
             DecodingKey::from_rsa_components(&n, &e).map_err(|_| IdentityError::AuthFailed)?;
+        let signed = jsonwebtoken::crypto::verify(
+            parts.signature,
+            parts.signing_input.as_bytes(),
+            &key,
+            Algorithm::RS256,
+        )
+        .unwrap_or(false);
+        if !signed {
+            return Err(IdentityError::AuthFailed);
+        }
         let mut validation = Validation::new(Algorithm::RS256);
+        // The signature was checked above, over the header as sent; `decode`
+        // sees a rewritten header, so its own signature check would fail.
+        // Deprecated for `dangerous::insecure_decode`, which checks no claims;
+        // this keeps jsonwebtoken's `exp`/`iss`/`aud` checks.
+        #[allow(deprecated)]
+        validation.insecure_disable_signature_validation();
         // Issuers differ on the trailing slash; accept the configured form and
         // its trimmed twin, nothing else.
         let trimmed = issuer.trim_end_matches('/').to_string();
         validation.set_issuer(&[issuer.to_string(), trimmed]);
         validation.set_audience(&[self.cfg.client_id.clone()]);
         validation.validate_exp = true;
-        let data = decode::<serde_json::Value>(token, &key, &validation)
+        let claims_only = format!(
+            "{}.{}.{}",
+            b64url(br#"{"alg":"RS256"}"#),
+            parts.payload,
+            parts.signature
+        );
+        let data = decode::<serde_json::Value>(&claims_only, &key, &validation)
             .map_err(|_| IdentityError::AuthFailed)?;
         Ok(data.claims)
     }
@@ -1031,6 +1067,51 @@ impl OAuthAuthenticator {
         read_json(resp)
             .await
             .map_err(|e| IdentityError::Issuance(format!("{}: {e}", url_shown(url))))
+    }
+}
+
+/// The JOSE header fields an `id_token` check reads. Any other field, of any
+/// JSON type, is ignored.
+#[derive(serde::Deserialize)]
+struct IdTokenHeader {
+    alg: String,
+    #[serde(default)]
+    kid: Option<String>,
+    #[serde(default)]
+    crit: Option<serde_json::Value>,
+}
+
+/// A compact JWS split into its three segments, with the header read.
+struct IdTokenParts<'a> {
+    header: IdTokenHeader,
+    /// `header.payload` exactly as sent: what the signature covers.
+    signing_input: &'a str,
+    payload: &'a str,
+    signature: &'a str,
+}
+
+impl<'a> IdTokenParts<'a> {
+    /// `None` unless the token has exactly three segments and the first is
+    /// base64url JSON with a string `alg`.
+    fn split(token: &'a str) -> Option<Self> {
+        let mut segments = token.split('.');
+        let (Some(header), Some(payload), Some(signature), None) = (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) else {
+            return None;
+        };
+        let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .ok()?;
+        Some(Self {
+            header: serde_json::from_slice(&json).ok()?,
+            signing_input: &token[..header.len() + 1 + payload.len()],
+            payload,
+            signature,
+        })
     }
 }
 
