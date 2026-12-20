@@ -321,6 +321,12 @@ read them. A download you stop reading for 5 minutes is cut off: the connection 
 last byte, and you start the download again. Scarab does not answer `Range` requests, so a
 download cannot resume where it stopped.
 
+Each server replica sends up to 8 of these downloads at once for one person and 32 for everyone.
+Past that, a download is refused with 429 (your 8) or 503 (the replica's 32) and a `Retry-After`
+header. 8 leaves room for an HTML report artifact, whose CSS and images are other artifacts the
+browser loads at the same time. A Run's file input downloads have their own, smaller counts (see
+[Uploads](/scarab-ci/get-started/deploy-helm/#uploads)), so browsing a Run never uses them up.
+
 These calls, and the workspace listing (`GET /v1/runs/{id}/steps/{step}/workspace`), answer 404
 when the file is not there and 503 when Scarab could not read its storage (S3 or the Data Depot).
 Try a 503 again later.

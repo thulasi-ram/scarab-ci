@@ -12,8 +12,10 @@
 //!   input's download ([`DownloadSlot::into_body`](super::DownloadSlot::into_body)),
 //!   which is at most the upload cap and holds a slot.
 //! - [`Deadline::Idle`]: each chunk must be taken within that long of the
-//!   last one. An artifact or a workspace file ([`idle_limited`]), which has
-//!   no size cap, so a total deadline would cut a large file on a slow link.
+//!   last one. An artifact or a workspace file
+//!   ([`DownloadSlots::try_take_browse`](super::DownloadSlots::try_take_browse)),
+//!   which has no size cap, so a total deadline would cut a large file on a
+//!   slow link.
 //!
 //! Either way the deadline is kept beside the read, and a timer task drops
 //! both when it passes, so a body the connection never polls again (a
@@ -24,7 +26,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use scarab_storage::ChunkedRead;
 use tokio::time::Instant;
 
@@ -37,8 +39,10 @@ use tokio::time::Instant;
 /// a range out of a whole-blob read when the blob is not on its warm volume.
 ///
 /// What the window still bounds: a stalled body holds one store read (an
-/// S3 connection or a Depot response) and no slot, and only a caller that
-/// signed in gets one (any caller, under `SCARAB_DEV_INSECURE`). A file input's download keeps its shorter total
+/// S3 connection or a Depot response) and one of its person's and its
+/// replica's download slots, and a client that takes one chunk per window
+/// keeps both. The slots cap how many it can hold that way
+/// ([`DownloadLimits::browse_per_person`](super::DownloadLimits::browse_per_person)). A file input's download keeps its shorter total
 /// deadline, because it holds a download slot that other readers wait for
 /// ([`DownloadSlot::into_body`](super::DownloadSlot::into_body)).
 ///
@@ -54,12 +58,6 @@ pub(super) enum Deadline {
     Total(Duration),
     /// Each chunk within that long of the last one.
     Idle(Duration),
-}
-
-/// `read` as a response body that lets go of the read when the client has
-/// not taken its next chunk within [`DOWNLOAD_IDLE_TIMEOUT`].
-pub(crate) fn idle_limited(read: ChunkedRead) -> Body {
-    Body::from_stream(send(read, Deadline::Idle(DOWNLOAD_IDLE_TIMEOUT), ()))
 }
 
 /// `read` as a stream of body chunks that holds `guard` and the read until the read ends (its last chunk is taken, or as many bytes as
@@ -254,13 +252,16 @@ mod tests {
     /// Kills: the window put back to 60 s; an idle body that never ends.
     #[tokio::test(start_paused = true)]
     async fn a_download_survives_a_four_minute_pause() {
-        let mut body = idle_limited(chunks(2)).into_data_stream();
+        let idle = Deadline::Idle(DOWNLOAD_IDLE_TIMEOUT);
+        let body = send(chunks(2), idle, ());
+        let mut body = std::pin::pin!(body);
         assert!(body.next().await.unwrap().is_ok());
         tokio::time::advance(Duration::from_secs(4 * 60)).await;
         assert!(body.next().await.unwrap().is_ok());
         assert!(body.next().await.is_none());
 
-        let mut body = idle_limited(chunks(2)).into_data_stream();
+        let body = send(chunks(2), idle, ());
+        let mut body = std::pin::pin!(body);
         assert!(body.next().await.unwrap().is_ok());
         tokio::time::advance(DOWNLOAD_IDLE_TIMEOUT).await;
         assert!(body.next().await.unwrap().is_err());

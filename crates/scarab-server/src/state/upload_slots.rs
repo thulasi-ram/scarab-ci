@@ -19,6 +19,14 @@
 //! uploads and dispatches need. A download's slot lives in its response
 //! body ([`DownloadSlot::into_body`]): it is held until the client has read
 //! the last byte, goes away, or runs out of [`DownloadLimits::send_timeout`].
+//!
+//! An artifact or a workspace file download holds a store read the same way,
+//! for as long as its client keeps taking a chunk within the idle window
+//! ([`DOWNLOAD_IDLE_TIMEOUT`](super::download_body::DOWNLOAD_IDLE_TIMEOUT)),
+//! so it takes a slot too (git-bug b2ce2d6), from its own counts
+//! ([`DownloadLimits::browse_per_person`], [`DownloadLimits::browse_replica`]):
+//! browsing a Run never uses up the slots its file inputs' downloads need,
+//! nor the other way round.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -183,12 +191,30 @@ pub struct DownloadLimits {
     /// ends with an error, and its read and slot are released even when
     /// the client reads nothing more.
     pub send_timeout: Duration,
+    /// Artifact and workspace file downloads one person may have in
+    /// progress on this replica.
+    pub browse_per_person: usize,
+    /// Artifact and workspace file downloads this replica sends at once,
+    /// everyone's together.
+    pub browse_replica: usize,
 }
 
 impl DownloadLimits {
     pub const DEFAULT_PER_PERSON: usize = 2;
     pub const DEFAULT_REPLICA: usize = 4;
     pub const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+    /// 8: an HTML report artifact loads its CSS and images as other
+    /// artifacts of the Run, and a browser opens 6 connections to one host
+    /// at once, so a person viewing one report and downloading a file or
+    /// two fits. A file input's 2 is for files a person downloads one by
+    /// one.
+    pub const DEFAULT_BROWSE_PER_PERSON: usize = 8;
+    /// 32, four people at their full count: each download holds one store
+    /// read (an S3 connection or a Data Depot response) and about one chunk
+    /// in memory, so 32 stay well inside the server's 512Mi. The same ratio
+    /// as a file input's 2 per person and 4 per replica would let two
+    /// people viewing reports fill a replica.
+    pub const DEFAULT_BROWSE_REPLICA: usize = 32;
 }
 
 impl Default for DownloadLimits {
@@ -197,29 +223,48 @@ impl Default for DownloadLimits {
             per_person: Self::DEFAULT_PER_PERSON,
             replica: Self::DEFAULT_REPLICA,
             send_timeout: Self::DEFAULT_SEND_TIMEOUT,
+            browse_per_person: Self::DEFAULT_BROWSE_PER_PERSON,
+            browse_replica: Self::DEFAULT_BROWSE_REPLICA,
         }
     }
 }
 
-/// The download slots in use on this replica.
+/// The download slots in use on this replica: a file input's, and apart
+/// from them an artifact's or a workspace file's.
 pub(crate) struct DownloadSlots {
     send_timeout: Duration,
-    slots: Slots,
+    files: Slots,
+    browse: Slots,
 }
 
 impl DownloadSlots {
     pub(crate) fn new(limits: DownloadLimits) -> Self {
         Self {
             send_timeout: limits.send_timeout,
-            slots: Slots::new(limits.per_person, limits.replica),
+            files: Slots::new(limits.per_person, limits.replica),
+            browse: Slots::new(limits.browse_per_person, limits.browse_replica),
         }
     }
 
-    /// A slot for `person`, or why there is none. Never waits.
+    /// A slot for `person` to download a Run's file input, or why there is
+    /// none. Its body has [`DownloadLimits::send_timeout`] in all. Never
+    /// waits.
     pub(crate) fn try_take(&self, person: &str) -> Result<DownloadSlot, NoSlot> {
         Ok(DownloadSlot {
-            slot: self.slots.try_take(person)?,
-            send_timeout: self.send_timeout,
+            slot: self.files.try_take(person)?,
+            deadline: Deadline::Total(self.send_timeout),
+        })
+    }
+
+    /// A slot for `person` to download an artifact or a workspace file, or
+    /// why there is none. Its body waits up to
+    /// [`DOWNLOAD_IDLE_TIMEOUT`](download_body::DOWNLOAD_IDLE_TIMEOUT) for
+    /// each chunk to be taken, with no total: an artifact has no size cap.
+    /// Never waits.
+    pub(crate) fn try_take_browse(&self, person: &str) -> Result<DownloadSlot, NoSlot> {
+        Ok(DownloadSlot {
+            slot: self.browse.try_take(person)?,
+            deadline: Deadline::Idle(download_body::DOWNLOAD_IDLE_TIMEOUT),
         })
     }
 }
@@ -234,14 +279,15 @@ impl Default for DownloadSlots {
 /// ([`into_body`](Self::into_body)); dropped before that, it is released.
 pub(crate) struct DownloadSlot {
     slot: UploadSlot,
-    send_timeout: Duration,
+    deadline: Deadline,
 }
 
 impl DownloadSlot {
     /// `read` as a response body that holds this slot until the read ends
     /// (its last chunk is taken, or as many bytes as its length are sent),
-    /// the client goes away (the body is dropped), or the send timeout
-    /// passes: then the read and the slot are dropped, and the body ends
+    /// the client goes away (the body is dropped), or its deadline passes
+    /// (in all, or since the last chunk): then the read and the slot are
+    /// dropped, and the body ends
     /// with an error. A read error ends the body with an error too, so the
     /// connection is cut and the client sees a short body, never one that
     /// looks complete.
@@ -249,13 +295,13 @@ impl DownloadSlot {
         Body::from_stream(self.hold(read))
     }
 
-    /// The body as a stream, with [`DownloadLimits::send_timeout`] as its
-    /// total deadline ([`download_body::send`]).
+    /// The body as a stream, with the slot's deadline
+    /// ([`download_body::send`]).
     fn hold(
         self,
         read: ChunkedRead,
     ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
-        download_body::send(read, Deadline::Total(self.send_timeout), self.slot)
+        download_body::send(read, self.deadline, self.slot)
     }
 }
 

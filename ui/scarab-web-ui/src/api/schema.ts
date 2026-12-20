@@ -343,8 +343,10 @@ export interface paths {
         };
         /**
          * Ask GitHub whether the App a connection mints with reaches the connection's installation
-         * @description A live GitHub call each time. A failed call is `unknown`, not
-         *     `not_found`.
+         * @description A live GitHub call, except that an answer younger than a minute for the
+         *     same App and installation is returned again. A failed call is `unknown`,
+         *     not `not_found`, and its `detail` is a fixed sentence; the error text is
+         *     in the server log.
          */
         get: operations["connection_installation"];
         put?: never;
@@ -4425,7 +4427,11 @@ export interface components {
              * @description When GitHub was asked (unix ms).
              */
             checked_at: number;
-            /** @description Why the status is `unknown`. */
+            /**
+             * @description Why the status is `unknown`, as a fixed sentence per kind of failure
+             *     (the private key could not be read, GitHub answered with a status,
+             *     GitHub did not answer). The full error is in the server log.
+             */
             detail?: string | null;
             /** Format: int64 */
             installation_id: number;
@@ -18035,7 +18041,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the artifact store could not be read now */
+            /** @description the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the artifact store could not be read now, or this server is sending as many files as it allows (with `Retry-After`) */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19257,7 +19270,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the workspace store could not be read now */
+            /** @description the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the workspace store could not be read now, or this server is sending as many files as it allows (with `Retry-After`) */
             503: {
                 headers: {
                     [name: string]: unknown;

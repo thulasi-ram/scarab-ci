@@ -656,7 +656,7 @@
           "Forge Connections"
         ],
         "summary": "Ask GitHub whether the App a connection mints with reaches the connection's installation",
-        "description": "A live GitHub call each time. A failed call is `unknown`, not\n`not_found`.",
+        "description": "A live GitHub call, except that an answer younger than a minute for the\nsame App and installation is returned again. A failed call is `unknown`,\nnot `not_found`, and its `detail` is a fixed sentence; the error text is\nin the server log.",
         "operationId": "connection_installation",
         "parameters": [
           {
@@ -11143,8 +11143,11 @@
           "404": {
             "description": "no such artifact"
           },
+          "429": {
+            "description": "the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After`"
+          },
           "503": {
-            "description": "the artifact store could not be read now"
+            "description": "the artifact store could not be read now, or this server is sending as many files as it allows (with `Retry-After`)"
           }
         },
         "security": [
@@ -12834,8 +12837,11 @@
           "404": {
             "description": "no such file or browse disabled"
           },
+          "429": {
+            "description": "the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After`"
+          },
           "503": {
-            "description": "the workspace store could not be read now"
+            "description": "the workspace store could not be read now, or this server is sending as many files as it allows (with `Retry-After`)"
           }
         },
         "security": [
@@ -14607,7 +14613,7 @@
               "string",
               "null"
             ],
-            "description": "Why the status is `unknown`."
+            "description": "Why the status is `unknown`, as a fixed sentence per kind of failure\n(the private key could not be read, GitHub answered with a status,\nGitHub did not answer). The full error is in the server log."
           },
           "installation_id": {
             "type": "integer",

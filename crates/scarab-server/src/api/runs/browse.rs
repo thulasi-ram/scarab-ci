@@ -116,7 +116,8 @@ pub struct ArtifactVersionQuery {
     responses(
         (status = 200, description = "the artifact bytes"),
         (status = 404, description = "no such artifact"),
-        (status = 503, description = "the artifact store could not be read now")
+        (status = 429, description = "the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After`"),
+        (status = 503, description = "the artifact store could not be read now, or this server is sending as many files as it allows (with `Retry-After`)")
     )
 )]
 pub(crate) async fn download_artifact(
@@ -127,7 +128,9 @@ pub(crate) async fn download_artifact(
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    // A download slot before any read; the body holds it (git-bug b2ce2d6).
+    let slot = st.take_browse_download_slot(&caller.subject)?;
     let store = st.artifact_store.as_ref().ok_or(ApiError::NotFound)?;
     let artifacts = st.db.artifacts_of_run(&run).await?;
     let artifact = match (&version.step, &version.attempt) {
@@ -143,7 +146,7 @@ pub(crate) async fn download_artifact(
         .open(&artifact.meta.object_key)
         .await
         .map_err(browse_read_error)?;
-    let mut resp = streamed(read);
+    let mut resp = streamed(slot, read);
     let content_type = axum::http::HeaderValue::from_str(&artifact.meta.content_type).unwrap_or(
         axum::http::HeaderValue::from_static("application/octet-stream"),
     );
@@ -265,12 +268,13 @@ pub(crate) async fn download_file_input(
 const SNIFF_BYTES: usize = 64 * 1024;
 
 /// `read` as a response body, chunk by chunk, with `Content-Length` when
-/// the store said the length. The body lets go of the read when the client
-/// does not take its next chunk in time, and a read error ends it with an
-/// error ([`crate::state::idle_limited`]).
-fn streamed(read: ChunkedRead) -> Response {
+/// the store said the length. The body holds `slot` and lets go of it and
+/// the read when the client does not take its next chunk in time, and a
+/// read error ends it with an error
+/// ([`AppState::take_browse_download_slot`]).
+fn streamed(slot: crate::state::DownloadSlot, read: ChunkedRead) -> Response {
     let len = read.size();
-    let mut resp = crate::state::idle_limited(read).into_response();
+    let mut resp = slot.into_body(read).into_response();
     if let Some(len) = len {
         resp.headers_mut()
             .insert(axum::http::header::CONTENT_LENGTH, len.into());
@@ -714,7 +718,8 @@ pub(crate) async fn list_workspace(
             TARGET PATH (that is all the snapshot stores for it), flagged by the \
             `X-Scarab-Symlink: 1` response header — it is never the target's content"),
         (status = 404, description = "no such file or browse disabled"),
-        (status = 503, description = "the workspace store could not be read now")
+        (status = 429, description = "the caller has as many artifact and workspace file downloads in progress on this server as allowed; try again after `Retry-After`"),
+        (status = 503, description = "the workspace store could not be read now, or this server is sending as many files as it allows (with `Retry-After`)")
     )
 )]
 pub(crate) async fn get_workspace_file(
@@ -726,7 +731,10 @@ pub(crate) async fn get_workspace_file(
     use scarab_storage::TreeTarget;
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
-    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let caller = authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    // A download slot before any read; a streamed body holds it, a file
+    // sent whole lets go of it on return (git-bug b2ce2d6).
+    let slot = st.take_browse_download_slot(&caller.subject)?;
     let cas = st.workspace_cas.as_ref().ok_or(ApiError::NotFound)?;
     let path = q.path.unwrap_or_default();
     let segments = workspace_segments(&path)?;
@@ -774,7 +782,7 @@ pub(crate) async fn get_workspace_file(
             .insert(axum::http::header::CONTENT_LENGTH, len.into());
         resp
     } else {
-        streamed(read.put_back(head))
+        streamed(slot, read.put_back(head))
     };
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,

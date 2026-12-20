@@ -41,7 +41,6 @@ pub use delivery_turns::{
     DELIVERY_SLOTS_PER_ORG, REGISTERED_APP_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOTS,
     WEBHOOK_DELIVERY_SLOT_WAIT,
 };
-pub(crate) use download_body::idle_limited;
 pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
 use org_visits::OrgVisits;
 pub use upload_slots::{DownloadLimits, UploadLimits};
@@ -702,20 +701,19 @@ impl AppState {
     /// replica does. Apart from [`take_upload_slot`](Self::take_upload_slot),
     /// so downloads never use up uploads' slots.
     pub(crate) fn take_download_slot(&self, person: &str) -> Result<DownloadSlot, ApiError> {
-        self.downloads.try_take(person).map_err(|no| match no {
-            NoSlot::Person(n) => ApiError::SlotBusy {
-                status: axum::http::StatusCode::TOO_MANY_REQUESTS,
-                message: format!(
-                    "you have {n} file downloads in progress on this server; wait for one to \
-                     finish"
-                ),
-            },
-            NoSlot::Replica => ApiError::SlotBusy {
-                status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                message: "this server is sending as many files as it allows; try again shortly"
-                    .into(),
-            },
-        })
+        self.downloads
+            .try_take(person)
+            .map_err(|no| download_slot_busy(no, "file downloads"))
+    }
+
+    /// A slot on this replica for one artifact or workspace file download
+    /// `person` reads (git-bug b2ce2d6), answered as
+    /// [`take_download_slot`](Self::take_download_slot) answers, from
+    /// counts of its own ([`DownloadLimits::browse_per_person`]).
+    pub(crate) fn take_browse_download_slot(&self, person: &str) -> Result<DownloadSlot, ApiError> {
+        self.downloads
+            .try_take_browse(person)
+            .map_err(|no| download_slot_busy(no, "artifact and workspace file downloads"))
     }
 
     /// Where a dispatch's file inputs are read and stored: the object
@@ -1342,5 +1340,23 @@ impl ServerFacts {
             role: None,
             executor: None,
         }
+    }
+}
+
+/// A download refused for want of a slot: 429 when the person has as many
+/// `what` in progress as allowed, 503 when the replica does. Both carry
+/// `Retry-After` ([`ApiError::SlotBusy`]).
+fn download_slot_busy(no: NoSlot, what: &str) -> ApiError {
+    match no {
+        NoSlot::Person(n) => ApiError::SlotBusy {
+            status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+            message: format!(
+                "you have {n} {what} in progress on this server; wait for one to finish"
+            ),
+        },
+        NoSlot::Replica => ApiError::SlotBusy {
+            status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            message: "this server is sending as many files as it allows; try again shortly".into(),
+        },
     }
 }

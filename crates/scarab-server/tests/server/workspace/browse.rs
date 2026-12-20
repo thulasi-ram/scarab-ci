@@ -768,3 +768,45 @@ async fn workspace_browse_answers_503_while_the_store_is_down() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+/// A workspace file download takes a download slot its body holds
+/// (git-bug b2ce2d6): with one slot per person, a second download while the
+/// first body is unread is refused with 429 and `Retry-After`; once the first
+/// is read, the next is served. The file is over the 64 KiB sniff window, so
+/// it streams.
+/// Kills: a download that takes no slot, so one reader holds any number of
+/// store reads open by taking a chunk every few minutes.
+#[tokio::test]
+async fn a_workspace_file_download_holds_a_slot_until_it_is_read() {
+    let db = Arc::new(InMemoryDb::new());
+    let cas = Arc::new(MemCas::default());
+    let run = RunId("r1".into());
+    let step = StepId("build".into());
+    seed_run_step(&db, &run, &step).await;
+    let big = vec![b'x'; 200 * 1024];
+    let blob = cas.put_blob(&big).await.unwrap();
+    let root = cas
+        .put_tree(vec![TreeEntry::new("big.log", TreeTarget::Blob(blob))])
+        .await
+        .unwrap();
+    db.set_step_output(&run, &step, &AttemptId("a1".into()), &root.0, None)
+        .await
+        .unwrap();
+    let st = state(db, Some(cas)).with_download_limits(scarab_server::state::DownloadLimits {
+        browse_per_person: 1,
+        ..scarab_server::state::DownloadLimits::default()
+    });
+    let app = router(st);
+    let uri = "/v1/runs/r1/steps/build/workspace/file?path=big.log";
+
+    let first = app.clone().oneshot(get(uri)).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let held = app.clone().oneshot(get(uri)).await.unwrap();
+    assert_eq!(held.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(held.headers().contains_key("retry-after"));
+
+    assert_eq!(body_bytes(first).await, big);
+    let next = app.oneshot(get(uri)).await.unwrap();
+    assert_eq!(next.status(), StatusCode::OK);
+    assert_eq!(body_bytes(next).await, big);
+}
