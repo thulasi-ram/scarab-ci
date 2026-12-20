@@ -110,7 +110,7 @@ fn a_promised_credential_env_var_that_is_unset_refuses_to_boot() {
     let msg = err.to_string();
     assert!(matches!(err, ConfigError::InvalidConnections(_)), "{msg}");
     assert!(msg.contains("FORGEJO_CI_TOKEN"), "{msg}");
-    assert!(msg.contains("forgejo-main"), "{msg}");
+    assert!(msg.contains("connection 1:"), "{msg}");
 }
 
 #[test]
@@ -195,7 +195,7 @@ connections:
 }
 
 #[test]
-fn invalid_entries_refuse_to_boot_with_the_offending_value_named() {
+fn invalid_entries_refuse_to_boot_with_the_entry_and_field_named() {
     // Each case is a misconfiguration that would otherwise become a
     // connection that cannot work, or (for the typo) be silently ignored.
     let cases: [(&str, &str); 4] = [
@@ -207,7 +207,7 @@ connections:
     base_url: https://git.example.com
     credential: { secret_ref: t }
 "#,
-            "gitlob",
+            "connection 1: `kind` must be `github` or `forgejo`",
         ),
         (
             r#"
@@ -230,7 +230,7 @@ connections:
     credential: { secret_ref: t }
     repos: [ widgets ]
 "#,
-            "owner/name",
+            "connection 1: `repos` entry 1 must be written `owner/name`",
         ),
         (
             r#"
@@ -241,7 +241,7 @@ connections:
     base_urls: https://git.example.com
     credential: { secret_ref: t }
 "#,
-            "base_urls",
+            "unknown field (name not shown), expected one of",
         ),
     ];
     for (block, expect) in cases {
@@ -282,7 +282,10 @@ connections:
     )
     .unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("declared twice"), "{msg}");
+    assert!(
+        msg.contains("connections 1 and 2 have the same `id`"),
+        "{msg}"
+    );
 }
 
 /// git-bug 19b0a45: a connection serves one Org. `org:` names it, or
@@ -323,7 +326,7 @@ connections:
     credential: { secret_ref: t }
     repos: [ acme/web, globex/web ]
 "#,
-            "`globex/web` is owned by `globex`",
+            "connection 1: `repos` entry 2 is not owned by `org`",
         ),
         // Several owners and no `org:` to choose between them.
         (
@@ -335,7 +338,7 @@ connections:
     credential: { secret_ref: t }
     repos: [ acme/web, globex/web ]
 "#,
-            "several owners (acme, globex)",
+            "connection 1: `repos` have several owners",
         ),
         // Nothing to take it from.
         (
@@ -495,7 +498,7 @@ connections:
 "#;
     let err = specs(disagree, true).unwrap_err().to_string();
     assert!(
-        err.contains("is not the installation its id names"),
+        err.contains("is not the installation its `id` names"),
         "{err}"
     );
 
@@ -662,8 +665,9 @@ connections:
 }
 
 /// CodeQL #275 follow-up: a boot error goes to the Pod log, so a block quoted
-/// by mistake (one YAML string) and a token pasted where the credential's
-/// variable name belongs are refused without repeating them.
+/// by mistake (one YAML string), a token pasted where the credential's
+/// variable name belongs, and a token written as an `id`, a `kind`, a `repos`
+/// entry or a key are refused without repeating them.
 #[test]
 fn a_misplaced_value_is_not_repeated_in_the_refusal() {
     for (block, expect) in [
@@ -686,6 +690,41 @@ fn a_misplaced_value_is_not_repeated_in_the_refusal() {
             "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
              base_url: https://git.example.com\n    credential: { file: tok-9a1f }\n",
             "cannot read credential file:",
+        ),
+        (
+            "connections:\n  - id: \"tok-9a1f x\"\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n",
+            "connection 1: `id` must not contain whitespace",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: tok-9a1f\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n",
+            "connection 1: `kind` must be",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n    \
+             repos: [ tok-9a1f ]\n",
+            "connection 1: `repos` entry 1 must be written `owner/name`",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n    \
+             repos: [ tok-9a1f/web ]\n",
+            "connection 1: `repos` entry 1 is not owned by `org`",
+        ),
+        (
+            "connections:\n  - id: c\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://git.example.com\n    credential: { secret_ref: t }\n    \
+             tok-9a1f: x\n",
+            "unknown field (name not shown)",
+        ),
+        (
+            "connections:\n  - id: tok-9a1f\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://a.example.com\n    credential: { secret_ref: t }\n  \
+             - id: tok-9a1f\n    kind: forgejo\n    org: acme\n    \
+             base_url: https://b.example.com\n    credential: { secret_ref: t }\n",
+            "connections 1 and 2 have the same `id`",
         ),
     ] {
         let err = connections_from_env(&move |k: &str| match k {

@@ -401,17 +401,23 @@ pub(crate) fn path_shown(path: &str) -> String {
 }
 
 /// A serde_yaml message without the value it quotes. serde's "invalid
-/// type: string \"…\", expected …", "invalid value: …, expected …" and
-/// "unknown variant `…`, expected …" repeat what was written, and what was
-/// written in the wrong place can be a secret. The kind of value (`string`,
-/// `integer`, …) is kept; the field path, what was expected and the line and
-/// column stay as serde_yaml wrote them.
+/// type: string \"…\", expected …", "invalid value: …, expected …",
+/// "unknown variant `…`, expected …" and "unknown field `…`, expected …"
+/// repeat what was written, and what was written in the wrong place can be a
+/// secret: a value written where a key belongs is an unknown field. The kind
+/// of value (`string`, `integer`, …) is kept; the field path, what was
+/// expected and the line and column stay as serde_yaml wrote them.
 pub(crate) fn serde_message_without_values(msg: &str) -> String {
     const KINDS: &[&str] = &[
         "string", "integer", "floating", "boolean", "char", "sequence", "map", "unit", "bytes",
         "byte", "option", "enum", "newtype", "tuple",
     ];
-    for prefix in ["invalid type: ", "invalid value: ", "unknown variant "] {
+    for prefix in [
+        "invalid type: ",
+        "invalid value: ",
+        "unknown variant ",
+        "unknown field ",
+    ] {
         let Some(at) = msg.find(prefix) else {
             continue;
         };
@@ -427,6 +433,7 @@ pub(crate) fn serde_message_without_values(msg: &str) -> String {
             .filter(|word| KINDS.contains(word));
         let shown = match kind {
             Some(kind) => format!("{kind} (value not shown)"),
+            None if prefix == "unknown field " => "(name not shown)".to_string(),
             None => "(value not shown)".to_string(),
         };
         return format!("{}{prefix}{shown}{}", &msg[..at], &msg[end..]);

@@ -57,7 +57,8 @@ pub struct ConnectionSpec {
 ///
 /// `deny_unknown_fields` throughout: a typo in a declarative block that is
 /// silently ignored is exactly the "silent facade" ADR-0048 refuses. A misspelled
-/// key fails the boot with the field name in the message.
+/// key fails the boot; the message gives its place, not its name, which could
+/// be a value written where a key belongs.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConnectionsDoc {
@@ -167,17 +168,22 @@ pub fn connections_from_env(
         ))
     })?;
 
+    // Errors name the entry by its place in the list and the field, never a
+    // value: a value written in the wrong field can be a secret, and a boot
+    // error goes to the Pod log.
     let mut out: Vec<ConnectionSpec> = Vec::with_capacity(doc.connections.len());
-    for raw_conn in doc.connections {
+    for (n, raw_conn) in doc.connections.into_iter().enumerate() {
         let app_mode = env("SCARAB_GITHUB_APP_ID").is_some_and(|v| !v.is_empty());
-        let spec = resolve_connection(raw_conn, env, app_mode)
-            .map_err(|e| ConfigError::InvalidConnections(format!("{source}: {e}")))?;
+        let spec = resolve_connection(raw_conn, env, app_mode).map_err(|e| {
+            ConfigError::InvalidConnections(format!("{source}: connection {}: {e}", n + 1))
+        })?;
         // Duplicate ids would race each other into the same row on every boot,
         // with the last one silently winning.
-        if out.iter().any(|s| s.id == spec.id) {
+        if let Some(first) = out.iter().position(|s| s.id == spec.id) {
             return Err(ConfigError::InvalidConnections(format!(
-                "{source}: connection id `{}` is declared twice",
-                spec.id
+                "{source}: connections {} and {} have the same `id`",
+                first + 1,
+                n + 1
             )));
         }
         out.push(spec);
@@ -186,7 +192,8 @@ pub fn connections_from_env(
 }
 
 /// Validate one raw entry into a fully-resolved [`ConnectionSpec`]. Errors are
-/// plain messages; the caller prefixes the source.
+/// plain messages that name fields, never values; the caller prefixes the
+/// source and the entry.
 fn resolve_connection(
     raw: RawConnection,
     env: &impl Fn(&str) -> Option<String>,
@@ -194,20 +201,16 @@ fn resolve_connection(
 ) -> Result<ConnectionSpec, String> {
     let id = raw.id.trim().to_string();
     if id.is_empty() {
-        return Err("a connection needs a non-empty `id`".into());
+        return Err("`id` is empty".into());
     }
     // The id is a durable primary key that also appears in URLs and log fields.
     if id.chars().any(|c| c.is_whitespace()) {
-        return Err(format!("connection id `{id}` must not contain whitespace"));
+        return Err("`id` must not contain whitespace".into());
     }
-    let kind = scarab_forge::ForgeKind::from_str_token(raw.kind.trim()).ok_or_else(|| {
-        format!(
-            "connection `{id}`: unknown kind `{}` — want `github` or `forgejo` \
-             (a kind selects the adapter crate, ADR-0046)",
-            raw.kind
-        )
-    })?;
-    let base_url = forge_base_url(&raw.base_url).map_err(|e| format!("connection `{id}`: {e}"))?;
+    let kind = scarab_forge::ForgeKind::from_str_token(raw.kind.trim()).ok_or(
+        "`kind` must be `github` or `forgejo` (a kind selects the adapter crate, ADR-0046)",
+    )?;
+    let base_url = forge_base_url(&raw.base_url)?;
 
     // Exactly one credential source. Zero means the connection can never
     // authenticate; more than one reintroduces a precedence question.
@@ -221,7 +224,7 @@ fn resolve_connection(
     .collect();
     if declared.len() != 1 {
         return Err(format!(
-            "connection `{id}`: credential must declare exactly one of \
+            "credential must declare exactly one of \
              `env` / `file` / `secret_ref` (found {})",
             if declared.is_empty() {
                 "none".to_string()
@@ -243,7 +246,7 @@ fn resolve_connection(
             let var = var.trim().to_string();
             let material = env(&var).filter(|v| !v.trim().is_empty()).ok_or_else(|| {
                 format!(
-                    "connection `{id}`: credential env var{} is not set (or empty). \
+                    "credential env var{} is not set (or empty). \
                      The config promises this connection's credential comes from the \
                      environment; booting without it would fail at the first webhook.",
                     env_var_name_shown(&var)
@@ -259,17 +262,10 @@ fn resolve_connection(
         // sealed-secrets / SOPS), mirroring SCARAB_GITHUB_APP_PEM_FILE.
         (None, Some(path), _) => {
             let path = path.trim().to_string();
-            let material = std::fs::read_to_string(&path).map_err(|e| {
-                format!(
-                    "connection `{id}`: cannot read credential file{}: {e}",
-                    path_shown(&path)
-                )
-            })?;
+            let material = std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read credential file{}: {e}", path_shown(&path)))?;
             if material.trim().is_empty() {
-                return Err(format!(
-                    "connection `{id}`: credential file{} is empty",
-                    path_shown(&path)
-                ));
+                return Err(format!("credential file{} is empty", path_shown(&path)));
             }
             (
                 id.clone(),
@@ -285,7 +281,7 @@ fn resolve_connection(
         (None, None, Some(secret_ref)) => {
             let secret_ref = secret_ref.trim().to_string();
             if secret_ref.is_empty() {
-                return Err(format!("connection `{id}`: credential secret_ref is empty"));
+                return Err("credential secret_ref is empty".into());
             }
             let source = format!("secret {secret_ref}");
             (secret_ref, None, source)
@@ -294,15 +290,11 @@ fn resolve_connection(
     };
 
     let mut repos = Vec::with_capacity(raw.repos.len());
-    for entry in &raw.repos {
-        let entry = entry.trim();
-        let (owner, name) = entry.split_once('/').ok_or_else(|| {
-            format!("connection `{id}`: repo `{entry}` must be written `owner/name`")
-        })?;
+    for (m, entry) in raw.repos.iter().enumerate() {
+        let bad = || format!("`repos` entry {} must be written `owner/name`", m + 1);
+        let (owner, name) = entry.trim().split_once('/').ok_or_else(bad)?;
         if owner.is_empty() || name.is_empty() || name.contains('/') {
-            return Err(format!(
-                "connection `{id}`: repo `{entry}` must be written `owner/name`"
-            ));
+            return Err(bad());
         }
         repos.push(scarab_forge::RepoRef {
             owner: owner.to_string(),
@@ -313,7 +305,7 @@ fn resolve_connection(
     // The Org it serves: declared, or the one owner of its repos. A repo of
     // another owner would bind outside that Org (git-bug 19b0a45).
     let org = match raw.org.as_deref().map(str::trim) {
-        Some("") => return Err(format!("connection `{id}`: `org` is empty")),
+        Some("") => return Err("`org` is empty".into()),
         Some(org) => org.to_string(),
         None => {
             let owners: std::collections::BTreeSet<&str> =
@@ -321,17 +313,14 @@ fn resolve_connection(
             match owners.len() {
                 1 => owners.into_iter().next().unwrap_or_default().to_string(),
                 0 => {
-                    return Err(format!(
-                        "connection `{id}`: set `org`, the org this connection serves \
-                         (it declares no repos to take it from)"
-                    ))
+                    return Err("set `org`, the org this connection serves \
+                                (it declares no repos to take it from)"
+                        .into())
                 }
                 _ => {
-                    return Err(format!(
-                        "connection `{id}`: its repos have several owners ({}); a connection \
-                         serves one org, so split it or set `org`",
-                        owners.into_iter().collect::<Vec<_>>().join(", ")
-                    ))
+                    return Err("`repos` have several owners; a connection serves one \
+                                org, so split it or set `org`"
+                        .into())
                 }
             }
         }
@@ -339,13 +328,13 @@ fn resolve_connection(
     // The API's rule for an org name, so config cannot make an Org the API
     // would refuse.
     if let Some(problem) = crate::base::orgs::org_name_problem(&org) {
-        return Err(format!("connection `{id}`: {problem}"));
+        return Err(problem);
     }
-    if let Some(other) = repos.iter().find(|r| r.owner != org) {
+    if let Some(m) = repos.iter().position(|r| r.owner != org) {
         return Err(format!(
-            "connection `{id}` serves org `{org}`, but repo `{}/{}` is owned by `{}`; every \
-             repo of a connection is owned by its org",
-            other.owner, other.name, other.owner
+            "`repos` entry {} is not owned by `org`; every repo of a connection is owned by \
+             its org",
+            m + 1
         ));
     }
 
@@ -355,25 +344,21 @@ fn resolve_connection(
     let named = scarab_forge::installation_id_of(&id);
     let installation_id = match (kind, raw.installation_id, named) {
         (scarab_forge::ForgeKind::GitHub, Some(declared), Some(named)) if declared != named => {
-            return Err(format!(
-                "connection `{id}`: `installation_id: {declared}` is not the installation \
-                 its id names ({named})"
-            ))
+            return Err("`installation_id` is not the installation its `id` names".into())
         }
         (scarab_forge::ForgeKind::GitHub, declared, named) => declared.or(named),
         (_, Some(_), _) => {
-            return Err(format!(
-                "connection `{id}`: `installation_id` is for `kind: github` connections only"
-            ))
+            return Err("`installation_id` is for `kind: github` connections only".into())
         }
         (_, None, _) => None,
     };
     if github_app_mode && kind == scarab_forge::ForgeKind::GitHub && installation_id.is_none() {
-        return Err(format!(
-            "connection `{id}`: set `installation_id`, the GitHub App installation this \
-             connection is (SCARAB_GITHUB_APP_ID is set, so GitHub connections use the App). \
-             Without it the connection would list every installation's repositories"
-        ));
+        return Err(
+            "set `installation_id`, the GitHub App installation this connection \
+                    is (SCARAB_GITHUB_APP_ID is set, so GitHub connections use the App). \
+                    Without it the connection would list every installation's repositories"
+                .into(),
+        );
     }
 
     Ok(ConnectionSpec {
