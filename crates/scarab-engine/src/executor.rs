@@ -487,7 +487,11 @@ pub trait Executor: Send + Sync {
     /// each time a Rerun or a Retry re-arms it. On a `Some` it fails the
     /// gate with this reason instead of opening a wait that no plugin can
     /// answer, such as one whose chosen connection is no longer bound
-    /// (git-bug 5a5a191). An `Err` holds the gate for the next pass.
+    /// (git-bug 5a5a191). An `Err` ends the Run's tick with nothing
+    /// written, as an `Err` from `gate_refusal` does: the Run's other gates
+    /// and Steps wait for the next pass too, which asks again, and a
+    /// failure that lasts past the tick failure deadline dead-letters the
+    /// Run (ADR-0059).
     ///
     /// **Deliberately REQUIRED — no default**, as for
     /// [`gate_refusal`](Self::gate_refusal). Decorators forward it.
