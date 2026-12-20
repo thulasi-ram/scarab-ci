@@ -4,8 +4,8 @@
 Usage:
     pr_gate.py <pr-number>            # or `just pr <n>`
 
-Branch protection and rulesets are both 403 on this repo (private, free plan),
-so GitHub cannot enforce a required-check set server-side. This script is that
+No ruleset or branch protection on this repo requires a status check, so
+GitHub does not enforce a required-check set server-side. This script is that
 enforcement, run by whoever merges: it reads `.github/required-checks.txt`,
 asks GitHub for every check run on the PR's head commit, and exits non-zero
 unless every required check passed.

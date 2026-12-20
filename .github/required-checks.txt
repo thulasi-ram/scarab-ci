@@ -2,10 +2,11 @@
 #
 # WHY A FILE: GitHub keeps required status checks in branch protection or a
 # ruleset. The repository is public, so both are available, but neither
-# requires a status check today: the `Main` ruleset only blocks deleting and
-# force-pushing main. This file plus `just pr <n>` (scripts/pr_gate.py) is the
-# gate: run it before merging. To have GitHub enforce it, add a
-# required-status-checks rule listing the `required` lines below.
+# requires a status check today: the `Main` ruleset only blocks creating,
+# deleting and force-pushing main. This file plus `just pr <n>`
+# (scripts/pr_gate.py) is the gate: run it before merging. To have GitHub
+# enforce it, add a required-status-checks rule listing the `required` lines
+# below.
 #
 # Format:  <tier>  <workflow>/<job>   [# note]
 #   required         must exist and pass
