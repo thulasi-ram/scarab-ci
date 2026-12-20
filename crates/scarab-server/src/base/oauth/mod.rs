@@ -930,25 +930,34 @@ impl OAuthAuthenticator {
         token: &str,
         issuer: &str,
     ) -> Result<serde_json::Value, IdentityError> {
-        let parts = IdTokenParts::split(token).ok_or(IdentityError::AuthFailed)?;
+        let parts = IdTokenParts::split(token)
+            .ok_or_else(|| self.refused(issuer, None, "not a JWS with a readable header", None))?;
+        let kid = parts.header.kid.as_deref();
         // Fail closed on anything but RS256 — `none`/HMAC would let the token
         // be forged with data the caller controls. A `crit` header names
         // extensions the reader must understand; this reader understands none.
-        if parts.header.alg != "RS256" || parts.header.crit.is_some() {
-            return Err(IdentityError::AuthFailed);
+        if parts.header.alg != "RS256" {
+            return Err(self.refused(issuer, kid, "header alg is not RS256", None));
         }
-        let kid = parts.header.kid.as_deref();
+        if parts.header.crit.is_some() {
+            return Err(self.refused(issuer, kid, "header names crit extensions", None));
+        }
         let (n, e) = match self.cached_jwk(kid).await {
             Some(k) => k,
             None => {
                 self.refresh_jwks(issuer).await?;
-                self.cached_jwk(kid)
-                    .await
-                    .ok_or(IdentityError::AuthFailed)?
+                self.cached_jwk(kid).await.ok_or_else(|| {
+                    self.refused(
+                        issuer,
+                        kid,
+                        "no RS256 signing key in the JWKS has this kid",
+                        None,
+                    )
+                })?
             }
         };
-        let key =
-            DecodingKey::from_rsa_components(&n, &e).map_err(|_| IdentityError::AuthFailed)?;
+        let key = DecodingKey::from_rsa_components(&n, &e)
+            .map_err(|_| self.refused(issuer, kid, "the JWKS key is not a valid RSA key", None))?;
         let signed = jsonwebtoken::crypto::verify(
             parts.signature,
             parts.signing_input.as_bytes(),
@@ -957,7 +966,7 @@ impl OAuthAuthenticator {
         )
         .unwrap_or(false);
         if !signed {
-            return Err(IdentityError::AuthFailed);
+            return Err(self.refused(issuer, kid, "the RS256 signature does not verify", None));
         }
         let mut validation = Validation::new(Algorithm::RS256);
         // The signature was checked above, over the header as sent; `decode`
@@ -982,12 +991,55 @@ impl OAuthAuthenticator {
             parts.payload,
             parts.signature
         );
-        let data = decode::<serde_json::Value>(&claims_only, &key, &validation)
-            .map_err(|_| IdentityError::AuthFailed)?;
+        let data = match decode::<serde_json::Value>(&claims_only, &key, &validation) {
+            Ok(data) => data,
+            Err(e) => {
+                // The signature verified, so the payload is the issuer's.
+                let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(parts.payload)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+                let why = format!("claim check failed: {}", claim_failure(e.kind()));
+                return Err(self.refused(issuer, kid, &why, claims.as_ref()));
+            }
+        };
         if !authorized_party_ok(&data.claims, &self.cfg.client_id) {
-            return Err(IdentityError::AuthFailed);
+            let why = "azp is missing for several audiences, or is not this client";
+            return Err(self.refused(issuer, kid, why, Some(&data.claims)));
         }
         Ok(data.claims)
+    }
+
+    /// Log why an `id_token` was refused, then answer `AuthFailed`. The log
+    /// names the check, the issuer and the `kid`, and of the claims only
+    /// `iss`, `aud` and `azp`: never the token or any other claim. A token
+    /// reaches here only from the token endpoint, after a code exchange, so
+    /// these lines cannot be sent at will and are not rate-limited.
+    fn refused(
+        &self,
+        issuer: &str,
+        kid: Option<&str>,
+        why: &str,
+        claims: Option<&serde_json::Value>,
+    ) -> IdentityError {
+        let claim = |name: &str| {
+            let shown = claims
+                .and_then(|c| c.get(name))
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            shown.chars().take(200).collect::<String>()
+        };
+        tracing::warn!(
+            provider = %self.cfg.provider_id,
+            issuer,
+            kid = kid.unwrap_or_default(),
+            token_iss = %claim("iss"),
+            token_aud = %claim("aud"),
+            token_azp = %claim("azp"),
+            reason = why,
+            "OIDC id_token refused"
+        );
+        IdentityError::AuthFailed
     }
 
     /// The cached `(n, e)` for a `kid`. A token with no `kid` resolves only when
@@ -1083,6 +1135,24 @@ impl OAuthAuthenticator {
         read_json(resp)
             .await
             .map_err(|e| IdentityError::Issuance(format!("{}: {e}", url_shown(url))))
+    }
+}
+
+/// Which claim check failed, by name only: a JSON or base64 error's text
+/// can quote a claim's value, so it is not logged.
+fn claim_failure(kind: &jsonwebtoken::errors::ErrorKind) -> String {
+    use jsonwebtoken::errors::ErrorKind as K;
+    match kind {
+        K::MissingRequiredClaim(c) => format!("required claim {c} is missing or unreadable"),
+        K::InvalidClaimFormat(c) => format!("claim {c} has the wrong type"),
+        K::ExpiredSignature => "exp is in the past".into(),
+        K::ImmatureSignature => "nbf is in the future".into(),
+        K::InvalidIssuer => "iss is not the configured issuer".into(),
+        K::InvalidAudience => "aud does not name this client".into(),
+        K::InvalidToken | K::Base64(_) | K::Json(_) | K::Utf8(_) => {
+            "the payload is not a JSON object".into()
+        }
+        _ => "another check".into(),
     }
 }
 
