@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-20
+
 ### Breaking changes
 
 - A login provider whose `authorize_url`, `token_url`, `userinfo_url`, `issuer` or `forge_url`
@@ -83,14 +85,6 @@ release.yml uses that version's section as the GitHub Release text. See
   check requires `exp` and does not check `nbf`, so it was not affected. JWT signing now runs in
   aws-lc-rs instead of ring.
 
-### Dependency
-
-- `cargo deny check advisories` passes. Three advisories with no fixed release are listed in
-  `deny.toml` with the reason and a review date: `rsa` (RUSTSEC-2023-0071, used only to generate
-  and parse keys), `unsafe-libyaml` (RUSTSEC-2024-0449, through `serde_yaml`) and `chrono`
-  (RUSTSEC-2026-0543, unmaintained). Yanked `spin`, `pin-project-lite` and `chacha20` versions
-  are replaced.
-
 ### Enhancement
 
 - Downloading a Run's artifact, a file input's file or a file from a Step's workspace sends the
@@ -114,6 +108,14 @@ release.yml uses that version's section as the GitHub Release text. See
   with wrong offsets, and once the warm copy was gone, reads of that Step's outputs failed their
   hash check. The Depot now starts a new pack after a cut-off upload, and refuses to complete a
   pack whose size does not match its members.
+
+### Dependency
+
+- `cargo deny check advisories` passes. Three advisories with no fixed release are listed in
+  `deny.toml` with the reason and a review date: `rsa` (RUSTSEC-2023-0071, used only to generate
+  and parse keys), `unsafe-libyaml` (RUSTSEC-2024-0449, through `serde_yaml`) and `chrono`
+  (RUSTSEC-2026-0543, unmaintained). Yanked `spin`, `pin-project-lite` and `chacha20` versions
+  are replaced.
 
 ## [0.24.0] - 2026-12-20
 
@@ -5188,7 +5190,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.3...v0.24.0
 [0.23.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.2...v0.23.3
 [0.23.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.1...v0.23.2
