@@ -249,6 +249,10 @@ impl Executor for RedactionLedgerExecutor {
         self.inner.gate_refusal(gate).await
     }
 
+    async fn plugin_wait_refusal(&self, gate: &StepRun) -> Result<Option<String>, ExecError> {
+        self.inner.plugin_wait_refusal(gate).await
+    }
+
     async fn check_condition(
         &self,
         gate: &StepRun,

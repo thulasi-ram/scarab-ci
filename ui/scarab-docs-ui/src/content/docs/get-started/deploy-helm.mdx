@@ -1064,9 +1064,10 @@ Data Depot: without either, a dispatch that names an upload is refused with 503.
 | `scarab.fileParams.maxBytes` | `""` = 10485760 (10 MiB) | the most bytes one upload may hold (`SCARAB_FILE_PARAM_MAX_BYTES`). 10 MiB is also the ceiling: a lower value is accepted, and a higher one stops the server from booting |
 
 The server sends each upload to the bucket in one request, so it holds the body in memory while
-it reads it. A dispatch that names an upload holds the file in memory while it stores it, and a
-download of a Run's file (`GET /v1/runs/{id}/params/{name}/file`) holds it until the client has
-read it. These limits keep that bounded:
+it reads it. A dispatch that names an upload holds the file in memory while it stores it. A
+download of a Run's file (`GET /v1/runs/{id}/params/{name}/file`) is sent from the Data Depot in
+chunks, and keeps its read open until the client has read the file. These limits keep that
+bounded:
 
 | Limit | Value | Over it |
 |-------|-------|---------|

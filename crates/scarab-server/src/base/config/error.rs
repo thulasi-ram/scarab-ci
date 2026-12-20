@@ -336,3 +336,79 @@ pub enum ConfigError {
     )]
     InvalidOAuthServer(String),
 }
+
+/// What a YAML value is, in words, without its content: for a boot error
+/// that must not repeat a value that may be a secret.
+pub(crate) fn yaml_kind(value: &serde_yaml::Value) -> &'static str {
+    match value {
+        serde_yaml::Value::Null => "empty",
+        serde_yaml::Value::Bool(_) => "true or false",
+        serde_yaml::Value::Number(_) => "a number",
+        serde_yaml::Value::String(_) => "a string",
+        serde_yaml::Value::Sequence(_) => "a list",
+        serde_yaml::Value::Mapping(_) => "a mapping",
+        serde_yaml::Value::Tagged(_) => "a tagged value",
+    }
+}
+
+/// `name` in backticks when it reads like an environment variable name
+/// (`[A-Z_][A-Z0-9_]*`), otherwise nothing. A field that should name a
+/// variable sometimes gets the secret pasted into it, and a boot error goes
+/// to the Pod log.
+pub(crate) fn env_var_name_shown(name: &str) -> String {
+    let mut chars = name.chars();
+    let looks_like_a_name = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if looks_like_a_name {
+        format!(" `{name}`")
+    } else {
+        String::new()
+    }
+}
+
+/// `path` after a space when it reads like a path (it starts with `/`),
+/// otherwise nothing: a field that should hold a path sometimes gets the
+/// secret pasted into it.
+pub(crate) fn path_shown(path: &str) -> String {
+    if path.starts_with('/') {
+        format!(" {path}")
+    } else {
+        String::new()
+    }
+}
+
+/// A serde_yaml message without the value it quotes. serde's "invalid
+/// type: string \"…\", expected …", "invalid value: …, expected …" and
+/// "unknown variant `…`, expected …" repeat what was written, and what was
+/// written in the wrong place can be a secret. The kind of value (`string`,
+/// `integer`, …) is kept; the field path, what was expected and the line and
+/// column stay as serde_yaml wrote them.
+pub(crate) fn serde_message_without_values(msg: &str) -> String {
+    const KINDS: &[&str] = &[
+        "string", "integer", "floating", "boolean", "char", "sequence", "map", "unit", "bytes",
+        "byte", "option", "enum", "newtype", "tuple",
+    ];
+    for prefix in ["invalid type: ", "invalid value: ", "unknown variant "] {
+        let Some(at) = msg.find(prefix) else {
+            continue;
+        };
+        let start = at + prefix.len();
+        // What was expected comes from our types, so the last ", expected "
+        // is serde's own, whatever the value held.
+        let Some(end) = msg.rfind(", expected ").filter(|end| *end >= start) else {
+            return format!("{}{prefix}(value not shown)", &msg[..at]);
+        };
+        let kind = msg[start..end]
+            .split_whitespace()
+            .next()
+            .filter(|word| KINDS.contains(word));
+        let shown = match kind {
+            Some(kind) => format!("{kind} (value not shown)"),
+            None => "(value not shown)".to_string(),
+        };
+        return format!("{}{prefix}{shown}{}", &msg[..at], &msg[end..]);
+    }
+    msg.to_string()
+}

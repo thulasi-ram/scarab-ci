@@ -136,6 +136,13 @@ impl Executor for HookExec {
     ) -> Result<Option<String>, scarab_engine::ExecError> {
         self.inner.gate_refusal(gate).await
     }
+
+    async fn plugin_wait_refusal(
+        &self,
+        gate: &scarab_engine::StepRun,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        self.inner.plugin_wait_refusal(gate).await
+    }
     async fn check_condition(
         &self,
         gate: &scarab_engine::StepRun,

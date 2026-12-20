@@ -140,8 +140,20 @@ impl PackWriter {
         data: &[u8],
     ) -> Result<(), StorageError> {
         let offset = self.body_bytes;
-        self.buf.extend_from_slice(data);
-        self.ship_full_parts().await?;
+        // One part at a time: fill the buffer to a part, ship it, go on. A
+        // member is never copied whole, so a large blob costs one part of
+        // memory here beside the caller's own copy, and nothing is moved
+        // twice. `buf` is below one part between calls.
+        let mut rest = data;
+        while !rest.is_empty() {
+            let room = PACK_PART_BYTES - self.buf.len();
+            let (now, later) = rest.split_at(room.min(rest.len()));
+            self.buf.extend_from_slice(now);
+            rest = later;
+            if self.buf.len() == PACK_PART_BYTES {
+                self.ship_full_parts().await?;
+            }
+        }
         self.body_bytes += data.len() as u64;
         self.members.push(PackMember {
             address,
@@ -153,18 +165,31 @@ impl PackWriter {
     }
 
     /// Ship every full [`PACK_PART_BYTES`] slice of the buffer as a part, so
-    /// every non-final part has exactly that size (S3's ≥5 MiB rule) and peak
-    /// memory stays one part plus the member being appended.
+    /// every non-final part has exactly that size (S3's ≥5 MiB rule), and
+    /// keep the tail. Each part is copied out once; the buffer is not shifted
+    /// per part (a footer can span several parts).
     async fn ship_full_parts(&mut self) -> Result<(), StorageError> {
-        while self.buf.len() >= PACK_PART_BYTES {
-            let rest = self.buf.split_off(PACK_PART_BYTES);
-            let part = std::mem::replace(&mut self.buf, rest);
-            self.upload
-                .put_part(part.into())
-                .await
-                .map_err(|e| StorageError::Backend(format!("pack part upload: {e}")))?;
+        if self.buf.len() < PACK_PART_BYTES {
+            return Ok(());
         }
+        if self.buf.len() == PACK_PART_BYTES {
+            let part = std::mem::replace(&mut self.buf, Vec::with_capacity(PACK_PART_BYTES));
+            return self.put_part(part).await;
+        }
+        let buf = std::mem::take(&mut self.buf);
+        let mut parts = buf.chunks_exact(PACK_PART_BYTES);
+        for part in &mut parts {
+            self.put_part(part.to_vec()).await?;
+        }
+        self.buf = parts.remainder().to_vec();
         Ok(())
+    }
+
+    async fn put_part(&mut self, part: Vec<u8>) -> Result<(), StorageError> {
+        self.upload
+            .put_part(part.into())
+            .await
+            .map_err(|e| StorageError::Backend(format!("pack part upload: {e}")))
     }
 
     /// Write the footer and trailer, ship the final part, and **complete** the

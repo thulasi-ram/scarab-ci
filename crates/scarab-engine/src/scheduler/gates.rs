@@ -1246,7 +1246,9 @@ impl<'a> Scheduler<'a> {
             // A plugin gate's inputs render once, when it is reached
             // (ADR-0076 §7), and are stored on this wait before the plugin
             // can list it. One that does not render fails the gate with the
-            // reason.
+            // reason. Before that, the executor may refuse the wait (a
+            // connection the gate chose is no longer bound): the gate fails
+            // with its reason, and the plugin never lists the wait.
             if gate.gate_kind.as_deref() == Some("plugin")
                 && self
                     .db
@@ -1254,6 +1256,25 @@ impl<'a> Scheduler<'a> {
                     .await?
                     .is_none()
             {
+                if let Some(reason) = self.executor.plugin_wait_refusal(gate).await? {
+                    let verdict = GateVerdict {
+                        passed: false,
+                        reason,
+                        expired: false,
+                    };
+                    resolve_gate(
+                        self.db,
+                        self.clock,
+                        run,
+                        gate,
+                        &verdict,
+                        None,
+                        None,
+                        Some(attempt.id.clone()),
+                    )
+                    .await?;
+                    continue;
+                }
                 match crate::render::render_gate_inputs(self.db, run, &gate.step, &gate.needs)
                     .await?
                 {

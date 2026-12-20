@@ -30,6 +30,7 @@ use scarab_identity::{
 };
 
 use super::event;
+use crate::config::Cli;
 
 /// `scarab-server admin repair` (git-bug 38f1443).
 pub mod repair;
@@ -319,4 +320,126 @@ pub async fn grant_role(
         subject: handle,
         previous,
     })
+}
+
+/// `scarab-server admin reset-passkeys` ([`reset_passkeys`]) against the
+/// database `cli` names; the process's exit code: 0 done, 1 an error, 2 a
+/// usage error.
+pub async fn run_reset_passkeys(cli: &Cli, principal: &str, reason: Option<&str>) -> i32 {
+    let Some(url) = cli.database_url.as_deref() else {
+        eprintln!("scarab-server admin reset-passkeys: set --database-url or SCARAB_DATABASE_URL");
+        return 2;
+    };
+    // What `main` printed when this returned through its `?`.
+    let pg = match PostgresDb::connect(url).await {
+        Ok(pg) => pg,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            return 1;
+        }
+    };
+    let operator = OperatorInfo::current();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default();
+    match reset_passkeys(&pg, principal, reason, &operator, now).await {
+        Ok(done) => {
+            println!(
+                "break-glass: removed {} passkey(s) of `{}` and revoked {} standing \
+                 step-up confirmation(s); recorded as passkey.break_glass_reset \
+                 (host {}, user {}). Their next passkey needs a fresh browser login.",
+                done.removed, done.handle, done.windows_revoked, operator.host, operator.os_user
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("scarab-server admin reset-passkeys: {e}");
+            1
+        }
+    }
+}
+
+/// `scarab-server admin grant` ([`grant_role`]) against the database `cli`
+/// names; the process's exit code: 0 done or nothing to change, 1 an
+/// error, 2 a usage error, 3 the principal has not signed in yet.
+pub async fn run_grant(
+    cli: &Cli,
+    org: &str,
+    subject: &str,
+    role: &str,
+    if_absent: bool,
+    reason: Option<&str>,
+) -> i32 {
+    let Some(url) = cli.database_url.as_deref() else {
+        eprintln!("scarab-server admin grant: set --database-url or SCARAB_DATABASE_URL");
+        return 2;
+    };
+    // What `main` printed when this returned through its `?`.
+    let pg = match PostgresDb::connect(url).await {
+        Ok(pg) => pg,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            return 1;
+        }
+    };
+    let operator = OperatorInfo::current();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default();
+    match grant_role(&pg, org, subject, role, if_absent, reason, &operator, now).await {
+        Ok(OperatorGrant::Unchanged { subject }) => {
+            println!("grant: `{subject}` already holds {role} in {org}; nothing changed.");
+            0
+        }
+        Ok(OperatorGrant::Granted { subject, previous }) => {
+            let was = match &previous {
+                None => "no role".to_string(),
+                Some(p) => match (&p.role, p.origin.as_str()) {
+                    (None, _) => "revoked".to_string(),
+                    (Some(r), "import") => format!("{r}, from a forge import"),
+                    (Some(r), _) => r.clone(),
+                },
+            };
+            println!(
+                "grant: `{subject}` now holds {role} in {org} (was {was}); recorded as \
+                 binding.operator_grant (host {}, user {}).",
+                operator.host, operator.os_user
+            );
+            0
+        }
+        Ok(OperatorGrant::Exists { subject, rows }) => {
+            let held: Vec<String> = rows
+                .iter()
+                .map(|r| {
+                    let scope = if r.project.is_empty() {
+                        org.to_string()
+                    } else {
+                        format!("{org}/{}", r.project)
+                    };
+                    match &r.role {
+                        Some(role) => format!("{role} in {scope} ({})", r.origin),
+                        None => format!("revoked in {scope}"),
+                    }
+                })
+                .collect();
+            println!(
+                "grant: `{subject}` already has a binding in {org}: {}; --if-absent, so \
+                 nothing changed.",
+                held.join(", ")
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("scarab-server admin grant: {e}");
+            // 3: the principal has not signed in yet — a caller can
+            // tell that apart from a failure and ask them to.
+            if e.starts_with(NO_PRINCIPAL) {
+                3
+            } else {
+                1
+            }
+        }
+    }
 }

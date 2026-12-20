@@ -326,3 +326,82 @@ async fn a_wait_fails_while_a_connection_it_chose_is_suspended() {
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     w.tdb.cleanup().await;
 }
+
+/// git-bug 5a5a191: a Rerun reaches a gate again with the name it chose.
+/// When that name is no longer bound, the gate fails at once with the
+/// reason, on the scheduler pass that reaches it, and the plugin never
+/// lists the wait (before, the plugin got a broker 404 and the gate waited
+/// until it expired). The scheduler runs under the server's executor
+/// decorator with the plugin store, as `main.rs` wires it. Kills: no check
+/// at the reach; a check only at Run creation; a refusal that leaves the
+/// wait open.
+#[tokio::test]
+async fn a_rerun_fails_the_gate_at_once_when_its_chosen_name_is_unbound() {
+    use std::sync::Arc;
+
+    use scarab_engine::ports::ExecState;
+    use scarab_engine::stores::*;
+    use scarab_engine::{Clock, Scheduler, StepId, StepStatus};
+    use scarab_server::{LogService, SecretInjectingExecutor};
+    use scarab_testkit::{FakeExecutor, FakeSecrets, InMemoryObjectStore};
+
+    let Some((w, run)) = super::gate_connections::run_choosing_qa().await else {
+        return;
+    };
+    end_wait(&w, &run).await;
+    let (status, body) = remove(&w, "/slots/argocd/connections/qa").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let live = StepId("live".into());
+    scarab_engine::rerun_step(
+        w.pg.as_ref(),
+        w.clock.as_ref(),
+        &run,
+        &live,
+        Some("ada".into()),
+    )
+    .await
+    .expect("the gate is rerun");
+
+    let backend = Arc::new(FakeExecutor::new());
+    backend.script_outcome(ExecState::Succeeded);
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        w.pg.clone(),
+    ));
+    let exec =
+        SecretInjectingExecutor::new(backend, w.pg.clone(), Arc::new(FakeSecrets::new()), logs)
+            .with_plugins(w.pg.clone());
+    let sched = Scheduler::new(
+        w.pg.as_ref(),
+        w.clock.as_ref() as &dyn Clock,
+        &exec,
+        "sched",
+    );
+    // No clock moves: the gate fails on the passes that reach it, not at
+    // its expiry 600 s on.
+    for _ in 0..3 {
+        sched.tick(&run).await.unwrap();
+    }
+
+    let gate =
+        w.pg.steps_of_run(&run)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.step == live)
+            .expect("the gate");
+    assert_eq!(gate.status, StepStatus::Failed);
+    let attempts = w.pg.attempts_of_step(&run, &live).await.unwrap();
+    let detail = attempts
+        .last()
+        .unwrap()
+        .failure_detail
+        .clone()
+        .unwrap_or_default();
+    assert!(
+        detail.contains("connection `qa` of slot `argocd`") && detail.contains("no longer bound"),
+        "{detail}"
+    );
+    assert_eq!(w.pending().await["gates"], json!([]));
+    w.tdb.cleanup().await;
+}

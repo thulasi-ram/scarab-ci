@@ -18,6 +18,46 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- A Data Depot tree upload (`PUT /v1/cas/trees/{hash}`) is refused over 64 MiB, and a
+  `POST /v1/cas/have` over 2 MiB. Both shared the 2 GiB blob limit, so anyone holding a Depot
+  token could make a replica hold several GiB in memory with one request.
+- When `SCARAB_OAUTH_PROVIDERS` does not parse, the boot error names the provider, the field and
+  the line, and no longer repeats the value. A list quoted by mistake used to come back whole in
+  the Pod log, with any inline `client_secret` in it. Boot errors also stop repeating a
+  `SCARAB_CONNECTIONS` block quoted by mistake, a `client_secret_env` or credential `env` that
+  does not read like a variable name (where a pasted secret would land), and a refused
+  `SCARAB_PLUGIN_FRAME_ORIGIN`.
+- The Data Depot checks the workspace token before it reads a request body. Before, any client
+  that could reach the Depot Service, which includes every Step Pod, could make it hold up to
+  2 GiB per blob upload without a token.
+- The Data Depot holds at most 1 GiB of blob upload bodies at once; a single larger blob, or one
+  that does not declare its length, is accepted on its own. An upload waits up to 5 seconds for
+  room, then gets 503 with `Retry-After`, and the drain and the Run file store retry it. An
+  upload that stops sending for 30 seconds is dropped (408) and frees its room. A durable blob
+  upload is no longer copied whole in memory.
+- An artifact is sent with `Content-Security-Policy: sandbox allow-same-origin` and
+  `X-Content-Type-Options: nosniff`. A Step could publish an HTML or SVG file whose scripts ran
+  on the server's origin, as the person who opened it. The file still shows in the browser, with
+  its CSS and images, and its scripts no longer run. A PDF gets `nosniff` only, so browsers
+  still show it. A file from a Step's workspace is sent with `nosniff` too.
+
+### Enhancement
+
+- Downloading a Run's artifact, a file input's file or a file from a Step's workspace sends the
+  file from storage in chunks instead of reading it whole into memory first. If storage fails
+  partway, the download ends early and the client sees an incomplete file, never one that looks
+  complete. An artifact or workspace file download ends when the client takes no data for 60
+  seconds. A workspace file is shown as text when its first 64 KiB are UTF-8.
+
+### Bug Fixes
+
+- A plugin gate fails when it is reached if a connection it chose is no longer bound, and the
+  Run page shows which connection and slot. Before, a Rerun or a Retry opened the wait again
+  under the removed name: the plugin's calls through the broker got a 404 and the gate waited
+  until it expired. The check is made each time the gate is reached, the first time included.
+
 ## [0.24.0] - 2026-12-20
 
 ### Breaking changes

@@ -29,6 +29,7 @@ use crate::{auth, plugin, step_up};
 
 /// The converged driver's health, which `/livez` reads.
 mod delivery_turns;
+mod download_body;
 pub mod health;
 mod hook_secrets;
 mod org_visits;
@@ -40,6 +41,7 @@ pub use delivery_turns::{
     DELIVERY_SLOTS_PER_ORG, REGISTERED_APP_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOTS,
     WEBHOOK_DELIVERY_SLOT_WAIT,
 };
+pub(crate) use download_body::idle_limited;
 pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
 use org_visits::OrgVisits;
 pub use upload_slots::{DownloadLimits, UploadLimits};

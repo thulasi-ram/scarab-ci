@@ -1,4 +1,5 @@
 mod blob_authz;
+mod body_order;
 mod borrow;
 mod drain;
 mod expiry;
@@ -371,6 +372,38 @@ impl DepotHarness {
         );
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text:?} is not JSON: {e}"))
     }
+}
+
+// --- body limits (CodeQL #263) -------------------------------------------
+
+/// A tree body over [`MAX_TREE_BYTES`] and a `/have` body over
+/// [`MAX_HAVE_BYTES`] are refused with 413 before the handler buffers them;
+/// before, both shared the 2 GiB blob limit.
+#[tokio::test]
+async fn a_tree_or_have_body_over_its_limit_is_refused() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let tree = vec![b' '; MAX_TREE_BYTES + 1];
+    let (status, body) = h
+        .put_raw(&format!("/v1/cas/trees/{}", hash_hex(&tree)), tree)
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+
+    use tower::ServiceExt;
+    let have = vec![b' '; MAX_HAVE_BYTES + 1];
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/cas/have")
+        .header(WORKSPACE_TOKEN_HEADER, h.token.as_str())
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(Body::from(have))
+        .expect("request");
+    let response = build_router(h.state.clone())
+        .oneshot(request)
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 // --- fail-closed boot (ADR-0067 part 1) ---------------------------------

@@ -214,6 +214,13 @@ async fn workspace_lists_directories_first_and_streams_a_file() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+    // The type is picked from the bytes; a browser may not pick another.
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
     assert_eq!(body_bytes(resp).await, b"on: push\n");
 
     // `..` traversal is refused before it can escape the snapshot root.

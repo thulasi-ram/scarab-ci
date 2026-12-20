@@ -14,7 +14,7 @@ use scarab_storage_s3::pack::PackMemberKind;
 use crate::base::config::BlobAuthzMode;
 
 use crate::depot::workspaced::auth::{
-    authenticate, authorize_tree, fence_claim, ledger_append, valid_address, TreeRead,
+    authorize_tree, fence_claim, ledger_append, valid_address, Authenticated, TreeRead,
 };
 use crate::depot::workspaced::blob_authz::{blob_authz_key, hex32};
 use crate::depot::workspaced::pack::{
@@ -36,13 +36,13 @@ use crate::depot::workspaced::{warm_put, WorkspaceState, WsError};
 /// hashes are not the bytes we hashed, and a tree's hash IS its canonical bytes.
 pub(super) async fn get_tree(
     State(state): State<WorkspaceState>,
-    headers: HeaderMap,
+    Authenticated(claims): Authenticated,
     Path(hash): Path<String>,
 ) -> Result<Response, WsError> {
     // Normalized BEFORE authorization: the roots claim and the write ledger
     // hold bare hex, so a tagged spelling must be stripped for them to match.
     let hash = valid_address(&hash)?;
-    authorize_tree(&state, &headers, &hash, TreeRead::Single).await?;
+    authorize_tree(&state, claims, &hash, TreeRead::Single).await?;
     let bytes = match state.warm.get(&format!("trees/{hash}")).await {
         Ok(bytes) => {
             touch_warm_read(warm_tree_path(&state, &hash), None);
@@ -71,11 +71,11 @@ pub(super) async fn get_tree(
 /// skew check below).
 pub(super) async fn put_tree(
     State(state): State<WorkspaceState>,
+    Authenticated(claims): Authenticated,
     headers: HeaderMap,
     Path(hash): Path<String>,
     body: axum::body::Bytes,
 ) -> Result<Response, WsError> {
-    let claims = authenticate(&state, &headers)?;
     let hash = valid_address(&hash)?;
     let durability = durability_of(&headers, fence_claim(&claims))?;
 
@@ -189,12 +189,13 @@ pub(super) async fn put_tree(
 /// path*, not an error.
 pub(super) async fn get_flat(
     State(state): State<WorkspaceState>,
+    Authenticated(claims): Authenticated,
     headers: HeaderMap,
     Path(hash): Path<String>,
 ) -> Result<Json<FlatManifest>, WsError> {
     // Normalized before authorization, as in `get_tree`.
     let hash = valid_address(&hash)?;
-    let claims = authorize_tree(&state, &headers, &hash, TreeRead::Flat).await?;
+    let claims = authorize_tree(&state, claims, &hash, TreeRead::Flat).await?;
     let manifest = flatten(&state, &TreeHash(hash.clone())).await?;
 
     // The blob-authz piggyback (ticket 52ef3aa): an authorized Read-scope

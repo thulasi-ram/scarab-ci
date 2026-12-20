@@ -11,7 +11,9 @@
 use std::time::Duration;
 
 use scarab_executor_k8s::workspace_token::{self, Fence};
-use scarab_storage::{content_identity_of, Cas, StorageError, TreeEntry, TreeHash, TreeTarget};
+use scarab_storage::{
+    content_identity_of, BlobHash, Cas, ChunkedRead, StorageError, TreeEntry, TreeHash, TreeTarget,
+};
 use scarab_workspace_client::{
     run_file_fence_step, DrainPostOutcome, DrainRecord, HttpTuning, WorkspaceClient,
     RUN_FILE_FENCE_ATTEMPT,
@@ -163,7 +165,7 @@ async fn put_file_tree(
         .pop()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| StorageError::Backend(format!("`{path}` names no file")))?;
-    let blob = client.put_blob(bytes).await?;
+    let blob = put_blob_when_room(client, bytes).await?;
     let mut entry = TreeEntry {
         mode: Some(FILE_MODE),
         ..TreeEntry::new(leaf, TreeTarget::Blob(blob))
@@ -179,6 +181,28 @@ async fn put_file_tree(
                 identity_entry = TreeEntry::new(segment, TreeTarget::Tree(identity));
             }
             None => return Ok((tree, identity)),
+        }
+    }
+}
+
+/// Put the file's blob, retrying while the Depot answers 503 or 429: a
+/// replica whose blob PUT budget is full answers 503 after a few seconds'
+/// wait, and that is load, not a failure of this Run. The caller's time bound
+/// ([`STORE_BUDGET`]) ends the retries. Tree PUTs are not budgeted and go
+/// once.
+async fn put_blob_when_room(
+    client: &WorkspaceClient,
+    bytes: &[u8],
+) -> Result<BlobHash, StorageError> {
+    let mut pause = Duration::from_millis(500);
+    loop {
+        match client.put_blob(bytes).await {
+            Err(StorageError::Status { status, body }) if status == 503 || status == 429 => {
+                tracing::debug!(status, %body, "run file: the Data Depot is busy, retrying");
+                tokio::time::sleep(pause).await;
+                pause = std::cmp::min(pause * 2, Duration::from_secs(4));
+            }
+            other => return other,
         }
     }
 }
@@ -224,10 +248,34 @@ pub(crate) async fn read_run_file(
     root: TreeHash,
     path: &str,
 ) -> Result<Vec<u8>, ReadFailed> {
-    let read_err = |e: StorageError| match e {
+    let blob = run_file_blob(cas, root, path).await?;
+    cas.get_blob(&blob).await.map_err(read_failed)
+}
+
+/// [`read_run_file`] for a caller that passes the bytes on: the blob's
+/// address, and the blob read in chunks. A blob that is gone is
+/// [`ReadFailed::Expired`] here, before any chunk; an error from a later
+/// chunk is the caller's to handle.
+pub(crate) async fn open_run_file(
+    cas: &dyn Cas,
+    root: TreeHash,
+    path: &str,
+) -> Result<(BlobHash, ChunkedRead), ReadFailed> {
+    let blob = run_file_blob(cas, root, path).await?;
+    let read = cas.open_blob(&blob).await.map_err(read_failed)?;
+    Ok((blob, read))
+}
+
+/// A store error as a [`ReadFailed`]: NotFound is an expired file.
+fn read_failed(e: StorageError) -> ReadFailed {
+    match e {
         StorageError::NotFound => ReadFailed::Expired,
         other => ReadFailed::Store(other),
-    };
+    }
+}
+
+/// The address of the blob at `path` under `root`.
+async fn run_file_blob(cas: &dyn Cas, root: TreeHash, path: &str) -> Result<BlobHash, ReadFailed> {
     let mut cursor = TreeTarget::Tree(root);
     for seg in path.split('/').filter(|s| !s.is_empty()) {
         let TreeTarget::Tree(tree) = cursor else {
@@ -236,14 +284,64 @@ pub(crate) async fn read_run_file(
         cursor = cas
             .tree_entries(&tree)
             .await
-            .map_err(read_err)?
+            .map_err(read_failed)?
             .into_iter()
             .find(|e| e.name == seg)
             .ok_or(ReadFailed::NoEntry)?
             .target;
     }
     match cursor {
-        TreeTarget::Blob(blob) => cas.get_blob(&blob).await.map_err(read_err),
+        TreeTarget::Blob(blob) => Ok(blob),
         TreeTarget::Tree(_) => Err(ReadFailed::NoEntry),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use axum::http::{Method, StatusCode, Uri};
+
+    use super::*;
+
+    /// A Depot whose blob PUT budget is full answers 503; the Run file store
+    /// waits and puts again instead of failing the Run's creation. The stand-in
+    /// Depot answers 503 to the first blob PUT and 201 to the next. It is one
+    /// fallback handler rather than a routed table, so it never counts as a
+    /// route the step-up guard must classify.
+    #[tokio::test]
+    async fn a_busy_depot_is_retried_until_it_takes_the_blob() {
+        let puts = Arc::new(AtomicU32::new(0));
+        let counter = puts.clone();
+        let app = axum::Router::new().fallback(move |method: Method, uri: Uri| {
+            let counter = counter.clone();
+            async move {
+                if method != Method::PUT || !uri.path().starts_with("/v1/cas/blobs/") {
+                    return StatusCode::NOT_FOUND;
+                }
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::CREATED
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let client = WorkspaceClient::new(format!("http://{addr}"), "token");
+        let blob = put_blob_when_room(&client, b"file bytes")
+            .await
+            .expect("stored after the 503");
+        assert_eq!(blob.0, scarab_storage::sha256_hex(b"file bytes"));
+        assert_eq!(
+            puts.load(Ordering::SeqCst),
+            2,
+            "one 503, then the PUT that landed"
+        );
     }
 }

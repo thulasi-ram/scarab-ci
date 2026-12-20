@@ -4,7 +4,9 @@
 
 use serde::Deserialize;
 
-use crate::base::config::error::ConfigError;
+use crate::base::config::error::{
+    env_var_name_shown, path_shown, serde_message_without_values, yaml_kind, ConfigError,
+};
 use crate::base::config::Redacted;
 
 /// One declaratively-provisioned forge connection (ADR-0060 part D): the
@@ -133,9 +135,32 @@ pub fn connections_from_env(
         },
     };
 
-    // YAML is a superset of JSON, so one parser accepts both shapes.
-    let doc: RawConnectionsDoc = serde_yaml::from_str(&raw)
-        .map_err(|e| ConfigError::InvalidConnections(format!("{source}: {e}")))?;
+    // YAML is a superset of JSON, so one parser accepts both shapes. The shape
+    // is checked before serde_yaml reports on fields: a block quoted by
+    // mistake parses as one string, and serde_yaml's message would repeat it
+    // whole into the Pod log. A syntax error reports its place only.
+    let shape: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|e| {
+        ConfigError::InvalidConnections(match e.location() {
+            Some(at) => format!(
+                "{source}: not valid YAML or JSON (line {}, column {})",
+                at.line(),
+                at.column()
+            ),
+            None => format!("{source}: not valid YAML or JSON"),
+        })
+    })?;
+    if !shape.is_mapping() {
+        return Err(ConfigError::InvalidConnections(format!(
+            "{source}: want a mapping with a `connections:` list, found {}",
+            yaml_kind(&shape)
+        )));
+    }
+    let doc: RawConnectionsDoc = serde_yaml::from_str(&raw).map_err(|e| {
+        ConfigError::InvalidConnections(format!(
+            "{source}: {}",
+            serde_message_without_values(&e.to_string())
+        ))
+    })?;
 
     let mut out: Vec<ConnectionSpec> = Vec::with_capacity(doc.connections.len());
     for raw_conn in doc.connections {
@@ -213,9 +238,10 @@ fn resolve_connection(
             let var = var.trim().to_string();
             let material = env(&var).filter(|v| !v.trim().is_empty()).ok_or_else(|| {
                 format!(
-                    "connection `{id}`: credential env var `{var}` is not set (or empty). \
+                    "connection `{id}`: credential env var{} is not set (or empty). \
                      The config promises this connection's credential comes from the \
-                     environment; booting without it would fail at the first webhook."
+                     environment; booting without it would fail at the first webhook.",
+                    env_var_name_shown(&var)
                 )
             })?;
             (
@@ -229,11 +255,15 @@ fn resolve_connection(
         (None, Some(path), _) => {
             let path = path.trim().to_string();
             let material = std::fs::read_to_string(&path).map_err(|e| {
-                format!("connection `{id}`: cannot read credential file {path}: {e}")
+                format!(
+                    "connection `{id}`: cannot read credential file{}: {e}",
+                    path_shown(&path)
+                )
             })?;
             if material.trim().is_empty() {
                 return Err(format!(
-                    "connection `{id}`: credential file {path} is empty"
+                    "connection `{id}`: credential file{} is empty",
+                    path_shown(&path)
                 ));
             }
             (

@@ -550,7 +550,9 @@ async fn inputs_decide_the_name_and_unknown_values_are_refused() {
 /// `qa`; the plugin fails the wait, `qa` is removed (no wait is open), and
 /// the gate is rerun: its new wait still lists `qa`, from the same stored
 /// choice and Pipeline. A rerun that decided again would refuse `qa`, or
-/// pick another name.
+/// pick another name. The bare `FakeExecutor` here does not check that the
+/// name is bound; under the server's executor the gate fails at its reach
+/// instead (`connection_waits::a_rerun_fails_the_gate_at_once_when_its_chosen_name_is_unbound`).
 /// Kills: a rerun that decides the connection again.
 #[tokio::test]
 async fn a_rerun_keeps_the_choice() {
