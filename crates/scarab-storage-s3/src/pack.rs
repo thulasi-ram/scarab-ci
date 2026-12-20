@@ -110,6 +110,11 @@ pub struct PackWriter {
     /// Member bytes appended so far (footer/trailer not included) — the
     /// caller's input to its size-cap roll decision.
     body_bytes: u64,
+    /// Bytes handed to the upload as parts, counted before each part's
+    /// await. [`Self::finish`] refuses to complete unless this equals
+    /// `body_bytes` plus the footer and trailer: a part whose await was
+    /// dropped is counted here but never reached `body_bytes`.
+    handed: u64,
     members: Vec<PackMember>,
 }
 
@@ -131,8 +136,11 @@ impl PackWriter {
     /// hash to the address (the Depot's door check) — the pack files what it
     /// is handed, verbatim, and records where.
     ///
-    /// On `Err` the writer is in an unknown part state and must be discarded
-    /// (drop it, or [`Self::abort`]); an abandoned upload publishes nothing.
+    /// On `Err`, or when this future is dropped before it returns, the writer
+    /// is in an unknown part state and must be discarded (drop it, or
+    /// [`Self::abort`]); an abandoned upload publishes nothing. A writer kept
+    /// after a dropped `append` has lost the part that was in flight, and
+    /// [`Self::finish`] refuses it.
     pub async fn append(
         &mut self,
         kind: PackMemberKind,
@@ -186,6 +194,10 @@ impl PackWriter {
     }
 
     async fn put_part(&mut self, part: Vec<u8>) -> Result<(), StorageError> {
+        // Counted before the await: the upload has taken the part's slot
+        // (S3 numbers parts as they are handed over) whether or not this
+        // await completes.
+        self.handed += part.len() as u64;
         self.upload
             .put_part(part.into())
             .await
@@ -208,10 +220,17 @@ impl PackWriter {
         self.ship_full_parts().await?;
         if !self.buf.is_empty() {
             let last = std::mem::take(&mut self.buf);
-            self.upload
-                .put_part(last.into())
-                .await
-                .map_err(|e| StorageError::Backend(format!("pack final part: {e}")))?;
+            self.put_part(last).await?;
+        }
+        let expected = self.body_bytes + footer.len() as u64 + PACK_TRAILER_BYTES;
+        if self.handed != expected {
+            let (key, handed) = (self.key.clone(), self.handed);
+            self.abort().await;
+            return Err(StorageError::Backend(format!(
+                "pack {key} not completed: {handed} bytes were handed to the upload but \
+                 its members, footer and trailer add up to {expected} (a part upload was \
+                 cut off, so the offsets in the footer are wrong)"
+            )));
         }
         self.upload
             .complete()
@@ -247,6 +266,7 @@ impl S3Storage {
             upload,
             buf: Vec::new(),
             body_bytes: 0,
+            handed: 0,
             members: Vec::new(),
         })
     }

@@ -3161,6 +3161,7 @@ dependencies = [
  "jsonwebtoken",
  "kube",
  "libc",
+ "object_store",
  "proptest",
  "rand 0.8.7",
  "rcgen",

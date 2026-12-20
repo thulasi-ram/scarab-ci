@@ -117,3 +117,6 @@ x509-parser = { workspace = true }
 # A K8sExecutor against a fake kube API server (the true external): the
 # BuildKit process sandbox startup check reaches the Org summary.
 kube = { workspace = true }
+# A slow object store stand-in (the true external) for the Depot's pack
+# writer: a part upload that never finishes.
+object_store = { workspace = true }
