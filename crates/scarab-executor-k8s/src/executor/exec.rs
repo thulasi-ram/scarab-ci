@@ -10,6 +10,8 @@ use kube::api::{Api, AttachParams};
 
 impl K8sExecutor {
     /// Run `sh -c cmd` in `container`, streaming `stdin_bytes` to it.
+    /// `cmd` must be a script built from constants only: a shell parses it, so
+    /// text from a pipeline file, a parameter or a forge payload must never reach it.
     pub(crate) async fn exec_with_stdin(
         &self,
         pods: &Api<Pod>,
@@ -27,6 +29,7 @@ impl K8sExecutor {
             .stdout(true)
             .stderr(true);
         let mut proc = pods
+            // nosemgrep: shell-c-with-non-literal-command -- the one caller passes egress_release_cmd(), a constant `touch`
             .exec(pod, ["sh", "-c", cmd], &params)
             .await
             .map_err(|e| format!("exec in {container}: {e}"))?;
@@ -64,6 +67,9 @@ impl K8sExecutor {
 
     /// Run `sh -c cmd` in `container` and capture its stdout **only if the
     /// capture is provably complete** (git-bug `a3e7845`).
+    ///
+    /// `cmd` must be a script built from constants only, as for
+    /// [`exec_with_stdin`](Self::exec_with_stdin).
     ///
     /// Since ADR-0061 s3-drain this framing survives for **artifacts only**:
     /// [`harvest_artifacts`](Self::harvest_artifacts) is the one remaining
@@ -122,6 +128,7 @@ impl K8sExecutor {
             .stdout(true)
             .stderr(false);
         let mut proc = pods
+            // nosemgrep: shell-c-with-non-literal-command -- cmd is a constant tar of ARTIFACTS_MOUNT_PATH; the sentinel is a nonce
             .exec(pod, ["sh", "-c", framed.as_str()], &params)
             .await
             .map_err(|e| format!("exec in {container}: {e}"))?;
