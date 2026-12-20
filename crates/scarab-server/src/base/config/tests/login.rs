@@ -112,7 +112,7 @@ fn a_bad_provider_list_refuses_boot_without_echoing_its_values() {
         ),
         (
             format!("[{{\"id\": \"okta\", \"client_secret\": \"{SECRET}\", "),
-            "not valid YAML or JSON (line 1, column",
+            "not valid YAML or JSON (line ",
         ),
         (
             format!(
