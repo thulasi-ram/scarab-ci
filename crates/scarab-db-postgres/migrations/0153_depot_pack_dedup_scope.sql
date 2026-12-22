@@ -12,16 +12,8 @@
 -- record is gone keeps. The cost is an upload that could have been skipped.
 -- A server from before this migration neither reads nor writes the column.
 --
--- One row per pack, not per stored object: 0046 updated every row of this
--- table too.
+-- The packs already committed get theirs in 0154.
 
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE depot_packs ADD COLUMN dedup_scope TEXT;
-
-UPDATE depot_packs p
-   SET dedup_scope = COALESCE('org:' || r.tenant_org, 'run:' || d.run)
-  FROM depot_drain_records d
-  LEFT JOIN runs r ON r.id = d.run
- WHERE d.fence_key = p.fence_key
-   AND p.committed;
