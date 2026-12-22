@@ -159,13 +159,13 @@ impl StepCredentialExchangeStore for PostgresDb {
         &self,
         token_sha256: &str,
         installation_id: &str,
-        sha256s: &[String],
+        strings: &[String],
         now: i64,
-    ) -> Result<(), CloudIdentityError> {
+    ) -> Result<bool, CloudIdentityError> {
         // Appended, each once in the order first seen, the first
         // MAX_EXCHANGE_RESPONSE_STRINGS kept. The row lock orders two
         // responses recorded at once.
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE step_credential_exchanges SET response_strings = ARRAY(
                  SELECT s FROM unnest(response_strings || $4::text[]) WITH ORDINALITY AS t(s, n)
                  GROUP BY s ORDER BY min(n) LIMIT $5)
@@ -174,12 +174,12 @@ impl StepCredentialExchangeStore for PostgresDb {
         .bind(token_sha256)
         .bind(installation_id)
         .bind(now)
-        .bind(sha256s)
+        .bind(strings)
         .bind(MAX_EXCHANGE_RESPONSE_STRINGS as i64)
         .execute(self.pool())
         .await
         .map_err(store_err)?;
-        Ok(())
+        Ok(updated.rows_affected() == 1)
     }
 
     async fn end_exchange(

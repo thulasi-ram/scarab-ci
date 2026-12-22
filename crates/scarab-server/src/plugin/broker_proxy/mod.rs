@@ -227,6 +227,11 @@ pub const RESPONSE_HEADERS: [&str; 10] = [
 /// through (ADR 0097 §4, §6), so a plugin can key its caches on it. Set by
 /// the broker from the stored binding after the [`RESPONSE_HEADERS`]
 /// allowlist, which drops an upstream's own: an upstream cannot forge it.
+///
+/// Its presence says whose answer it is: present, the upstream's, whatever
+/// the status; absent, the broker's own refusal or error. An exchange rule
+/// cannot declare it as a response header
+/// ([`scarab_plugin::ExchangeRequestRule::response_headers`]).
 pub const CONNECTION_HEADER: &str = "x-scarab-connection";
 
 /// The short route's path, as `broker::router` registers it: the slot's

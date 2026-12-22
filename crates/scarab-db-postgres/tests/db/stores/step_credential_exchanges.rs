@@ -53,20 +53,28 @@ async fn an_exchange_keeps_the_strings_its_responses_carried() {
     let token = exchange_token_sha256("token");
     start(&db, &token).await;
     let hash = |i: usize| exchange_token_sha256(&format!("s{i}"));
-    db.record_exchange_response_strings(&token, "pi-aws", &[hash(0), hash(1)], 2_000)
+    assert!(db
+        .record_exchange_response_strings(&token, "pi-aws", &[hash(0), hash(1)], 2_000)
         .await
-        .unwrap();
-    db.record_exchange_response_strings(&token, "pi-other", &[hash(10_000)], 2_000)
-        .await
-        .unwrap();
-    db.record_exchange_response_strings(&token, "pi-aws", &[hash(10_001)], 61_000)
-        .await
-        .unwrap();
+        .unwrap());
+    assert!(
+        !db.record_exchange_response_strings(&token, "pi-other", &[hash(10_000)], 2_000)
+            .await
+            .unwrap(),
+        "another installation: nothing recorded, and it says so"
+    );
+    assert!(
+        !db.record_exchange_response_strings(&token, "pi-aws", &[hash(10_001)], 61_000)
+            .await
+            .unwrap(),
+        "expired: nothing recorded, and it says so"
+    );
     // A repeat is kept once, and nothing past the cap is kept.
     let many: Vec<String> = (1..MAX_EXCHANGE_RESPONSE_STRINGS + 10).map(hash).collect();
-    db.record_exchange_response_strings(&token, "pi-aws", &many, 2_000)
+    assert!(db
+        .record_exchange_response_strings(&token, "pi-aws", &many, 2_000)
         .await
-        .unwrap();
+        .unwrap());
     let kept = db.end_exchange(&token).await.unwrap().expect("open");
     let all: Vec<String> = (0..MAX_EXCHANGE_RESPONSE_STRINGS).map(hash).collect();
     assert_eq!(

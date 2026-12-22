@@ -21,9 +21,12 @@
 //! unchanged, over HTTP/1.1. The plugin authenticates to the broker with
 //! [`PLUGIN_BROKER_TOKEN_HEADER`] here, since `Authorization` is the
 //! cloud's. No credential is added and none is stored, so the response is
-//! read whole (bounded) and returned as it came. Every call, forwarded or
-//! refused, is journaled: destination host and path, rule and status, never a
-//! body.
+//! read whole (bounded) and returned with its status, the headers every
+//! plugin gets and the ones the rule declares
+//! ([`declared_response_headers`]). [`CONNECTION_HEADER`] marks it as the
+//! cloud's: a refusal of the broker's own never has it. Every call,
+//! forwarded or refused, is journaled: destination host and path, rule and
+//! status, never a body.
 //!
 //! The destination is the one an org admin bound: a fixed host, or the
 //! manifest's host template, whose one label is a setting of the identity
@@ -31,9 +34,12 @@
 //! ([`resolve_exchange_destination`]). Nothing the plugin sends is
 //! read for it.
 //!
-//! When the response is JSON, the hashes of its long strings are recorded on
-//! the exchange ([`CarriedStrings::of_response`]): the credential document the
-//! plugin returns may hold no other long string.
+//! A successful response is recorded on the exchange before the plugin gets
+//! it: that there was one ([`ANSWERED_WITH_SUCCESS`]), and, when it is JSON,
+//! the hashes of its long strings ([`CarriedStrings::of_response`]). The
+//! credential document the plugin returns may hold no other long string. One
+//! that cannot be recorded is a 502 to the plugin, so core never takes a
+//! plugin that holds a credential for one that holds none.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -47,21 +53,24 @@ use axum::Extension;
 use base64::Engine;
 use tokio::time::Instant;
 
-use scarab_cloud_identity::{exchange_token_sha256, CarriedStrings, MAX_EXCHANGE_CALLS};
+use scarab_cloud_identity::{
+    exchange_token_sha256, CarriedStrings, ANSWERED_WITH_SUCCESS, MAX_EXCHANGE_CALLS,
+};
 use scarab_plugin::{
-    match_exchange_request, ExchangeBindings, PluginConnection, PluginConnectionAuthScheme,
-    DEFAULT_CONNECTION, MAX_EXCHANGE_BODY_BYTES, PLUGIN_EXCHANGE_TOKEN_HEADER,
+    match_exchange_request, ExchangeBindings, ExchangeRequestRule, PluginConnection,
+    PluginConnectionAuthScheme, DEFAULT_CONNECTION, MAX_EXCHANGE_BODY_BYTES,
+    PLUGIN_EXCHANGE_TOKEN_HEADER,
 };
 
 use crate::plugin::broker_proxy::destination::resolve_exchange_destination;
 use crate::plugin::broker_proxy::journal::Draft;
 use crate::plugin::broker_proxy::upstream::{
-    denied_destination, denied_destination_refusal, forwardable_response_headers,
-    upstream_address_allowed, upstream_url, UpstreamHttp,
+    declared_response_headers, denied_destination, denied_destination_refusal,
+    forwardable_response_headers, upstream_address_allowed, upstream_url, UpstreamHttp,
 };
 use crate::plugin::broker_proxy::{
-    suspended, BrokerProxy, ProxyPermit, Refusal, UpstreamResponse, RETRY_AFTER_BUSY_SECS,
-    UPSTREAM_HEADERS_TIMEOUT,
+    suspended, BrokerProxy, ProxyPermit, Refusal, UpstreamResponse, CONNECTION_HEADER,
+    RETRY_AFTER_BUSY_SECS, UPSTREAM_HEADERS_TIMEOUT,
 };
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
 
@@ -278,11 +287,11 @@ pub(crate) async fn forward_exchange(
             return refusal.respond();
         }
     }
-    let (status, response_headers, response_body) = match proxy
+    let (status, mut response_headers, response_body) = match proxy
         .send_exchange(
             (&installation.id, &permit),
             &connection,
-            &matched.rule.path,
+            matched.rule,
             parts.method,
             forward,
             body.to_vec(),
@@ -297,9 +306,21 @@ pub(crate) async fn forward_exchange(
     };
     journal_slot.send(draft.head(status));
     proxy.journal_end(draft.end(status, response_body.len() as u64, None));
-    proxy
-        .record_response_strings(&token_sha256, &installation.id, &response_body)
-        .await;
+    // The strings of an error's message are no credentials, so a refusal of
+    // the cloud's records nothing.
+    if status.is_success() {
+        if let Err(refusal) = proxy
+            .record_success(&token_sha256, &installation.id, &response_body)
+            .await
+        {
+            return refusal.respond();
+        }
+    }
+    // Last, from the stored row, so nothing the upstream sent stands in for
+    // it. A stored name is a DNS-1123 label, so always a valid header value.
+    if let Ok(name) = HeaderValue::from_str(&connection.name) {
+        response_headers.insert(CONNECTION_HEADER, name);
+    }
     tracing::info!(
         installation = %installation.id,
         identity = %exchange.identity_id,
@@ -356,33 +377,49 @@ impl BrokerProxy {
         }
     }
 
-    /// Record on the exchange the long strings of `body` when it is JSON. A
-    /// failure is logged: the plugin's document is then refused, as a
-    /// string in it was not recorded.
-    async fn record_response_strings(
+    /// Record on the exchange that the cloud answered a request of it with
+    /// success, and the long strings of `body` when it is JSON. The refusal
+    /// when it was not recorded: the store failed, or the exchange ended or
+    /// expired while the cloud answered. The plugin then gets no body, so
+    /// core can trust [`CarriedStrings::any_success`] to say whether the
+    /// plugin may hold a credential.
+    async fn record_success(
         &self,
         token_sha256: &str,
         installation_id: &str,
         body: &[u8],
-    ) {
+    ) -> Result<(), Refusal> {
+        let refusal = |what: &str| {
+            Refusal::new(
+                StatusCode::BAD_GATEWAY,
+                "answer not recorded",
+                format!("the upstream answered, and {what}; the answer is withheld"),
+            )
+        };
         let Some(exchanges) = self.exchanges.as_deref() else {
-            return;
+            return Err(refusal("the broker has no exchange store"));
         };
-        let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
-            return;
-        };
-        let sha256s = CarriedStrings::of_response(&json);
-        if sha256s.is_empty() {
-            return;
+        let mut strings = vec![ANSWERED_WITH_SUCCESS.to_string()];
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) {
+            strings.extend(CarriedStrings::of_response(&json));
         }
         let now = self.now_ms().await;
-        if let Err(e) = exchanges
-            .record_exchange_response_strings(token_sha256, installation_id, &sha256s, now)
+        match exchanges
+            .record_exchange_response_strings(token_sha256, installation_id, &strings, now)
             .await
         {
-            tracing::warn!(error = %e, installation = %installation_id,
-                "broker: the exchange response's strings were not recorded; the plugin's \
-                 credential document will be refused");
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                tracing::warn!(installation = %installation_id,
+                    "broker: the exchange ended before its response was recorded; the plugin \
+                     gets no answer");
+                Err(refusal("the exchange is over"))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, installation = %installation_id,
+                    "broker: an exchange response was not recorded; the plugin gets no answer");
+                Err(refusal("the broker could not record it"))
+            }
         }
     }
 
@@ -425,22 +462,22 @@ impl BrokerProxy {
         }
     }
 
-    /// Send the request to `connection`, whose `base_url` is the resolved
-    /// destination, and read the response whole — or why not. The
-    /// connection's in-flight permit, when the door gave none, is taken
+    /// Send the request `rule` admits to `connection`, whose `base_url` is
+    /// the resolved destination, and read the response whole — or why not.
+    /// The connection's in-flight permit, when the door gave none, is taken
     /// first and held while the response is read.
     async fn send_exchange(
         &self,
         (installation_id, permit): (&str, &ProxyPermit),
         connection: &PluginConnection,
-        path: &str,
+        rule: &ExchangeRequestRule,
         method: axum::http::Method,
         headers: HeaderMap,
         body: Vec<u8>,
     ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Refusal> {
         let slot = connection.slot.as_str();
         let _admitted = self.admit(permit, installation_id, connection)?;
-        let url = upstream_url(connection, path, None).map_err(|e| {
+        let url = upstream_url(connection, &rule.path, None).map_err(|e| {
             Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "destination",
@@ -500,6 +537,11 @@ impl BrokerProxy {
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut response_headers = forwardable_response_headers(resp.headers(), &[]);
             response_headers.remove(header::CONTENT_LENGTH);
+            declared_response_headers(
+                resp.headers(),
+                &rule.response_headers,
+                &mut response_headers,
+            );
             let mut out = Vec::new();
             while let Some(chunk) = resp.chunk().await.map_err(|e| unreachable(&e))? {
                 if out.len() + chunk.len() > MAX_EXCHANGE_RESPONSE_BYTES {

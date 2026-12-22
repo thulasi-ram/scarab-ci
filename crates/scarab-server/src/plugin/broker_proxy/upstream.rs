@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
-use axum::http::header::{self, HeaderMap};
+use axum::http::header::{self, HeaderMap, HeaderName};
 use axum::http::StatusCode;
 
 use scarab_plugin::PluginConnection;
@@ -274,6 +274,50 @@ pub(super) fn forwardable_response_headers(headers: &HeaderMap, credential: &[u8
     out
 }
 
+/// The longest value of a declared response header that travels back, in
+/// bytes.
+const MAX_DECLARED_HEADER_BYTES: usize = 256;
+
+/// Add to `out` the upstream's `declared` headers, the ones the matched
+/// exchange rule asks for, that [`forwardable_response_headers`] did not
+/// pass: the first value of each, when it is 1 to
+/// [`MAX_DECLARED_HEADER_BYTES`] bytes of printable ASCII and no
+/// `Connection` header lists its name.
+///
+/// A value is not recorded as a string the exchange carried: a document
+/// that holds one of 16 bytes or more is refused, so a header is never a
+/// source of a credential.
+pub(super) fn declared_response_headers(
+    headers: &HeaderMap,
+    declared: &[String],
+    out: &mut HeaderMap,
+) {
+    let listed = connection_listed(headers);
+    for name in declared {
+        let Some((name, value)) = HeaderName::from_bytes(name.as_bytes())
+            .ok()
+            .and_then(|n| headers.get(&n).map(|v| (n, v)))
+        else {
+            continue;
+        };
+        if out.contains_key(&name) {
+            continue;
+        }
+        let bytes = value.as_bytes();
+        let plain = (1..=MAX_DECLARED_HEADER_BYTES).contains(&bytes.len())
+            && bytes.iter().all(|b| (0x20..=0x7e).contains(b));
+        if !plain || listed.iter().any(|l| l == name.as_str()) {
+            tracing::debug!(
+                header = name.as_str(),
+                "broker: a declared response header was not passed back: it is hop-by-hop, \
+                 empty, too long or not printable ASCII"
+            );
+            continue;
+        }
+        out.insert(name, value.clone());
+    }
+}
+
 pub(super) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
@@ -320,7 +364,6 @@ mod tests {
     use crate::plugin::caller::BROKER_PREFIX;
 
     use super::*;
-    use axum::http::header::HeaderName;
     use scarab_plugin::PluginConnectionAuthScheme;
 
     /// git-bug 4711823 (4): which addresses the broker connects to.
