@@ -28,6 +28,11 @@ Pipeline and library files, Policies, plugin manifests, and the server's YAML co
 files mean something different or are refused. Check yours with `scarab validate` before you
 upgrade:
 
+- `scarab validate` does not read the libraries installed in an Org (`lib:` targets), and a server
+  before 0.26.0 reads them with the old reader. One that the new reader refuses fails every
+  Pipeline that invokes it, before a Run starts. After the upgrade, run
+  `scarab validate <file> --server <url> --org <org> --project <project>` on a Pipeline that invokes
+  each library. Correct the ones it names and install them again.
 - An empty value, `~` or `null` where text is expected is refused. It used to be read as the
   text `""`, `"~"` or `"null"`. Quote the value you mean:
   `with: { tag: }` becomes `with: { tag: "" }`, and `command: [sh, ~]` becomes

@@ -1257,9 +1257,12 @@ function LinkDialog(props: {
             {(m) => <ModalMessage>{m()}</ModalMessage>}
           </Show>
           <StepUpLine>Saving a URL other than the last one asks for your passkey, each time.</StepUpLine>
-          <button class="btn btn-ghost" type="button" disabled={busy()} onClick={() => setUrl(c().base_url)}>
-            Use the base URL
-          </button>
+          {/* A host template (`{region}`) is no address a link can open. */}
+          <Show when={!c().base_url.includes("{")}>
+            <button class="btn btn-ghost" type="button" disabled={busy()} onClick={() => setUrl(c().base_url)}>
+              Use the base URL
+            </button>
+          </Show>
           <Show when={cell().url}>
             <BusyButton
               class="btn btn-ghost"
