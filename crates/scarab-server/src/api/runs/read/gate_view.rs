@@ -191,11 +191,11 @@ impl TrailNames {
                 if !self.plugins.contains_key(id) {
                     let name = match st.plugins.as_ref() {
                         Some(store) => store
-                            .installation_by_id(id)
+                            .stored_installation_by_id(id)
                             .await
                             .ok()
                             .flatten()
-                            .map(|i| i.name),
+                            .map(|i| i.name().to_string()),
                         None => None,
                     };
                     self.plugins.insert(id.clone(), name);

@@ -1192,8 +1192,8 @@ or trusted by default. An org admin installs one under Organization settings ›
    [library source](/scarab-ci/usage/libraries/#install-a-library): without credentials from
    github.com or a Forgejo connection's host, or through a connection of your org for a private
    repository. It checks the manifest and shows what the plugin asks for: its capabilities, its
-   connection slots and the requests each slot allows, its config keys and its gates. Nothing is
-   installed yet.
+   connection slots and the requests each slot allows, its config keys and its gates. A manifest
+   that needs a newer Scarab is refused here, with the version. Nothing is installed yet.
 2. **Install.** Name the installation and give the plugin's image pinned by digest,
    `<repository>@sha256:<digest>`, from any registry your cluster pulls from. Scarab reads the
    source again and refuses the install (409) if the manifest is no longer the one you reviewed.
@@ -1224,6 +1224,46 @@ A manifest can name the image repository the plugin ships as, in its `image` fie
 install or upgrade with an image of any other repository (400), so the manifest cannot be paired
 with someone else's build. A manifest without `image` installs with any repository, and the review
 says that it names none.
+
+#### Say which Scarab a plugin needs
+
+This one is for plugin authors. A manifest can name the oldest Scarab it runs on, at its top level:
+
+```json
+"minimum_scarab_version": "0.26.0"
+```
+
+The value is three numbers; a range, a `v` or a pre-release is refused. Scarab reads it before the
+rest of the manifest, at the fetch, the install and the upgrade. An older server then refuses with
+the version, also when the manifest has fields it does not know:
+
+```
+plugin `aws` needs Scarab 0.27.0 or later; this server is 0.26.0
+```
+
+Scarab understands the field from 0.26.0. 0.25.0 and older refuse any manifest that has it, as an
+unknown field, so leave it out if your plugin still has to install there. Raise it in the release
+that starts to use a newer manifest field. The review shows it, and a change to it alone asks for no
+passkey.
+
+#### A plugin the server cannot read
+
+During a rolling upgrade, or after you roll Scarab back, a server can find an installation that a
+newer Scarab stored and that it cannot read. From 0.26.0 this affects that installation alone:
+
+- The Plugins list and the installation's page say `unreadable`, with the version it needs or the
+  parse error. You can still kill and uninstall it. Everything else on it is refused with the
+  reason (503).
+- Nothing acts for it. A step that uses its identities fails to launch and is tried again, a running
+  step keeps its credential until that expires, its gates keep waiting, and its pages and broker
+  calls are refused.
+- The plugin runtime leaves its Deployment, token and storage as they are, and logs the
+  installation and the reason once. It stops the Deployment when you kill the plugin, or when the
+  plugin namespace's isolation fails its check, as it does for every plugin.
+
+Upgrade Scarab and it works again; there is nothing to repair. On 0.25.0 and older, one such
+installation empties its org's plugin list and stops the plugin runtime for every org, so uninstall
+it before you roll back that far.
 
 #### Upgrade a plugin
 

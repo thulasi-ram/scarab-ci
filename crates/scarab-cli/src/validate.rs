@@ -197,6 +197,7 @@ fn compile_reporting(sources: &Sources, offline: bool) -> Result<scarab_pipeline
         files: sources.libs.clone(),
         installed,
         plugin_gates,
+        unusable_plugins: Default::default(),
     };
     match scarab_pipeline::compile_with_libraries(&sources.yaml, &libraries) {
         Ok(ir) => Ok(ir),

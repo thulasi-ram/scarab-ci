@@ -150,6 +150,7 @@ fn manifest() -> PluginManifest {
         .unwrap()],
         ui: Vec::new(),
         links: Default::default(),
+        minimum_scarab_version: None,
     }
 }
 

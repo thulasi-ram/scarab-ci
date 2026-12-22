@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use axum::http::StatusCode;
 use scarab_engine::{Db, DbError, StepRun};
 use scarab_plugin::{PluginInstallation, PluginStore, PluginStoreError, DEFAULT_CONNECTION};
 
@@ -35,6 +36,14 @@ pub(crate) fn plugin_store_api_error(e: PluginStoreError) -> ApiError {
         | PluginStoreError::Conflict(_)) => ApiError::Conflict(e.to_string()),
         PluginStoreError::NotFound => ApiError::NotFound,
         e @ PluginStoreError::Killed => ApiError::Denied(e.to_string()),
+        // It may be readable on another replica, or after an upgrade.
+        e @ (PluginStoreError::Unreadable(_) | PluginStoreError::UnreadableConnection { .. }) => {
+            ApiError::Coded {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "plugin_unreadable",
+                message: e.to_string(),
+            }
+        }
         // Busy reaches here only from the public API's own pool; the broker
         // answers it 503 itself.
         e
@@ -52,23 +61,16 @@ pub(crate) struct InstalledConnections {
 
 impl InstalledConnections {
     /// The installation `name` of `org` and its connections; `None` when it
-    /// is not installed. An `Err` is a store failure.
+    /// is not installed.
     pub(crate) async fn read(
         store: &dyn PluginStore,
         org: &str,
         name: &str,
-    ) -> Result<Option<Self>, String> {
-        let Some(installation) = store
-            .installation(org, name)
-            .await
-            .map_err(|e| format!("plugin store: {e}"))?
-        else {
-            return Ok(None);
-        };
-        Self::of(store, installation)
-            .await
-            .map(Some)
-            .map_err(|e| format!("plugin store: {e}"))
+    ) -> Result<Option<Self>, PluginStoreError> {
+        match store.installation(org, name).await? {
+            Some(installation) => Self::of(store, installation).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// `installation` and the connections it holds now.
@@ -145,7 +147,10 @@ impl InstalledConnections {
 /// so the scheduler fails the gate with this reason (git-bug 5a5a191).
 ///
 /// `Ok(None)` too for a gate whose installation is no longer installed: the
-/// wait opens and expires, as before. An `Err` is a store failure.
+/// wait opens and expires, as before. And for one this server cannot read:
+/// what the gate chose cannot be checked, so the wait opens and stays open
+/// (a server that cannot read the plugin takes no answer from it). An `Err`
+/// is a store failure.
 pub(crate) async fn unbound_choice(
     db: &dyn Db,
     plugins: &dyn PluginStore,
@@ -170,8 +175,17 @@ pub(crate) async fn unbound_choice(
     let Some(name) = name else {
         return Ok(None);
     };
-    let Some(installed) = InstalledConnections::read(plugins, &org, name).await? else {
-        return Ok(None);
+    let installed = match InstalledConnections::read(plugins, &org, name).await {
+        Ok(Some(installed)) => installed,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            let Some(why) = e.unreadable() else {
+                return Err(format!("plugin store: {e}"));
+            };
+            tracing::warn!(run = %gate.run.0, step = %gate.step.0, plugin = name, %why,
+                "a plugin gate opens unchecked: this server cannot read its plugin");
+            return Ok(None);
+        }
     };
     let stored = db
         .gate_connections(&gate.run, &gate.step)

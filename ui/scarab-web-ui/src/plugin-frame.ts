@@ -417,12 +417,14 @@ export function refusedRemintDelay(last: number | null, now: number): number {
 /** Why a frame shows no page:
  *  - `off`: an org admin turned the plugin off;
  *  - `held`: the plugin runtime holds the plugin and does not run it;
+ *  - `unreadable`: this server cannot read the installation (a newer
+ *    Scarab stored it), so it shows no page here;
  *  - `uninstalled`: the plugin is no longer installed in the org;
  *  - `signin`: the viewer has no browser login session, so no frame can be
  *    minted for them;
  *  - `forbidden`: the viewer is signed in but may not read this Run (any
  *    more), so this frame cannot be minted for them. */
-export type FrameDownState = "off" | "held" | "uninstalled" | "signin" | "forbidden";
+export type FrameDownState = "off" | "held" | "unreadable" | "uninstalled" | "signin" | "forbidden";
 
 /** A frame the Run detail listed and no longer lists. `pluginState` is its
  *  gate's `plugin_state`: `killed` is turned off, absent once uninstalled.
@@ -431,6 +433,7 @@ export type FrameDownState = "off" | "held" | "uninstalled" | "signin" | "forbid
 export function goneState(pluginState: string | null | undefined, hasGate: boolean): FrameDownState {
   if (hasGate && (pluginState == null || pluginState === "")) return "uninstalled";
   if (hasGate && pluginState === "enabled") return "held";
+  if (hasGate && pluginState === "unreadable") return "unreadable";
   return "off";
 }
 
@@ -442,7 +445,11 @@ export function goneState(pluginState: string | null | undefined, hasGate: boole
 export function mintRefusal(status: number, code: string | null): FrameDownState | "retry" | "error" {
   if (status === 401) return "signin";
   if (status === 403) return "forbidden";
-  if (status === 503) return code === "plugin_held" ? "held" : code === "plugin_killed" ? "off" : "retry";
+  if (status === 503) {
+    if (code === "plugin_held") return "held";
+    if (code === "plugin_unreadable") return "unreadable";
+    return code === "plugin_killed" ? "off" : "retry";
+  }
   if (status === 0 || status === 429 || status >= 500) return "retry";
   return "error";
 }

@@ -12,6 +12,8 @@
 //! manifest binds; it is withheld (`form_not_served`) while that plugin is
 //! not installed, is killed or held, was not approved to provide step
 //! credentials, or has no passthrough binding for its exchange connection.
+//! A plugin this server cannot read withholds nothing: the launch or the
+//! refresh fails and is tried again.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +30,7 @@ use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
-use crate::exec::step_credential::{serving, ServingPlugin, StepCredentialExchanger};
+use crate::exec::step_credential::{serving, NotServing, ServingPlugin, StepCredentialExchanger};
 use crate::exec::withheld;
 use crate::logs::HeldIdentity;
 
@@ -97,7 +99,10 @@ pub(crate) async fn cloud_identity_refusals(
             if identity.form() == CloudIdentityForm::Certificate {
                 let plugin = identity.service.plugin().unwrap_or_default();
                 let served = match plugins {
-                    Some(p) => serving(p, org, plugin).await?.map(|_| ()),
+                    Some(p) => serving(p, org, plugin)
+                        .await?
+                        .map(|_| ())
+                        .map_err(|why| why.to_string()),
                     None => Err(format!("plugin `{plugin}` is not installed in the org")),
                 };
                 if let Err(why) = served {
@@ -245,6 +250,11 @@ pub(crate) enum CloudIdentityDecision {
     },
     /// The Step gets none, and its withheld list says why.
     Withheld(Withheld),
+    /// This server cannot read the plugin that serves it, so it cannot tell:
+    /// the launch, or the refresh, fails with why and is tried again.
+    /// Withholding it would start the Step without its credential, or stop
+    /// one it holds, for a plugin nobody turned off.
+    Undecided(ExchangeGaveNone),
 }
 
 /// The decision for each cloud identity `occasion` names (the ones `step`
@@ -441,7 +451,9 @@ pub(crate) async fn decide_cloud_identities(
                         .serving(&org, &plugin)
                         .await
                         .map_err(ExecError::Other)?,
-                    None => Err("this server runs no plugins".to_string()),
+                    None => Err(NotServing::Withheld(
+                        "this server runs no plugins".to_string(),
+                    )),
                 };
                 match serving {
                     Ok(plugin) => CloudIdentityDecision::Admitted {
@@ -449,14 +461,22 @@ pub(crate) async fn decide_cloud_identities(
                         step: credential_step.clone(),
                         plugin: Some(plugin),
                     },
-                    Err(why) => CloudIdentityDecision::Withheld(withheld::cloud_identity(
-                        Cause::FormNotServed,
-                        format!(
-                            "cloud identity `{name}` is a `certificate` identity served by \
+                    Err(NotServing::Unreadable(why)) => {
+                        CloudIdentityDecision::Undecided(ExchangeGaveNone {
+                            identity: name.to_string(),
+                            seen: why,
+                        })
+                    }
+                    Err(NotServing::Withheld(why)) => {
+                        CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                            Cause::FormNotServed,
+                            format!(
+                                "cloud identity `{name}` is a `certificate` identity served by \
                              plugin `{plugin}`, which cannot serve it now ({why}), so this step \
                              gets no credential for it"
-                        ),
-                    )),
+                            ),
+                        ))
+                    }
                 }
             }
             Some(identity) => CloudIdentityDecision::Admitted {
@@ -501,7 +521,8 @@ impl std::fmt::Display for ExchangeGaveNone {
 /// Why [`admit_credentials`] admitted nothing.
 #[derive(Debug)]
 pub(crate) enum NotAdmitted {
-    /// A plugin's exchange gave no credential.
+    /// A plugin's exchange gave no credential, or this server cannot read the
+    /// plugin to start one.
     Exchange(ExchangeGaveNone),
     Exec(ExecError),
 }
@@ -607,6 +628,7 @@ pub(crate) async fn admit_credentials(
                 withheld.push(w);
                 continue;
             }
+            CloudIdentityDecision::Undecided(why) => return Err(NotAdmitted::Exchange(why)),
         };
         let (credential, expires_at) = match plugin {
             None => {

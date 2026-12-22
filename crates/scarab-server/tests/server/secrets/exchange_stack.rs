@@ -473,10 +473,9 @@ impl Stack {
             .unwrap();
     }
 
-    /// Leave installation `id` with `manifest` as a server that did not check
-    /// it stored it: the store refuses an invalid one now, and does not check
-    /// what it reads.
-    pub async fn left_by_an_older_server(&self, id: &str, manifest: &Value) {
+    /// Leave installation `id` with `manifest` as a server older or newer than this
+    /// one stored it: the store refuses one this server would not write.
+    pub async fn left_by_another_server(&self, id: &str, manifest: &Value) {
         let updated = sqlx::query("UPDATE plugin_installations SET manifest = $2 WHERE id = $1")
             .bind(id)
             .bind(manifest)

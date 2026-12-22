@@ -37,15 +37,15 @@ use sqlx::Row;
 
 use scarab_plugin::{
     connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, link_bindings_of_connections,
-    validate_connection_name, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
-    BrokerJournalRecord, ConnectionSuspension, DelegatedCallJournalEntry, DelegatedCallSpend,
-    DelegatedCallStore, DelegatedCallerHandle, InstallationState, LinkKey, LinkSlotState,
-    PluginConnection, PluginConnectionAuthScheme, PluginFrameSession, PluginFrameSessionStore,
-    PluginInstallation, PluginInstallationVersion, PluginLinkBinding, PluginManifest,
-    PluginStorage, PluginStorageState, PluginStore, PluginStoreError, PluginUninstall,
-    PluginUpgrade, PluginUpgraded, RuntimeStatus, UiExtensionPoint, UpgradeBase,
-    DEFAULT_CONNECTION, FRAME_SESSION_IDLE_MS, MAX_CONNECTIONS_PER_SLOT, PAGE_DEFAULT_LIMIT,
-    PAGE_MAX_LIMIT,
+    validate_connection_name, BoundCredential, BrokerJournalEntry, BrokerJournalFilter,
+    BrokerJournalPhase, BrokerJournalRecord, ConnectionSuspension, DelegatedCallJournalEntry,
+    DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle, InstallationState,
+    Installations, LinkKey, LinkSlotState, PluginConnection, PluginConnectionAuthScheme,
+    PluginFrameSession, PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion,
+    PluginLinkBinding, PluginManifest, PluginStorage, PluginStorageState, PluginStore,
+    PluginStoreError, PluginUninstall, PluginUpgrade, PluginUpgraded, RuntimeStatus,
+    StoredInstallation, UiExtensionPoint, UnreadableInstallation, UpgradeBase, DEFAULT_CONNECTION,
+    FRAME_SESSION_IDLE_MS, MAX_CONNECTIONS_PER_SLOT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
 use crate::PostgresDb;
@@ -89,67 +89,120 @@ const INSTALLATION_COLUMNS: &str = "id, org, name, plugin, image, manifest, mani
      approved_at, killed_by, killed_at, storage_claim, storage_mount_path, manifest_source, \
      manifest_connection";
 
-/// One `plugin_installations` row back into the domain. A row whose manifest,
-/// config or state this binary cannot read is reported, never defaulted: a
-/// guessed manifest would be an approval nobody gave.
+/// One `plugin_installations` row back into the domain, or the columns of it
+/// this binary can read. A row whose manifest, config, state or storage it
+/// cannot read is reported, never defaulted: a guessed manifest would be an
+/// approval nobody gave.
 fn installation_from_row(
     r: &sqlx::postgres::PgRow,
-) -> Result<PluginInstallation, PluginStoreError> {
-    let id: String = r.get("id");
-    let unreadable = |what: &str, e: String| {
-        PluginStoreError::Store(format!("plugin installation {id}: unreadable {what}: {e}"))
-    };
-    let manifest: PluginManifest = serde_json::from_value(r.get::<Value, _>("manifest"))
-        .map_err(|e| unreadable("manifest", e.to_string()))?;
-    let config: BTreeMap<String, String> = serde_json::from_value(r.get::<Value, _>("config"))
-        .map_err(|e| unreadable("config", e.to_string()))?;
+) -> Result<PluginInstallation, Box<UnreadableInstallation>> {
+    let manifest: Value = r.get("manifest");
     let state: String = r.get("state");
-    let state = InstallationState::parse(&state)
-        .ok_or_else(|| unreadable("state", format!("{state:?}")))?;
     let runtime_status: String = r.get("runtime_status");
-    let runtime_status = RuntimeStatus::parse(&runtime_status)
-        .ok_or_else(|| unreadable("runtime status", format!("{runtime_status:?}")))?;
+    let read = read_parts(r, &manifest, &state, &runtime_status);
+    let (state, runtime_status) = (
+        InstallationState::parse(&state),
+        RuntimeStatus::parse(&runtime_status),
+    );
+    match (read, state, runtime_status) {
+        (Ok((manifest, config, storage)), Some(state), Some(runtime_status)) => {
+            Ok(PluginInstallation {
+                id: r.get("id"),
+                org: r.get("org"),
+                name: r.get("name"),
+                plugin: r.get("plugin"),
+                image: r.get("image"),
+                manifest,
+                manifest_sha256: r.get("manifest_sha256"),
+                source: r.get("manifest_source"),
+                source_connection: r.get("manifest_connection"),
+                config,
+                state,
+                state_version: r.get("state_version"),
+                runtime_status,
+                runtime_message: r.get("runtime_message"),
+                probe_passed_at: r.get("probe_passed_at"),
+                approved_by: r.get("approved_by"),
+                approved_at: r.get("approved_at"),
+                killed_by: r.get("killed_by"),
+                killed_at: r.get("killed_at"),
+                storage,
+            })
+        }
+        (read, state, runtime_status) => Err(Box::new(UnreadableInstallation {
+            id: r.get("id"),
+            org: r.get("org"),
+            name: r.get("name"),
+            plugin: r.get("plugin"),
+            image: r.get("image"),
+            manifest_sha256: r.get("manifest_sha256"),
+            source: r.get("manifest_source"),
+            source_connection: r.get("manifest_connection"),
+            state,
+            state_version: r.get("state_version"),
+            runtime_status,
+            runtime_message: r.get("runtime_message"),
+            probe_passed_at: r.get("probe_passed_at"),
+            approved_by: r.get("approved_by"),
+            approved_at: r.get("approved_at"),
+            killed_by: r.get("killed_by"),
+            killed_at: r.get("killed_at"),
+            minimum_scarab_version: scarab_plugin::stated_minimum_version(&manifest),
+            detail: read.err().unwrap_or_default(),
+        })),
+    }
+}
+
+type InstallationParts = (
+    PluginManifest,
+    BTreeMap<String, String>,
+    Option<PluginStorage>,
+);
+
+/// The parts of a `plugin_installations` row a newer server may have written
+/// in a way this binary does not know, or which of them it cannot read and
+/// why.
+fn read_parts(
+    r: &sqlx::postgres::PgRow,
+    manifest: &Value,
+    state: &str,
+    runtime_status: &str,
+) -> Result<InstallationParts, String> {
+    let manifest =
+        PluginManifest::from_json(manifest.clone()).map_err(|e| format!("manifest: {e}"))?;
+    let config =
+        serde_json::from_value(r.get::<Value, _>("config")).map_err(|e| format!("config: {e}"))?;
+    if InstallationState::parse(state).is_none() {
+        return Err(format!("state: {state:?}"));
+    }
+    if RuntimeStatus::parse(runtime_status).is_none() {
+        return Err(format!("runtime status: {runtime_status:?}"));
+    }
     let storage = match (
         r.get::<Option<String>, _>("storage_claim"),
         r.get::<Option<String>, _>("storage_mount_path"),
     ) {
         (Some(claim), Some(mount_path)) => {
             let storage = PluginStorage { claim, mount_path };
-            storage
-                .validate()
-                .map_err(|e| unreadable("storage", e.to_string()))?;
+            storage.validate().map_err(|e| format!("storage: {e}"))?;
             Some(storage)
         }
         (None, None) => None,
         (claim, path) => {
-            return Err(unreadable(
-                "storage",
-                format!("claim {claim:?} without mount path {path:?} or the reverse"),
+            return Err(format!(
+                "storage: claim {claim:?} without mount path {path:?} or the reverse"
             ))
         }
     };
-    Ok(PluginInstallation {
-        org: r.get("org"),
-        name: r.get("name"),
-        plugin: r.get("plugin"),
-        image: r.get("image"),
-        manifest,
-        manifest_sha256: r.get("manifest_sha256"),
-        source: r.get("manifest_source"),
-        source_connection: r.get("manifest_connection"),
-        config,
-        state,
-        state_version: r.get("state_version"),
-        runtime_status,
-        runtime_message: r.get("runtime_message"),
-        probe_passed_at: r.get("probe_passed_at"),
-        approved_by: r.get("approved_by"),
-        approved_at: r.get("approved_at"),
-        killed_by: r.get("killed_by"),
-        killed_at: r.get("killed_at"),
-        storage,
-        id,
-    })
+    Ok((manifest, config, storage))
+}
+
+/// A row for a caller that keeps the unreadable ones.
+fn stored_from_row(r: &sqlx::postgres::PgRow) -> StoredInstallation {
+    match installation_from_row(r) {
+        Ok(i) => StoredInstallation::Readable(Box::new(i)),
+        Err(u) => StoredInstallation::Unreadable(u),
+    }
 }
 
 const LINK_BINDING_COLUMNS: &str =
@@ -300,9 +353,11 @@ const CONNECTION_COLUMNS: &str = "installation_id, slot, name, base_url, auth_sc
 fn connection_from_row(r: &sqlx::postgres::PgRow) -> Result<PluginConnection, PluginStoreError> {
     let scheme: String = r.get("auth_scheme");
     let auth_scheme = PluginConnectionAuthScheme::parse(&scheme).ok_or_else(|| {
-        PluginStoreError::Store(format!(
-            "plugin connection: unreadable auth scheme {scheme:?}"
-        ))
+        PluginStoreError::UnreadableConnection {
+            slot: r.get("slot"),
+            name: r.get("name"),
+            auth_scheme: scheme.clone(),
+        }
     })?;
     Ok(PluginConnection {
         installation_id: r.get("installation_id"),
@@ -332,21 +387,18 @@ async fn locked_manifest(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
 ) -> Result<Option<PluginManifest>, PluginStoreError> {
-    let manifest: Option<Value> =
-        sqlx::query_scalar("SELECT manifest FROM plugin_installations WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(plugin_store_err)?;
-    manifest
-        .map(|m| {
-            serde_json::from_value(m).map_err(|e| {
-                PluginStoreError::Store(format!(
-                    "plugin installation {id}: unreadable manifest: {e}"
-                ))
-            })
-        })
-        .transpose()
+    let sql =
+        format!("SELECT {INSTALLATION_COLUMNS} FROM plugin_installations WHERE id = $1 FOR UPDATE");
+    let row = sqlx::query(&sql)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(plugin_store_err)?;
+    Ok(row
+        .as_ref()
+        .map(installation_from_row)
+        .transpose()?
+        .map(|i| i.manifest))
 }
 
 #[async_trait]
@@ -439,15 +491,13 @@ impl PluginStore for PostgresDb {
         let sql = format!(
             "SELECT {INSTALLATION_COLUMNS} FROM plugin_installations WHERE org = $1 AND name = $2"
         );
-        sqlx::query(&sql)
+        let row = sqlx::query(&sql)
             .bind(org)
             .bind(name)
             .fetch_optional(self.pool())
             .await
-            .map_err(plugin_store_err)?
-            .as_ref()
-            .map(installation_from_row)
-            .transpose()
+            .map_err(plugin_store_err)?;
+        Ok(row.as_ref().map(installation_from_row).transpose()?)
     }
 
     async fn installation_by_id(
@@ -455,39 +505,33 @@ impl PluginStore for PostgresDb {
         id: &str,
     ) -> Result<Option<PluginInstallation>, PluginStoreError> {
         let sql = format!("SELECT {INSTALLATION_COLUMNS} FROM plugin_installations WHERE id = $1");
-        sqlx::query(&sql)
+        let row = sqlx::query(&sql)
             .bind(id)
             .fetch_optional(self.pool())
             .await
-            .map_err(plugin_store_err)?
-            .as_ref()
-            .map(installation_from_row)
-            .transpose()
+            .map_err(plugin_store_err)?;
+        Ok(row.as_ref().map(installation_from_row).transpose()?)
     }
 
-    async fn installations(&self, org: &str) -> Result<Vec<PluginInstallation>, PluginStoreError> {
+    async fn installations(&self, org: &str) -> Result<Installations, PluginStoreError> {
         let sql = format!(
             "SELECT {INSTALLATION_COLUMNS} FROM plugin_installations WHERE org = $1 ORDER BY name"
         );
-        sqlx::query(&sql)
+        let rows = sqlx::query(&sql)
             .bind(org)
             .fetch_all(self.pool())
             .await
-            .map_err(plugin_store_err)?
-            .iter()
-            .map(installation_from_row)
-            .collect()
+            .map_err(plugin_store_err)?;
+        Ok(rows.iter().map(stored_from_row).collect())
     }
 
-    async fn all_installations(&self) -> Result<Vec<PluginInstallation>, PluginStoreError> {
+    async fn all_installations(&self) -> Result<Installations, PluginStoreError> {
         let sql = format!("SELECT {INSTALLATION_COLUMNS} FROM plugin_installations ORDER BY id");
-        sqlx::query(&sql)
+        let rows = sqlx::query(&sql)
             .fetch_all(self.pool())
             .await
-            .map_err(plugin_store_err)?
-            .iter()
-            .map(installation_from_row)
-            .collect()
+            .map_err(plugin_store_err)?;
+        Ok(rows.iter().map(stored_from_row).collect())
     }
 
     async fn set_installation_storage(
@@ -824,7 +868,7 @@ impl PluginStore for PostgresDb {
         rows.iter()
             .map(|r| {
                 let manifest: PluginManifest =
-                    serde_json::from_value(r.get::<Value, _>("manifest")).map_err(|e| {
+                    PluginManifest::from_json(r.get::<Value, _>("manifest")).map_err(|e| {
                         PluginStoreError::Store(format!(
                             "plugin installation {installation_id}: unreadable earlier \
                              manifest: {e}"
@@ -884,7 +928,7 @@ impl PluginStore for PostgresDb {
         state: InstallationState,
         by: &str,
         at: i64,
-    ) -> Result<Option<PluginInstallation>, PluginStoreError> {
+    ) -> Result<Option<StoredInstallation>, PluginStoreError> {
         // A repeat kill keeps the first `killed_by`/`killed_at`: who stopped
         // it is the fact worth keeping. Enabling clears both.
         //
@@ -907,7 +951,7 @@ impl PluginStore for PostgresDb {
              WHERE org = $1 AND name = $2
              RETURNING {INSTALLATION_COLUMNS}"
         );
-        sqlx::query(&sql)
+        let row = sqlx::query(&sql)
             .bind(org)
             .bind(name)
             .bind(state.as_str())
@@ -915,10 +959,8 @@ impl PluginStore for PostgresDb {
             .bind(at)
             .fetch_optional(self.pool())
             .await
-            .map_err(plugin_store_err)?
-            .as_ref()
-            .map(installation_from_row)
-            .transpose()
+            .map_err(plugin_store_err)?;
+        Ok(row.as_ref().map(stored_from_row))
     }
 
     async fn uninstall(
@@ -1068,6 +1110,35 @@ impl PluginStore for PostgresDb {
         .map_err(plugin_store_err)?;
         tx.commit().await.map_err(plugin_store_err)?;
         Ok(previous)
+    }
+
+    async fn bound_credentials(
+        &self,
+        org: Option<&str>,
+    ) -> Result<Vec<BoundCredential>, PluginStoreError> {
+        let rows = sqlx::query(
+            "SELECT c.installation_id, i.name AS installation, c.slot, c.name, c.base_url,
+                    c.credential_ref
+               FROM plugin_slot_connections c
+               JOIN plugin_installations i ON i.id = c.installation_id
+              WHERE $1::text IS NULL OR i.org = $1
+              ORDER BY i.org, i.name, c.slot, c.name",
+        )
+        .bind(org)
+        .fetch_all(self.pool())
+        .await
+        .map_err(plugin_store_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| BoundCredential {
+                installation_id: r.get("installation_id"),
+                installation: r.get("installation"),
+                slot: r.get("slot"),
+                name: r.get("name"),
+                base_url: r.get("base_url"),
+                credential_ref: r.get("credential_ref"),
+            })
+            .collect())
     }
 
     async fn connections(

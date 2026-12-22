@@ -7,8 +7,9 @@ use async_trait::async_trait;
 
 use crate::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, ConnectionSuspension,
-    InstallationState, LinkKey, LinkSlotState, PluginConnection, PluginInstallation,
+    InstallationState, Installations, LinkKey, LinkSlotState, PluginConnection, PluginInstallation,
     PluginLinkBinding, PluginManifest, PluginStorage, PluginStorageState, RuntimeStatus,
+    StoredInstallation, UnreadableInstallation,
 };
 
 /// A list read's page size when none is asked for, and the most one page
@@ -16,6 +17,21 @@ use crate::{
 /// row's key, so a row added between pages is neither skipped nor repeated.
 pub const PAGE_DEFAULT_LIMIT: usize = 500;
 pub const PAGE_MAX_LIMIT: usize = 1000;
+
+/// A bound connection's credential key and where it is bound. Read from the
+/// binding alone, whatever the installation's manifest says or a newer
+/// server's binding holds beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundCredential {
+    pub installation_id: String,
+    /// The installation's name.
+    pub installation: String,
+    pub slot: String,
+    /// The connection's name in the slot.
+    pub name: String,
+    pub base_url: String,
+    pub credential_ref: String,
+}
 
 /// What an uninstall removed with the installation.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -144,9 +160,43 @@ pub enum PluginStoreError {
     /// wait passed its timeout. Nothing was recorded; retry later.
     #[error("plugin store busy: {0}")]
     Busy(String),
+    /// The installation is stored, and this server cannot read it. It is
+    /// not uninstalled, and nothing may act for it. Nothing was written.
+    #[error("{}", .0.reason())]
+    Unreadable(Box<UnreadableInstallation>),
+    /// A connection is bound with an auth scheme this server does not know
+    /// (a newer server bound it). It is bound, and nothing may use it.
+    #[error(
+        "this server cannot read connection `{name}` of slot `{slot}`: it is bound with the \
+         auth scheme `{auth_scheme}`"
+    )]
+    UnreadableConnection {
+        slot: String,
+        name: String,
+        auth_scheme: String,
+    },
     /// The backing store failed, or held a row this binary cannot read.
     #[error("plugin store: {0}")]
     Store(String),
+}
+
+impl PluginStoreError {
+    /// Why nothing may act for the installation asked for, when this server
+    /// cannot read it or a connection it needs. `None` for every other
+    /// error. A caller that reads several installations goes on with the
+    /// others then.
+    pub fn unreadable(&self) -> Option<String> {
+        match self {
+            Self::Unreadable(_) | Self::UnreadableConnection { .. } => Some(self.to_string()),
+            _ => None,
+        }
+    }
+}
+
+impl From<Box<UnreadableInstallation>> for PluginStoreError {
+    fn from(u: Box<UnreadableInstallation>) -> Self {
+        Self::Unreadable(u)
+    }
 }
 
 /// Durable PluginInstallations, keyed by `(org, name)` and by `id`.
@@ -161,6 +211,10 @@ pub trait PluginStore: Send + Sync {
         installation: &PluginInstallation,
     ) -> Result<PluginInstallation, PluginStoreError>;
 
+    /// [`PluginStoreError::Unreadable`] when it is stored and this server
+    /// cannot read it ([`Self::stored_installation`] returns it then); so
+    /// for every method here that returns an installation or reads its
+    /// manifest.
     async fn installation(
         &self,
         org: &str,
@@ -174,19 +228,21 @@ pub trait PluginStore: Send + Sync {
         id: &str,
     ) -> Result<Option<PluginInstallation>, PluginStoreError>;
 
-    /// Every installation in `org`, by name.
-    async fn installations(&self, org: &str) -> Result<Vec<PluginInstallation>, PluginStoreError>;
+    /// Every installation in `org`, each group by name.
+    async fn installations(&self, org: &str) -> Result<Installations, PluginStoreError>;
 
-    /// Every installation in every Org, by id — what the plugin runtime
-    /// reconciles workloads against. Only the runtime reads it: an id absent
-    /// here is an uninstalled installation whose workload must go.
-    async fn all_installations(&self) -> Result<Vec<PluginInstallation>, PluginStoreError>;
+    /// Every installation in every Org, each group by id — what the plugin
+    /// runtime reconciles workloads against. Only the runtime reads it: an id
+    /// absent from both groups is an uninstalled installation whose workload
+    /// must go.
+    async fn all_installations(&self) -> Result<Installations, PluginStoreError>;
 
     /// Kill or re-enable. Killing records who and when; enabling clears it.
     /// Re-enabling a killed installation also resets its runtime record to
     /// `pending` with no `probe_passed_at`, so the runtime probes isolation
     /// again before it starts the workload (ADR-0072 §9: "at every start").
-    /// `None` if there is no such installation.
+    /// Works on one this server cannot read too: the kill switch does not
+    /// depend on the manifest. `None` if there is no such installation.
     async fn set_installation_state(
         &self,
         org: &str,
@@ -194,7 +250,7 @@ pub trait PluginStore: Send + Sync {
         state: InstallationState,
         by: &str,
         at: i64,
-    ) -> Result<Option<PluginInstallation>, PluginStoreError>;
+    ) -> Result<Option<StoredInstallation>, PluginStoreError>;
 
     /// Set (`Some`) or remove (`None`) the installation's storage claim
     /// (ADR-0074 §7) — **only if its storage still stands as `expected`**,
@@ -282,6 +338,7 @@ pub trait PluginStore: Send + Sync {
 
     /// Uninstall: remove the installation, its PluginConnections and its
     /// link bindings, and retire its name in the Org for good — atomically.
+    /// Works on one this server cannot read too.
     /// Returns what it removed; `None` if there was no such installation.
     async fn uninstall(
         &self,
@@ -309,6 +366,14 @@ pub trait PluginStore: Send + Sync {
         &self,
         connection: &PluginConnection,
     ) -> Result<Option<String>, PluginStoreError>;
+
+    /// The credential key of every connection bound in `org`, or in every
+    /// Org: those of installations and with auth schemes this server cannot
+    /// read included.
+    async fn bound_credentials(
+        &self,
+        org: Option<&str>,
+    ) -> Result<Vec<BoundCredential>, PluginStoreError>;
 
     /// The installation's PluginConnections, by slot, then by name.
     async fn connections(
@@ -431,11 +496,38 @@ pub trait PluginStore: Send + Sync {
 }
 
 impl<'a> dyn PluginStore + 'a {
+    /// The installation `name` of `org`, readable or not.
+    pub async fn stored_installation(
+        &self,
+        org: &str,
+        name: &str,
+    ) -> Result<Option<StoredInstallation>, PluginStoreError> {
+        readable_or_not(self.installation(org, name).await)
+    }
+
+    /// The installation `id`, readable or not.
+    pub async fn stored_installation_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<StoredInstallation>, PluginStoreError> {
+        readable_or_not(self.installation_by_id(id).await)
+    }
+
     /// The retention sweep (ADR-0072 §5): drop the broker journal entries
     /// older than [`BROKER_JOURNAL_RETENTION_MS`](crate::BROKER_JOURNAL_RETENTION_MS)
     /// at `now_ms`. Returns how many went.
     pub async fn expire_broker_journal(&self, now_ms: i64) -> Result<u64, PluginStoreError> {
         self.prune_broker_journal(now_ms - crate::BROKER_JOURNAL_RETENTION_MS)
             .await
+    }
+}
+
+fn readable_or_not(
+    read: Result<Option<PluginInstallation>, PluginStoreError>,
+) -> Result<Option<StoredInstallation>, PluginStoreError> {
+    match read {
+        Ok(found) => Ok(found.map(|i| StoredInstallation::Readable(Box::new(i)))),
+        Err(PluginStoreError::Unreadable(u)) => Ok(Some(StoredInstallation::Unreadable(u))),
+        Err(e) => Err(e),
     }
 }

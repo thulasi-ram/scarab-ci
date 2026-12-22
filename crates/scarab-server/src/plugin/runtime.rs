@@ -31,6 +31,13 @@
 //! 4. **Orphans.** A workload whose installation is gone (uninstalled) is
 //!    deleted.
 //!
+//! An installation this server cannot read (a newer server stored it, and
+//! this one holds the lease during a rolling upgrade or after a rollback) is
+//! not gone: its workload, its ServiceAccount and what is recorded of it are
+//! left as they are, and it is no orphan ([`decide_unreadable`]). It is
+//! stopped only for a reason that does not depend on what it holds: an admin
+//! killed it, or nothing may run on this cluster.
+//!
 //! The kill switch does not wait for this loop: the broker reads the
 //! installation's state on every request. The loop is what takes the
 //! workload down and revokes its tokens at the source.
@@ -44,7 +51,9 @@ use std::time::Duration;
 
 use scarab_engine::stores::LeaseStore;
 use scarab_engine::Clock;
-use scarab_plugin::{InstallationState, PluginInstallation, PluginStore, RuntimeStatus};
+use scarab_plugin::{
+    InstallationState, PluginInstallation, PluginStore, RuntimeStatus, UnreadableInstallation,
+};
 use scarab_plugin_k8s::probe_protocol::ProbeVerdict;
 use scarab_plugin_k8s::{K8sPluginRuntime, RuntimeError, WorkloadState};
 
@@ -257,6 +266,31 @@ pub fn decide(
     }
 }
 
+/// Decide one installation this server cannot read: [`decide`] with every
+/// answer that needs its manifest, config or storage left out. Killed, a
+/// refused baseline and a failed probe stop it, as they stop any; otherwise
+/// it is left as it is, neither applied nor removed.
+pub fn decide_unreadable(
+    installation: &UnreadableInstallation,
+    baseline: &Baseline,
+    isolation: &Isolation,
+) -> Decision {
+    if installation.state == Some(InstallationState::Killed) {
+        return Decision::Stop;
+    }
+    match (baseline, &isolation.failure) {
+        (Baseline::Refused(why), _) => Decision::Hold {
+            status: RuntimeStatus::Error,
+            message: why.clone(),
+        },
+        (Baseline::Ready { .. }, Some(why)) => Decision::Hold {
+            status: RuntimeStatus::ProbeFailed,
+            message: why.clone(),
+        },
+        (Baseline::Ready { .. }, None) | (Baseline::Unavailable(_), _) => Decision::Wait,
+    }
+}
+
 /// A running Plugin's status message carries the last probe's notes (a
 /// reached kubelet), so an operator sees them; any other status keeps its
 /// own message.
@@ -346,6 +380,9 @@ pub struct PluginRuntimeLoop {
     clock: Arc<dyn Clock>,
     owner: String,
     isolation: Isolation,
+    /// The unreadable installations the last pass found, each id with why:
+    /// one is logged when it is first found, not on every pass.
+    unreadable: BTreeSet<(String, String)>,
 }
 
 impl PluginRuntimeLoop {
@@ -363,6 +400,7 @@ impl PluginRuntimeLoop {
             clock,
             owner,
             isolation: Isolation::default(),
+            unreadable: BTreeSet::new(),
         }
     }
 
@@ -448,6 +486,11 @@ impl PluginRuntimeLoop {
             .all_installations()
             .await
             .map_err(|e| e.to_string())?;
+        self.note_unreadable(&installations.unreadable);
+        let scarab_plugin::Installations {
+            readable: installations,
+            unreadable,
+        } = installations;
 
         let checked = match self.runtime.ensure_baseline().await {
             Ok(()) => self.runtime.pod_broker_url().await,
@@ -501,14 +544,31 @@ impl PluginRuntimeLoop {
             }
         }
 
+        for installation in &unreadable {
+            if let Err(e) = self.reconcile_unreadable(installation, &baseline).await {
+                tracing::warn!(
+                    installation = %installation.id,
+                    org = %installation.org,
+                    name = %installation.name,
+                    error = %e,
+                    "plugin runtime: could not stop an installation this server cannot read"
+                );
+            }
+        }
+
         // A flaky cluster this pass: no orphan sweep either — its listing
         // would come from the same API that just failed.
         if matches!(baseline, Baseline::Unavailable(_)) {
             return Ok(());
         }
         // Only after a successful registry read: an id missing from a FAILED
-        // read is not an uninstall.
-        let known: BTreeSet<&str> = installations.iter().map(|i| i.id.as_str()).collect();
+        // read is not an uninstall, and neither is one whose row could not be
+        // read.
+        let known: BTreeSet<&str> = installations
+            .iter()
+            .map(|i| i.id.as_str())
+            .chain(unreadable.iter().map(|u| u.id.as_str()))
+            .collect();
         for orphan in self
             .runtime
             .workload_ids()
@@ -524,6 +584,28 @@ impl PluginRuntimeLoop {
             }
         }
         Ok(())
+    }
+
+    /// Say in the log which installations this server cannot read and why,
+    /// each once while it stays so.
+    fn note_unreadable(&mut self, found: &[UnreadableInstallation]) {
+        let mut now = BTreeSet::new();
+        for u in found {
+            let seen = (u.id.clone(), u.detail.clone());
+            if !self.unreadable.contains(&seen) {
+                tracing::error!(
+                    installation = %u.id,
+                    org = %u.org,
+                    name = %u.name,
+                    reason = %u.reason(),
+                    detail = %u.detail,
+                    "plugin runtime: this server cannot read an installation; its workload is \
+                     left as it is"
+                );
+            }
+            now.insert(seen);
+        }
+        self.unreadable = now;
     }
 
     async fn probe(&mut self, installations: &[PluginInstallation], pod_broker_url: &str) {
@@ -650,6 +732,46 @@ impl PluginRuntimeLoop {
         }
         Ok(())
     }
+
+    /// Stop an installation this server cannot read when
+    /// [`decide_unreadable`] says so, and record that. Otherwise touch
+    /// nothing.
+    async fn reconcile_unreadable(
+        &self,
+        installation: &UnreadableInstallation,
+        baseline: &Baseline,
+    ) -> Result<(), String> {
+        let (status, message, probe_passed_at) =
+            match decide_unreadable(installation, baseline, &self.isolation) {
+                Decision::Stop => (
+                    RuntimeStatus::Stopped,
+                    String::new(),
+                    installation.probe_passed_at,
+                ),
+                Decision::Hold { status, message } => (status, capped(&message), None),
+                Decision::Run { .. } | Decision::Defer { .. } | Decision::Wait => return Ok(()),
+            };
+        self.stop_unless_stopped(&installation.id).await?;
+        let unchanged = installation.runtime_status == Some(status)
+            && installation.runtime_message == message
+            && installation.probe_passed_at == probe_passed_at;
+        // A state this server does not know is not one it can record for.
+        let (false, Some(state)) = (unchanged, installation.state) else {
+            return Ok(());
+        };
+        self.store
+            .set_runtime_status(
+                &installation.id,
+                state,
+                installation.state_version,
+                status,
+                &message,
+                probe_passed_at,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -678,6 +800,7 @@ mod tests {
                 extensions: Vec::new(),
                 ui: Vec::new(),
                 links: Default::default(),
+                minimum_scarab_version: None,
             },
             manifest_sha256: "0".repeat(64),
             source: None,

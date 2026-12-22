@@ -257,14 +257,15 @@ pub(crate) async fn installed_libraries(
             .map_err(|e| DbError::Other(format!("library store: {e}")))?,
         None => Default::default(),
     };
-    let plugin_gates = match plugins {
+    let plugins = match plugins {
         Some(p) => plugin::admin::gates_for_compile(p, org).await?,
         None => Default::default(),
     };
     Ok(scarab_pipeline::Libraries {
         files: Default::default(),
         installed,
-        plugin_gates,
+        plugin_gates: plugins.gates,
+        unusable_plugins: plugins.unusable,
     })
 }
 

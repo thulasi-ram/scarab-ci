@@ -409,7 +409,9 @@ have not tried each of them against AWS:
 A step gets no credential, and the Run page says why, while the plugin is not installed, is killed or held by the plugin runtime, was not approved to
 provide step credentials, or the connection its exchange uses is not bound as passthrough or was
 bound to a host its manifest no longer declares; Run creation refuses a Run whose step asks for
-such an identity, with the reason. A variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
+such an identity, with the reason. While the server cannot read the plugin's installation (a newer
+Scarab stored it), the launch of such a step fails and is tried again, and a running step keeps the
+credential it has until that expires. A variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
 another of its identities also sets refuses the launch.
 
 The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
@@ -498,9 +500,11 @@ extensions:
   the status, and everyone who can view the Run reads it. Scarab takes what stands before the first
   `:`, `;` or `#`, and shows it only when it is 1 to 64 letters, digits, `.` and `_`, starts with a
   letter and has no run of 32 letters and digits. Otherwise the page has the status alone.
-- **Upgrade the servers first.** Install a plugin that declares `host`, `response_headers` or
-  `error_type_header` only once every server replica runs a version that knows the field: an older one cannot read the
-  manifest. Uninstall it before you roll the servers back.
+- **Name the Scarab you need.** `host`, `response_headers` and `error_type_header` need Scarab
+  0.26.0. Put `"minimum_scarab_version": "0.26.0"` at the top level of the manifest; see
+  [Say which Scarab a plugin needs](/scarab-ci/get-started/deploy-helm/#say-which-scarab-a-plugin-needs).
+  Install such a plugin only once every server replica runs 0.26.0, and uninstall it before you
+  roll the servers back to 0.25.0 or older.
 - **`env`**: each variable of the step container, bound to `setting: <name>`,
   `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
   `credential_server_token_file` (`/scarab/identity/.server-token`). A plugin never chooses a

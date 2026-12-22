@@ -903,6 +903,7 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::InstallationStateDto,
         api::plugin::admin::RuntimeStatusDto,
         api::plugin::admin::PluginInstallationDto,
+        api::plugin::admin::UnreadablePluginDto,
         api::plugin::admin::PluginStorageDto,
         api::plugin::admin::PluginStorageRequest,
         api::plugin::admin::InstallPluginRequest,

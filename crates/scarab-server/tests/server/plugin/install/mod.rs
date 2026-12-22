@@ -16,6 +16,7 @@
 mod broker_access;
 mod contract;
 mod third_party;
+mod unreadable;
 mod upgrade;
 mod upgrade_step_up;
 

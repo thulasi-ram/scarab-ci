@@ -934,6 +934,7 @@ fn installed_libraries_are_closed_and_recorded_by_source() {
             ("acme/helm", inner_src, inner),
         ]),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     };
     let ir = compile_with_libraries(
         "steps: [{ id: d, invoke: file:.scarab/lib/local.yaml }]",
@@ -975,6 +976,7 @@ fn installed_libraries_are_closed_and_recorded_by_source() {
             "steps: [{ id: inner, invoke: file:.scarab/lib/x.yaml }]",
         )]),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     };
     let errs = library_errors("steps: [{ id: d, invoke: \"lib:acme/open\" }]", &libraries);
     assert!(

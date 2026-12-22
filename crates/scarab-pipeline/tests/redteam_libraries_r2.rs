@@ -36,6 +36,7 @@ fn files(entries: &[(&str, &str)]) -> Libraries {
             .collect(),
         installed: BTreeMap::new(),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     }
 }
 

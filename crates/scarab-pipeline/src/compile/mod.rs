@@ -110,6 +110,10 @@ pub struct Libraries {
     /// resolve gates (ADR-0076 §7). A name missing here is "not a gate of a
     /// plugin installed in this org".
     pub plugin_gates: BTreeMap<String, PluginGateDef>,
+    /// The plugin installations of the caller's org whose gates cannot be
+    /// told: `<installation>` → why. A `plugin:` target of one is refused
+    /// with that.
+    pub unusable_plugins: BTreeMap<String, String>,
 }
 
 /// Compile authored YAML into a validated [`PipelineIr`], resolving `invoke:
@@ -126,6 +130,7 @@ pub fn compile_yaml_with_libs(
             files: libs,
             installed: &BTreeMap::new(),
             plugin_gates: &BTreeMap::new(),
+            unusable_plugins: &BTreeMap::new(),
             work: &Default::default(),
         },
     )
@@ -158,6 +163,7 @@ pub fn compile_with_libraries(
             files: &libraries.files,
             installed: &libraries.installed,
             plugin_gates: &libraries.plugin_gates,
+            unusable_plugins: &libraries.unusable_plugins,
             work: &Default::default(),
         },
     )
@@ -170,6 +176,7 @@ struct LibsRef<'a> {
     files: &'a BTreeMap<String, String>,
     installed: &'a BTreeMap<String, InstalledLibrary>,
     plugin_gates: &'a BTreeMap<String, PluginGateDef>,
+    unusable_plugins: &'a BTreeMap<String, String>,
     work: &'a std::cell::RefCell<Work>,
 }
 
@@ -1030,6 +1037,7 @@ pub fn check_installed_library(
             files: BTreeMap::new(),
             installed: all,
             plugin_gates: Default::default(),
+            unusable_plugins: Default::default(),
         },
     ) {
         Ok(_) => Ok(()),

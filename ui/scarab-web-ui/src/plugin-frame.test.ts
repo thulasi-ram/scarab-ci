@@ -407,6 +407,7 @@ describe("a frame's session", () => {
     // Signed in, but the viewer may not read the Run (any more).
     expect(mintRefusal(403, null)).toBe("forbidden");
     expect(mintRefusal(503, "plugin_held")).toBe("held");
+    expect(mintRefusal(503, "plugin_unreadable")).toBe("unreadable");
     expect(mintRefusal(503, "plugin_killed")).toBe("off");
     // A 503 that names no reason, a limit, a server error or no answer may pass.
     expect(mintRefusal(503, null)).toBe("retry");
@@ -435,6 +436,7 @@ describe("a frame's session", () => {
     expect(goneState(null, true)).toBe("uninstalled");
     expect(goneState("killed", true)).toBe("off");
     expect(goneState("enabled", true)).toBe("held");
+    expect(goneState("unreadable", true)).toBe("unreadable");
     expect(goneState(null, false)).toBe("off");
   });
 });

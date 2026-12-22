@@ -832,8 +832,12 @@ Migration 0153 adds `depot_packs.dedup_scope`, which Org stored a pack, and
   unless the Org also published all of the Cache as Step outputs. A Run that
   only restores a Cache does not repair it.
 - **Plugins.** Upgrade every server replica before you install a plugin whose
-  manifest declares `exchange.host`, `response_headers` or `error_type_header`: an older server
-  cannot read that manifest, and lists none of the org's plugins. When a plugin
+  manifest declares `exchange.host`, `response_headers`, `error_type_header` or
+  `minimum_scarab_version`: 0.25.0 cannot read that manifest, lists none of the
+  org's plugins, and its plugin runtime stops for every org. From 0.26.0 a
+  server that cannot read an installation sets that one apart: the others work,
+  its Deployment is left running, and an org admin can kill or uninstall it. So
+  a later rollback to 0.26.0 needs no uninstall. When a plugin
   upgrade changes the host, an org admin binds the connection again; until then
   its identities give no credential.
 

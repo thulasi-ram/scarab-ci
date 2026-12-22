@@ -176,17 +176,22 @@ upgrade:
   an upgrade that changes the host until the connection is bound again. The broker journal's
   `upstream_path` starts with the host on exchange requests, and exchange requests go out over
   HTTP/1.1. Install a plugin whose manifest declares `host` only after every server replica runs
-  this version, and uninstall it before you roll the server back: an older server cannot read its
-  manifest, so it lists none of that org's plugins and its plugin runtime reads no org's. See
+  this version, and uninstall it before you roll back to 0.25.0 or older: those cannot read its
+  manifest, so they list none of that org's plugins and their plugin runtime reads no org's. See
   [One installation for every region](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#one-installation-for-every-region).
 - **A certificate plugin can read the header a cloud names its error in.** An exchange rule may
   list up to 8 `response_headers` for the broker to pass back. The install review shows each one,
   and names that could carry a credential are refused. The broker now also sets
   `x-scarab-connection` on every exchange answer it forwards, so a plugin can tell the cloud's
   answer from the broker's own refusal. A manifest with `response_headers` or `error_type_header`
-  needs every server replica on this version, as one with `host` does; uninstall it before you roll
-  back. See
+  needs every server replica on this version, as one with `host` does. See
   [For plugin authors](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#for-plugin-authors-serving-certificate-identities).
+- **A plugin manifest can name the oldest Scarab it runs on**: `"minimum_scarab_version": "0.26.0"`.
+  A server older than that refuses the fetch, the install and the upgrade with
+  ``plugin `aws` needs Scarab 0.27.0 or later; this server is 0.26.0``, before it reads the fields
+  it does not know. The review shows the version. Approved manifests keep their SHA-256. 0.25.0 and
+  older do not know the field and refuse a manifest that has it as an unknown field. See
+  [Say which Scarab a plugin needs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#say-which-scarab-a-plugin-needs).
 
 ### Enhancement
 
@@ -202,6 +207,14 @@ upgrade:
   200), the server's log has its reason, cut to 300 characters. The reason is left out when the
   cloud had already answered the plugin with success, or when the text holds something that looks
   like a key.
+- A plugin installation this server cannot read, because a newer Scarab stored it, no longer empties
+  its org's plugin list or stops the plugin runtime for every org. It is listed as `unreadable` with
+  the version it needs or the parse error, and an org admin can kill or uninstall it. Nothing acts
+  for it: its Steps get no credential and their launch is tried again, and its gates keep waiting.
+  The plugin runtime leaves its Deployment, token and storage as they are. In
+  `GET /v1/orgs/{org}/plugins` such an installation has `manifest: null` and the reason in
+  `unreadable`. This holds for a rollback to 0.26.0 or later; 0.25.0 and older still stop. See
+  [A plugin the server cannot read](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-plugin-the-server-cannot-read).
 - A Step whose inputs hold more than 200,000 distinct files no longer makes the Data Depot walk
   them again for each file it fetches. The limit is now 2,097,152.
 - The credential refresher reads the spec of a running Step without cloud identities once per

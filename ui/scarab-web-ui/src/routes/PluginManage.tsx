@@ -37,6 +37,10 @@
 // other than the last after a removal. Adding the first storage, setting the
 // last one again and removing it do not.
 //
+// An installation the server cannot read (a newer Scarab stored it) shows
+// what the server does know, why it cannot read it, Kill and Uninstall:
+// everything else needs its manifest.
+//
 // "Upgrade" reads a new manifest (by default the recorded source's file at a
 // new commit), shows what it adds, removes, changes and keeps against the
 // installed one, and applies it with a new image. The installation keeps its
@@ -55,6 +59,7 @@ import {
   fetchPluginUpgrade,
   getPluginBrokerJournal,
   getPluginInstallation,
+  isReadable,
   killPlugin,
   listPluginConnections,
   listPluginLinks,
@@ -69,6 +74,7 @@ import {
   type PluginConnection,
   type PluginInstallation,
   type PluginLink,
+  type ReadablePluginInstallation,
 } from "../api/client";
 import {
   appendJournalPage,
@@ -187,16 +193,25 @@ function Manage(props: { org: string; id: string }) {
             }
           >
             {(p) => (
-              <Installation
-                org={props.org}
-                plugin={p()}
-                onDone={done}
-                onError={(m) => {
-                  setNotice(null);
-                  setError(m);
-                }}
-                onUninstalled={() => nav(back())}
-              />
+              <Show
+                when={readable(p())}
+                fallback={
+                  <Unreadable org={props.org} plugin={p()} onDone={done} onUninstalled={() => nav(back())} />
+                }
+              >
+                {(r) => (
+                  <Installation
+                    org={props.org}
+                    plugin={r()}
+                    onDone={done}
+                    onError={(m) => {
+                      setNotice(null);
+                      setError(m);
+                    }}
+                    onUninstalled={() => nav(back())}
+                  />
+                )}
+              </Show>
             )}
           </Show>
         </Show>
@@ -205,9 +220,160 @@ function Manage(props: { org: string; id: string }) {
   );
 }
 
-function Installation(props: {
+const readable = (p: PluginInstallation) => (isReadable(p) ? p : null);
+
+/** An installation the server cannot read: why, what it is, Kill and
+ *  Uninstall. */
+function Unreadable(props: {
   org: string;
   plugin: PluginInstallation;
+  onDone: (msg: string | null) => Promise<unknown>;
+  onUninstalled: () => void;
+}) {
+  const p = () => props.plugin;
+  const killed = () => p().state === "killed";
+  return (
+    <>
+      <Show when={!killed()}>
+        <div class="run-toolbar">
+          <KillButton
+            org={props.org}
+            name={p().name}
+            purpose="Nothing is uninstalled: Enable brings it back once a server can read it."
+            onKilled={() => props.onDone(`${p().name} is killed.`)}
+          />
+        </div>
+      </Show>
+      <Section title="Installation" aside={<Chips chips={pluginChips(p())} />}>
+        <p class="kv-note kv-lead">
+          Nothing acts for this plugin on this server: Steps get no credential from it and its gates keep waiting.
+          What is running of it is left as it is. Upgrade Scarab, or uninstall the plugin.
+        </p>
+        <dl class="kv">
+          <dt>Why</dt>
+          <dd class="plg-warn">{p().unreadable?.reason}</dd>
+          <Show when={p().unreadable?.minimum_scarab_version}>
+            {(version) => (
+              <>
+                <dt>Minimum Scarab</dt>
+                <dd class="m">{version()}</dd>
+              </>
+            )}
+          </Show>
+          <dt>Error</dt>
+          <dd class="m">{p().unreadable?.detail}</dd>
+          <dt>Name</dt>
+          <dd class="m">{p().name}</dd>
+          <dt>Plugin</dt>
+          <dd class="m">{p().plugin}</dd>
+          <dt>Image</dt>
+          <dd class="m">{p().image}</dd>
+          <dt>Manifest SHA-256</dt>
+          <dd class="m">{p().manifest_sha256}</dd>
+          <dt>Source</dt>
+          <dd class="m" classList={{ subtle: !p().source }}>
+            {sourceLabel(p())}
+          </dd>
+          <dt>Approved</dt>
+          <dd title={absTime(p().approved_at)}>
+            by <span class="mono">{p().approved_by}</span> · {relTime(p().approved_at)}
+          </dd>
+          <Show when={killed() && p().killed_at}>
+            <dt>Killed</dt>
+            <dd class="plg-killed" title={absTime(p().killed_at!)}>
+              by {p().killed_by ?? "?"} · {relTime(p().killed_at!)}
+            </dd>
+          </Show>
+        </dl>
+      </Section>
+      <UninstallSection
+        org={props.org}
+        name={p().name}
+        deletes="Its connections and their credentials are deleted. "
+        onUninstalled={props.onUninstalled}
+      />
+    </>
+  );
+}
+
+/** The kill switch and its confirm. `purpose` says how it comes back. */
+function KillButton(props: { org: string; name: string; purpose: string; onKilled: () => void }) {
+  const [killing, setKilling] = createSignal(false);
+  return (
+    <>
+      <button class="btn btn-danger btn-sm" onClick={() => setKilling(true)}>
+        <Icon icon="ban" size={14} /> Kill
+      </button>
+      <Show when={killing()}>
+        <ConfirmAction
+          eyebrow={`${props.org} · plugins`}
+          title={`Kill ${props.name}?`}
+          purpose={props.purpose}
+          confirmLabel="Kill plugin"
+          busyLabel="Killing plugin…"
+          danger
+          onConfirm={async () => {
+            await killPlugin(props.org, props.name);
+            props.onKilled();
+          }}
+          onClose={() => setKilling(false)}
+        >
+          <p>
+            This revokes it at once: from the next request on, its broker calls are refused, even
+            with a token that has not expired.
+          </p>
+        </ConfirmAction>
+      </Show>
+    </>
+  );
+}
+
+/** The uninstall section and its confirm, which asks for the name.
+ *  `deletes` says which connections go with it; empty when none do. */
+function UninstallSection(props: { org: string; name: string; deletes: string; onUninstalled: () => void }) {
+  const [uninstalling, setUninstalling] = createSignal(false);
+  return (
+    <>
+      <Section
+        title="Uninstall"
+        danger
+        foot={
+          <button class="btn btn-danger btn-sm" onClick={() => setUninstalling(true)}>
+            Uninstall plugin
+          </button>
+        }
+      >
+        <p class="kv-note kv-lead">
+          The name {props.name} is retired: it can never be installed again in this org.
+        </p>
+      </Section>
+      <Show when={uninstalling()}>
+        <ConfirmDestructive
+          eyebrow={`${props.org} · plugins`}
+          title={`Uninstall ${props.name}?`}
+          purpose="Its Pod stops."
+          name={props.name}
+          confirmLabel="Uninstall plugin"
+          busyLabel="Uninstalling plugin…"
+          onConfirm={async () => {
+            await uninstallPlugin(props.org, props.name);
+            props.onUninstalled();
+          }}
+          onClose={() => setUninstalling(false)}
+        >
+          <UninstallWaits org={props.org} name={props.name} />
+          <p>
+            {props.deletes}The name {props.name} is retired: it can never be installed again in this org.
+          </p>
+        </ConfirmDestructive>
+      </Show>
+    </>
+  );
+}
+
+function Installation(props: {
+  org: string;
+  plugin: ReadablePluginInstallation;
   onDone: (msg: string | null) => Promise<unknown>;
   onError: (msg: string) => void;
   onUninstalled: () => void;
@@ -215,9 +381,7 @@ function Installation(props: {
   const p = () => props.plugin;
   const killed = () => p().state === "killed";
   const runtime = () => runtimeBadge(p().runtime_status);
-  const [killing, setKilling] = createSignal(false);
   const [upgrading, setUpgrading] = createSignal(false);
-  const [uninstalling, setUninstalling] = createSignal(false);
   const configKeys = () => [...new Set([...p().manifest.config_keys, ...Object.keys(p().config)])];
   // The connections, read once for both the Connections section and the
   // Links forms that start from a connection's base URL; a bind or unbind
@@ -263,9 +427,12 @@ function Installation(props: {
         <Show
           when={killed()}
           fallback={
-            <button class="btn btn-danger btn-sm" onClick={() => setKilling(true)}>
-              <Icon icon="ban" size={14} /> Kill
-            </button>
+            <KillButton
+              org={props.org}
+              name={p().name}
+              purpose="Nothing is uninstalled: Enable brings it back."
+              onKilled={() => props.onDone(`${p().name} is killed.`)}
+            />
           }
         >
           <BusyButton
@@ -306,6 +473,14 @@ function Installation(props: {
           <dd class={p().manifest.image ? "m" : "plg-warn"}>
             {p().manifest.image ?? "The manifest does not name its image."}
           </dd>
+          <Show when={p().manifest.minimum_scarab_version}>
+            {(version) => (
+              <>
+                <dt>Minimum Scarab</dt>
+                <dd class="m">{version()}</dd>
+              </>
+            )}
+          </Show>
           <dt>Approved</dt>
           <dd title={absTime(p().approved_at)}>
             by <span class="mono">{p().approved_by}</span> · {relTime(p().approved_at)}
@@ -428,17 +603,18 @@ function Installation(props: {
         </Section>
       </div>
 
-      <Section
-        title="Uninstall"
-        danger
-        foot={
-          <button class="btn btn-danger btn-sm" onClick={() => setUninstalling(true)}>
-            Uninstall plugin
-          </button>
+      <UninstallSection
+        org={props.org}
+        name={p().name}
+        deletes={
+          connectionCount() === 0
+            ? ""
+            : connectionCount() === 1
+              ? "Its connection and its credential are deleted. "
+              : `Its ${connectionCount()} connections and their credentials are deleted. `
         }
-      >
-        <p class="kv-note kv-lead">The name {p().name} is retired: it can never be installed again in this org.</p>
-      </Section>
+        onUninstalled={props.onUninstalled}
+      />
 
       <Show when={upgrading()}>
         <UpgradeDialog
@@ -452,50 +628,6 @@ function Installation(props: {
             props.onDone(`${u.name} is upgraded to ${shortDigest(u.image)}.`);
           }}
         />
-      </Show>
-      <Show when={killing()}>
-        <ConfirmAction
-          eyebrow={`${props.org} · plugins`}
-          title={`Kill ${p().name}?`}
-          purpose="Nothing is uninstalled: Enable brings it back."
-          confirmLabel="Kill plugin"
-          busyLabel="Killing plugin…"
-          danger
-          onConfirm={async () => {
-            await killPlugin(props.org, p().name);
-            props.onDone(`${p().name} is killed.`);
-          }}
-          onClose={() => setKilling(false)}
-        >
-          <p>
-            This revokes it at once: from the next request on, its broker calls are refused, even
-            with a token that has not expired.
-          </p>
-        </ConfirmAction>
-      </Show>
-      <Show when={uninstalling()}>
-        <ConfirmDestructive
-          eyebrow={`${props.org} · plugins`}
-          title={`Uninstall ${p().name}?`}
-          purpose="Its Pod stops."
-          name={p().name}
-          confirmLabel="Uninstall plugin"
-          busyLabel="Uninstalling plugin…"
-          onConfirm={async () => {
-            await uninstallPlugin(props.org, p().name);
-            props.onUninstalled();
-          }}
-          onClose={() => setUninstalling(false)}
-        >
-          <UninstallWaits org={props.org} name={p().name} />
-          <p>
-            <Show when={connectionCount() > 0}>
-              Its {connectionCount() === 1 ? "connection and its credential are" : `${connectionCount()} connections and their credentials are`}{" "}
-              deleted.{" "}
-            </Show>
-            The name {p().name} is retired: it can never be installed again in this org.
-          </p>
-        </ConfirmDestructive>
       </Show>
     </>
   );
@@ -1125,7 +1257,7 @@ function LinkRow(props: {
  *  when the upgrade is sent. */
 function UpgradeDialog(props: {
   org: string;
-  plugin: PluginInstallation;
+  plugin: ReadablePluginInstallation;
   /** The installation's connections and link slots, as the page read them:
    *  what is bound or set there is what an upgrade can delete. */
   connections: Resource<PluginConnection[] | undefined>;

@@ -44,6 +44,7 @@ fn plugin_installation() -> scarab_plugin::PluginInstallation {
             extensions: Vec::new(),
             ui: Vec::new(),
             links: Default::default(),
+            minimum_scarab_version: None,
         },
         manifest_sha256: "0".repeat(64),
         source: None,

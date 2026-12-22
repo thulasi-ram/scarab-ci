@@ -217,6 +217,7 @@ fn installed(name: &str, content: &str) -> Libraries {
             },
         )]),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     }
 }
 

@@ -69,8 +69,8 @@ use scarab_engine::Clock;
 use scarab_engine::MIN_DOCUMENT_STRING_BYTES;
 use scarab_plugin::{
     InstallationState, PluginConnectionAuthScheme, PluginInstallation, PluginStore,
-    StepCredentialAnswer, StepCredentialIdentity, StepCredentialRefusal, StepCredentialRequest,
-    STEP_CREDENTIAL_PATH,
+    PluginStoreError, StepCredentialAnswer, StepCredentialIdentity, StepCredentialRefusal,
+    StepCredentialRequest, STEP_CREDENTIAL_PATH,
 };
 
 use crate::base::text::{holds_opaque_run, is_invisible};
@@ -107,33 +107,64 @@ pub(crate) struct ServingPlugin {
     pub exchange_base_url: String,
 }
 
+/// Why an installation serves no `certificate` identity now, for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotServing {
+    /// It is not installed, or an admin's or the plugin runtime's decision
+    /// withholds it ([`Withheld`]): the Step gets no credential.
+    Withheld(String),
+    /// This server cannot read it. That is no decision about the plugin, and
+    /// another server may read it: a launch or a refresh is tried again.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for NotServing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Withheld(why) | Self::Unreadable(why)) = self;
+        f.write_str(why)
+    }
+}
+
 /// The installation of `org` named `plugin` when it serves `certificate`
 /// identities now (`Ok(Ok)`), or why not (`Ok(Err)`, naming the plugin):
-/// installed, and nothing [`withheld`] names. A store failure is the outer
-/// `Err`. Run creation and every launch and refresh ask it.
+/// installed, readable, and nothing [`withheld`] names. One this server
+/// cannot read is still withheld once an org admin killed it. A store
+/// failure is the outer `Err`. Run creation and every launch and refresh
+/// ask it.
 pub(crate) async fn serving(
     plugins: &dyn PluginStore,
     org: &str,
     plugin: &str,
-) -> Result<Result<ServingPlugin, String>, String> {
-    let store_err = |e: scarab_plugin::PluginStoreError| format!("plugin store: {e}");
-    let Some(installation) = plugins.installation(org, plugin).await.map_err(store_err)? else {
-        return Ok(Err(format!(
-            "plugin `{plugin}` is not installed in the org"
-        )));
+) -> Result<Result<ServingPlugin, NotServing>, String> {
+    let withheld = |why: Withheld| Ok(Err(NotServing::Withheld(why.message(plugin))));
+    let installation = match plugins.installation(org, plugin).await {
+        Ok(Some(installation)) => installation,
+        Ok(None) => {
+            return Ok(Err(NotServing::Withheld(format!(
+                "plugin `{plugin}` is not installed in the org"
+            ))))
+        }
+        Err(PluginStoreError::Unreadable(u)) if u.state == Some(InstallationState::Killed) => {
+            return withheld(Withheld::Killed)
+        }
+        Err(e) => return not_serving(e),
     };
-    Ok(
-        match exchange_binding(plugins, &installation)
-            .await
-            .map_err(store_err)?
-        {
-            Ok(exchange_base_url) => Ok(ServingPlugin {
-                installation,
-                exchange_base_url,
-            }),
-            Err(why) => Err(why.message(plugin)),
-        },
-    )
+    match exchange_binding(plugins, &installation).await {
+        Ok(Ok(exchange_base_url)) => Ok(Ok(ServingPlugin {
+            installation,
+            exchange_base_url,
+        })),
+        Ok(Err(why)) => withheld(why),
+        Err(e) => not_serving(e),
+    }
+}
+
+/// `e` as a reason of the one installation it is about, or a store failure.
+fn not_serving(e: PluginStoreError) -> Result<Result<ServingPlugin, NotServing>, String> {
+    match e.unreadable() {
+        Some(why) => Ok(Err(NotServing::Unreadable(why))),
+        None => Err(format!("plugin store: {e}")),
+    }
 }
 
 /// Why an installed plugin serves no `certificate` identity now.
@@ -188,7 +219,7 @@ impl Withheld {
 pub(crate) async fn withheld(
     plugins: &dyn PluginStore,
     installation: &PluginInstallation,
-) -> Result<Option<Withheld>, scarab_plugin::PluginStoreError> {
+) -> Result<Option<Withheld>, PluginStoreError> {
     Ok(exchange_binding(plugins, installation).await?.err())
 }
 
@@ -204,7 +235,7 @@ pub(crate) async fn withheld(
 async fn exchange_binding(
     plugins: &dyn PluginStore,
     installation: &PluginInstallation,
-) -> Result<Result<String, Withheld>, scarab_plugin::PluginStoreError> {
+) -> Result<Result<String, Withheld>, PluginStoreError> {
     if installation.state == InstallationState::Killed {
         return Ok(Err(Withheld::Killed));
     }
@@ -420,7 +451,7 @@ impl StepCredentialExchanger {
         &self,
         org: &str,
         plugin: &str,
-    ) -> Result<Result<ServingPlugin, String>, String> {
+    ) -> Result<Result<ServingPlugin, NotServing>, String> {
         serving(self.plugins.as_ref(), org, plugin).await
     }
 

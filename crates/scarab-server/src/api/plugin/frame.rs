@@ -529,6 +529,12 @@ async fn serves_static_files(st: &PluginState, installation_id: &str) -> Result<
         Ok(Some(i)) if !i.manifest.ui.is_empty() => i,
         Ok(Some(_)) => return Err(no_static_file(installation_id, "the plugin has no pages")),
         Ok(None) => return Err(static_not_found()),
+        Err(e) if e.unreadable().is_some() => {
+            return Err(no_static_file(
+                installation_id,
+                "this server cannot read the installation",
+            ))
+        }
         Err(e) => return Err(plugin_store_api_error(e).into_response()),
     };
     let shows_anywhere = UiExtensionPoint::ALL

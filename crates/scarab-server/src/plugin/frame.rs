@@ -737,7 +737,8 @@ pub(crate) async fn run_plugin_frames(
         .await
         .map_err(|e| e.to_string())?;
     let mut frames = Vec::new();
-    for installation in &installations {
+    // One this server cannot read shows no frame.
+    for installation in &installations.readable {
         let released = gates.released_by(&installation.name);
         for point in UiExtensionPoint::ALL {
             let Ok(page) = installation.ui_page(point) else {

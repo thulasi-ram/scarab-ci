@@ -86,10 +86,14 @@ export function pickablePlugins(installs: readonly CloudIdentityPlugin[], curren
   );
 }
 
+/** The server's words as a sentence. */
+const sentence = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
+
 /** The plugin picked, once its settings are known: the form may send them
  *  only then, so an edit never sends empty settings by accident. Not known
  *  while the plugins load or failed to (`installs` undefined), with none
- *  picked, or for a plugin the org no longer has (`why` says so). A plugin
+ *  picked, for a plugin the org no longer has, or for one the server cannot
+ *  read (`why` says so). A plugin
  *  that cannot serve now is known, with a `warning`: the server takes an
  *  identity that names it. */
 export function pickedPlugin(
@@ -104,8 +108,12 @@ export function pickedPlugin(
       why: `Plugin ${name} is not installed in the org, or was not approved to provide step credentials, so its settings are unknown. Pick another plugin.`,
     };
   }
-  const warning =
-    plugin.state === "killed"
+  if (plugin.reason && plugin.settings.length === 0) {
+    return { known: false, why: `${sentence(plugin.reason)} Its settings are unknown here.` };
+  }
+  const warning = plugin.reason
+    ? `${sentence(plugin.reason)} Steps get no credential from it.`
+    : plugin.state === "killed"
       ? `Plugin ${name} is killed: Steps get no credential from it until an org admin enables it.`
       : plugin.state === "held"
         ? `The plugin runtime holds plugin ${name}: Steps get no credential from it until it runs again.`
@@ -131,6 +139,8 @@ export function pluginStateLabel(state: CloudIdentityPlugin["state"]): string {
       return "connection not bound as passthrough";
     case "connection_host_changed":
       return "connection must be bound again";
+    case "unreadable":
+      return "cannot be read";
   }
 }
 

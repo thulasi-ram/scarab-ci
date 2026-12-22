@@ -18,7 +18,9 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use scarab_engine::PendingGateWait;
-use scarab_plugin::{chosen_connection, chosen_connections, PluginInstallation};
+use scarab_plugin::{
+    chosen_connection, chosen_connections, PluginInstallation, PluginManifest, PluginPrincipal,
+};
 
 use crate::base::error::ApiError;
 use crate::plugin::state::PluginState;
@@ -48,7 +50,8 @@ pub struct PluginOpenWaitDto {
     /// When the wait opened (Unix ms).
     pub waiting_since: i64,
     /// The chosen connection of each slot the installation's manifest
-    /// declares; `default` where the step named none.
+    /// declares; `default` where the step named none. Of an installation
+    /// this server cannot read, the choices stored with the wait.
     pub connections: BTreeMap<String, String>,
 }
 
@@ -72,35 +75,40 @@ impl OpenWait {
         chosen_connection(self.0.connections.as_ref(), slot) == connection
     }
 
-    pub(super) fn dto(&self, installation: &PluginInstallation) -> PluginOpenWaitDto {
+    /// With `manifest` `None` (this server cannot read the installation),
+    /// `connections` holds only the choices stored with the wait.
+    pub(super) fn dto(&self, manifest: Option<&PluginManifest>) -> PluginOpenWaitDto {
+        let stored = self.0.connections.as_ref();
         PluginOpenWaitDto {
             run_id: self.0.run.0.clone(),
             project: self.0.project.clone(),
             step: self.0.step.0.clone(),
             waiting_since: self.0.started_at.0,
-            connections: chosen_connections(&installation.manifest, self.0.connections.as_ref()),
+            connections: match manifest {
+                Some(manifest) => chosen_connections(manifest, stored),
+                None => stored.cloned().unwrap_or_default(),
+            },
         }
     }
 }
 
-/// The open waits of `installation`'s gates that `keep` keeps, by Run,
-/// step and attempt, read page by page until `max` are kept or none are
-/// left; and whether more were kept than returned. Only waits of Runs in
-/// the installation's org: the releaser `plugin:<name>` is the same in
-/// every org.
+/// The open waits of the gates of installation `name` of `org` that `keep`
+/// keeps, by Run, step and attempt, read page by page until `max` are kept
+/// or none are left; and whether more were kept than returned. Only waits of
+/// Runs in `org`: the releaser `plugin:<name>` is the same in every org.
 pub(super) async fn open_waits(
     st: &PluginState,
-    installation: &PluginInstallation,
+    (org, name): (&str, &str),
     max: usize,
     keep: impl Fn(&OpenWait) -> bool,
 ) -> Result<(Vec<OpenWait>, bool), ApiError> {
-    let releaser = installation.principal().subject().to_string();
+    let releaser = PluginPrincipal::of(name).subject().to_string();
     let mut kept = Vec::new();
     let mut after = None;
     loop {
         let page = st
             .db
-            .pending_plugin_gates(&installation.org, &releaser, after.as_ref(), WAITS_PAGE)
+            .pending_plugin_gates(org, &releaser, after.as_ref(), WAITS_PAGE)
             .await
             .map_err(ApiError::Db)?;
         let last = page.len() < WAITS_PAGE as usize;
@@ -127,8 +135,13 @@ pub(super) async fn refuse_if_chosen(
     slot: &str,
     connection: &str,
 ) -> Result<(), ApiError> {
-    let (waits, more) =
-        open_waits(st, installation, usize::MAX, |w| w.chose(slot, connection)).await?;
+    let (waits, more) = open_waits(
+        st,
+        (&installation.org, &installation.name),
+        usize::MAX,
+        |w| w.chose(slot, connection),
+    )
+    .await?;
     if waits.is_empty() {
         return Ok(());
     }
@@ -176,14 +189,17 @@ pub(crate) async fn list_plugin_open_waits(
 ) -> Result<Json<PluginOpenWaitsDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
     let installation = store(&st)?
-        .installation(&org, &name)
+        .stored_installation(&org, &name)
         .await
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
     let (waits, truncated) =
-        open_waits(&st, &installation, MAX_OPEN_WAITS_LISTED, |_| true).await?;
+        open_waits(&st, (&org, &name), MAX_OPEN_WAITS_LISTED, |_| true).await?;
     Ok(Json(PluginOpenWaitsDto {
-        waits: waits.iter().map(|w| w.dto(&installation)).collect(),
+        waits: waits
+            .iter()
+            .map(|w| w.dto(installation.manifest()))
+            .collect(),
         truncated,
     }))
 }

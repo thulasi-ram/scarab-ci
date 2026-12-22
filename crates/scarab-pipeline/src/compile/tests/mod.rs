@@ -209,6 +209,7 @@ fn with_build_library() -> Libraries {
         files: BTreeMap::new(),
         installed: installed(&[("scarab-ci::image::build", BUILD_SOURCE, BUILD_LIBRARY)]),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     }
 }
 
@@ -249,5 +250,6 @@ fn with_clone() -> Libraries {
             CLONE_LIBRARY,
         )]),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     }
 }

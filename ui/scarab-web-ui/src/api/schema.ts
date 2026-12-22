@@ -4228,7 +4228,15 @@ export interface components {
             name: string;
             /** @description The plugin's own name, from its manifest. */
             plugin: string;
-            /** @description The settings an identity that names it holds, by name. */
+            /**
+             * @description Why this server cannot read it, naming the version it needs when its
+             *     manifest says one.
+             */
+            reason?: string | null;
+            /**
+             * @description The settings an identity that names it holds, by name. Empty for one
+             *     this server cannot read.
+             */
             settings: components["schemas"]["CloudIdentityPluginSettingDto"][];
             state: components["schemas"]["CloudIdentityPluginStateDto"];
         };
@@ -4246,7 +4254,7 @@ export interface components {
          * @description Whether a plugin installation can serve a credential now.
          * @enum {string}
          */
-        CloudIdentityPluginStateDto: "serving" | "killed" | "held" | "connection_not_passthrough" | "connection_host_changed";
+        CloudIdentityPluginStateDto: "serving" | "killed" | "held" | "connection_not_passthrough" | "connection_host_changed" | "unreadable";
         /**
          * @description What a cloud is configured with once to trust this install's cloud
          *     identity credentials. Public material only: no key.
@@ -5762,7 +5770,7 @@ export interface components {
          * @description Whether an installation's broker calls are accepted.
          * @enum {string}
          */
-        InstallationStateDto: "enabled" | "killed";
+        InstallationStateDto: "enabled" | "killed" | "unknown";
         /** @description An installation of the plugin a fetch read. */
         InstalledPluginManifestDto: {
             image: string;
@@ -6008,6 +6016,11 @@ export interface components {
              *     bindings are kept.
              */
             links_changed: components["schemas"]["LinkSlotChangeDto"][];
+            /**
+             * @description The oldest Scarab the manifest names. Another one asks for no
+             *     step-up.
+             */
+            minimum_scarab_version: components["schemas"]["ManifestDiffGroupDto"];
             /**
              * @description Names of the connection slots that declare `multiple`: may hold
              *     several named connections. An added one asks for a step-up.
@@ -7005,7 +7018,11 @@ export interface components {
             killed_at?: number | null;
             killed_by?: string | null;
             outputs: components["schemas"]["GateOutputDto"][];
-            /** @description `enabled` or `killed`; absent when the installation is gone. */
+            /**
+             * @description `enabled`, `killed`, or `unreadable` when this server cannot read the
+             *     installation (a newer Scarab stored it), so its answer is not taken
+             *     here; absent when the installation is gone.
+             */
             plugin_state?: string | null;
             /** @description The Principal that may release it: `plugin:<installation>`. */
             releaser: string;
@@ -7023,6 +7040,7 @@ export interface components {
              */
             approved_at: number;
             approved_by: string;
+            /** @description Empty when the installation is `unreadable`. */
             config: {
                 [key: string]: string;
             };
@@ -7036,7 +7054,7 @@ export interface components {
             killed_at?: number | null;
             killed_by?: string | null;
             last_storage?: null | components["schemas"]["PluginStorageDto"];
-            manifest: components["schemas"]["PluginManifestDto"];
+            manifest?: null | components["schemas"]["PluginManifestDto"];
             manifest_sha256: string;
             /** @description Unique in the org and never reused. */
             name: string;
@@ -7065,6 +7083,7 @@ export interface components {
             source_connection?: string | null;
             state: components["schemas"]["InstallationStateDto"];
             storage?: null | components["schemas"]["PluginStorageDto"];
+            unreadable?: null | components["schemas"]["UnreadablePluginDto"];
         };
         /** @description A link slot's base URL, and who bound it when. */
         PluginLinkBindingDto: {
@@ -7153,6 +7172,11 @@ export interface components {
              *     without `contribute_ui`.
              */
             links: components["schemas"]["LinkSlotDto"][];
+            /**
+             * @description The oldest Scarab the plugin says it works with, `X.Y.Z`; absent when
+             *     it says none. A server below it refuses the manifest.
+             */
+            minimum_scarab_version?: string | null;
             plugin: string;
             /**
              * @description What it declares to serve `certificate` cloud identities, one line
@@ -7185,7 +7209,8 @@ export interface components {
         PluginOpenWaitDto: {
             /**
              * @description The chosen connection of each slot the installation's manifest
-             *     declares; `default` where the step named none.
+             *     declares; `default` where the step named none. Of an installation
+             *     this server cannot read, the choices stored with the wait.
              */
             connections: {
                 [key: string]: string;
@@ -8567,7 +8592,7 @@ export interface components {
          * @description What the plugin runtime last observed of the workload.
          * @enum {string}
          */
-        RuntimeStatusDto: "pending" | "probing" | "running" | "probe_failed" | "error" | "stopped";
+        RuntimeStatusDto: "pending" | "probing" | "running" | "probe_failed" | "error" | "stopped" | "unknown";
         /** @description One schedule, with its Pipeline's last fire. */
         ScheduleDto: {
             last_fire?: null | components["schemas"]["ScheduleFireDto"];
@@ -9376,6 +9401,21 @@ export interface components {
         /** @description A connection of the org that could not list its repositories, and why. */
         UnlistedConnectionDto: {
             connection_id: string;
+            reason: string;
+        };
+        /** @description Why this server cannot read an installation. */
+        UnreadablePluginDto: {
+            /** @description What could not be read, and the error. */
+            detail: string;
+            /**
+             * @description The oldest Scarab its manifest says it needs; absent when it says
+             *     none.
+             */
+            minimum_scarab_version?: string | null;
+            /**
+             * @description In one sentence, naming the version it needs when its manifest says
+             *     one.
+             */
             reason: string;
         };
         /**
@@ -14779,6 +14819,13 @@ export interface operations {
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description this server cannot read the installation, so it cannot check it */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

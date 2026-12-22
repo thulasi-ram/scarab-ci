@@ -12,6 +12,15 @@ import { api, errorText } from "./http";
 
 /** An org's approval to run one pinned digest of a plugin. */
 export type PluginInstallation = components["schemas"]["PluginInstallationDto"];
+
+/** One the server can read, with the manifest it was approved with. */
+export type ReadablePluginInstallation = PluginInstallation & {
+  manifest: components["schemas"]["PluginManifestDto"];
+};
+
+export function isReadable(p: PluginInstallation): p is ReadablePluginInstallation {
+  return p.manifest != null;
+}
 /** What a plugin asks for: what an install approves with the image digest. */
 export type PluginManifest = components["schemas"]["PluginManifestDto"];
 /** A manifest read for review (`POST …/plugin-fetch`); nothing is stored. */

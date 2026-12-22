@@ -194,6 +194,8 @@ export type ManifestReview = {
   stepCredentialPluginChosen: string[];
   /** `trusted_service` when it registers an endpoint, else `null`. */
   trustTier: string | null;
+  /** The oldest Scarab the manifest names; `null` when it names none. */
+  minimumScarabVersion: string | null;
   /** Each page it shows on the Run page: where, which file, how tall at
    *  first, and what that lets it do. */
   ui: { point: string; entry: string; height: number; line: string }[];
@@ -227,6 +229,7 @@ export function manifestReview(fetched: {
     trust_tier?: string | null;
     ui?: readonly { point: string; entry: string; height: number }[] | null;
     links?: readonly { name: string; description: string; prefill_from_connection?: string | null }[] | null;
+    minimum_scarab_version?: string | null;
   };
   manifest_sha256: string;
   installed: readonly { name: string; image: string; manifest_sha256: string }[];
@@ -251,6 +254,7 @@ export function manifestReview(fetched: {
     stepCredential: [...(m.step_credential ?? [])],
     stepCredentialPluginChosen: [...(m.step_credential_plugin_chosen ?? [])],
     trustTier: m.trust_tier ?? null,
+    minimumScarabVersion: m.minimum_scarab_version ?? null,
     ui: (m.ui ?? []).map((u) => ({ point: u.point, entry: u.entry, height: u.height, line: uiContributionLine(u.point) })),
     links: (m.links ?? []).map((l) => ({
       name: l.name,
@@ -427,6 +431,7 @@ const DIFF_GROUPS: [string, string][] = [
   ["links", "Links"],
   ["config_keys", "Config keys"],
   ["image", "Named image"],
+  ["minimum_scarab_version", "Minimum Scarab version"],
 ];
 
 /** How long a Run page already open may show a link slot's old base URL:
@@ -702,9 +707,16 @@ export function runtimeBadge(status: string): Badge {
 
 /** The state tags of one installation on the Plugins list: killed, or what
  *  the runtime last observed (a killed one is scaled to zero, so its runtime
- *  says nothing more). */
-export function pluginChips(p: { state: string; runtime_status: string }): Badge[] {
-  return p.state === "killed" ? [stateBadge(p.state)] : [runtimeBadge(p.runtime_status)];
+ *  says nothing more). One the server cannot read says so instead: what the
+ *  runtime recorded of it may be another server's. */
+export function pluginChips(p: {
+  state: string;
+  runtime_status: string;
+  unreadable?: { reason: string } | null;
+}): Badge[] {
+  const killed = p.state === "killed" ? [stateBadge(p.state)] : [];
+  if (p.unreadable) return [...killed, { label: "unreadable", tone: "danger", title: p.unreadable.reason }];
+  return killed.length > 0 ? killed : [runtimeBadge(p.runtime_status)];
 }
 
 /** The manage page of one installation in `org`, by its server-minted id. */

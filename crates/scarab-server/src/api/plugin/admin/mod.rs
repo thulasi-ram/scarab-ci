@@ -61,7 +61,7 @@ pub use dto::{
     PluginCapabilityDto, PluginConnectionDto, PluginInstallationDto, PluginManifestDto,
     PluginSlotConnectionDto, PluginStorageDto, PluginStorageRequest, PluginUiContributionDto,
     PutPluginConnectionRequest, RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto,
-    UpgradePluginRequest,
+    UnreadablePluginDto, UpgradePluginRequest,
 };
 
 use axum::extract::{Path, Query, State};
@@ -88,7 +88,8 @@ use crate::api::plugin::admin::connections::{
     delete_connection_credential, upgrade_connection_changes,
 };
 use crate::api::plugin::admin::dto::{
-    broker_journal_dto, installation_view, BROKER_JOURNAL_DEFAULT_LIMIT, BROKER_JOURNAL_MAX_LIMIT,
+    broker_journal_dto, installation_view, stored_view, unreadable_view,
+    BROKER_JOURNAL_DEFAULT_LIMIT, BROKER_JOURNAL_MAX_LIMIT,
 };
 
 /// Check a manifest's endpoint registrations against this server
@@ -150,16 +151,27 @@ async fn read_manifest(
     let src = LibrarySource::parse_manifest(source).map_err(ApiError::BadRequest)?;
     let content =
         crate::govern::libraries::read_source(&st.library_sources(), org, &src, connection).await?;
-    let manifest: PluginManifest = if src.path.ends_with(".json") {
+    let refused = |e: String| ApiError::BadRequest(format!("{src} cannot be installed: {e}"));
+    let json = src.path.ends_with(".json");
+    // The version it needs, before the rest: a manifest for a newer Scarab
+    // may hold a field this one does not know.
+    let raw: Option<serde_json::Value> = if json {
+        serde_json::from_str(&content).ok()
+    } else {
+        scarab_yaml::from_str(&content).ok()
+    };
+    if let Some(raw) = &raw {
+        PluginManifest::check_scarab_version(raw).map_err(|e| refused(e.to_string()))?;
+    }
+    // From the text, not from `raw`, which keeps the last of two equal keys.
+    let manifest: PluginManifest = if json {
         serde_json::from_str(&content).map_err(|e| e.to_string())
     } else {
         scarab_yaml::from_str(&content).map_err(|e| e.to_string())
     }
     .map_err(|e| ApiError::BadRequest(format!("{src} is not a plugin manifest: {e}")))?;
-    let manifest = AdmittedManifest::admit(manifest)
-        .map_err(|e| ApiError::BadRequest(format!("{src} cannot be installed: {e}")))?;
-    check_endpoint_operations(&manifest)
-        .map_err(|e| ApiError::BadRequest(format!("{src} cannot be installed: {e}")))?;
+    let manifest = AdmittedManifest::admit(manifest).map_err(|e| refused(e.to_string()))?;
+    check_endpoint_operations(&manifest).map_err(refused)?;
     Ok((src, content, manifest))
 }
 
@@ -190,18 +202,30 @@ pub(crate) async fn fetch_plugin_manifest(
     let store = store(&st)?;
     let (src, content, manifest) =
         read_manifest(&st, &org, &body.source, body.connection.as_deref()).await?;
-    let installed = store
+    let found = store
         .installations(&org)
         .await
-        .map_err(plugin_store_api_error)?
+        .map_err(plugin_store_api_error)?;
+    let readable = found
+        .readable
         .into_iter()
-        .filter(|i| i.plugin == manifest.plugin)
-        .map(|i| InstalledPluginManifestDto {
-            name: i.name,
-            image: i.image,
-            manifest_sha256: i.manifest_sha256,
-        })
+        .map(|i| (i.plugin, i.name, i.image, i.manifest_sha256));
+    let unreadable = found
+        .unreadable
+        .into_iter()
+        .map(|u| (u.plugin, u.name, u.image, u.manifest_sha256));
+    let mut installed: Vec<_> = readable
+        .chain(unreadable)
+        .filter(|(plugin, ..)| *plugin == manifest.plugin)
+        .map(
+            |(_, name, image, manifest_sha256)| InstalledPluginManifestDto {
+                name,
+                image,
+                manifest_sha256,
+            },
+        )
         .collect();
+    installed.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(FetchedPluginManifestDto {
         source: src.to_string(),
         content,
@@ -211,7 +235,9 @@ pub(crate) async fn fetch_plugin_manifest(
     }))
 }
 
-/// The org's PluginInstallations, by name. Administer on the Org.
+/// The org's PluginInstallations, by name. One this server cannot read (a
+/// newer Scarab stored it) is listed with `unreadable` and no manifest; it
+/// can be killed and uninstalled. Administer on the Org.
 #[utoipa::path(
     get,
     path = "/v1/orgs/{org}/plugins",
@@ -233,10 +259,14 @@ pub(crate) async fn list_plugins(
         .installations(&org)
         .await
         .map_err(plugin_store_api_error)?;
-    let mut out = Vec::with_capacity(installations.len());
-    for installation in &installations {
+    let mut out = Vec::with_capacity(installations.readable.len() + installations.unreadable.len());
+    for installation in &installations.readable {
         out.push(installation_view(&st, installation).await);
     }
+    for unreadable in &installations.unreadable {
+        out.push(unreadable_view(&st, unreadable).await);
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(out))
 }
 
@@ -375,11 +405,11 @@ pub(crate) async fn get_plugin(
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
     let installation = store(&st)?
-        .installation(&org, &name)
+        .stored_installation(&org, &name)
         .await
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(installation_view(&st, &installation).await))
+    Ok(Json(stored_view(&st, &installation).await))
 }
 
 /// One installation, by its server-minted id: what the settings page's URL
@@ -406,12 +436,12 @@ pub(crate) async fn get_plugin_by_id(
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
     let installation = store(&st)?
-        .installation_by_id(&id)
+        .stored_installation_by_id(&id)
         .await
         .map_err(plugin_store_api_error)?
-        .filter(|i| i.org == org)
+        .filter(|i| i.org() == org)
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(installation_view(&st, &installation).await))
+    Ok(Json(stored_view(&st, &installation).await))
 }
 
 /// Uninstall. Removes its connections (and their credentials), and retires
@@ -439,10 +469,10 @@ pub(crate) async fn uninstall_plugin(
     let now = st.clock.now().await.0;
     // Its id, for the delegated caller handles that go with it.
     let installation_id = store(&st)?
-        .installation(&org, &name)
+        .stored_installation(&org, &name)
         .await
         .map_err(plugin_store_api_error)?
-        .map(|i| i.id);
+        .map(|i| i.id().to_string());
     let removed = store(&st)?
         .uninstall(&org, &name, &by, now)
         .await
@@ -482,9 +512,9 @@ async fn set_state(
             by,
             "plugin installation killed (ADR-0072 §10)"
         );
-        delete_delegated_caller_handles(st, &installation.id, "killed").await;
+        delete_delegated_caller_handles(st, installation.id(), "killed").await;
     }
-    Ok(Json(installation_view(&st, &installation).await))
+    Ok(Json(stored_view(st, &installation).await))
 }
 
 /// The kill switch (ADR-0072 §10): from the next request on, nothing the
@@ -523,7 +553,8 @@ pub(crate) async fn kill_plugin(
     responses(
         (status = 200, body = PluginInstallationDto),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation, or plugins not configured")
+        (status = 404, description = "no such installation, or plugins not configured"),
+        (status = 503, description = "this server cannot read the installation, so it cannot check it")
     )
 )]
 pub(crate) async fn enable_plugin(
@@ -532,7 +563,8 @@ pub(crate) async fn enable_plugin(
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     // A `trusted_service` plugin is re-enabled only while its publisher is
-    // still listed (ADR-0086 §8).
+    // still listed (ADR-0086 §8). One this server cannot read is not
+    // re-enabled: what its manifest asks for cannot be checked.
     org_admin(&st, &headers, &org).await?;
     if let Some(current) = store(&st)?
         .installation(&org, &name)
@@ -680,11 +712,15 @@ pub(crate) async fn fetch_plugin_upgrade(
     let deleted = upgrade_connection_changes(&st, &current, &manifest).await?;
     // Not refused: the review names the waits left on a connection it
     // deletes (ADR 0097 §10).
-    let (open_waits, _) = waits::open_waits(&st, &current, waits::MAX_OPEN_WAITS_LISTED, |w| {
-        deleted.iter().any(|(slot, name)| w.chose(slot, name))
-    })
-    .await?;
-    let open_waits_on_deleted_connections = open_waits.iter().map(|w| w.dto(&current)).collect();
+    let (open_waits, _) =
+        waits::open_waits(&st, (&org, &name), waits::MAX_OPEN_WAITS_LISTED, |w| {
+            deleted.iter().any(|(slot, name)| w.chose(slot, name))
+        })
+        .await?;
+    let open_waits_on_deleted_connections = open_waits
+        .iter()
+        .map(|w| w.dto(Some(&current.manifest)))
+        .collect();
     let deleted_connections = deleted
         .into_iter()
         .map(|(slot, name)| format!("{slot}/{name}"))

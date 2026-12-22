@@ -133,6 +133,7 @@ export const fetchedPluginUpgrade = (
       config_keys: group([], [], [...argocdManifest.config_keys]),
       gates: group(wider ? ["wait-synced"] : [], [], ["wait-live"]),
       image: group([], [], [ARGOCD_REPO]),
+      minimum_scarab_version: group([], [], []),
       endpoint_operations: group([], [], []),
       ui: group([], [], ["step_panel"]),
       links: group([], [], ["argocd-ui", "dashboard"]),
@@ -573,11 +574,11 @@ export const brokerJournal: Record<string, BrokerJournalEntryDto[]> = (() => {
  *  no credential. */
 export function cloudIdentityPlugins() {
   const passthrough = (p: PluginInstallationDto) => {
-    const slot = p.manifest.connections.find((c) => c.auth_schemes.includes("none"))?.name;
+    const slot = p.manifest?.connections.find((c) => c.auth_schemes.includes("none"))?.name;
     return (pluginConnections[p.name] ?? []).some((c) => c.slot === slot && c.auth_scheme === "none");
   };
   return plugins
-    .filter((p) => p.manifest.capabilities.includes("provide_step_credentials"))
+    .filter((p) => p.manifest?.capabilities.includes("provide_step_credentials"))
     .map((p) => ({
       name: p.name,
       plugin: p.plugin,

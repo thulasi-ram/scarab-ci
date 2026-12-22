@@ -497,6 +497,14 @@ fn inline_level(
                 }
             },
             InvokeTarget::Plugin(target) => {
+                let installation = target.split('/').next().unwrap_or_default();
+                if let Some(why) = libs.unusable_plugins.get(installation) {
+                    diagnostics.push(format!(
+                        "step `{}`: `{written}` cannot be used: {why}",
+                        step.id
+                    ));
+                    continue;
+                }
                 let Some(def) = libs.plugin_gates.get(target) else {
                     diagnostics.push(format!(
                         "step `{}`: `{written}` is not a gate of a plugin installed in this org \
