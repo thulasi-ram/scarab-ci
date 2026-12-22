@@ -12,6 +12,7 @@ use scarab_storage_s3::pack::PackMemberKind;
 
 use crate::depot::workspaced::auth::{fence_claim, valid_address, Authenticated};
 use crate::depot::workspaced::fence_key;
+use crate::depot::workspaced::marks::run_marks;
 use crate::depot::workspaced::pack::pack_rows_error;
 use crate::depot::workspaced::{warm_blob_path, warm_has, warm_tree_path};
 use crate::depot::workspaced::{WorkspaceState, WsError, HAVE_MAX_HASHES};
@@ -61,9 +62,11 @@ pub struct HaveResponse {
 ///
 /// **A fenced caller is answered for its own Org only** (git-bug 0543d7c):
 /// a blob counts as durable when the caller's fence, its Run or its Org
-/// stored it ([`DurableFor`]), and every tree is reported not durable. A
-/// drain PUTs all its trees and asks about none, so any other answer about a
-/// tree would only tell a token's holder what other Orgs have stored.
+/// stored it ([`DurableFor`]), and as warm when it is durable for the caller
+/// or a drain of its Run or its Org PUT it here ([`run_marks`]).
+/// Every tree is reported missing. A drain PUTs all its trees and asks about
+/// none, so any other answer about a tree would only tell a token's holder
+/// what other Orgs have stored.
 ///
 /// A pack-index query failure is a **500, never a verdict**: answering
 /// "missing" off a blinked database would re-upload a workspace (waste, and
@@ -123,27 +126,58 @@ pub(super) async fn have(
         .await?
     };
 
-    // `warm_has`, not `metadata(..).is_err()`: a broken volume must not report
-    // every object as missing. That direction is not merely wasteful — the client
-    // would re-upload the entire workspace over a volume that cannot store it,
-    // and each PUT would then fail anyway, one round trip at a time.
-    let mut missing_blobs = Vec::new();
-    let mut missing_warm = Vec::new();
-    for (spelled, bare) in &blobs {
-        if !durable_blobs.contains(bare) {
-            missing_blobs.push(spelled.clone());
-        }
-        if !warm_has(&warm_blob_path(&state, bare)).await? {
-            missing_warm.push(spelled.clone());
-        }
-    }
-    let mut missing_trees = Vec::new();
-    for (spelled, bare) in &trees {
-        if !durable_trees.contains(bare) {
-            missing_trees.push(spelled.clone());
-        }
-        if !warm_has(&warm_tree_path(&state, bare)).await? {
-            missing_warm.push(spelled.clone());
+    let missing = |asked: &[(String, String)], present: &HashSet<String>| -> Vec<String> {
+        asked
+            .iter()
+            .filter(|(_, bare)| !present.contains(bare))
+            .map(|(spelled, _)| spelled.clone())
+            .collect()
+    };
+    let missing_blobs = missing(&blobs, &durable_blobs);
+    let missing_trees = missing(&trees, &durable_trees);
+
+    let mut missing_warm;
+    if let Some(fence) = fence {
+        let mut marks = run_marks(&state, &fence.run).await.reader();
+        let asked: Vec<_> = blobs
+            .into_iter()
+            .map(|(spelled, bare)| {
+                let durable = durable_blobs.contains(&bare);
+                (spelled, warm_blob_path(&state, &bare), durable)
+            })
+            .collect();
+        missing_warm = tokio::task::spawn_blocking(move || {
+            let mut missing = Vec::new();
+            for (spelled, path, durable) in asked {
+                match marks.stored_by_us(&path)? {
+                    Some(ours) if ours || durable => {}
+                    _ => missing.push(spelled),
+                }
+            }
+            Ok::<_, WsError>(missing)
+        })
+        .await
+        .map_err(|e| WsError::Backend(format!("reading warm files' marks: {e}")))??;
+        missing_warm.extend(trees.iter().map(|(spelled, _)| spelled.clone()));
+    } else {
+        missing_warm = Vec::new();
+        // `warm_has`, not `metadata(..).is_err()`: a broken volume must not
+        // report every object as missing. That direction is not merely
+        // wasteful — the client would re-upload the entire workspace over a
+        // volume that cannot store it, and each PUT would then fail anyway,
+        // one round trip at a time.
+        let paths = blobs
+            .iter()
+            .map(|(spelled, bare)| (spelled, warm_blob_path(&state, bare)))
+            .chain(
+                trees
+                    .iter()
+                    .map(|(spelled, bare)| (spelled, warm_tree_path(&state, bare))),
+            );
+        for (spelled, path) in paths {
+            if !warm_has(&path).await? {
+                missing_warm.push(spelled.clone());
+            }
         }
     }
     Ok(Json(HaveResponse {

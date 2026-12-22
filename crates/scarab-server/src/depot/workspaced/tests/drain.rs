@@ -403,10 +403,9 @@ async fn a_have_probe_never_appends_the_ledger() {
     let foreign = h.step_token("r0", "seed", "a1");
     let foreign_root = seed_fenced_snapshot(&h, &foreign).await;
 
-    // The probing fence asks /have about it. The ANSWER is the two-axis
-    // contract (ADR-0067 part 4): the tree is durable-missing (warm-only,
-    // no pack holds it) but not warm-missing — and neither axis is what
-    // this test pins. What it pins is that asking cost the prober nothing.
+    // The probing fence asks /have about it, and is told nothing about
+    // another Run's tree on either axis (git-bug 0543d7c). What this test
+    // pins besides is that asking cost the prober nothing.
     let prober = h.step_token("r1", "build", "a1");
     let (status, body) = h
         .call_as(
@@ -425,8 +424,8 @@ async fn a_have_probe_never_appends_the_ledger() {
     );
     assert_eq!(
         answer["missing_warm"],
-        serde_json::json!([]),
-        "and warm holds it, so the warm axis is empty: {body}"
+        serde_json::json!([foreign_root]),
+        "warm holds it, but a fence is not told so: {body}"
     );
 
     // … and gains nothing: the read is still refused, and the ledger file

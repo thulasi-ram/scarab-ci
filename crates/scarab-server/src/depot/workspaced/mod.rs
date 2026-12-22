@@ -22,8 +22,8 @@
 //!   (see [`Role::needs_durable_core`](crate::base::config::Role::needs_durable_core)),
 //!   so a Depot rolled ahead of it cannot half-migrate anything. The pool is
 //!   built **lazily**: a database outage must not stop a Step from reading its
-//!   inputs — content reads never touch Postgres; the fence-keyed routes fail
-//!   per-request instead;
+//!   inputs — a warm read never needs Postgres; the fence-keyed routes fail
+//!   per-request instead, and a Cache restore is a miss;
 //! - **decrypts nothing** — no `SecretProvider`, no KEK;
 //! - **serves its own router**, not the control-plane one. In particular it has
 //!   its own [`readyz`], because readiness here means *warm writable + cold
@@ -81,6 +81,14 @@
 //!   allowlist makes confidentiality a reachability check at the door
 //!   instead. Rollout-gated by `SCARAB_DEPOT_BLOB_AUTHZ` (`off|log|enforce`,
 //!   default `log` — identical computation, deny site differs);
+//! - **a Cache restore** (`.../flat` of a root that only the `cache_roots`
+//!   claim names) is a 404, so a miss, unless the Run's own Org stored
+//!   everything under the root ([`marks`], git-bug 0543d7c). Nothing checked a
+//!   Cache's children when it was saved, so a saved root could name another
+//!   Org's trees and blobs. The 404 is in force whatever
+//!   `SCARAB_DEPOT_BLOB_AUTHZ` says; such a root also grants no blob read,
+//!   which only `enforce` turns into a refusal;
+//! - **`/have`** answers a fenced token about its own Org's content only;
 //! - **writes** accept any valid token. Safe by construction: a
 //!   content-addressed write whose hash this service verified cannot overwrite
 //!   or corrupt anything. The worst case is disk consumption, which is the warm
@@ -119,6 +127,7 @@ mod blobs;
 mod drain;
 mod have;
 mod health;
+mod marks;
 mod pack;
 mod reclaim;
 mod trees;
@@ -154,6 +163,7 @@ use crate::depot::workspaced::blobs::{get_blob, head_blob, put_blob};
 use crate::depot::workspaced::drain::{get_drain, post_drain};
 use crate::depot::workspaced::have::have;
 use crate::depot::workspaced::health::{healthz, metrics, readyz};
+use crate::depot::workspaced::marks::{probe_marks, RunOrgs};
 use crate::depot::workspaced::pack::PackSession;
 use crate::depot::workspaced::reclaim::{pack_reclaim_pass, sweep_residue_once};
 use crate::depot::workspaced::trees::{get_flat, get_tree, put_tree};
@@ -162,11 +172,9 @@ use crate::depot::workspaced::warm::{reap_farm_residue, resolve_warm_budget, War
 /// How many hashes one `POST /v1/cas/have` may ask about. The client chunks;
 /// an uncapped batch is a trivially-mounted amplification.
 ///
-/// Booked honestly (ticket 52ef3aa F6): `/have` is an any-valid-token
-/// **existence oracle** — up to this many bits of "is this hash here" per
-/// request. Accepted, because knowing the 64-hex address is still required
-/// and no bytes move; fence-scoping `/have` (its only production caller is
-/// the drain) is a filed follow-up, not this build.
+/// `/have` says whether a known hash is stored, up to this many per request:
+/// to a Step's token for its own Org's content only (git-bug 0543d7c), to
+/// the control plane's browse token for everything.
 const HAVE_MAX_HASHES: usize = 10_000;
 
 /// Global byte cap on the blob-authz allowlist ([`BlobAllowlist`], ticket
@@ -497,6 +505,9 @@ struct WorkspaceState {
     /// ([`BLOB_PUT_BUDGET_BYTES`], [`blob_body::read_blob_body`]). Replica-local,
     /// like the memory it bounds.
     blob_put_budget: Arc<tokio::sync::Semaphore>,
+    /// The Orgs of the Runs heard from lately ([`marks`]). Replica-local: a
+    /// lost entry costs one read of the Run's row.
+    run_orgs: Arc<RunOrgs>,
 }
 
 /// Serve the workspace service. Called from the composition root **before** it
@@ -842,6 +853,7 @@ fn open_state(
     // carry (cba7165 A4). Here rather than in the loops, because this is the
     // one constructor — the binary and the tests boot the same way.
     reap_farm_residue(warm_dir);
+    probe_marks(warm_dir);
 
     let warm_cas: Arc<dyn Cas> = warm_store.clone();
     let cold_cas: Arc<dyn Cas> = cold.clone();
@@ -869,6 +881,7 @@ fn open_state(
         // through `set_mode`.
         blob_allow: Arc::new(BlobAllowlist::new(BlobAuthzMode::Log)),
         blob_put_budget: Arc::new(tokio::sync::Semaphore::new(BLOB_PUT_BUDGET_BYTES as usize)),
+        run_orgs: Arc::new(RunOrgs::default()),
     })
 }
 

@@ -102,6 +102,7 @@ async fn a_cache_on_one_replica_does_not_fail_a_required_fetch_on_another() {
     let Some(a) = Harness::start().await else {
         return;
     };
+    a.runs_of_one_org(&["run-producer", "run-consumer"]).await;
     let b = a.replica().await;
     let (input, cache_root, route) =
         drain_cached_workspace(&a.fence_client_for("run-producer", "build", "a1"), None).await;
@@ -206,6 +207,7 @@ async fn a_cache_saved_to_its_home_restores_from_its_home() {
     let Some(a) = Harness::start().await else {
         return;
     };
+    a.runs_of_one_org(&["run-producer", "run-consumer"]).await;
     let b = a.replica().await;
     let c = a.replica().await;
     let producer = |base: &str| {
@@ -275,6 +277,7 @@ async fn an_unreachable_home_falls_back_to_the_service_and_the_drain_succeeds() 
     let Some(a) = Harness::start().await else {
         return;
     };
+    a.runs_of_one_org(&["run-fallback", "run-consumer"]).await;
     let producer = a.fence_client_for("run-fallback", "build", "a1");
     let home = WorkspaceClient::new(
         dead_base().await,

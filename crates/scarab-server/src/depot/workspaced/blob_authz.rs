@@ -2,17 +2,23 @@
 //! roots reach, walked once per token and cached, and the deny that follows.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::http::HeaderMap;
 use sha2::{Digest, Sha256};
 
-use scarab_executor_k8s::workspace_token::{Scope, WorkspaceClaims, WORKSPACE_TOKEN_HEADER};
-use scarab_storage::{TreeHash, TreeTarget};
+use scarab_executor_k8s::workspace_token::{Fence, Scope, WorkspaceClaims, WORKSPACE_TOKEN_HEADER};
+use scarab_storage::{TreeEntry, TreeHash, TreeTarget};
+use scarab_storage_s3::pack::PackMemberKind;
 
 use crate::base::config::BlobAuthzMode;
 
+use crate::depot::workspaced::fence_key;
+use crate::depot::workspaced::have::{durable_present_of, DurableFor};
+use crate::depot::workspaced::marks::{run_marks, MarkReader};
 use crate::depot::workspaced::pack::tree_entries_anywhere;
 use crate::depot::workspaced::{
     now_secs, WorkspaceState, WsError, BLOB_AUTHZ_LRU_CAP_BYTES, BLOB_AUTHZ_MAX_ENTRY_BLOBS,
@@ -65,7 +71,7 @@ pub(super) struct BlobClosure {
     /// and only the cache roots that walked (git-bug 2a79b73). A cache root
     /// that did not walk is in `unwalkable` instead: it grants no blob.
     roots: Vec<String>,
-    /// The cache roots this replica tried to walk and could not: they grant
+    /// The cache roots this replica could not walk, or would not: they grant
     /// nothing here (a Cache restore goes to the Cache's home replica), so
     /// they count toward completeness without contributing a blob. Without
     /// this, an entry for a token naming another replica's Cache is never
@@ -474,10 +480,115 @@ async fn walk_blob_closure(
     Ok(blobs)
 }
 
+/// How long a Cache restore waits for the pack index. A Step waits for the
+/// restore, so a miss is the better answer after this.
+const RESTORE_INDEX_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// May `fence` restore the Cache rooted at `root`: did its own Org store
+/// everything under it?
+///
+/// The drain that saved the Cache proved only that it wrote the root. Every
+/// tree must be here and marked, since a save PUTs them all to the replica
+/// that serves it. A blob must be marked or be durable for the fence's Org;
+/// the index is asked once, for all the unmarked ones.
+///
+/// Any failure is a no: a restore that cannot be checked is a Cache miss.
+pub(super) async fn cache_root_in_scope(state: &WorkspaceState, fence: &Fence, root: &str) -> bool {
+    let checked = async {
+        let marks = run_marks(state, &fence.run).await.reader();
+        let (warm_dir, root) = (state.warm_dir.clone(), root.to_string());
+        let walked =
+            tokio::task::spawn_blocking(move || unmarked_blobs(&warm_dir, root, marks)).await;
+        let unmarked = match walked {
+            Ok(Ok(Some(unmarked))) => unmarked,
+            Ok(Ok(None)) => return Ok(false),
+            Ok(Err(e)) => return Err(e),
+            Err(e) => return Err(WsError::Backend(e.to_string())),
+        };
+        let key = fence_key(fence);
+        let durable = durable_present_of(
+            &state.db,
+            PackMemberKind::Blob,
+            unmarked.iter().map(String::as_str),
+            DurableFor::Fence {
+                key: &key,
+                run: &fence.run,
+            },
+        );
+        let durable = tokio::time::timeout(RESTORE_INDEX_TIMEOUT, durable)
+            .await
+            .map_err(|_| WsError::Backend("the pack index did not answer".into()))??;
+        Ok(unmarked.iter().all(|blob| durable.contains(blob)))
+    };
+    match checked.await {
+        Ok(true) => true,
+        Ok(false) => {
+            tracing::info!(
+                run = %fence.run,
+                step = %fence.step,
+                cache_root = %root,
+                "cache restore: not all of it is here and stored by the Run's Org; a miss"
+            );
+            false
+        }
+        Err(e) => {
+            tracing::warn!(
+                run = %fence.run,
+                step = %fence.step,
+                cache_root = %root,
+                error = ?e,
+                "cache restore: could not check whose content it is; a miss"
+            );
+            false
+        }
+    }
+}
+
+/// Walk the snapshot at `root` over the warm files alone: the blobs under it
+/// that the Run's Org did not store here, or `None` when a tree is one.
+fn unmarked_blobs(
+    warm_dir: &Path,
+    root: String,
+    mut marks: MarkReader,
+) -> Result<Option<HashSet<String>>, WsError> {
+    let (blobs, trees) = (warm_dir.join("blobs"), warm_dir.join("trees"));
+    let mut unmarked = HashSet::new();
+    let mut seen_blobs: HashSet<String> = HashSet::new();
+    let mut seen_trees: HashSet<String> = HashSet::from([root.clone()]);
+    let mut queue = vec![root];
+    while let Some(tree) = queue.pop() {
+        let path = trees.join(&tree);
+        if marks.stored_by_us(&path)? != Some(true) {
+            return Ok(None);
+        }
+        let entries: Vec<TreeEntry> = std::fs::read(&path)
+            .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
+            .map_err(|e| WsError::Backend(format!("reading the warm tree {tree}: {e}")))?;
+        for entry in entries {
+            match entry.target {
+                TreeTarget::Tree(sub) => {
+                    if seen_trees.insert(sub.0.clone()) {
+                        queue.push(sub.0);
+                    }
+                }
+                TreeTarget::Blob(blob) => {
+                    if seen_blobs.insert(blob.0.clone())
+                        && marks.stored_by_us(&blobs.join(&blob.0))? != Some(true)
+                    {
+                        unmarked.insert(blob.0);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(unmarked))
+}
+
 /// The whole token's closure (git-bug 2a79b73): the required `roots` must
 /// walk (an `Err` is the caller's 500, exactly as before), then each
 /// `cache_roots` member is walked on its own and is LEFT OUT when it cannot
-/// be — a Cache is warm-only and lives on one replica, so a replica that does
+/// be, or when the token's Org did not store all of it (git-bug 0543d7c) — a
+/// Cache is warm-only and lives on one replica, so a replica that does
 /// not hold it would otherwise fail every required read of a Step that merely
 /// declared a cache. Leaving it out only narrows the grant: that root's blobs
 /// are not allowed here. It is returned in [`BlobClosure::unwalkable`] so the
@@ -490,6 +601,7 @@ async fn walk_blob_closure(
 /// must not mark trees seen that a later cache root still needs.
 async fn walk_token_closure(
     state: &WorkspaceState,
+    fence: &Fence,
     roots: Vec<String>,
     cache_roots: Vec<String>,
 ) -> Result<BlobClosure, String> {
@@ -497,6 +609,12 @@ async fn walk_token_closure(
     let mut granted = roots;
     let mut unwalkable = Vec::new();
     for cache_root in cache_roots {
+        // It logged why. Only the root itself was checked when the Cache was
+        // saved, so its closure may name another Org's content.
+        if !cache_root_in_scope(state, fence, &cache_root).await {
+            unwalkable.push(cache_root);
+            continue;
+        }
         match walk_blob_closure(state, std::slice::from_ref(&cache_root)).await {
             Ok(more) => {
                 blobs.extend(more);
@@ -537,8 +655,7 @@ pub(super) async fn singleflight_walk(
         let owned_state = state.clone();
         let roots = claims.roots.clone();
         let cache_roots = claims.cache_roots.clone();
-        #[cfg_attr(not(test), allow(unused_variables))]
-        let gate_key = claims.fence.run.clone();
+        let fence = claims.fence.clone();
         async move {
             #[cfg(test)]
             {
@@ -547,7 +664,7 @@ pub(super) async fn singleflight_walk(
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     match slot.take() {
-                        Some((k, arrived, proceed)) if k == gate_key => Some((arrived, proceed)),
+                        Some((k, arrived, proceed)) if k == fence.run => Some((arrived, proceed)),
                         other => {
                             *slot = other;
                             None
@@ -560,7 +677,7 @@ pub(super) async fn singleflight_walk(
                 }
             }
             owned_state.blob_allow.count_walk();
-            walk_token_closure(&owned_state, roots, cache_roots)
+            walk_token_closure(&owned_state, &fence, roots, cache_roots)
                 .await
                 .map(Arc::new)
         }

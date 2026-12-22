@@ -809,7 +809,10 @@ workspace:
     # the cold object store (ADR-0066: the Depot is a cache). Its whole point
     # is local-syscall reads and writes, so prefer LOCAL DISK: an NFS-backed
     # class puts a network round trip back under every blob, which is exactly
-    # the cost the warm tier exists to remove.
+    # the cost the warm tier exists to remove. It must also keep extended
+    # attributes (`user.*`), as ext4 and xfs do: the Depot records in them
+    # which Org stored a file, and a Cache restore needs that. On a volume
+    # without them every Cache restore is a miss; the Depot warns at start.
     storageClass: ""       # "" = the cluster default
   resources:
     requests:

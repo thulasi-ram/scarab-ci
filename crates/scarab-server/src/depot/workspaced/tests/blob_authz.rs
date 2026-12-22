@@ -6,8 +6,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode};
 
 use scarab_executor_k8s::workspace_token::{self, Fence, WORKSPACE_TOKEN_HEADER};
-use scarab_storage::{BlobHash, Cas, TreeEntry, TreeTarget};
-use scarab_storage_s3::S3Storage;
+use scarab_storage::{BlobHash, TreeEntry, TreeTarget};
 
 use crate::base::config::BlobAuthzMode;
 use crate::depot::workspaced::blob_authz::{
@@ -91,16 +90,27 @@ async fn a_cache_root_grants_its_closure_and_an_unwalkable_one_does_not_fail_the
     };
     h.state.blob_allow.set_mode(BlobAuthzMode::Enforce);
 
-    // A cache tree in THIS replica's warm tier.
-    let cache_src = h.tmp.path().join("cache-src");
-    std::fs::create_dir_all(&cache_src).unwrap();
-    std::fs::write(cache_src.join("index.js"), b"cached module bytes").unwrap();
-    let cache = S3Storage::local(h.tmp.path().join("warm"))
-        .unwrap()
-        .ingest(cache_src.to_str().unwrap())
-        .await
-        .expect("seed the cache tree into warm");
+    // A cache tree another Run of the Org saved to THIS replica: its
+    // drain's PUTs, which is what marks the files as the Org's.
+    h.runs_of_one_org(&["run-cache-save", "run-cache-authz"])
+        .await;
+    let saver = h.step_token("run-cache-save", "build", "a1");
     let cached_blob = hash_hex(b"cached module bytes");
+    let (cache_root, cache_tree) = scarab_storage::canonical_tree(vec![TreeEntry::new(
+        "index.js",
+        TreeTarget::Blob(BlobHash(cached_blob.clone())),
+    )])
+    .expect("canonical tree");
+    for (uri, bytes) in [
+        (
+            format!("/v1/cas/blobs/{cached_blob}"),
+            b"cached module bytes".to_vec(),
+        ),
+        (format!("/v1/cas/trees/{}", cache_root.0), cache_tree),
+    ] {
+        let (status, body) = h.put_raw_as(&saver, &uri, bytes).await;
+        assert!(status.is_success(), "save the cache: {body}");
+    }
     let foreign = seed_foreign_blob(&h).await;
     // A cache root that no tier holds: saved on another replica.
     let elsewhere = "e".repeat(64);
@@ -115,7 +125,7 @@ async fn a_cache_root_grants_its_closure_and_an_unwalkable_one_does_not_fail_the
     // Walkable cache root: its blob reads, a foreign blob does not.
     let token = mint(
         &workspace_token::step_claims(fence.clone(), i64::MAX / 2, vec![h.parent.root.0.clone()])
-            .with_cache_roots(vec![cache.root.0.clone()]),
+            .with_cache_roots(vec![cache_root.0.clone()]),
     );
     let (status, body) = h
         .call_as(&token, "GET", &format!("/v1/cas/blobs/{cached_blob}"), None)

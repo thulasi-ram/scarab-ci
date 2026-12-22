@@ -151,6 +151,22 @@ impl Harness {
         WorkspaceClient::new(&self.base, workspace_token::mint(SECRET, &claims))
     }
 
+    /// `runs` rows for these Runs, all of one Org: a Run restores only a
+    /// Cache its own Org saved (git-bug 0543d7c).
+    pub(crate) async fn runs_of_one_org(&self, runs: &[&str]) {
+        for run in runs {
+            sqlx::query(
+                "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, \
+                                   updated_at, tenant_org) \
+                 VALUES ($1, 'running', 2, 1, 0, 0, 'acme')",
+            )
+            .bind(run)
+            .execute(&self.pool)
+            .await
+            .expect("seed a Run of the Org");
+        }
+    }
+
     /// The control plane's `Scope::Browse` client.
     pub(crate) fn browse_client(&self) -> WorkspaceClient {
         let claims = workspace_token::browse_claims(far_future());

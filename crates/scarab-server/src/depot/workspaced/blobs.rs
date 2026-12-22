@@ -3,7 +3,6 @@
 
 use crate::depot::workspaced::touch_warm_read;
 use crate::depot::workspaced::warm_blob_path;
-use crate::depot::workspaced::warm_has;
 use crate::depot::workspaced::warm_volume_error;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -16,10 +15,11 @@ use crate::depot::workspaced::auth::{fence_claim, valid_address, Authenticated};
 use crate::depot::workspaced::blob_authz::authorize_blob;
 use crate::depot::workspaced::blob_body::read_blob_body;
 use crate::depot::workspaced::hash_hex;
+use crate::depot::workspaced::marks::seed_warm;
 use crate::depot::workspaced::pack::{
     blob_size_via_pack_then_loose, blob_via_pack_then_loose, durability_of, pack_append, Durability,
 };
-use crate::depot::workspaced::{warm_put, WorkspaceState, WsError};
+use crate::depot::workspaced::{WorkspaceState, WsError};
 
 // ---------------------------------------------------------------------------
 // Blobs
@@ -319,9 +319,10 @@ pub(super) async fn put_blob(
     }
 
     // `200 already had it` vs `201 stored` is decided by whether WARM has it —
-    // that is the only cheap existence question available (see `have`) — and the
-    // write happens either way: an idempotent overwrite of identical bytes is
-    // cheaper than a shortcut whose premise can go stale.
+    // that is the only cheap existence question available (see `have`), and a
+    // fence is told so for its own Org's content only — and the write happens
+    // either way: an idempotent overwrite of identical bytes is cheaper than a
+    // shortcut whose premise can go stale.
     //
     // **Warm, plus the fence's pack.** This handler used to write through
     // `TieredObjectStore::put` — cold first, a round trip per object, the cost
@@ -332,8 +333,7 @@ pub(super) async fn put_blob(
     // record's transaction is what publishes it. Re-adding a per-PUT cold
     // write here would restore the old cost silently, because nothing would
     // fail.
-    let already = warm_has(&warm_blob_path(&state, &hash)).await?;
-
+    //
     // ADR-0067 parts 4–6: a fence's DURABLE bytes stream into its pack as
     // they arrive — durable-at-the-drain, no second pass. Cache-only is only
     // the warm seed below, unpromised. `durability_of` already guarantees
@@ -359,7 +359,14 @@ pub(super) async fn put_blob(
     // retries). Letting a DURABLE put skip the warm seed and survive on its
     // pack alone would be honest post-ADR-0067, but it is a contract change —
     // a separate ticket (cba7165 OQ2), not a side effect of eviction.
-    warm_put(&state, &format!("blobs/{hash}"), body).await?;
+    let already = seed_warm(
+        &state,
+        PackMemberKind::Blob,
+        &hash,
+        body,
+        fence_claim(&claims),
+    )
+    .await?;
 
     Ok(if already {
         StatusCode::OK.into_response()
