@@ -9,7 +9,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 #[cfg(test)]
 use crate::base::config::AUTOMATA_BUDGET_BYTES;
-use crate::base::redact::{Sam, Trie};
+use crate::base::text::redact::{Sam, Trie};
 
 /// A cloud identity a unit holds a credential for, as its value ledger
 /// records it ([`ValueSet::newest_identity_tokens`]).

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::base::redact::{Core, Sam, Trie};
+use crate::base::text::redact::{Core, Sam, Trie};
 
 use crate::logs::values::{Built, PrepareError, ValueSet};
 #[cfg(test)]
