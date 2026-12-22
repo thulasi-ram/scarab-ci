@@ -320,9 +320,10 @@ pub(super) async fn put_blob(
 
     // `200 already had it` vs `201 stored` is decided by whether WARM has it —
     // that is the only cheap existence question available (see `have`), and a
-    // fence is told so for its own Org's content only — and the write happens
-    // either way: an idempotent overwrite of identical bytes is cheaper than a
-    // shortcut whose premise can go stale.
+    // fence is told so for its own Org's content only. The warm write is
+    // skipped only for the caller's own content of the right length, where
+    // the mtime call checks that the file is still there; anything else is
+    // overwritten ([`seed_warm`]).
     //
     // **Warm, plus the fence's pack.** This handler used to write through
     // `TieredObjectStore::put` — cold first, a round trip per object, the cost

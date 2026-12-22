@@ -1,6 +1,8 @@
 //! The tree routes: a tree's canonical bytes, the fenced tree write, and the
 //! flat manifest of a snapshot.
 
+use std::sync::Arc;
+
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -232,10 +234,15 @@ pub(super) async fn get_flat(
             // the seed instead; the fallback walk stays the safety net.
             let blobs: Option<Vec<[u8; 32]>> =
                 manifest.entries.iter().map(|e| hex32(&e.blob.0)).collect();
-            if let Some(blobs) = blobs {
-                state
-                    .blob_allow
-                    .grant(key, claims.exp, std::slice::from_ref(&hash), blobs);
+            if let Some(mut blobs) = blobs {
+                blobs.sort_unstable();
+                blobs.dedup();
+                state.blob_allow.grant(
+                    key,
+                    claims.exp,
+                    std::slice::from_ref(&hash),
+                    Arc::new(blobs),
+                );
             }
         }
     }

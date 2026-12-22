@@ -30,6 +30,7 @@ use crate::depot::workspaced::pack::{
 };
 use crate::depot::workspaced::{
     now_secs, WorkspaceState, WsError, DRAIN_RECORD_VERSION, DRAIN_STATE_INCOMPLETE_CODE,
+    HAVE_MAX_HASHES,
 };
 
 // ---------------------------------------------------------------------------
@@ -182,6 +183,10 @@ pub(super) enum ClosureVerdict {
 /// `CONCURRENCY`: validating a snapshot never works the Depot harder than
 /// uploading it did.
 const VALIDATE_CLOSURE_CONCURRENCY: usize = 16;
+
+/// How many missing members the durable-presence gate's `422` names. The body
+/// goes to the drain's log and to the Attempt's failure.
+const LOST_MEMBERS_NAMED: usize = 20;
 
 /// Walk a success record's closure, every tree of which must be in **the
 /// fence's ledger**. A tree is read from warm OR the pack index: since git-bug
@@ -344,13 +349,13 @@ async fn run_after_drain_gate_hook(state: &WorkspaceState, fence_key: &str) {
 ///
 /// Validation before persistence, in the pinned order (git-bug `212bb13`):
 /// the named roots must be in this fence's write ledger; the effective root's
-/// whole closure must be readable in warm (trees also ledgered, blobs present);
-/// and — success records only — the same closure must be DURABLE (sealed into
-/// this POST's own packs or already in the pack index) before anything commits,
-/// because warm and the ledger both survive the Depot restart that destroys the
-/// in-memory pack session. Only then is the record written. A `422` names the
-/// first missing address. An
-/// **error** record skips the closure validation entirely — it exists precisely
+/// whole closure must walk: every tree in this fence's ledger, read from warm
+/// or from a pack; and — success records only — the same closure must be
+/// DURABLE (sealed into this POST's own packs or already in the pack index)
+/// before anything commits, because warm and the ledger both survive the Depot
+/// restart that destroys the in-memory pack session. That last refusal's `422`
+/// names up to 20 missing addresses and how many there are. Only then is the
+/// record written. An **error** record skips the closure validation entirely — it exists precisely
 /// because the ingest may not have happened, and refusing it would erase the
 /// one classification (`OutputContract`) the control plane must not lose.
 pub(super) async fn post_drain(
@@ -495,34 +500,39 @@ pub(super) async fn post_drain(
                     !sealed_addresses.contains(tagged_address(HashAlgo::Sha256, hex).as_str())
                 })
                 .collect();
-            if unsealed.is_empty() {
-                continue;
-            }
-            let durable = durable_present_of(
-                &state.db,
-                kind,
-                unsealed.iter().copied(),
-                DurableFor::Fence {
+            // The walk above found every tree in the fence's ledger. A blob
+            // it only named.
+            let asker = match kind {
+                PackMemberKind::Tree => DurableFor::Ledgered { key: &caller },
+                PackMemberKind::Blob => DurableFor::Scoped {
                     key: &caller,
                     run: &fence.run,
                 },
-            )
-            .await?;
-            lost.extend(
-                unsealed
-                    .into_iter()
-                    .filter(|hex| !durable.contains(*hex))
-                    .map(|hex| format!("{} {hex}", kind.as_str())),
-            );
+            };
+            for chunk in unsealed.chunks(HAVE_MAX_HASHES) {
+                let durable =
+                    durable_present_of(&state.db, kind, chunk.iter().copied(), asker).await?;
+                lost.extend(
+                    chunk
+                        .iter()
+                        .filter(|hex| !durable.contains(**hex))
+                        .map(|hex| format!("{} {hex}", kind.as_str())),
+                );
+            }
         }
         if !lost.is_empty() {
-            let detail = format!(
+            lost.sort_unstable();
+            let named = &lost[..lost.len().min(LOST_MEMBERS_NAMED)];
+            let mut detail = format!(
                 "drain state lost — re-drive: {} member(s) of the published closure are \
                  neither in this drain's sealed packs nor already durable in the pack \
                  index: {}",
                 lost.len(),
-                lost.join(", ")
+                named.join(", ")
             );
+            if lost.len() > named.len() {
+                detail.push_str(&format!(", and {} more", lost.len() - named.len()));
+            }
             return Ok(drain_state_incomplete_422(&fence, detail));
         }
     }

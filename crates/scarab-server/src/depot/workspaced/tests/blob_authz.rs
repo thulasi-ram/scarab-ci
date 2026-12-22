@@ -1,6 +1,7 @@
 //! Blob-read authorization (ticket 52ef3aa).
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode};
@@ -631,13 +632,13 @@ fn an_over_threshold_closure_is_never_cached() {
     // The production cap is 64 MiB of hashes; shrunk so the fixture is not.
     list.inner.lock().unwrap().max_entry_blobs = 3;
     let huge: Vec<[u8; 32]> = (0..4u8).map(|i| [i; 32]).collect();
-    list.grant(key, i64::MAX / 2, &roots, huge);
+    list.grant(key, i64::MAX / 2, &roots, Arc::new(huge));
     assert!(
         list.inner.lock().unwrap().entries.is_empty(),
         "a pathological token must not occupy the LRU (F4)"
     );
 
-    list.grant(key, i64::MAX / 2, &roots, vec![[1u8; 32]]);
+    list.grant(key, i64::MAX / 2, &roots, Arc::new(vec![[1u8; 32]]));
     assert!(matches!(
         list.lookup(&key, &[1u8; 32], &roots, 0),
         BlobAllowVerdict::Allowed
@@ -668,7 +669,7 @@ fn a_partial_piggyback_entry_misses_it_never_denies() {
         key,
         i64::MAX / 2,
         std::slice::from_ref(&root_a),
-        vec![in_entry],
+        Arc::new(vec![in_entry]),
     );
 
     assert!(
@@ -714,7 +715,7 @@ fn an_unwalkable_cache_root_completes_the_entry_without_granting() {
         key,
         i64::MAX / 2,
         std::slice::from_ref(&required),
-        vec![input],
+        Arc::new(vec![input]),
     );
     assert!(
         matches!(
@@ -729,7 +730,7 @@ fn an_unwalkable_cache_root_completes_the_entry_without_granting() {
         i64::MAX / 2,
         std::slice::from_ref(&required),
         std::slice::from_ref(&cache),
-        vec![input],
+        Arc::new(vec![input]),
     );
     assert!(
         matches!(
@@ -744,7 +745,7 @@ fn an_unwalkable_cache_root_completes_the_entry_without_granting() {
         key,
         i64::MAX / 2,
         std::slice::from_ref(&cache),
-        vec![cached],
+        Arc::new(vec![cached]),
     );
     assert!(
         matches!(

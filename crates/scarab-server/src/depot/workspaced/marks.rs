@@ -10,16 +10,38 @@
 //! Each fenced PUT therefore marks the file with the Run's Org, as an
 //! extended attribute: it costs no inode, it leaves with the file, and it
 //! survives a restart. Several Orgs may store the same bytes, so a file
-//! carries one attribute per Org.
+//! carries one attribute per Org, up to [`MAX_MARKS`].
 //!
-//! **A mark can be lost, never forged.** Two PUTs of one address may race
-//! and drop each other's marks, a read that fetches an evicted file back
-//! from its pack writes it unmarked, and a volume may refuse extended
-//! attributes. Each costs a Cache miss or an upload. Only a PUT whose body
-//! hashed to the address sets one.
+//! What must stay true:
+//!
+//! - **I1** An Org's mark is set only when a fenced PUT's body hashed to the
+//!   address, or when the pack index says the caller's scope durably stored
+//!   the blob. Putting back a mark the same file had copies one of those.
+//! - **I2** The mark's name comes from `runs.tenant_org`, never from the
+//!   request or the token.
+//! - **I3** A mark can be lost (two PUTs race, an evicted file comes back from
+//!   its pack, the volume refuses attributes). That costs a Cache miss, an
+//!   index question or an upload. Never a 500, never a foreign read.
+//! - **I4** A fenced `/have` answers "missing" alike for what another Org has,
+//!   what nobody has and what never existed. Every tree is missing. Each
+//!   address is probed once.
+//! - **I5** A Cache restores when every tree and blob under its root is here
+//!   and marked, or durable in the fence's scope. That is decided before the
+//!   object is read from anywhere but this replica's warm files.
+//! - **I6** A PUT answers 200 to a fence only for its own Org's mark. Content
+//!   another Org has here is written again, as absent content is.
+//! - **I7** A Run without an Org gets no other Run's warm-only content, and
+//!   sets no mark.
+//!
+//! A Cache whose marks are lost is a miss until a Run saves it again. A Run
+//! that only restores does not repair it.
+//!
+//! The scope is the Org's name. A route that deletes or renames an Org must
+//! first drop its marks and `dedup_scope` values, or the next owner of the
+//! name inherits them.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
@@ -39,9 +61,17 @@ use crate::depot::workspaced::{
 /// attributes under `user.`.
 const MARK_PREFIX: &str = "user.scarab.";
 
-/// How long a Run's Org is remembered. Short, because "no Org yet" is
-/// remembered too, and a Cache saved under it is of no use to other Runs.
+/// The most marks one file keeps. ext4 has room for about 85 of these names
+/// in its 4 KiB block, and `listxattr` fails past 64 KiB of names on xfs.
+const MAX_MARKS: usize = 32;
+
+/// How long a Run's Org is remembered, and that Postgres did not answer:
+/// otherwise each PUT waits [`RUN_ORG_TIMEOUT`] while it is slow.
 const RUN_ORG_TTL: Duration = Duration::from_secs(10);
+
+/// How long "this Run has no Org" is remembered. Short: the Org may be about
+/// to be stamped, and what is PUT meanwhile stays unmarked.
+const NO_ORG_TTL: Duration = Duration::from_secs(1);
 
 /// How long to wait for a Run's Org. A blob PUT needs Postgres for little
 /// else, so it goes on without it.
@@ -50,8 +80,8 @@ const RUN_ORG_TIMEOUT: Duration = Duration::from_secs(2);
 /// Room for every attribute name of one file: Linux's own limit.
 const NAMES_BUF: usize = 64 * 1024;
 
-/// One owner's mark: the attribute's name. A hash, because an Org's name may
-/// be longer than an attribute's; its first 96 bits, because a filesystem has
+/// One Org's mark: the attribute's name. A hash, because an Org's name may be
+/// longer than an attribute's; its first 96 bits, because a filesystem has
 /// little room for names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Mark(CString);
@@ -63,109 +93,114 @@ impl Mark {
     }
 }
 
-/// The marks a Run's fences set and accept: the Org's, and the Run's own for
-/// what it stored before its Org was known.
-pub(super) struct RunMarks {
-    run: Mark,
-    org: Option<Mark>,
-}
+/// The mark of a Run's Org, or none for a Run without one (I7).
+#[derive(Clone)]
+pub(super) struct OrgMark(Option<Mark>);
 
-impl RunMarks {
-    fn of(run: &str, org: Option<&str>) -> Self {
-        Self {
-            run: Mark::of(&format!("run:{run}")),
-            org: org.map(|org| Mark::of(&format!("org:{org}"))),
-        }
+impl OrgMark {
+    fn of(org: Option<&str>) -> Self {
+        Self(org.map(|org| Mark::of(&format!("org:{org}"))))
     }
 
-    /// The mark this Run's PUTs set.
-    fn own(&self) -> &Mark {
-        self.org.as_ref().unwrap_or(&self.run)
-    }
-
-    /// Is one of this Run's marks among a file's attribute `names`?
+    /// Is this Org's mark among a file's attribute `names`?
     fn accept(&self, names: &[u8]) -> bool {
-        [Some(&self.run), self.org.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|mark| split_names(names).any(|name| name == mark.0.as_bytes()))
+        self.0
+            .as_ref()
+            .is_some_and(|mark| split_names(names).any(|name| name == mark.0.as_bytes()))
     }
 
     /// Read many files' marks with one buffer. Blocking.
-    pub(super) fn reader(self) -> MarkReader {
+    pub(super) fn reader(&self) -> MarkReader {
         MarkReader {
-            marks: self,
+            mark: self.clone(),
             buf: vec![0; NAMES_BUF],
         }
     }
 }
 
-/// See [`RunMarks::reader`].
+/// See [`OrgMark::reader`].
 pub(super) struct MarkReader {
-    marks: RunMarks,
+    mark: OrgMark,
     buf: Vec<u8>,
 }
 
 impl MarkReader {
-    /// `None` when there is no file at `path`, else whether the Run or its
-    /// Org stored it.
+    /// `None` when there is no file at `path`, else whether the Org stored it.
     pub(super) fn stored_by_us(&mut self, path: &Path) -> Result<Option<bool>, WsError> {
         let names = attribute_names(path, &mut self.buf)
             .map_err(|e| warm_volume_error("list attributes", path, e))?;
-        Ok(names.map(|names| self.marks.accept(names)))
+        Ok(names.map(|names| self.mark.accept(names)))
+    }
+
+    /// Mark a file the pack index says the caller's scope stored (I1), unless
+    /// it has [`MAX_MARKS`] already. Best effort: without the mark, the next
+    /// restore asks the index again.
+    pub(super) fn mark_if_room(&mut self, path: &Path) {
+        let Some(mark) = &self.mark.0 else { return };
+        if let Ok(Some(names)) = attribute_names(path, &mut self.buf) {
+            if marks_in(names).count() < MAX_MARKS {
+                let _ = sys::set(path, &mark.0);
+            }
+        }
     }
 }
 
-/// The Orgs of the Runs this replica heard from lately.
+/// The Orgs of the Runs this replica heard from lately, and when to forget
+/// each.
 #[derive(Default)]
 pub(super) struct RunOrgs(Mutex<HashMap<String, (Instant, Option<String>)>>);
 
-/// The marks of `run`: one primary-key read of its row, at most every
-/// [`RUN_ORG_TTL`]. An Org that cannot be read counts as none, so what the
-/// Run stores meanwhile is its own only, and a Cache is a miss.
-pub(super) async fn run_marks(state: &WorkspaceState, run: &str) -> RunMarks {
-    let known = state
-        .run_orgs
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+/// The mark of `run`'s Org: one primary-key read of the Run's row, remembered
+/// for a while. An Org that cannot be read counts as none, so what the Run
+/// PUTs meanwhile is unmarked. When Postgres is slow, a PUT can wait here up
+/// to [`RUN_ORG_TIMEOUT`].
+pub(super) async fn org_mark(state: &WorkspaceState, run: &str) -> OrgMark {
+    let orgs = || {
+        state
+            .run_orgs
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+    let known = orgs()
         .get(run)
-        .filter(|(read_at, _)| read_at.elapsed() < RUN_ORG_TTL)
-        .map(|(_, org)| org.clone());
-    if let Some(org) = known {
-        return RunMarks::of(run, org.as_deref());
+        .filter(|(until, _)| Instant::now() < *until)
+        .map(|(_, org)| OrgMark::of(org.as_deref()));
+    if let Some(mark) = known {
+        return mark;
     }
     let read = sqlx::query_scalar::<_, Option<String>>("SELECT tenant_org FROM runs WHERE id = $1")
         .bind(run)
         .fetch_optional(&state.db);
-    let org = match tokio::time::timeout(RUN_ORG_TIMEOUT, read).await {
-        Ok(Ok(row)) => row.flatten(),
+    let (org, ttl) = match tokio::time::timeout(RUN_ORG_TIMEOUT, read).await {
+        Ok(Ok(row)) => match row.flatten() {
+            Some(org) => (Some(org), RUN_ORG_TTL),
+            None => (None, NO_ORG_TTL),
+        },
         Ok(Err(e)) => {
             pack_rows_error("read a Run's Org", e);
-            None
+            return OrgMark(None);
         }
         Err(_) => {
             tracing::warn!(run, "workspace service: reading a Run's Org timed out");
-            None
+            (None, RUN_ORG_TTL)
         }
     };
-    let found = RunMarks::of(run, org.as_deref());
-    let mut orgs = state
-        .run_orgs
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    orgs.retain(|_, (read_at, _)| read_at.elapsed() < RUN_ORG_TTL);
-    orgs.insert(run.to_string(), (Instant::now(), org));
-    found
+    let mark = OrgMark::of(org.as_deref());
+    let now = Instant::now();
+    let mut orgs = orgs();
+    orgs.retain(|_, (until, _)| now < *until);
+    orgs.insert(run.to_string(), (now + ttl, org));
+    mark
 }
 
-/// Write `bytes` to the warm tier and, for a fenced PUT, mark them as the
-/// Run's Org's. Answers whether the caller may be told they were here
-/// already: for a fence, only if its own Org had stored them.
+/// Put `bytes` in the warm tier and, for a fenced PUT, mark them as the Run's
+/// Org's. Answers whether the caller may be told they were here already: for a
+/// fence, only if its own Org had stored them (I6).
 ///
-/// A warm write replaces the file and so drops its marks, so the marks it had
-/// are put back.
+/// A whole file with the Org's mark is kept, and its mtime set to now. Any
+/// other is written. A warm write replaces the file and so drops its marks, so
+/// those are put back.
 pub(super) async fn seed_warm(
     state: &WorkspaceState,
     kind: PackMemberKind,
@@ -177,64 +212,70 @@ pub(super) async fn seed_warm(
         PackMemberKind::Blob => ("blobs", warm_blob_path(state, hash)),
         PackMemberKind::Tree => ("trees", warm_tree_path(state, hash)),
     };
-    let marks = match fence {
-        Some(fence) => Some(run_marks(state, &fence.run).await),
-        None => None,
+    let mark = match fence {
+        Some(fence) => org_mark(state, &fence.run).await,
+        None => OrgMark(None),
     };
 
-    let at = path.clone();
-    let before = tokio::task::spawn_blocking(move || {
+    let (at, ours, len) = (path.clone(), mark.clone(), bytes.len() as u64);
+    let (before, kept) = tokio::task::spawn_blocking(move || {
         let mut buf = vec![0; NAMES_BUF];
-        attribute_names(&at, &mut buf)
-            .map(|names| names.map(<[u8]>::to_vec))
-            .map_err(|e| warm_volume_error("list attributes", &at, e))
+        let names = attribute_names(&at, &mut buf)
+            .map_err(|e| warm_volume_error("list attributes", &at, e))?;
+        // A file of another length was cut short by a crash. The mtime call
+        // also finds out whether the sweep took the file just now.
+        let kept = names.is_some_and(|names| ours.accept(names))
+            && std::fs::metadata(&at).is_ok_and(|meta| meta.len() == len)
+            && filetime::set_file_mtime(&at, filetime::FileTime::now()).is_ok();
+        Ok::<_, WsError>((names.map(<[u8]>::to_vec), kept))
     })
     .await
     .map_err(|e| WsError::Backend(format!("reading a warm file's marks: {e}")))??;
+    if kept {
+        return Ok(true);
+    }
     let already = match fence {
         None => before.is_some(),
-        Some(_) => matches!((&before, &marks), (Some(names), Some(m)) if m.accept(names)),
+        Some(_) => before.as_ref().is_some_and(|names| mark.accept(names)),
     };
 
     warm_put(state, &format!("{dir}/{hash}"), bytes).await?;
 
-    // This Run's mark first: a filesystem may have room for a few only.
-    let mut to_set: Vec<Mark> = marks.iter().map(|m| m.own().clone()).collect();
-    for name in before.iter().flat_map(|names| split_names(names)) {
-        if name.starts_with(MARK_PREFIX.as_bytes()) {
-            let mark = Mark(CString::new(name).expect("split at NUL"));
-            if !to_set.contains(&mark) {
-                to_set.push(mark);
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut left = MAX_MARKS;
+        // This Org's mark first: it is the one this PUT promises.
+        if let Some(own) = &mark.0 {
+            if let Err(e) = sys::set(&path, &own.0) {
+                mark_not_set(&path, &e);
+                return;
+            }
+            left -= 1;
+        }
+        let before = before.unwrap_or_default();
+        let others = marks_in(&before)
+            .filter(|name| mark.0.as_ref().is_none_or(|own| *name != own.0.as_bytes()));
+        for name in others.take(left) {
+            let name = CString::new(name).expect("split at NUL");
+            if sys::set(&path, &name).is_err() {
+                return;
             }
         }
-    }
-    if !to_set.is_empty() {
-        let _ = tokio::task::spawn_blocking(move || {
-            for mark in &to_set {
-                if let Err(e) = set_attribute(&path, &mark.0) {
-                    mark_not_set(&path, &e);
-                    break;
-                }
-            }
-        })
-        .await;
-    }
+    })
+    .await;
     Ok(already)
 }
 
-/// A mark was not set. Never the PUT's failure. The volume without extended
-/// attributes was reported at boot ([`probe_marks`]).
+/// The PUT's own mark was not set. Never the PUT's failure. The volume without
+/// extended attributes was reported at boot ([`probe_marks`]).
 fn mark_not_set(path: &Path, e: &io::Error) {
     static LAST: AtomicU64 = AtomicU64::new(0);
-    let expected = matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::Unsupported
-    );
-    if !expected && !is_unsupported(e) && rate_limited(&LAST, 60) {
+    let expected = e.kind() == io::ErrorKind::NotFound || is_unsupported(e);
+    if !expected && rate_limited(&LAST, 60) {
         tracing::warn!(
             path = %path.display(),
             error = %e,
-            "warm tier: a file's Org mark was not set; a Cache that holds the file is a miss"
+            "warm tier: a file's Org mark was not set; a Cache that holds the file is a miss \
+             unless the Org has it in a pack"
         );
     }
 }
@@ -243,17 +284,21 @@ fn mark_not_set(path: &Path, e: &io::Error) {
 /// say what follows when it does not. Nothing else depends on the answer.
 pub(super) fn probe_marks(warm_dir: &Path) {
     let path = warm_dir.join(".mark-probe");
-    let mark = Mark::of("probe");
-    let kept = std::fs::write(&path, b"")
-        .and_then(|()| set_attribute(&path, &mark.0))
-        .and_then(|()| {
-            let mut buf = vec![0; NAMES_BUF];
-            let names = attribute_names(&path, &mut buf)?.unwrap_or_default();
-            let kept = split_names(names).any(|name| name == mark.0.as_bytes());
-            Ok(kept)
-        });
+    if let Err(e) = std::fs::write(&path, b"") {
+        tracing::warn!(
+            warm_dir = %warm_dir.display(),
+            error = %e,
+            "could not write to the warm volume, so whether it keeps extended attributes \
+             is not known"
+        );
+        return;
+    }
+    let mark = OrgMark(Some(Mark::of("probe")));
+    let mut reader = mark.reader();
+    reader.mark_if_room(&path);
+    let kept = reader.stored_by_us(&path);
     let _ = std::fs::remove_file(&path);
-    if !matches!(kept, Ok(true)) {
+    if !matches!(kept, Ok(Some(true))) {
         tracing::warn!(
             warm_dir = %warm_dir.display(),
             error = ?kept.err(),
@@ -270,6 +315,11 @@ fn split_names(names: &[u8]) -> impl Iterator<Item = &[u8]> {
     names.split(|b| *b == 0).filter(|name| !name.is_empty())
 }
 
+/// The Org marks among a file's attribute names.
+fn marks_in(names: &[u8]) -> impl Iterator<Item = &[u8]> {
+    split_names(names).filter(|name| name.starts_with(MARK_PREFIX.as_bytes()))
+}
+
 /// Does this error mean the filesystem keeps no extended attributes?
 fn is_unsupported(e: &io::Error) -> bool {
     #[cfg(unix)]
@@ -282,20 +332,33 @@ fn is_unsupported(e: &io::Error) -> bool {
     known || e.kind() == io::ErrorKind::Unsupported
 }
 
+/// Does this error mean the file has more names than can be listed?
+fn is_too_many(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    let known = e
+        .raw_os_error()
+        .is_some_and(|code| code == libc::E2BIG || code == libc::ERANGE);
+    #[cfg(not(unix))]
+    let known = {
+        let _ = e;
+        false
+    };
+    known
+}
+
 /// The names of the file's extended attributes, NUL-separated, in `buf`;
-/// `None` when there is no file. A filesystem without them has none to list.
+/// `None` when there is no file. A filesystem without them has none to list,
+/// and a file with too many counts as having none, so that the next PUT writes
+/// it again with a short list. Any other error is a sick volume.
 fn attribute_names<'b>(path: &Path, buf: &'b mut [u8]) -> io::Result<Option<&'b [u8]>> {
     match sys::list(path, buf) {
         Ok(len) => Ok(Some(&buf[..len])),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) if is_unsupported(&e) => std::fs::metadata(path).map(|_| Some(&buf[..0])),
+        Err(e) if is_unsupported(&e) || is_too_many(&e) => {
+            std::fs::metadata(path).map(|_| Some(&buf[..0]))
+        }
         Err(e) => Err(e),
     }
-}
-
-/// Set an attribute with an empty value: its name is all it says.
-fn set_attribute(path: &Path, name: &CStr) -> io::Result<()> {
-    sys::set(path, name)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -324,6 +387,7 @@ mod sys {
         usize::try_from(len).map_err(|_| io::Error::last_os_error())
     }
 
+    /// Set an attribute with an empty value: its name is all it says.
     pub(super) fn set(path: &Path, name: &CStr) -> io::Result<()> {
         let path = c_path(path)?;
         // SAFETY: both strings are NUL-terminated, and an empty value is

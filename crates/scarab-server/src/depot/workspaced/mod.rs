@@ -177,6 +177,11 @@ use crate::depot::workspaced::warm::{reap_farm_residue, resolve_warm_budget, War
 /// the control plane's browse token for everything.
 const HAVE_MAX_HASHES: usize = 10_000;
 
+/// How many Cache restore checks may ask the pack index at one time, per
+/// replica. The pool has sqlx's default of 10 connections, and `/have` and
+/// the drain records need the others.
+const RESTORE_CHECKS_ASKING: usize = 4;
+
 /// Global byte cap on the blob-authz allowlist ([`BlobAllowlist`], ticket
 /// 52ef3aa): ~32 B per authorized blob, so 128 MiB holds ~80 concurrent
 /// 50k-file tokens. Over it, least-recently-used entries are dropped —
@@ -508,6 +513,9 @@ struct WorkspaceState {
     /// The Orgs of the Runs heard from lately ([`marks`]). Replica-local: a
     /// lost entry costs one read of the Run's row.
     run_orgs: Arc<RunOrgs>,
+    /// The Cache restore checks that may ask the pack index at one time
+    /// ([`RESTORE_CHECKS_ASKING`]).
+    restore_checks: Arc<tokio::sync::Semaphore>,
 }
 
 /// Serve the workspace service. Called from the composition root **before** it
@@ -882,6 +890,7 @@ fn open_state(
         blob_allow: Arc::new(BlobAllowlist::new(BlobAuthzMode::Log)),
         blob_put_budget: Arc::new(tokio::sync::Semaphore::new(BLOB_PUT_BUDGET_BYTES as usize)),
         run_orgs: Arc::new(RunOrgs::default()),
+        restore_checks: Arc::new(tokio::sync::Semaphore::new(RESTORE_CHECKS_ASKING)),
     })
 }
 
