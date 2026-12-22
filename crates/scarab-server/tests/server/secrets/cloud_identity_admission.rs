@@ -109,19 +109,6 @@ fn token_identity(seed: u8, name: &str, scope: SecretScope) -> CloudIdentity {
     }
 }
 
-/// A signer over keys `identity keygen` writes.
-fn signer() -> Arc<CloudIdentitySigner> {
-    let dir = tempfile::tempdir().unwrap();
-    let files = scarab_server::config::generate_cloud_identity_keys(dir.path(), "test").unwrap();
-    let config = scarab_server::config::CloudIdentityConfig {
-        issuer: "https://scarab.example".into(),
-        token_key_file: files.token_key.display().to_string(),
-        ca_file: files.ca.display().to_string(),
-        ca_key_file: files.ca_key.display().to_string(),
-    };
-    Arc::new(config.load_signer().unwrap())
-}
-
 /// A certificate identity named `name` at `scope`, served by plugin `aws`.
 fn certificate_identity(seed: u8, name: &str, scope: SecretScope) -> CloudIdentity {
     CloudIdentity {
@@ -195,7 +182,7 @@ impl Stack {
                 "prod",
                 Default::default(),
             )),
-            signer: signed.then(signer),
+            signer: signed.then(crate::common::cloud_identity::signer),
             backend: Arc::new(FakeExecutor::new()),
             _tdb: tdb,
         })
