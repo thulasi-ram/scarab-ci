@@ -5,7 +5,9 @@
 //!    starts an exchange (a [`StepCredentialExchange`] row, single use, about
 //!    a minute) and asks the plugin for the Step's credential: `POST
 //!    /step-credential` on its endpoint port, with the exchange token, the
-//!    identity's id and name and its settings.
+//!    identity's id and name and its settings, and, when the plugin's
+//!    manifest declares a host template, the host the broker will send the
+//!    exchange's requests to, which the plugin's signature covers.
 //! 2. The plugin makes a key and sends core a CSR on the broker
 //!    ([`crate::api::plugin::step_credential`], `POST
 //!    /_scarab/plugin/v1/step-credential/sign`): core checks
@@ -44,6 +46,7 @@ use scarab_plugin::{
     StepCredentialAnswer, StepCredentialIdentity, StepCredentialRequest, STEP_CREDENTIAL_PATH,
 };
 
+use crate::plugin::broker_proxy::resolve_exchange_destination;
 use crate::plugin::upstream::PluginUpstream;
 
 /// The largest credential document core accepts, decoded.
@@ -67,6 +70,15 @@ pub const REFRESH_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::f
 /// document base64-encoded, and room for the JSON around it.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
+/// An installation that serves `certificate` identities now.
+#[derive(Clone)]
+pub(crate) struct ServingPlugin {
+    pub installation: PluginInstallation,
+    /// What the connection its exchange uses is bound to: a fixed
+    /// destination, or the manifest's host template.
+    pub exchange_base_url: String,
+}
+
 /// The installation of `org` named `plugin` when it serves `certificate`
 /// identities now (`Ok(Ok)`), or why not (`Ok(Err)`, naming the plugin):
 /// installed, and nothing [`withheld`] names. A store failure is the outer
@@ -75,7 +87,7 @@ pub(crate) async fn serving(
     plugins: &dyn PluginStore,
     org: &str,
     plugin: &str,
-) -> Result<Result<PluginInstallation, String>, String> {
+) -> Result<Result<ServingPlugin, String>, String> {
     let store_err = |e: scarab_plugin::PluginStoreError| format!("plugin store: {e}");
     let Some(installation) = plugins.installation(org, plugin).await.map_err(store_err)? else {
         return Ok(Err(format!(
@@ -83,9 +95,15 @@ pub(crate) async fn serving(
         )));
     };
     Ok(
-        match withheld(plugins, &installation).await.map_err(store_err)? {
-            None => Ok(installation),
-            Some(why) => Err(why.message(plugin)),
+        match exchange_binding(plugins, &installation)
+            .await
+            .map_err(store_err)?
+        {
+            Ok(exchange_base_url) => Ok(ServingPlugin {
+                installation,
+                exchange_base_url,
+            }),
+            Err(why) => Err(why.message(plugin)),
         },
     )
 }
@@ -106,6 +124,10 @@ pub(crate) enum Withheld {
     /// The connection slot its exchange uses is not bound, so the broker has
     /// nowhere to forward the plugin's requests to the cloud.
     ConnectionUnbound { slot: String },
+    /// The connection slot its exchange uses is bound to a host template the
+    /// manifest no longer declares, since an upgrade, so the broker refuses
+    /// the plugin's requests to the cloud.
+    ConnectionHostChanged { slot: String },
 }
 
 impl Withheld {
@@ -125,33 +147,48 @@ impl Withheld {
                 "plugin `{plugin}`'s connection `{slot}` is not bound: an org admin has not set \
                  where its exchange requests go"
             ),
+            Self::ConnectionHostChanged { slot } => format!(
+                "the host plugin `{plugin}` declares for its connection `{slot}` changed since \
+                 it was bound; an org admin must bind the connection again"
+            ),
         }
     }
 }
 
 /// Why `installation` serves no `certificate` identity now, `None` when it
-/// serves them: enabled (not killed), not held by the plugin runtime,
-/// approved with `provide_step_credentials` and a `step_credential`
-/// registration, and with the connection its exchange uses bound as
-/// passthrough, so the broker forwards the plugin's requests to the cloud.
-/// The one rule Run creation, launches, refreshes and the plugins an
-/// identity can name all read.
+/// serves them ([`exchange_binding`]).
 pub(crate) async fn withheld(
     plugins: &dyn PluginStore,
     installation: &PluginInstallation,
 ) -> Result<Option<Withheld>, scarab_plugin::PluginStoreError> {
+    Ok(exchange_binding(plugins, installation).await?.err())
+}
+
+/// What the connection `installation`'s exchange uses is bound to, when it
+/// serves `certificate` identities now, or why it does not. It serves them
+/// when it is enabled (not killed), not held by the plugin runtime,
+/// approved with `provide_step_credentials` and a `step_credential`
+/// registration, and with the connection its exchange uses bound as
+/// passthrough, to a fixed host or to the host template its manifest
+/// declares now, so the broker forwards the plugin's requests to the cloud.
+/// The one rule Run creation, launches, refreshes and the plugins an
+/// identity can name all read.
+async fn exchange_binding(
+    plugins: &dyn PluginStore,
+    installation: &PluginInstallation,
+) -> Result<Result<String, Withheld>, scarab_plugin::PluginStoreError> {
     if installation.state == InstallationState::Killed {
-        return Ok(Some(Withheld::Killed));
+        return Ok(Err(Withheld::Killed));
     }
     if installation.held_by_the_runtime() {
-        return Ok(Some(Withheld::Held));
+        return Ok(Err(Withheld::Held));
     }
     let Some(registration) = installation
         .manifest
         .step_credential()
         .filter(|_| installation.manifest.provides_step_credentials())
     else {
-        return Ok(Some(Withheld::NotApproved));
+        return Ok(Err(Withheld::NotApproved));
     };
     let slot = &registration.exchange.connection;
     // A passthrough slot holds `default` only (ADR 0097 §8).
@@ -159,9 +196,14 @@ pub(crate) async fn withheld(
         .connection(&installation.id, slot, scarab_plugin::DEFAULT_CONNECTION)
         .await?;
     Ok(match bound {
-        Some(c) if c.auth_scheme == PluginConnectionAuthScheme::None => None,
-        Some(_) => Some(Withheld::ConnectionHasCredential { slot: slot.clone() }),
-        None => Some(Withheld::ConnectionUnbound { slot: slot.clone() }),
+        Some(c) if c.auth_scheme != PluginConnectionAuthScheme::None => {
+            Err(Withheld::ConnectionHasCredential { slot: slot.clone() })
+        }
+        Some(c) if !registration.exchange.admits_base_url(&c.base_url) => {
+            Err(Withheld::ConnectionHostChanged { slot: slot.clone() })
+        }
+        Some(c) => Ok(c.base_url),
+        None => Err(Withheld::ConnectionUnbound { slot: slot.clone() }),
     })
 }
 
@@ -210,11 +252,11 @@ impl StepCredentialExchanger {
         &self,
         org: &str,
         plugin: &str,
-    ) -> Result<Result<PluginInstallation, String>, String> {
+    ) -> Result<Result<ServingPlugin, String>, String> {
         serving(self.plugins.as_ref(), org, plugin).await
     }
 
-    /// One exchange for `identity` and `step` with `installation`: start
+    /// One exchange for `identity` and `step` with `plugin`: start
     /// it, ask the plugin (waiting at most `answer_within` when it is
     /// given), end it, and check the answer. `Err` says why there is no
     /// credential; it may name the plugin's address inside the cluster, so
@@ -222,11 +264,12 @@ impl StepCredentialExchanger {
     /// plugin.
     pub(crate) async fn exchange(
         &self,
-        installation: &PluginInstallation,
+        plugin: &ServingPlugin,
         identity: &CloudIdentity,
         step: &CredentialStep,
         answer_within: Option<std::time::Duration>,
     ) -> Result<ExchangedCredential, String> {
+        let installation = &plugin.installation;
         let token_bytes: [u8; 32] = rand::random();
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(token_bytes);
         let token_sha256 = exchange_token_sha256(&token);
@@ -235,6 +278,7 @@ impl StepCredentialExchanger {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
+        let destination = signed_destination(plugin, &settings)?;
         let exchange = StepCredentialExchange {
             token_sha256: token_sha256.clone(),
             installation_id: installation.id.clone(),
@@ -257,6 +301,7 @@ impl StepCredentialExchanger {
                 name: identity.name.to_string(),
             },
             settings,
+            destination,
         };
         let answer = match answer_within {
             Some(limit) => tokio::time::timeout(limit, self.ask(installation, &request))
@@ -323,6 +368,28 @@ impl StepCredentialExchanger {
             )
         })
     }
+}
+
+/// The host the plugin signs its exchange requests for, `None` when its
+/// manifest declares no host template: a plugin built before the field
+/// existed refuses a request that carries it. The broker resolves the host
+/// again, from the settings on the exchange's row, when a request arrives:
+/// if an admin binds the connection anew in between, the signature covers
+/// another host and the cloud refuses it.
+fn signed_destination(
+    plugin: &ServingPlugin,
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<String>, String> {
+    let Some(registration) = plugin
+        .installation
+        .manifest
+        .step_credential()
+        .filter(|r| r.exchange.host.is_some())
+    else {
+        return Ok(None);
+    };
+    resolve_exchange_destination(registration, &plugin.exchange_base_url, settings)
+        .map(|d| Some(d.authority))
 }
 
 /// The document of `answer`, when it is base64 of 1 to

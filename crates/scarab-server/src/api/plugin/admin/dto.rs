@@ -811,8 +811,17 @@ pub struct PluginConnectionDto {
     /// Whether an admin has bound it. Unbound, the broker answers the
     /// plugin's requests on it with 409.
     pub configured: bool,
-    /// Where every request on it goes — and nowhere else.
+    /// Where every request on it goes — and nowhere else. On a passthrough
+    /// slot it may be `base_url_template`.
     pub base_url: Option<String>,
+    /// The host the manifest declares for a passthrough slot, as a base URL
+    /// with one `{setting}`: `https://sessions.{region}.example.com`. Bind it
+    /// exactly as it is, and each cloud identity's setting of that name
+    /// picks the host of its requests. Absent: the manifest declares none.
+    /// A `base_url` that holds a `{setting}` and differs from this is one
+    /// the manifest no longer declares: the broker refuses the slot's
+    /// requests until it is bound again.
+    pub base_url_template: Option<String>,
     pub auth_scheme: Option<String>,
     /// Whether the credential is present in the secret store. Write-only:
     /// no endpoint returns it.
@@ -866,9 +875,10 @@ pub struct PluginSlotConnectionDto {
 
 /// A slot as the list shows it, from every binding of the installation
 /// (`bound`) and each connection's newest call (`last_calls`, Unix-ms by
-/// slot and name).
+/// slot and name). `base_url_template` is the manifest's, for this slot.
 pub(super) fn connection_dto(
     slot: &ConnectionSlot,
+    base_url_template: Option<String>,
     bound: &[PluginConnection],
     credential_keys: &std::collections::BTreeSet<String>,
     last_calls: &BTreeMap<(String, String), i64>,
@@ -888,6 +898,7 @@ pub(super) fn connection_dto(
         read_rules: slot.read_rules.iter().map(RequestRuleDto::from).collect(),
         configured: default.is_some(),
         base_url: default.map(|c| c.base_url.clone()),
+        base_url_template,
         auth_scheme: default.map(|c| c.auth_scheme.as_str().to_string()),
         credential_set: default.is_some_and(|c| credential_keys.contains(&c.credential_ref)),
         ca_pem: default.and_then(|c| c.ca_pem.clone()),
@@ -934,7 +945,8 @@ pub struct PutPluginConnectionRequest {
     /// `https://host[:port][/prefix]` (or `http://`, warned about). Every
     /// request the plugin sends on this slot goes here; it cannot pick
     /// another host. A passthrough (`none`) slot takes `https://host[:port]`
-    /// alone: no `http://` and no path.
+    /// alone, with no `http://` and no path, or the slot's
+    /// `base_url_template` exactly.
     pub base_url: String,
     /// The bearer token the broker adds upstream. Required on every bind of
     /// a `bearer` slot — a new destination never inherits a credential
@@ -999,8 +1011,11 @@ pub struct BrokerJournalEntryDto {
     pub method: String,
     /// The request path after the slot, as the plugin sent it.
     pub path: String,
-    /// The path forwarded upstream; absent when it was refused before a read
-    /// rule matched.
+    /// The path forwarded upstream; absent when it was refused before a rule
+    /// matched. On a passthrough slot, the host the request went to comes
+    /// first (`sessions.eu-west-1.example.com/sessions`), since it may
+    /// differ between requests; a request refused before its host was known
+    /// has the path alone.
     pub upstream_path: Option<String>,
     /// The names of the query parameters, in order. Their values are not
     /// returned: on a refused row the query is stored as the plugin sent it.

@@ -21,7 +21,18 @@ use crate::plugin::broker_proxy::{
 /// — with a CA — that CA as the ONLY trust anchor. There is no skip-verify.
 /// Also what the admin API uses to check a CA before binding it.
 pub(crate) fn upstream_client(ca_pem: Option<&str>) -> Result<reqwest::Client, String> {
-    upstream_client_with(ca_pem, false)
+    upstream_client_with(ca_pem, false, UpstreamHttp::Negotiated)
+}
+
+/// Which HTTP versions an upstream client speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UpstreamHttp {
+    /// What TLS negotiates: the read proxy's.
+    Negotiated,
+    /// HTTP/1.1 only: a step credential exchange's. The plugin signs the
+    /// request, its `host` header included, and HTTP/2 sends no such header
+    /// (the host travels as `:authority`).
+    Http1Only,
 }
 
 /// [`upstream_client`], resolving through [`UpstreamResolver`]: it connects
@@ -30,12 +41,16 @@ pub(crate) fn upstream_client(ca_pem: Option<&str>) -> Result<reqwest::Client, S
 pub(super) fn upstream_client_with(
     ca_pem: Option<&str>,
     loopback_allowed: bool,
+    http: UpstreamHttp,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
         .dns_resolver(UpstreamResolver { loopback_allowed });
+    if http == UpstreamHttp::Http1Only {
+        builder = builder.http1_only();
+    }
     if let Some(pem) = ca_pem {
         let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
             .map_err(|e| format!("the CA is not PEM certificates: {e}"))?;

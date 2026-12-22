@@ -35,6 +35,10 @@
 //! else a Plugin sends — so a Plugin cannot aim the credential at a host of
 //! its choosing. That is the core property of brokered mode (ADR-0072 §6).
 //!
+//! A step credential exchange's binding may hold the manifest's host
+//! template instead of one host: the identity's setting fills one label in,
+//! never the Plugin ([`forward_exchange`]).
+//!
 //! The rest follows from the Plugin being an untrusted caller:
 //!
 //! - **headers are allowlisted both ways**: a Plugin cannot steer the
@@ -64,12 +68,14 @@
 //!   not when it happens to end — and a cut stream always ends in an error,
 //!   never a clean end the Plugin could take for the whole response.
 
+mod destination;
 mod exchange;
 mod journal;
 mod limits;
 mod stream;
 mod upstream;
 
+pub(crate) use destination::resolve_exchange_destination;
 pub(crate) use exchange::{exchange_route_path, forward_exchange, split_exchange_path};
 pub use journal::BrokerJournalDrain;
 pub(crate) use upstream::upstream_client;
@@ -107,7 +113,7 @@ use crate::plugin::broker_proxy::stream::{body_stream, response_is_encoded, Pump
 use crate::plugin::broker_proxy::upstream::{
     denied_destination, denied_destination_refusal, forwardable_request_headers,
     forwardable_response_headers, has_body, split_broker_path, upstream_address_allowed,
-    upstream_client_with, upstream_url, BrokerTarget,
+    upstream_client_with, upstream_url, BrokerTarget, UpstreamHttp,
 };
 
 /// How often an open response stream re-reads the kill switch and its
@@ -288,7 +294,8 @@ impl ProxyPermit {
 
 /// What the proxy route shares across requests: the registry on the
 /// broker's pool, the journal queue, the per-connection and
-/// per-installation permits and the upstream clients (one per distinct CA).
+/// per-installation permits and the upstream clients (one per distinct CA
+/// and [`UpstreamHttp`]).
 pub struct BrokerProxy {
     store: Arc<dyn PluginStore>,
     journal: Option<mpsc::Sender<BrokerJournalEntry>>,
@@ -504,9 +511,10 @@ impl BrokerProxy {
         }
     }
 
-    /// The upstream client for a connection's CA (one per distinct CA).
-    fn client(&self, ca_pem: Option<&str>) -> Result<reqwest::Client, String> {
-        let key = ca_pem.map_or_else(
+    /// The upstream client for a connection's CA that speaks `http` (one per
+    /// distinct pair).
+    fn client(&self, ca_pem: Option<&str>, http: UpstreamHttp) -> Result<reqwest::Client, String> {
+        let ca = ca_pem.map_or_else(
             || "-".to_string(),
             |pem| {
                 Sha256::digest(pem.as_bytes())
@@ -515,6 +523,7 @@ impl BrokerProxy {
                     .collect()
             },
         );
+        let key = format!("{http:?}/{ca}");
         let now = Instant::now();
         let mut clients = self
             .clients
@@ -523,7 +532,7 @@ impl BrokerProxy {
         if let Some(client) = clients.get(&key, now) {
             return Ok(client);
         }
-        let client = upstream_client_with(ca_pem, self.loopback_allowed)?;
+        let client = upstream_client_with(ca_pem, self.loopback_allowed, http)?;
         clients.insert(key, client.clone(), now);
         Ok(client)
     }
@@ -996,16 +1005,18 @@ async fn send_upstream(
             return Err(denied_destination_refusal(&slot.name));
         }
     }
-    let client = proxy.client(connection.ca_pem.as_deref()).map_err(|e| {
-        Refusal::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "client",
-            format!(
-                "broker: upstream client for connection `{}`: {e}",
-                slot.name
-            ),
-        )
-    })?;
+    let client = proxy
+        .client(connection.ca_pem.as_deref(), UpstreamHttp::Negotiated)
+        .map_err(|e| {
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "client",
+                format!(
+                    "broker: upstream client for connection `{}`: {e}",
+                    slot.name
+                ),
+            )
+        })?;
     headers.insert(header::AUTHORIZATION, bearer);
 
     match tokio::time::timeout(

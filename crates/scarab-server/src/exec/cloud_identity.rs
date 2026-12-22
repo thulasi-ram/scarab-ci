@@ -28,7 +28,7 @@ use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
-use crate::exec::step_credential::{serving, StepCredentialExchanger};
+use crate::exec::step_credential::{serving, ServingPlugin, StepCredentialExchanger};
 use crate::exec::withheld;
 use crate::logs::HeldIdentity;
 
@@ -236,12 +236,12 @@ impl Occasion<'_> {
 pub(crate) enum CloudIdentityDecision {
     /// The Step gets a credential for `identity`, made for `step` (which
     /// names no Environment in a Run with none): a token, or for a
-    /// `certificate` identity what `installation`, the plugin that serves
+    /// `certificate` identity what `plugin`, the installation that serves
     /// it, returns.
     Admitted {
         identity: CloudIdentity,
         step: CredentialStep,
-        installation: Option<PluginInstallation>,
+        plugin: Option<ServingPlugin>,
     },
     /// The Step gets none, and its withheld list says why.
     Withheld(Withheld),
@@ -444,10 +444,10 @@ pub(crate) async fn decide_cloud_identities(
                     None => Err("this server runs no plugins".to_string()),
                 };
                 match serving {
-                    Ok(installation) => CloudIdentityDecision::Admitted {
+                    Ok(plugin) => CloudIdentityDecision::Admitted {
                         identity,
                         step: credential_step.clone(),
-                        installation: Some(installation),
+                        plugin: Some(plugin),
                     },
                     Err(why) => CloudIdentityDecision::Withheld(withheld::cloud_identity(
                         Cause::FormNotServed,
@@ -462,7 +462,7 @@ pub(crate) async fn decide_cloud_identities(
             Some(identity) => CloudIdentityDecision::Admitted {
                 identity,
                 step: credential_step.clone(),
-                installation: None,
+                plugin: None,
             },
             None => CloudIdentityDecision::Withheld(withheld::cloud_identity(
                 Cause::NotSet,
@@ -512,18 +512,18 @@ pub(crate) async fn admit_credentials(
 ) -> Result<Vec<AdmittedCloudIdentity>, ExecError> {
     let mut admitted: Vec<AdmittedCloudIdentity> = Vec::new();
     for decision in decisions {
-        let (identity, step, installation) = match decision {
+        let (identity, step, plugin) = match decision {
             CloudIdentityDecision::Admitted {
                 identity,
                 step,
-                installation,
-            } => (identity, step, installation),
+                plugin,
+            } => (identity, step, plugin),
             CloudIdentityDecision::Withheld(w) => {
                 withheld.push(w);
                 continue;
             }
         };
-        let (credential, expires_at) = match installation {
+        let (credential, expires_at) = match plugin {
             None => {
                 // `decide_cloud_identities` admits nothing without a signer.
                 let signer = launch
@@ -538,9 +538,9 @@ pub(crate) async fn admit_credentials(
                 })?;
                 (AdmittedCredential::Token(signed.jwt), signed.expires_at)
             }
-            Some(installation) => {
-                let Some((env, served)) = certificate_env(&identity, &installation, withheld)
-                else {
+            Some(plugin) => {
+                let installation = &plugin.installation;
+                let Some((env, served)) = certificate_env(&identity, installation, withheld) else {
                     continue;
                 };
                 if let Some(name) = occasion.step_env_names().and_then(|step_env| {
@@ -564,7 +564,7 @@ pub(crate) async fn admit_credentials(
                     .and_then(|l| l.step_credentials.as_deref())
                     .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
                 let exchanged = exchanger
-                    .exchange(&installation, &identity, &step, occasion.exchange_timeout())
+                    .exchange(&plugin, &identity, &step, occasion.exchange_timeout())
                     .await
                     .map_err(|e| {
                         tracing::warn!(identity = %identity.id, plugin = %installation.name,

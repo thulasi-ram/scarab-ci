@@ -3,8 +3,8 @@
 //!
 //! A plugin that serves `certificate` cloud identities sends the cloud the
 //! request that exchanges its certificate for the cloud's credential here.
-//! The broker forwards it to the passthrough connection's fixed destination
-//! only when
+//! The broker forwards it to the passthrough connection's destination only
+//! when
 //!
 //! 1. the installation was approved with `provide_step_credentials`, and
 //!    `slot` is its registration's exchange connection;
@@ -18,11 +18,18 @@
 //!
 //! It forwards the request as the plugin signed it: the method, the rule's
 //! path, the declared headers (`authorization` included) and the body bytes
-//! unchanged. The plugin authenticates to the broker with
+//! unchanged, over HTTP/1.1. The plugin authenticates to the broker with
 //! [`PLUGIN_BROKER_TOKEN_HEADER`] here, since `Authorization` is the
 //! cloud's. No credential is added and none is stored, so the response is
 //! read whole (bounded) and returned as it came. Every call, forwarded or
-//! refused, is journaled: destination path, rule and status, never a body.
+//! refused, is journaled: destination host and path, rule and status, never a
+//! body.
+//!
+//! The destination is the one an org admin bound: a fixed host, or the
+//! manifest's host template, whose one label is a setting of the identity
+//! the exchange is for, as frozen when core started it
+//! ([`resolve_exchange_destination`]). Nothing the plugin sends is
+//! read for it.
 //!
 //! When the response is JSON, the hashes of its long strings are recorded on
 //! the exchange ([`CarriedStrings::of_response`]): the credential document the
@@ -42,14 +49,15 @@ use tokio::time::Instant;
 
 use scarab_cloud_identity::{exchange_token_sha256, CarriedStrings, MAX_EXCHANGE_CALLS};
 use scarab_plugin::{
-    match_exchange_request, ExchangeBindings, PluginConnectionAuthScheme, DEFAULT_CONNECTION,
-    MAX_EXCHANGE_BODY_BYTES, PLUGIN_EXCHANGE_TOKEN_HEADER,
+    match_exchange_request, ExchangeBindings, PluginConnection, PluginConnectionAuthScheme,
+    DEFAULT_CONNECTION, MAX_EXCHANGE_BODY_BYTES, PLUGIN_EXCHANGE_TOKEN_HEADER,
 };
 
+use crate::plugin::broker_proxy::destination::resolve_exchange_destination;
 use crate::plugin::broker_proxy::journal::Draft;
 use crate::plugin::broker_proxy::upstream::{
     denied_destination, denied_destination_refusal, forwardable_response_headers,
-    upstream_address_allowed, upstream_url,
+    upstream_address_allowed, upstream_url, UpstreamHttp,
 };
 use crate::plugin::broker_proxy::{
     suspended, BrokerProxy, ProxyPermit, Refusal, UpstreamResponse, RETRY_AFTER_BUSY_SECS,
@@ -246,10 +254,34 @@ pub(crate) async fn forward_exchange(
         }
         forward.append(name, value);
     }
+    let mut connection = match proxy.exchange_connection(&installation.id, &slot_raw).await {
+        Ok(connection) => connection,
+        Err(refusal) => {
+            journal_slot.send(draft.refused(refusal.status, refusal.reason));
+            return refusal.respond();
+        }
+    };
+    // The settings of the exchange's row, not of the request: the plugin
+    // never picks its destination.
+    match resolve_exchange_destination(registration, &connection.base_url, &exchange.settings) {
+        Ok(destination) => {
+            draft.note_destination(&destination.authority);
+            connection.base_url = destination.base_url;
+        }
+        Err(why) => {
+            let refusal = Refusal::new(
+                StatusCode::CONFLICT,
+                "no destination",
+                format!("connection `{slot_raw}`: {why}"),
+            );
+            journal_slot.send(draft.refused(refusal.status, refusal.reason));
+            return refusal.respond();
+        }
+    }
     let (status, response_headers, response_body) = match proxy
         .send_exchange(
             (&installation.id, &permit),
-            &slot_raw,
+            &connection,
             &matched.rule.path,
             parts.method,
             forward,
@@ -354,57 +386,61 @@ impl BrokerProxy {
         }
     }
 
-    /// Send the request to the passthrough connection bound to `slot` and read
-    /// the response whole — or why not. The connection's in-flight permit,
-    /// when the door gave none, is taken once its row is read and found not
-    /// suspended, and held while the response is read.
-    async fn send_exchange(
+    /// The passthrough connection bound to `slot`, not suspended, as stored:
+    /// its `base_url` may be the manifest's host template. Or the refusal.
+    async fn exchange_connection(
         &self,
-        (installation_id, permit): (&str, &ProxyPermit),
+        installation_id: &str,
         slot: &str,
-        path: &str,
-        method: axum::http::Method,
-        headers: HeaderMap,
-        body: Vec<u8>,
-    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Refusal> {
-        let connection = match self
+    ) -> Result<PluginConnection, Refusal> {
+        match self
             .store
             .connection(installation_id, slot, DEFAULT_CONNECTION)
             .await
         {
             // A passthrough slot holds `default` only (ADR 0097 §8).
-            Ok(Some(c)) if c.suspended.is_some() => return Err(suspended(slot, &c.name)),
-            Ok(Some(c)) if c.auth_scheme == PluginConnectionAuthScheme::None => c,
-            Ok(Some(_)) => {
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    "not passthrough",
-                    format!(
-                        "connection `{slot}` is bound with a credential; bind it as passthrough"
-                    ),
-                ))
-            }
-            Ok(None) => {
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    "not bound",
-                    format!(
+            Ok(Some(c)) if c.suspended.is_some() => Err(suspended(slot, &c.name)),
+            Ok(Some(c)) if c.auth_scheme == PluginConnectionAuthScheme::None => Ok(c),
+            Ok(Some(_)) => Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "not passthrough",
+                format!("connection `{slot}` is bound with a credential; bind it as passthrough"),
+            )),
+            Ok(None) => Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "not bound",
+                format!(
                     "connection `{slot}` is not bound: an org admin has not set its destination"
                 ),
-                ))
-            }
+            )),
             Err(e) => {
                 tracing::warn!(error = %e, "broker: connection read failed");
-                return Err(Refusal::new(
+                Err(Refusal::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "store busy",
                     "the broker is busy; retry",
                 )
-                .retry_after(RETRY_AFTER_BUSY_SECS));
+                .retry_after(RETRY_AFTER_BUSY_SECS))
             }
-        };
-        let _admitted = self.admit(permit, installation_id, &connection)?;
-        let url = upstream_url(&connection, path, None).map_err(|e| {
+        }
+    }
+
+    /// Send the request to `connection`, whose `base_url` is the resolved
+    /// destination, and read the response whole — or why not. The
+    /// connection's in-flight permit, when the door gave none, is taken
+    /// first and held while the response is read.
+    async fn send_exchange(
+        &self,
+        (installation_id, permit): (&str, &ProxyPermit),
+        connection: &PluginConnection,
+        path: &str,
+        method: axum::http::Method,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Refusal> {
+        let slot = connection.slot.as_str();
+        let _admitted = self.admit(permit, installation_id, connection)?;
+        let url = upstream_url(connection, path, None).map_err(|e| {
             Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "destination",
@@ -421,13 +457,15 @@ impl BrokerProxy {
                 return Err(denied_destination_refusal(slot));
             }
         }
-        let client = self.client(connection.ca_pem.as_deref()).map_err(|e| {
-            Refusal::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "client",
-                format!("broker: upstream client for connection `{slot}`: {e}"),
-            )
-        })?;
+        let client = self
+            .client(connection.ca_pem.as_deref(), UpstreamHttp::Http1Only)
+            .map_err(|e| {
+                Refusal::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "client",
+                    format!("broker: upstream client for connection `{slot}`: {e}"),
+                )
+            })?;
         let unreachable = |e: &reqwest::Error| {
             if denied_destination(e) {
                 return denied_destination_refusal(slot);

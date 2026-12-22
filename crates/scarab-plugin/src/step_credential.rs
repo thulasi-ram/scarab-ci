@@ -21,6 +21,8 @@
 //!   pattern ([`match_exchange_request`]). The destination host alone does
 //!   not pin the cloud account, so the bindings are what stop a Plugin
 //!   sending a credential to another account;
+//! - optionally the **host template** those requests go to, with one label
+//!   an identity setting fills in ([`ExchangeDeclaration::host`]);
 //! - the **environment variables** the Step gets, each bound to an identity
 //!   setting or a value core supplies ([`EnvBinding`]). The Plugin never
 //!   chooses a value, and a name that would let it run code in, or redirect,
@@ -35,6 +37,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{ConnectionSlot, PluginError};
+
+mod host;
+
+use host::host_label_refusal;
+pub use host::ExchangeDestinationRefusal;
 
 /// The most settings a registration may declare.
 pub const MAX_STEP_CREDENTIAL_SETTINGS: usize = 16;
@@ -126,6 +133,15 @@ pub struct SettingRule {
 pub struct ExchangeDeclaration {
     /// A connection slot of the manifest whose auth scheme is `none`.
     pub connection: String,
+    /// The **host template** the requests go to, over https:
+    /// `sessions.{region}.example.com`, whose `{region}` is the identity's
+    /// setting of that name, checked to be one DNS label
+    /// ([`StepCredentialRegistration::exchange_base_url`]). An org admin
+    /// binds the connection to it, or to a fixed host instead. `None`: to a
+    /// fixed host only. Left out of the JSON when absent, so the hash of a
+    /// manifest approved before it existed is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// The requests, by name: an **exchange rule** each.
     pub requests: BTreeMap<String, ExchangeRequestRule>,
 }
@@ -195,6 +211,13 @@ pub struct StepCredentialRequest {
     pub identity: StepCredentialIdentity,
     /// The identity's settings, as checked against the registration.
     pub settings: Map<String, Value>,
+    /// The host (`host` or `host:port`) the broker sends this exchange's
+    /// requests to, for a signature that covers it. Sent only when the
+    /// manifest declares `exchange.host`, whether the connection is bound to
+    /// the template or to a fixed host: a Plugin built before the field
+    /// existed refuses a request that carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
 }
 
 /// The identity a [`StepCredentialRequest`] is for.
@@ -429,6 +452,7 @@ impl StepCredentialRegistration {
                 other.name
             ));
         }
+        self.validate_host()?;
         if self.exchange.requests.is_empty() || self.exchange.requests.len() > MAX_EXCHANGE_REQUESTS
         {
             return invalid(format!(
@@ -481,7 +505,8 @@ impl StepCredentialRegistration {
     /// Check a `certificate` identity's `settings` against the declared
     /// ones: every key declared, every required one present, every value a
     /// string of at most [`MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS`] that
-    /// its pattern matches. The message names the key, never the value.
+    /// its pattern matches, and the one the host template names one DNS
+    /// label. The message names the key, never the value.
     pub fn check_identity_settings(&self, settings: &Map<String, Value>) -> Result<(), String> {
         for key in settings.keys() {
             if !self.settings.contains_key(key) {
@@ -497,6 +522,7 @@ impl StepCredentialRegistration {
                 ));
             }
         }
+        let host_setting = self.exchange.host_setting();
         for (name, rule) in &self.settings {
             let Some(value) = settings.get(name) else {
                 if rule.optional {
@@ -504,24 +530,11 @@ impl StepCredentialRegistration {
                 }
                 return Err(format!("setting `{name}` is required"));
             };
-            let Some(value) = value.as_str() else {
-                return Err(format!("setting `{name}` must be a string"));
-            };
-            if value.chars().count() > MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS
-                || value.chars().any(char::is_control)
-            {
-                return Err(format!(
-                    "setting `{name}` must be one line of at most \
-                     {MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS} characters"
-                ));
-            }
-            let pattern =
-                compile_pattern(&rule.pattern).map_err(|e| format!("setting `{name}`: {e}"))?;
-            if !pattern.is_match(value) {
-                return Err(format!(
-                    "setting `{name}` does not match the plugin's pattern `{}`",
-                    rule.pattern
-                ));
+            let value = rule.check(name, value)?;
+            if host_setting == Some(name) {
+                if let Some(why) = host_label_refusal(value) {
+                    return Err(format!("setting `{name}` {why}"));
+                }
             }
         }
         Ok(())
@@ -587,7 +600,7 @@ impl StepCredentialRegistration {
     }
 
     /// The registration as the approval screen shows it, one line per
-    /// setting, exchange request and environment variable. Two
+    /// setting, host template, exchange request and environment variable. Two
     /// registrations with the same lines are the same approval.
     pub fn describe(&self) -> Vec<String> {
         let quoted = |s: &str| serde_json::to_string(s).unwrap_or_default();
@@ -597,6 +610,14 @@ impl StepCredentialRegistration {
             lines.push(format!(
                 "setting {name}{optional} matches {}",
                 quoted(&rule.pattern)
+            ));
+        }
+        if let (Some(url), Some(setting)) = (
+            self.exchange.base_url_template(),
+            self.exchange.host_setting(),
+        ) {
+            lines.push(format!(
+                "exchange host = {url}, {{{setting}}} = setting {setting} (one DNS label)"
             ));
         }
         for (name, rule) in &self.exchange.requests {

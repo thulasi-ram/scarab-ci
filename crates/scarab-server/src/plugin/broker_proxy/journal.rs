@@ -136,10 +136,22 @@ impl Draft {
     }
 
     /// The exchange rule a request matched (`create_session: POST
-    /// /sessions`), and the path it is forwarded to.
+    /// /sessions`), and the path it is forwarded to
+    /// ([`Self::note_destination`] adds the host).
     pub(super) fn note_rule(&mut self, label: &str, upstream_path: &str) {
         self.rule = Some(bounded(label, MAX_JOURNAL_PATH_CHARS));
         self.upstream_path = Some(bounded(upstream_path, MAX_JOURNAL_PATH_CHARS));
+    }
+
+    /// The host an exchange request goes to, before the path
+    /// [`Self::note_rule`] noted: under a host template it differs between
+    /// exchanges, and the binding does not record which one this was.
+    pub(super) fn note_destination(&mut self, authority: &str) {
+        let path = self.upstream_path.take().unwrap_or_default();
+        self.upstream_path = Some(bounded(
+            &format!("{authority}{path}"),
+            MAX_JOURNAL_PATH_CHARS,
+        ));
     }
 
     pub(super) fn new(
