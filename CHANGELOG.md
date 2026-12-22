@@ -292,14 +292,13 @@ upgrade:
   counts different people. A group gives nobody a role: a member still needs Write on the Project.
   An empty group holds the gate; it never opens it to everyone. Taking someone out of a group, or
   out of the org, also stops the approvals they gave from counting for Steps that have not started.
-  The Environment's page now shows everyone who can approve, and how they count, before you save.
+  The Environment's page now shows everyone who can approve, and how they count, before you save. See
+  [Groups](https://thulasi-ram.github.io/scarab-ci/usage/groups/) (git-bug 7637936).
   - Create groups after every server replica runs this version. Until then, and after a rollback,
     an older replica does not check at a launch or a wait timer's release that the approver is
     still in the group, does not take a person who leaves the org out of a group, and refuses to
     save an Environment that names one. Look through the groups once the rollout is done.
   - After a rollback, gates that need a group hold until an admin lists people.
-
-  See [Groups](https://thulasi-ram.github.io/scarab-ci/usage/groups/) (git-bug 7637936).
 - **A GitHub or Forgejo team can be an approver too.** Find it on the Environment's page and add it.
   The forge decides who is in the team: each approval asks it, unless Scarab read the team less than a
   minute ago. While the forge does not answer, nobody can approve through the team, and the refusal
@@ -307,16 +306,17 @@ upgrade:
   as Scarab read the team in the last hour. Teams need sign-in through that forge. On GitHub the App
   needs the Organization permission **Members: read**. On Forgejo the connection's token needs the
   scope `read:organization`, and its owner must be a site admin, an owner of the organization or a
-  member of the team.
-
-  See [Forge teams](https://thulasi-ram.github.io/scarab-ci/usage/groups/#forge-teams) (git-bug 7637936).
+  member of the team. See
+  [Forge teams](https://thulasi-ram.github.io/scarab-ci/usage/groups/#forge-teams) (git-bug 7637936).
 - **A library can list the permissions it asks for, cloud identities among them.** `permissions:` in a
   library file names its secrets, the build sandbox, the registry credential, the forge credentials
   and its cloud identities, each with a reason. The review page shows the list, marks what is new or
   changed on an upgrade, and gives all of it with one passkey. An org admin chooses the cloud identity
   for each entry there or on the library's page; no Pipeline mentions it. So a build library can push
   to ECR with a role of its own, looked up per Project and Environment. A Run that lacks a required
-  entry is refused when it is created, with the reason and who can fix it.
+  entry is refused when it is created, with the reason and who can fix it. See
+  [Permissions](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#permissions)
+  (git-bug a970d55).
   - **Install a library with a `permissions:` list only once every server runs this version.** An
     older server refuses each Pipeline that invokes one, and a step of it that an older server
     launches fails at once.
@@ -325,9 +325,6 @@ upgrade:
   - Before a rollback, put each library with a list back to an earlier version, then run
     `0157_revert.sql`, which drops the identity choices. Grants given by an install stay.
   - Scarab's own clone and build libraries have no list yet and work as before.
-
-  See [Permissions](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#permissions)
-  (git-bug a970d55).
 
 ### Enhancement
 
