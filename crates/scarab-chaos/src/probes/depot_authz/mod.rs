@@ -217,6 +217,11 @@ impl Record {
             })
     }
 
+    /// The Depot processes whose counters were read.
+    pub fn processes(&self) -> usize {
+        self.processes.len()
+    }
+
     pub fn walks(&self) -> u64 {
         self.total().walks
     }

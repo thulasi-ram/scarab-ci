@@ -252,14 +252,24 @@ fn a_read_outside_its_token_fails_b1_although_every_run_succeeded() {
     assert_eq!(fails_of(&v, "B1").len(), 1, "{:?}", v.findings);
 }
 
-/// A zero proves nothing when no replica checked a read, when nobody read the
-/// counters, or when a Depot took them with it.
+/// Both `/flat` and the blobs of every token went to one replica: none worked
+/// out what a token covers, and each still checked and counted.
+#[test]
+fn a_scenario_whose_reads_stayed_on_one_replica_passes_b1() {
+    let mut f = clean();
+    f.depot_authz = Some(authz(depot("d0", 0, 0)));
+    let v = evaluate(&f);
+    assert_eq!(v.outcome, Outcome::Pass, "{:?}", v.inconclusive);
+}
+
+/// A zero proves nothing when no replica was read, when nobody wrote the
+/// record, or when a Depot took its counters with it.
 #[test]
 fn a_zero_that_proves_nothing_is_inconclusive() {
-    let unchecked = Some(authz(depot("d0", 0, 0)));
+    let unread = Some(Record::start(0, Vec::new()));
     let restarted = Some(authz(depot("d1", 0, 3)));
     for (record, why) in [
-        (unchecked, "no Depot replica worked out"),
+        (unread, "no Depot replica's counters were read"),
         (None, "was not written"),
         (restarted, "nothing here stops it"),
     ] {

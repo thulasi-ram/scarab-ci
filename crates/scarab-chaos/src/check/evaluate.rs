@@ -1004,19 +1004,17 @@ pub fn evaluate(f: &Facts) -> Verdict {
     }
 
     // B1: no Step's blob read fell outside its token's roots
-    // (`crate::probes::depot_authz`).
+    // (`crate::probes::depot_authz`). How often a replica worked out what a
+    // token covers is no evidence either way: it does so only when the token's
+    // `/flat` went to another replica. That the replicas count is what the
+    // session's control proves (`crate::probes::depot_authz::control`).
     let mut b1_why = Vec::new();
     if let Some(authz) = &f.depot_authz {
-        let walks = authz.walks();
-        checked.insert("B1".into(), walks as usize);
+        checked.insert("B1".into(), authz.processes());
         findings.extend(authz.findings().into_iter().map(|d| fail("B1", d)));
         b1_why = authz.unproven(|pod, uid| f.faults.iter().any(|x| x.stops_depot(pod, uid)));
-        if walks == 0 {
-            b1_why.push(
-                "no Depot replica worked out what a token covers, so no read is known to have been \
-                 checked (is `workspace.blobAuthz` off?)"
-                    .into(),
-            );
+        if authz.processes() == 0 {
+            b1_why.push("no Depot replica's counters were read".into());
         }
     } else if f.kind.is_some() {
         checked.insert("B1".into(), 0);
