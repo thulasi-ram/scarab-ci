@@ -507,7 +507,21 @@ impl StepCredentialRegistration {
     /// string of at most [`MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS`] that
     /// its pattern matches, and the one the host template names one DNS
     /// label. The message names the key, never the value.
+    ///
+    /// A manifest approved by an older server may hold a pattern core
+    /// refuses now. One of a setting the identity holds, or of any exchange
+    /// header, is an error here too, so the identity is withheld with that
+    /// reason instead of failing in the exchange.
     pub fn check_identity_settings(&self, settings: &Map<String, Value>) -> Result<(), String> {
+        for (request, rule) in &self.exchange.requests {
+            for (header, binding) in &rule.headers {
+                if let ValueBinding::Pattern(p) = binding {
+                    compile_pattern(p).map_err(|e| {
+                        format!("exchange request `{request}` header `{header}`: {e}")
+                    })?;
+                }
+            }
+        }
         for key in settings.keys() {
             if !self.settings.contains_key(key) {
                 let known: Vec<&str> = self.settings.keys().map(String::as_str).collect();
@@ -1004,17 +1018,32 @@ impl<'de> Deserialize<'de> for UniqueObject {
     }
 }
 
-/// `pattern` anchored (`^(?:…)$`) and compiled within a size limit.
+/// `pattern` anchored (`^(?:…)$`), so it matches only a whole value, and
+/// compiled within a size limit.
+///
+/// The pattern must also compile on its own. Its parentheses then balance,
+/// so it cannot close core's group and leave a part of itself without an
+/// anchor: `a)|(?:b` would match any value that starts with `a`. Nothing
+/// else in a pattern reaches the anchors. A flag it sets (`(?m)`, `(?x)`)
+/// ends with core's group; a `(?x)` comment that swallows the `)$`, like a
+/// trailing `\`, leaves an expression that does not compile; and `$` without
+/// `(?m)` is the end of the value, never before a final newline.
 fn compile_pattern(pattern: &str) -> Result<regex::Regex, String> {
     if pattern.is_empty() || pattern.chars().count() > MAX_STEP_CREDENTIAL_PATTERN_CHARS {
         return Err(format!(
             "a pattern is 1-{MAX_STEP_CREDENTIAL_PATTERN_CHARS} characters"
         ));
     }
-    regex::RegexBuilder::new(&format!("^(?:{pattern})$"))
-        .size_limit(PATTERN_SIZE_LIMIT)
-        .build()
-        .map_err(|e| format!("pattern `{pattern}` is not a regular expression core can use: {e}"))
+    let compile = |expression: &str| {
+        regex::RegexBuilder::new(expression)
+            .size_limit(PATTERN_SIZE_LIMIT)
+            .build()
+            .map_err(|e| {
+                format!("pattern `{pattern}` is not a regular expression core can use: {e}")
+            })
+    };
+    compile(pattern)?;
+    compile(&format!("^(?:{pattern})$"))
 }
 
 /// Why an exchange header's `pattern` is refused, or `None`: it does not

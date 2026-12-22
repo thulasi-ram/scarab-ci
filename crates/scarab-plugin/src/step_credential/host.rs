@@ -206,11 +206,6 @@ impl StepCredentialRegistration {
                  destination"
             ));
         }
-        // On its own the pattern must compile too: `a)|(?:b` closes the
-        // group core anchors it with, and would match a part of the value.
-        if let Err(e) = regex::Regex::new(&rule.pattern) {
-            return invalid(format!("setting `{name}`: pattern: {e}"));
-        }
         if let Some(why) = exchange_pattern_refusal(&rule.pattern) {
             return invalid(format!("setting `{name}`: {why}"));
         }

@@ -425,7 +425,8 @@ extensions:
 ```
 
 - **`settings`**: each identity setting, with a pattern its whole value must match. `optional:
-  true` lets an identity leave it out.
+  true` lets an identity leave it out. A pattern, here or on a header, must be a valid regular
+  expression by itself: Scarab refuses one with an unbalanced parenthesis, such as `a)|(?:b`.
 - **`exchange`**: the passthrough connection and every request the plugin may send there, by
   name. Each is an **exchange rule**: a method (`POST`, `PUT` or `GET`), a literal path, and every
   header and top-level JSON body field, each bound to `setting: <name>`, `issued_certificate`

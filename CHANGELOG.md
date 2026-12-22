@@ -99,6 +99,12 @@ upgrade:
 - The docs site moves to astro 7.4.14 and sharp 0.35.6, which fix GHSA-26w7-cxv4-gfx2 (astro),
   CVE-2026-140097 (vite) and the high-severity advisories Trivy reported in its lockfile.
 - The web UI moves to solid-js 1.9.20, which takes seroval 1.6.12 and fixes CVE-2026-104846.
+- A pattern in a plugin's step credential registration must be a valid regular expression by
+  itself. One with an unbalanced parenthesis, such as `a)|(?:b`, escaped the anchors Scarab adds
+  and matched a part of a value, so an identity setting such as a role could hold more than the
+  pattern shown at approval. Such a manifest is refused at install. If one is already installed,
+  its identities give no credential and the Run page says why, and the plugin's page shows the
+  error; other plugins are not affected. Upgrade the plugin to a manifest with a valid pattern.
 
 ### Features
 
