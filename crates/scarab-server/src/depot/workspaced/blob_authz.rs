@@ -531,6 +531,9 @@ pub(super) async fn cache_root_in_scope(state: &WorkspaceState, fence: &Fence, r
             mark,
             deadline,
             asking: None,
+            chunk: HAVE_MAX_HASHES,
+            #[cfg(test)]
+            asked: 0,
         };
         check.all_in_scope(root).await
     })
@@ -575,6 +578,34 @@ struct RestoreCheck<'a> {
     deadline: Instant,
     /// Held from the first index question to the end of the check.
     asking: Option<tokio::sync::SemaphorePermit<'a>>,
+    /// The most addresses one index question holds.
+    chunk: usize,
+    /// How many index questions were asked.
+    #[cfg(test)]
+    asked: usize,
+}
+
+/// Tests only: the check with `chunk` addresses to a question, instead of the
+/// [`HAVE_MAX_HASHES`] that no fixture can afford. The answer, and how many
+/// questions it took.
+#[cfg(test)]
+pub(super) async fn restore_check_in_chunks(
+    state: &WorkspaceState,
+    fence: &Fence,
+    root: &str,
+    chunk: usize,
+) -> Result<(bool, usize), WsError> {
+    let mut check = RestoreCheck {
+        state,
+        fence,
+        mark: org_mark(state, &fence.run).await,
+        deadline: Instant::now() + RESTORE_CHECK_TIMEOUT,
+        asking: None,
+        chunk,
+        asked: 0,
+    };
+    let hit = check.all_in_scope(root).await?;
+    Ok((hit, check.asked))
 }
 
 impl RestoreCheck<'_> {
@@ -622,8 +653,8 @@ impl RestoreCheck<'_> {
                 }
             }
             pending.extend(self.not_ours("blobs", blobs).await?);
-            while pending.len() >= HAVE_MAX_HASHES {
-                let chunk = pending.split_off(pending.len() - HAVE_MAX_HASHES);
+            while pending.len() >= self.chunk {
+                let chunk = pending.split_off(pending.len() - self.chunk);
                 if !self.in_scope(PackMemberKind::Blob, &chunk).await? {
                     return Ok(false);
                 }
@@ -684,10 +715,14 @@ impl RestoreCheck<'_> {
             PackMemberKind::Tree => "trees",
         };
         let key = fence_key(self.fence);
-        for chunk in hashes.chunks(HAVE_MAX_HASHES) {
+        for chunk in hashes.chunks(self.chunk) {
             if self.asking.is_none() {
                 let permit = self.state.restore_checks.acquire().await;
                 self.asking = Some(permit.map_err(|e| WsError::Backend(e.to_string()))?);
+            }
+            #[cfg(test)]
+            {
+                self.asked += 1;
             }
             let failed = |e| pack_rows_error("check a cache restore", e);
             let mut tx = self.state.db.begin().await.map_err(failed)?;

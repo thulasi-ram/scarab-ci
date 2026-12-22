@@ -3,6 +3,7 @@ mod body_order;
 mod borrow;
 mod drain;
 mod expiry;
+mod org_scope;
 mod pack_cut;
 mod reclaim;
 mod warm;
@@ -293,17 +294,24 @@ impl DepotHarness {
     /// stand on blobs another of these Runs stored (git-bug 0543d7c).
     async fn runs_of_one_org(&self, runs: &[&str]) {
         for run in runs {
-            sqlx::query(
-                "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, \
-                                   updated_at, tenant_org) \
-                 VALUES ($1, 'running', 2, 1, $2, $2, 'acme')",
-            )
-            .bind(run)
-            .bind(now_secs() * 1000)
-            .execute(&self.state.db)
-            .await
-            .expect("seed a Run of the Org");
+            self.run_of(run, Some("acme")).await;
         }
+    }
+
+    /// A `runs` row of `org`, or of no Org. Insert it before the Run's first
+    /// request: the Depot remembers a Run's Org for a while.
+    async fn run_of(&self, run: &str, org: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, \
+                               updated_at, tenant_org) \
+             VALUES ($1, 'running', 2, 1, $2, $2, $3)",
+        )
+        .bind(run)
+        .bind(now_secs() * 1000)
+        .bind(org)
+        .execute(&self.state.db)
+        .await
+        .expect("seed a Run");
     }
 
     /// One request against a freshly-built router over the same state. A fresh
@@ -327,27 +335,7 @@ impl DepotHarness {
         uri: &str,
         body: Option<serde_json::Value>,
     ) -> (StatusCode, String) {
-        use tower::ServiceExt;
-        let mut builder = axum::http::Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(WORKSPACE_TOKEN_HEADER, token);
-        let body = match body {
-            Some(json) => {
-                builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
-                Body::from(serde_json::to_vec(&json).expect("serialize"))
-            }
-            None => Body::empty(),
-        };
-        let response = build_router(self.state.clone())
-            .oneshot(builder.body(body).expect("request"))
-            .await
-            .expect("response");
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        (status, String::from_utf8_lossy(&bytes).to_string())
+        call_on(&self.state, token, method, uri, body).await
     }
 
     /// One raw-bodied `PUT` against the same state — the CAS upload verbs,
@@ -359,22 +347,7 @@ impl DepotHarness {
 
     /// [`Self::put_raw`], but as whoever holds `token`.
     async fn put_raw_as(&self, token: &str, uri: &str, body: Vec<u8>) -> (StatusCode, String) {
-        use tower::ServiceExt;
-        let request = axum::http::Request::builder()
-            .method("PUT")
-            .uri(uri)
-            .header(WORKSPACE_TOKEN_HEADER, token)
-            .body(Body::from(body))
-            .expect("request");
-        let response = build_router(self.state.clone())
-            .oneshot(request)
-            .await
-            .expect("response");
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        (status, String::from_utf8_lossy(&bytes).to_string())
+        put_on(&self.state, token, uri, body, None).await
     }
 
     async fn json(
@@ -390,6 +363,63 @@ impl DepotHarness {
         );
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text:?} is not JSON: {e}"))
     }
+}
+
+/// One request, with a JSON body or none, against the replica `state` is.
+async fn call_on(
+    state: &WorkspaceState,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, String) {
+    let mut builder = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(WORKSPACE_TOKEN_HEADER, token);
+    let body = match body {
+        Some(json) => {
+            builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
+            Body::from(serde_json::to_vec(&json).expect("serialize"))
+        }
+        None => Body::empty(),
+    };
+    send_on(state, builder.body(body).expect("request")).await
+}
+
+/// One raw-bodied `PUT` against the replica `state` is, with `label` as its
+/// [`DURABILITY_HEADER`] when there is one.
+async fn put_on(
+    state: &WorkspaceState,
+    token: &str,
+    uri: &str,
+    body: Vec<u8>,
+    label: Option<&str>,
+) -> (StatusCode, String) {
+    let mut builder = axum::http::Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header(WORKSPACE_TOKEN_HEADER, token);
+    if let Some(label) = label {
+        builder = builder.header(DURABILITY_HEADER, label);
+    }
+    send_on(state, builder.body(Body::from(body)).expect("request")).await
+}
+
+async fn send_on(
+    state: &WorkspaceState,
+    request: axum::http::Request<Body>,
+) -> (StatusCode, String) {
+    use tower::ServiceExt;
+    let response = build_router(state.clone())
+        .oneshot(request)
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    (status, String::from_utf8_lossy(&bytes).to_string())
 }
 
 // --- body limits (CodeQL #263) -------------------------------------------

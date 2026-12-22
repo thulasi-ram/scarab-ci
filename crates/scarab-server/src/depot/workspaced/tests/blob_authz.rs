@@ -8,15 +8,22 @@ use axum::http::{HeaderMap, StatusCode};
 
 use scarab_executor_k8s::workspace_token::{self, Fence, WORKSPACE_TOKEN_HEADER};
 use scarab_storage::{BlobHash, TreeEntry, TreeTarget};
+use scarab_storage_s3::pack::PackMemberKind;
 
 use crate::base::config::BlobAuthzMode;
 use crate::depot::workspaced::blob_authz::{
-    blob_authz_key, hex32, singleflight_walk, BlobAllowVerdict, BlobAllowlist, BLOB_WALK_GATE,
+    blob_authz_key, hex32, restore_check_in_chunks, singleflight_walk, BlobAllowVerdict,
+    BlobAllowlist, BLOB_WALK_GATE,
 };
 use crate::depot::workspaced::hash_hex;
 use crate::depot::workspaced::*;
+use crate::depot::workspaced::{warm_blob_path, warm_tree_path};
 
-use crate::depot::workspaced::tests::DepotHarness;
+use crate::depot::workspaced::tests::drain::drain_record_body;
+use crate::depot::workspaced::tests::org_scope::{
+    marked_harness, restore_token, strip_marks, Drain, Tree,
+};
+use crate::depot::workspaced::tests::{put_on, DepotHarness};
 
 // --- blob-read authorization (ticket 52ef3aa) ----------------------------
 
@@ -754,4 +761,301 @@ fn an_unwalkable_cache_root_completes_the_entry_without_granting() {
         ),
         "a root that walked later is a grant"
     );
+}
+
+/// The production cap holds an ordinary large workspace: 200,001 blobs are
+/// kept, and the entry answers both ways, so no blob read of that token walks
+/// its trees again.
+///
+/// Mutation killed: the fixed cap of 200,000 blobs, under which each GET of
+/// such a token was a walk.
+#[test]
+fn a_closure_of_200_001_blobs_is_cached_at_the_production_cap() {
+    let list = BlobAllowlist::new(BlobAuthzMode::Enforce);
+    let hash = |n: u32| {
+        let mut hash = [0u8; 32];
+        hash[..4].copy_from_slice(&n.to_be_bytes());
+        hash
+    };
+    let (key, roots) = ([7u8; 32], vec!["a".repeat(64)]);
+    let closure: Vec<[u8; 32]> = (0..200_001).map(hash).collect();
+    list.grant(key, i64::MAX / 2, &roots, Arc::new(closure));
+    let ask = |n| list.lookup(&key, &hash(n), &roots, 0);
+    assert!(matches!(ask(200_000), BlobAllowVerdict::Allowed));
+    assert!(matches!(ask(200_001), BlobAllowVerdict::DeniedComplete));
+}
+
+// --- whose content a Cache restore may be (git-bug 0543d7c) ----------------
+
+/// The Run that saved the Cache in the table below, of the Org that restores
+/// it, and a Run of another Org.
+const OURS: &str = "globex-1";
+const THEIRS: &str = "acme-1";
+
+/// Where a Run's Org has an object.
+enum Held {
+    /// Here, with the Org's mark, and in no pack.
+    Warm(&'static str),
+    /// In a pack of the Org, and not here.
+    Packed(&'static str),
+    /// In a pack of the Org, and here without a mark.
+    Unmarked(&'static str),
+}
+
+/// Store `tree`, or the one blob under it, as `held` says.
+async fn hold(
+    h: &DepotHarness,
+    step: &str,
+    kind: PackMemberKind,
+    held: &Held,
+    tree: &Tree,
+    bytes: &[u8],
+) {
+    let path = match kind {
+        PackMemberKind::Blob => warm_blob_path(&h.state, &hash_hex(bytes)),
+        PackMemberKind::Tree => warm_tree_path(&h.state, &tree.hash),
+    };
+    let publish = async |run: &str| {
+        let drain = Drain::of(h, run, step);
+        drain.blob(bytes, None).await;
+        drain.tree(tree, None).await;
+        drain.publish(tree).await;
+    };
+    match held {
+        Held::Warm(run) => {
+            let drain = Drain::of(h, run, step);
+            match kind {
+                PackMemberKind::Blob => drain.blob(bytes, Some("cache-only")).await,
+                PackMemberKind::Tree => drain.tree(tree, Some("cache-only")).await,
+            };
+        }
+        Held::Packed(run) => {
+            publish(run).await;
+            std::fs::remove_file(&path).expect("drop it from the warm tier");
+        }
+        Held::Unmarked(run) => {
+            publish(run).await;
+            strip_marks(&path);
+        }
+    }
+}
+
+/// A saved Cache proves only that the saver wrote its root: what is under it
+/// may be a hash the saver learned. Each row saves a root over a directory
+/// over a blob, and says who has the directory's tree, the blob and the root.
+/// The restore is a hit when the restoring Run's Org has all three, here or in
+/// a pack, and a miss (404) otherwise, in `log` as in `enforce`. The blob is
+/// readable with the token of a hit only.
+///
+/// The browse token reads the same root in every row, so a miss is never "the
+/// content is not there".
+///
+/// Mutations killed: a restore of whatever the root names (git-bug 0543d7c);
+/// a check of the blobs and not of the trees, or not of the root; an index
+/// answer for any committed pack; a check that knows only marks, so that a
+/// tree the published workspace shares, sent to another replica, makes the
+/// Cache a miss for good; a check that only `enforce` runs.
+#[tokio::test]
+async fn a_cache_restores_only_what_its_own_org_has() {
+    use Held::{Packed, Unmarked, Warm};
+    let Some(h) = marked_harness().await else {
+        return;
+    };
+    h.run_of(OURS, Some("globex")).await;
+    h.run_of(THEIRS, Some("acme")).await;
+
+    // The directory's tree, then the blob, then who saved the root.
+    #[rustfmt::skip]
+    let rows: [(&str, Held, &[Held], &str, bool); 11] = [
+        ("their blob, here", Warm(OURS), &[Warm(THEIRS)], OURS, false),
+        ("their blob, in a pack", Warm(OURS), &[Packed(THEIRS)], OURS, false),
+        ("their tree, here", Warm(THEIRS), &[Warm(OURS)], OURS, false),
+        ("their tree, in a pack", Packed(THEIRS), &[Warm(OURS)], OURS, false),
+        ("their tree, in a pack and here", Unmarked(THEIRS), &[Warm(OURS)], OURS, false),
+        ("their root", Warm(OURS), &[Warm(OURS)], THEIRS, false),
+        ("their blob, sent by us too", Warm(OURS), &[Warm(THEIRS), Warm(OURS)], OURS, true),
+        ("all here", Warm(OURS), &[Warm(OURS)], OURS, true),
+        ("our blob, in a pack", Warm(OURS), &[Packed(OURS)], OURS, true),
+        ("our tree, in a pack", Packed(OURS), &[Warm(OURS)], OURS, true),
+        ("our tree, in a pack and here", Unmarked(OURS), &[Warm(OURS)], OURS, true),
+    ];
+    for (i, (case, tree_held, blob_held, saver, hit)) in rows.into_iter().enumerate() {
+        let bytes = format!("cached by row {i}").into_bytes();
+        let blob = hash_hex(&bytes);
+        let dir = Tree::of_blobs(&[blob.clone()]);
+        let root = Tree::over(&dir);
+        hold(
+            &h,
+            &format!("tree-{i}"),
+            PackMemberKind::Tree,
+            &tree_held,
+            &dir,
+            &bytes,
+        )
+        .await;
+        for (n, held) in blob_held.iter().enumerate() {
+            let step = format!("blob-{i}-{n}");
+            hold(&h, &step, PackMemberKind::Blob, held, &dir, &bytes).await;
+        }
+        Drain::of(&h, saver, &format!("root-{i}"))
+            .tree(&root, Some("cache-only"))
+            .await;
+
+        let flat = format!("/v1/cas/trees/{}/flat", root.hash);
+        let get = format!("/v1/cas/blobs/{blob}");
+        for mode in [BlobAuthzMode::Enforce, BlobAuthzMode::Log] {
+            h.state.blob_allow.set_mode(mode);
+            let mode = mode.as_str();
+            let token = restore_token(&h, OURS, &format!("{i}-{mode}"), &root);
+            // The blob first: a `/flat` would fill the token's allowlist.
+            if mode == "enforce" {
+                let (status, body) = h.call_as(&token, "GET", &get, None).await;
+                if hit {
+                    assert_eq!(
+                        (status, body.as_bytes()),
+                        (StatusCode::OK, &bytes[..]),
+                        "{case}"
+                    );
+                } else {
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{case}: {body}");
+                }
+            }
+            let (status, body) = h.call_as(&token, "GET", &flat, None).await;
+            let expected = if hit {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            assert_eq!(status, expected, "{case}, {mode}: {body}");
+            assert_eq!(body.contains(&blob), hit, "{case}, {mode}: {body}");
+        }
+        let (status, body) = h.call("GET", &flat, None).await;
+        assert!(
+            status.is_success() && body.contains(&blob),
+            "{case}: browse: {body}"
+        );
+        let (status, body) = h.call("GET", &get, None).await;
+        assert_eq!(
+            (status, body.as_bytes()),
+            (StatusCode::OK, &bytes[..]),
+            "{case}: browse"
+        );
+    }
+}
+
+/// Postgres is away, so the Depot cannot tell whose Run it is. A Cache restore
+/// is a miss; what a Step requires is still read, and a cache-only PUT is
+/// stored (I8). `/have` and the drain record need the index, so they fail.
+/// The same Cache is a hit while Postgres answers.
+///
+/// Mutations killed: a restore that goes ahead when the check fails; an Org
+/// lookup whose failure is a 500 on a PUT; the check on a required root, so
+/// that every fetch fails with Postgres.
+#[tokio::test]
+async fn without_postgres_a_cache_is_a_miss_and_a_required_read_is_not() {
+    let Some(h) = marked_harness().await else {
+        return;
+    };
+    h.state.blob_allow.set_mode(BlobAuthzMode::Enforce);
+    h.runs_of_one_org(&["saved", "restored", "asks-later"])
+        .await;
+    let bytes = b"cached";
+    let cache = Tree::of_blobs(&[hash_hex(bytes)]);
+    let save = Drain::of(&h, "saved", "build");
+    save.blob(bytes, Some("cache-only")).await;
+    save.tree(&cache, Some("cache-only")).await;
+
+    let cached = format!("/v1/cas/trees/{}/flat", cache.hash);
+    let token = restore_token(&h, "restored", "a1", &cache);
+    let (status, body) = h.call_as(&token, "GET", &cached, None).await;
+    assert_eq!(status, StatusCode::OK, "with Postgres: {body}");
+
+    // A closed pool fails at once. This Run's Org was never read.
+    h.state.db.close().await;
+    let token = restore_token(&h, "asks-later", "a1", &cache);
+    for (uri, expected) in [
+        (cached, StatusCode::NOT_FOUND),
+        (
+            format!("/v1/cas/blobs/{}", in_closure_blob()),
+            StatusCode::OK,
+        ),
+        (
+            format!("/v1/cas/trees/{}/flat", h.parent.root.0),
+            StatusCode::OK,
+        ),
+    ] {
+        let (status, body) = h.call_as(&token, "GET", &uri, None).await;
+        assert_eq!(status, expected, "GET {uri}: {body}");
+    }
+    let more = b"stored meanwhile".to_vec();
+    let uri = format!("/v1/cas/blobs/{}", hash_hex(&more));
+    let (status, body) = put_on(&h.state, &token, &uri, more, Some("cache-only")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    for (uri, asked) in [
+        (
+            "/v1/cas/have",
+            serde_json::json!({ "blobs": ["a".repeat(64)] }),
+        ),
+        ("/v1/drains", drain_record_body(&cache.hash)),
+    ] {
+        let (status, body) = h.call_as(&token, "POST", uri, Some(asked)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {body}");
+    }
+}
+
+/// The check of a restore asks the index in chunks and stops at the first gap,
+/// here with 4 addresses to a question. A root over 40 hashes nobody stored
+/// costs one question. Ten blobs the Org has only in a pack cost three and are
+/// a hit. One made-up hash beside nine of them is a miss wherever it sorts:
+/// the check asks in address order, from the end.
+///
+/// Mutations killed: one question for any number of hashes (one, not three); a
+/// check that asks about its first chunk only (the last row is a hit); one
+/// that goes on after a gap (more than one question for the 40).
+#[tokio::test]
+async fn a_restore_check_asks_in_chunks_and_stops_at_the_first_gap() {
+    let Some(h) = marked_harness().await else {
+        return;
+    };
+    h.runs_of_one_org(&["saved"]).await;
+    let save = Drain::of(&h, "saved", "build");
+    let mut packed = Vec::new();
+    for i in 0..10 {
+        let bytes = format!("only in a pack {i}").into_bytes();
+        save.blob(&bytes, None).await;
+        packed.push(hash_hex(&bytes));
+    }
+    let durable = Tree::of_blobs(&packed);
+    save.tree(&durable, None).await;
+    save.publish(&durable).await;
+    for blob in &packed {
+        std::fs::remove_file(warm_blob_path(&h.state, blob)).expect("drop it from the warm tier");
+    }
+
+    let made_up: Vec<String> = (0..40)
+        .map(|i| hash_hex(format!("made up {i}").as_bytes()))
+        .collect();
+    let nine_and = |other: String| {
+        let mut blobs = packed[1..].to_vec();
+        blobs.push(other);
+        Tree::of_blobs(&blobs)
+    };
+    for (case, root, expected) in [
+        ("40 made up", Tree::of_blobs(&made_up), (false, 1)),
+        ("10 in a pack", durable, (true, 3)),
+        (
+            "a gap in the first question",
+            nine_and("f".repeat(64)),
+            (false, 1),
+        ),
+        (
+            "a gap in the last question",
+            nine_and("0".repeat(64)),
+            (false, 3),
+        ),
+    ] {
+        save.tree(&root, Some("cache-only")).await;
+        let checked = restore_check_in_chunks(&h.state, &save.fence, &root.hash, 4).await;
+        assert_eq!(checked.expect("the check ends"), expected, "{case}");
+    }
 }

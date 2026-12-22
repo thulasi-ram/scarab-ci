@@ -249,7 +249,8 @@ async fn the_record_sweep_spares_exactly_the_post_epoch_success_records() {
 /// Mutations killed: scope the re-check to the fence's own rows and this
 /// POST answers 200 — a committed record whose only durable blob was
 /// deleted before the record existed, plus a borrow edge naming a pack
-/// that is already gone.
+/// that is already gone. Scope the gate to the Org but not the re-check
+/// (git-bug 0543d7c), and the other Org's copy satisfies it: 200 again.
 #[tokio::test]
 async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge() {
     use tower::ServiceExt;
@@ -258,14 +259,18 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
         return;
     };
     h.runs_of_one_org(&["ra", "rb"]).await;
+    h.run_of("rz", Some("globex")).await;
 
-    // Fence A: the owner — a full success drain, packs committed.
-    let ta = h.step_token("ra", "build", "a1");
-    let root = seed_fenced_snapshot(&h, &ta).await;
-    let (status, body) = h
-        .call_as(&ta, "POST", "/v1/drains", Some(drain_record_body(&root)))
-        .await;
-    assert_eq!(status, StatusCode::OK, "A's drain must succeed: {body}");
+    // Fence A: the owner — a full success drain, packs committed. Fence Z of
+    // another Org drains the same content, and its packs stay.
+    for run in ["ra", "rz"] {
+        let token = h.step_token(run, "build", "a1");
+        let root = seed_fenced_snapshot(&h, &token).await;
+        let (status, body) = h
+            .call_as(&token, "POST", "/v1/drains", Some(drain_record_body(&root)))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{run}'s drain must succeed: {body}");
+    }
     let fa = fence_key(&Fence {
         run: "ra".into(),
         step: "build".into(),
@@ -281,6 +286,7 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
         TreeTarget::Blob(BlobHash(blob_hash.clone())),
     )])
     .expect("canonical tree");
+    let root = tree_hash.0.clone();
     let (status, body) = h
         .put_raw_as(&tb, &format!("/v1/cas/trees/{}", tree_hash.0), tree_bytes)
         .await;

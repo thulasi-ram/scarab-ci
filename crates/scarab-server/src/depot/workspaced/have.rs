@@ -237,7 +237,7 @@ const PACK_IN_SCOPE: &str = "(p.fence_key = $2 OR (p.committed AND p.dedup_scope
 /// Not `EXISTS`: Postgres turns that into a join, and then reads every member
 /// of every pack of the Org (measured 4.6-8.4 s for any question). It cannot
 /// do that to a scalar subquery.
-fn durable_present_sql(kind: PackMemberKind, asker: DurableFor<'_>) -> String {
+pub(super) fn durable_present_sql(kind: PackMemberKind, asker: DurableFor<'_>) -> String {
     let in_scope = match asker {
         DurableFor::Anyone => "p.committed",
         DurableFor::Ledgered { .. } => "(p.committed OR p.fence_key = $2)",

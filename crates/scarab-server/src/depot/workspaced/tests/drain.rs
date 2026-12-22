@@ -17,7 +17,8 @@ use crate::depot::workspaced::pack::pack_session;
 use crate::depot::workspaced::*;
 use crate::depot::workspaced::{fence_key, hash_hex};
 
-use crate::depot::workspaced::tests::DepotHarness;
+use crate::depot::workspaced::tests::pack_cut::StallingStore;
+use crate::depot::workspaced::tests::{call_on, put_on, DepotHarness};
 
 // -----------------------------------------------------------------------
 // git-bug 212bb13 — the write ledger and the drain rendezvous
@@ -49,34 +50,6 @@ pub(super) fn drain_record_body(root: &str) -> serde_json::Value {
     })
 }
 
-/// One labelled PUT against the harness's router — the durability-matrix
-/// arms (`put_raw_as` cannot carry the header).
-async fn put_labelled(
-    h: &DepotHarness,
-    token: &str,
-    uri: &str,
-    body: Vec<u8>,
-    label: Option<&str>,
-) -> (StatusCode, String) {
-    use tower::ServiceExt;
-    let mut builder = axum::http::Request::builder()
-        .method("PUT")
-        .uri(uri)
-        .header(WORKSPACE_TOKEN_HEADER, token);
-    if let Some(label) = label {
-        builder = builder.header(DURABILITY_HEADER, label);
-    }
-    let response = build_router(h.state.clone())
-        .oneshot(builder.body(Body::from(body)).expect("request"))
-        .await
-        .expect("response");
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    (status, String::from_utf8_lossy(&bytes).to_string())
-}
-
 /// The durability matrix at the door (A3): a durable label without a
 /// fence is a 400 — durability is kept by the posting fence's pack and a
 /// fenceless PUT has none — while absent-header PUTs keep both old
@@ -100,8 +73,8 @@ async fn the_durability_matrix_splits_by_fence_and_refuses_fenceless_durable() {
     let hash = hash_hex(&blob);
 
     // Fenceless + absent: accepted — a cache write, no pack session.
-    let (status, body) = put_labelled(
-        &h,
+    let (status, body) = put_on(
+        &h.state,
         &browse,
         &format!("/v1/cas/blobs/{hash}"),
         blob.clone(),
@@ -119,8 +92,8 @@ async fn the_durability_matrix_splits_by_fence_and_refuses_fenceless_durable() {
     );
 
     // Fenceless + explicit durable: refused, blob and tree alike.
-    let (status, body) = put_labelled(
-        &h,
+    let (status, body) = put_on(
+        &h.state,
         &browse,
         &format!("/v1/cas/blobs/{hash}"),
         blob.clone(),
@@ -137,8 +110,8 @@ async fn the_durability_matrix_splits_by_fence_and_refuses_fenceless_durable() {
         TreeTarget::Blob(BlobHash(hash.clone())),
     )])
     .expect("canonical tree");
-    let (status, body) = put_labelled(
-        &h,
+    let (status, body) = put_on(
+        &h.state,
         &browse,
         &format!("/v1/cas/trees/{}", tree_hash.0),
         tree_bytes.clone(),
@@ -163,8 +136,8 @@ async fn the_durability_matrix_splits_by_fence_and_refuses_fenceless_durable() {
         step: "matrix".into(),
         attempt: "a1".into(),
     };
-    let (status, body) = put_labelled(
-        &h,
+    let (status, body) = put_on(
+        &h.state,
         &fenced,
         &format!("/v1/cas/blobs/{hash}"),
         blob.clone(),
@@ -176,8 +149,8 @@ async fn the_durability_matrix_splits_by_fence_and_refuses_fenceless_durable() {
     // Fenced + explicit cache-only: accepted, and NOT packed.
     let scratch = b"fenced scratch".to_vec();
     let scratch_hash = hash_hex(&scratch);
-    let (status, body) = put_labelled(
-        &h,
+    let (status, body) = put_on(
+        &h.state,
         &fenced,
         &format!("/v1/cas/blobs/{scratch_hash}"),
         scratch,
@@ -487,25 +460,43 @@ async fn a_drain_record_naming_an_unledgered_root_is_refused_naming_it() {
     );
 }
 
-/// A drain record whose blob closure is incomplete in warm is refused: the
-/// tree is PUT (and ledgered) but the blob it names never arrived.
+/// A drain record whose blob closure is incomplete is refused: the tree is
+/// PUT (and ledgered) but the 25 blobs it names never arrived. The refusal
+/// counts them all and names 20, and leaves no receipt in the store: the
+/// fence has a sealed pack (its tree's), so a receipt written before the gate
+/// would be there. Once the blobs are sent, the next POST leaves one.
 ///
-/// Mutation killed: gate on trees only — skip the blobs in `post_drain`'s
-/// durable-presence gate — and this answers 200 over a snapshot the Depot
-/// cannot serve.
+/// Mutations killed: gate on trees only, by skipping the blobs in
+/// `post_drain`'s durable-presence gate (the first POST answers 200 over a
+/// snapshot the Depot cannot serve); write the commit pack before the gate
+/// (git-bug 79c7855); name every lost member (a body of megabytes).
 #[tokio::test]
 async fn a_drain_record_with_an_incomplete_blob_closure_is_refused() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
     let token = h.step_token("r1", "build", "a1");
+    let key = fence_key(&Fence {
+        run: "r1".into(),
+        step: "build".into(),
+        attempt: "a1".into(),
+    });
 
-    let missing_blob = hash_hex(b"never uploaded");
-    let (tree_hash, tree_bytes) = scarab_storage::canonical_tree(vec![TreeEntry::new(
-        "gone.txt",
-        TreeTarget::Blob(BlobHash(missing_blob.clone())),
-    )])
-    .expect("canonical tree");
+    let blobs: Vec<(String, Vec<u8>)> = (0..25)
+        .map(|i| format!("sent late {i}").into_bytes())
+        .map(|bytes| (hash_hex(&bytes), bytes))
+        .collect();
+    let entries = blobs
+        .iter()
+        .enumerate()
+        .map(|(i, (hash, _))| {
+            TreeEntry::new(
+                format!("f{i:02}.txt"),
+                TreeTarget::Blob(BlobHash(hash.clone())),
+            )
+        })
+        .collect();
+    let (tree_hash, tree_bytes) = scarab_storage::canonical_tree(entries).expect("canonical tree");
     let (status, body) = h
         .put_raw_as(
             &token,
@@ -515,24 +506,191 @@ async fn a_drain_record_with_an_incomplete_blob_closure_is_refused() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
+    let record = drain_record_body(&tree_hash.0);
     let (status, body) = h
-        .call_as(
-            &token,
-            "POST",
-            "/v1/drains",
-            Some(drain_record_body(&tree_hash.0)),
-        )
+        .call_as(&token, "POST", "/v1/drains", Some(record.clone()))
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let refusal: serde_json::Value = serde_json::from_str(&body).expect("a 422 with a code");
+    let detail = refusal["detail"].as_str().expect("detail");
+    let mut lost: Vec<String> = blobs
+        .iter()
+        .map(|(hash, _)| format!("blob {hash}"))
+        .collect();
+    lost.sort_unstable();
+    assert!(detail.contains(" 25 member(s) "), "{detail}");
     assert!(
-        body.contains(&missing_blob),
-        "the refusal must name the absent blob: {body}"
+        detail.ends_with(&format!(": {}, and 5 more", lost[..20].join(", "))),
+        "the refusal names the first 20 absent blobs: {detail}"
     );
+    assert_no_receipt(&h, &key).await;
+
+    for (hash, bytes) in blobs {
+        let (status, body) = h
+            .put_raw_as(&token, &format!("/v1/cas/blobs/{hash}"), bytes)
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, body) = h.call_as(&token, "POST", "/v1/drains", Some(record)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_one_receipt(&h, &key, "after the retry").await;
+}
+
+/// The commit packs the store holds for one fence, whatever the index says.
+async fn receipts_in_store(h: &DepotHarness, key: &str) -> Vec<scarab_storage::StoredObject> {
+    h.cold
+        .list_objects(&format!("packs/{key}"))
+        .await
+        .expect("list the fence's packs")
+        .into_iter()
+        .filter(|object| object.key.contains("/commit"))
+        .collect()
+}
+
+async fn receipt_rows(h: &DepotHarness, key: &str) -> Vec<(String, i64)> {
+    sqlx::query_as(
+        "SELECT pack_key, bytes FROM depot_packs WHERE fence_key = $1 AND kind = 'commit'",
+    )
+    .bind(key)
+    .fetch_all(&h.state.db)
+    .await
+    .expect("read the fence's commit pack rows")
+}
+
+/// A refused POST left no commit pack: no object, and no row.
+async fn assert_no_receipt(h: &DepotHarness, key: &str) {
+    let objects = receipts_in_store(h, key).await;
+    assert!(objects.is_empty(), "a refused POST left {objects:?}");
+    let rows = receipt_rows(h, key).await;
+    assert!(rows.is_empty(), "a refused POST left {rows:?}");
+}
+
+/// The fence has one receipt: the one commit pack in the store is the one its
+/// row names, of the row's size, and it lists every body pack the fence
+/// committed.
+async fn assert_one_receipt(h: &DepotHarness, key: &str, case: &str) {
+    let rows = receipt_rows(h, key).await;
+    let [(row_key, row_bytes)] = rows.as_slice() else {
+        panic!("{case}: one commit row, not {rows:?}");
+    };
+    let objects = receipts_in_store(h, key).await;
+    let [object] = objects.as_slice() else {
+        panic!("{case}: one commit pack in the store, not {objects:?}");
+    };
+    assert_eq!(&object.key, row_key, "{case}: the row names the object");
+    assert_eq!(object.size as i64, *row_bytes, "{case}: the row's size");
+
+    let receipt = h.cold.get(row_key).await.expect("read the commit pack");
+    let receipt: serde_json::Value = serde_json::from_slice(&receipt).expect("receipt JSON");
+    let mut named: Vec<String> = receipt["packs"]
+        .as_array()
+        .expect("packs")
+        .iter()
+        .map(|pack| pack["key"].as_str().expect("key").to_string())
+        .collect();
+    let mut committed: Vec<String> = sqlx::query_scalar(
+        "SELECT pack_key FROM depot_packs WHERE fence_key = $1 AND kind = 'body' AND committed",
+    )
+    .bind(key)
+    .fetch_all(&h.state.db)
+    .await
+    .expect("read the fence's body packs");
+    named.sort_unstable();
+    committed.sort_unstable();
+    assert!(!committed.is_empty(), "{case}: the drain committed packs");
+    assert_eq!(named, committed, "{case}: the receipt lists every pack");
+}
+
+/// Two POSTs of one fence reach two replicas, and both write a commit pack
+/// before one of them commits. Whichever object lands last, the receipt that
+/// stays is the winner's: its row names it, and it lists every pack of the
+/// fence.
+///
+/// - `loser stores last`: the loser's receipt is built, then the winner posts
+///   and commits one pack more, then the loser's receipt is stored.
+/// - `loser stores first`: the winner posts after the loser's receipt is
+///   stored, and before the loser's transaction.
+/// - `equal receipts`: as the first, with nothing more in the winner's drain.
+///
+/// Mutations killed: one key for all POSTs of a fence (git-bug 79c7855: in the
+/// first case the loser's receipt replaces the winner's and lacks its pack);
+/// a key made of the receipt's hash (in the last case the loser, cleaning up,
+/// deletes the winner's); a loser that leaves its receipt behind (two objects
+/// in every case).
+#[tokio::test]
+async fn two_posts_of_one_fence_leave_the_winners_receipt() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let warm = h.tmp.path().join("warm-loser");
+    std::fs::create_dir_all(&warm).expect("mkdir");
+    let store = StallingStore::over(&h.tmp.path().join("cold"));
+    let before_commit = store.before_commit.clone();
+    let loser = open_state(
+        &warm,
+        Arc::new(S3Storage::with_backend("stalling", Arc::new(store))),
+        b"export-secret".to_vec(),
+        h.state.db.clone(),
+    )
+    .expect("open a second replica");
+
+    for (case, loser_stores_last, winner_has_more) in [
+        ("loser stores last", true, true),
+        ("loser stores first", false, true),
+        ("equal receipts", true, false),
+    ] {
+        let token = h.step_token("r-two", case, "a1");
+        let key = fence_key(&Fence {
+            run: "r-two".into(),
+            step: case.into(),
+            attempt: "a1".into(),
+        });
+        let root = seed_snapshot_on(&loser, &token).await;
+        if winner_has_more {
+            let more = format!("only the winner packs this: {case}").into_bytes();
+            let (status, body) = h
+                .put_raw_as(&token, &format!("/v1/cas/blobs/{}", hash_hex(&more)), more)
+                .await;
+            assert!(status.is_success(), "{case}: {body}");
+        }
+
+        let (told, answer) = tokio::sync::oneshot::channel();
+        let winner_posts = {
+            let (state, token, root) = (h.state.clone(), token.clone(), root.clone());
+            async move {
+                let record = drain_record_body(&root);
+                let _ =
+                    told.send(call_on(&state, &token, "POST", "/v1/drains", Some(record)).await);
+            }
+        };
+        if loser_stores_last {
+            before_commit.run(winner_posts);
+        } else {
+            *AFTER_DRAIN_GATE_HOOK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                Some((key.clone(), Box::new(move |_| Box::pin(winner_posts))));
+        }
+
+        let record = drain_record_body(&root);
+        let (status, body) = call_on(&loser, &token, "POST", "/v1/drains", Some(record)).await;
+        let (won, won_body) = answer
+            .await
+            .expect("the winner posted inside the loser's POST");
+        assert_eq!(won, StatusCode::OK, "{case}: {won_body}");
+        assert_eq!(status, StatusCode::CONFLICT, "{case}: {body}");
+        assert_one_receipt(&h, &key, case).await;
+    }
 }
 
 /// PUT one fence's complete little snapshot — blob, then tree — and answer
 /// its root. The 200s are asserted inside.
 pub(super) async fn seed_fenced_snapshot(h: &DepotHarness, token: &str) -> String {
+    seed_snapshot_on(&h.state, token).await
+}
+
+/// [`seed_fenced_snapshot`] against the replica `state` is.
+async fn seed_snapshot_on(state: &WorkspaceState, token: &str) -> String {
     let blob = b"drained output".to_vec();
     let blob_hash = hash_hex(&blob);
     let (tree_hash, tree_bytes) = scarab_storage::canonical_tree(vec![TreeEntry::new(
@@ -540,13 +698,11 @@ pub(super) async fn seed_fenced_snapshot(h: &DepotHarness, token: &str) -> Strin
         TreeTarget::Blob(BlobHash(blob_hash.clone())),
     )])
     .expect("canonical tree");
-    let (status, body) = h
-        .put_raw_as(token, &format!("/v1/cas/blobs/{blob_hash}"), blob)
-        .await;
+    let uri = format!("/v1/cas/blobs/{blob_hash}");
+    let (status, body) = put_on(state, token, &uri, blob, None).await;
     assert!(status.is_success(), "seed blob: {body}");
-    let (status, body) = h
-        .put_raw_as(token, &format!("/v1/cas/trees/{}", tree_hash.0), tree_bytes)
-        .await;
+    let uri = format!("/v1/cas/trees/{}", tree_hash.0);
+    let (status, body) = put_on(state, token, &uri, tree_bytes, None).await;
     assert!(status.is_success(), "seed tree: {body}");
     tree_hash.0.clone()
 }
@@ -912,8 +1068,9 @@ async fn a_restart_that_lost_the_pack_session_refuses_the_success_record() {
 /// one-shot hook in `post_drain` runs the reclaimer's DELETE shape inside
 /// the exact window between the gate and `begin()`.
 ///
-/// Mutation killed: delete the in-txn re-check and this POST answers 200 —
-/// with a drain record on disk and zero member rows behind it.
+/// Mutations killed: delete the in-txn re-check and this POST answers 200 —
+/// with a drain record on disk and zero member rows behind it; keep the commit
+/// pack of the rolled-back POST, and the store holds a receipt no row names.
 #[tokio::test]
 async fn a_reclaim_between_the_gate_and_the_record_txn_is_caught_inside_the_txn() {
     use tower::ServiceExt;
@@ -1041,4 +1198,13 @@ async fn a_reclaim_between_the_gate_and_the_record_txn_is_caught_inside_the_txn(
         rows, 0,
         "the rolled-back transaction must persist no pack rows"
     );
+    // This POST had passed the gate and written its commit pack.
+    assert_no_receipt(&h, &key).await;
+
+    // The re-driven drain sends everything again, and leaves one receipt.
+    seed_snapshot_on(&reopened, &f1).await;
+    let record = drain_record_body(&root);
+    let (status, body) = call_on(&reopened, &f1, "POST", "/v1/drains", Some(record)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_one_receipt(&h, &key, "after the re-drive").await;
 }
