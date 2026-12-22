@@ -200,6 +200,11 @@ cross-fence exfiltration protection from `e58ce1f` is not weakened: a fence stil
 publish a snapshot naming trees it did not write, because the pack it wrote is the record of what it
 wrote.
 
+> **Amended 2026-12-22 (git-bug `79c7855`).** The first answer is no longer a property of the object
+> store. The bucket can hold more than one commit pack for a fence for a while, and only the `kind = 'commit'`
+> row in Postgres says which one counts. Any replica can still give the answer, because every replica
+> reads the same rows.
+
 ### 9. The pack index triples as presence index and size index
 
 One lookup answers three questions that today need three mechanisms: a local `stat`, a HEAD, and
@@ -361,6 +366,12 @@ is still unbuilt. None of these reverse a decision; two refine one.
   and part 11's rebuild-from-footers job is **not yet written**. Until it exists, "Postgres is a
   derived copy" is a design property nothing exercises yet; treat a lost row as a re-drive, not a
   rebuild.
+
+  > **Amended 2026-12-22 (git-bug `79c7855`).** The bucket is not the authority on which receipt a
+  > drain ended with: the fence's `kind = 'commit'` row is. The Depot deletes a commit pack that lost,
+  > but one can stay for a while when the delete or the record's COMMIT fails, and it looks like the
+  > one that won. A rebuild-from-footers job could not tell them apart from the bucket alone.
+
 - **Replica safety now covers the drain write path too** (git-bug afb13c2). A body pack's index
   rows are **staged** (`depot_packs.committed = FALSE`) the moment its multipart upload completes
   — per-pack bytes-before-pointers — and an idle tail pack is sealed by a 2 s linger, so the one

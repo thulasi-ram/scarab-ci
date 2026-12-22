@@ -152,6 +152,9 @@ from `scarab identity export` to the cloud, change the trust rule to the identit
   field the manifest pins, and it can return to a Step only strings it received in that same
   exchange: core refuses a credential document holding a long string that none of the
   exchange's passthrough responses carried. It can still show them in its own UI frame.
+  > **Amended 2026-12-22 (git-bug b4f62b0).** Only the exchange's successful responses count as a
+  > source of credentials. The strings of a response in which the cloud refused, and the values of
+  > declared response headers, do not count, so a document that holds a long one is refused.
 - Anyone who controls the Scarab server or its signing keys can sign for any identity. The keys
   are per install.
 - The Step container holds the credentials it was given, so every process in it can use them.
