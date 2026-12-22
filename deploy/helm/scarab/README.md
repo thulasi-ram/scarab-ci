@@ -809,7 +809,7 @@ Migration 0153 adds `depot_packs.dedup_scope`, which Org stored a pack, and
   unless the Org also published all of the Cache as Step outputs. A Run that
   only restores a Cache does not repair it.
 - **Plugins.** Upgrade every server replica before you install a plugin whose
-  manifest declares `exchange.host` or `response_headers`: an older server
+  manifest declares `exchange.host`, `response_headers` or `error_type_header`: an older server
   cannot read that manifest, and lists none of the org's plugins. When a plugin
   upgrade changes the host, an org admin binds the connection again; until then
   its identities give no credential.
@@ -817,6 +817,8 @@ Migration 0153 adds `depot_packs.dedup_scope`, which Org stored a pack, and
 To roll back: uninstall any plugin whose manifest declares one of those fields,
 scale the server and the Data Depot to zero, back up the database, run, in this
 order,
+[`rollback/0155_revert.sql`](../../../crates/scarab-db-postgres/rollback/0155_revert.sql)
+(two columns of the step credential exchanges),
 [`rollback/0154_revert.sql`](../../../crates/scarab-db-postgres/rollback/0154_revert.sql)
 and
 [`rollback/0153_revert.sql`](../../../crates/scarab-db-postgres/rollback/0153_revert.sql)

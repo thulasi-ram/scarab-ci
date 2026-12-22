@@ -98,7 +98,7 @@ upgrade:
   - During the roll, a Depot replica that still runs 0.25 stores content without its Org. Other
     Runs upload that content once more, and a Cache saved through that replica is a miss.
   - To roll back to 0.25.0, scale the servers and the Data Depot to zero, back up the database,
-    and run these scripts in `rollback/`, in this order: 0154, 0153 (`<n>_revert.sql`). Then
+    and run these scripts in `rollback/`, in this order: 0155, 0154, 0153 (`<n>_revert.sql`). Then
     install 0.25.0, which shares stored content across Orgs again.
 - **A Cache saved before the upgrade is a miss** until a Run saves it again, unless the Org also
   published all of it as Step outputs. A Run that only restores it, such as a pull request that
@@ -164,12 +164,21 @@ upgrade:
   list up to 8 `response_headers` for the broker to pass back. The install review shows each one,
   and names that could carry a credential are refused. The broker now also sets
   `x-scarab-connection` on every exchange answer it forwards, so a plugin can tell the cloud's
-  answer from the broker's own refusal. A manifest with `response_headers` needs every server
-  replica on this version, as one with `host` does; uninstall it before you roll back. See
+  answer from the broker's own refusal. A manifest with `response_headers` or `error_type_header`
+  needs every server replica on this version, as one with `host` does; uninstall it before you roll
+  back. See
   [For plugin authors](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#for-plugin-authors-serving-certificate-identities).
 
 ### Enhancement
 
+- When a `certificate` identity gets no credential, the Run page says what the cloud answered:
+  ``cloud identity `prod-aws`: the cloud answered 403 (AccessDeniedException)``. It is in the
+  activity log, in the dead-letter reason, and in the entry for a credential that could not be
+  renewed. The error's name is there when the plugin's manifest names the header that holds it
+  (`error_type_header`, new). When the cloud gave no answer, the page says how far the exchange
+  came. It used to say only that the plugin answered with 502, or show an address inside the
+  cluster. Migration 0155 adds two columns to a table whose rows live a minute. See
+  [When an exchange gives no credential](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#when-an-exchange-gives-no-credential).
 - When a certificate plugin gives no credential and says why (`{"error": "…"}` with any status but
   200), the server's log has its reason, cut to 300 characters. The reason is left out when the
   cloud had already answered the plugin with success, or when the text holds something that looks

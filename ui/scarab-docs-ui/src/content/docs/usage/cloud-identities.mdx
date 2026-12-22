@@ -368,9 +368,43 @@ identity files through `/proc`; with `hostPID`, so can processes on the node.
 
 Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERVER_IMAGE`).
 
+### When an exchange gives no credential
+
 The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
-infrastructure failure and is retried. When the plugin gives a reason, it is in the server's log,
-on the line `the step credential exchange failed`.
+infrastructure failure and is retried. The Run's activity log says why at the first failure of
+each Attempt, and so does the Run's dead-letter reason when no try succeeds. When a later exchange
+fails, the step keeps the credential it has until that expires, and the activity log says when that
+is and why the new one is missing.
+
+The Run page says what Scarab saw: the status of the cloud's last answer, and the cloud's name for
+the error when the plugin's manifest says which header holds it. For example:
+
+> step `deploy`: cloud identity `prod-aws`: the cloud answered 403 (AccessDeniedException). Scarab
+> tries again
+
+Everyone who can view the Run reads this, so the plugin's own explanation is not on the page. It is
+in the server's log, on the line `the step credential exchange failed`.
+
+| The Run page says | What to check |
+|---|---|
+| the cloud answered 403 (…) | The cloud's trust rule: the CA bundle is uploaded and enabled, and the rule pins this identity's id and this Environment's id |
+| the cloud answered 400 (…) or 404 (…) | The identity's settings: each names something that exists in that account and region |
+| the cloud answered 429, or 500 and above | Nothing yet: the cloud is limiting requests or failing, and Scarab tries again |
+| the cloud answered with success, and plugin `…` gave no usable credential | The plugin: Scarab refused its document. The server's log says for what |
+| plugin `…` gave no usable credential, and Scarab saw no answer from the cloud | The region or host the settings name, and the network from the server to it. The server's log and the broker journal have what stopped the request |
+| plugin `…` did not answer, or did not answer in time | The plugin's page in the org settings: is it running? A cloud that is slow to answer it has the same effect |
+| the identity's settings give the exchange no destination the plugin's manifest admits | The setting that fills in the host, such as `region` |
+| Scarab could not run the exchange with plugin `…` | The server's log; Postgres may have been unavailable |
+
+AWS is an example. Its page for the call the AWS plugin makes (IAM Roles Anywhere `CreateSession`)
+lists no error names. These are the ones its reference lists for the service's other calls, and we
+have not tried each of them against AWS:
+
+| AWS answers | What to check |
+|---|---|
+| 403 `AccessDeniedException` | The trust anchor is enabled and has the CA from `scarab identity export --ca`; the role's trust policy trusts `rolesanywhere.amazonaws.com` and names this identity id and Environment id; the profile is enabled and lists the role |
+| 400 `ValidationException` | The ARNs in the identity's settings are complete and of the right kind |
+| 404 `ResourceNotFoundException` | The trust anchor and the profile exist, in the identity's region |
 
 A step gets no credential, and the Run page says why, while the plugin is not installed, is killed or held by the plugin runtime, was not approved to
 provide step credentials, or the connection its exchange uses is not bound as passthrough or was
@@ -424,6 +458,7 @@ extensions:
             roleArn: { setting: role }
             durationSeconds: { constant: 900 }
           response_headers: [x-error-type]    # optional
+          error_type_header: x-error-type     # optional
     env:
       CLOUD_CREDENTIALS_URI: credential_server_url
       CLOUD_TOKEN_FILE: credential_server_token_file
@@ -458,8 +493,13 @@ extensions:
   `credential`, `cookie`, `password`, `session`, `auth`, `key`, `jwt`, `bearer` or `signature`: a
   credential belongs in the JSON body. The broker passes the first value of each, and drops one
   that is empty, longer than 256 bytes or not printable ASCII.
-- **Upgrade the servers first.** Install a plugin that declares `host` or `response_headers` only
-  once every server replica runs a version that knows the field: an older one cannot read the
+- **`error_type_header`** (optional, per request): the one of `response_headers` that holds the
+  cloud's name for an error. When the cloud refuses the request, the Run page shows the name beside
+  the status, and everyone who can view the Run reads it. Scarab takes what stands before the first
+  `:`, `;` or `#`, and shows it only when it is 1 to 64 letters, digits, `.` and `_`, starts with a
+  letter and has no run of 32 letters and digits. Otherwise the page has the status alone.
+- **Upgrade the servers first.** Install a plugin that declares `host`, `response_headers` or
+  `error_type_header` only once every server replica runs a version that knows the field: an older one cannot read the
   manifest. Uninstall it before you roll the servers back.
 - **`env`**: each variable of the step container, bound to `setting: <name>`,
   `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
@@ -507,6 +547,7 @@ For each step and each refresh:
 
    With no credential to give, answer any status but 200 with `{"error": "…"}`: one short sentence
    that says why, such as the name of the cloud's error. Leave out credentials, signatures and
-   certificates. Scarab writes it to the server's log, cut to 300 characters. It drops the text
-   when the cloud answered any request of the exchange with success, and when the text holds the
-   exchange token or a run of characters that looks like a key.
+   certificates. Scarab writes it to the server's log, cut to 300 characters, and never to the Run
+   page, which shows the cloud's status and error type instead. It drops the text when the cloud
+   answered any request of the exchange with success, and when the text holds the exchange token or
+   a run of characters that looks like a key.
