@@ -567,11 +567,14 @@ pub(crate) async fn admit_credentials(
                     .exchange(&plugin, &identity, &step, occasion.exchange_timeout())
                     .await
                     .map_err(|e| {
+                        // The plugin's words go to the log only: who else may
+                        // read them is not decided.
                         tracing::warn!(identity = %identity.id, plugin = %installation.name,
-                            error = %e, "cloud identity: the step credential exchange failed");
+                            error = %e.detail, reason = %e.sentence(&installation.name),
+                            "cloud identity: the step credential exchange failed");
                         ExecError::Launch(format!(
-                            "cloud identity `{}`: the exchange with plugin `{}` failed: {e}",
-                            identity.name, installation.name
+                            "cloud identity `{}`: the exchange with plugin `{}` failed: {}",
+                            identity.name, installation.name, e.detail
                         ))
                     })?;
                 (
