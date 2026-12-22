@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-22
+
 ### Breaking changes
 
 Scarab now reads YAML with serde-saphyr instead of serde_yaml (see Dependency). This applies to
@@ -5442,7 +5444,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.3...v0.24.0
 [0.23.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.2...v0.23.3
