@@ -16,7 +16,9 @@
 //! server resumes: every Running Attempt of a Running Step whose stored
 //! spec asks for identities and whose launch landed (it has a handle).
 //! Which identities the unit holds a token for is read from its value
-//! ledger by the launch decorator.
+//! ledger by the launch decorator. A stored spec never changes, so an Attempt
+//! whose spec asks for no identity is remembered while it runs and its spec is
+//! read once per replica, not on every pass.
 //!
 //! # The first refresh
 //!
@@ -144,8 +146,8 @@ struct Known {
     /// The refreshes since the last one that wrote have all failed, and the
     /// first is recorded.
     failing: bool,
-    /// Nothing more is refreshed for this Attempt: its identities are all
-    /// withheld, or its Secret is gone.
+    /// Nothing more is refreshed for this Attempt: its spec asks for no
+    /// identity, its identities are all withheld, or its Secret is gone.
     stopped: bool,
 }
 
@@ -199,18 +201,34 @@ impl IdentityRefresher {
             else {
                 continue;
             };
-            let Some(spec) = self.db.step_spec(&step.run, &step.step).await? else {
-                continue;
-            };
-            if spec.identities.is_empty() {
-                continue;
-            }
             let fence = (
                 step.run.0.clone(),
                 step.step.0.clone(),
                 attempt.id.0.clone(),
             );
             live.insert(fence.clone());
+            let stopped = self
+                .known
+                .lock()
+                .unwrap()
+                .get(&fence)
+                .is_some_and(|k| k.stopped);
+            if stopped {
+                continue;
+            }
+            let Some(spec) = self.db.step_spec(&step.run, &step.step).await? else {
+                continue;
+            };
+            if spec.identities.is_empty() {
+                self.known.lock().unwrap().insert(
+                    fence,
+                    Known {
+                        stopped: true,
+                        ..Known::default()
+                    },
+                );
+                continue;
+            }
             let this = self.clone();
             let slots = slots.clone();
             tasks.spawn(async move {
