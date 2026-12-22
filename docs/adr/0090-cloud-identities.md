@@ -93,13 +93,21 @@ Core has no cloud-specific code. Cloud specifics live in plugins.
   like), because a plugin that could set them would run code in, or redirect, a Step that holds
   the Run's secrets.
 - **Passthrough connection with exchange rules.** The plugin reaches the cloud through a
-  PluginConnection with a fixed destination and no credential. The manifest declares each request
+  PluginConnection with a fixed destination and no credential. (Amended below: the host may
+  have one checked blank.) The manifest declares each request
   the plugin may send: method, path, and every body field and header, each bound to an identity
   setting, the certificate core issued for this exchange, or a constant. The broker refuses a
   request with any other field, value or header, and journals every call. The destination host
   alone does not pin the cloud account (`rolesanywhere.<region>.amazonaws.com` serves every
   account), so the bindings are what stop a plugin sending a credential to another account. Core
   checks names and values only; it does not know what they mean.
+  > **Amended 2026-12-22 (git-bug b4f62b0).** The approved manifest may declare the host with one
+  > blank, such as `rolesanywhere.{region}.amazonaws.com`, so one installation serves many regions.
+  > Core fills the blank from the identity's own setting, never from the plugin's request, and only
+  > with one DNS label that matches the manifest's pattern. An org admin still binds the connection,
+  > and binds it again when an upgrade changes the host. An exchange declares one host form: AWS
+  > China and FIPS endpoints do not fit AWS's form. China is not supported; FIPS needs an
+  > installation of its own, bound to a fixed host.
 - **AWS** (`scarab-ci/plugin-aws`): the plugin calls Roles Anywhere `CreateSession`, with the
   role, profile and trust anchor bound to the identity's settings. Core refreshes about every 7
   minutes. A credential server container in the Pod serves the credential document on
