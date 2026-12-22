@@ -190,6 +190,11 @@ carries every hash it holds and its length. Therefore:
 - *"did this Attempt's drain finish?"* is **does its commit pack exist** — no `record.json`;
 - *"may this fence read this tree?"* is **is it in this fence's own pack index** — no ledger file.
 
+> **Amended 2026-12-22 (git-bug `79c7855`).** The fence's `kind = 'commit'` row in `depot_packs`
+> decides that a drain finished, not whether a commit pack exists. Each `POST /v1/drains` writes its
+> own `packs/<fence>/commit-<uuid>.pack` before the record transaction, so two answers for one drain
+> cannot overwrite each other's receipt. The row names the object of the one that won.
+
 Both answers are properties of the object store, so any replica can give them, and the
 cross-fence exfiltration protection from `e58ce1f` is not weakened: a fence still cannot
 publish a snapshot naming trees it did not write, because the pack it wrote is the record of what it
@@ -366,6 +371,12 @@ is still unbuilt. None of these reverse a decision; two refine one.
   validation reads trees warm-or-index for the same reason. Affinity stays refused as a
   correctness mechanism (a possible warmth optimisation only); the chart's `replicaCount` note
   says the same.
+
+  > **Amended 2026-12-22 (git-bug `0543d7c`).** For a blob, `committed` is no longer enough for
+  > another fence: the pack must also have been committed by the caller's Run or its Org. A fence's
+  > own packs still count, committed or not. A tree in the fence's write ledger may still stand on any
+  > committed pack, because the fence sent its bytes.
+
 - **Reclaim of never-finished drains is built; retention proper is not** (updated 2026-08-25,
   git-bug ad79c90 — see the 0065 pointer). Stale STAGED rows (`NOT committed`, fence quiet past
   2x the token TTL) and the rowless orphan bytes behind them are collected by the pack reclaimer

@@ -108,6 +108,12 @@ Core has no cloud-specific code. Cloud specifics live in plugins.
   > and binds it again when an upgrade changes the host. An exchange declares one host form: AWS
   > China and FIPS endpoints do not fit AWS's form. China is not supported; FIPS needs an
   > installation of its own, bound to a fixed host.
+  >
+  > **Also amended 2026-12-22 (git-bug b4f62b0).** The manifest may declare response headers for the
+  > broker to pass back to the plugin, for a cloud that names its error in one. An org admin approves
+  > them with the rest of the manifest. When an exchange fails, the Run page shows only what core
+  > itself saw from the cloud: the status and the declared error type. The plugin's own words stay in
+  > the server log, because they are text the plugin chose and could carry a credential.
 - **AWS** (`scarab-ci/plugin-aws`): the plugin calls Roles Anywhere `CreateSession`, with the
   role, profile and trust anchor bound to the identity's settings. Core refreshes about every 7
   minutes. A credential server container in the Pod serves the credential document on

@@ -125,6 +125,8 @@ Workspace Snapshot only in its **retention semantics**, not in its storage or it
 >   blob-granular dedup** — two Runs with an unchanged lockfile share every blob of the cached tree,
 >   at file grain, with no key negotiation at all. That is a *better* justification than the one it
 >   replaces, and unlike it, it is still true.
+>   **Amended 2026-12-22 (git-bug `0543d7c`):** the two Runs must belong to one Org. Stored content
+>   is shared within one Org only, and a Cache restores only what its own Org stored.
 > - **The dependency.** The **Snapshot Farm and Workspace Export machinery** is being **deleted**
 >   (0066 point 10, with three carve-outs). A Cache uses the **CAS and the eager feed**, like
 >   everything else. Point 3's argument against shared mutable cache mounts is unaffected — it turns
