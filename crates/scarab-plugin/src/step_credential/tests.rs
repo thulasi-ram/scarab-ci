@@ -816,12 +816,20 @@ fn a_response_header_names_an_error_and_never_carries_a_credential() {
         ("set-cookie", authenticates),
         ("www-authenticate", authenticates),
         ("location", authenticates),
+        ("alt-svc", authenticates),
+        ("content-encoding", authenticates),
         ("x-vendor-security-token", "holds the word `token`"),
         ("x-vendor-secret", "holds the word `secret`"),
         ("x-vendor-credentials", "holds the word `credential`"),
         ("x-vendor-cookie", "holds the word `cookie`"),
         ("x-vendor-password", "holds the word `password`"),
         ("x-vendor-session-id", "holds the word `session`"),
+        ("x-auth", "holds the word `auth`"),
+        ("x-amzn-remapped-authorization", "holds the word `auth`"),
+        ("x-api-key", "holds the word `key`"),
+        ("x-jwt-assertion", "holds the word `jwt`"),
+        ("x-vendor-bearer", "holds the word `bearer`"),
+        ("x-vendor-signature", "holds the word `signature`"),
     ] {
         let refused = refusal(&with(&["x-vendor-errortype", name]));
         assert!(
@@ -844,6 +852,15 @@ fn a_response_header_names_an_error_and_never_carries_a_credential() {
     with(&["x".repeat(64).as_str()])
         .validate(&[passthrough("sessions")])
         .unwrap();
+    // The headers clouds name an error in pass.
+    with(&[
+        "x-amzn-errortype",
+        "x-ms-error-code",
+        "x-vendor-error-message",
+        "x-request-id",
+    ])
+    .validate(&[passthrough("sessions")])
+    .unwrap();
     let asks = with(&["x-vendor-errortype", "x-vendor-reason"]).describe();
     let line = asks
         .iter()

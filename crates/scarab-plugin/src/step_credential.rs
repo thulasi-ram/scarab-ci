@@ -103,8 +103,9 @@ pub const EXCHANGE_TRANSPORT_HEADERS: [&str; 9] = [
 
 /// Response headers a rule may not ask for, besides
 /// [`EXCHANGE_TRANSPORT_HEADERS`]: they set a cookie, send the caller
-/// elsewhere, or carry a challenge or a credential.
-const REFUSED_RESPONSE_HEADERS: [&str; 10] = [
+/// elsewhere, carry a challenge or a credential, or tell an HTTP client
+/// where to connect or how to decode a body.
+const REFUSED_RESPONSE_HEADERS: [&str; 12] = [
     "set-cookie",
     "set-cookie2",
     "location",
@@ -115,18 +116,27 @@ const REFUSED_RESPONSE_HEADERS: [&str; 10] = [
     "proxy-authorization",
     "authentication-info",
     "proxy-authentication-info",
+    "alt-svc",
+    "content-encoding",
 ];
 
-/// Words a response header's name may not hold. A declared header is for the
+/// Words a response header's name may not hold, anywhere in it: `x-api-key`,
+/// `x-apikey` and a gateway's renamed `authorization` are all refused, and so
+/// is a rare harmless name such as `x-author`. A declared header is for the
 /// name of an error. A credential belongs in the JSON body, whose strings
 /// core records, so that a Plugin cannot hand a Step another identity's.
-const CREDENTIAL_HEADER_WORDS: [&str; 6] = [
+const CREDENTIAL_HEADER_WORDS: [&str; 11] = [
     "token",
     "secret",
     "credential",
     "cookie",
     "password",
     "session",
+    "auth",
+    "key",
+    "jwt",
+    "bearer",
+    "signature",
 ];
 
 /// What a `step_credential` registration declares (ADR-0090). See the
@@ -976,7 +986,9 @@ fn response_header_refusal(name: &str) -> Option<String> {
     }
     if REFUSED_RESPONSE_HEADERS.contains(&name) {
         return Some(
-            "sets a cookie, redirects or authenticates; the broker never passes it back".into(),
+            "sets a cookie, redirects or authenticates, or steers an HTTP client; a rule may not \
+             declare it"
+                .into(),
         );
     }
     CREDENTIAL_HEADER_WORDS
