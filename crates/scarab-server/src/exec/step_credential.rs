@@ -31,10 +31,12 @@
 //! - It publishes the credential it just got: no words are kept once the
 //!   cloud answered any request of the exchange with success, which the
 //!   broker records, not the plugin ([`Reason::CloudAnswered`]).
-//! - It publishes an earlier credential or its private key: text with a long
-//!   opaque run is dropped whole ([`holds_opaque_run`]). A plugin that breaks
-//!   a kept credential up with spaces still gets it through; it is bounded,
-//!   visible and under the plugin's name.
+//! - It publishes an earlier credential or its private key: nothing here
+//!   stops that. Dropping text with a long opaque run ([`holds_opaque_run`])
+//!   catches a plugin that quotes a key by accident; one that means to only
+//!   has to break the key up or write it in other letters. What is left is
+//!   that the text is bounded, visible and under the plugin's name, and that
+//!   it goes to the server's log only.
 //! - It misleads, forges another line or hides text: the words are one
 //!   bounded line inside quotation marks, after core's own words and the
 //!   plugin's name, with no quotation mark, backtick, control, bidi or
@@ -310,8 +312,8 @@ impl ExchangeFailure {
 const MAX_PLUGIN_WORDS_CHARS: usize = 300;
 const MAX_PLUGIN_WORDS_BYTES: usize = 600;
 
-/// The longest run of characters a plugin's words may hold that could be a
-/// key or a token ([`holds_opaque_run`]).
+/// The longest run of characters a plugin's words may hold before they are
+/// taken for a key or a token ([`holds_opaque_run`]).
 const MAX_OPAQUE_RUN_CHARS: usize = 31;
 
 /// A plugin's own reason for giving no credential, cleaned: one line of at
@@ -322,7 +324,7 @@ pub(crate) struct PluginWords(String);
 
 impl PluginWords {
     /// `raw` cleaned, or `None` when it is empty, holds `exchange_token` or
-    /// holds a run long enough to be a credential. The whole of `raw` is
+    /// holds a run that looks like a credential. The whole of `raw` is
     /// checked, before anything is cut, and again once its invisible
     /// characters are gone, since one may split a key.
     fn of(raw: &str, exchange_token: &str) -> Option<Self> {
@@ -354,12 +356,16 @@ impl PluginWords {
     }
 }
 
-/// Does `text` hold a run longer than [`MAX_OPAQUE_RUN_CHARS`] that could be
-/// a key or a token? One of `[A-Za-z0-9+=]` is. One of `[A-Za-z0-9+/=_-]`
-/// (base64 and base64url) is when it mixes upper case, lower case and
-/// digits: a path or a hyphenated name is as long, and seldom has all three.
-/// One that does, such as a role's session with both in its name, is dropped
-/// with a credential's.
+/// Does `text` hold a run longer than [`MAX_OPAQUE_RUN_CHARS`] that looks
+/// like a key or a token? A filter for accidents, such as an error message
+/// that quotes the request it is about. It is no defence against a plugin
+/// that wants a secret read: a dot or a space every 31 characters, or letters
+/// that are not ASCII, get one through.
+///
+/// A run of `[A-Za-z0-9+=]` looks like one. A run of `[A-Za-z0-9+/=_-]`
+/// (base64 and base64url) does when it mixes upper case, lower case and
+/// digits. Some harmless text does too, such as a long role and session name,
+/// and is dropped.
 fn holds_opaque_run(text: &str) -> bool {
     let long_run = |of: fn(char) -> bool, opaque: fn(&str) -> bool| {
         text.split(|c| !of(c))
