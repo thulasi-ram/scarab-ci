@@ -508,7 +508,9 @@ async fn an_unknown_durability_label_is_refused_at_the_door() {
     };
     assert_eq!(put("bogus").await, 400, "an unknown label must fail closed");
     assert_eq!(put("cache-only").await, 201);
-    assert_eq!(put("durable").await, 200, "idempotent re-PUT, now packed");
+    // 201 again, not 200: this Run has no Org, so the Depot does not say that
+    // it already had the bytes.
+    assert_eq!(put("durable").await, 201, "idempotent re-PUT, now packed");
 }
 
 /// git-bug afb13c2's whole point, at this suite's grain: a drain whose PUTs
