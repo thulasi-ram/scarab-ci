@@ -15,6 +15,7 @@ import LibraryManage from "./routes/LibraryManage";
 import PluginManage from "./routes/PluginManage";
 import ConnectionManage from "./routes/ConnectionManage";
 import MemberManage from "./routes/MemberManage";
+import GroupManage from "./routes/GroupManage";
 import { EnvironmentManage, EnvironmentRedirect } from "./routes/EnvironmentPage";
 import ConfirmRequest from "./routes/ConfirmRequest";
 import OAuthAuthorize from "./routes/OAuthAuthorize";
@@ -72,6 +73,8 @@ export default function App() {
       <Route path="/orgs/:org/settings/connections/:id" component={ConnectionManage} />
       {/* One member, by the Principal's id: a URL never carries a handle. */}
       <Route path="/orgs/:org/settings/members/:id/manage" component={MemberManage} />
+      {/* One member group, by id. */}
+      <Route path="/orgs/:org/settings/groups/:id/manage" component={GroupManage} />
       {/* One Environment (git-bug c11abc5): its manage page inside the
           settings frame. Six segments with a static last one, so it collides
           with neither the settings sections nor /:org/:repo/runs/:id; the

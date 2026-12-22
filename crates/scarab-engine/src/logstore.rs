@@ -11,7 +11,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, DbError, LogChunkMeta, RunId, StepId, Timestamp};
+use crate::{AttemptId, DbError, RunId, StepId, Timestamp};
 
 /// One stream, or one unit: `(run, step key, attempt)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -220,6 +220,39 @@ pub fn marker_text(kind: LogRowKind, reason: Option<NotStoredReason>) -> &'stati
              version, so its secret values are not known"
         }
         (LogRowKind::Incomplete, _) => "the end of this log could not be read",
+    }
+}
+
+/// The Postgres-side **index** of one persisted log chunk (ADR-0013). Log
+/// *bodies* live only in the object store (chunked + compressed); Postgres keeps
+/// just this offset metadata so the store never bloats with log text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogChunkMeta {
+    /// 0-based position of this row within the step's log stream.
+    pub seq: u64,
+    /// Cumulative *uncompressed* byte offset where this row begins. Marker
+    /// rows take no bytes.
+    pub byte_offset: u64,
+    /// Uncompressed length of this row's body in bytes; 0 for a marker.
+    pub len: u64,
+    /// Object-store key holding the compressed body; `None` for a marker.
+    pub object_key: Option<String>,
+    /// Output, or a marker the server wrote.
+    #[serde(default)]
+    pub kind: LogRowKind,
+    /// Why a `not_stored` marker's log was not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<NotStoredReason>,
+    /// SHA-256 of the stored body. `None` for a marker and for rows stored
+    /// before 0.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<Vec<u8>>,
+}
+
+impl LogChunkMeta {
+    /// An output row (it has a body).
+    pub fn is_output(&self) -> bool {
+        self.kind == LogRowKind::Output
     }
 }
 

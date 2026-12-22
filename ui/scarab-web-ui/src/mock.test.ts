@@ -4,18 +4,15 @@
 // server's merge updates that file, and this suite then fails until the mock
 // follows.
 import { describe, expect, it } from "vitest";
-import type { components } from "./api/schema";
 import fixture from "../../../crates/scarab-server/tests/fixtures/effective_protection_cases.json";
+import type { EffectiveDto, OverlayDto, RulesDto } from "./mock/base";
 import { effectiveOf } from "./mock/environments";
-
-type RulesDto = components["schemas"]["EnvironmentProtectionRulesDto"];
-type OverlayDto = components["schemas"]["EnvironmentProjectOverlayDto"];
 
 interface MergeCase {
   name: string;
   baseline: RulesDto;
   overlay: OverlayDto | null;
-  effective: components["schemas"]["EffectiveProtectionDto"];
+  effective: EffectiveDto;
 }
 
 const cases = fixture.cases as MergeCase[];

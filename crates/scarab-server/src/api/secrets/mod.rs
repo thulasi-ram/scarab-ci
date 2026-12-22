@@ -13,10 +13,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::org_environments::while_environment_exists;
-use crate::auth::authorize_scoped;
+use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
-use crate::base::people;
 use crate::state::AppState;
 
 /// `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
@@ -406,7 +405,7 @@ pub(crate) async fn get_environment(
     Path((org, repo, name)): Path<(String, String, String)>,
 ) -> Result<Json<crate::api::org_environments::ProjectEnvironmentDto>, ApiError> {
     let scope = rbac_scope(&org, Some(&repo));
-    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
     let store = st
         .environment_governance
         .as_ref()
@@ -417,7 +416,8 @@ pub(crate) async fn get_environment(
         .filter(|g| g.eligible || g.overlay.is_some() || g.privilege_grant.is_some())
         .ok_or(ApiError::NotFound)?;
     let dto: crate::api::org_environments::ProjectEnvironmentDto = (&governance).into();
-    Ok(Json(people::shown(st.identities.as_deref(), dto).await))
+    let members = crate::api::org_environments::shows_members(&st, &caller, &org, &dto).await?;
+    Ok(Json(st.approvers().shown(&org, dto, members).await))
 }
 
 /// The Environments this repo's Project may deploy into or holds an overlay
@@ -430,7 +430,7 @@ pub(crate) async fn list_environments(
     Path((org, repo)): Path<(String, String)>,
 ) -> Result<Json<Vec<crate::api::org_environments::ProjectEnvironmentDto>>, ApiError> {
     let scope = rbac_scope(&org, Some(&repo));
-    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
     let store = st
         .environment_governance
         .as_ref()
@@ -438,7 +438,8 @@ pub(crate) async fn list_environments(
     let governance = store.project_environment_governance(&org, &repo).await?;
     let dtos: Vec<crate::api::org_environments::ProjectEnvironmentDto> =
         governance.iter().map(Into::into).collect();
-    Ok(Json(people::shown(st.identities.as_deref(), dtos).await))
+    let members = crate::api::org_environments::shows_members(&st, &caller, &org, &dtos).await?;
+    Ok(Json(st.approvers().shown(&org, dtos, members).await))
 }
 
 /// **Retired** (ADR-0071 §10), like [`put_environment`]: always 410 with a

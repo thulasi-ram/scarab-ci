@@ -513,16 +513,3 @@ export function resyncDiff(
   }
   return { added: added.sort(byName), changed: changed.sort(byName), removed: removed.sort(byName) };
 }
-
-/**
- * Append a picked Principal's handle to a comma-separated approver list,
- * once. The server stores the Principal it names, so picking beats typing.
- */
-export function addToList(list: string, id: string): string {
-  const items = list
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (!items.includes(id)) items.push(id);
-  return items.join(", ");
-}

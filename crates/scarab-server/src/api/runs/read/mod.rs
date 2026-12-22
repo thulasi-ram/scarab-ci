@@ -1279,7 +1279,10 @@ pub(crate) async fn get_events(
         return Err(ApiError::NotFound);
     }
     // Each person by handle, whichever form the event stored (ADR-0080 §3).
-    let events = people::shown(st.identities.as_deref(), st.db.events(&run).await?).await;
+    // A group that was an approver shows by its name.
+    let events = st.db.events(&run).await?;
+    let org = scope.as_ref().map_or("", |s| s.org());
+    let events = st.approvers().shown(org, events, false).await;
     let items: Vec<Result<Event, Infallible>> = events
         .into_iter()
         .map(|e| {

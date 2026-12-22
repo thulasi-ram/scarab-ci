@@ -8,7 +8,8 @@ use crate::cel::shown;
 use crate::params::Interface;
 use crate::scope::{file_placements, FilePlacement};
 use crate::step::{
-    is_false, Gate, OriginEntry, OriginKind, Resources, SharedServiceSpec, StepSpec,
+    is_false, Gate, LibraryPermissions, OriginEntry, OriginKind, Resources, SharedServiceSpec,
+    StepSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -74,12 +75,19 @@ pub const IR_VERSION_FILE_PARAMS: u32 = 8;
 /// gates wait. A Pipeline whose plugin invokes name none keeps its version.
 pub const IR_VERSION_PLUGIN_CONNECTIONS: u32 = 9;
 
+/// The IR version of a Pipeline with a Step that carries `library_requests`
+/// (ADR 0099 §5): a server that predates it cannot read them, and would not
+/// check the org's choice again when the Step launches, so it refuses the
+/// Run's Steps by their version. A Pipeline that invokes no library with a
+/// `permissions:` list keeps its version.
+pub const IR_VERSION_LIBRARY_PERMISSIONS: u32 = 10;
+
 /// The highest IR version this build understands. A Run stored with a higher
 /// one was compiled by a newer server, whose Steps may render in a way this
 /// one does not know: the engine refuses to launch them
 /// (`scarab_engine::render::render_launch_spec`), and the compiler refuses a
 /// Pipeline that declares one.
-pub const IR_VERSION_MAX: u32 = IR_VERSION_PLUGIN_CONNECTIONS;
+pub const IR_VERSION_MAX: u32 = IR_VERSION_LIBRARY_PERMISSIONS;
 
 fn default_ir_version() -> u32 {
     IR_VERSION
@@ -108,6 +116,10 @@ pub struct PipelineIr {
     /// Only a library sets it; a compiled IR never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<Requires>,
+    /// `permissions:` in a library: what its Steps ask the org for (ADR
+    /// 0099). Only a library sets it; a compiled IR never carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<LibraryPermissions>,
     /// Optional human display name (`name:`) — what the UI shows for the run's
     /// pipeline. Absent means the caller falls back to the `.scarab/<file>` bare
     /// name (so `ci.yaml` reads as `ci`). Overriding it lets a workflow present a
@@ -657,13 +669,16 @@ pub const SCARAB_SET_ENV: [&str; 11] = [
 ];
 
 /// Prefixes of env names Scarab sets: `SCARAB_PARAM_<NAME>` per input, the
-/// workspace fetcher's `SCARAB_WORKSPACE_*` and `SCARAB_SNAPSHOT_*`, and
-/// `SCARAB_IDENTITY_<NAME>_TOKEN_FILE` per cloud identity (ADR-0090).
-pub const SCARAB_SET_ENV_PREFIXES: [&str; 4] = [
+/// workspace fetcher's `SCARAB_WORKSPACE_*` and `SCARAB_SNAPSHOT_*`,
+/// `SCARAB_IDENTITY_<NAME>_TOKEN_FILE` per cloud identity (ADR-0090), and
+/// `SCARAB_LIBRARY_IDENTITY_<ENTRY>` per cloud identity a library Step got
+/// (ADR 0099).
+pub const SCARAB_SET_ENV_PREFIXES: [&str; 5] = [
     "SCARAB_PARAM_",
     "SCARAB_WORKSPACE_",
     "SCARAB_SNAPSHOT_",
     crate::step::CLOUD_IDENTITY_ENV_PREFIX,
+    crate::step::LIBRARY_IDENTITY_ENV_PREFIX,
 ];
 
 /// Whether Scarab sets the env name `name` itself ([`SCARAB_SET_ENV`],
@@ -849,6 +864,35 @@ const SCARAB_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Requires {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scarab: Option<String>,
+}
+
+impl Requires {
+    /// Whether no version before `floor` satisfies `requires.scarab`; `false`
+    /// when it names no version. A requirement is an interval, and the least
+    /// version in it is 0.0.0 or the least one some comparator admits, so
+    /// checking those is enough.
+    pub(crate) fn excludes_before(&self, floor: &semver::Version) -> bool {
+        let Some(req) = self
+            .scarab
+            .as_deref()
+            .and_then(|r| semver::VersionReq::parse(r.trim()).ok())
+        else {
+            return false;
+        };
+        let mut least = vec![semver::Version::new(0, 0, 0)];
+        for c in &req.comparators {
+            let (minor, patch) = (c.minor.unwrap_or(0), c.patch.unwrap_or(0));
+            least.push(semver::Version::new(c.major, minor, patch));
+            least.push(semver::Version::new(
+                c.major,
+                minor,
+                patch.saturating_add(1),
+            ));
+            least.push(semver::Version::new(c.major, minor.saturating_add(1), 0));
+            least.push(semver::Version::new(c.major.saturating_add(1), 0, 0));
+        }
+        !least.iter().any(|v| v < floor && req.matches(v))
+    }
 }
 
 /// Why the library `src` cannot be used on this server, read from its

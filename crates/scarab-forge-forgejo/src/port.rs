@@ -752,6 +752,68 @@ impl ForgePort for ForgejoForge {
         })
     }
 
+    /// `GET /orgs/{org}/teams`, once the account named `org` answers with id
+    /// `account_id`, so a name another account took over lists nothing.
+    async fn list_teams(
+        &self,
+        org: &str,
+        account_id: u64,
+    ) -> Result<Vec<scarab_forge::ForgeTeam>, ForgeError> {
+        let account = self.account(org).await?;
+        if account.id != account_id {
+            return Err(ForgeError::Api(format!(
+                "the account Forgejo names `{org}` is not the one the connection serves"
+            )));
+        }
+        let org = account.login;
+        self.get_team_pages(
+            &format!("/orgs/{}/teams", scarab_forge::encode_url_component(&org)),
+            usize::MAX,
+        )
+        .await?
+        .iter()
+        .map(|t| {
+            let id = t.get("id").and_then(Value::as_u64);
+            let name = t.get("name").and_then(Value::as_str);
+            match (id, name) {
+                (Some(id), Some(name)) => Ok(scarab_forge::ForgeTeam {
+                    id,
+                    path: format!("{org}/{name}"),
+                }),
+                _ => Err(ForgeError::Api("a team has no id or no name".into())),
+            }
+        })
+        .collect()
+    }
+
+    /// `GET /teams/{id}/members`, to an empty page, once `GET /teams/{id}`
+    /// says the team belongs to organization `account_id`. A team's id is
+    /// unique on the instance, not in the organization, and the token may
+    /// read teams of several.
+    async fn team_members(
+        &self,
+        account_id: u64,
+        team_id: u64,
+        most: usize,
+    ) -> Result<Vec<scarab_forge::TeamMember>, ForgeError> {
+        let team = self.get_team(team_id).await?;
+        let owner = team.pointer("/organization/id").and_then(Value::as_u64);
+        if owner != Some(account_id) {
+            return Err(ForgeError::NotFound(format!(
+                "Forgejo does not say team {team_id} belongs to the organization the connection \
+                 serves"
+            )));
+        }
+        self.get_team_pages(&format!("/teams/{team_id}/members"), most)
+            .await?
+            .iter()
+            .map(|u| {
+                let (external_id, login) = user_key(u)?;
+                Ok(scarab_forge::TeamMember { external_id, login })
+            })
+            .collect()
+    }
+
     /// Forgejo has no single "everyone with access" list, so this assembles
     /// one: explicit collaborators, plus — for an org-owned repo — the members
     /// of every team on it, or — for a user-owned repo — its owner. Each

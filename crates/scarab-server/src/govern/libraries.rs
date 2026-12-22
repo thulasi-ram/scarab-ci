@@ -63,6 +63,16 @@ impl From<LibraryStoreError> for ApiError {
             ),
             LibraryStoreError::Invalid(m) => ApiError::BadRequest(m),
             e @ LibraryStoreError::CarriedGrants(_) => ApiError::BadRequest(e.to_string()),
+            LibraryStoreError::IdentityChoiceMoved { request, now } => {
+                let now = match now {
+                    Some(identity) => format!("`{identity}` is chosen now"),
+                    None => "none is chosen now".to_string(),
+                };
+                ApiError::Conflict(format!(
+                    "the cloud identity for `{request}` is not the one named in \
+                     `shown_cloud_identities`: {now}; fetch again and review it"
+                ))
+            }
             LibraryStoreError::Store(m) => ApiError::Db(DbError::Other(m)),
         }
     }

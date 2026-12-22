@@ -4603,6 +4603,8 @@ a.lgtog { text-decoration: none; }
 .lib-table .acts { white-space: nowrap; text-align: right; }
 .lib-table .acts .btn { margin-left: 4px; }
 .lib-table .nowrap { white-space: nowrap; }
+/* What a library asks a cloud identity for, above its picker. */
+.lib-ask { margin: 0 0 8px; }
 /* cards-by-publisher variant */
 
 /* --- install / upgrade --- */
@@ -5090,6 +5092,43 @@ code.c { font: var(--t-mono); color: var(--copper); }
 
 /* A warning on an Environment's page: a wait timer with no approvers. */
 .env-warn { margin: 0 0 12px; }
+
+/* An approver list and who it lets approve: the rule on the left, the people
+   on the right, stacked on a narrow window. */
+.appr-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.appr-rule { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px 14px; }
+.appr-now {
+  min-width: 0; padding: 16px 14px; border-left: 1px solid var(--border);
+  background: color-mix(in srgb, var(--pine-deep) 35%, transparent);
+}
+.appr-now .env-warn { margin: 12px 0 0; }
+.appr-now-h { margin: 0 0 10px; font: var(--t-label); color: var(--soft-white); }
+.appr-need { display: flex; align-items: center; gap: 10px; }
+.appr-num { flex: none; width: 64px; }
+.appr-entries, .appr-roster { list-style: none; margin: 0; padding: 0; }
+.appr-entries { border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
+.appr-entry {
+  display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px;
+  align-items: start; padding: 9px 10px;
+}
+.appr-entry > svg { margin-top: 3px; color: var(--muted-sage); }
+.appr-entry + .appr-entry { border-top: 1px solid var(--border-soft); }
+.appr-entry .person-name { overflow-wrap: anywhere; }
+.appr-rm {
+  display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  background: none; border: 0; border-radius: var(--radius-sm); color: var(--muted-sage); cursor: pointer;
+}
+.appr-rm:hover { color: var(--soft-white); }
+.appr-rm:focus-visible { outline: 2px solid var(--emerald); outline-offset: 0; }
+.appr-roster li {
+  display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px;
+  padding: 6px 0; border-bottom: 1px solid var(--border-soft); overflow-wrap: anywhere;
+}
+.appr-via { color: var(--muted-sage); }
+@media (max-width: 900px) {
+  .appr-split { grid-template-columns: minmax(0, 1fr); }
+  .appr-now { border-left: 0; border-top: 1px solid var(--border); }
+}
 
 /* An Environment approval gate: its label on the gate bar and the step pane. */
 .gate-env { color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }

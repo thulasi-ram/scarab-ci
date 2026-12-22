@@ -64,6 +64,7 @@ async fn crash_mid_run_resumes_and_runs_step_exactly_once() {
         org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),

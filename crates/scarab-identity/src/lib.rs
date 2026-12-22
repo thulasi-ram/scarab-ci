@@ -24,6 +24,21 @@ pub use leak_checks::{
     DEFAULT_LEAK_CHECKS_PER_HOUR, MAX_LEAK_CHECKS_PER_DAY, MAX_LEAK_CHECKS_PER_HOUR,
 };
 
+/// Teams on an org's forge that approvers may name, with Scarab's copy of
+/// their members (ADR-0098 §4).
+mod forge_groups;
+pub use forge_groups::{
+    FailedRead, ForgeGroup, ForgeGroupMember, ForgeGroupStore, ForgeLogin, MembersChange,
+    MembersEvent, CLAIM_MS, COPY_FRESH_MS, COPY_MAX_AGE_MS, READ_EVERY_MS,
+};
+
+/// Named sets of people an Environment's approvers may list (ADR-0098).
+mod member_groups;
+pub use member_groups::{
+    group_name, names_a_group, GroupMember, GroupUse, MemberGroup, MemberGroupError, MemberGroupId,
+    MemberGroupKind, MemberGroupStore, MAX_GROUP_MEMBERS, MAX_GROUP_NAME_CHARS,
+};
+
 /// Step-up confirmation ports (ADR-0073): passkeys, challenges,
 /// confirmations, requests and the OrgSecurityEventLog.
 mod oauth;
@@ -1002,8 +1017,9 @@ fn is_clean_handle(s: &str) -> bool {
 /// `unqualified_ids` provider would always have produced (`sub` → `login` →
 /// `id`); it is kept bare so pre-upgrade bindings, tokens and approver
 /// entries keep resolving — unless it carries a `:` or `~`, which would let
-/// it sit in another provider's namespace or squat a suffix, or has the shape
-/// of a Principal id (ADR-0080), in which case it is qualified like any other.
+/// it sit in another provider's namespace, squat a suffix or read as a member
+/// group's id ([`MemberGroupId`]), or has the shape of a Principal id
+/// (ADR-0080), in which case it is qualified like any other.
 pub fn base_handle(identity: &ProviderIdentity, unqualified: Option<&str>) -> String {
     if let Some(legacy) =
         unqualified.filter(|l| !l.is_empty() && !l.contains([':', '~']) && !is_principal_id(l))

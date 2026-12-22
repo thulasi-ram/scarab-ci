@@ -1,7 +1,7 @@
 //! The build library, the sandbox, placement profiles on invoked steps, and
 //! `registry_auth` taken from a library input.
 
-use super::{
+use crate::compile::tests::{
     compile_with, errors, errors_with, installed, library_errors, libs, parse_error, per_step_libs,
     step_by_id, with_build_library, BUILD_LIBRARY,
 };

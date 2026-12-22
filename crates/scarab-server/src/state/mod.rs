@@ -310,6 +310,16 @@ pub struct AppState {
     /// `None` (a hand-built state): every org has the defaults and the
     /// limits cannot be changed (PUT 404).
     pub leak_check_limits: Option<Arc<dyn scarab_identity::LeakCheckLimitsStore>>,
+    /// Each org's member groups (`/v1/orgs/{org}/groups`), which an
+    /// Environment's approvers may name. `None` (a hand-built state): the
+    /// routes answer 404, and an approver entry that names a group is met by
+    /// nobody.
+    pub member_groups: Option<Arc<dyn scarab_identity::MemberGroupStore>>,
+    /// The forge teams an org's approvers may name
+    /// (`/v1/orgs/{org}/forge-groups`), and what reads their members. `None`
+    /// (no login provider, a hand-built state): the routes answer 404, and
+    /// an approver entry that names a team is met by nobody.
+    pub forge_teams: Option<Arc<crate::base::approvers::forge_teams::ForgeTeams>>,
     /// Each org's Fork Run approval setting (ADR-0086 §9,
     /// `/v1/orgs/{org}/security/fork-run-approval`), which Run creation
     /// reads. `None` (a hand-built state): every org has the default,
@@ -444,6 +454,8 @@ impl AppState {
             step_up: step_up::StepUpPolicy::Off,
             security_events: None,
             leak_check_limits: None,
+            member_groups: None,
+            forge_teams: None,
             fork_run_approval: None,
             diagnoses: None,
             author_overlay: scarab_executor_k8s::AuthorOverlayConfig::default(),
@@ -554,6 +566,23 @@ impl AppState {
         store: Arc<dyn scarab_identity::LeakCheckLimitsStore>,
     ) -> Self {
         self.leak_check_limits = Some(store);
+        self
+    }
+
+    /// Keep each org's member groups in `store`
+    /// ([`AppState::member_groups`]).
+    pub fn with_member_groups(mut self, store: Arc<dyn scarab_identity::MemberGroupStore>) -> Self {
+        self.member_groups = Some(store);
+        self
+    }
+
+    /// Let approvers name forge teams, read by `teams`
+    /// ([`AppState::forge_teams`]).
+    pub fn with_forge_teams(
+        mut self,
+        teams: Arc<crate::base::approvers::forge_teams::ForgeTeams>,
+    ) -> Self {
+        self.forge_teams = Some(teams);
         self
     }
 
@@ -1121,6 +1150,16 @@ impl AppState {
         self
     }
 
+    /// Who an Environment's approvers are.
+    pub(crate) fn approvers(&self) -> crate::base::approvers::Approvers<'_> {
+        crate::base::approvers::Approvers {
+            identities: self.identities.as_deref(),
+            groups: self.member_groups.as_deref(),
+            log: self.security_events.as_deref(),
+            teams: self.forge_teams.as_deref(),
+        }
+    }
+
     /// The Principals `refs` (ids or handles, mixed) name, looked up once
     /// (ADR-0080 §3).
     pub(crate) async fn people<'a>(
@@ -1275,6 +1314,9 @@ impl FromRef<AppState> for GovernState {
             library_fetcher: st.library_fetcher.clone(),
             environment_governance: st.environment_governance.clone(),
             org_environments: st.org_environments.clone(),
+            member_groups: st.member_groups.clone(),
+            forge_teams: st.forge_teams.clone(),
+            security_events: st.security_events.clone(),
             secrets: st.secrets.clone(),
             cloud_identities: st.cloud_identities.clone(),
             policies: st.policies.clone(),

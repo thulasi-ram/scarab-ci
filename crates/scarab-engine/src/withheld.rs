@@ -137,6 +137,12 @@ pub enum WithheldCause {
     EnvironmentReplaced,
     /// The Step asks for a cloud identity, which it runs with instead.
     CloudIdentity,
+    /// The org chose no cloud identity for the entry of the Step's library
+    /// (ADR 0099).
+    NotChosen,
+    /// The org took back or changed the cloud identity it had chosen for the
+    /// entry of the Step's library since the Run was created.
+    PermissionRemoved,
 }
 
 impl WithheldCause {
@@ -164,6 +170,8 @@ impl WithheldCause {
             Self::Changed => "changed",
             Self::EnvironmentReplaced => "environment_replaced",
             Self::CloudIdentity => "cloud_identity",
+            Self::NotChosen => "not_chosen",
+            Self::PermissionRemoved => "permission_removed",
         }
     }
 
@@ -179,6 +187,7 @@ impl WithheldCause {
                 | Self::NotSetUp
                 | Self::NoLongerAdmitted
                 | Self::Changed
+                | Self::PermissionRemoved
                 | Self::Skipped
                 | Self::NoMatch
                 | Self::Unreadable
@@ -199,7 +208,8 @@ pub struct Withheld {
     pub cause: String,
     /// Names only from the Pipeline file (secret names, step ids, the
     /// Environment's name) and fixed wording: never a host, a token, a
-    /// library's source or a store's error. One name is the operator's: the
+    /// library's source or a store's error. A library's reason for an entry of
+    /// its `permissions:` is quoted too. One name is the operator's: the
     /// ServiceAccount a Step with cloud identities does not get
     /// ([`WithheldKind::ServiceAccount`]).
     pub reason: String,
@@ -251,6 +261,8 @@ impl Withheld {
             NoLongerAdmitted,
             Changed,
             CloudIdentity,
+            NotChosen,
+            PermissionRemoved,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)

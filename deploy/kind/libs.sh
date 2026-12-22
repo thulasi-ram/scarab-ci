@@ -143,7 +143,7 @@ fi
 # and trust its source with each GRANT (forge_credentials, build_sandbox,
 # registry_credential).
 install_lib() {
-  local file="$1" name="$2" source fetched hash current replaces carry grant
+  local file="$1" name="$2" source fetched hash current replaces carry accept grant
   shift 2
   source="$host/$org/$libs_repo//$file.yaml@$commit"
   echo "==> installing lib:$name into $org from $source"
@@ -163,8 +163,11 @@ install_lib() {
     # Trust is kept per source, so the new commit gets the grants the source
     # holds; the install names them to confirm that.
     carry="$(echo "$fetched" | json '",".join("\"%s\"" % g for g in d.get("carried_grants") or [])')"
+    # What the version asks for that the installed one does not, or that
+    # changed: the install names each.
+    accept="$(echo "$fetched" | json '",".join("\"%s\"" % e["key"] for e in (d.get("permissions") or {}).get("entries") or [] if e.get("change"))')"
     call POST "/v1/orgs/$org/library-installations" \
-      "{\"name\":\"$name\",\"content_hash\":\"$hash\",\"replaces\":$replaces,\"carry_grants\":[$carry]}" >/dev/null
+      "{\"name\":\"$name\",\"content_hash\":\"$hash\",\"replaces\":$replaces,\"carry_grants\":[$carry],\"accept\":[$accept]}" >/dev/null
     echo "    installed ${hash:0:12}"
   else
     echo "    ${hash:0:12} is installed already"

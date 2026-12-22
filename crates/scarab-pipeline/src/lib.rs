@@ -47,8 +47,8 @@ pub use render::condition::{
     decide_condition, decide_skip_when, skip_when_scope, ConditionDecision, SkipDecision,
 };
 pub use render::{
-    decide_plugin_connections, decide_registry_auth, preview_image, render, render_inputs, Facts,
-    Rendered, Results, StepStatuses, Templates,
+    decide_library_identities, decide_plugin_connections, decide_registry_auth, preview_image,
+    render, render_inputs, Facts, Rendered, Results, StepStatuses, Templates,
 };
 pub use scope::{
     file_placements, reads_run_inputs, Binding, BoundValue, FilePlacement, Guard, InstanceSource,
@@ -59,6 +59,10 @@ pub use compile::limits::{
     MAX_COMPILED_IR_BYTES, MAX_COMPILED_STEPS, MAX_INVOKE_DEPTH, MAX_MATRIX_COMBINATIONS,
     MAX_MATRIX_COMBINATIONS_PER_COMPILE, MAX_MATRIX_EXCLUDES, MAX_MATRIX_EXCLUDE_CHECKS,
     MAX_SOURCE_BYTES,
+};
+pub use compile::permissions::{
+    asked_permissions, permission_changes, AskedPermission, AskedPermissions, PermissionChange,
+    PermissionChanges,
 };
 pub use compile::{
     check_installed_library, compile_with_libraries, compile_yaml, compile_yaml_with_libs,
@@ -73,10 +77,11 @@ pub use ir::{
     PipelineKind, RetiredBuild, StoredGateKeys, TriggerFilter, Triggers,
     BUILDKIT_PROCESS_SANDBOX_ENV, BUILD_LIBRARY_DOCS, FORK_PR_ENV, IR_VERSION,
     IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_INSTANCES,
-    IR_VERSION_MATRIX_LISTS, IR_VERSION_MAX, IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED,
-    IR_VERSION_SKIP_WHEN, LIBRARY_NAME_MAX, LIBRARY_NAME_RULE, MAX_UPSTREAM_CHAIN,
-    PROCESS_SANDBOX_RESULT, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
-    SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
+    IR_VERSION_LIBRARY_PERMISSIONS, IR_VERSION_MATRIX_LISTS, IR_VERSION_MAX,
+    IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN, LIBRARY_NAME_MAX,
+    LIBRARY_NAME_RULE, MAX_UPSTREAM_CHAIN, PROCESS_SANDBOX_RESULT, RETIRED_CLONE,
+    RETIRED_DEPLOYMENTS, SCARAB_SET_ENV, SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR,
+    UPSTREAM_STATUSES,
 };
 pub use params::{
     file_input_text, is_hidden_char, text_view, Interface, OutputSpec, ParamSpec, ParamType,
@@ -86,16 +91,18 @@ pub use scope::ValueSource;
 pub use step::{
     cloud_identity_credential_server_url, cloud_identity_credentials_file,
     cloud_identity_token_env, cloud_identity_token_file, default_profile, is_cloud_identity_name,
-    is_env_var_name, is_secret_file_name, profile_named, validate_profile_registry, AllowFailure,
-    CacheSpec, ConnectionChoice, ExitCodes, ForgeToken, Gate, HttpReady, Invoke, Matrix,
-    MatrixDimension, NamedProfile, Needs, OriginEntry, OriginKind, PlacementProfile,
-    PlacementProfiles, PluginGateDef, PluginGateSpec, ReadyProbe, RegistryAuth, Resources,
-    RetentionProfile, Retry, RetryOn, Sandbox, SecretRef, ServiceSpec, SharedServiceSpec,
-    StepSecurity, StepSpec, When, CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR,
-    CLOUD_IDENTITY_ENV_PREFIX, CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE,
-    FORGE_USERNAME_FILE, FORK_RUN_APPROVAL_GATE_KIND, MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE,
-    MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS, MAX_STEP_IDENTITIES,
-    MAX_STEP_TIMEOUT_SECS, RESERVED_SECRET_FILES, SECRETS_DIR,
+    is_env_var_name, is_secret_file_name, library_identity_env, profile_named,
+    validate_profile_registry, AllowFailure, CacheSpec, ConnectionChoice, ExitCodes, ForgeToken,
+    Gate, GrantPermission, HttpReady, IdentityRef, Invoke, LibraryPermissions, LibraryRequest,
+    Matrix, MatrixDimension, NamedPermission, NamedProfile, Needs, OriginEntry, OriginKind,
+    PermissionKey, PermissionKind, PlacementProfile, PlacementProfiles, PluginGateDef,
+    PluginGateSpec, ReadyProbe, RegistryAuth, Resources, RetentionProfile, Retry, RetryOn, Sandbox,
+    SecretRef, ServiceSpec, SharedServiceSpec, StepSecurity, StepSpec, When,
+    CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR, CLOUD_IDENTITY_ENV_PREFIX,
+    CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE,
+    FORK_RUN_APPROVAL_GATE_KIND, LIBRARY_IDENTITY_ENV_PREFIX, MAX_ALLOWED_EXIT_CODE,
+    MAX_ANY_EXIT_CODE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS,
+    MAX_STEP_IDENTITIES, MAX_STEP_TIMEOUT_SECS, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 pub use validate::checks::secret_env_warnings;
 pub use validate::interface::{check_gate_outputs, validate_gate_interface, MAX_GATE_OUTPUT_BYTES};

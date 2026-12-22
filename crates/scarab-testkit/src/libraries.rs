@@ -9,8 +9,9 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    pinned_at, trust_key, trust_match_key, LibraryInstallation, LibraryStore, LibraryStoreError,
-    LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant, TrustedSource,
+    pinned_at, trust_key, trust_match_key, InstallGives, LibraryIdentityChoice,
+    LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion, LibraryYank,
+    NewInstallation, Replaces, TrustGrant, TrustedSource,
 };
 
 #[derive(Default)]
@@ -30,6 +31,8 @@ struct State {
     /// (org, source match key, grant) → trust: one trust per key, as
     /// Postgres holds it (`trust_match_key`).
     trusted: BTreeMap<(String, String, TrustGrant), TrustedSource>,
+    /// (org, source match key, entry) → the identity chosen for it.
+    chosen: BTreeMap<(String, String, String), LibraryIdentityChoice>,
 }
 
 /// Every read and write of the store, on the state its lock guards: the
@@ -100,11 +103,12 @@ impl State {
 
     /// The trust read and the install under one lock, as Postgres holds
     /// one transaction.
-    fn install_carrying(
+    fn install_giving(
         &mut self,
         new: &NewInstallation,
         replaces: &Replaces,
         carry_grants: &BTreeSet<TrustGrant>,
+        gives: &InstallGives,
     ) -> Result<LibraryInstallation, LibraryStoreError> {
         let Some(v) = self
             .versions
@@ -122,7 +126,69 @@ impl State {
         if &held != carry_grants {
             return Err(LibraryStoreError::CarriedGrants(held));
         }
-        self.install(new, replaces)
+        let source = trust_key(&v.source).to_string();
+        gives.check_shown(&self.identity_choices(&new.org, &source))?;
+        let installed = self.install(new, replaces)?;
+        for &grant in &gives.allow {
+            self.trust_source(&TrustedSource {
+                org: new.org.clone(),
+                source: source.clone(),
+                grant,
+                trusted_by: new.installed_by.clone(),
+                trusted_at: new.installed_at,
+                step_up_ref: new.step_up_ref.clone(),
+            });
+        }
+        for (request, identity) in &gives.cloud_identities {
+            match identity {
+                Some(identity) => {
+                    self.choose_identity(&LibraryIdentityChoice {
+                        org: new.org.clone(),
+                        source: source.clone(),
+                        request: request.clone(),
+                        identity: identity.clone(),
+                        chosen_by: new.installed_by.clone(),
+                        chosen_at: new.installed_at,
+                        step_up_ref: new.step_up_ref.clone(),
+                    });
+                }
+                None => {
+                    self.clear_identity(&new.org, &source, request);
+                }
+            }
+        }
+        Ok(installed)
+    }
+
+    fn identity_choices(&self, org: &str, source: &str) -> BTreeMap<String, LibraryIdentityChoice> {
+        let key = trust_match_key(source);
+        self.chosen
+            .iter()
+            .filter(|((o, s, _), _)| o == org && *s == key)
+            .map(|((_, _, request), c)| (request.clone(), c.clone()))
+            .collect()
+    }
+
+    fn choose_identity(&mut self, c: &LibraryIdentityChoice) -> LibraryIdentityChoice {
+        let key = (c.org.clone(), trust_match_key(&c.source), c.request.clone());
+        let held = self.chosen.entry(key).or_insert_with(|| c.clone());
+        if held.identity != c.identity {
+            *held = c.clone();
+        }
+        held.clone()
+    }
+
+    fn clear_identity(
+        &mut self,
+        org: &str,
+        source: &str,
+        request: &str,
+    ) -> Option<LibraryIdentityChoice> {
+        self.chosen.remove(&(
+            org.to_string(),
+            trust_match_key(source),
+            request.to_string(),
+        ))
     }
 
     fn full(&self, (id, i): &(String, NewInstallation)) -> LibraryInstallation {
@@ -167,6 +233,11 @@ impl State {
                     InstalledLibrary {
                         content: v.content.clone(),
                         source: pinned_at(&v.source, &i.resolved_commit),
+                        cloud_identities: self
+                            .identity_choices(org, &v.source)
+                            .into_iter()
+                            .map(|(request, c)| (request, c.identity))
+                            .collect(),
                     },
                 )
             })
@@ -308,13 +379,39 @@ impl LibraryStore for InMemoryLibraries {
         self.state().install(new, replaces)
     }
 
-    async fn install_carrying(
+    async fn install_giving(
         &self,
         new: &NewInstallation,
         replaces: &Replaces,
         carry_grants: &BTreeSet<TrustGrant>,
+        gives: &InstallGives,
     ) -> Result<LibraryInstallation, LibraryStoreError> {
-        self.state().install_carrying(new, replaces, carry_grants)
+        self.state()
+            .install_giving(new, replaces, carry_grants, gives)
+    }
+
+    async fn identity_choices(
+        &self,
+        org: &str,
+        source: &str,
+    ) -> Result<BTreeMap<String, LibraryIdentityChoice>, LibraryStoreError> {
+        Ok(self.state().identity_choices(org, source))
+    }
+
+    async fn choose_identity(
+        &self,
+        choice: &LibraryIdentityChoice,
+    ) -> Result<LibraryIdentityChoice, LibraryStoreError> {
+        Ok(self.state().choose_identity(choice))
+    }
+
+    async fn clear_identity(
+        &self,
+        org: &str,
+        source: &str,
+        request: &str,
+    ) -> Result<Option<LibraryIdentityChoice>, LibraryStoreError> {
+        Ok(self.state().clear_identity(org, source, request))
     }
 
     async fn installation(

@@ -2,19 +2,13 @@
 //! the topic modules share are here.
 
 #[cfg(test)]
-mod build_library;
-#[cfg(test)]
 mod clone_and_events;
 #[cfg(test)]
 mod dag;
 #[cfg(test)]
 mod fields;
 #[cfg(test)]
-mod interface;
-#[cfg(test)]
-mod invoke;
-#[cfg(test)]
-mod library_scope;
+mod libraries;
 #[cfg(test)]
 mod matrix_inputs;
 #[cfg(test)]
@@ -144,6 +138,7 @@ fn installed(entries: &[(&str, &str, &str)]) -> BTreeMap<String, InstalledLibrar
                 InstalledLibrary {
                     content: as_library(content),
                     source: source.to_string(),
+                    cloud_identities: Default::default(),
                 },
             )
         })

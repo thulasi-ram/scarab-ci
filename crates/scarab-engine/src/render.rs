@@ -192,8 +192,9 @@ fn text_params(
 }
 
 /// `Err(reason)` unless the stored IR's version is a whole number this
-/// server knows (an IR without one predates the field).
-fn known_ir_version(ir: Option<&serde_json::Value>) -> Result<(), String> {
+/// server knows (an IR without one predates the field). A launch is refused
+/// without it, and a running Step's cloud identities are not renewed.
+pub fn known_ir_version(ir: Option<&serde_json::Value>) -> Result<(), String> {
     let Some(v) = ir.and_then(|ir| ir.get("ir_version")) else {
         return Ok(());
     };

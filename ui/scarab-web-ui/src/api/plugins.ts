@@ -36,6 +36,9 @@ export type FetchedPluginUpgrade = components["schemas"]["FetchedPluginUpgradeDt
 export type OrgLibraries = components["schemas"]["OrgLibrariesDto"];
 export type LibraryInstallation = components["schemas"]["LibraryInstallationDto"];
 export type FetchedLibrary = components["schemas"]["FetchedLibraryDto"];
+/** What a library asks the org for, and what its source holds of it. */
+export type LibraryPermissions = components["schemas"]["LibraryPermissionsDto"];
+export type LibraryPermission = components["schemas"]["LibraryPermissionDto"];
 export type TrustedSource = components["schemas"]["TrustedSourceDto"];
 /** What trust in a library source grants: forge credentials, or the build
  *  sandbox. Each is trusted on its own. */
@@ -168,6 +171,35 @@ export async function untrustLibrarySource(
     params: { path: { org }, query: { source, grant } },
   });
   if (error) throw new Error(errorText(error) || `could not stop trusting ${source} (${response.status})`);
+}
+
+/** Choose the cloud identity the entry `request` of the library from
+ *  `source` gets (`PUT …/library-cloud-identities`), for every installation
+ *  of that file. Asks for a step-up. */
+export async function chooseLibraryIdentity(
+  org: string,
+  source: string,
+  request: string,
+  identity: string,
+): Promise<void> {
+  const { error, response } = await api.PUT("/v1/orgs/{org}/library-cloud-identities", {
+    params: { path: { org } },
+    body: { source, request, identity },
+  });
+  if (error || !response.ok) {
+    throw new Error(errorText(error) || `could not choose the cloud identity (${response.status})`);
+  }
+}
+
+/** Take back an entry's cloud identity (`DELETE
+ *  …/library-cloud-identities?source=&request=`). Asks for nothing. */
+export async function clearLibraryIdentity(org: string, source: string, request: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/library-cloud-identities", {
+    params: { path: { org }, query: { source, request } },
+  });
+  if (error || !response.ok) {
+    throw new Error(errorText(error) || `could not clear the cloud identity (${response.status})`);
+  }
 }
 
 /** Read a plugin manifest from a git source for review (`POST

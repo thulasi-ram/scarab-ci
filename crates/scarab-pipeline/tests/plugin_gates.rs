@@ -337,6 +337,7 @@ steps:
             content: lib.into(),
             source: "github.com/acme/libs//deploy.yaml@1111111111111111111111111111111111111111"
                 .into(),
+            cloud_identities: Default::default(),
         },
     );
     let ir = compile_with_libraries(

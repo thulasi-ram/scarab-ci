@@ -772,6 +772,25 @@ impl OrgSecurityEventLog for InMemorySecurityEvents {
             .cloned()
             .collect())
     }
+
+    async fn last_left(
+        &self,
+        org: &str,
+        principals: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, IdentityError> {
+        let mut last = std::collections::HashMap::new();
+        for e in self.events.lock().unwrap().iter() {
+            if e.org.as_deref() == Some(org)
+                && e.kind
+                    .starts_with(scarab_identity::security_event_kind::LEFT_ORG_PREFIX)
+                && principals.contains(&e.subject)
+            {
+                let at = last.entry(e.subject.clone()).or_insert(e.at);
+                *at = (*at).max(e.at);
+            }
+        }
+        Ok(last)
+    }
 }
 
 #[cfg(test)]

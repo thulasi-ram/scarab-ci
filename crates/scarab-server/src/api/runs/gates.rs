@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 
 use crate::api::runs::rerun::rerun_outcome;
 use crate::auth::authorize_scoped_caller;
+use crate::base::approvers::forge_teams::approver_group_unread;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::base::{people, policy_checkpoints};
@@ -36,6 +37,11 @@ pub struct GateApprovalDto {
     /// Environment's wait timer is still running. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub releases_at: Option<i64>,
+    /// Why approvals given through a forge team were not counted: the forge
+    /// did not say who is in it. The approval is recorded; approving again
+    /// asks the forge again. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// `POST /v1/runs/{id}/gates/{step}/approve` body: the wait the approval
@@ -76,7 +82,10 @@ pub struct RejectGateRequest {
 /// (`admits`) and its wait timer has run out on the gate's wait
 /// clock. Only its approvers approve it: anyone else is refused (403
 /// `not_an_approver`) before a step-up is asked, and the approvals a 202
-/// lists are the approvers' only. Approvals that complete the rules early
+/// lists are the approvers' only. When its approvers name a forge team, the
+/// forge is asked who is in it first, unless it was under a minute ago; while
+/// it does not say, nobody's approval counts through the team. Approvals that
+/// complete the rules early
 /// are kept: the gate is released by the scheduler when the timer runs out.
 /// On release the
 /// deployment is written to the legacy history. Every other `manual` gate is
@@ -98,7 +107,8 @@ pub struct RejectGateRequest {
         (status = 400, description = "a body without `attempt`, or with another key"),
         (status = 403, description = "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)"),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project")
+        (status = 409, description = "not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project; or the caller could count only through a forge team whose members the forge did not say just now (`approver_group_unread`, JSON; asked before any step-up, nothing recorded)"),
+        (status = 429, description = "the caller had Scarab ask the forge about teams too often; `Retry-After` says when to try again")
     )
 )]
 pub(crate) async fn approve_gate(
@@ -183,20 +193,51 @@ pub(crate) async fn approve_gate(
         "approval recorded, but the gate cannot release",
     )
     .await;
-    // Approver lists and approvals compare as ids, whichever form each was
-    // stored in (ADR-0080 §3).
+    // With whom each approver stands for now, a member group included. The
+    // people of a group cannot be guessed: a store that does not answer
+    // refuses the approval, and nothing is recorded. A plain gate asks
+    // nobody.
+    let mut asked_too_often = None;
     let governance = match release.environment {
-        Ok(Some(p)) => Ok(Some(
-            people::canonical_protection(st.identities.as_deref(), &p).await,
-        )),
-        other => other,
+        Ok(Some(p)) if approval_gate => {
+            let org = ctx.as_ref().map_or("", |c| c.org.as_str());
+            let mut judged = vec![principal.subject.clone()];
+            if p.approvers
+                .iter()
+                .any(|a| scarab_identity::names_a_group(a))
+            {
+                judged.extend(current_gate_approvers(&st, &run, &step).await?);
+            }
+            let (rules, too_often) = st
+                .approvers()
+                .rules_for_approval(org, &p, &judged, &principal.subject)
+                .await?;
+            asked_too_often = too_often;
+            Ok(Some(rules))
+        }
+        Ok(_) => Ok(None),
+        Err(e) => Err(e),
     };
-    let rule = ApprovalRule::of(approval_gate, &governance);
+    let rule = ApprovalRule::of(approval_gate, governance.as_ref().ok().map(Option::as_ref));
     // An approval from someone whose approval cannot count is refused with
-    // the reason, before a passkey is asked of them, and is not recorded.
+    // the reason, before a passkey is asked of them, and is not recorded. So
+    // is one that could count only through a forge team nobody can check now.
+    let mut note = None;
     if let (ApprovalRule::Approvers(p), Some(c)) = (&rule, &ctx) {
+        let unread: Vec<&str> = p.unread().collect();
         if !p.counts_approval_of(&principal.subject) {
-            return Err(not_an_approver(principal.handle(), &c.environment));
+            return Err(match asked_too_often {
+                _ if unread.is_empty() => not_an_approver(principal.handle(), &c.environment),
+                Some(e) => e.into(),
+                None => approver_group_unread(&unread, &c.environment),
+            });
+        }
+        if !unread.is_empty() {
+            note = Some(format!(
+                "The approval is recorded. {}. Approvals given through that team were not \
+                 counted; approve again to count them.",
+                unread.join(". ")
+            ));
         }
     }
     match (&rule, &ctx) {
@@ -385,6 +426,7 @@ pub(crate) async fn approve_gate(
                 released: true,
                 approvals: None,
                 releases_at: None,
+                note: None,
             }),
         )
             .into_response());
@@ -435,6 +477,7 @@ pub(crate) async fn approve_gate(
                     released: false,
                     approvals: Some(counted_handles(&st, &rule, &approvers).await),
                     releases_at: None,
+                    note,
                 }),
             )
                 .into_response());
@@ -492,6 +535,7 @@ pub(crate) async fn approve_gate(
                     released: false,
                     approvals: Some(counted_handles(&st, &rule, &approvers).await),
                     releases_at: Some(met.release_at),
+                    note: None,
                 }),
             )
                 .into_response());
@@ -522,6 +566,7 @@ pub(crate) async fn approve_gate(
             released,
             approvals: Some(counted_handles(&st, &rule, &approvers).await),
             releases_at: None,
+            note: None,
         }),
     )
         .into_response())
@@ -863,7 +908,7 @@ async fn current_gate_approvers(
 /// dates it now too ([`Count::actor_uncounted`]). With authentication off
 /// every caller is an Owner, and every approval counts.
 ///
-/// [`ApproverStanding`]: crate::base::approval_standing::ApproverStanding
+/// [`ApproverStanding`]: crate::base::approvers::approval_standing::ApproverStanding
 struct ApprovalCounting<'a> {
     st: &'a AppState,
     run: &'a RunId,
@@ -901,7 +946,7 @@ impl ApprovalCounting<'_> {
             .iter()
             .flat_map(|p| p.owners().iter().cloned())
             .collect();
-        let standing = crate::base::approval_standing::ApproverStanding {
+        let standing = crate::base::approvers::approval_standing::ApproverStanding {
             rbac: ports.rbac,
             identities: ports.identities,
             owners: &owners,

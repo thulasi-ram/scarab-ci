@@ -27,9 +27,13 @@ use scarab_engine::{
 };
 use scarab_forge::RepoRef;
 use scarab_identity::{ApiTokenStore, PrincipalToken, PrincipalTokenKind, Role, Scope};
-use scarab_project::{EnvironmentProjectEligibility, EnvironmentProtectionRules};
+use scarab_project::{
+    EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProtectionRules,
+};
 use scarab_server::{dispatch_run, AdmissionPorts, DispatchKind};
-use scarab_testkit::{FakeExecutor, FakeForge, InMemoryEnvironmentGovernance};
+use scarab_testkit::{
+    FakeExecutor, FakeForge, InMemoryEnvironmentGovernance, InMemoryMemberGroups,
+};
 
 use crate::step_up_harness::*;
 
@@ -81,6 +85,8 @@ steps:
 pub(super) struct World {
     pub(super) h: Harness,
     governance: Arc<InMemoryEnvironmentGovernance>,
+    /// The member groups an approver list may name.
+    groups: Arc<InMemoryMemberGroups>,
 }
 
 /// bob a Member of `acme/web` and `acme/api` and a Viewer of `acme/docs`,
@@ -101,8 +107,15 @@ pub(super) async fn world() -> World {
                 },
             ),
     );
-    let wired = governance.clone();
-    let h = harness_with(move |st| st.with_environment_governance(wired));
+    let groups = Arc::new(InMemoryMemberGroups::new(
+        governance.clone(),
+        Arc::new(scarab_testkit::InMemorySecurityEvents::new()),
+    ));
+    let (wired, named) = (governance.clone(), groups.clone());
+    let h = harness_with(move |st| {
+        st.with_environment_governance(wired)
+            .with_member_groups(named)
+    });
     h.grant(
         "bob",
         Scope::Project {
@@ -133,7 +146,11 @@ pub(super) async fn world() -> World {
         .await;
     }
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
-    World { h, governance }
+    World {
+        h,
+        governance,
+        groups,
+    }
 }
 
 /// Dispatch `pipeline` in `org/repo` with the Headline `title`, and drive it
@@ -850,6 +867,111 @@ async fn an_environment_approval_gate_waits_on_its_approvers_only() {
     );
     let page = waiting(&bob).await;
     assert!(!run_ids(&page).contains(&run.0), "{page}");
+}
+
+/// amy and dan both approved, but the gate was not released: the approval
+/// that completed them could not count the other. It is listed for both, who
+/// may approve again, and not for a writer who is no approver. Once the
+/// approvals met the rules, a wait timer releases it, and nobody is asked.
+/// Kills: a gate that has its approvals and is on nobody's list.
+#[tokio::test]
+async fn a_gate_with_its_approvals_that_nothing_releases_is_listed_for_its_approvers() {
+    let w = world().await;
+    let run = at_gate(&w, "acme", "api", "deploy", "ship the api").await;
+    let (db, gate) = (w.h.db.as_ref(), StepId("approve".into()));
+    for who in ["amy", "dan"] {
+        scarab_engine::record_gate_approval(db, w.h.clock.as_ref(), &run, &gate, who, None, None)
+            .await
+            .unwrap();
+    }
+    let listed = |who: &'static str| {
+        let (h, run) = (&w.h, &run);
+        async move {
+            let who = h.browser_session(scoped(who)).await;
+            let (st, page) = h.cookie("GET", "/v1/gates/waiting", None, &who).await;
+            assert_eq!(st, StatusCode::OK, "{page}");
+            let listed = run_ids(&page).contains(&run.0);
+            listed.then(|| row(&page, run)["approvals"].clone())
+        }
+    };
+    let both = Some(json!({ "given": 2, "needed": 2 }));
+    assert_eq!(listed("amy").await, both);
+    assert_eq!(listed("dan").await, both);
+    assert_eq!(listed("bob").await, None);
+
+    db.append_event(&scarab_engine::EventKind {
+        version: scarab_engine::EVENT_VERSION,
+        run: run.clone(),
+        kind: scarab_engine::EventPayload::EnvironmentApprovalMet {
+            step: gate,
+            approvers: vec!["amy".into(), "dan".into()],
+            required: None,
+            release_at: w.h.clock.now().await.0 + 60_000,
+        },
+        at: w.h.clock.now().await,
+    })
+    .await
+    .unwrap();
+    assert_eq!(listed("amy").await, None, "its wait timer runs");
+}
+
+/// A gate that waits on a member group is listed for the people in it and
+/// for nobody else, and the list reads the groups once for the Environments
+/// it asks about in two Projects. Someone who is not in the group is
+/// refused before a passkey is asked of them.
+#[tokio::test]
+async fn a_gate_waiting_on_a_group_is_listed_for_its_members() {
+    let w = world().await;
+    let deployers = "~g_00000000000000000000000000000001";
+    w.groups.seed("acme", deployers, "deployers", &["dan"]);
+    for project in ["api", "web"] {
+        w.governance
+            .change_environment_governance(
+                scarab_project::EnvironmentGovernanceChange::ProjectOverlay {
+                    overlay: &scarab_project::EnvironmentProjectOverlay {
+                        org: "acme".into(),
+                        project: project.into(),
+                        environment: "prod".into(),
+                        rules: EnvironmentProtectionRules {
+                            approvers: vec![deployers.into()],
+                            ..EnvironmentProtectionRules::default()
+                        },
+                    },
+                    expected: None,
+                },
+                "seed",
+                0,
+            )
+            .await
+            .unwrap();
+    }
+    w.h.grant("dan", Scope::Org("acme".into()), Role::Member)
+        .await;
+    let api = at_gate(&w, "acme", "api", "deploy", "ship the api").await;
+    let web = at_gate(&w, "acme", "web", "deploy", "ship the web").await;
+    let dan = w.h.browser_session(scoped("dan")).await;
+    let bob = w.h.browser_session(scoped("bob")).await;
+
+    let read_before = w.groups.reads();
+    let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &dan).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(w.groups.reads() - read_before, 1);
+    for run in [&api, &web] {
+        assert_eq!(
+            row(&page, run)["approvals"],
+            json!({ "given": 0, "needed": 1 }),
+            "{page}"
+        );
+    }
+    let (_, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &bob).await;
+    assert_eq!(page["total"], 0, "{page}");
+
+    let body = crate::common::approve_body(w.h.db.as_ref(), &api, "approve").await;
+    let (st, b) =
+        w.h.cookie("POST", &approve_uri(&api), Some(body), &bob)
+            .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "not_an_approver", "{b}");
 }
 
 /// More open waits than one request reads (1000).

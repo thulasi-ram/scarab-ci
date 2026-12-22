@@ -16,7 +16,7 @@
 // by name against these Policies, with the file cut and each document's text
 // compared by the rules the server uses (`splitDocuments`, `sameStoredText`).
 // Writes are kept for the page load.
-import checkpoints from "./policy-checkpoints.json";
+import checkpoints from "../fixtures/policy-checkpoints.json";
 import { canonicalJson, sameStoredText, splitDocuments } from "../policy-yaml";
 
 const now = Date.now();

@@ -22,7 +22,8 @@ Every checkpoint also has `org` and `project`.
 
 A person is named by their handle, the readable name they sign in under (`github:alice`,
 `okta:s.patel@acme.example`): `principal`, `actor.principal`, `approvals` and `approvers` hold
-handles, so a rule compares them with the string people type. A handle never changes once it is
+handles, so a rule compares them with the string people type. An approval given through a
+[group](/scarab-ci/usage/groups/) holds the person who gave it, not the group. A handle never changes once it is
 given out. Each also has an `_id` field beside it with the person's Scarab id (`p_` and 32 hex
 characters), which a rule can compare when it must name exactly one person. Inputs recorded
 before the id fields existed do not have them, so a rule reads them with `has()`. `GET /v1/policy-checkpoints` serves each checkpoint's full input schema: every field, its type,

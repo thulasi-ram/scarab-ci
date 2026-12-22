@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use scarab_identity::{IdentityStore, PrincipalRecord};
+use scarab_identity::{names_a_group, IdentityStore, PrincipalRecord};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -26,9 +26,74 @@ pub struct PersonDto {
     pub display_name: Option<String>,
 }
 
-/// The Principals a batch of stored references name, looked up once.
+/// What an approver is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApproverKindDto {
+    Person,
+    /// A group the org's admins manage in Scarab.
+    Group,
+    /// A team on the org's forge.
+    ForgeGroup,
+}
+
+/// One entry of an Environment's approver list, as a page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ApproverDto {
+    /// What a write of the list sends back for this entry: the person's or
+    /// the group's id.
+    pub id: String,
+    pub kind: ApproverKindDto,
+    /// The person's handle, or the group's name.
+    pub name: String,
+    /// How many people the entry stands for: 1 for a person. For a forge
+    /// team, those of its members who have signed in to Scarab. An approver
+    /// with none is met by nobody's approval.
+    pub size: u32,
+    /// Who is in the group, for a caller who may read the org. Absent for a
+    /// person, and for any other caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub people: Option<Vec<PersonDto>>,
+    /// The logins in a forge team that nobody has signed in to Scarab as, for
+    /// a caller who may read the org. Their approval counts once they sign in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_signed_in: Option<Vec<String>>,
+    /// When Scarab last read who is in a forge team (unix ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
+    /// Why nobody can approve through the entry now, when there is a reason
+    /// beside an empty group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// A group as a page names it.
+#[derive(Debug, Clone)]
+pub(crate) struct NamedGroup {
+    pub name: String,
+    /// The members' ids.
+    pub members: Vec<String>,
+    /// What only a forge team has; `None` for a group Scarab keeps.
+    pub team: Option<NamedTeam>,
+}
+
+/// A forge team's copy, as a page describes it.
+#[derive(Debug, Clone)]
+pub(crate) struct NamedTeam {
+    pub read_at: i64,
+    /// The logins nobody has signed in as.
+    pub not_signed_in: Vec<String>,
+    pub problem: Option<String>,
+}
+
+/// The Principals a batch of stored references name, looked up once, and the
+/// groups among them when the lookup knew their org
+/// ([`Approvers::people`](crate::base::approvers::Approvers::people)).
 pub struct People {
     by_ref: HashMap<String, PrincipalRecord>,
+    groups: HashMap<String, NamedGroup>,
+    /// Whether the reader may see who is in a group.
+    members_shown: bool,
 }
 
 impl People {
@@ -40,7 +105,7 @@ impl People {
     ) -> People {
         let mut refs: Vec<String> = refs
             .into_iter()
-            .filter(|r| !r.is_empty())
+            .filter(|r| !r.is_empty() && !names_a_group(r))
             .map(str::to_string)
             .collect();
         refs.sort();
@@ -57,7 +122,17 @@ impl People {
                 Err(e) => tracing::warn!(error = %e, "could not look up Principals for display"),
             }
         }
-        People { by_ref }
+        People {
+            by_ref,
+            groups: HashMap::new(),
+            members_shown: false,
+        }
+    }
+
+    /// Also name `groups`, by id.
+    pub(crate) fn name_groups(&mut self, groups: Vec<(String, NamedGroup)>, members_shown: bool) {
+        self.groups.extend(groups);
+        self.members_shown = members_shown;
     }
 
     /// The Principal `reference` names, if any.
@@ -70,6 +145,51 @@ impl People {
     pub fn id(&self, reference: &str) -> String {
         self.get(reference)
             .map_or_else(|| reference.to_string(), |p| p.id.clone())
+    }
+
+    /// What people read for an approver: a group's name, or the
+    /// [`handle`](Self::handle).
+    pub fn name(&self, reference: &str) -> String {
+        match self.groups.get(reference) {
+            Some(g) => g.name.clone(),
+            None => self.handle(reference),
+        }
+    }
+
+    /// Each entry of an approver list, stored as ids, as a page shows it.
+    pub fn approvers(&self, entries: &[String]) -> Vec<ApproverDto> {
+        entries.iter().map(|e| self.approver(e)).collect()
+    }
+
+    fn approver(&self, entry: &str) -> ApproverDto {
+        let mut dto = ApproverDto {
+            id: self.id(entry),
+            kind: ApproverKindDto::Person,
+            name: self.name(entry),
+            size: 1,
+            people: None,
+            not_signed_in: None,
+            read_at: None,
+            problem: None,
+        };
+        if let Some(g) = self.groups.get(entry) {
+            dto.kind = ApproverKindDto::Group;
+            dto.size = u32::try_from(g.members.len()).unwrap_or(u32::MAX);
+            dto.people = self
+                .members_shown
+                .then(|| g.members.iter().map(|m| self.person(m)).collect());
+            if let Some(team) = &g.team {
+                dto.kind = ApproverKindDto::ForgeGroup;
+                dto.not_signed_in = self.members_shown.then(|| team.not_signed_in.clone());
+                dto.read_at = Some(team.read_at);
+                dto.problem = team.problem.clone();
+            }
+        } else if names_a_group(entry) {
+            dto.kind = ApproverKindDto::Group;
+            dto.size = 0;
+            dto.problem = Some("this group was not found in the org".to_string());
+        }
+        dto
     }
 
     /// The handle `reference` names, or the reference itself: what people
@@ -299,6 +419,7 @@ mod tests {
     async fn approvals_count_whichever_form_they_were_recorded_in() {
         let (store, ada, bob, protection) = ada_and_bob().await;
         let recorded = vec!["github:ada".to_string(), bob.id.clone()];
+        let protection = scarab_project::ApproverRules::new(protection, Default::default());
         // As stored, the handle matches nobody on a list of ids.
         assert_eq!(protection.approval_violations(&recorded).len(), 1);
         // Through the resolver both count.
@@ -322,11 +443,16 @@ mod tests {
                 gate: "approve".into(),
                 released_at: Some(1_000),
                 met: Some((met, None)),
+                approvals: None,
+                uncounted: vec![],
             }];
             launch_recheck(LaunchFacts {
                 environment: "prod",
                 git_ref: "refs/heads/main",
-                protection,
+                protection: &scarab_project::ApproverRules::new(
+                    protection.clone(),
+                    Default::default(),
+                ),
                 step: "deploy",
                 uses_authority: Some(true),
                 approval_gates: &gates,
@@ -448,7 +574,11 @@ impl ShowsPeople for scarab_engine::EventKind {
         use scarab_engine::EventPayload as P;
         match &mut self.kind {
             P::GateApproved { by, .. } => people.show_one(by),
-            P::EnvironmentApprovalMet { approvers, .. } => people.show_all(approvers),
+            P::EnvironmentApprovalMet { approvers, .. } => {
+                for a in approvers {
+                    *a = people.name(a);
+                }
+            }
             P::RunCancelRequested { by, .. }
             | P::GateResolved { by, .. }
             | P::RunRerunRequested { by, .. }

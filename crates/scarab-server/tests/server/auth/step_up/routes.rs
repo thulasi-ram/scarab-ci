@@ -113,6 +113,45 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "fork_run_approval.put",
         "COND-A",
     ),
+    ("GET", "/v1/orgs/{org}/groups", "settings.read", "READ"),
+    (
+        "POST",
+        "/v1/orgs/{org}/groups",
+        "member_group.create",
+        "NG",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/groups/{id}",
+        "member_group.rename",
+        "NG",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/groups/{id}",
+        "member_group.delete",
+        "EX",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/groups/{id}/members",
+        "member_group.member.add",
+        "COND-W",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/groups/{id}/members/{principal}",
+        "member_group.member.remove",
+        "EX",
+    ),
+    ("GET", "/v1/orgs/{org}/forge-teams", "settings.read", "READ"),
+    ("GET", "/v1/orgs/{org}/forge-groups", "settings.read", "READ"),
+    (
+        "POST",
+        "/v1/orgs/{org}/forge-groups",
+        "forge_group.add",
+        "NG",
+    ),
     (
         "POST",
         "/v1/orgs/{org}/members/{id}/passkeys/reset",
@@ -656,6 +695,18 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "DELETE",
         "/v1/orgs/{org}/library-trust",
         "library.untrust",
+        "EX",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/library-cloud-identities",
+        "library.identity.choose",
+        "CJ-W",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/library-cloud-identities",
+        "library.identity.clear",
         "EX",
     ),
     ("POST", "/v1/orgs/{org}/plugin-fetch", "plugin.fetch", "NG"),
@@ -1603,6 +1654,10 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
         ("POST", "/v1/orgs/{org}/library-trust") => {
             Some(json!({"source": "github.com/acme/libs//push.yaml"}))
         }
+        ("PUT", "/v1/orgs/{org}/library-cloud-identities") => Some(json!({
+            "source": "github.com/acme/libs//push.yaml", "request": "registry",
+            "identity": "ecr-push",
+        })),
         ("PUT", "/v1/orgs/{org}/oauth/client-metadata-hosts/{host}") => {
             return (
                 "/v1/orgs/acme/oauth/client-metadata-hosts/claude.ai".into(),

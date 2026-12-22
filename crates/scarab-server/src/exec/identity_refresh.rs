@@ -52,6 +52,13 @@
 //! [`REFRESH_EXCHANGE_TIMEOUT`](crate::exec::step_credential::REFRESH_EXCHANGE_TIMEOUT)
 //! per identity, while the other Attempts' refreshes go on.
 //!
+//! # A Run of a newer server
+//!
+//! A Run whose IR version this server does not know may hold a condition on
+//! its identities that this server cannot read. It renews nothing for it, as
+//! it launches nothing of it, and takes no lease, so a replica that knows the
+//! version renews it. The version is read once per Attempt and replica.
+//!
 //! # Failures
 //!
 //! A refresh that writes nothing is retried [`RETRY_AFTER_MS`] after it
@@ -148,8 +155,11 @@ struct Known {
     /// first is recorded.
     failing: bool,
     /// Nothing more is refreshed for this Attempt: its spec asks for no
-    /// identity, its identities are all withheld, or its Secret is gone.
+    /// identity, its identities are all withheld, its Secret is gone, or
+    /// this server does not know its Run's IR version.
     stopped: bool,
+    /// Its Run's IR version is one this server knows.
+    version_known: bool,
 }
 
 /// Renews the cloud identity tokens of running Steps. See the module docs.
@@ -280,6 +290,23 @@ impl IdentityRefresher {
         {
             return Ok(());
         }
+        if !known.as_ref().is_some_and(|k| k.version_known) {
+            let ir = self.db.run_ir(&step.run).await?;
+            if let Err(why) = scarab_engine::render::known_ir_version(ir.as_ref()) {
+                tracing::warn!(
+                    run = %step.run.0, step = %step.step.0, attempt = %attempt.id.0,
+                    "cloud identity refresh: {why}; this server does not renew its identities"
+                );
+                self.known.lock().unwrap().insert(
+                    fence,
+                    Known {
+                        stopped: true,
+                        ..Known::default()
+                    },
+                );
+                return Ok(());
+            }
+        }
         let resource = format!("identity-refresh:{}:{}:{}", fence.0, fence.1, fence.2);
         let lease = self.db.lease(&resource, &self.owner, LEASE_TTL_MS).await?;
         if lease.held_by(&resource, &self.owner).is_none() {
@@ -289,12 +316,14 @@ impl IdentityRefresher {
                 fence,
                 Known {
                     next_at: lease.expires_at.0.clamp(now, now + LEASE_TTL_MS),
+                    version_known: true,
                     ..Known::default()
                 },
             );
             return Ok(());
         }
         let mut known = known.unwrap_or_default();
+        known.version_known = true;
         let fenced = StepRun {
             attempts: vec![attempt.clone()],
             ..step.clone()

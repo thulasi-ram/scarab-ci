@@ -30,16 +30,23 @@ pub use org_environment::{
 /// per-Project privilege grant, and the store admission reads them through.
 mod environment_governance;
 pub use environment_governance::{
-    effective_protection, AllowedRefConstraint, ApprovalProgress, DeployGovernance,
-    EffectiveProtection, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
-    EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectOverlay,
-    EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord, Release, RunRefusal,
+    effective_protection, AllowedRefConstraint, DeployGovernance, EffectiveProtection,
+    EnvironmentCascadeDeletion, EnvironmentGovernanceChange, EnvironmentGovernanceStore,
+    EnvironmentNameClaim, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
+    EnvironmentProjectRecord, RunRefusal,
+};
+
+/// Whose approvals an Environment's rules count, once each approver entry's
+/// people are known (ADR-0098): the only code that counts approvals.
+mod approvers;
+pub use approvers::{
+    ApprovalProgress, ApproverGroup, ApproverRules, DeployNeeds, NoLongerMet, Release, UnreadGroup,
 };
 
 /// Which Environment governance edits loosen it (ADR-0073 §3): the pure,
 /// fail-closed rules that decide whether a conditional write needs a step-up.
 mod step_up_loosening;
-pub use step_up_loosening::{glob_subsumes, Loosening};
+pub use step_up_loosening::{glob_subsumes, Loosening, NamedApprover};
 
 /// Diagnoses and Repairs: problems found with a Project, stored with their
 /// facts, and the one fix each kind offers (git-bug 38f1443).
@@ -303,6 +310,11 @@ mod tests {
         }
     }
 
+    /// Rules whose approvers are all people.
+    fn people_only(p: EffectiveProtection) -> ApproverRules {
+        ApproverRules::new(p, Default::default())
+    }
+
     /// A Project's privilege grant with this whitelist.
     fn grant(privileged_images: Vec<ImageGrant>) -> EnvironmentProjectPrivilegeGrant {
         EnvironmentProjectPrivilegeGrant {
@@ -338,19 +350,22 @@ mod tests {
     #[test]
     fn admits_when_ref_allowed_and_approvals_present() {
         let r = effective_protection(&rules(&["alice"], &["refs/heads/main"]), None);
-        assert!(r.admits("refs/heads/main", &["alice".into()]).is_ok());
+        assert!(people_only(r)
+            .admits("refs/heads/main", &["alice".into()])
+            .is_ok());
     }
 
     #[test]
     fn rejects_disallowed_ref() {
         let r = effective_protection(&rules(&[], &["refs/heads/main"]), None);
-        let err = r.admits("refs/heads/dev", &[]).unwrap_err();
+        let err = people_only(r).admits("refs/heads/dev", &[]).unwrap_err();
         assert!(err.iter().any(|v| v.contains("not allowed")));
     }
 
     #[test]
     fn rejects_missing_approver() {
         let r = effective_protection(&rules(&["alice", "bob"], &["*"]), None);
+        let r = people_only(r);
         let err = r.admits("refs/heads/main", &["alice".into()]).unwrap_err();
         assert!(err.iter().any(|v| v.contains("bob")));
         // Both present → admitted.
@@ -362,7 +377,7 @@ mod tests {
     #[test]
     fn empty_allowed_refs_permits_any_ref() {
         let r = effective_protection(&rules(&[], &[]), None);
-        assert!(r.admits("refs/heads/whatever", &[]).is_ok());
+        assert!(people_only(r).admits("refs/heads/whatever", &[]).is_ok());
     }
 
     // --- ADR-0057 require_reason ------------------------------------------

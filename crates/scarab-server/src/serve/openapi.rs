@@ -33,6 +33,7 @@ use crate::api::forge::repos::{
     OrgReposPageDto, RepoWebhookDto, UnlistedConnectionDto,
 };
 use crate::api::org_environments;
+use crate::api::policies;
 use crate::api::runs::browse::{
     ArtifactDto, ConsumedDto, StepResultDto, WorkspaceEntryDto, WorkspaceListing,
 };
@@ -62,7 +63,7 @@ use crate::api::runs::read::{
 };
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
 use crate::api::runs::uploads::UploadResponse;
-use crate::api::runs::{refused_runs, run_origin};
+use crate::api::runs::{fork_run_approval, refused_runs, run_origin};
 use crate::api::schedules;
 use crate::api::secrets::secret_match;
 use crate::api::secrets::{
@@ -70,7 +71,6 @@ use crate::api::secrets::{
     SecretMatrixRow, SilenceCellRequest,
 };
 use crate::api::system::AboutDto;
-use crate::api::{fork_run_approval, policies};
 use crate::base::people;
 use crate::govern::libraries;
 use crate::launch::admission::{CompileErrorDto, CompileErrorResponse};
@@ -146,8 +146,9 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     ),
     (
         "Auth & Identity",
-        "Login/session, issued API tokens, the current principal, and RBAC \
-         role bindings.",
+        "Login/session, issued API tokens, the current principal, RBAC role \
+         bindings, and the groups and forge teams an Environment's approvers \
+         may name.",
     ),
     ("System", "Liveness, readiness and Prometheus metrics."),
 ];
@@ -182,6 +183,9 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.ends_with("/members")
         || path.ends_with("/visitors")
         || path.contains("/tokens")
+        || path.contains("/groups")
+        || path.contains("/forge-groups")
+        || path.contains("/forge-teams")
     {
         "Auth & Identity"
     } else if matches!(
@@ -508,6 +512,8 @@ impl utoipa::Modify for StepUpResponses {
         api::libraries::unyank_library,
         api::libraries::trust_library_source,
         api::libraries::untrust_library_source,
+        api::libraries::choose_library_identity,
+        api::libraries::clear_library_identity,
         api::libraries::get_yank_impact,
         run_origin::get_step_origin,
         run_origin::get_run_manifest,
@@ -566,6 +572,15 @@ impl utoipa::Modify for StepUpResponses {
         secret_match::put_leak_check_limits,
         fork_run_approval::get_fork_run_approval,
         fork_run_approval::put_fork_run_approval,
+        api::groups::member_groups::list_groups,
+        api::groups::member_groups::create_group,
+        api::groups::member_groups::rename_group,
+        api::groups::member_groups::delete_group,
+        api::groups::member_groups::add_group_members,
+        api::groups::member_groups::remove_group_member,
+        api::groups::forge_groups::list_forge_teams,
+        api::groups::forge_groups::list_forge_groups,
+        api::groups::forge_groups::add_forge_group,
         api::repairs::list_diagnoses,
         api::repairs::get_diagnosis,
         api::repairs::repair_diagnosis,
@@ -738,6 +753,15 @@ impl utoipa::Modify for StepUpResponses {
         fork_run_approval::ForkRunApprovalDto,
         fork_run_approval::ForkRunApprovalSettingDto,
         fork_run_approval::ForkRunApprovalUpdate,
+        api::groups::member_groups::MemberGroupDto,
+        api::groups::member_groups::GroupMemberDto,
+        api::groups::member_groups::GroupUseDto,
+        api::groups::member_groups::MemberGroupNameRequest,
+        api::groups::member_groups::AddGroupMembersRequest,
+        api::groups::forge_groups::ForgeTeamDto,
+        api::groups::forge_groups::ForgeGroupDto,
+        api::groups::forge_groups::ForgeGroupMemberDto,
+        api::groups::forge_groups::AddForgeGroupRequest,
         api::plugin::oauth_server::LoopbackRedirectsDto,
         api::repairs::DiagnosisFactsDto,
         api::repairs::DiagnosisDto,
@@ -788,6 +812,8 @@ impl utoipa::Modify for StepUpResponses {
         OrgVisitorDto,
         MemberVia,
         people::PersonDto,
+        people::ApproverDto,
+        people::ApproverKindDto,
         PrincipalIdentityDto,
         MintTokenRequest,
         MintOwnTokenRequest,
@@ -856,6 +882,14 @@ impl utoipa::Modify for StepUpResponses {
         api::libraries::TrustedSourceDto,
         api::libraries::TrustGrantDto,
         api::libraries::TrustSourceRequest,
+        api::libraries::LibraryCloudIdentityDto,
+        api::libraries::ChooseLibraryIdentityRequest,
+        api::libraries::permissions::LibraryPermissionsDto,
+        api::libraries::permissions::LibraryPermissionDto,
+        api::libraries::permissions::GonePermissionDto,
+        api::libraries::permissions::InnerLibraryDto,
+        api::libraries::permissions::PermissionKindDto,
+        api::libraries::permissions::PermissionChangeDto,
         policies::PolicyDto,
         policies::PolicyVersionDto,
         policies::CreatePolicyRequest,

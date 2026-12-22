@@ -72,6 +72,8 @@ const CAUSE_WORDS: Record<string, string> = {
     "its plugin cannot serve it now: the plugin is killed, held by the plugin runtime or not installed, its exchange connection is not bound as passthrough or must be bound again, or the identity's settings no longer match what it accepts",
   no_longer_admitted: "the step's launch checks no longer admit it, so it is not renewed",
   changed: "its name now names another identity than the step launched with, so it is not renewed",
+  not_chosen: "the org chose none for the step's library",
+  permission_removed: "the org took back or changed its choice for the step's library since the run was created",
   environment_replaced: "the run's Environment was deleted and created again since the run was created",
   queued: "a deploy run, or one an Environment governs, waits its turn instead (replace-waiting replaces only runs that have not started deploying)",
 };

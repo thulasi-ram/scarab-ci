@@ -232,6 +232,10 @@ pub(crate) enum AdmissionRefusal {
     /// one whose plugin is not installed, or any on a server that has no
     /// cloud identity signer. Each message names the Step.
     CloudIdentity { messages: Vec<String> },
+    /// A Step's library requires a permission the org has not given it, or a
+    /// cloud identity the Run cannot have (ADR 0099 §6). Each message names
+    /// the Step, the library and who can fix it.
+    LibraryPermission { messages: Vec<String> },
     /// The Environment's approval-gate rule refuses the Run: Steps use the
     /// Environment's authority with no `manual` gate upstream, and the
     /// Environment, which has approvers, refuses such a Run instead of adding
@@ -265,6 +269,9 @@ pub(crate) struct AdmittedFacts<'a> {
     /// those that may receive the forge-derived one, each with the content
     /// hash of the library version the org trusts for it.
     pub(crate) registry: &'a forge_token::RegistryAdmission,
+    /// What each library Step got of the permissions its library lists, by
+    /// Step id ([`library_permissions::decide`](super::library_permissions::decide)).
+    pub(crate) library: &'a std::collections::BTreeMap<String, scarab_engine::LibraryStep>,
     /// The Run's cache scope ([`run_cache_scope`]); `None` turns its Cache
     /// off.
     pub(crate) cache_scope: Option<scarab_engine::CacheScope>,
@@ -568,6 +575,9 @@ pub(crate) fn admission_refusal_message(
         }
         AdmissionRefusal::CloudIdentity { messages } => {
             Refusal::CloudIdentity(messages).to_string()
+        }
+        AdmissionRefusal::LibraryPermission { messages } => {
+            Refusal::LibraryPermission(messages).to_string()
         }
         AdmissionRefusal::ApprovalGate { messages }
         | AdmissionRefusal::FileInput { messages }

@@ -73,7 +73,9 @@ and has no error anywhere:
   `forge_token: write`).
 - **Members: read** (App → *Permissions → Organization*): the org's Members page lists org members
   who hold no role in Scarab, and Scarab checks membership at sign-in with this permission. Without
-  it GitHub answers `403`, sign-in still works, and Members lists only people with a role.
+  it GitHub answers `403`, sign-in still works, and Members lists only people with a role. A
+  [team named as an approver](/scarab-ci/usage/groups/#forge-teams) needs it too: without it nobody can
+  approve through the team.
 
 You do not have to verify these by eye: the org's **Settings › Connections** runs a preflight against the
 App and names whatever is missing (`GET /v1/connections/{id}/preflight`), so a misconfigured App
@@ -501,11 +503,12 @@ listing.
 When the forge says someone with a row has left the org (the listing no longer lists them, or a
 sign-in's check answers that they are not a member), Scarab takes away what came from the forge:
 it deletes the roles a forge import gave them in the org, removes them from the approver lists of
-the org's Environments, and revokes their API tokens scoped to the org. Roles an admin granted
+the org's Environments and out of its [groups](/scarab-ci/usage/groups/), and revokes their API
+tokens scoped to the org. Roles an admin granted
 stay. An Environment's only approver stays on its list, because an Environment with no approvers
 lets anyone with write approve. So does an approver whose removal would leave fewer approvers than
 the Environment's required count: with 2 required of alice and bob, removing bob would let alice
-alone approve. Each removal, and each approver kept, is a `left_org.` event in the
+alone approve. A group they leave empty stays empty: a gate that needs it waits. Each removal, and each approver kept, is a `left_org.` event in the
 org's security log. A removal is made in one transaction with its event: when the log cannot
 record it, nothing is taken away, and the next listing or sign-in tries again. A failed or empty listing, and an org whose App installation is not recorded,
 take nothing away, and so does a Forgejo org whose id the connection has not read. With 5 or

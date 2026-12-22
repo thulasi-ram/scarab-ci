@@ -281,6 +281,13 @@ pub(crate) fn validate_with(
                     step.id
                 ));
             }
+            if step.asks_library_identity() && step.registry_auth.asks() {
+                diagnostics.push(format!(
+                    "step `{}`: a step with `security.sandbox` must not set both `identities:` \
+                     and `registry_auth`",
+                    step.id
+                ));
+            }
         }
         // `registry_auth` from an input: exactly one input read, and only in
         // a library, whose Step Run creation decides in the library's scope
@@ -319,6 +326,15 @@ pub(crate) fn validate_with(
                 step.id
             ));
         }
+        // Nor may a library Step that may hold a cloud identity (ADR 0099
+        // §8), whether or not the org gave it one: a sidecar runs an image
+        // of its own in the same Pod.
+        if step.asks_library_identity() && !step.services.is_empty() {
+            diagnostics.push(format!(
+                "step `{}`: a library step with `identities` must not set `services:`",
+                step.id
+            ));
+        }
         // The image and command of a Step that holds a forge or registry
         // credential, or runs in the sandbox, are written where the Step is
         // written (ADR-0076 §2): a `${{ … }}` in either would let a value
@@ -327,6 +343,11 @@ pub(crate) fn validate_with(
         // Outside values reach it only through `env:`.
         let holder = if step.forge_token.is_some() {
             Some(("`forge_token`", "a forge credential is mounted beside them"))
+        } else if step.asks_library_identity() {
+            Some((
+                "`identities`",
+                "a cloud identity's credential is mounted beside them",
+            ))
         } else if step.sandbox().is_some() {
             Some((
                 "`security.sandbox`",

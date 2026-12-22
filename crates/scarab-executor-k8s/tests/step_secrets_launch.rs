@@ -218,6 +218,7 @@ fn spec() -> StepSpec {
         org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: ResolvedSecrets(vec![
             // Not UTF-8: the Secret must carry the bytes (git-bug c1f61c9).

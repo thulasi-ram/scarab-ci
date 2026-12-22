@@ -18,7 +18,10 @@
 //! any other: a new org has none installed, and none is trusted with forge
 //! credentials until an org admin trusts its source.
 
-use std::collections::BTreeSet;
+/// What a library asks an org for, and the check of what an install gives.
+pub mod permissions;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -26,13 +29,17 @@ use axum::{Extension, Json};
 use scarab_engine::DbError;
 use scarab_identity::Action;
 use scarab_policy::library::{
-    content_hash, fetched_as, library_name_error, LibraryInstallation, LibraryStore,
-    LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant,
-    TrustedSource,
+    content_hash, fetched_as, library_name_error, LibraryIdentityChoice, LibraryInstallation,
+    LibraryStore, LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces,
+    TrustGrant, TrustedSource,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::api::libraries::permissions::{
+    check_identity_name, check_install, describe, is_requested, ComparedWith, InstallNames,
+    LibraryPermissionsDto,
+};
 use crate::auth::authorize_scoped;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::library_fetch::LibrarySource;
@@ -84,6 +91,12 @@ pub struct LibraryInstallationDto {
     pub installed_at: i64,
     /// The installed version is yanked in this org.
     pub yanked: Option<LibraryYankDto>,
+    /// What the installed version asks the org for, and what its source
+    /// holds. Only in the answer for one installation: the list of an org's
+    /// libraries leaves it out. Also left out when this server cannot read
+    /// the installed file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<LibraryPermissionsDto>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -287,6 +300,9 @@ pub struct FetchedLibraryDto {
     /// these grants: the install must name them, exactly, in
     /// `carry_grants`. Empty when the source holds none.
     pub carried_grants: Vec<TrustGrantDto>,
+    /// What this version asks the org for, compared with `current`: the
+    /// install names in `accept` every entry with a `change`.
+    pub permissions: LibraryPermissionsDto,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -308,6 +324,30 @@ pub struct InstallLibraryRequest {
     /// omitted when the source holds none.
     #[serde(default)]
     pub carry_grants: Vec<TrustGrantDto>,
+    /// Grants the version's `permissions:` list asks for and the source does
+    /// not hold, which this install gives it. A required one left out is
+    /// refused; an optional one may be left out.
+    #[serde(default)]
+    pub allow: Vec<TrustGrantDto>,
+    /// For every entry of the version's `permissions.cloud_identities`, by
+    /// its name in the library: the name of the cloud identity it gets, or
+    /// `null` for none. An entry left out is refused. A Run that needs an
+    /// entry with none is refused, unless the entry is optional.
+    #[serde(default)]
+    pub cloud_identities: BTreeMap<String, Option<String>>,
+    /// The choices the fetch showed: for each entry of its `permissions`
+    /// with an `identity`, that name by the entry's name. An install is
+    /// refused with 409 when the choice for an entry in `cloud_identities`
+    /// is another one now, or one was made since. Omitted: none was shown.
+    #[serde(default)]
+    pub shown_cloud_identities: BTreeMap<String, String>,
+    /// The `key` of every entry of the fetch's `permissions` that has a
+    /// `change`: what the version asks for that is new or changed since the
+    /// installed one, and on a first install everything on its list. Refused
+    /// when one is missing. A first install of a library with no
+    /// `permissions:` list needs none.
+    #[serde(default)]
+    pub accept: Vec<String>,
     /// The fetch answer's `requested_ref`, as reviewed: `null` or omitted
     /// when the fetch named the commit. Sent only with `resolved_commit`.
     #[serde(default)]
@@ -471,6 +511,7 @@ fn installation_dto(i: &LibraryInstallation, yanks: &[LibraryYank]) -> LibraryIn
             .iter()
             .find(|y| y.content_hash == i.content_hash)
             .map(|y| yank_dto(y, &i.name, &i.source)),
+        permissions: None,
     }
 }
 
@@ -561,12 +602,29 @@ pub(crate) async fn get_library_installation(
         .await?
         .ok_or(ApiError::NotFound)?;
     let yanks = store.yanks(&org).await?;
-    Ok(Json(
-        crate::base::people::shown(
-            st.identities.as_deref(),
-            installation_dto(&installation, &yanks),
+    let mut dto = installation_dto(&installation, &yanks);
+    if let Some(version) = store.version(&org, &installation.content_hash).await? {
+        let permissions = describe(
+            store,
+            &org,
+            &installation.name,
+            &installation.source,
+            version.content,
+            ComparedWith::Nothing,
         )
-        .await,
+        .await;
+        dto.permissions = match permissions {
+            Ok(p) => Some(p),
+            Err(ApiError::BadRequest(why)) => {
+                tracing::warn!(org = %org, library = %installation.name, %why,
+                    "an installed library cannot be read, so its permissions are not shown");
+                None
+            }
+            Err(e) => return Err(e),
+        };
+    }
+    Ok(Json(
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
@@ -765,6 +823,153 @@ pub(crate) async fn untrust_library_source(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The cloud identity an org chose for one entry of a library's
+/// `permissions.cloud_identities`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LibraryCloudIdentityDto {
+    /// `<host>/<owner>/<repo>//<path>`, without a commit. Every installation
+    /// of the file uses the choice.
+    pub source: String,
+    /// The entry's name in the library.
+    pub request: String,
+    /// The cloud identity's name, looked up for the Run's Environment, then
+    /// its Project, then the org.
+    pub identity: String,
+    pub chosen_by: String,
+    pub chosen_at: i64,
+}
+
+impl crate::base::people::ShowsPeople for LibraryCloudIdentityDto {
+    fn refs(&self) -> Vec<&str> {
+        vec![&self.chosen_by]
+    }
+    fn show(&mut self, people: &crate::base::people::People) {
+        people.show_one(&mut self.chosen_by);
+    }
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChooseLibraryIdentityRequest {
+    /// `<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped.
+    pub source: String,
+    /// The entry's name in the library's `permissions.cloud_identities`.
+    pub request: String,
+    /// The name of the cloud identity it gets.
+    pub identity: String,
+}
+
+/// `DELETE …/library-cloud-identities?source=…&request=…`.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct ClearLibraryIdentityQuery {
+    /// The library's source, `<host>/<owner>/<repo>//<path>`.
+    pub source: String,
+    /// The entry's name in the library.
+    pub request: String,
+}
+
+/// Choose the cloud identity that an entry of an installed library's
+/// `permissions.cloud_identities` gets, in place of the one chosen before.
+/// It holds for every installation of the file, across upgrades, and for
+/// Runs created from now on: a Run created with another choice refuses its
+/// Step, or runs it without the identity when the entry is optional.
+/// Needs a step-up: it loosens. Administer on the org.
+#[utoipa::path(
+    put,
+    path = "/v1/orgs/{org}/library-cloud-identities",
+    params(("org" = String, Path, description = "org")),
+    request_body = ChooseLibraryIdentityRequest,
+    summary = "Choose the cloud identity a library gets",
+    responses(
+        (status = 200, body = LibraryCloudIdentityDto),
+        (status = 400, description = "not a library source, not a cloud identity name, or no installed library from the source asks for the entry"),
+        (status = 403, description = "not an org admin, or no step-up"),
+        (status = 404, description = "libraries not configured")
+    )
+)]
+pub(crate) async fn choose_library_identity(
+    State(st): State<GovernState>,
+    guard: Option<Extension<GuardCtx>>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    StrictJson(body): StrictJson<ChooseLibraryIdentityRequest>,
+) -> Result<Json<LibraryCloudIdentityDto>, ApiError> {
+    let by = org_caller(&st, &headers, &org, Action::Administer).await?;
+    crate::base::orgs::refuse_reserved_org(&org, "choose a library's cloud identity")?;
+    let source = trust_source_key(&body.source)?;
+    check_identity_name(&body.identity)?;
+    let store = store(&st)?;
+    if !is_requested(store, &org, &source, &body.request).await? {
+        return Err(ApiError::BadRequest(format!(
+            "no library installed from `{source}` asks for a cloud identity `{}`",
+            body.request.escape_debug()
+        )));
+    }
+    let now = st.clock.now().await.0;
+    let choice = store
+        .choose_identity(&LibraryIdentityChoice {
+            org,
+            source,
+            request: body.request,
+            identity: body.identity,
+            chosen_by: by.clone(),
+            chosen_at: now,
+            step_up_ref: guard.and_then(|Extension(g)| g.confirmation_id()),
+        })
+        .await?;
+    tracing::warn!(
+        org = %choice.org,
+        source = %choice.source,
+        request = %choice.request,
+        identity = %choice.identity,
+        by = %by,
+        "cloud identity chosen for a library"
+    );
+    let dto = LibraryCloudIdentityDto {
+        source: choice.source,
+        request: choice.request,
+        identity: choice.identity,
+        chosen_by: choice.chosen_by,
+        chosen_at: choice.chosen_at,
+    };
+    Ok(Json(
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
+    ))
+}
+
+/// Take back the cloud identity chosen for an entry of a library. It
+/// tightens: no step-up. A Run created from now on is refused when the entry
+/// is required, and so is each launch of a Run created before; an optional
+/// entry's Step runs without the identity. Administer on the org.
+#[utoipa::path(
+    delete,
+    path = "/v1/orgs/{org}/library-cloud-identities",
+    params(("org" = String, Path, description = "org"), ClearLibraryIdentityQuery),
+    summary = "Take back the cloud identity a library gets",
+    responses(
+        (status = 204, description = "no identity is chosen for the entry now"),
+        (status = 400, description = "not a library source"),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "none was chosen, or libraries not configured")
+    )
+)]
+pub(crate) async fn clear_library_identity(
+    State(st): State<GovernState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<ClearLibraryIdentityQuery>,
+) -> Result<StatusCode, ApiError> {
+    org_caller(&st, &headers, &org, Action::Administer).await?;
+    let source = trust_source_key(&q.source)?;
+    store(&st)?
+        .clear_identity(&org, &source, &q.request)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// How many fetched versions that were never installed an org keeps, besides
 /// the one just fetched. A fetch past this deletes the oldest of them.
 pub const MAX_NEVER_INSTALLED_VERSIONS: usize = 50;
@@ -863,18 +1068,27 @@ pub(crate) async fn fetch_library(
         tracing::warn!(org = %org, error = %e, "pruning fetched library versions failed");
     }
     let current = store.installation(&org, &name).await?;
-    let diff = match &current {
+    let (diff, compared) = match &current {
         Some(c) => {
             let old = store
                 .version(&org, &c.content_hash)
                 .await?
                 .map(|v| v.content)
                 .unwrap_or_default();
-            line_diff(&old, &content)
+            (line_diff(&old, &content), ComparedWith::Installed(old))
         }
-        None => String::new(),
+        None => (String::new(), ComparedWith::FirstInstall),
     };
     let carried = carried_grants(store, &org, &stored.source).await?;
+    let permissions = describe(
+        store,
+        &org,
+        &name,
+        &stored.source,
+        content.clone(),
+        compared,
+    )
+    .await?;
     let content_unchanged = current
         .as_ref()
         .is_some_and(|c| c.content_hash == stored.content_hash);
@@ -894,6 +1108,7 @@ pub(crate) async fn fetch_library(
         diff,
         content_unchanged,
         carried_grants: carried.into_iter().map(Into::into).collect(),
+        permissions,
     }))
 }
 
@@ -905,8 +1120,12 @@ pub(crate) async fn fetch_library(
 /// is refused with 409. When the org trusts the
 /// version's source with any grant, `carry_grants` must name exactly
 /// those grants: trust is kept per source, so the new version gets them, and
-/// the admin says so. The `op.completed` event names the grants carried,
-/// the version installed and the one it replaced.
+/// the admin says so. A version that asks for more than the installed one is
+/// refused unless `accept` names each new or changed entry of its
+/// permissions; `allow` and `cloud_identities` give what its list asks for,
+/// written with the installation or not at all. The `op.completed` event
+/// names the grants carried and given, the cloud identities chosen, the
+/// version installed and the one it replaced.
 /// Administer on the org.
 #[utoipa::path(
     post,
@@ -916,10 +1135,10 @@ pub(crate) async fn fetch_library(
     summary = "Install or upgrade a library",
     responses(
         (status = 200, body = LibraryInstallationDto),
-        (status = 400, description = "a bad name or hash, a version not fetched into this org, one that no longer compiles here, or `carry_grants` that are not the grants the source holds"),
+        (status = 400, description = "a bad name or hash, a version not fetched into this org, one that no longer compiles here, `carry_grants` that are not the grants the source holds, or a permission the version asks for that the install does not name"),
         (status = 403, description = "not an org admin, or no step-up"),
         (status = 404, description = "libraries not configured"),
-        (status = 409, description = "`replaces` is not what is installed now, the version is installed already at the same ref and commit, or the version was fetched again at another ref or commit than `requested_ref` and `resolved_commit` name")
+        (status = 409, description = "`replaces` is not what is installed now, the version is installed already at the same ref and commit, a grant in `allow` was given since, a cloud identity was chosen, changed or cleared since, or the version was fetched again at another ref or commit than `requested_ref` and `resolved_commit` name")
     )
 )]
 pub(crate) async fn install_library(
@@ -951,6 +1170,30 @@ pub(crate) async fn install_library(
     let acked: BTreeSet<TrustGrant> = body.carry_grants.iter().map(|&g| g.into()).collect();
     if let Some(why) = carry_refusal(&version.source, &carried, &acked) {
         return Err(ApiError::BadRequest(why));
+    }
+    // What it asks for and what the install gives, checked before the
+    // step-up too. `replaces` decides what it is compared with, and the store
+    // refuses the install unless that version is still installed.
+    let compared = match &body.replaces {
+        None => ComparedWith::FirstInstall,
+        Some(h) => match store.version(&org, h).await? {
+            Some(old) => ComparedWith::Installed(old.content),
+            None => return Err(LibraryStoreError::Conflict.into()),
+        },
+    };
+    let gives = check_install(
+        &version.content,
+        &compared,
+        &carried,
+        InstallNames {
+            allow: body.allow.iter().map(|&g| g.into()).collect(),
+            cloud_identities: body.cloud_identities,
+            shown_cloud_identities: body.shown_cloud_identities,
+            accept: body.accept.into_iter().collect(),
+        },
+    )?;
+    if !gives.cloud_identities.is_empty() {
+        gives.check_shown(&store.identity_choices(&org, &version.source).await?)?;
     }
     // What the admin fetched, and what it replaces: the step-up names them,
     // and the installation records the ones confirmed here, whatever a
@@ -992,7 +1235,7 @@ pub(crate) async fn install_library(
             && c.requested_ref == version.requested_ref
         {
             return Err(ApiError::Conflict(format!(
-                "`lib:{name}` is installed at this version already, fetched at {fetched};                  nothing would change"
+                "`lib:{name}` is installed at this version already, fetched at {fetched}; nothing would change"
             )));
         }
     }
@@ -1017,7 +1260,7 @@ pub(crate) async fn install_library(
     };
     let now = st.clock.now().await.0;
     let installed = store
-        .install_carrying(
+        .install_giving(
             &NewInstallation {
                 org: org.clone(),
                 name,
@@ -1030,6 +1273,7 @@ pub(crate) async fn install_library(
             },
             &replaces,
             &acked,
+            &gives,
         )
         .await
         .map_err(|e| match e {
@@ -1046,6 +1290,12 @@ pub(crate) async fn install_library(
     let carried = acked;
     let carried_names: Vec<&str> = carried.iter().map(|g| g.as_str()).collect();
     guard.note_completed("carried_grants", serde_json::json!(carried_names));
+    let given_names: Vec<&str> = gives.allow.iter().map(|g| g.as_str()).collect();
+    guard.note_completed("given_grants", serde_json::json!(given_names));
+    guard.note_completed(
+        "cloud_identities",
+        serde_json::json!(gives.cloud_identities),
+    );
     guard.note_completed(
         "version",
         serde_json::json!({
@@ -1080,6 +1330,16 @@ pub(crate) async fn install_library(
             source = %version.source,
             grants = %carried_names.join(","),
             "library version installed with the grants its source holds"
+        );
+    }
+    if !given_names.is_empty() || gives.cloud_identities.values().any(Option::is_some) {
+        tracing::warn!(
+            org = %org,
+            library = %installed.name,
+            source = %version.source,
+            grants = %given_names.join(","),
+            cloud_identities = ?gives.cloud_identities,
+            "library installed with new permissions"
         );
     }
     let yanks = store.yanks(&org).await?;

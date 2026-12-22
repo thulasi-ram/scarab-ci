@@ -1,11 +1,11 @@
 //! Inlining `invoke:` steps, naming the libraries they call, and refusing a
 //! library whose `requires:` leaves out this Scarab version.
 
-use super::{
+use crate::compile::limits::MAX_INVOKE_DEPTH;
+use crate::compile::tests::{
     as_library, compile, compile_with, errors, errors_with, installed, library_errors, libs,
     parse_error, raw_libs,
 };
-use crate::compile::limits::MAX_INVOKE_DEPTH;
 use crate::compile::{
     check_installed_library, compile_with_libraries, compile_yaml_with_libs, is_library, Libraries,
 };

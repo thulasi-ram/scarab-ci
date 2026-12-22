@@ -1,4 +1,5 @@
-//! A principal's permissions on a repo, and the credentials a forge mints.
+//! Who has access on a forge: a principal's permissions on a repo, the teams
+//! of an org account, and the credentials a forge mints.
 
 use serde::{Deserialize, Serialize};
 
@@ -62,4 +63,23 @@ pub struct RegistryCredential {
     pub registry: String,
     pub username: String,
     pub token: String,
+}
+
+/// A team as its forge names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeTeam {
+    /// The forge's immutable id of the team.
+    pub id: u64,
+    /// `org/team`, as the forge names both now. Shown only: either can be
+    /// renamed.
+    pub path: String,
+}
+
+/// One account in a team.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamMember {
+    /// The forge's immutable user id, as
+    /// [`Collaborator::external_id`](crate::Collaborator::external_id).
+    pub external_id: String,
+    pub login: String,
 }

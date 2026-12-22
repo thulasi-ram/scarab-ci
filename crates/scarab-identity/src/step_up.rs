@@ -746,6 +746,30 @@ pub mod security_event_kind {
     /// The server revoked an issued API token, scoped to the org, of a
     /// person who left it. The target is the token's id.
     pub const LEFT_ORG_TOKEN_REVOKED: &str = "left_org.token_revoked";
+    /// The server removed a person who left the org from one of its member
+    /// groups. The target is the group's name; the detail holds its id.
+    pub const LEFT_ORG_GROUP_MEMBER_REMOVED: &str = "left_org.group_member_removed";
+    /// What every event about a person who left an org starts with: each one
+    /// says that they left, and when.
+    pub const LEFT_ORG_PREFIX: &str = "left_org.";
+    /// An org admin created, renamed or deleted a member group (ADR-0098).
+    /// The target is its name; the detail holds its id, and for a rename the
+    /// old name.
+    pub const MEMBER_GROUP_CREATED: &str = "member_group.created";
+    pub const MEMBER_GROUP_RENAMED: &str = "member_group.renamed";
+    pub const MEMBER_GROUP_DELETED: &str = "member_group.deleted";
+    /// An org admin added people to a member group. The target is the group's
+    /// name; the detail holds its id and each person's name and id.
+    pub const MEMBER_GROUP_MEMBER_ADDED: &str = "member_group.member_added";
+    /// An org admin removed a person from a member group; the detail names them.
+    pub const MEMBER_GROUP_MEMBER_REMOVED: &str = "member_group.member_removed";
+    /// An org admin named a team of the org's forge account as a group
+    /// approvers may name. The target is its path; the detail holds its id
+    /// and its members' logins.
+    pub const FORGE_GROUP_ADDED: &str = "forge_group.added";
+    /// The server read a forge group's members and they had changed. The
+    /// target is its path; the detail holds the logins that came and went.
+    pub const FORGE_GROUP_MEMBERS_CHANGED: &str = "forge_group.members_changed";
     /// An org admin (after a passkey step-up) or an operator
     /// (`scarab-server admin repair apply`) repaired a Diagnosis (git-bug
     /// 38f1443): for a repository created again on the forge, the new
@@ -852,6 +876,17 @@ pub trait OrgSecurityEventLog: Send + Sync {
 
     async fn list(&self, filter: &SecurityEventFilter)
         -> Result<Vec<SecurityEvent>, IdentityError>;
+
+    /// When the log last recorded that each of `principals` (ids) left `org`
+    /// (unix ms): their latest [`LEFT_ORG_PREFIX`] event there. Someone with
+    /// none is left out.
+    ///
+    /// [`LEFT_ORG_PREFIX`]: security_event_kind::LEFT_ORG_PREFIX
+    async fn last_left(
+        &self,
+        org: &str,
+        principals: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, IdentityError>;
 }
 
 #[cfg(test)]

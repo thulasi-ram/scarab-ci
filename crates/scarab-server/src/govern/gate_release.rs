@@ -8,12 +8,16 @@
 //! reads the same rules, so it lists a gate for the people whose approval
 //! the approve route would count.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
 use scarab_policy::library::LibraryStore;
-use scarab_project::{ApprovalProgress, EffectiveProtection, EnvironmentGovernanceStore};
+use scarab_project::{
+    ApprovalProgress, ApproverGroup, ApproverRules, EffectiveProtection, EnvironmentGovernanceStore,
+};
 
+use crate::base::approvers::{Approvers, TeamCopies};
 use crate::base::error::ApiError;
 use crate::govern::libraries;
 use crate::govern::refusal::Refusal;
@@ -73,16 +77,19 @@ impl GateRelease {
 }
 
 /// [`GateRelease::check`] for the many gates one list reads, with each
-/// Environment's rules read once per (org, Project, Environment) and each
-/// org's yanks read once: the same two checks, made no more often than the
-/// list needs them.
+/// Environment's rules read once per (org, Project, Environment), each
+/// org's yanks once and each member group once: the same two checks, made no
+/// more often than the list needs them.
 pub(crate) struct GateReleaseChecks<'a> {
     db: &'a dyn Db,
     governance: Option<&'a dyn EnvironmentGovernanceStore>,
     libraries: Option<&'a dyn LibraryStore>,
+    approvers: Approvers<'a>,
     /// The rules of each Environment asked about; `None` when they cannot
     /// be resolved (the gate is held).
-    environments: HashMap<(String, String, String), Option<Option<EffectiveProtection>>>,
+    environments: HashMap<(String, String, String), Option<Option<Arc<ApproverRules>>>>,
+    /// The people of each member group asked about, by org.
+    groups: HashMap<String, BTreeMap<String, ApproverGroup>>,
     /// Whether each org asked about has a yank (or its store failed).
     yanks: HashMap<String, bool>,
 }
@@ -92,12 +99,15 @@ impl<'a> GateReleaseChecks<'a> {
         db: &'a dyn Db,
         governance: Option<&'a dyn EnvironmentGovernanceStore>,
         libraries: Option<&'a dyn LibraryStore>,
+        approvers: Approvers<'a>,
     ) -> Self {
         Self {
             db,
             governance,
             libraries,
+            approvers,
             environments: HashMap::new(),
+            groups: HashMap::new(),
             yanks: HashMap::new(),
         }
     }
@@ -114,7 +124,7 @@ impl<'a> GateReleaseChecks<'a> {
         ctx: Option<&DeployContext>,
         run: &RunId,
         step: &StepId,
-    ) -> Option<Option<EffectiveProtection>> {
+    ) -> Option<Option<Arc<ApproverRules>>> {
         let environment = match ctx {
             None => None,
             Some(c) => self.rules_of(c).await?,
@@ -128,15 +138,46 @@ impl<'a> GateReleaseChecks<'a> {
     /// The rules of `c`'s Environment for its Project, read once:
     /// `Some(None)` with no governance store, `None` when they cannot be
     /// resolved.
-    async fn rules_of(&mut self, c: &DeployContext) -> Option<Option<EffectiveProtection>> {
+    async fn rules_of(&mut self, c: &DeployContext) -> Option<Option<Arc<ApproverRules>>> {
         let k = (c.org.clone(), c.project.clone(), c.environment.clone());
         if !self.environments.contains_key(&k) {
-            let rules = environment_rules(self.governance, Some(c), YANKED_REFUSED)
-                .await
-                .ok();
+            let rules = match environment_rules(self.governance, Some(c), YANKED_REFUSED).await {
+                Ok(Some(p)) => self.with_people(&c.org, p).await.map(Some),
+                Ok(None) => Some(None),
+                Err(_) => None,
+            };
             self.environments.insert(k.clone(), rules);
         }
         self.environments.get(&k).cloned().flatten()
+    }
+
+    /// `p`, the rules of an Environment of `org`, with whom each approver
+    /// stands for; `None` when a group cannot be read, which leaves the gate
+    /// out of the list.
+    async fn with_people(
+        &mut self,
+        org: &str,
+        p: EffectiveProtection,
+    ) -> Option<Arc<ApproverRules>> {
+        let p = crate::base::people::canonical_protection(self.approvers.identities, &p).await;
+        let known = self.groups.entry(org.to_string()).or_default();
+        let unknown: Vec<String> = p
+            .approvers
+            .iter()
+            .filter(|a| scarab_identity::names_a_group(a) && !known.contains_key(*a))
+            .cloned()
+            .collect();
+        let read = self
+            .approvers
+            .groups(org, &unknown, &[], TeamCopies::AnyAge);
+        match read.await {
+            Ok(read) => known.extend(read),
+            Err(e) => {
+                tracing::warn!(org, error = %e, "gates that wait on a group are left out of the list: its members could not be read");
+                return None;
+            }
+        }
+        Some(Arc::new(ApproverRules::new(p, known.clone())))
     }
 
     /// Was `step` of `run` inlined from a library version yanked in `org`
@@ -171,7 +212,7 @@ impl<'a> GateReleaseChecks<'a> {
 /// now ([`GateRelease::environment`]). The approve route decides the
 /// step-up and the release from it, and asks an Environment's rules whose
 /// approval counts
-/// ([`counts_approval_of`](EffectiveProtection::counts_approval_of)); the
+/// ([`counts_approval_of`](ApproverRules::counts_approval_of)); the
 /// dashboard's waiting list decides whom a wait waits on
 /// ([`ApprovalRule::waiting_on`]).
 pub(crate) enum ApprovalRule<'a> {
@@ -181,7 +222,7 @@ pub(crate) enum ApprovalRule<'a> {
     Plain,
     /// An Environment approval gate of an Environment with approvers: only
     /// theirs count, as many as its rules need, and each needs a step-up.
-    Approvers(&'a EffectiveProtection),
+    Approvers(&'a ApproverRules),
     /// An Environment approval gate whose rules cannot be resolved (the
     /// Environment is gone, no longer admits the Project, or the store
     /// failed): an approval needs a step-up. The approve route records it
@@ -190,30 +231,39 @@ pub(crate) enum ApprovalRule<'a> {
     Held,
 }
 
+/// How a wait waits on someone ([`ApprovalRule::waiting_on`]).
+pub(crate) enum Awaits {
+    /// Their approval is missing.
+    Approval(ApprovalProgress),
+    /// It has enough approvals of an Environment's approvers, theirs may be
+    /// among them. With no wait timer running nothing releases it until one
+    /// of them approves again
+    /// ([`waiting_on_again`](ApproverRules::waiting_on_again)).
+    Again(ApprovalProgress),
+}
+
 impl<'a> ApprovalRule<'a> {
-    pub(crate) fn of(
-        approval_gate: bool,
-        environment: &'a Result<Option<EffectiveProtection>, ApiError>,
-    ) -> Self {
-        match environment {
+    /// The rule of a gate whose Environment's rules resolved to `rules`
+    /// (`None`: they could not be, and the gate is held).
+    pub(crate) fn of(approval_gate: bool, rules: Option<Option<&'a ApproverRules>>) -> Self {
+        match rules {
             _ if !approval_gate => ApprovalRule::Plain,
-            Ok(Some(p)) if !p.approvers.is_empty() => ApprovalRule::Approvers(p),
-            Ok(_) => ApprovalRule::Plain,
-            Err(_) => ApprovalRule::Held,
+            Some(Some(p)) if p.has_approvers() => ApprovalRule::Approvers(p),
+            Some(_) => ApprovalRule::Plain,
+            None => ApprovalRule::Held,
         }
     }
 
-    /// The approvals that count on a wait that still waits on `person`'s
-    /// approval, `given` who approved it so far, for a person with write on
-    /// the Run's repository; `None` when the wait does not wait on them.
-    /// The rules' approvers and `given` must be ids
-    /// ([`people::canonical_protection`](crate::base::people::canonical_protection),
-    /// [`people::canonical_ids`](crate::base::people::canonical_ids)).
+    /// How a wait waits on `person`, with the approvals that count on it,
+    /// `given` who approved it so far, for a person with write on the Run's
+    /// repository; `None` when it does not wait on them.
+    /// `given` must be ids
+    /// ([`people::canonical_ids`](crate::base::people::canonical_ids)).
     ///
-    /// The static part of what the approve route judges: someone who
-    /// already approved is not waited on again, nor is someone whose
-    /// approval an Environment's rules would not count, nor anyone while the
-    /// gate is held. (A plain or Fork Run approval gate of a Run whose
+    /// The static part of what the approve route judges: while an approval
+    /// is missing, someone who already approved is not waited on again, nor
+    /// is someone whose approval an Environment's rules would not count, nor
+    /// anyone while the gate is held. (A plain or Fork Run approval gate of a Run whose
     /// Environment cannot be resolved is held too, though its rule is
     /// [`Plain`](Self::Plain): its caller checks
     /// [`GateRelease::environment`].) What is decided only when an
@@ -224,16 +274,21 @@ impl<'a> ApprovalRule<'a> {
     ///
     /// On an Environment approval gate with approvers only the approvals
     /// its rules count are counted
-    /// ([`waiting_on`](EffectiveProtection::waiting_on)), so
+    /// ([`waiting_on`](ApproverRules::waiting_on)), so
     /// an approval from anyone else is recorded and counts for nothing.
-    pub(crate) fn waiting_on(&self, given: &[String], person: &str) -> Option<ApprovalProgress> {
+    pub(crate) fn waiting_on(&self, given: &[String], person: &str) -> Option<Awaits> {
         match self {
             ApprovalRule::Held => None,
-            ApprovalRule::Plain => (!given.iter().any(|g| g == person)).then(|| ApprovalProgress {
-                counted: given.len(),
-                needed: 1,
+            ApprovalRule::Plain => (!given.iter().any(|g| g == person)).then(|| {
+                Awaits::Approval(ApprovalProgress {
+                    counted: given.len(),
+                    needed: 1,
+                })
             }),
-            ApprovalRule::Approvers(p) => p.waiting_on(given, person),
+            ApprovalRule::Approvers(p) => p
+                .waiting_on(given, person)
+                .map(Awaits::Approval)
+                .or_else(|| p.waiting_on_again(given, person).map(Awaits::Again)),
         }
     }
 }
@@ -242,13 +297,16 @@ impl<'a> ApprovalRule<'a> {
 /// deploy context) waits on the Environment's approvers (flow audit 0.14.0
 /// M10): its rules resolve with approvers, or cannot be resolved now (the
 /// gate is held). `false` when they resolve with none: the first approval
-/// of anyone with write releases it, as [`ApprovalRule::of`] decides.
+/// of anyone with write releases it, as [`ApprovalRule::of`] decides. A
+/// group is an approver whoever is in it, so nothing asks who is.
 pub(crate) async fn approval_waits_on_approvers(
     governance: Option<&dyn EnvironmentGovernanceStore>,
     ctx: Option<&DeployContext>,
 ) -> bool {
-    let environment = environment_rules(governance, ctx, "held").await;
-    !matches!(ApprovalRule::of(true, &environment), ApprovalRule::Plain)
+    match environment_rules(governance, ctx, "held").await {
+        Ok(rules) => rules.is_some_and(|p| !p.approvers.is_empty()),
+        Err(_) => true,
+    }
 }
 
 /// [`GateRelease::environment`]: the Run's Environment's effective rules

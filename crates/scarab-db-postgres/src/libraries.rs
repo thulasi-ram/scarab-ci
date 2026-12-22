@@ -1,5 +1,5 @@
 //! [`LibraryStore`] on Postgres (ADR-0076 §4, §6; migrations 0071, 0072,
-//! 0090, 0096, 0097).
+//! 0090, 0096, 0097, 0157).
 //!
 //! An install takes the installation row `FOR UPDATE` (or finds none),
 //! compares it with what the caller expects to replace, and writes in the
@@ -15,7 +15,9 @@
 //! An install that carries its source's trust grants reads them in its own
 //! transaction under an advisory lock on (org, source) that every trust and
 //! untrust of the source takes too, so a grant made while it runs is either
-//! seen by it or made after it commits (git-bug 9c54b46).
+//! seen by it or made after it commits (git-bug 9c54b46). The grants and
+//! cloud identity choices the install itself gives (ADR 0099) are written in
+//! that transaction, and a choice made on its own takes the same lock.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,9 +27,9 @@ use sqlx::Row;
 
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    pinned_at, pinned_commit, trust_key, trust_match_key, LibraryInstallation, LibraryStore,
-    LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant,
-    TrustedSource,
+    pinned_at, pinned_commit, trust_key, trust_match_key, InstallGives, LibraryIdentityChoice,
+    LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion, LibraryYank,
+    NewInstallation, Replaces, TrustGrant, TrustedSource,
 };
 
 use crate::PostgresDb;
@@ -181,13 +183,58 @@ impl LibraryStore for PostgresDb {
         self.install_tx(new, replaces, None).await
     }
 
-    async fn install_carrying(
+    async fn install_giving(
         &self,
         new: &NewInstallation,
         replaces: &Replaces,
         carry_grants: &BTreeSet<TrustGrant>,
+        gives: &InstallGives,
     ) -> Result<LibraryInstallation, LibraryStoreError> {
-        self.install_tx(new, replaces, Some(carry_grants)).await
+        self.install_tx(new, replaces, Some((carry_grants, gives)))
+            .await
+    }
+
+    async fn identity_choices(
+        &self,
+        org: &str,
+        source: &str,
+    ) -> Result<BTreeMap<String, LibraryIdentityChoice>, LibraryStoreError> {
+        choice_rows(self.pool(), org, trust_key(source)).await
+    }
+
+    async fn choose_identity(
+        &self,
+        choice: &LibraryIdentityChoice,
+    ) -> Result<LibraryIdentityChoice, LibraryStoreError> {
+        let mut tx = self.pool().begin().await.map_err(store_err)?;
+        lock_trust(&mut tx, &choice.org, &choice.source).await?;
+        write_choice(&mut tx, choice).await?;
+        let row = sqlx::query(&format!(
+            "SELECT {CHOICE_COLUMNS} FROM library_cloud_identities \
+             WHERE org = $1 AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
+               AND request = $3"
+        ))
+        .bind(&choice.org)
+        .bind(&choice.source)
+        .bind(&choice.request)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        tx.commit().await.map_err(store_err)?;
+        Ok(choice_from_row(&row))
+    }
+
+    async fn clear_identity(
+        &self,
+        org: &str,
+        source: &str,
+        request: &str,
+    ) -> Result<Option<LibraryIdentityChoice>, LibraryStoreError> {
+        let mut tx = self.pool().begin().await.map_err(store_err)?;
+        lock_trust(&mut tx, org, source).await?;
+        let cleared = delete_choice(&mut tx, org, source, request).await?;
+        tx.commit().await.map_err(store_err)?;
+        Ok(cleared)
     }
 
     async fn installation(
@@ -242,9 +289,15 @@ impl LibraryStore for PostgresDb {
         org: &str,
     ) -> Result<BTreeMap<String, InstalledLibrary>, LibraryStoreError> {
         // The source is the installation's: the version's file pinned to
-        // the commit the installation names.
+        // the commit the installation names. The org's identity choices for
+        // it are kept against the source without a commit.
         let rows = sqlx::query(
             "SELECT i.name, v.content, v.source, \
+               (SELECT jsonb_object_agg(c.request, c.identity_name) \
+                FROM library_cloud_identities c \
+                WHERE c.org = i.org AND scarab_library_trust_key(c.source) \
+                  = scarab_library_trust_key(regexp_replace(v.source, '@[^@/]*$', ''))) \
+                 AS cloud_identities, \
                CASE WHEN i.ref_for_hash = i.content_hash THEN i.resolved_commit END \
                  AS resolved_commit \
              FROM library_installations i \
@@ -255,20 +308,26 @@ impl LibraryStore for PostgresDb {
         .fetch_all(self.pool())
         .await
         .map_err(store_err)?;
-        Ok(rows
-            .iter()
+        rows.iter()
             .map(|r| {
                 let source: String = r.get("source");
                 let commit = commit_or_source(r.get("resolved_commit"), &source);
-                (
+                let cloud_identities = r
+                    .get::<Option<serde_json::Value>, _>("cloud_identities")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| LibraryStoreError::Store(e.to_string()))?
+                    .unwrap_or_default();
+                Ok((
                     r.get::<String, _>("name"),
                     InstalledLibrary {
                         content: r.get("content"),
                         source: pinned_at(&source, &commit),
+                        cloud_identities,
                     },
-                )
+                ))
             })
-            .collect())
+            .collect()
     }
 
     async fn remove(
@@ -426,69 +485,9 @@ impl LibraryStore for PostgresDb {
         // reads them and installs in one transaction (git-bug 9c54b46).
         let mut tx = self.pool().begin().await.map_err(store_err)?;
         lock_trust(&mut tx, &t.org, &t.source).await?;
-        let row = match t.grant {
-            TrustGrant::ForgeCredentials => {
-                sqlx::query(
-                    "INSERT INTO library_trusted_sources \
-                       (org, source, trusted_by, trusted_at, step_up_ref) \
-                     VALUES ($1, $2, $3, $4, $5) \
-                     ON CONFLICT (org, (scarab_library_trust_key(source))) DO NOTHING",
-                )
-                .bind(&t.org)
-                .bind(&t.source)
-                .bind(&t.trusted_by)
-                .bind(t.trusted_at)
-                .bind(&t.step_up_ref)
-                .execute(&mut *tx)
-                .await
-                .map_err(store_err)?;
-                sqlx::query(
-                    "SELECT org, source, 'forge_credentials' AS trust_grant, trusted_by, \
-                            trusted_at, step_up_ref \
-                     FROM library_trusted_sources \
-                     WHERE org = $1 \
-                       AND scarab_library_trust_key(source) = scarab_library_trust_key($2)",
-                )
-                .bind(&t.org)
-                .bind(&t.source)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(store_err)?
-            }
-            grant => {
-                sqlx::query(
-                    "INSERT INTO library_source_grants \
-                       (org, source, trust_grant, trusted_by, trusted_at, step_up_ref) \
-                     VALUES ($1, $2, $3, $4, $5, $6) \
-                     ON CONFLICT (org, (scarab_library_trust_key(source)), trust_grant) \
-                     DO NOTHING",
-                )
-                .bind(&t.org)
-                .bind(&t.source)
-                .bind(grant.as_str())
-                .bind(&t.trusted_by)
-                .bind(t.trusted_at)
-                .bind(&t.step_up_ref)
-                .execute(&mut *tx)
-                .await
-                .map_err(store_err)?;
-                sqlx::query(
-                    "SELECT org, source, trust_grant, trusted_by, trusted_at, step_up_ref \
-                     FROM library_source_grants \
-                     WHERE org = $1 \
-                       AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
-                       AND trust_grant = $3",
-                )
-                .bind(&t.org)
-                .bind(&t.source)
-                .bind(grant.as_str())
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(store_err)?
-            }
-        };
+        let trusted = write_trust(&mut tx, t).await?;
         tx.commit().await.map_err(store_err)?;
-        trusted_from_row(&row)
+        Ok(trusted)
     }
 
     async fn untrust_source(
@@ -526,6 +525,165 @@ impl LibraryStore for PostgresDb {
         tx.commit().await.map_err(store_err)?;
         row.as_ref().map(trusted_from_row).transpose()
     }
+}
+
+/// Stores the grant `t` unless the source has it, and returns the stored
+/// one. The caller holds the source's [`lock_trust`].
+async fn write_trust(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    t: &TrustedSource,
+) -> Result<TrustedSource, LibraryStoreError> {
+    let row = match t.grant {
+        TrustGrant::ForgeCredentials => {
+            sqlx::query(
+                "INSERT INTO library_trusted_sources \
+                   (org, source, trusted_by, trusted_at, step_up_ref) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (org, (scarab_library_trust_key(source))) DO NOTHING",
+            )
+            .bind(&t.org)
+            .bind(&t.source)
+            .bind(&t.trusted_by)
+            .bind(t.trusted_at)
+            .bind(&t.step_up_ref)
+            .execute(&mut **tx)
+            .await
+            .map_err(store_err)?;
+            sqlx::query(
+                "SELECT org, source, 'forge_credentials' AS trust_grant, trusted_by, \
+                        trusted_at, step_up_ref \
+                 FROM library_trusted_sources \
+                 WHERE org = $1 \
+                   AND scarab_library_trust_key(source) = scarab_library_trust_key($2)",
+            )
+            .bind(&t.org)
+            .bind(&t.source)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(store_err)?
+        }
+        grant => {
+            sqlx::query(
+                "INSERT INTO library_source_grants \
+                   (org, source, trust_grant, trusted_by, trusted_at, step_up_ref) \
+                 VALUES ($1, $2, $3, $4, $5, $6) \
+                 ON CONFLICT (org, (scarab_library_trust_key(source)), trust_grant) \
+                 DO NOTHING",
+            )
+            .bind(&t.org)
+            .bind(&t.source)
+            .bind(grant.as_str())
+            .bind(&t.trusted_by)
+            .bind(t.trusted_at)
+            .bind(&t.step_up_ref)
+            .execute(&mut **tx)
+            .await
+            .map_err(store_err)?;
+            sqlx::query(
+                "SELECT org, source, trust_grant, trusted_by, trusted_at, step_up_ref \
+                 FROM library_source_grants \
+                 WHERE org = $1 \
+                   AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
+                   AND trust_grant = $3",
+            )
+            .bind(&t.org)
+            .bind(&t.source)
+            .bind(grant.as_str())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(store_err)?
+        }
+    };
+    trusted_from_row(&row)
+}
+
+const CHOICE_COLUMNS: &str =
+    "org, source, request, identity_name, chosen_by, chosen_at, step_up_ref";
+
+/// The choices `org` made for `source` (a trust key), by entry name.
+async fn choice_rows(
+    db: impl sqlx::PgExecutor<'_>,
+    org: &str,
+    source: &str,
+) -> Result<BTreeMap<String, LibraryIdentityChoice>, LibraryStoreError> {
+    let rows = sqlx::query(&format!(
+        "SELECT {CHOICE_COLUMNS} FROM library_cloud_identities \
+         WHERE org = $1 AND scarab_library_trust_key(source) = scarab_library_trust_key($2)"
+    ))
+    .bind(org)
+    .bind(source)
+    .fetch_all(db)
+    .await
+    .map_err(store_err)?;
+    Ok(rows
+        .iter()
+        .map(choice_from_row)
+        .map(|c| (c.request.clone(), c))
+        .collect())
+}
+
+fn choice_from_row(r: &PgRow) -> LibraryIdentityChoice {
+    LibraryIdentityChoice {
+        org: r.get("org"),
+        source: r.get("source"),
+        request: r.get("request"),
+        identity: r.get("identity_name"),
+        chosen_by: r.get("chosen_by"),
+        chosen_at: r.get("chosen_at"),
+        step_up_ref: r.get("step_up_ref"),
+    }
+}
+
+/// Stores the choice `c`, in place of the one before it; the same identity
+/// chosen again changes nothing. The caller holds the source's
+/// [`lock_trust`].
+async fn write_choice(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    c: &LibraryIdentityChoice,
+) -> Result<(), LibraryStoreError> {
+    sqlx::query(&format!(
+        "INSERT INTO library_cloud_identities ({CHOICE_COLUMNS}) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT (org, (scarab_library_trust_key(source)), request) DO UPDATE SET \
+           source = EXCLUDED.source, identity_name = EXCLUDED.identity_name, \
+           chosen_by = EXCLUDED.chosen_by, chosen_at = EXCLUDED.chosen_at, \
+           step_up_ref = EXCLUDED.step_up_ref \
+         WHERE library_cloud_identities.identity_name <> EXCLUDED.identity_name"
+    ))
+    .bind(&c.org)
+    .bind(&c.source)
+    .bind(&c.request)
+    .bind(&c.identity)
+    .bind(&c.chosen_by)
+    .bind(c.chosen_at)
+    .bind(&c.step_up_ref)
+    .execute(&mut **tx)
+    .await
+    .map_err(store_err)?;
+    Ok(())
+}
+
+/// Removes the choice for one entry; the removed one, or `None`. The caller
+/// holds the source's [`lock_trust`].
+async fn delete_choice(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    source: &str,
+    request: &str,
+) -> Result<Option<LibraryIdentityChoice>, LibraryStoreError> {
+    let row = sqlx::query(&format!(
+        "DELETE FROM library_cloud_identities \
+         WHERE org = $1 AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
+           AND request = $3 \
+         RETURNING {CHOICE_COLUMNS}"
+    ))
+    .bind(org)
+    .bind(source)
+    .bind(request)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(store_err)?;
+    Ok(row.as_ref().map(choice_from_row))
 }
 
 /// Holds the transaction's lock on `org`'s trust in `source` (its trust
@@ -585,15 +743,16 @@ where
 }
 
 impl PostgresDb {
-    /// [`LibraryStore::install`], and with `carry`
-    /// [`LibraryStore::install_carrying`]: the source's grants are read in
-    /// this transaction under [`lock_trust`], which a trust or untrust of
-    /// the source takes too.
+    /// [`LibraryStore::install`], and with `permissions` (the grants it
+    /// carries and what it gives) [`LibraryStore::install_giving`]: the
+    /// source's grants are read, and what it gives is written, in this
+    /// transaction under [`lock_trust`], which a trust, an untrust and an
+    /// identity choice of the source take too.
     async fn install_tx(
         &self,
         new: &NewInstallation,
         replaces: &Replaces,
-        carry: Option<&BTreeSet<TrustGrant>>,
+        permissions: Option<(&BTreeSet<TrustGrant>, &InstallGives)>,
     ) -> Result<LibraryInstallation, LibraryStoreError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
         let source: Option<String> = sqlx::query_scalar(
@@ -607,7 +766,7 @@ impl PostgresDb {
         let Some(source) = source else {
             return Err(LibraryStoreError::UnknownVersion(new.content_hash.clone()));
         };
-        if let Some(carry) = carry {
+        if let Some((carry, gives)) = permissions {
             let key = trust_key(&source);
             lock_trust(&mut tx, &new.org, key).await?;
             let held: BTreeSet<TrustGrant> = trusted_rows(&mut *tx, &new.org, Some(key))
@@ -617,6 +776,9 @@ impl PostgresDb {
                 .collect();
             if &held != carry {
                 return Err(LibraryStoreError::CarriedGrants(held));
+            }
+            if !gives.cloud_identities.is_empty() {
+                gives.check_shown(&choice_rows(&mut *tx, &new.org, key).await?)?;
             }
         }
         // The write itself checks `replaces`, so two admins racing cannot
@@ -699,6 +861,45 @@ impl PostgresDb {
         .execute(&mut *tx)
         .await
         .map_err(store_err)?;
+        if let Some((_, gives)) = permissions {
+            let source = trust_key(&source);
+            for &grant in &gives.allow {
+                write_trust(
+                    &mut tx,
+                    &TrustedSource {
+                        org: new.org.clone(),
+                        source: source.to_string(),
+                        grant,
+                        trusted_by: new.installed_by.clone(),
+                        trusted_at: new.installed_at,
+                        step_up_ref: new.step_up_ref.clone(),
+                    },
+                )
+                .await?;
+            }
+            for (request, identity) in &gives.cloud_identities {
+                match identity {
+                    Some(identity) => {
+                        write_choice(
+                            &mut tx,
+                            &LibraryIdentityChoice {
+                                org: new.org.clone(),
+                                source: source.to_string(),
+                                request: request.clone(),
+                                identity: identity.clone(),
+                                chosen_by: new.installed_by.clone(),
+                                chosen_at: new.installed_at,
+                                step_up_ref: new.step_up_ref.clone(),
+                            },
+                        )
+                        .await?;
+                    }
+                    None => {
+                        delete_choice(&mut tx, &new.org, source, request).await?;
+                    }
+                }
+            }
+        }
         let row = sqlx::query(&format!(
             "{INSTALLATION_SELECT} WHERE i.org = $1 AND i.name = $2"
         ))

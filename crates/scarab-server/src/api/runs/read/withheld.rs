@@ -69,20 +69,23 @@ pub(crate) fn step_withheld(
     log: &WithheldLog,
 ) -> Vec<WithheldDto> {
     let mut out: Vec<Withheld> = Vec::new();
+    let recorded = step
+        .current_attempt()
+        .map(|attempt| log.of_attempt(&step.step, &attempt.id))
+        .unwrap_or_default();
     if let Some(spec) = spec {
         out.extend(stored::stored_secrets(spec, ctx));
+        // What its library's list asks for and the Run was created without.
+        out.extend(spec.library.withheld.iter().cloned());
         out.extend(stored::stored_forge_token(spec, asked_forge_token));
-        out.extend(
-            spec.registry_auth
-                .as_ref()
-                .and_then(|c| stored::stored_registry_credential(c, written_by_repository)),
-        );
+        out.extend(spec.registry_auth.as_ref().and_then(|c| {
+            let held = stored::held_identities(&spec.identities, recorded);
+            stored::stored_registry_credential(c, written_by_repository, &held)
+        }));
     }
-    if let Some(attempt) = step.current_attempt() {
-        for w in log.of_attempt(&step.step, &attempt.id) {
-            if !out.contains(w) {
-                out.push(w.clone());
-            }
+    for w in recorded {
+        if !out.contains(w) {
+            out.push(w.clone());
         }
     }
     out.into_iter().map(WithheldDto::from).collect()

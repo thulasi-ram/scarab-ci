@@ -38,7 +38,9 @@ use scarab_engine::ports::{ExecHandle, ExecState, Executor, IdentityRefresh, Log
 use scarab_engine::{Db, ExecError, StepRun, StepSpec};
 use scarab_secrets::{SecretProvider, SecretScope};
 
+use crate::base::approvers::approval_standing::{ApproverStandingStores, RecordedApprovals};
 use crate::exec::cloud_identity::{NotAdmitted, Occasion};
+use crate::exec::library_identity;
 use crate::exec::withheld::{self, attempt_number};
 use crate::logs::LogService;
 
@@ -64,8 +66,17 @@ pub struct SecretInjectingExecutor {
     /// Principals: a recorded approver set compares as ids (ADR-0080 §3).
     /// `None` compares the strings as stored.
     identities: Option<Arc<dyn scarab_identity::IdentityStore>>,
-    /// Where whether an approval still counts at a timer release is read
-    /// from: role bindings, the owners entries and the org security log.
+    /// The groups an Environment's approvers may name, and the org security
+    /// log ([`with_member_groups`](Self::with_member_groups)).
+    member_groups: Option<(
+        Arc<dyn scarab_identity::MemberGroupStore>,
+        Arc<dyn scarab_identity::OrgSecurityEventLog>,
+    )>,
+    /// The forge teams approvers may name
+    /// ([`with_forge_teams`](Self::with_forge_teams)).
+    forge_teams: Option<Arc<crate::base::approvers::forge_teams::ForgeTeams>>,
+    /// Where whether an approval still counts at a timer release, and at a
+    /// launch behind a group's approval, is read from: role bindings, the owners entries and the org security log.
     /// `None` (authentication off, or a hand-built executor) counts every
     /// approval of an approver on the list.
     approver_standing: Option<ApproverStandingStores>,
@@ -76,14 +87,6 @@ pub struct SecretInjectingExecutor {
     /// chosen connection is no longer bound opens no wait. `None` (a
     /// hand-built executor) checks nothing.
     plugins: Option<Arc<dyn scarab_plugin::PluginStore>>,
-}
-
-/// The stores [`ApproverStanding`](crate::base::approval_standing::ApproverStanding)
-/// reads, owned.
-struct ApproverStandingStores {
-    rbac: Arc<dyn scarab_identity::RbacStore>,
-    owners: Vec<String>,
-    security_events: Arc<dyn scarab_identity::OrgSecurityEventLog>,
 }
 
 /// What the launch decorators learn from a Step's admission.
@@ -170,7 +173,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
     db: &dyn Db,
     governance: &dyn scarab_project::EnvironmentGovernanceStore,
     policies: Option<&dyn scarab_policy::store::PolicyStore>,
-    identities: Option<&dyn scarab_identity::IdentityStore>,
+    recorded: RecordedApprovals<'_>,
     step: &StepRun,
     spec: Option<&StepSpec>,
     now_ms: i64,
@@ -198,7 +201,7 @@ pub(crate) async fn ensure_deploy_still_admitted(
         return step_admit(
             db,
             Some(policies),
-            identities,
+            recorded,
             (&org, &project),
             None,
             step,
@@ -223,16 +226,12 @@ pub(crate) async fn ensure_deploy_still_admitted(
             }) {
                 return Err(ExecError::Refused(refusal));
             }
-            // Approver lists compare as ids, whichever form each was stored
-            // in (ADR-0080 §3).
-            let protection =
-                crate::base::people::canonical_protection(identities, &g.effective_protection())
-                    .await;
+            let protection = g.effective_protection();
             let tenant = (ctx.org.as_str(), ctx.project.as_str());
             let admission = step_admit(
                 db,
                 policies,
-                identities,
+                recorded,
                 tenant,
                 Some((&ctx, &protection)),
                 step,
@@ -285,7 +284,8 @@ async fn stored_pipeline(
 /// ADR-0078 §6), made by the engine: its built-in launch-time re-check
 /// ([`launch_recheck`](scarab_policy::environment_rules::launch_recheck))
 /// when an Environment governs the Run (`governed`: its deploy context and
-/// effective rules now), and, when `policies` is wired, the `step.admit`
+/// effective rules now, whose approvers and recorded approvals `recorded`
+/// reads), and, when `policies` is wired, the `step.admit`
 /// Policies of the Run's org and Project (`tenant`), governed or not. The
 /// Attempt's decision is recorded once per Attempt (insert-if-absent), and
 /// a launch that finds one recorded acts on that one; a look at the Step
@@ -295,7 +295,7 @@ async fn stored_pipeline(
 async fn step_admit(
     db: &dyn Db,
     policies: Option<&dyn scarab_policy::store::PolicyStore>,
-    identities: Option<&dyn scarab_identity::IdentityStore>,
+    recorded: RecordedApprovals<'_>,
     tenant: (&str, &str),
     governed: Option<(
         &scarab_engine::DeployContext,
@@ -310,6 +310,8 @@ async fn step_admit(
     };
     use scarab_policy::policy::Checkpoint;
 
+    let approvers = recorded.approvers;
+    let identities = approvers.identities;
     let (org, project) = tenant;
     let stored = match policies {
         Some(p) => p
@@ -322,6 +324,14 @@ async fn step_admit(
     // Environment with no approvers checks its allowed refs again too), no
     // Policy. The stored pipeline is not read, as it was not before.
     let has_approvers = governed.is_some_and(|(_, p)| !p.approvers.is_empty());
+    // A look at a running Step does not ask again whether its approver is
+    // still in a group, so it reads none.
+    let asks_members = use_of == AdmitDecision::Attempt
+        && governed.is_some_and(|(_, p)| {
+            p.approvers
+                .iter()
+                .any(|a| scarab_identity::names_a_group(a))
+        });
     let ref_disallowed = governed.is_some_and(|(ctx, p)| !p.ref_allowed(&ctx.git_ref));
     if !has_approvers && !ref_disallowed && stored.is_empty() {
         return Ok(StepAdmission::default());
@@ -332,8 +342,8 @@ async fn step_admit(
         .as_ref()
         .and_then(|ir| ir.steps.iter().find(|s| s.id == *id).map(|s| (ir, s)));
     // A Run no Environment governs has no Environment approval gate.
-    let gates: Vec<UpstreamGateFacts> = match ir.as_ref().filter(|_| governed.is_some()) {
-        Some(ir) => {
+    let gates: Vec<UpstreamGateFacts> = match ir.as_ref().zip(governed) {
+        Some((ir, (ctx, _))) => {
             let gates = scarab_policy::approval_gate::upstream_approval_gates(ir, id);
             let events = if gates.is_empty() {
                 Vec::new()
@@ -354,21 +364,45 @@ async fn step_admit(
                     )),
                     None => None,
                 };
+                // The list a wait timer's release counts: without it, an
+                // approval that stopped counting would let the launch through.
+                let (approvals, uncounted) = if asks_members {
+                    let counted = recorded.counted(&events, &gate, ctx).await;
+                    let (counted, uncounted) = counted.map_err(ExecError::Other)?;
+                    (Some(counted), uncounted)
+                } else {
+                    (None, Vec::new())
+                };
                 facts.push(UpstreamGateFacts {
                     gate: g.id.clone(),
                     released_at: scarab_engine::gate_released_at(&events, &gate).map(|t| t.0),
                     met,
+                    approvals,
+                    uncounted,
                 });
             }
             facts
         }
         None => Vec::new(),
     };
-    let check = match governed {
-        Some((ctx, protection)) => launch_recheck(LaunchFacts {
+    // One lookup of the groups for every gate.
+    let rules = match governed {
+        Some((_, p)) if asks_members => {
+            let approvals: Vec<String> = gates
+                .iter()
+                .flat_map(|g| g.approvals.iter().flatten().cloned())
+                .collect();
+            let rules = approvers.rules(org, p, &approvals).await;
+            Some(rules.map_err(|e| ExecError::Other(format!("the approver groups: {e}")))?)
+        }
+        Some((_, p)) => Some(approvers.entries(p).await),
+        None => None,
+    };
+    let check = match governed.zip(rules.as_ref()) {
+        Some(((ctx, _), rules)) => launch_recheck(LaunchFacts {
             environment: &ctx.environment,
             git_ref: &ctx.git_ref,
-            protection,
+            protection: rules,
             step: id,
             uses_authority: spec
                 .map(|(ir, s)| scarab_policy::run_create::uses_environment_authority(ir, s)),
@@ -392,14 +426,12 @@ async fn step_admit(
         };
     };
     // A Policy reads approvers by handle, with the ids beside them (ADR-0080).
-    let people = crate::base::people::People::lookup(
-        identities,
-        gates
-            .iter()
-            .filter_map(|g| g.met.as_ref())
-            .flat_map(|(a, _)| a.iter().map(String::as_str)),
-    )
-    .await;
+    // A group shows by its name, with its id.
+    let met_by = gates
+        .iter()
+        .filter_map(|g| g.met.as_ref())
+        .flat_map(|(a, _)| a.iter().map(String::as_str));
+    let people = approvers.people(org, met_by, false).await;
     let input = step_admit_input(tenant, governed, step, spec, &gates, &people, now_ms);
     let match_ctx = scarab_policy::evaluate::MatchContext {
         project: project.to_string(),
@@ -548,7 +580,8 @@ fn step_admit_input(
             Ok(sa::UpstreamApproval {
                 gate: g.gate.clone(),
                 released_at: g.released_at.map(time).transpose()?,
-                approvers: Capped::new(people.handles(&approvers)).ok_or_else(too_many)?,
+                approvers: Capped::new(approvers.iter().map(|a| people.name(a)).collect())
+                    .ok_or_else(too_many)?,
                 approver_ids: Some(Capped::new(people.ids(&approvers)).ok_or_else(too_many)?),
                 required: required.map(u64::from),
             })
@@ -584,8 +617,12 @@ fn step_admit_input(
                 .map_err(|e| e.to_string())?,
             ),
             identities: Some(
-                rc::capped(s.identities.clone(), &what, "cloud identities")
-                    .map_err(|e| e.to_string())?,
+                rc::capped(
+                    s.identities.iter().map(|i| i.name.clone()).collect(),
+                    &what,
+                    "cloud identities",
+                )
+                .map_err(|e| e.to_string())?,
             ),
             forge_token: s.forge_token.map(|t| match t {
                 scarab_pipeline::ForgeToken::Read => rc::ForgeToken::Read,
@@ -655,6 +692,8 @@ impl SecretInjectingExecutor {
             clock: Arc::new(crate::base::clock::SystemClock),
             policies: None,
             identities: None,
+            member_groups: None,
+            forge_teams: None,
             approver_standing: None,
             cloud_identities: None,
             plugins: None,
@@ -724,6 +763,48 @@ impl SecretInjectingExecutor {
         self
     }
 
+    /// Read the members of the groups an Environment's approvers name from
+    /// `groups`, and from `log` that one has left the org since they were
+    /// added. Without it nobody's approval counts through a group.
+    pub fn with_member_groups(
+        mut self,
+        groups: Arc<dyn scarab_identity::MemberGroupStore>,
+        log: Arc<dyn scarab_identity::OrgSecurityEventLog>,
+    ) -> Self {
+        self.member_groups = Some((groups, log));
+        self
+    }
+
+    /// Count approvals given through a forge team by `teams`' copies of who
+    /// is in it. No launch and no release asks the forge. Without it nobody's
+    /// approval counts through a team.
+    pub fn with_forge_teams(
+        mut self,
+        teams: Arc<crate::base::approvers::forge_teams::ForgeTeams>,
+    ) -> Self {
+        self.forge_teams = Some(teams);
+        self
+    }
+
+    /// Who an Environment's approvers are.
+    fn approvers(&self) -> crate::base::approvers::Approvers<'_> {
+        let groups = self.member_groups.as_ref();
+        crate::base::approvers::Approvers {
+            identities: self.identities.as_deref(),
+            groups: groups.map(|(groups, _)| groups.as_ref()),
+            log: groups.map(|(_, log)| log.as_ref()),
+            teams: self.forge_teams.as_deref(),
+        }
+    }
+
+    /// What recorded approvals are judged by.
+    fn recorded_approvals(&self) -> RecordedApprovals<'_> {
+        RecordedApprovals {
+            approvers: self.approvers(),
+            standing: self.approver_standing.as_ref(),
+        }
+    }
+
     /// Consult the `step.admit` Policies at every launch of a Step, in a Run
     /// an Environment governs or not, and record each launch's decision.
     pub fn with_policies(mut self, policies: Arc<dyn scarab_policy::store::PolicyStore>) -> Self {
@@ -770,12 +851,23 @@ impl SecretInjectingExecutor {
         let mut withheld = Vec::new();
         let admitted = match self.admit_now(step).await {
             Ok(admission) => {
+                // A library's identity the org took back or changed is not
+                // renewed (ADR 0099 §7), required or not.
+                let lost =
+                    library_identity::taken_back(self.libraries.as_deref(), &spec.library).await?;
+                withheld.extend(lost.iter().map(|l| library_identity::withheld(l)));
+                let lost = library_identity::names_lost(&spec.library, &lost);
+                let held: Vec<crate::logs::HeldIdentity> = held
+                    .iter()
+                    .filter(|h| !lost.contains(&h.identity.name))
+                    .cloned()
+                    .collect();
                 let ctx = self
                     .db
                     .run_deploy_context(&step.run)
                     .await
                     .map_err(|e| ExecError::Other(e.to_string()))?;
-                let occasion = Occasion::Refresh { held };
+                let occasion = Occasion::Refresh { held: &held };
                 let decisions = crate::exec::cloud_identity::decide_cloud_identities(
                     self.cloud_identities.as_ref(),
                     self.db.as_ref(),
@@ -851,7 +943,7 @@ impl SecretInjectingExecutor {
             self.db.as_ref(),
             governance.as_ref(),
             self.policies.as_deref(),
-            self.identities.as_deref(),
+            self.recorded_approvals(),
             step,
             None,
             self.clock.now().await.0,
@@ -912,7 +1004,7 @@ impl SecretInjectingExecutor {
                     self.db.as_ref(),
                     governance.as_ref(),
                     policies,
-                    self.identities.as_deref(),
+                    self.recorded_approvals(),
                     step,
                     spec,
                     now,
@@ -965,13 +1057,20 @@ impl SecretInjectingExecutor {
         // Approver lists compare as ids, whichever form each was stored in
         // (ADR-0080 §3), as at a launch.
         let identities = self.identities.as_deref();
-        let protection =
-            crate::base::people::canonical_protection(identities, &g.effective_protection()).await;
         let met = (
             crate::base::people::canonical_approver_set(identities, &met.approvers).await,
             met.required,
         );
-        let (counted, uncounted) = self.counted_approvals(gate, &ctx, &events).await?;
+        let (counted, uncounted) = self
+            .recorded_approvals()
+            .counted(&events, &gate.step, &ctx)
+            .await
+            .map_err(ExecError::Other)?;
+        let protection = self
+            .approvers()
+            .rules(&ctx.org, &g.effective_protection(), &counted)
+            .await
+            .map_err(|e| ExecError::Other(format!("the approver groups: {e}")))?;
         let refusal = scarab_policy::environment_rules::release_recheck(
             scarab_policy::environment_rules::ReleaseFacts {
                 environment: &ctx.environment,
@@ -989,46 +1088,6 @@ impl SecretInjectingExecutor {
             return Err(ExecError::Refused(r));
         }
         self.ensure_gate_resolve_allows(gate, &ctx, &events).await
-    }
-
-    /// The approvals of `gate`'s current wait that still count (ids), and
-    /// why each other one does not, naming its approver by handle.
-    async fn counted_approvals(
-        &self,
-        gate: &StepRun,
-        ctx: &scarab_engine::DeployContext,
-        events: &[scarab_engine::EventKind],
-    ) -> Result<(Vec<String>, Vec<String>), ExecError> {
-        let identities = self.identities.as_deref();
-        let mut counted = crate::base::people::canonical_ids(
-            identities,
-            &scarab_engine::gate_approvers(events, &gate.step),
-        )
-        .await;
-        let Some(stores) = &self.approver_standing else {
-            return Ok((counted, Vec::new()));
-        };
-        let standing = crate::base::approval_standing::ApproverStanding {
-            rbac: Some(stores.rbac.as_ref()),
-            identities,
-            owners: &stores.owners,
-            security_events: Some(stores.security_events.as_ref()),
-        };
-        let uncounted = standing
-            .uncounted(events, &gate.step, &ctx.org, &ctx.project, &ctx.environment)
-            .await
-            .map_err(ExecError::Other)?;
-        counted.retain(|a| !uncounted.iter().any(|u| &u.approver == a));
-        let people = crate::base::people::People::lookup(
-            identities,
-            uncounted.iter().map(|u| u.approver.as_str()),
-        )
-        .await;
-        let reasons = uncounted
-            .iter()
-            .map(|u| u.reason(&people.handle(&u.approver), &ctx.org, &ctx.project))
-            .collect();
-        Ok((counted, reasons))
     }
 
     /// Refuse a timer release that a `gate.resolve` Policy denies now
@@ -1151,13 +1210,32 @@ impl Executor for SecretInjectingExecutor {
                 }
             }
         }
+        // A library Step's identity whose choice the org took back or changed
+        // since the Run was created (ADR 0099 §7): a required one refuses the
+        // launch, before an identity's credential is made, and an optional one is not
+        // asked for.
+        let lost = library_identity::taken_back(self.libraries.as_deref(), &spec.library).await?;
+        if let Some(required) = lost.iter().find(|l| !l.optional) {
+            return Err(ExecError::Refused(library_identity::refusal(required)));
+        }
+        withheld.extend(lost.iter().map(|l| library_identity::withheld(l)));
+        let lost_names = library_identity::names_lost(&spec.library, &lost);
+        let names: Vec<String> = spec
+            .identities
+            .iter()
+            .filter(|n| !lost_names.contains(*n))
+            .cloned()
+            .collect();
+        for w in &spec.library.withheld {
+            withheld::warn(step, w);
+        }
         // The cloud identities the Step asks for (ADR-0090), resolved and
         // admitted again at this launch: each admitted one rides the launch
         // copy with the token signed for it, which the ledger layer records
         // and the backend writes; each withheld one is on the Step's
         // withheld list.
         let occasion = Occasion::Launch {
-            names: &spec.identities,
+            names: &names,
             step_env: &spec.env,
             secrets: &spec.secrets,
         };
@@ -1203,6 +1281,17 @@ impl Executor for SecretInjectingExecutor {
                 .any(|a| a.served())
                 .then(crate::exec::cloud_identity::credential_server_token);
             s.admitted_identities = admitted;
+        }
+        // The variable of a library's entry says that the Step has its
+        // identity, so it goes with one this launch gives no credential for.
+        if !spec.library.identities.is_empty() {
+            let s = base.get_or_insert_with(|| spec.clone());
+            let admitted: std::collections::BTreeSet<&str> = s
+                .admitted_identities
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect();
+            library_identity::drop_env(&mut s.env, &spec.library, &lost, &admitted);
         }
         let spec = base.as_ref().unwrap_or(spec);
         // A Step of a Run locked out of its Environment (fork code) gets

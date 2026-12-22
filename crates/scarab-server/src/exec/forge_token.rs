@@ -47,7 +47,7 @@ use scarab_forge::{ForgeConnectionStore, ForgeKind, ForgePort, RepoRef};
 use scarab_pipeline::{ForgeToken, PipelineIr};
 use scarab_policy::library::{LibraryStore, TrustGrant};
 
-use crate::exec::withheld;
+use crate::exec::withheld::{self, NoRegistryCredential};
 
 /// Derive the credential-free clone URL for a repo from its connection
 /// (ADR-0045 §Token delivery: the URL NEVER carries a credential).
@@ -477,6 +477,18 @@ pub struct ForgeCredentialExecutor {
     clock: Arc<dyn scarab_engine::Clock>,
     /// Principals: a recorded approver set compares as ids (ADR-0080 §3).
     identities: Option<Arc<dyn scarab_identity::IdentityStore>>,
+    /// The groups an Environment's approvers may name, and the org security
+    /// log ([`with_member_groups`](Self::with_member_groups)).
+    member_groups: Option<(
+        Arc<dyn scarab_identity::MemberGroupStore>,
+        Arc<dyn scarab_identity::OrgSecurityEventLog>,
+    )>,
+    /// The forge teams approvers may name
+    /// ([`with_forge_teams`](Self::with_forge_teams)).
+    forge_teams: Option<Arc<crate::base::approvers::forge_teams::ForgeTeams>>,
+    /// Where whether an approval still counts is read from
+    /// ([`with_approver_standing`](Self::with_approver_standing)).
+    approver_standing: Option<crate::base::approvers::approval_standing::ApproverStandingStores>,
     /// The log pipeline: its value ledger holds every forge token a unit
     /// was given, by whichever replica minted it; the tokens revoked come
     /// from there (git-bug 2d78464). A launch whose token the ledger does
@@ -506,6 +518,9 @@ impl ForgeCredentialExecutor {
             governance: None,
             clock: Arc::new(crate::base::clock::SystemClock),
             identities: None,
+            member_groups: None,
+            forge_teams: None,
+            approver_standing: None,
             logs,
             placement: None,
         }
@@ -522,6 +537,60 @@ impl ForgeCredentialExecutor {
     pub fn with_identities(mut self, identities: Arc<dyn scarab_identity::IdentityStore>) -> Self {
         self.identities = Some(identities);
         self
+    }
+
+    /// Read the members of the groups an Environment's approvers name from
+    /// `groups`, and from `log` that one has left the org since they were
+    /// added. Without it nobody's approval counts through a group.
+    pub fn with_member_groups(
+        mut self,
+        groups: Arc<dyn scarab_identity::MemberGroupStore>,
+        log: Arc<dyn scarab_identity::OrgSecurityEventLog>,
+    ) -> Self {
+        self.member_groups = Some((groups, log));
+        self
+    }
+
+    /// Count approvals given through a forge team by `teams`' copies of who
+    /// is in it. No launch and no release asks the forge. Without it nobody's
+    /// approval counts through a team.
+    pub fn with_forge_teams(
+        mut self,
+        teams: Arc<crate::base::approvers::forge_teams::ForgeTeams>,
+    ) -> Self {
+        self.forge_teams = Some(teams);
+        self
+    }
+
+    /// Count an approval given through a group only while its approver holds
+    /// Write on the Project (a binding in `rbac`, or one of the `owners`
+    /// entries by id or handle) and has not left the org since. Wire it with
+    /// authentication on.
+    pub fn with_approver_standing(
+        mut self,
+        rbac: Arc<dyn scarab_identity::RbacStore>,
+        owners: Vec<String>,
+        security_events: Arc<dyn scarab_identity::OrgSecurityEventLog>,
+    ) -> Self {
+        self.approver_standing = Some(
+            crate::base::approvers::approval_standing::ApproverStandingStores {
+                rbac,
+                owners,
+                security_events,
+            },
+        );
+        self
+    }
+
+    /// Who an Environment's approvers are.
+    fn approvers(&self) -> crate::base::approvers::Approvers<'_> {
+        let groups = self.member_groups.as_ref();
+        crate::base::approvers::Approvers {
+            identities: self.identities.as_deref(),
+            groups: groups.map(|(groups, _)| groups.as_ref()),
+            log: groups.map(|(_, log)| log.as_ref()),
+            teams: self.forge_teams.as_deref(),
+        }
     }
 
     /// Why a Step whose credential would be the connection's long-lived
@@ -734,6 +803,20 @@ impl ForgeCredentialExecutor {
             .or_else(|| self.libraries.as_ref().map(|(db, _)| db.as_ref()))
     }
 
+    /// Tell `step`, just launched, of the registry credential it did not get.
+    async fn tell_no_registry(
+        &self,
+        step: &StepRun,
+        spec: &StepSpec,
+        no_registry: Option<NoRegistryCredential>,
+    ) {
+        if let Some(none) = no_registry {
+            let now = self.clock.now().await;
+            none.tell_launched(self.run_db(), step, &spec.identities, now)
+                .await;
+        }
+    }
+
     /// Warn, at the first Attempt, that a `forge_token: write` Step of fork
     /// code launches with `read` (the Run page derives the same from the
     /// stored Run). What the Step asked for is in the stored Pipeline: its
@@ -934,8 +1017,9 @@ impl ForgeCredentialExecutor {
     /// admission, resolves the repository's value, then the org's.
     ///
     /// A credential the Step gets none of, or the Environment's it does not
-    /// get, is pushed onto `withheld`; one its stored config already says it
-    /// gets none of is only logged (the Run page derives it).
+    /// get, is pushed onto `withheld`. When it gets none at all, why goes in
+    /// `no_registry`: what the Step is told depends on the cloud identities
+    /// it holds, which the layer below decides.
     async fn step_registry_auth(
         &self,
         step: &StepRun,
@@ -943,6 +1027,7 @@ impl ForgeCredentialExecutor {
         admission: Option<crate::exec::secret_executor::StepAdmission>,
         profiles: &[String],
         withheld: &mut Vec<Withheld>,
+        no_registry: &mut Option<NoRegistryCredential>,
     ) -> Result<scarab_engine::RegistryAuthConfig, ExecError> {
         let mut out = config.clone();
         out.registry_auth_json = None;
@@ -961,26 +1046,23 @@ impl ForgeCredentialExecutor {
         }
         let Some(library) = &config.library else {
             let written_by_repository = self.stored_step_written_by_repository(step).await;
-            if let Some(w) = withheld::stored_registry_credential(config, written_by_repository) {
-                withheld::warn(step, &w);
-            }
+            *no_registry = Some(NoRegistryCredential::stored(written_by_repository));
             return Ok(out);
         };
         let trusted = self
             .library_still_trusted(&config.owner, library, TrustGrant::RegistryCredential)
             .await?;
         if trusted != Some(true) {
-            withheld.push(withheld::registry(
+            *no_registry = Some(NoRegistryCredential::at_launch(
                 WithheldCause::NotTrusted,
                 match trusted {
                     Some(_) => {
                         "the org no longer trusts this step's library with the registry \
-                         credential, so it gets none; a push from it fails at the registry"
+                         credential, so it gets none"
                     }
                     None => {
                         "this server cannot check that the org trusts this step's library with \
-                         the registry credential, so it gets none; a push from it fails at the \
-                         registry"
+                         the registry credential, so it gets none"
                     }
                 },
             ));
@@ -1065,11 +1147,11 @@ impl ForgeCredentialExecutor {
             } else {
                 ""
             };
-            withheld.push(withheld::registry(
+            *no_registry = Some(NoRegistryCredential::at_launch(
                 WithheldCause::NotSet,
                 format!(
                     "no `REGISTRY_AUTH` is set for {set_for}{forge}, so the step runs without a \
-                     registry credential; a push from it fails at the registry"
+                     registry credential"
                 ),
             ));
         }
@@ -1281,7 +1363,10 @@ impl Executor for ForgeCredentialExecutor {
                         db.as_ref(),
                         governance.as_ref(),
                         None,
-                        self.identities.as_deref(),
+                        crate::base::approvers::approval_standing::RecordedApprovals {
+                            approvers: self.approvers(),
+                            standing: self.approver_standing.as_ref(),
+                        },
                         step,
                         // The grants are re-checked by SecretInjecting, which
                         // every launch passes through after this one.
@@ -1308,6 +1393,7 @@ impl Executor for ForgeCredentialExecutor {
             // What this launch gives the Step less of than its Pipeline
             // declares, recorded before the Step launches.
             let mut withheld = Vec::new();
+            let mut no_registry = None;
             let with_registry;
             let spec = if spec.registry_auth.is_some() || spec.sandbox.is_some() {
                 let mut enriched = spec.clone();
@@ -1319,6 +1405,7 @@ impl Executor for ForgeCredentialExecutor {
                             admission,
                             &spec.placement_profiles,
                             &mut withheld,
+                            &mut no_registry,
                         )
                         .await?,
                     );
@@ -1339,9 +1426,19 @@ impl Executor for ForgeCredentialExecutor {
             } else {
                 spec
             };
+            // Which of its cloud identities a Step holds is decided by the
+            // layer below, so a Step that has some is told of its registry
+            // credential once it has launched, and any other one now.
+            if spec.identities.is_empty() {
+                if let Some(none) = no_registry.take() {
+                    none.tell(step, &mut withheld);
+                }
+            }
             let Some(config) = &spec.forge_token else {
                 withheld::record(self.run_db(), step, withheld, self.clock.now().await).await;
-                return self.inner.launch(step, spec).await;
+                let launched = self.inner.launch(step, spec).await?;
+                self.tell_no_registry(step, spec, no_registry).await;
+                return Ok(launched);
             };
             self.warn_write_downgraded(step, spec).await;
             let repo = RepoRef {
@@ -1446,6 +1543,7 @@ impl Executor for ForgeCredentialExecutor {
                     return Err(e);
                 }
             };
+            self.tell_no_registry(step, spec, no_registry).await;
             let (Some(c), Some(unit)) = (&credential, crate::logs::step_unit(step)) else {
                 return Ok(launched);
             };

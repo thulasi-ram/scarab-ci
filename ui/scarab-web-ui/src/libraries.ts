@@ -262,16 +262,16 @@ export function carriedGrantBox(grant: string): { label: string; help: string } 
   };
 }
 
-/** What the install sends as `carry_grants`: every grant the fetch says
- *  the version gets from its source's trust, once each one is ticked.
- *  `null` while one is not, so Install stays off. An empty list when the
- *  source holds no grant. */
-export function carryGrants<G extends string>(carried: readonly G[], ticked: ReadonlySet<string>): G[] | null {
-  return carried.every((g) => ticked.has(g)) ? [...carried] : null;
-}
-
-/** What stopping trust with `grant` does, as the confirm dialog says it. */
-export function untrustEffect(grant: string | undefined): string {
+/** What stopping trust with `grant` does, as the confirm dialog says it.
+ *  `entry` is the grant's entry in the library's permissions list, when it
+ *  has a list: an optional one refuses nothing, and a required one does. */
+export function untrustEffect(grant: string | undefined, entry?: { optional: boolean }): string {
+  if (entry?.optional) {
+    return `From now on a Step from this source runs without ${grantLabel(grant)}, in new Runs and at each launch of a Run created before.`;
+  }
+  if (entry) {
+    return `Runs created from now on that use this library are refused, because it requires ${grantLabel(grant)}. A Step launched from now on does not get it, in Runs created before too.`;
+  }
   if (grant === "registry_credential") {
     return "From now on a Step from this source with registry_auth gets no registry credential, in new Runs and at each launch of a Run created before.";
   }
@@ -606,9 +606,10 @@ export function reviewAction(f: Fetched & { content_unchanged: boolean; current?
   return sameRef && cur.resolved_commit === f.resolved_commit ? "installed" : "move";
 }
 
-/** The review page's install button for each {@link ReviewAction}. */
-export function reviewActionLabel(a: ReviewAction): string {
-  return a === "install" ? "Install" : a === "move" ? "Move to this commit" : "Upgrade";
+/** The review page's install button for each {@link ReviewAction}. A first
+ *  install of a library with a permissions list also allows it. */
+export function reviewActionLabel(a: ReviewAction, allows = false): string {
+  return a === "install" ? (allows ? "Allow and install" : "Install") : a === "move" ? "Move to this commit" : "Upgrade";
 }
 
 /** Whether the ref asked for in the review page's URL is not the one the

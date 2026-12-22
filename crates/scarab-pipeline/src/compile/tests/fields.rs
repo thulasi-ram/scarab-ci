@@ -117,17 +117,19 @@ fn bad_secret_entries_are_refused() {
 
 /// ADR-0090: a Step asks for cloud identities by name, with or without an
 /// Environment. Each name follows the identity name rule and is listed
-/// once, a Step asks for at most 8, a gate for none, and a library Step
-/// never names one (the invoke Step may not either).
+/// once, a Step asks for at most 8, a gate for none, and none has an `if`. A
+/// library Step names an entry of its library's list (`permissions.rs`), so
+/// one in a library with no list is refused; the invoke Step may name none.
 #[test]
 fn identities_are_names_on_a_pipeline_step() {
     let ir = compile("steps:\n  - { id: s, image: busybox, identities: [deploy-aws, sccache] }\n");
-    assert_eq!(ir.steps[0].identities, vec!["deploy-aws", "sccache"]);
+    assert_eq!(ir.steps[0].identity_names(), ["deploy-aws", "sccache"]);
     compile("environment: prod\nsteps:\n  - { id: s, image: busybox, identities: [deploy-aws] }\n");
     for (list, expect) in [
         ("[Deploy]", "must be 1-63 characters"),
         ("[\"-a\"]", "must be 1-63 characters"),
         ("[a, a]", "`a` is listed more than once"),
+        ("[{ name: a, if: \"${{ inputs.p }}\" }]", "has an `if`"),
         ("[a, b, c, d, e, f, g, h, i]", "at most 8"),
     ] {
         let e = errors(&format!(
@@ -150,7 +152,8 @@ fn identities_are_names_on_a_pipeline_step() {
     );
     assert!(
         e.iter()
-            .any(|d| d.starts_with("step `deploy/up`: `identities` is written in library")),
+            .any(|d| d.contains("step `up`: `identities` in a library")
+                && d.contains("no `permissions:`")),
         "{e:?}"
     );
     let e = super::errors_with(

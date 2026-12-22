@@ -35,7 +35,7 @@ test("an admin lands on their org's settings", async ({ page }) => {
 // lists its own sections and none of the other's.
 for (const [start, heading, count] of [
   ["/settings/profile", "Account settings", 5],
-  ["/orgs/acme/settings/connections", "Organization settings", 11],
+  ["/orgs/acme/settings/connections", "Organization settings", 12],
 ] as const) {
   test(`${heading} lists only its own sections, each at its own URL`, async ({ page }) => {
     const errors = collectErrors(page);
@@ -302,7 +302,8 @@ test("an environment is managed on one page, and its old addresses redirect ther
     "customer-facing, eu-west-1 + us-east-1",
   );
   await expect(manage.getByRole("textbox", { name: "Display name", exact: true })).toHaveValue("Production");
-  await expect(manage.getByRole("textbox", { name: "Approvers", exact: true })).toHaveValue("ops-lead");
+  await expect(manage.getByRole("list", { name: "Approvers" })).toContainText("ops-lead");
+  await expect(manage.getByRole("heading", { name: "1 person can approve now" })).toBeVisible();
   await expect(manage.getByRole("checkbox", { name: /every project in acme/i })).toBeChecked();
   await expect(manage.getByRole("heading", { name: /Projects that may use Production/ })).toBeVisible();
   await expect(manage.getByRole("list", { name: "Project overlays and grants" })).toBeVisible();
@@ -391,7 +392,9 @@ test("a wait timer with no approvers is disabled and its environment warns", asy
   await expect(manage.getByText(/Needs approvers: the timer waits on the approval gate/)).toBeVisible();
   await expect(manage.getByRole("textbox", { name: "Required approvals" })).toBeDisabled();
   // An approver turns both on.
-  await manage.getByRole("textbox", { name: "Approvers", exact: true }).fill("ops-lead");
+  await manage.getByRole("textbox", { name: "Find a person or a group" }).fill("m.diaz");
+  await manage.getByRole("button", { name: /Morgan Diaz/ }).click();
+  await expect(manage.getByRole("list", { name: "Approvers" })).toContainText("m.diaz");
   await expect(wait).toBeEnabled();
   await expect(manage.getByRole("textbox", { name: "Required approvals" })).toBeEnabled();
   expect(errors).toEqual([]);
@@ -584,7 +587,73 @@ test("an upgrade whose source holds trust grants asks to confirm each one", asyn
   expect(errors).toEqual([]);
 });
 
-test("a library's manage page holds its version, trust, yank and remove", async ({ page }) => {
+// The upgrade page of a library with a permissions list, then its own page.
+// Kills: an upgrade that can be installed with a new secret unread; a page
+// that forgets the ticks when the install is refused; an identity chosen on
+// the review that the library's page does not show; a count of the boxes left
+// that stays at the first one shown.
+test("an upgrade shows what is new, changed and gone, and gives what is ticked and chosen", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto(
+    "/orgs/acme/settings/libraries/review?source=github.com%2Facme%2Fscarab-libs%2F%2Fdeploy-helm.yaml&ref=v1.4.0&perms=listed&refuse=once",
+  );
+  const rows = page.getByRole("table", { name: "Permissions", exact: true }).getByRole("row");
+  await expect(rows.filter({ hasText: "helm_repo_token" })).toContainText("new");
+  const identities = page.locator(".panel", { has: page.locator(".panel-h", { hasText: "Cloud identities" }) });
+  await expect(identities).toContainText("The `helm` step's image is another one.");
+  await expect(page.getByText("This version no longer asks for registry credential")).toBeVisible();
+  await expect(page.getByText("Also installed as lib:old-helm")).toBeVisible();
+
+  const upgrade = page.getByRole("button", { name: "Upgrade", exact: true });
+  await expect(upgrade).toBeDisabled();
+  await expect(page.getByText("Tick the 3 boxes left above to install it.")).toBeVisible();
+  await page.getByText("Let it read helm_repo_token").click();
+  await page.getByText("Keep deploy-aws for this version").click();
+  await expect(upgrade).toBeDisabled();
+  await expect(page.getByText("Tick the box left above to install it.")).toBeVisible();
+  await page.getByText("Give this version the registry credential").click();
+  await expect(upgrade).toBeEnabled();
+  await identities.getByRole("combobox", { name: /Identity for charts/ }).click();
+  await page.getByRole("option", { name: /^vault-read/ }).click();
+  await expect(identities).toContainText("Any Pipeline in Project scarab can use vault-read too.");
+
+  // A refusal, or a cancelled passkey, keeps every tick and choice.
+  await upgrade.click();
+  await expect(page.getByText("the source holds more now")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Fetch again" })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Let it read helm_repo_token" })).toBeChecked();
+  await expect(identities).toContainText("vault-read");
+  await upgrade.click();
+  await expect(page).toHaveURL(/\/orgs\/acme\/settings\/libraries\/b72d4f1e06\/manage$/);
+  // The replaced version is offered for a yank.
+  await page.getByRole("button", { name: "Yank the replaced version" }).click();
+  await expect(page.getByRole("dialog")).toContainText("5d1e0c7a9b3f");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Leave it" }).click();
+  await expect(page.getByRole("button", { name: "Yank the replaced version" })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("a library's page gives and takes back a credential and a cloud identity", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/libraries/b72d4f1e06/manage?perms=listed");
+  await page.getByRole("button", { name: "Allow forge credentials" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Allow", exact: true }).click();
+  await expect(page.getByText(/is allowed forge credentials\./)).toBeVisible();
+  await page.getByRole("button", { name: "Choose the identity for charts" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "Choose", exact: true })).toBeDisabled();
+  await dialog.getByRole("combobox", { name: /Identity for charts/ }).click();
+  await page.getByRole("option", { name: /^vault-read/ }).click();
+  await dialog.getByRole("button", { name: "Choose", exact: true }).click();
+  await expect(page.getByText(/gets vault-read for charts\./)).toBeVisible();
+  await page.getByRole("button", { name: "Clear the identity for charts" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Choose the identity for charts" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a library's manage page holds its version, permissions, yank and remove", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/libraries");
   await page.getByRole("link", { name: "lib:acme::scarab-libs::http-probe" }).click();
@@ -593,12 +662,9 @@ test("a library's manage page holds its version, trust, yank and remove", async 
   await expect(nav.getByRole("link", { name: "Libraries", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Libraries\s*lib:acme::scarab-libs::http-probe$/);
   await expect(page.getByText("untrusted source", { exact: true })).toBeVisible();
-  // One trust panel per grant, each with its own Trust source button.
-  await expect(page.getByRole("button", { name: "Trust source" })).toHaveCount(3);
-  for (const grant of ["Forge credentials", "Build sandbox", "Registry credential"]) {
-    const panel = page.locator(".panel", { has: page.locator(".panel-h", { hasText: grant }) });
-    await expect(panel.getByRole("button", { name: "Trust source" })).toBeVisible();
-  }
+  // Its Steps ask for nothing, so there is nothing to allow.
+  await expect(page.getByText("No secret and no credential.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Allow/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Yank this version" })).toBeVisible();
   // Fetched pinned to a commit: the commit alone, no ref.
   await expect(page.getByRole("button", { name: "Copy commit 8c2f4e1a9d7b3c5e0f6a2b8d4c1e7f9a3b5d2c6e" })).toHaveText("8c2f4e1");

@@ -1,6 +1,7 @@
 mod api;
 mod build_library;
 mod ecr_push_docs;
+mod permissions;
 mod redteam_install_r1;
 mod redteam_install_r2;
 mod redteam_render_r1;

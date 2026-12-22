@@ -88,6 +88,7 @@ asks for. An install names, by entry:
 - the grants the source holds now (`carry_grants`, as today) and the ones it adds (`allow`);
 - the identity **name** for every entry of `cloud_identities`, such as `ecr-push`, or none. A required
   entry can be left without one too: Runs that need it are refused until someone chooses;
+- the identity each entry had when the page was read (`shown_cloud_identities`);
 - the entries that are new or changed since the installed version (`accept`).
 
 All of it is checked again under the lock an install holds on the source, and a refusal names the entry
@@ -98,7 +99,10 @@ On an upgrade the page marks what is **new**, what **changed** and what is gone.
 - another Step uses it, or it became required;
 - a Step that uses it now builds a Dockerfile;
 - the image of a Step that uses it is another one;
-- a Step that uses it reads a value from outside in a `SCARAB_*` variable it did not have.
+- a Step that uses it reads a value from outside in a `SCARAB_*` variable it did not have, or another
+  value in one it had;
+- a Step that asked for it only when an input is `true` always asks, or reads another input;
+- a Step that read the secret as a file has it in an environment variable too.
 
 `accept` does not depend on `permissions:`. An upgrade to a version that asks for more than the
 installed one is refused without it, also when the new version drops its list. A first install of a
@@ -191,7 +195,8 @@ the permissions this source holds."
 
 A library Step with an identity follows the rule for the other credentials: its image and command are
 written out in full, a value from outside reaches it only through `SCARAB_*` variables, and it has no
-`cache:`. It may not have `services:` either, as a Step with `registry_auth` may not.
+`cache:`. It may not have `services:` either, as a Step with `registry_auth` may not. A `string` input
+that reaches it needs a `validate:` rule. All of this holds whether or not the org chose an identity.
 
 A Step with `security.sandbox` may use an entry of `cloud_identities` under the rules a secret has
 there (ADR 0018, amendment of 2026-12-23): never beside `registry_auth`, and not in a build made
@@ -223,9 +228,12 @@ login itself.
   server before that refuses to compile a Pipeline that invokes one: by version, with `requires:`, which
   the check demands. A Run compiled with one carries IR version 10. If an older server launches a Step
   of it, that Step **fails at once**, with a message about the version, and is not retried by itself.
+  An older server does not check the version when it renews the identity of a running Step, so take a
+  choice back only once every server runs 0.26.0, or cancel the Runs that hold it. From 0.26.0 a server
+  renews nothing for a Run whose IR version it does not know.
 - Rolling back: put the libraries with a list back to an earlier version first, then run the
   migration's revert script. It drops the identity choices. Grants written by an install stay.
-- Postgres: no query is added for a Run that uses no listed identity. The plan has the counts.
+- Postgres: no query is added for a Run that invokes no library with a list. The plan has the counts.
 
 ## Alternatives considered
 

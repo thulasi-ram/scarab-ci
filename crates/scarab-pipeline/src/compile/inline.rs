@@ -14,6 +14,7 @@ use crate::compile::limits::{
     MAX_SOURCE_BYTES,
 };
 use crate::compile::matrix::{matrix_skip_when_needed, needs_on_no_steps, resolve_matrix_inputs};
+use crate::compile::permissions;
 use crate::ir::moved_gate_keys;
 use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
 use crate::params::{ParamSpec, ParamType};
@@ -324,6 +325,7 @@ fn inline_level(
                 "environment_approval_gate",
                 step.environment_approval_gate.is_some(),
             ),
+            ("library_requests", !step.library_requests.is_empty()),
         ] {
             if set {
                 let place = match stack.last() {
@@ -467,10 +469,20 @@ fn inline_level(
             }
         }
         // Where the library comes from, and how messages name it: a file by
-        // its path, an installed library by `lib:<name>`.
-        let (src, kind, name, source, label) = match &target {
+        // its path, an installed library by `lib:<name>`. `chosen` is what
+        // the org chose for its cloud identities: nothing for a file, whose
+        // source is the repository.
+        let no_choices = BTreeMap::new();
+        let (src, kind, name, source, label, chosen) = match &target {
             InvokeTarget::File(key) => match libs.files.get(key) {
-                Some(src) => (src.as_str(), OriginKind::File, key, None, key.clone()),
+                Some(src) => (
+                    src.as_str(),
+                    OriginKind::File,
+                    key,
+                    None,
+                    key.clone(),
+                    &no_choices,
+                ),
                 None => {
                     diagnostics.push(format!(
                         "step `{}`: no library found at `{key}` (a `file:` library is read from \
@@ -487,6 +499,7 @@ fn inline_level(
                     lib_name,
                     Some(l.source.clone()),
                     written.clone(),
+                    &l.cloud_identities,
                 ),
                 None => {
                     diagnostics.push(format!(
@@ -615,6 +628,13 @@ fn inline_level(
             continue;
         }
 
+        // The library's list against its own Steps (ADR 0099 §2).
+        diagnostics.extend(
+            permissions::check(&lib)
+                .into_iter()
+                .map(|e| format!("step `{}`: library `{label}`: {e}", step.id)),
+        );
+
         // Interface (ADR-0038): validate the caller's `with:` inputs and the
         // library's declared/exposed outputs at compile — explicit over ambient.
         let before_interface = diagnostics.len();
@@ -680,7 +700,7 @@ fn inline_level(
             label: label.clone(),
             installed: kind == OriginKind::Library,
         });
-        let resolved = inline_level(
+        let mut resolved = inline_level(
             &lib.steps,
             libs,
             &Level {
@@ -697,6 +717,11 @@ fn inline_level(
         stack.pop();
         if budget.stopped {
             return out;
+        }
+        // The library's own Steps ask for what its list says; a Step of an
+        // inner library, which has an origin by now, asked through its own.
+        for own in resolved.iter_mut().filter(|s| s.origin.is_empty()) {
+            permissions::resolve_requests(&lib, chosen, own);
         }
         // The fields an invoke step carries apply only to non-gate Steps; with
         // none to receive them they would be dropped, so they are refused.

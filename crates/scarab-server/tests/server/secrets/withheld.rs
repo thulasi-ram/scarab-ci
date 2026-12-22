@@ -694,7 +694,8 @@ async fn a_push_step_says_why_it_gets_no_registry_credential() {
     let detail = s.detail(&run).await;
     let none = reason(&detail, PUSH_STEP, "registry_credential", "not_set");
     assert!(
-        none.contains("no `REGISTRY_AUTH` is set for this repository or its org"),
+        none.contains("no `REGISTRY_AUTH` is set for this repository or its org")
+            && none.ends_with("; a push from it fails at the registry"),
         "{none}"
     );
 
@@ -719,7 +720,10 @@ async fn a_push_step_says_why_it_gets_no_registry_credential() {
     let detail = s.detail(&run).await;
     let why = reason(&detail, PUSH_STEP, "registry_credential", "not_trusted");
     assert!(
-        why.contains("no longer trusts") && why.contains("registry credential"),
+        why.contains("no longer trusts")
+            && why.ends_with(
+                "registry credential, so it gets none; a push from it fails at the registry"
+            ),
         "{why}"
     );
     assert_eq!(

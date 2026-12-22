@@ -44,6 +44,7 @@ import AppearanceSettings from "../components/AppearanceSettings";
 import Connections, { NewOrgConnection, WaitingConnections } from "../components/Connections";
 import { waitingCount } from "../waiting-connections";
 import Members from "../components/Members";
+import Groups from "../components/Groups";
 import OrgEnvironments from "../components/OrgEnvironments";
 import Plugins from "../components/Plugins";
 import Libraries from "../components/Libraries";
@@ -352,6 +353,8 @@ function orgBody(id: string, org: string): JSX.Element {
       return <Connections org={org} />;
     case "members":
       return <Members org={org} />;
+    case "groups":
+      return <Groups org={org} />;
     case "environments":
       return <OrgEnvironments org={org} />;
     case "plugins":

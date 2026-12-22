@@ -42,6 +42,7 @@ fn library_ir(content: &str, with: &str) -> scarab_pipeline::PipelineIr {
                 scarab_pipeline::InstalledLibrary {
                     content: content.to_string(),
                     source: "github.com/scarab-ci/image//build.yaml@test".into(),
+                    cloud_identities: Default::default(),
                 },
             )]),
             ..Default::default()
@@ -260,6 +261,7 @@ fn library_spec_with(
         org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),

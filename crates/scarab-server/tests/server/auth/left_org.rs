@@ -550,6 +550,90 @@ async fn an_approver_who_left_stays_while_removing_them_lowers_the_required_coun
     );
 }
 
+/// Ada is an approver of `prod` by name and the only member of the group
+/// beside her, and two approvals are required. She leaves: she is out of
+/// the group though that empties it, and off the list though one entry is
+/// left, since the group may supply both people. Another org's group is
+/// not touched.
+/// Kills: a group that keeps its last member, and a leaver kept on a list
+/// for a count the group can meet.
+#[tokio::test]
+async fn someone_who_left_is_out_of_the_orgs_groups_also_as_the_last_member() {
+    use scarab_identity::{MemberGroup, MemberGroupStore, SecurityEvent};
+    let (ours, theirs) = (
+        "~g_00000000000000000000000000000001",
+        "~g_00000000000000000000000000000002",
+    );
+    let Some(w) = world(&["ada", ours], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    require_approvals(&w.pg, 2).await;
+    for (org, id) in [("acme", ours), ("globex", theirs)] {
+        let group = MemberGroup {
+            id: id.into(),
+            org: org.into(),
+            name: "deployers".into(),
+            created_by: "bob".into(),
+            created_at: 0,
+            members: vec![],
+        };
+        let created = SecurityEvent {
+            seq: 0,
+            id: format!("created-{org}"),
+            org: Some(org.into()),
+            at: 0,
+            kind: scarab_identity::security_event_kind::MEMBER_GROUP_CREATED.into(),
+            subject: "bob".into(),
+            caller: "test".into(),
+            op: None,
+            target: None,
+            confirmation_id: None,
+            request_id: None,
+            passkey_id: None,
+            session_hash: None,
+            detail: serde_json::json!({}),
+        };
+        w.pg.create_group(&group, &created).await.unwrap();
+        let added = scarab_identity::SecurityEvent {
+            id: format!("added-{id}"),
+            kind: scarab_identity::security_event_kind::MEMBER_GROUP_MEMBER_ADDED.into(),
+            ..created
+        };
+        w.pg.add_group_members(org, id, &["ada".into()], "bob", 0, &added)
+            .await
+            .unwrap();
+    }
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    w.acme_lists(vec![BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+
+    let members = |org: &'static str, id: &'static str| {
+        let pg = w.pg.clone();
+        async move {
+            pg.groups_by_id(org, &[id.to_string()]).await.unwrap()[0]
+                .members
+                .len()
+        }
+    };
+    assert_eq!(members("acme", ours).await, 0);
+    assert_eq!(members("globex", theirs).await, 1);
+    assert_eq!(w.baseline_approvers().await, vec![ours.to_string()]);
+    let mut events = w.events_about("ada").await;
+    events.sort();
+    assert_eq!(
+        events,
+        vec![
+            ("left_org.approver_removed".to_string(), "prod".to_string()),
+            (
+                "left_org.group_member_removed".to_string(),
+                "deployers".to_string()
+            ),
+        ]
+    );
+}
+
 /// On a host with one GitHub org, each sign-in asks GitHub about it. Ada
 /// signs in as a member of acme, holding an imported Member binding on
 /// `web`, one an admin granted on `docs`, and a token. At her next sign-in

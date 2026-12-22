@@ -158,6 +158,10 @@ pub enum DispatchError {
     /// A Step asks for a cloud identity the Run cannot have (ADR-0090).
     #[error("{}", Refusal::CloudIdentity(.0))]
     CloudIdentity(Vec<String>),
+    /// A library of the Run requires a permission it does not have (ADR 0099
+    /// §6).
+    #[error("{}", Refusal::LibraryPermission(.0))]
+    LibraryPermission(Vec<String>),
     /// The Environment's approval-gate rule refuses the Run: a Step uses
     /// its authority with no `manual` gate upstream (ADR-0078 §3), or its
     /// approval gate has a `gate.approve_when` (ADR-0091 §2).
@@ -233,6 +237,7 @@ impl From<DispatchError> for ApiError {
             | DispatchError::Sandbox(_)
             | DispatchError::RegistryCredential(_)
             | DispatchError::CloudIdentity(_)
+            | DispatchError::LibraryPermission(_)
             | DispatchError::ApprovalGate(_)
             | DispatchError::PluginConnection(_)) => ApiError::Denied(refused.to_string()),
             other => ApiError::BadRequest(other.to_string()),
@@ -872,6 +877,9 @@ pub async fn dispatch_run_via(
             DispatchError::RegistryCredential(messages)
         }
         AdmissionRefusal::CloudIdentity { messages } => DispatchError::CloudIdentity(messages),
+        AdmissionRefusal::LibraryPermission { messages } => {
+            DispatchError::LibraryPermission(messages)
+        }
         AdmissionRefusal::ApprovalGate { messages } => DispatchError::ApprovalGate(messages),
         AdmissionRefusal::FileInput { messages } => {
             DispatchError::File(FileRefusal::Invalid(messages.join("; ")))

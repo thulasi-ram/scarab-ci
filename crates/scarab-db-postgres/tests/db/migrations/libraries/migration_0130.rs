@@ -9,6 +9,9 @@ use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_policy::library::{trust_match_key, LibraryStore, TrustGrant, TrustedSource};
 use sqlx::PgPool;
 
+/// 0157's index uses the function 0130 made, so its revert comes first, as
+/// in a rollback, which goes newest first.
+const REVERT_0157: &str = include_str!("../../../../rollback/0157_revert.sql");
 const REVERT: &str = include_str!("../../../../rollback/0130_revert.sql");
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
@@ -144,6 +147,7 @@ async fn the_0130_revert_restores_the_rows_runs_twice_and_0130_runs_again() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
+    sqlx::raw_sql(REVERT_0157).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     seed_spellings(&pool).await;
     db.migrate().await.unwrap();
@@ -154,6 +158,7 @@ async fn the_0130_revert_restores_the_rows_runs_twice_and_0130_runs_again() {
         .unwrap()
         .contains(&("library_trust_case_duplicates", 2)));
 
+    sqlx::raw_sql(REVERT_0157).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT)
         .execute(&pool)
@@ -212,6 +217,7 @@ async fn the_0130_revert_leaves_out_the_twin_of_a_trust_removed_since() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
+    sqlx::raw_sql(REVERT_0157).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     seed_spellings(&pool).await;
     db.migrate().await.unwrap();
@@ -225,6 +231,7 @@ async fn the_0130_revert_leaves_out_the_twin_of_a_trust_removed_since() {
         .unwrap();
     assert!(gone.is_some());
 
+    sqlx::raw_sql(REVERT_0157).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     assert_eq!(
         rows(&pool).await,

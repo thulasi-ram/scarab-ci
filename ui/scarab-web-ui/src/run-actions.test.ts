@@ -69,6 +69,18 @@ describe("a refused run action shows the server's text", () => {
     ]);
   });
 
+  it("approve, refused while a forge team cannot be read", async () => {
+    const message = "GitHub did not answer, so Scarab cannot check who is in `acme/platform`. Nothing was recorded.";
+    net.answer = () =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code: "approver_group_unread", message }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    await expect(approveGate("r1", "approve-prod", "a1")).rejects.toThrow(message);
+  });
+
   it("reject", async () => {
     net.answer = text(409, "the gate is not pending");
     await expect(rejectGate("r1", "approve-prod", "a1", "no")).rejects.toThrow("the gate is not pending");

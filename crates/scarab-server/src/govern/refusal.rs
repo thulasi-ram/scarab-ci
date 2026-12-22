@@ -38,6 +38,9 @@ pub(crate) enum Refusal<'a> {
     RegistryCredential(&'a [String]),
     /// A Step asks for a cloud identity the Run cannot have (ADR-0090).
     CloudIdentity(&'a [String]),
+    /// A library of the Run requires a permission it does not have
+    /// (ADR 0099 §6).
+    LibraryPermission(&'a [String]),
 }
 
 impl fmt::Display for Refusal<'_> {
@@ -97,6 +100,11 @@ impl fmt::Display for Refusal<'_> {
             Refusal::CloudIdentity(messages) => write!(
                 f,
                 "this Run asks for a cloud identity it cannot have: {}",
+                messages.join("; ")
+            ),
+            Refusal::LibraryPermission(messages) => write!(
+                f,
+                "a library of this Run lacks a permission it requires: {}",
                 messages.join("; ")
             ),
         }

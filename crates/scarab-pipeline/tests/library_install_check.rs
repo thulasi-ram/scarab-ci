@@ -79,6 +79,7 @@ steps:
         InstalledLibrary {
             content: "kind: library\nsteps: [{ id: a, image: busybox }]\n".into(),
             source: "github.com/acme/libs//inner.yaml@abc".into(),
+            cloud_identities: Default::default(),
         },
     );
     check_installed_library("acme/outer", lib, &installed).unwrap();

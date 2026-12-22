@@ -18,7 +18,7 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
-## [0.26.0] - 2026-12-22
+## [0.26.0] - 2026-12-23
 
 ### Breaking changes
 
@@ -105,8 +105,8 @@ upgrade:
   - During the roll, a Depot replica that still runs 0.25 stores content without its Org. Other
     Runs upload that content once more, and a Cache saved through that replica is a miss.
   - To roll back to 0.25.0, scale the servers and the Data Depot to zero, back up the database,
-    and run these scripts in `rollback/`, in this order: 0155, 0154, 0153 (`<n>_revert.sql`). Then
-    install 0.25.0, which shares stored content across Orgs again.
+    and run these scripts in `rollback/`, in this order: 0157, 0156, 0155, 0154, 0153
+    (`<n>_revert.sql`). Then install 0.25.0, which shares stored content across Orgs again.
 - **A Cache saved before the upgrade is a miss** until a Run saves it again, unless the Org also
   published all of it as Step outputs. A Run that only restores it, such as a pull request that
   reads `main`'s Cache, does not repair it (git-bug 0543d7c).
@@ -188,6 +188,16 @@ upgrade:
   - On EKS also set the nodes' metadata hop limit to 1: a new Pod can start before the network
     applies its policies. See
     [The node metadata service](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-node-metadata-service).
+- **An upgrade of a library that asks for more must say so** (git-bug a970d55). When the new version
+  uses a secret, the build sandbox, a registry credential or a forge credential the installed one did
+  not, or uses one in another way (another step or image, for example), `POST
+  /v1/orgs/{org}/library-installations` answers 400 until the request names each such entry in the new
+  field `accept`. The fetch answer lists them under `permissions.entries`, and the refusal names them.
+  This holds for libraries with no `permissions:` list too. A first install of such a library, and an
+  upgrade that asks for nothing new, are as before. In the UI, tick the boxes on the review page.
+  Change scripts that upgrade libraries. For a library that lists cloud identities, a script also sends
+  the choices the fetch showed (`shown_cloud_identities`), and gets a 409 when one changed since. See
+  [Upgrading to a version that asks for more](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#upgrading-to-a-version-that-asks-for-more).
 
 ### Security
 
@@ -272,11 +282,52 @@ upgrade:
   `secrets:`, are still refused. A build step that is given a secret fails before its Pod is
   created when `scarab.build.processSandbox` is `"off"`. A fork pull request's build gets none. No
   new grant is needed: a source the org already trusts for the build sandbox can add `secrets:` in
-  an upgrade, and the upgrade's diff shows it. Scarab's own build library reads no secret. Set
+  an upgrade, and the review page shows each as new. Scarab's own build library reads no secret. Set
   `requires: { scarab: ">=0.26.0" }` in a library that does, and install it only after every server
   replica runs this version. See
   [Secrets in a build step](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#secrets-in-a-build-step)
   (git-bug 3cd6b6d).
+- **An Environment's approvers can name a group of people.** Org admins keep groups under
+  **Settings › Groups**; one member's approval counts for the group, and **Required approvals**
+  counts different people. A group gives nobody a role: a member still needs Write on the Project.
+  An empty group holds the gate; it never opens it to everyone. Taking someone out of a group, or
+  out of the org, also stops the approvals they gave from counting for Steps that have not started.
+  The Environment's page now shows everyone who can approve, and how they count, before you save.
+  - Create groups after every server replica runs this version. Until then, and after a rollback,
+    an older replica does not check at a launch or a wait timer's release that the approver is
+    still in the group, does not take a person who leaves the org out of a group, and refuses to
+    save an Environment that names one. Look through the groups once the rollout is done.
+  - After a rollback, gates that need a group hold until an admin lists people.
+
+  See [Groups](https://thulasi-ram.github.io/scarab-ci/usage/groups/) (git-bug 7637936).
+- **A GitHub or Forgejo team can be an approver too.** Find it on the Environment's page and add it.
+  The forge decides who is in the team: each approval asks it, unless Scarab read the team less than a
+  minute ago. While the forge does not answer, nobody can approve through the team, and the refusal
+  says why; people and Scarab groups on the list still can. A deploy that was approved starts as long
+  as Scarab read the team in the last hour. Teams need sign-in through that forge. On GitHub the App
+  needs the Organization permission **Members: read**. On Forgejo the connection's token needs the
+  scope `read:organization`, and its owner must be a site admin, an owner of the organization or a
+  member of the team.
+
+  See [Forge teams](https://thulasi-ram.github.io/scarab-ci/usage/groups/#forge-teams) (git-bug 7637936).
+- **A library can list the permissions it asks for, cloud identities among them.** `permissions:` in a
+  library file names its secrets, the build sandbox, the registry credential, the forge credentials
+  and its cloud identities, each with a reason. The review page shows the list, marks what is new or
+  changed on an upgrade, and gives all of it with one passkey. An org admin chooses the cloud identity
+  for each entry there or on the library's page; no Pipeline mentions it. So a build library can push
+  to ECR with a role of its own, looked up per Project and Environment. A Run that lacks a required
+  entry is refused when it is created, with the reason and who can fix it.
+  - **Install a library with a `permissions:` list only once every server runs this version.** An
+    older server refuses each Pipeline that invokes one, and a step of it that an older server
+    launches fails at once.
+  - Take an identity choice back only when every server runs this version, or cancel the Runs that
+    hold it: an older server goes on renewing the identity of a step that runs.
+  - Before a rollback, put each library with a list back to an earlier version, then run
+    `0157_revert.sql`, which drops the identity choices. Grants given by an install stay.
+  - Scarab's own clone and build libraries have no list yet and work as before.
+
+  See [Permissions](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#permissions)
+  (git-bug a970d55).
 
 ### Enhancement
 

@@ -55,9 +55,11 @@ import {
   listedOverlayTag,
   rulesSummary,
   rulesToForm,
+  splitList,
   tightenable,
   toProtectionBody,
 } from "../environment-overlays";
+import { cannotBeMet, knownApprovers, resolveEntries } from "../approvers";
 import {
   approversCell,
   deploySentence,
@@ -102,11 +104,10 @@ import BusyButton, { useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
 import SearchSelect, { type SelectOption } from "../components/SearchSelect";
-import PrincipalSearch from "../components/PrincipalSearch";
+import { ApproverEntries, useApproverGroups, whoCanApprove } from "../components/ApproverRule";
 import Modal, { ModalMessage, ModalSection } from "../components/Modal";
 import ConfirmDestructive from "../components/ConfirmDestructive";
 import { Checkbox, Field, Input, Select } from "../components/Field";
-import { addToList } from "../identities";
 import SecretKeyList from "../components/SecretKeyList";
 import CloudIdentities from "../components/CloudIdentities";
 import RepoSettings from "../components/RepoSettings";
@@ -977,6 +978,7 @@ function EnvRow(props: {
 }) {
   const [removing, setRemoving] = createSignal(false);
   const detailId = () => `envt-detail-${props.env.name}`;
+  const approvers = () => approversCell(props.env);
   const wait = () => waitCell(props.env.effective);
   const chip = () => repoChip(props.env);
   const onKey = (e: KeyboardEvent) => {
@@ -1012,7 +1014,13 @@ function EnvRow(props: {
             {shownName(props.env)}
           </span>
         </td>
-        <td>{approversCell(props.env)}</td>
+        <td title={approvers().problem}>
+          <Show when={approvers().problem} fallback={approvers().text}>
+            <span class="envt-repo warn">
+              <Icon icon="alert-triangle" size={13} /> {approvers().text}
+            </span>
+          </Show>
+        </td>
         <td class="envt-mono">{refsCell(props.env.effective.allowed_ref_layers)}</td>
         <td title={wait().title}>{wait().text}</td>
         <td>
@@ -1204,6 +1212,14 @@ function EnvDialog(props: {
   };
 
   const pickedEnv = () => (envs() ?? []).find((e) => e.name === picked());
+  const groups = useApproverGroups(() => props.org);
+  const entries = createMemo(() =>
+    resolveEntries(
+      splitList(approvers()),
+      knownApprovers(pickedEnv()?.effective.approvers ?? [], pickedEnv()?.approver_details),
+      groups.named(),
+    ),
+  );
   const waitError = () => (picked() ? (built().error ?? null) : null);
   // The footer's "after saving" line: the two layers a deploy must pass, as
   // stored. The effective rules are the server's to compute, not merged here.
@@ -1281,17 +1297,26 @@ function EnvDialog(props: {
         </Show>
       </ModalSection>
       <ModalSection n={2} title="Approvers">
-        <Field label="Extra approvers" help="Required in addition to the baseline's approvers. User ids, comma-separated.">
-          <Input mono value={approvers()} onValue={setApprovers} placeholder="none" />
-        </Field>
-        {/* Approvers match a user id exactly and must name someone who
-            exists, so offer the search rather than leave people to guess
-            `github:alice` vs `alice`. */}
-        <PrincipalSearch
+        <p class="fieldnote">
+          Each of these must approve, one person for a group, in addition to the org baseline.
+        </p>
+        <ApproverEntries
           org={props.org}
-          placeholder="Add an approver: find a user"
-          onPick={(id) => setApprovers(addToList(approvers(), id))}
+          entries={entries()}
+          groups={groups}
+          none={`${props.repo} adds no approver of its own.`}
+          onRefs={(refs) => setApprovers(refs.join(", "))}
         />
+        <Show when={entries().length > 0}>
+          <p class="dlg-ctx">{whoCanApprove(entries())}</p>
+        </Show>
+        <Show when={cannotBeMet(null, entries())}>
+          {(why) => (
+            <p class="tok-warn env-warn" role="status">
+              <Icon icon="alert-triangle" size={14} /> {why()}
+            </p>
+          )}
+        </Show>
       </ModalSection>
       <ModalSection n={3} title="Refs and timing">
         <Field

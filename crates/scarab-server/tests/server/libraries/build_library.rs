@@ -460,6 +460,7 @@ fn build_spec() -> StepSpec {
         org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
@@ -1353,6 +1354,7 @@ fn compiled(yaml: &str) -> scarab_pipeline::PipelineIr {
                 scarab_pipeline::InstalledLibrary {
                     content: BUILD.into(),
                     source: BUILD_SOURCE.into(),
+                    cloud_identities: Default::default(),
                 },
             )]),
             ..Default::default()

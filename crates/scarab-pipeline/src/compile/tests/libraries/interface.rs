@@ -1,6 +1,8 @@
 //! Library interfaces and typed parameters.
 
-use super::{compile, compile_with, errors, errors_with, installed, launch, libs, parse_error};
+use crate::compile::tests::{
+    compile, compile_with, errors, errors_with, installed, launch, libs, parse_error,
+};
 use crate::compile::{check_installed_library, compile_yaml};
 use crate::diagnostic::PipelineError;
 use crate::ir::{PipelineIr, IR_VERSION_FILE_PARAMS, IR_VERSION_MATRIX_LISTS};

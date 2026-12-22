@@ -48,6 +48,16 @@ export async function listCloudIdentities(org: string, project?: string): Promis
   return data;
 }
 
+/** The org's identities for a picker: none on a server that keeps none, and
+ *  why when they could not be read. */
+export async function identitiesToPick(org: string): Promise<{ list: CloudIdentity[]; failure?: string }> {
+  try {
+    return { list: (await listCloudIdentities(org)) ?? [] };
+  } catch (e) {
+    return { list: [], failure: e instanceof Error ? e.message : "the request failed" };
+  }
+}
+
 /** The plugins a certificate identity at `scope` can name
  *  (`GET …/cloud-identities/plugins`). Whoever may write an identity at
  *  `scope` may read them: a repository's admin for its Project. */

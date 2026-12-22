@@ -122,6 +122,7 @@ async fn create_read_replace_and_delete_round_trip() {
                     "replace_waiting_runs": "allow"
                 }
             },
+            "approver_details": [],
             "eligibility": { "all_projects": false, "projects": [] },
             "created_at": CLOCK_START_MS,
             "updated_at": CLOCK_START_MS,

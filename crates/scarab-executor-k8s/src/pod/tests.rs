@@ -82,6 +82,7 @@ fn admitted_grants_are_applied_as_exceptions() {
         org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: Default::default(),
         services: vec![],
@@ -842,6 +843,11 @@ fn a_sandbox_with_a_grant_is_refused_at_launch() {
     assert_eq!(sandbox_is_launchable(&with_secret), Ok(()));
     let mut beside_registry = with_secret.clone();
     beside_registry.registry_auth = Some(Default::default());
+    assert!(sandbox_is_launchable(&beside_registry)
+        .unwrap_err()
+        .contains("registry_auth"));
+    beside_registry.secrets.clear();
+    beside_registry.identities = vec!["ecr-push".into()];
     assert!(sandbox_is_launchable(&beside_registry)
         .unwrap_err()
         .contains("registry_auth"));

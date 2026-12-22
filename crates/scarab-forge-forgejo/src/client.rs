@@ -66,11 +66,42 @@ impl ForgejoForge {
     /// error — never a shorter list — if the runaway ceiling is hit first. A
     /// re-sync deletes the roles of everyone absent from what this returns.
     pub(crate) async fn get_all_pages(&self, path: &str) -> Result<Vec<Value>, ForgeError> {
+        self.get_pages(path, usize::MAX, MAX_HTTP_ATTEMPTS, refused)
+            .await
+    }
+
+    /// The items of a paged list about teams, until there are more than
+    /// `most`. Asked once, with no back-off; a refusal says what the token
+    /// needs ([`team_refused`]).
+    pub(crate) async fn get_team_pages(
+        &self,
+        path: &str,
+        most: usize,
+    ) -> Result<Vec<Value>, ForgeError> {
+        self.get_pages(path, most, 1, team_refused).await
+    }
+
+    /// `GET /teams/{id}`, asked and refused as
+    /// [`get_team_pages`](Self::get_team_pages).
+    pub(crate) async fn get_team(&self, id: u64) -> Result<Value, ForgeError> {
+        let url = self.url(&format!("/teams/{id}"));
+        let resp = self.send_within(|| self.client.get(&url), 1).await?;
+        json_or(resp, team_refused).await
+    }
+
+    async fn get_pages(
+        &self,
+        path: &str,
+        most: usize,
+        attempts: u32,
+        refusal: fn(reqwest::StatusCode, &[u8]) -> ForgeError,
+    ) -> Result<Vec<Value>, ForgeError> {
         let sep = if path.contains('?') { '&' } else { '?' };
         let mut out = Vec::new();
         for page in 1..=MAX_PAGES {
             let url = self.url(&format!("{path}{sep}page={page}&limit={PAGE}"));
-            let body = ok_json(self.send(|| self.client.get(&url)).await?).await?;
+            let resp = self.send_within(|| self.client.get(&url), attempts).await?;
+            let body = json_or(resp, refusal).await?;
             let items = body
                 .as_array()
                 .ok_or_else(|| ForgeError::Api(format!("{path}: expected a list")))?;
@@ -78,6 +109,9 @@ impl ForgejoForge {
                 return Ok(out);
             }
             out.extend(items.iter().cloned());
+            if out.len() > most {
+                return Ok(out);
+            }
         }
         Err(ForgeError::Api(format!(
             "{path}: more than {MAX_PAGES} pages — refusing to treat a truncated list as whole"
@@ -101,6 +135,16 @@ impl ForgejoForge {
         &self,
         build: impl Fn() -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, ForgeError> {
+        self.send_within(build, MAX_HTTP_ATTEMPTS).await
+    }
+
+    /// [`send`](Self::send) with at most `attempts` attempts: 1 for a call
+    /// somebody waits for, which reports a rate limit at once.
+    async fn send_within(
+        &self,
+        build: impl Fn() -> reqwest::RequestBuilder,
+        attempts: u32,
+    ) -> Result<reqwest::Response, ForgeError> {
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -119,7 +163,7 @@ impl ForgejoForge {
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok());
-            if attempt >= MAX_HTTP_ATTEMPTS {
+            if attempt >= attempts {
                 return Err(ForgeError::RateLimited {
                     retry_after_secs: retry_after,
                     detail: format!("429 after {attempt} attempts"),
@@ -236,6 +280,28 @@ pub(crate) fn refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
     )
 }
 
+/// [`refused`] for a request about a team: what is missing, or what the token
+/// lacks, in fixed words too. Forgejo lets a site admin, an owner of the
+/// organization and a member of the team itself read who is in it, and
+/// answers `403` "Must be a team member" to the organization's other members.
+fn team_refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
+    let answer = refused(status, body);
+    match status.as_u16() {
+        404 => ForgeError::NotFound(
+            "Forgejo answered 404: no such team, or the token cannot see it".into(),
+        ),
+        403 if String::from_utf8_lossy(body).contains("Must be a team member") => {
+            ForgeError::Forbidden(
+                "the token's owner must be a site admin, an owner of the organization, or a \
+                 member of the team"
+                    .into(),
+            )
+        }
+        403 => ForgeError::Forbidden("the token needs the scope read:organization".into()),
+        _ => answer,
+    }
+}
+
 /// The error for a request that got no answer (flow audit L30): the
 /// address, the operating system's reason and any TLS detail go to the WARN
 /// log, not into the text that reaches the org page.
@@ -266,10 +332,18 @@ pub(crate) async fn refused_answer(resp: reqwest::Response) -> ForgeError {
 /// Fail non-2xx with its status ([`refused`]); parse JSON otherwise. The body
 /// is read under the cap ([`read_body`]).
 pub(crate) async fn ok_json(resp: reqwest::Response) -> Result<Value, ForgeError> {
+    json_or(resp, refused).await
+}
+
+/// [`ok_json`] whose error for a non-2xx answer is `refusal`'s.
+async fn json_or(
+    resp: reqwest::Response,
+    refusal: fn(reqwest::StatusCode, &[u8]) -> ForgeError,
+) -> Result<Value, ForgeError> {
     let status = resp.status();
     let body = read_body(resp).await?;
     if !status.is_success() {
-        return Err(refused(status, &body));
+        return Err(refusal(status, &body));
     }
     serde_json::from_slice(&body).map_err(not_json)
 }

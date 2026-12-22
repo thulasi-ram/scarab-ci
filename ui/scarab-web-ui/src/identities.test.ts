@@ -4,7 +4,6 @@ import {
   confirmMerge,
   mergedNotice,
   pendingMergeId,
-  addToList,
   canUnlink,
   isLinkOnly,
   linkNotice,
@@ -226,14 +225,6 @@ describe("resyncDiff", () => {
       removed: [{ id: "pcy", handle: "cy", display: "cy", role: "member" }],
     });
     expect(resyncDiff(before, before, "web")).toEqual({ added: [], changed: [], removed: [] });
-  });
-});
-
-describe("addToList", () => {
-  it("appends a picked id once, normalizing separators", () => {
-    expect(addToList("", "github:alice")).toBe("github:alice");
-    expect(addToList("a ,b", "github:alice")).toBe("a, b, github:alice");
-    expect(addToList("github:alice", "github:alice")).toBe("github:alice");
   });
 });
 

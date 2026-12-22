@@ -7,6 +7,7 @@ pub(crate) mod inline;
 pub(crate) mod library;
 pub(crate) mod limits;
 pub(crate) mod matrix;
+pub(crate) mod permissions;
 #[cfg(test)]
 mod tests;
 
@@ -23,8 +24,8 @@ use crate::diagnostic::PipelineError;
 use crate::ir::{
     requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
     IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_INSTANCES,
-    IR_VERSION_MATRIX_LISTS, IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED,
-    IR_VERSION_SKIP_WHEN,
+    IR_VERSION_LIBRARY_PERMISSIONS, IR_VERSION_MATRIX_LISTS, IR_VERSION_PLUGIN_CONNECTIONS,
+    IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
@@ -93,6 +94,10 @@ pub struct InstalledLibrary {
     /// `github.com/acme/scarab-libs//deploy-helm.yaml@<commit>`. Recorded in
     /// each inlined Step's [`origin`](StepSpec::origin).
     pub source: String,
+    /// The cloud identity the org chose for each entry of the library's
+    /// `permissions.cloud_identities` (ADR 0099 §4): entry name to identity
+    /// name. An entry the org chose none for is absent.
+    pub cloud_identities: BTreeMap<String, String>,
 }
 
 /// Everything an `invoke:` may name, pre-fetched by the caller (ADR-0038,
@@ -320,6 +325,13 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
                 .to_string(),
         ]));
     }
+    if authored.permissions.is_some() {
+        return Err(PipelineError::Validation(vec![
+            "only a library sets `permissions` (what it asks the org for); remove it from this \
+             Pipeline: a Step here names its secrets and cloud identities itself"
+                .to_string(),
+        ]));
+    }
 
     // Inline `invoke:` steps first (ADR-0038): the result is a flat step list
     // with no invoke steps, over which matrix expansion and validation run
@@ -487,6 +499,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         ir_version,
         kind: None,
         requires: None,
+        permissions: None,
         name: authored.name,
         triggers: authored.triggers,
         concurrency: authored.concurrency,
@@ -542,6 +555,11 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
             .is_some_and(|g| !g.connections.is_empty())
     }) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_PLUGIN_CONNECTIONS);
+    }
+    // Nor may a server that does not check the org's choices for a library
+    // when its Steps launch (ADR 0099 §7).
+    if ir.steps.iter().any(|s| !s.library_requests.is_empty()) {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_LIBRARY_PERMISSIONS);
     }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
@@ -893,6 +911,7 @@ pub fn unresolved_library_stubs<'a>(
                 InstalledLibrary {
                     content,
                     source: String::new(),
+                    cloud_identities: BTreeMap::new(),
                 },
             )
         })
@@ -1029,6 +1048,7 @@ pub fn check_installed_library(
         InstalledLibrary {
             content: content.to_string(),
             source: String::new(),
+            cloud_identities: BTreeMap::new(),
         },
     );
     match compile_with_libraries(

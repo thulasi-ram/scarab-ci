@@ -13,6 +13,7 @@
 //! name with no OrgEnvironment is refused (ADR-0071 §10).
 
 use async_trait::async_trait;
+use scarab_identity::{names_a_group, MAX_GROUP_MEMBERS};
 
 use crate::glob_match;
 
@@ -571,14 +572,17 @@ impl Default for ApprovalGateRules {
 impl ApprovalGateRules {
     /// Check the settings against the baseline's `approvers`: a count of at
     /// least one and at most the number of approvers, and a non-zero expiry
-    /// and maximum age.
+    /// and maximum age. A list that names a member group may ask for more
+    /// people than it has entries, up to the most its groups may hold.
     pub fn validate(&self, approvers: &[String]) -> Result<(), OrgEnvironmentError> {
         let invalid = |m: String| Err(OrgEnvironmentError::Invalid(m));
         if let Some(n) = self.required_approvals {
             if n == 0 {
                 return invalid("required approvals must be at least 1".into());
             }
-            if n as usize > approvers.len() {
+            let groups = approvers.iter().filter(|a| names_a_group(a)).count();
+            let people = approvers.len() - groups;
+            if n as usize > people + groups * MAX_GROUP_MEMBERS {
                 return invalid(format!(
                     "required approvals is {n}, but the baseline lists {} approver(s)",
                     approvers.len()
@@ -740,6 +744,22 @@ mod tests {
             updated_at: 0,
             updated_by: "amy".into(),
         }
+    }
+
+    /// A count may exceed the number of entries only when a group is one of
+    /// them.
+    #[test]
+    fn a_count_above_the_entries_takes_a_group() {
+        let asks = |n| ApprovalGateRules {
+            required_approvals: Some(n),
+            ..Default::default()
+        };
+        let (people, group) = (["amy".to_string()], ["amy".to_string(), "~g_1".into()]);
+        assert!(asks(1).validate(&people).is_ok());
+        assert!(asks(2).validate(&people).is_err());
+        assert!(asks(3).validate(&group).is_ok());
+        assert!(asks(502).validate(&group).is_err());
+        assert!(asks(0).validate(&group).is_err());
     }
 
     /// An id is the prefix and 24 base32 characters; anything else is

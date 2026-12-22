@@ -214,6 +214,7 @@ fn installed(name: &str, content: &str) -> Libraries {
             InstalledLibrary {
                 content: content.to_string(),
                 source: format!("github.com/acme/libs//x.yaml@{}", "1".repeat(40)),
+                cloud_identities: Default::default(),
             },
         )]),
         plugin_gates: Default::default(),

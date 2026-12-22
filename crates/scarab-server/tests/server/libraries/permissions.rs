@@ -1,0 +1,1000 @@
+//! ADR 0099: what a Run's Steps get of the permissions their library lists,
+//! when the Run is created, when its Step launches and when its identity is
+//! refreshed, and that the policy test answers as Run creation does.
+//!
+//! Real admission, router, launch decorator and scheduler; cloud identities
+//! in a real Postgres (`fresh_pg`; skipped without
+//! `SCARAB_TEST_DATABASE_URL`), the rest in memory.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use scarab_cloud_identity::{
+    CloudIdentity, CloudIdentityForm, CloudIdentityId, CloudIdentityName, CloudIdentityService,
+    CloudIdentityStore,
+};
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::ports::{ExecState, FailureClass, IdentityRefresh};
+use scarab_engine::stores::*;
+use scarab_engine::{Clock, Executor, FailureKind, RunId, Scheduler, StepId, StepRun, StepSpec};
+use scarab_forge::{Event, RepoRef};
+use scarab_policy::library::{
+    content_hash, LibraryIdentityChoice, LibraryStore, LibraryVersion, NewInstallation, Replaces,
+    TrustGrant, TrustedSource,
+};
+use scarab_project::EnvironmentGovernanceStore;
+use scarab_secrets::SecretScope;
+use scarab_server::forge_token::ForgeCredentialExecutor;
+use scarab_server::{
+    build_executor_stack, router, trigger_runs_from_event, AdmissionPorts, AppState, LogService,
+    SecretInjectingExecutor, TriggerOutcome,
+};
+use scarab_testkit::{
+    FakeClock, FakeExecutor, FakeForge, FakeSecrets, InMemoryDb, InMemoryEnvironmentGovernance,
+    InMemoryLibraries, InMemoryObjectStore,
+};
+
+const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
+const FILE: &str = "github.com/acme/libs//image.yaml";
+const VARIABLE: &str = "SCARAB_LIBRARY_IDENTITY_REGISTRY";
+/// How the notice of no registry credential ends for a Step that holds the
+/// cloud identity, and for one that holds none.
+const ASKS_INSTEAD: &str = "; it asks with its cloud identity `ecr-push` instead";
+const PUSH_FAILS: &str = "; a push from it fails at the registry";
+
+/// A library whose `push` Step asks for a cloud identity `registry` and the
+/// registry credential, and whose `clone` Step asks for the forge
+/// credentials. Each of `required` is not optional.
+fn library(required: &[&str]) -> String {
+    let optional = |entry: &str| !required.contains(&entry);
+    format!(
+        r#"
+kind: library
+requires: {{ scarab: ">=0.26.0" }}
+permissions:
+  cloud_identities:
+    - {{ name: registry, reason: Pushes the image, optional: {} }}
+  registry_credential: {{ reason: Pushes the image, optional: {} }}
+  forge_credentials: {{ reason: Reads the repository, optional: {} }}
+interface:
+  inputs:
+    - {{ name: push, type: boolean, required: false, default: true }}
+steps:
+  - {{ id: clone, image: git:1, forge_token: read }}
+  - id: push
+    image: crane:1
+    needs: [clone]
+    registry_auth: ${{{{ inputs.push }}}}
+    identities: [{{ name: registry, if: "${{{{ inputs.push }}}}" }}]
+"#,
+        optional("registry"),
+        optional("registry_credential"),
+        optional("forge_credentials"),
+    )
+}
+
+fn repo() -> RepoRef {
+    RepoRef {
+        owner: "acme".into(),
+        name: "web".into(),
+    }
+}
+
+fn push() -> Event {
+    Event::Push {
+        actor: "octocat".into(),
+        actor_id: String::new(),
+        repo: repo(),
+        r#ref: "refs/heads/main".into(),
+        after: SHA.into(),
+        message: "ship it".into(),
+        before: String::new(),
+        changed_paths: Default::default(),
+    }
+}
+
+fn fork_pr() -> Event {
+    Event::PullRequest {
+        actor: "mallory".into(),
+        actor_id: String::new(),
+        repo: repo(),
+        number: 7,
+        head: SHA.into(),
+        title: "bump".into(),
+        base: "main".into(),
+        head_branch: "feature".into(),
+        fork: true,
+    }
+}
+
+/// A Pipeline that invokes the library as `image`, with `extra` keys on the
+/// Step, and `top` above the Steps.
+fn pipeline(top: &str, extra: &str) -> String {
+    format!(
+        "on:\n  push: {{}}\n  pull_request: {{}}\n{top}steps:\n  - {{ id: image, invoke: \
+         \"lib:image\"{extra} }}\n"
+    )
+}
+
+struct World {
+    db: Arc<InMemoryDb>,
+    pg: Arc<PostgresDb>,
+    libs: Arc<InMemoryLibraries>,
+    clock: Arc<FakeClock>,
+    backend: Arc<FakeExecutor>,
+    logs: Arc<LogService>,
+    governance: Arc<InMemoryEnvironmentGovernance>,
+    _tdb: crate::common::TestDb,
+}
+
+impl World {
+    /// `content` installed in `acme` as `image`, its source trusted with all
+    /// it lists, and `ecr-push` defined at the org. The org has an identity
+    /// named `registry` too, which no choice names. `None` without Postgres.
+    async fn new(content: &str) -> Option<Self> {
+        let (tdb, pg) = crate::common::fresh_pg().await?;
+        for (seed, name) in [(1, "ecr-push"), (2, "registry"), (3, "other")] {
+            let identity = CloudIdentity {
+                id: CloudIdentityId::from_random_bytes([seed; 24]),
+                scope: SecretScope::Org { org: "acme".into() },
+                name: CloudIdentityName::parse(name).unwrap(),
+                service: CloudIdentityService::new(
+                    CloudIdentityForm::Token,
+                    Some("sts.example".into()),
+                    None,
+                    None,
+                )
+                .unwrap(),
+                created_at: 1,
+                updated_at: 1,
+                created_by: "seed".into(),
+            };
+            assert!(pg.insert_cloud_identity(&identity).await.unwrap());
+        }
+        let libs = Arc::new(InMemoryLibraries::new());
+        libs.put_version(&LibraryVersion {
+            org: "acme".into(),
+            content_hash: content_hash(content),
+            content: content.into(),
+            source: format!("{FILE}@{}", "1".repeat(40)),
+            name: "image".into(),
+            fetched_by: "amy".into(),
+            fetched_at: 1,
+            requested_ref: None,
+            resolved_commit: String::new(),
+        })
+        .await
+        .unwrap();
+        libs.install(
+            &NewInstallation {
+                org: "acme".into(),
+                name: "image".into(),
+                content_hash: content_hash(content),
+                installed_by: "amy".into(),
+                installed_at: 1,
+                step_up_ref: None,
+                requested_ref: None,
+                resolved_commit: String::new(),
+            },
+            &Replaces::Nothing,
+        )
+        .await
+        .unwrap();
+        for grant in [TrustGrant::RegistryCredential, TrustGrant::ForgeCredentials] {
+            libs.trust_source(&TrustedSource {
+                org: "acme".into(),
+                source: FILE.into(),
+                grant,
+                trusted_by: "amy".into(),
+                trusted_at: 1,
+                step_up_ref: None,
+            })
+            .await
+            .unwrap();
+        }
+        let db = Arc::new(InMemoryDb::new());
+        let clock = Arc::new(FakeClock::new(1_000));
+        Some(Self {
+            logs: Arc::new(
+                LogService::new(Arc::new(InMemoryObjectStore::new()), db.clone())
+                    .with_clock(clock.clone()),
+            ),
+            db,
+            pg,
+            libs,
+            clock,
+            backend: Arc::new(FakeExecutor::new()),
+            governance: Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
+                "acme",
+                "web",
+                "prod",
+                Default::default(),
+            )),
+            _tdb: tdb,
+        })
+    }
+
+    async fn choose(&self, identity: &str) {
+        self.libs
+            .choose_identity(&LibraryIdentityChoice {
+                org: "acme".into(),
+                source: FILE.into(),
+                request: "registry".into(),
+                identity: identity.into(),
+                chosen_by: "amy".into(),
+                chosen_at: 1,
+                step_up_ref: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn clear(&self) {
+        self.libs
+            .clear_identity("acme", FILE, "registry")
+            .await
+            .unwrap();
+    }
+
+    fn forge(&self, yaml: &str) -> FakeForge {
+        FakeForge::new()
+            .with_file(".scarab/ci.yaml", yaml)
+            .with_commit("refs/heads/main", SHA)
+            .with_commit("refs/heads/feature", SHA)
+    }
+
+    async fn trigger(&self, yaml: &str, event: &Event) -> TriggerOutcome {
+        self.trigger_on(&self.forge(yaml), event).await
+    }
+
+    async fn trigger_on(&self, forge: &FakeForge, event: &Event) -> TriggerOutcome {
+        let placement: scarab_executor_k8s::PlacementConfig = serde_json::from_value(json!({
+            "profiles": [
+                { "name": "ecr-push", "registry_auth_only": true,
+                  "k8s": { "spec": { "tolerations": [
+                      { "key": "push", "operator": "Exists" }
+                  ] } } }
+            ]
+        }))
+        .unwrap();
+        let signer = crate::common::cloud_identity::signer();
+        let mut ports = AdmissionPorts::governance(Some(self.governance.as_ref()))
+            .with_libraries(self.libs.as_ref());
+        ports.cloud_identities = Some(self.pg.as_ref());
+        ports.cloud_identity_signer = Some(signer.as_ref());
+        ports.placement = Some(&placement);
+        trigger_runs_from_event(forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
+            .await
+            .unwrap()
+    }
+
+    /// The one Run `event` creates from `yaml`.
+    async fn run(&self, yaml: &str, event: &Event) -> RunId {
+        let out = self.trigger(yaml, event).await;
+        assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
+        out.runs[0].clone()
+    }
+
+    async fn spec(&self, run: &RunId, step: &str) -> StepSpec {
+        self.db
+            .step_spec(run, &StepId(step.into()))
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("no stored `{step}`"))
+    }
+
+    fn app(&self, yaml: &str) -> axum::Router {
+        router(
+            AppState::new(self.db.clone(), self.clock.clone(), self.logs.clone())
+                .with_forge(Arc::new(self.forge(yaml)))
+                .with_libraries(self.libs.clone())
+                .with_cloud_identities(self.pg.clone())
+                .with_cloud_identity_signer(crate::common::cloud_identity::signer())
+                .with_policies(Arc::new(scarab_testkit::InMemoryPolicies::new())),
+        )
+    }
+
+    async fn call(&self, yaml: &str, req: Request<Body>) -> Value {
+        let resp = self.app(yaml).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert_eq!(status, StatusCode::OK, "{text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// The `(kind, cause)` pairs the Run page lists on `step`.
+    async fn withheld(&self, run: &RunId, step: &str) -> Vec<(String, String)> {
+        let told = self.told(run, step).await;
+        told.into_iter().map(|(k, c, _)| (k, c)).collect()
+    }
+
+    /// The sentence the Run page gives `image/push` for the registry
+    /// credential it has not got.
+    async fn no_registry(&self, run: &RunId) -> String {
+        let told = self.told(run, "image/push").await;
+        let found = told.iter().find(|(k, _, _)| k == "registry_credential");
+        found.unwrap_or_else(|| panic!("{told:?}")).2.clone()
+    }
+
+    /// Each `(kind, cause, reason)` the Run page lists on `step`.
+    async fn told(&self, run: &RunId, step: &str) -> Vec<(String, String, String)> {
+        let req = Request::get(format!("/v1/runs/{}", run.0))
+            .body(Body::empty())
+            .unwrap();
+        let detail = self.call("", req).await;
+        let step = detail["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == step)
+            .unwrap()
+            .clone();
+        step["withheld"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|w| {
+                let text = |k: &str| w[k].as_str().unwrap().to_string();
+                (text("kind"), text("cause"), text("reason"))
+            })
+            .collect()
+    }
+
+    /// The production executor stack over the fake backend. No scope sets
+    /// `REGISTRY_AUTH`.
+    fn executor(&self) -> Arc<dyn Executor> {
+        let secrets = Arc::new(FakeSecrets::new());
+        build_executor_stack(
+            self.backend.clone(),
+            self.logs.clone(),
+            self.clock.clone(),
+            |ledger| {
+                SecretInjectingExecutor::new(
+                    ledger,
+                    self.db.clone(),
+                    secrets.clone(),
+                    self.logs.clone(),
+                )
+                .with_clock(self.clock.clone())
+                .with_libraries(self.libs.clone())
+                .with_cloud_identities(
+                    self.pg.clone(),
+                    Some(crate::common::cloud_identity::signer()),
+                )
+            },
+            |with_secrets, logs| {
+                ForgeCredentialExecutor::new(with_secrets, Arc::new(FakeForge::new()), logs)
+                    .with_secrets(secrets.clone())
+                    .with_libraries(self.db.clone(), self.libs.clone())
+                    .with_clock(self.clock.clone())
+            },
+        )
+    }
+
+    async fn ticks(&self, run: &RunId, outcome: ExecState) {
+        let exec = self.executor();
+        let sched = Scheduler::new(
+            self.db.as_ref(),
+            self.clock.as_ref() as &dyn Clock,
+            exec.as_ref(),
+            "sched",
+        );
+        self.backend.script_outcome(outcome);
+        for _ in 0..4 {
+            sched.tick(run).await.unwrap();
+        }
+    }
+
+    /// The spec the newest Attempt of `image/push` launched with.
+    async fn launched(&self, run: &RunId) -> Option<StepSpec> {
+        let step = self.fenced(run).await;
+        self.backend.launched_spec(&FakeExecutor::handle_for(&step))
+    }
+
+    /// `image/push`, fenced to its newest Attempt.
+    async fn fenced(&self, run: &RunId) -> StepRun {
+        let mut step = self
+            .db
+            .steps_of_run(run)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.step.0 == "image/push")
+            .unwrap();
+        let last = step.attempts.pop().expect("`image/push` was tried");
+        step.attempts = vec![last];
+        step
+    }
+}
+
+fn variable(spec: &StepSpec) -> Option<&str> {
+    spec.env
+        .iter()
+        .find(|(n, _)| n == VARIABLE)
+        .map(|(_, v)| v.as_str())
+}
+
+/// The library with no forge credentials entry and no `clone` Step, which a
+/// launch needs a forge for.
+fn push_only(required: &[&str]) -> String {
+    library(required)
+        .lines()
+        .filter(|l| !l.contains("forge_credentials") && !l.contains("id: clone"))
+        .filter(|l| !l.contains("needs: [clone]"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Run creation, one library per case: what is missing refuses the Run when
+/// it is required, naming the Step, the library, the entry and its reason,
+/// and leaves the Step without it when it is optional.
+/// Kills: an entry with no choice looked up by its own name (the org has an
+/// identity `registry`); `registry_auth` taken off a Step whose optional
+/// grant is missing, which would refuse its push profile; a refusal that
+/// reads `optional` for one kind only.
+#[tokio::test]
+async fn run_creation_refuses_a_missing_required_entry_and_runs_without_an_optional_one() {
+    let yaml = pipeline("", ", placement_profiles: { push: [ecr-push] }");
+    let entries = ["registry", "registry_credential", "forge_credentials"];
+    for missing in ["nothing", "choice", "definition", "registry", "forge"] {
+        for required in [true, false] {
+            let case = format!("{missing} required={required}");
+            let content = library(if required { &entries } else { &[] });
+            let Some(w) = World::new(&content).await else {
+                return;
+            };
+            if missing != "choice" {
+                w.choose(if missing == "definition" {
+                    "nope"
+                } else {
+                    "ecr-push"
+                })
+                .await;
+            }
+            let grant = match missing {
+                "registry" => Some(TrustGrant::RegistryCredential),
+                "forge" => Some(TrustGrant::ForgeCredentials),
+                _ => None,
+            };
+            if let Some(grant) = grant {
+                w.libs.untrust_source("acme", FILE, grant).await.unwrap();
+            }
+            let out = w.trigger(&yaml, &push()).await;
+            if required && missing != "nothing" {
+                assert!(out.runs.is_empty(), "{case}");
+                let why = &out.refused[0].reason;
+                let (step, words, reason) = match missing {
+                    "choice" => ("push", "has not chosen one", "Pushes the image"),
+                    "definition" => ("push", "`nope` is not defined", "Pushes the image"),
+                    "registry" => ("push", "the registry credential", "Pushes the image"),
+                    _ => ("clone", "the forge credentials", "Reads the repository"),
+                };
+                for expected in [
+                    &format!("step `image/{step}`"),
+                    "`lib:image`",
+                    words,
+                    reason,
+                ] {
+                    assert!(why.contains(expected), "{case}: `{expected}` in {why}");
+                }
+                let refused =
+                    w.db.refused_runs_for_tenant("acme", "web", 10)
+                        .await
+                        .unwrap();
+                assert_eq!(refused[0].reason_kind, "library_permission", "{case}");
+                continue;
+            }
+            assert_eq!(out.runs.len(), 1, "{case}: {:?}", out.refused);
+            let run = &out.runs[0];
+            let spec = w.spec(run, "image/push").await;
+            let has_identity = !matches!(missing, "choice" | "definition");
+            assert_eq!(
+                spec.identities,
+                if has_identity {
+                    vec!["ecr-push"]
+                } else {
+                    vec![]
+                },
+                "{case}"
+            );
+            assert_eq!(
+                variable(&spec),
+                has_identity.then_some("ecr-push"),
+                "{case}"
+            );
+            let auth = spec.registry_auth.as_ref().expect("still asks for it");
+            assert_eq!(auth.library.is_some(), missing != "registry", "{case}");
+            assert_eq!(spec.placement_profiles, ["ecr-push"], "{case}");
+            let clone = w.spec(run, "image/clone").await;
+            assert_eq!(clone.forge_token.is_some(), missing != "forge", "{case}");
+            let told: Vec<(String, String)> = [
+                w.withheld(run, "image/clone").await,
+                w.withheld(run, "image/push").await,
+            ]
+            .concat();
+            let expected = match missing {
+                "choice" => vec![("cloud_identity", "not_chosen")],
+                "definition" => vec![("cloud_identity", "not_set")],
+                "registry" => vec![("registry_credential", "not_trusted")],
+                "forge" => vec![("forge_token", "not_trusted")],
+                _ => vec![],
+            };
+            let expected: Vec<(String, String)> = expected
+                .into_iter()
+                .map(|(k, c)| (k.to_string(), c.to_string()))
+                .collect();
+            assert_eq!(told, expected, "{case}");
+            if missing == "registry" {
+                let why = w.no_registry(run).await;
+                assert!(why.contains("not one the org trusts"), "{case}: {why}");
+                assert!(why.ends_with(ASKS_INSTEAD), "{case}: {why}");
+            }
+        }
+    }
+}
+
+/// A library that is a file of the repository has no page, and no org admin
+/// can give it anything: its refusals say so, for a grant and for an
+/// identity.
+#[tokio::test]
+async fn a_refusal_of_a_repository_file_names_no_library_page() {
+    let Some(w) = World::new(&library(&[])).await else {
+        return;
+    };
+    let file = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: registry, reason: Pushes the image }
+  forge_credentials: { reason: Reads the repository }
+steps:
+  - { id: clone, image: git:1, forge_token: read }
+  - { id: push, image: crane:1, identities: [registry] }
+"#;
+    let yaml = "on: { push: {} }\nsteps:\n  - { id: image, invoke: file:.scarab/lib/image.yaml }\n";
+    let forge = w.forge(yaml).with_file(".scarab/lib/image.yaml", file);
+    let out = w.trigger_on(&forge, &push()).await;
+    assert!(out.runs.is_empty());
+    let why = &out.refused[0].reason;
+    assert_eq!(why.matches("a file of the repository").count(), 2, "{why}");
+    assert!(!why.contains("library's page"), "{why}");
+}
+
+/// Steps that need nothing refuse nothing. `push: false` asks for no
+/// identity, so an Environment with approvers adds no gate for it; a Step a
+/// `when:` leaves out refuses nothing; a fork's Run is created, and its Step
+/// has neither the identity nor the variable.
+/// Kills: `if` decided after the Environment's gate; a required entry that
+/// refuses a fork pull request.
+#[tokio::test]
+async fn a_step_that_does_not_push_brings_no_gate_and_a_forks_run_is_created() {
+    let Some(w) = World::new(&library(&["registry", "registry_credential"])).await else {
+        return;
+    };
+    // Left out: nothing chosen yet, and the Run is created. It needs a Step
+    // that runs, for an event that leaves out every Step creates none.
+    let left_out = pipeline("", ", when: \"event.branch == 'release'\"");
+    let run = w
+        .run(
+            &format!("{left_out}  - {{ id: test, image: busybox }}\n"),
+            &push(),
+        )
+        .await;
+    assert!(w.spec(&run, "image/push").await.identities.is_empty());
+
+    // Nothing is chosen for a fork either.
+    let run = w.run(&pipeline("", ""), &fork_pr()).await;
+    let spec = w.spec(&run, "image/push").await;
+    assert_eq!((spec.identities.len(), variable(&spec)), (0, None));
+    w.choose("ecr-push").await;
+    let run = w.run(&pipeline("", ""), &fork_pr()).await;
+    let spec = w.spec(&run, "image/push").await;
+    assert_eq!((spec.identities.len(), variable(&spec)), (0, None));
+    let told = w.withheld(&run, "image/push").await;
+    assert!(
+        told.contains(&("cloud_identity".into(), "fork_code".into())),
+        "{told:?}"
+    );
+
+    // An Environment with approvers.
+    w.governance
+        .change_environment_governance(
+            scarab_project::EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "prod",
+                rules: &scarab_project::EnvironmentProtectionRules {
+                    approvers: vec!["amy".into()],
+                    ..Default::default()
+                },
+                expected: None,
+            },
+            "seed",
+            0,
+        )
+        .await
+        .unwrap();
+    for (pushes, gates) in [(false, 0), (true, 1)] {
+        let yaml = pipeline(
+            "environment: prod\n",
+            &format!(", with: {{ push: {pushes} }}"),
+        );
+        let run = w.run(&yaml, &push()).await;
+        let steps = w.db.steps_of_run(&run).await.unwrap();
+        assert_eq!(steps.len() - 2, gates, "push: {pushes}: {steps:?}");
+        assert_eq!(
+            variable(&w.spec(&run, "image/push").await).is_some(),
+            pushes
+        );
+    }
+}
+
+/// The policy test answers what Run creation does, with the same words.
+#[tokio::test]
+async fn the_policy_test_refuses_what_run_creation_refuses() {
+    let Some(w) = World::new(&library(&["registry"])).await else {
+        return;
+    };
+    let yaml = pipeline("", "");
+    let created = w.trigger(&yaml, &push()).await;
+    let why = created.refused[0].reason.clone();
+    let test = |yaml: String| {
+        Request::post("/v1/orgs/acme/policy-test")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "pipeline": {
+                    "yaml": yaml,
+                    "path": ".scarab/ci.yaml",
+                    "project": "web",
+                    "trigger": { "kind": "push", "ref": "refs/heads/main", "sha": SHA }
+                } })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+    let b = w.call(&yaml, test(yaml.clone())).await;
+    assert_eq!(b["decision"]["outcome"]["kind"], "deny", "{b}");
+    assert!(
+        b["decision"]["outcome"]
+            .to_string()
+            .contains("has not chosen one"),
+        "{b}"
+    );
+    assert!(why.contains("has not chosen one"), "{why}");
+
+    w.choose("ecr-push").await;
+    let b = w.call(&yaml, test(yaml.clone())).await;
+    assert_eq!(b["decision"]["outcome"]["kind"], "allow", "{b}");
+}
+
+/// The choice taken back, or changed, after the Run was created. A required
+/// entry refuses the Step's next launch, an optional one launches it with
+/// neither credential nor variable, and neither takes the new identity, on a
+/// Retry and on a Rerun.
+/// No `REGISTRY_AUTH` is set either, and the Step is told what follows: it
+/// asks with the identity while it holds it, and its push fails without.
+/// Kills: a launch that reads only the stored name; one that looks up the
+/// new choice, which the Run's Policies never saw; a Rerun that takes the
+/// choice afresh; a notice that goes by the stored names.
+#[tokio::test]
+async fn a_launch_after_the_choice_moved_never_takes_the_new_one() {
+    for (required, now, rerun) in [
+        (true, None, false),
+        (true, Some("other"), false),
+        (false, None, false),
+        (false, Some("other"), false),
+        (true, Some("other"), true),
+        (false, Some("other"), true),
+    ] {
+        let case = format!("required={required} now={now:?} rerun={rerun}");
+        let content = push_only(if required { &["registry"] } else { &[] });
+        let Some(w) = World::new(&content).await else {
+            return;
+        };
+        w.choose("ecr-push").await;
+        let run = w.run(&pipeline("", ""), &push()).await;
+        let ends = if rerun {
+            ExecState::Succeeded
+        } else {
+            ExecState::Failed {
+                exit_code: Some(1),
+                class: FailureClass::Step,
+                cause: None,
+            }
+        };
+        w.ticks(&run, ends).await;
+        let first = w.launched(&run).await.expect("launched");
+        assert_eq!(first.admitted_identities.len(), 1, "{case}");
+        assert_eq!(variable(&first), Some("ecr-push"), "{case}");
+        let why = w.no_registry(&run).await;
+        assert!(why.contains("no `REGISTRY_AUTH` is set"), "{case}: {why}");
+        assert!(why.ends_with(ASKS_INSTEAD), "{case}: {why}");
+
+        match now {
+            Some(identity) => w.choose(identity).await,
+            None => w.clear().await,
+        }
+        w.clock.advance(3_000);
+        let (db, clock) = (w.db.as_ref(), w.clock.as_ref());
+        let (step, by) = (StepId("image/push".into()), Some("amy".to_string()));
+        let again = if rerun {
+            scarab_engine::rerun_step(db, clock, &run, &step, by).await
+        } else {
+            scarab_engine::retry_step(db, clock, &run, &step, by).await
+        };
+        again.unwrap();
+        w.ticks(&run, ExecState::Succeeded).await;
+        let second = w.launched(&run).await;
+        if required {
+            assert!(second.is_none(), "{case}: launched");
+            let attempts =
+                w.db.attempts_of_step(&run, &StepId("image/push".into()))
+                    .await
+                    .unwrap();
+            let last = attempts.last().unwrap();
+            assert_eq!(last.failure, Some(FailureKind::Config), "{case}");
+            let why = last.failure_detail.clone().unwrap_or_default();
+            assert!(
+                why.contains("`ecr-push`") && why.contains("`registry`"),
+                "{case}: {why}"
+            );
+        } else {
+            let second = second.expect("launched");
+            assert!(second.admitted_identities.is_empty(), "{case}");
+            assert_eq!(variable(&second), None, "{case}");
+            let told = w.withheld(&run, "image/push").await;
+            assert!(
+                told.contains(&("cloud_identity".into(), "permission_removed".into())),
+                "{case}: {told:?}"
+            );
+            let why = w.no_registry(&run).await;
+            assert!(why.ends_with(PUSH_FAILS), "{case}: {why}");
+        }
+    }
+}
+
+/// A running Step's identity is not renewed once the choice is taken back,
+/// required or not: the credential it holds ends with its own time.
+/// Kills: a refresh that signs again from the stored spec.
+#[tokio::test]
+async fn a_refresh_after_the_choice_was_taken_back_renews_nothing() {
+    let Some(w) = World::new(&push_only(&["registry"])).await else {
+        return;
+    };
+    w.choose("ecr-push").await;
+    let run = w.run(&pipeline("", ""), &push()).await;
+    w.ticks(&run, ExecState::Running).await;
+    let step = w.fenced(&run).await;
+    let spec = w.spec(&run, "image/push").await;
+    let refreshed = w
+        .executor()
+        .refresh_identity_tokens(&step, &spec)
+        .await
+        .unwrap();
+    assert!(
+        matches!(refreshed, IdentityRefresh::Replaced { .. }),
+        "{refreshed:?}"
+    );
+    w.clear().await;
+    let refreshed = w
+        .executor()
+        .refresh_identity_tokens(&step, &spec)
+        .await
+        .unwrap();
+    assert!(
+        matches!(refreshed, IdentityRefresh::Stopped),
+        "{refreshed:?}"
+    );
+}
+
+/// A server renews nothing for a Run whose IR version it does not know, and
+/// leaves the Attempt's lease free for a replica that does.
+/// Kills: the version checked at launch only, which lets a server renew past
+/// a condition it cannot read.
+#[tokio::test]
+async fn a_run_of_an_unknown_ir_version_is_not_renewed() {
+    use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS};
+    let Some(w) = World::new(&push_only(&["registry"])).await else {
+        return;
+    };
+    w.choose("ecr-push").await;
+    let run = w.run(&pipeline("", ""), &push()).await;
+    w.ticks(&run, ExecState::Running).await;
+    let handle = FakeExecutor::handle_for(&w.fenced(&run).await);
+    let refresher = |owner: &str| {
+        Arc::new(IdentityRefresher::new(
+            w.executor(),
+            w.db.clone(),
+            w.logs.clone(),
+            w.clock.clone(),
+            owner.into(),
+        ))
+    };
+    let known = w.db.run_ir(&run).await.unwrap().expect("a stored IR");
+    let mut newer = known.clone();
+    newer["ir_version"] = json!(scarab_pipeline::IR_VERSION_MAX + 1);
+    w.db.store_run_ir(&run, &newer).await.unwrap();
+    w.clock.advance(REFRESH_EVERY_MS);
+    refresher("old").pass().await.unwrap();
+    assert!(w.backend.identity_refreshes(&handle).is_empty());
+
+    // The replica that knows the version, at the same moment.
+    w.db.store_run_ir(&run, &known).await.unwrap();
+    refresher("new").pass().await.unwrap();
+    assert_eq!(w.backend.identity_refreshes(&handle).len(), 1);
+}
+
+const REVIEWED: &str = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: registry, reason: Pushes the image }
+  registry_credential: { reason: Pushes the image, optional: true }
+steps:
+  - { id: push, image: crane:1, registry_auth: true, identities: [registry] }
+"#;
+
+/// The install route: what a file asks for has to be named before anyone is
+/// asked for a passkey, and a file that dropped its list is a change too.
+/// Choosing another identity on the library's page asks for a passkey, and
+/// taking it back does not.
+/// An install whose review showed another choice is refused.
+/// Kills: a comparison made only between two files with a list, which a file
+/// with none passes; a check after the passkey; a second write path that
+/// gives an identity to an entry no installed file has.
+#[tokio::test]
+async fn an_install_names_what_the_file_asks_for_and_the_page_changes_it() {
+    use scarab_identity::{Role, Scope};
+    const URI: &str = "/v1/orgs/acme/library-installations";
+    const CHOICES: &str = "/v1/orgs/acme/library-cloud-identities";
+    // The list dropped, and a new secret in its place.
+    let dropped = "kind: library\nsteps:\n  - { id: packages, image: node:22, secrets: \
+                   [npm_token] }\n  - { id: push, image: crane:1, registry_auth: true }\n";
+    let store = Arc::new(InMemoryLibraries::new());
+    for (content, commit) in [(REVIEWED, "1"), (dropped, "2")] {
+        store
+            .put_version(&LibraryVersion {
+                org: "acme".into(),
+                content_hash: content_hash(content),
+                content: content.into(),
+                source: format!("{FILE}@{}", commit.repeat(40)),
+                name: "image".into(),
+                fetched_by: "amy".into(),
+                fetched_at: 1,
+                requested_ref: None,
+                resolved_commit: commit.repeat(40),
+            })
+            .await
+            .unwrap();
+    }
+    let libs = store.clone();
+    let h = crate::step_up_harness::harness_with(move |st| st.with_libraries(libs));
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let s = h
+        .browser_session(crate::step_up_harness::owner("amy"))
+        .await;
+    let mut soft = crate::step_up_harness::passkey();
+    h.enroll(&s, &mut soft, "Laptop").await;
+
+    let install = |accept: Value, allow: Value, identities: Value| {
+        json!({
+            "name": "image",
+            "content_hash": content_hash(REVIEWED),
+            "accept": accept,
+            "allow": allow,
+            "cloud_identities": identities,
+        })
+    };
+    let both = json!(["cloud_identity:registry", "registry_credential"]);
+    for (body, expected) in [
+        (
+            install(
+                json!(["registry_credential"]),
+                json!([]),
+                json!({ "registry": "ecr-push" }),
+            ),
+            "`cloud_identity:registry` is new",
+        ),
+        (
+            install(both.clone(), json!([]), json!({})),
+            "`cloud_identities` leaves out `registry`",
+        ),
+        (
+            install(
+                both.clone(),
+                json!(["build_sandbox"]),
+                json!({ "registry": "ecr-push" }),
+            ),
+            "`allow` names `build_sandbox`",
+        ),
+        (
+            install(both.clone(), json!([]), json!({ "registry": "Not A Name" })),
+            "is not a cloud identity name",
+        ),
+    ] {
+        let (st, b) = h.cookie("POST", URI, Some(body), &s).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+        assert!(b.to_string().contains(expected), "{expected}: {b}");
+    }
+
+    // Asks for the passkey, then writes the install with what it gives.
+    let body = install(
+        both,
+        json!(["registry_credential"]),
+        json!({ "registry": "ecr-push" }),
+    );
+    let (st, b) = h.cookie("POST", URI, Some(body.clone()), &s).await;
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+    assert!(store.trusted_sources("acme").await.unwrap().is_empty());
+    let (st, conf) = h.answer(&s, &mut soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    let (st, b) = h.cookie("POST", URI, Some(body), &s).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let chosen = |store: Arc<InMemoryLibraries>| async move {
+        store
+            .identity_choices("acme", FILE)
+            .await
+            .unwrap()
+            .remove("registry")
+            .map(|c| c.identity)
+    };
+    assert_eq!(chosen(store.clone()).await.as_deref(), Some("ecr-push"));
+    assert_eq!(store.trusted_sources("acme").await.unwrap().len(), 1);
+
+    // The file that dropped its list still says what it asks for.
+    let upgrade = |accept: Value| {
+        json!({
+            "name": "image",
+            "content_hash": content_hash(dropped),
+            "replaces": content_hash(REVIEWED),
+            "carry_grants": ["registry_credential"],
+            "accept": accept,
+        })
+    };
+    let (st, b) = h.cookie("POST", URI, Some(upgrade(json!([]))), &s).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("`secret:npm_token` is new"), "{b}");
+
+    // A choice made after the review: the install names what it was shown,
+    // and is refused before anyone is asked for a passkey.
+    let mut again = install(
+        json!(["cloud_identity:registry", "registry_credential"]),
+        json!([]),
+        json!({ "registry": "ecr-push" }),
+    );
+    again["name"] = json!("image-2");
+    again["carry_grants"] = json!(["registry_credential"]);
+    let (st, b) = h.cookie("POST", URI, Some(again.clone()), &s).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{b}");
+    assert!(b.to_string().contains("`ecr-push` is chosen now"), "{b}");
+    again["shown_cloud_identities"] = json!({ "registry": "ecr-push" });
+    let (st, b) = h.cookie("POST", URI, Some(again), &s).await;
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+
+    // The library's page.
+    let choice = json!({ "source": FILE, "request": "registry", "identity": "other" });
+    let unasked = json!({ "source": FILE, "request": "signing", "identity": "other" });
+    let (st, b) = h.cookie("PUT", CHOICES, Some(choice.clone()), &s).await;
+    crate::step_up_harness::assert_step_up(st, &b, "window");
+    assert_eq!(chosen(store.clone()).await.as_deref(), Some("ecr-push"));
+    let (st, conf) = h.answer(&s, &mut soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    let (st, b) = h.cookie("PUT", CHOICES, Some(choice), &s).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(chosen(store.clone()).await.as_deref(), Some("other"));
+    let (st, b) = h.cookie("PUT", CHOICES, Some(unasked), &s).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+
+    let one = format!("{CHOICES}?source={FILE}&request=registry");
+    let (st, b) = h.cookie("DELETE", &one, None, &s).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(chosen(store).await, None);
+}

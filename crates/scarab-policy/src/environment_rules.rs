@@ -19,7 +19,9 @@
 //! - `step.admit` ([`launch_recheck`]): at every launch of a Step that uses
 //!   the Environment's authority, the ref is still allowed and one
 //!   Environment approval gate upstream has released, with the approver set
-//!   its release recorded unchanged, within the maximum approval age.
+//!   its release recorded unchanged, within the maximum approval age, and,
+//!   where the approvers name a member group, approved by people who still
+//!   meet the rules.
 //!   Any Step, authority or not, that no such gate admits gets no
 //!   credentials for its cloud identities: they are themselves authority
 //!   over the Environment's cloud roles.
@@ -29,7 +31,9 @@
 //! Being fixed in code, it is not part of the PolicySetDigest.
 
 use scarab_pipeline::{GuardedOff, PipelineIr};
-use scarab_project::{EffectiveProtection, MissingGateMode};
+use scarab_project::{
+    ApproverRules, DeployNeeds, EffectiveProtection, MissingGateMode, NoLongerMet,
+};
 
 use crate::approval_gate as ag;
 use crate::decision::{PolicyOutcome, PolicyResult};
@@ -226,7 +230,7 @@ pub struct GateReleaseFacts<'a> {
     /// The Run's symbolic ref.
     pub git_ref: &'a str,
     /// The Environment's effective rules for the Run's Project, now.
-    pub protection: &'a EffectiveProtection,
+    pub protection: &'a ApproverRules,
     /// The Principals who have approved in the gate's current wait.
     pub approvals: &'a [String],
     /// When the gate's current wait began (unix ms).
@@ -257,7 +261,7 @@ pub struct GateRelease {
 
 /// The release rules of an Environment approval gate at `gate.resolve`
 /// (ADR-0078 §1, §4): the ref is allowed and the approvals meet the
-/// Environment's approvers and required count (`EffectiveProtection::release`),
+/// Environment's approvers and required count (`ApproverRules::release`),
 /// and the wait timer, counted from the start of the gate's current wait,
 /// has run out. Approvals given before the timer runs out count.
 pub fn gate_release(f: GateReleaseFacts<'_>) -> GateRelease {
@@ -310,6 +314,13 @@ pub struct UpstreamGateFacts {
     /// release recorded them (a gate released before that record existed
     /// has none).
     pub met: Option<(Vec<String>, Option<u32>)>,
+    /// Whose approvals of the gate's last wait still count (ids), to ask
+    /// whether they still meet rules that name a member group. `None` leaves that unasked: a
+    /// Step that is already running keeps its credentials when its approver
+    /// leaves a group (ADR-0098 §5).
+    pub approvals: Option<Vec<String>>,
+    /// Why each other approval does not count, naming its approver.
+    pub uncounted: Vec<String>,
 }
 
 /// What the launch-time re-check reads.
@@ -319,7 +330,7 @@ pub struct LaunchFacts<'a> {
     /// The Run's symbolic ref.
     pub git_ref: &'a str,
     /// The Environment's effective rules for the Run's Project, now.
-    pub protection: &'a EffectiveProtection,
+    pub protection: &'a ApproverRules,
     pub step: &'a str,
     /// Whether the Step uses the Environment's authority; `None` when the
     /// Run has no stored pipeline or the Step is not in it, which is
@@ -355,8 +366,9 @@ pub struct LaunchCheck {
 /// allowed, and every other Step is treated as before approval. In an
 /// Environment with approvers, a Step that uses its authority is refused unless the Run's
 /// ref is still allowed and an Environment approval gate upstream of it has
-/// released, recorded the approver set the Environment has now, and is no
-/// older than the maximum approval age. One such gate is enough; when none
+/// released, recorded the approver set the Environment has now, is no older
+/// than the maximum approval age, and was approved by people who still meet
+/// rules that name a member group. One such gate is enough; when none
 /// qualifies, the refusal is the one for the gate latest in the Pipeline.
 /// External, timer and plugin gates are never approval gates, so a Step
 /// behind only those is refused whatever released them.
@@ -366,22 +378,17 @@ pub struct LaunchCheck {
 /// trusts the Environment's id, so a Step that no qualifying gate admits
 /// gets no credential naming it ([`LaunchCheck::before_approval`]).
 pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
-    let p = f.protection;
     // With no approvers only the ref is checked again (flow audit B5): an
     // admin who restricts the refs stops a rerun from a ref no longer
     // allowed, as with approvers. A ref still allowed records nothing.
-    let unqualified = if p.approvers.is_empty() {
-        if p.ref_allowed(f.git_ref) {
-            return LaunchCheck {
-                result: None,
-                refusal: None,
-                before_approval: false,
-            };
-        }
-        Some(ref_no_longer_allowed(f))
-    } else {
-        refusal(f)
+    let Some(needs) = f.protection.deploy_needs(f.git_ref) else {
+        return LaunchCheck {
+            result: None,
+            refusal: None,
+            before_approval: false,
+        };
     };
+    let unqualified = refusal(f, needs);
     let before_approval = unqualified.is_some();
     // A Step the stored pipeline does not describe is refused, as the
     // approve route refuses (flow audit 0.14.0 L18).
@@ -408,7 +415,7 @@ pub struct ReleaseFacts<'a> {
     /// The Run's symbolic ref.
     pub git_ref: &'a str,
     /// The Environment's effective rules for the Run's Project, now.
-    pub protection: &'a EffectiveProtection,
+    pub protection: &'a ApproverRules,
     pub gate: &'a str,
     /// The approver set and required count the gate's approvals met, as
     /// its current wait recorded them.
@@ -441,12 +448,17 @@ pub struct ReleaseFacts<'a> {
 /// An approval whose approver no longer holds Write on the Project, or
 /// left the org after approving, does not count: when the approvals that
 /// still count no longer meet the rules, the release is refused with why
-/// each other one does not.
+/// each other one does not. So it is when an approver is no longer in the
+/// member group their approval counted for.
 pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
     let gates = [UpstreamGateFacts {
         gate: f.gate.to_string(),
         released_at: Some(f.now_ms),
         met: Some(f.met.clone()),
+        // Asked last, below: an approval that does not count has its own
+        // reason.
+        approvals: None,
+        uncounted: Vec::new(),
     }];
     let launch = LaunchFacts {
         environment: f.environment,
@@ -457,12 +469,38 @@ pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
         approval_gates: &gates,
         now_ms: f.now_ms,
     };
-    if f.protection.approvers.is_empty() {
-        return (!f.protection.ref_allowed(f.git_ref)).then(|| ref_no_longer_allowed(launch));
-    }
-    refusal(launch)
+    refusal(launch, f.protection.deploy_needs(f.git_ref)?)
         .or_else(|| timer_not_run_out(f))
         .or_else(|| approvals_no_longer_count(f))
+        .or_else(|| members_changed(f.protection, f.environment, f.gate, f.counted, &[]))
+}
+
+/// The refusal when the people who approved `gate` no longer meet rules that
+/// name a member group: someone left the group, who is in it has not been
+/// read for too long, or an approval stopped counting, for the reasons in `uncounted`.
+fn members_changed(
+    rules: &ApproverRules,
+    environment: &str,
+    gate: &str,
+    approvals: &[String],
+    uncounted: &[String],
+) -> Option<String> {
+    rules.still_met(approvals).err().map(|why| match why {
+        NoLongerMet::Members(_) if !uncounted.is_empty() => {
+            no_longer_count(environment, gate, uncounted)
+        }
+        NoLongerMet::Members(lacks) => format!(
+            "the members of environment `{environment}`'s approver groups changed, and the \
+             approvals of Environment approval gate `{gate}` no longer meet its rules: {}; rerun \
+             the gate to ask the approvers again",
+            lacks.join("; ")
+        ),
+        NoLongerMet::Unread(why) => format!(
+            "the approvals of Environment approval gate `{gate}` cannot be checked again: {}; \
+             rerun the gate for a fresh approval",
+            why.join("; ")
+        ),
+    })
 }
 
 /// The refusal of a release whose approvals that still count no longer
@@ -474,21 +512,21 @@ fn approvals_no_longer_count(f: ReleaseFacts<'_>) -> Option<String> {
     f.protection
         .release(f.git_ref, f.counted, f.wait_began_ms.unwrap_or(f.now_ms))
         .is_err()
-        .then(|| {
-            format!(
-                "the approvals of Environment approval gate `{}` no longer meet environment \
-                 `{}`'s rules: {}; rerun the gate to ask the approvers again",
-                f.gate,
-                f.environment,
-                f.uncounted.join("; ")
-            )
-        })
+        .then(|| no_longer_count(f.environment, f.gate, f.uncounted))
+}
+
+fn no_longer_count(environment: &str, gate: &str, uncounted: &[String]) -> String {
+    format!(
+        "the approvals of Environment approval gate `{gate}` no longer meet environment \
+         `{environment}`'s rules: {}; rerun the gate to ask the approvers again",
+        uncounted.join("; ")
+    )
 }
 
 /// The refusal of a release before the Environment's wait timer, counted
 /// from the start of the gate's wait, has run out.
 fn timer_not_run_out(f: ReleaseFacts<'_>) -> Option<String> {
-    let timer_s = f.protection.wait_timer_s;
+    let timer_s = f.protection.wait_timer_s();
     let release_at = f
         .wait_began_ms?
         .saturating_add(i64::from(timer_s).saturating_mul(1000));
@@ -511,8 +549,17 @@ fn ref_no_longer_allowed(f: LaunchFacts<'_>) -> String {
     )
 }
 
-fn refusal(f: LaunchFacts<'_>) -> Option<String> {
-    let (env, id, p) = (f.environment, f.step, f.protection);
+/// Why no approval gate upstream gives the Step what the deploy `needs`.
+fn refusal(f: LaunchFacts<'_>, needs: DeployNeeds) -> Option<String> {
+    let (env, id) = (f.environment, f.step);
+    let DeployNeeds::Approval {
+        ref_allowed,
+        approver_set,
+        max_age_s,
+    } = needs
+    else {
+        return Some(ref_no_longer_allowed(f));
+    };
     if f.approval_gates.is_empty() {
         return Some(format!(
             "step `{id}` uses environment `{env}`'s authority, and no Environment approval gate \
@@ -520,10 +567,10 @@ fn refusal(f: LaunchFacts<'_>) -> Option<String> {
              manual` guards the step; start a new Run so `{env}` can add its gate"
         ));
     }
-    if !p.ref_allowed(f.git_ref) {
+    if !ref_allowed {
         return Some(ref_no_longer_allowed(f));
     }
-    let max_age_ms = i64::from(p.approval_gate.max_approval_age_s) * 1000;
+    let max_age_ms = i64::from(max_age_s) * 1000;
     // One released approval gate upstream that passes every check admits
     // the Step: an older gate further up (a QA sign-off a day ago) does not
     // refuse a deploy a fresh approval released. When none passes, the
@@ -540,13 +587,12 @@ fn refusal(f: LaunchFacts<'_>) -> Option<String> {
                 if age_ms > max_age_ms {
                     format!(
                         "Environment approval gate `{}` released {} s ago, longer than \
-                         environment `{env}`'s maximum approval age of {} s; rerun the gate to \
-                         ask the approvers again",
+                         environment `{env}`'s maximum approval age of {max_age_s} s; rerun the \
+                         gate to ask the approvers again",
                         gate.gate,
                         age_ms / 1000,
-                        p.approval_gate.max_approval_age_s
                     )
-                } else if gate.met.as_ref().is_some_and(|m| *m != p.approver_set()) {
+                } else if gate.met.as_ref().is_some_and(|m| *m != approver_set) {
                     format!(
                         "environment `{env}`'s approvers changed since the approvals of \
                          Environment approval gate `{}` met them; rerun the gate to ask the \
@@ -554,7 +600,13 @@ fn refusal(f: LaunchFacts<'_>) -> Option<String> {
                         gate.gate
                     )
                 } else {
-                    return None;
+                    let changed = gate.approvals.as_ref().and_then(|a| {
+                        members_changed(f.protection, env, &gate.gate, a, &gate.uncounted)
+                    });
+                    match changed {
+                        None => return None,
+                        Some(why) => why,
+                    }
                 }
             }
         };
@@ -584,10 +636,24 @@ mod tests {
         scarab_project::effective_protection(&rules, None)
     }
 
+    /// `p`, whose approvers are all people, as the checkpoints read it.
+    fn people(p: &EffectiveProtection) -> ApproverRules {
+        ApproverRules::new(p.clone(), Default::default())
+    }
+
+    /// The approver set a gate released under `p` recorded.
+    fn recorded(p: &ApproverRules) -> (Vec<String>, Option<u32>) {
+        match p.deploy_needs("refs/heads/main") {
+            Some(DeployNeeds::Approval { approver_set, .. }) => approver_set,
+            _ => panic!("no approvers"),
+        }
+    }
+
     #[test]
     fn the_release_rules_hold_for_approvals_then_for_the_timer() {
         let mut p = protection(&["amy", "bo"], false);
         p.wait_timer_s = 60;
+        let p = people(&p);
         let facts = |approvals: &[String], now_ms| {
             gate_release(GateReleaseFacts {
                 git_ref: "refs/heads/main",
@@ -751,13 +817,15 @@ steps:
     /// qualifying, the refusal names the gate latest in the Pipeline.
     #[test]
     fn one_fresh_approval_gate_upstream_admits_the_step() {
-        let p = protection(&["amy"], false);
+        let p = people(&protection(&["amy"], false));
         let day_ms = 24 * 3600 * 1000;
         let now_ms = 3 * day_ms;
         let gate = |id: &str, released_at| UpstreamGateFacts {
             gate: id.to_string(),
             released_at,
-            met: Some(p.approver_set()),
+            met: Some(recorded(&p)),
+            approvals: None,
+            uncounted: vec![],
         };
         let check = |gates: &[UpstreamGateFacts]| {
             launch_recheck(LaunchFacts {
@@ -798,7 +866,7 @@ steps:
     /// Kills: an unknown Step treated as one that uses no authority.
     #[test]
     fn a_step_the_pipeline_does_not_describe_is_refused_before_approval() {
-        let p = protection(&["amy"], false);
+        let p = people(&protection(&["amy"], false));
         let check = |uses_authority| {
             launch_recheck(LaunchFacts {
                 environment: "prod",
@@ -833,13 +901,15 @@ steps:
                 gate: "approve".to_string(),
                 released_at,
                 met: Some(met),
+                approvals: None,
+                uncounted: vec![],
             }]
         };
         let check = |p: &EffectiveProtection, git_ref, gates: &[UpstreamGateFacts]| {
             launch_recheck(LaunchFacts {
                 environment: "prod",
                 git_ref,
-                protection: p,
+                protection: &people(p),
                 step: "cloud",
                 uses_authority: Some(false),
                 approval_gates: gates,
@@ -895,6 +965,7 @@ steps:
             },
             None,
         );
+        let main_only = people(&main_only);
         let check = |git_ref, uses_authority| {
             launch_recheck(LaunchFacts {
                 environment: "staging",
@@ -922,5 +993,102 @@ steps:
         assert!(refused.result.is_some(), "the decision names the rule");
         let other = check("refs/heads/feature/x", false);
         assert_eq!((other.refusal, other.before_approval), (None, true));
+    }
+
+    /// ADR-0098 §5: at a launch and at the wait timer's release, people who
+    /// approved through a member group must still be in it. A list of people
+    /// is judged as before. A launch takes any gate upstream that passes, so
+    /// a later one whose approver left does not refuse what an earlier one
+    /// admits. A look at a running Step (`approvals: None`) does not ask.
+    #[test]
+    fn an_approver_who_left_the_group_admits_nothing_later() {
+        const G: &str = "~g_00000000000000000000000000000001";
+        let rules = |approvers: &[&str], members: &[&str], last_known: Option<&[&str]>| {
+            let ids = |x: &[&str]| x.iter().map(|m| m.to_string()).collect();
+            ApproverRules::new(
+                protection(approvers, false),
+                [(
+                    G.to_string(),
+                    scarab_project::ApproverGroup {
+                        name: "platform".into(),
+                        people: ids(members),
+                        unread: last_known.map(|l| scarab_project::UnreadGroup {
+                            last_known: ids(l),
+                            why: "Scarab last read `platform` 74 min ago".into(),
+                        }),
+                    },
+                )]
+                .into(),
+            )
+        };
+        let gate = |p: &ApproverRules, id: &str, by: Option<&str>| UpstreamGateFacts {
+            gate: id.into(),
+            released_at: Some(1_000),
+            met: Some(recorded(p)),
+            approvals: by.map(|b| vec![b.to_string()]),
+            uncounted: vec![],
+        };
+        let launch = |p: &ApproverRules, gates: &[UpstreamGateFacts]| {
+            launch_recheck(LaunchFacts {
+                environment: "prod",
+                git_ref: "refs/heads/main",
+                protection: p,
+                step: "deploy",
+                uses_authority: Some(true),
+                approval_gates: gates,
+                now_ms: 2_000,
+            })
+            .refusal
+        };
+        let release = |p: &ApproverRules, by: &str| {
+            release_recheck(ReleaseFacts {
+                environment: "prod",
+                git_ref: "refs/heads/main",
+                protection: p,
+                gate: "approve",
+                met: &recorded(p),
+                wait_began_ms: Some(0),
+                counted: &[by.to_string()],
+                uncounted: &[],
+                now_ms: 2_000,
+            })
+        };
+        let left = "no longer meet its rules: missing required approval from a member of \
+                    `platform`";
+        #[rustfmt::skip]
+        let cases = [
+            ("still in the group", rules(&[G], &["bob"], None), None),
+            ("left the group", rules(&[G], &["cid"], None), Some(left)),
+            ("the group is empty now", rules(&[G], &[], None), Some("which has no members")),
+            ("not read for an hour", rules(&[G], &[], Some(&["bob"])), Some("74 min ago; rerun the gate for a fresh approval")),
+            ("not in the group when last read", rules(&[G], &[], Some(&["cid"])), Some(left)),
+            ("listed by name beside it", rules(&["bob"], &[], None), None),
+        ];
+        for (what, p, refused) in cases {
+            for (at, why) in [
+                ("launch", launch(&p, &[gate(&p, "approve", Some("bob"))])),
+                ("release", release(&p, "bob")),
+            ] {
+                match (refused, why) {
+                    (None, why) => assert_eq!(why, None, "{what}, {at}"),
+                    (Some(says), Some(why)) => {
+                        assert!(
+                            why.contains(says) && why.contains("rerun"),
+                            "{what}, {at}: {why}"
+                        )
+                    }
+                    (Some(_), None) => panic!("{what}, {at}: not refused"),
+                }
+            }
+        }
+
+        let p = rules(&[G], &["cid"], None);
+        let earlier = gate(&p, "qa", Some("cid"));
+        assert_eq!(launch(&p, &[earlier, gate(&p, "prod", Some("bob"))]), None);
+        assert_eq!(
+            launch(&p, &[gate(&p, "prod", None)]),
+            None,
+            "already running"
+        );
     }
 }

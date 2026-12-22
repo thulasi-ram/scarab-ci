@@ -224,6 +224,7 @@ steps:
                 InstalledLibrary {
                     content: lib.to_string(),
                     source: format!("github.com/acme/libs//deploy-helm.yaml@{}", "1".repeat(40)),
+                    cloud_identities: Default::default(),
                 },
             )]),
             ..Default::default()

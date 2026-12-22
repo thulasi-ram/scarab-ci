@@ -1,12 +1,12 @@
 //! What a library reads: caller values, launch parameters, events and outputs.
 
-use super::{
-    as_library, compile, compile_with, errors, errors_with, guarded_off, guarded_off_with,
-    installed, launch, library_errors, libs, raw_libs,
-};
 use crate::cel;
 use crate::compile::bind::uninterpolated_input_reads;
 use crate::compile::limits::MAX_SOURCE_BYTES;
+use crate::compile::tests::{
+    as_library, compile, compile_with, errors, errors_with, guarded_off, guarded_off_with,
+    installed, launch, library_errors, libs, raw_libs,
+};
 use crate::compile::{compile_with_libraries, compile_yaml_with_libs, invoke_refs, Libraries};
 use crate::ir::{PipelineIr, IR_VERSION, IR_VERSION_MAX, IR_VERSION_SCOPED};
 use crate::scope::{BoundValue, Guard, OutputSource, ScopeInputs, ValueSource};
@@ -229,6 +229,7 @@ fn an_inputs_read_in_a_field_that_does_not_render_is_refused() {
             services: [{ image: "${{ 'inputs' }}" }]
             artifacts: ["${{ inputs.a"]
             results: ["${{ inputs. }}"]
+            identities: [{ name: "${{ inputs.b }}", if: "${{ inputs.c }}" }]
             "#,
     )
     .unwrap();
@@ -237,7 +238,11 @@ fn an_inputs_read_in_a_field_that_does_not_render_is_refused() {
         vec![
             "`artifacts[0]` reads `inputs`, but `artifacts` is not interpolated when the \
              Step launches; a library can read its inputs only in image, command, env, when, \
-             registry_auth and a nested invoke's with:"
+             registry_auth, identities[].if and a nested invoke's with:"
+                .to_string(),
+            "`identities[0].name` reads `inputs`, but `identities` is not interpolated when \
+             the Step launches; a library can read its inputs only in image, command, env, \
+             when, registry_auth, identities[].if and a nested invoke's with:"
                 .to_string(),
             format!(
                 "`results[0]` mentions `inputs` and does not parse, so its reads cannot be \

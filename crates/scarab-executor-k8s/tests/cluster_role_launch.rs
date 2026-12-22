@@ -179,6 +179,7 @@ fn spec() -> StepSpec {
             issued_at: 0,
             expires_at: 600,
         }],
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: Default::default(),
         services: vec![],

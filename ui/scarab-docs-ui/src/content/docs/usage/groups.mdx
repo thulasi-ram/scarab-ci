@@ -1,0 +1,156 @@
+---
+title: Groups
+description: A group names the people who may approve a deploy together, so an Environment lists release-managers instead of ten handles. It gives nobody a role.
+---
+
+import Doodle from '../../../components/Doodle.astro';
+
+<Doodle icon="shield-check" size={200} rotate={-8} opacity={0.18} top="7rem" right="-2rem" />
+
+A group is a named set of people in one org. An [Environment](/scarab-ci/usage/environments/) can
+list it as an approver, and a member's approval then counts for the group. When someone joins or
+leaves the release team you change the group once, not each Environment.
+
+A group gives nobody a role. A member still needs Write on the Project the Run belongs to before
+their approval counts. Roles come from Scarab's own grants and the forge's collaborators, as
+before.
+
+There are two kinds, and an Environment can name either or both. A **Scarab group** is one your
+org's admins keep in Scarab. A [**forge team**](#forge-teams) is a GitHub or Forgejo team: the forge
+decides who is in it, and Scarab only reads it.
+
+## Create a group
+
+Org admins manage groups under the org's **Settings › Groups** (`/orgs/<org>/settings/groups`).
+
+1. Choose **New group** and give it a name, such as `release-managers`. Names are unique in the
+   org, ignoring case.
+2. On the group's page, find each person and choose **Add**. Adding people asks for your passkey,
+   and the confirmation names each person and the group.
+3. On the Environment's page, under **Who approves**, find the group and add it. A Project's
+   overlay can name it too.
+
+**Who approves** shows every person who can approve under the list as it stands, and how each of
+them counts, before you save.
+
+You can rename a group at any time: Environments keep naming it. You cannot delete one while an
+Environment or an overlay names it. A group holds at most 500 people, and holds people only, not
+other groups.
+
+## Forge teams
+
+On the Environment's page, under **Who approves**, type the team's name and add it, such as
+`acme/platform`. You can add any team Scarab can see in the forge account the org's connection
+serves. **Settings › Groups** lists the teams added so far, who is in each, and where each is an
+approver. To change who is in a team, change it on the forge.
+
+| | What Scarab needs |
+|---|---|
+| Both | people sign in to Scarab through that forge |
+| GitHub | the GitHub App has the Organization permission **Members: read** |
+| Forgejo | the connection's token has the scope `read:organization`, and its owner is a site admin, an owner of the organization, or a member of the team |
+
+A team member who has never signed in to Scarab cannot approve yet. The Environment's page lists
+them by their login. On GitHub the members of a team's child teams count too.
+
+A team of more than 500 people cannot be named. On GitHub, use a visible team. GitHub shows a secret
+team to the org's owners and the team's members, so Scarab may not be able to read it, and then nobody
+counts through it.
+
+### When Scarab asks the forge
+
+- **Each approval** asks the forge who is in the team, unless Scarab read it less than a minute ago.
+  So a change of the team on the forge counts for approvals within a minute.
+- **Every 15 minutes** Scarab reads the teams that some Environment names.
+- **When a deploy starts or a wait timer ends**, Scarab does not ask the forge. It uses its last
+  reading, if that is at most an hour old.
+
+So someone taken out of the team on the forge may still have an approval they gave earlier count, until
+Scarab reads the team again.
+
+### When the forge does not answer
+
+| | What happens |
+|---|---|
+| Someone who counts only through the team approves | 409 with the reason. Nothing is recorded; approve again later. |
+| Someone who is on the list, or in a Scarab group, approves | The approval counts. A note says that approvals through the team were not counted. |
+| All the approvals are in, but the last one came while the team could not be read | The gate stays on every approver's dashboard. Once the forge answers, one of them approves again, and all the approvals count. |
+| A deploy was approved through the team, and Scarab read the team in the last hour | It starts. |
+| The same, and the last reading is older | The Step fails and says to rerun the gate for a fresh approval. |
+
+The same holds when the team was deleted or Scarab lost its permission. If that does not change, an org
+admin lists other approvers on the Environment. To keep deploys going during a forge outage, list a
+Scarab group or a person beside the team and set **Required approvals**.
+
+After a read that failed, Scarab waits 10 seconds before the next one, or as long as the forge's rate
+limit asks for. One person can have Scarab ask about 10 teams a minute. After that the teams count as
+not read: someone who counts only through a team gets a 429 that says when to try again, and anyone else
+approves as above.
+
+## How approvals are counted
+
+Say `prod` lists `alice` and `release-managers`, whose members are bob and carol.
+
+- **Required approvals is blank:** every entry must be met. The gate needs alice, and one of bob
+  or carol. If alice is also in the group, her approval meets both.
+- **Required approvals is 1:** any one of alice, bob and carol releases the gate.
+- **Required approvals is 2:** two different people out of the three. Someone in two groups
+  counts once.
+- **A Project's overlay** adds entries that must each be met, whatever the count is.
+
+The approval is recorded as the person's. The Run page and the event log name bob, not the group.
+
+## An empty group holds the gate
+
+When nobody is left who can meet the rules, the gate waits. Scarab never reads an empty group as
+"no approvers", which would let anyone with Write release the gate. The Environment's page and the
+group's page both say so. Add someone to the group, or add another approver to the Environment,
+and the waiting gate uses the new rules without a rerun.
+
+## When someone leaves the group
+
+Removing a person takes effect at once, also for approvals they already gave. Each launch behind
+an approval gate, and the end of a wait timer, checks that the approvals still meet the rules with
+the members of that moment. If they do not, the Step or the gate fails and says to rerun the gate.
+A Step that is already running goes on, and keeps its cloud identity.
+
+When someone leaves the org, Scarab takes them out of its groups
+and records it in the org's security log as `left_org.group_member_removed`. If they come back, an
+admin adds them again.
+
+The security log also records a group's creation, rename and deletion, and each person added
+(`member_group.member_added`) or removed (`member_group.member_removed`). For a forge team it records who added it (`forge_group.added`) and each change of members
+Scarab sees (`forge_group.members_changed`).
+
+## The API
+
+`GET /v1/orgs/{org}/groups` lists the groups with their members and where each is an approver.
+Anyone who may read the org may read it; the writes need Administer on the org.
+
+| Request | Body | What it does |
+|---|---|---|
+| `POST /v1/orgs/{org}/groups` | `{"name": "release-managers"}` | creates an empty group |
+| `PUT /v1/orgs/{org}/groups/{id}` | `{"name": "release-team"}` | renames it |
+| `DELETE /v1/orgs/{org}/groups/{id}` | | deletes it; 409 names the Environments that use it |
+| `POST /v1/orgs/{org}/groups/{id}/members` | `{"members": ["github:bob"]}` | adds people, all or none; needs a step-up |
+| `DELETE /v1/orgs/{org}/groups/{id}/members/{principal}` | | removes a person |
+| `GET /v1/orgs/{org}/forge-groups` | | the forge teams added, with their members when last read |
+| `GET /v1/orgs/{org}/forge-teams` | | the teams on the forge, asked now; needs Administer |
+| `POST /v1/orgs/{org}/forge-groups` | `{"connection": "acme-github", "team_id": 41}` | lets approvers name a team |
+
+An Environment's `approvers` names a group by its id, which starts with `~g_`, or `~t_` for a forge
+team. An Environment also returns `approver_details` beside its rules, one for each approver: its
+kind, its name, how many people it stands for, and who they are if you may read the org. The rules
+hold only what you can send back.
+
+## Upgrading to groups
+
+Create groups and add forge teams after every server replica runs 0.26.0. Until then, and after a rollback, an older
+replica:
+
+- does not check, at a launch or when a wait timer ends, that the approver is still in the group;
+- does not take a person who leaves the org out of its groups. Look through the groups once the
+  rollout is done;
+- refuses to save an Environment whose approvers name a group.
+
+After a rollback, a gate that needs a group holds until an admin lists people in its place.

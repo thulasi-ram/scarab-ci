@@ -477,15 +477,17 @@ async fn duplicate_org_environment_holding(
     Ok((
         StatusCode::CREATED,
         Json(
-            crate::base::people::shown(
-                st.identities.as_deref(),
-                DuplicateOrgEnvironmentResponse {
-                    environment: (&created).into(),
-                    copied,
-                    not_copied,
-                },
-            )
-            .await,
+            st.approvers()
+                .shown(
+                    &org,
+                    DuplicateOrgEnvironmentResponse {
+                        environment: (&created).into(),
+                        copied,
+                        not_copied,
+                    },
+                    true,
+                )
+                .await,
         ),
     ))
 }

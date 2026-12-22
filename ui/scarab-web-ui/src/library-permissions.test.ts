@@ -1,0 +1,175 @@
+import { describe, expect, it } from "vitest";
+import type { CloudIdentity, LibraryPermission, LibraryPermissions, TrustGrant } from "./api/client";
+import {
+  identityNames,
+  installGives,
+  openReview,
+  plainRows,
+  whoElse,
+  type Review,
+} from "./library-permissions";
+
+const entry = (key: string, o: Partial<LibraryPermission> = {}): LibraryPermission => {
+  const [kind, name] = key.split(":");
+  return {
+    key,
+    kind: kind as LibraryPermission["kind"],
+    name: name ?? null,
+    reason: "Why",
+    optional: false,
+    steps: ["push"],
+    builds_dockerfile: false,
+    change: null,
+    changed_because: [],
+    held: false,
+    identity: null,
+    ...o,
+  };
+};
+const list = (entries: LibraryPermission[], o: Partial<LibraryPermissions> = {}): LibraryPermissions => ({
+  declared: true,
+  entries,
+  gone: [],
+  inner: [],
+  also_installed_as: [],
+  ...o,
+});
+const isNew = { change: "new" as const };
+const gives = (p: LibraryPermissions, carried: TrustGrant[], upgrade: boolean, r: Partial<Review> = {}) =>
+  installGives(p, carried, { ...openReview(p, upgrade), ...r }, upgrade);
+
+describe("what an install sends for each row", () => {
+  // Kills: an identity left out of the body when none is chosen, which the
+  // server refuses; an entry given by its own name.
+  it("a first install accepts the list, gives what is required or ticked, and names every identity", () => {
+    const p = list([
+      entry("secret:npm_token", isNew),
+      entry("build_sandbox", isNew),
+      entry("registry_credential", { ...isNew, optional: true }),
+      entry("cloud_identity:registry", isNew),
+    ]);
+    const accept = ["secret:npm_token", "build_sandbox", "registry_credential", "cloud_identity:registry"];
+    expect(gives(p, [], false).body).toEqual({
+      carry_grants: [],
+      allow: ["build_sandbox", "registry_credential"],
+      cloud_identities: { registry: null },
+      shown_cloud_identities: {},
+      accept,
+    });
+    expect(gives(p, [], false, { given: new Set(), chosen: { registry: " ecr-push " } }).body).toEqual({
+      carry_grants: [],
+      allow: ["build_sandbox"],
+      cloud_identities: { registry: "ecr-push" },
+      shown_cloud_identities: {},
+      accept,
+    });
+  });
+
+  it("a reinstall fills in what the source holds, and asks for a tick only for what is not on the list", () => {
+    const p = list([
+      entry("build_sandbox", { ...isNew, held: true }),
+      entry("cloud_identity:registry", { ...isNew, held: true, identity: "ecr-push" }),
+    ]);
+    expect(gives(p, ["build_sandbox"], false).body).toMatchObject({
+      carry_grants: ["build_sandbox"],
+      allow: [],
+      cloud_identities: { registry: "ecr-push" },
+      shown_cloud_identities: { registry: "ecr-push" },
+    });
+    const carried: TrustGrant[] = ["build_sandbox", "forge_credentials"];
+    expect(gives(p, carried, false).left).toBe(1);
+    expect(gives(p, carried, false, { carried: new Set(["forge_credentials"]) }).body?.carry_grants).toEqual(carried);
+  });
+
+  // Kills: an upgrade that accepts a new secret, or keeps an identity for a
+  // changed entry, with no tick.
+  it("an upgrade waits for a tick on each new or changed entry it would give", () => {
+    const p = list([
+      entry("secret:npm_token", isNew),
+      entry("build_sandbox", { held: true, change: "changed", changed_because: ["The build step's image is another one."] }),
+      entry("registry_credential", { ...isNew, optional: true }),
+      entry("cloud_identity:registry", { held: true, identity: "ecr-push", change: "changed" }),
+      entry("cloud_identity:cache", { ...isNew, optional: true }),
+      entry("forge_credentials", { held: true }),
+    ]);
+    const carried: TrustGrant[] = ["build_sandbox", "forge_credentials"];
+    expect(gives(p, carried, true).left).toBe(3);
+    const accepted = new Set(["secret:npm_token", "build_sandbox", "cloud_identity:registry"]);
+    expect(gives(p, carried, true, { accepted }).body).toEqual({
+      carry_grants: carried,
+      // Offered, and left out until it is ticked.
+      allow: [],
+      cloud_identities: { registry: "ecr-push", cache: null },
+      shown_cloud_identities: { registry: "ecr-push" },
+      accept: [
+        "secret:npm_token",
+        "build_sandbox",
+        "registry_credential",
+        "cloud_identity:registry",
+        "cloud_identity:cache",
+      ],
+    });
+    // Another identity picked here was picked for this version.
+    const other = { chosen: { registry: "ecr-push-2", cache: "" } };
+    expect(gives(p, carried, true, other).left).toBe(2);
+  });
+
+  // Kills: a grant an admin stopped that the next upgrade gives back unseen.
+  it("an upgrade asks for a tick on a required grant the source does not hold", () => {
+    const p = list([entry("build_sandbox"), entry("registry_credential", { optional: true })]);
+    expect(gives(p, [], true).left).toBe(1);
+    expect(gives(p, [], true, { accepted: new Set(["build_sandbox"]) }).body).toMatchObject({
+      allow: ["build_sandbox"],
+      accept: [],
+    });
+  });
+
+  it("a library with no list gives nothing, and ticks what its source holds as before", () => {
+    const p = list([entry("forge_credentials", { change: "changed" }), entry("secret:npm_token", isNew)], {
+      declared: false,
+    });
+    expect(gives(p, ["registry_credential"], true).left).toBe(2);
+    expect(
+      gives(p, ["registry_credential"], true, {
+        accepted: new Set(["secret:npm_token"]),
+        carried: new Set(["registry_credential"]),
+      }).body,
+    ).toEqual({
+      carry_grants: ["registry_credential"],
+      allow: [],
+      cloud_identities: {},
+      shown_cloud_identities: {},
+      accept: ["forge_credentials", "secret:npm_token"],
+    });
+  });
+});
+
+describe("the rows", () => {
+  it("shows new and changed ones first, and no cloud identity", () => {
+    const p = list([
+      entry("build_sandbox"),
+      entry("cloud_identity:registry", isNew),
+      entry("secret:npm_token", isNew),
+    ]);
+    expect(plainRows(p).map((e) => e.key)).toEqual(["secret:npm_token", "build_sandbox"]);
+  });
+
+  it("names each identity once, with everywhere it is defined, and who else can use it", () => {
+    const at = (name: string, project?: string, environment?: string) =>
+      ({ name, project, environment }) as CloudIdentity;
+    const all = [
+      at("ecr-push", "web"),
+      at("ecr-push", "api"),
+      at("deploy", undefined, "production"),
+      at("cache"),
+      at("ecr-push", "web", "production"),
+    ];
+    expect(identityNames(all)).toEqual([
+      { name: "cache", where: "the org" },
+      { name: "deploy", where: "Environment production" },
+      { name: "ecr-push", where: "Projects api, web" },
+    ]);
+    expect(whoElse("ecr-push", all)).toBe("Any Pipeline in Projects api, web");
+    expect(whoElse("nope", all)).toBeNull();
+  });
+});

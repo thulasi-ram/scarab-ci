@@ -1332,4 +1332,30 @@ impl OrgSecurityEventLog for PostgresDb {
         .map_err(identity_err)?;
         Ok(rows.iter().map(event_from_row).collect())
     }
+
+    async fn last_left(
+        &self,
+        org: &str,
+        principals: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, IdentityError> {
+        if principals.is_empty() {
+            return Ok(Default::default());
+        }
+        // Few rows per person, found by `org_security_events_subject_idx`.
+        let rows = sqlx::query(
+            "SELECT subject, max(at) AS at FROM org_security_events
+             WHERE subject = ANY($1) AND org = $2 AND starts_with(kind, $3)
+             GROUP BY subject",
+        )
+        .bind(principals)
+        .bind(org)
+        .bind(scarab_identity::security_event_kind::LEFT_ORG_PREFIX)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("subject"), r.get("at")))
+            .collect())
+    }
 }

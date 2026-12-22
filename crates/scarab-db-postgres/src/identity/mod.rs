@@ -2,10 +2,15 @@
 //! sessions, role bindings, Principals and their identities, and issued API
 //! tokens. The rest are its submodules.
 
+/// `ForgeGroupStore` (ADR-0098 §4): forge teams and the copies of their
+/// members.
+mod forge_groups;
 /// `ForkRunApprovalStore`: each org's Fork Run approval setting.
 mod fork_run_approval;
 /// `LeakCheckLimitsStore`: each org's limits on leak checks.
 mod leak_checks;
+/// `MemberGroupStore` (ADR-0098): the groups an org's admins manage.
+mod member_groups;
 /// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
 mod oauth;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
@@ -717,6 +722,7 @@ async fn merge_principal(
     .execute(&mut **tx)
     .await
     .map_err(identity_err)?;
+    member_groups::merge_group_members(tx, from, into).await?;
     sqlx::query("DELETE FROM org_visits WHERE principal_id = $1")
         .bind(from)
         .execute(&mut **tx)

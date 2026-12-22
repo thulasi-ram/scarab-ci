@@ -120,6 +120,8 @@ describe("wording", () => {
       "changed",
       "form_not_served",
       "environment_replaced",
+      "not_chosen",
+      "permission_removed",
     ];
     for (const cause of causes) {
       const text = withheldEntryText({ kind: "cloud_identity", cause });
