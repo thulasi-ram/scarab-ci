@@ -41,7 +41,6 @@
 //! that cannot be recorded is a 502 to the plugin, so core never takes a
 //! plugin that holds a credential for one that holds none.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -66,7 +65,7 @@ use crate::plugin::broker_proxy::destination::resolve_exchange_destination;
 use crate::plugin::broker_proxy::journal::Draft;
 use crate::plugin::broker_proxy::upstream::{
     declared_response_headers, denied_destination, denied_destination_refusal,
-    forwardable_response_headers, upstream_address_allowed, upstream_url, UpstreamHttp,
+    forwardable_response_headers, upstream_url, UpstreamHttp,
 };
 use crate::plugin::broker_proxy::{
     suspended, BrokerProxy, ProxyPermit, Refusal, UpstreamResponse, CONNECTION_HEADER,
@@ -484,16 +483,7 @@ impl BrokerProxy {
                 format!("broker: {e}"),
             )
         })?;
-        if let Some(ip) = url.host_str().and_then(|h| {
-            h.trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .ok()
-        }) {
-            if !upstream_address_allowed(ip, self.loopback.allowed()) {
-                return Err(denied_destination_refusal(slot));
-            }
-        }
+        self.check_ip_destination(installation_id, slot, &url)?;
         let client = self
             .client(connection.ca_pem.as_deref(), UpstreamHttp::Http1Only)
             .map_err(|e| {

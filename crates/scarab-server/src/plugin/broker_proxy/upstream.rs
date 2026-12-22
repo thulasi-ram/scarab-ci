@@ -48,9 +48,9 @@ impl LoopbackUpstreams {
         }
     }
 
-    /// May the broker connect to a loopback address?
-    pub(super) fn allowed(&self) -> bool {
-        self.allowed
+    /// May the broker connect to `ip` ([`upstream_address_allowed`])?
+    pub(super) fn admits(&self, ip: IpAddr) -> bool {
+        upstream_address_allowed(ip, self.allowed)
     }
 
     /// Where the test's upstream for `host` listens. `None` whenever
@@ -114,7 +114,7 @@ const AWS_METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0
 /// NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, the IPv4 address in
 /// the last 32 bits) is judged as that IPv4 address; the deprecated
 /// IPv4-compatible `::/96` is refused outright.
-pub(super) fn upstream_address_allowed(ip: IpAddr, loopback_allowed: bool) -> bool {
+fn upstream_address_allowed(ip: IpAddr, loopback_allowed: bool) -> bool {
     let ip = match ip {
         IpAddr::V6(v6) => {
             let s = v6.segments();
@@ -180,12 +180,12 @@ impl reqwest::dns::Resolve for UpstreamResolver {
         if let Some(addr) = self.loopback.stand_in(name.as_str()) {
             return Box::pin(async move { Ok(Box::new(std::iter::once(addr)) as _) });
         }
-        let loopback_allowed = self.loopback.allowed;
+        let loopback = self.loopback.clone();
         let host = name.as_str().to_string();
         Box::pin(async move {
             let kept: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await?
-                .filter(|a| upstream_address_allowed(a.ip(), loopback_allowed))
+                .filter(|a| loopback.admits(a.ip()))
                 .collect();
             if kept.is_empty() {
                 return Err(Box::new(DeniedDestination(host)) as _);

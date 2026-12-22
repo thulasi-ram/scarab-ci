@@ -112,8 +112,8 @@ use crate::plugin::broker_proxy::limits::{BrokerPermits, ConnectionKey, Door, Id
 use crate::plugin::broker_proxy::stream::{body_stream, response_is_encoded, Pump};
 use crate::plugin::broker_proxy::upstream::{
     denied_destination, denied_destination_refusal, forwardable_request_headers,
-    forwardable_response_headers, has_body, split_broker_path, upstream_address_allowed,
-    upstream_client_with, upstream_url, BrokerTarget, UpstreamHttp,
+    forwardable_response_headers, has_body, split_broker_path, upstream_client_with, upstream_url,
+    BrokerTarget, UpstreamHttp,
 };
 
 /// How often an open response stream re-reads the kill switch and its
@@ -540,6 +540,31 @@ impl BrokerProxy {
         let client = upstream_client_with(ca_pem, self.loopback.clone(), http)?;
         clients.insert(key, client.clone(), now);
         Ok(client)
+    }
+
+    /// Refuse `url`, the destination bound in `slot`, when its host is an IP
+    /// address the broker does not connect to. An address never reaches the
+    /// client's resolver, which checks what a host name resolves to.
+    fn check_ip_destination(
+        &self,
+        installation_id: &str,
+        slot: &str,
+        url: &reqwest::Url,
+    ) -> Result<(), Refusal> {
+        let ip = url.host_str().and_then(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .ok()
+        });
+        match ip.filter(|ip| !self.loopback.admits(*ip)) {
+            None => Ok(()),
+            Some(ip) => {
+                tracing::warn!(installation = %installation_id, slot, %ip,
+                    "broker: the bound destination is an address the broker does not connect to");
+                Err(denied_destination_refusal(slot))
+            }
+        }
     }
 
     /// Is the stream still allowed to run: the installation enabled, and
@@ -997,19 +1022,7 @@ async fn send_upstream(
             format!("broker: {e}"),
         )
     })?;
-    // An IP literal never reaches the resolver: check it here.
-    if let Some(ip) = url.host_str().and_then(|h| {
-        h.trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<IpAddr>()
-            .ok()
-    }) {
-        if !upstream_address_allowed(ip, proxy.loopback.allowed()) {
-            tracing::warn!(installation = %installation_id, slot = %slot.name, %ip,
-                "broker: the bound destination is an address the broker does not connect to");
-            return Err(denied_destination_refusal(&slot.name));
-        }
-    }
+    proxy.check_ip_destination(installation_id, &slot.name, &url)?;
     let client = proxy
         .client(connection.ca_pem.as_deref(), UpstreamHttp::Negotiated)
         .map_err(|e| {
