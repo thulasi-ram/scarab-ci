@@ -280,11 +280,12 @@ async fn the_plugin_reads_the_declared_headers_of_the_clouds_answer() {
     let run = stack.push("deploy").await;
     stack.launch(&run).await;
 
-    // The two 403s, by the headers a plugin can tell them apart with.
+    // The two 403s, by the headers a plugin can tell them apart with. The
+    // server gives every response an `x-request-id`, a random one.
     let vendor_and_mark = |(status, headers): &(StatusCode, HeaderMap)| {
         let mut of: Vec<(String, String)> = headers
             .iter()
-            .filter(|(n, _)| n.as_str().starts_with("x-"))
+            .filter(|(n, _)| n.as_str().starts_with("x-") && *n != "x-request-id")
             .map(|(n, v)| (n.to_string(), v.to_str().unwrap().to_string()))
             .collect();
         of.sort();
@@ -421,7 +422,8 @@ async fn a_stored_pattern_core_cannot_use_withholds_only_its_own_identity() {
     let mut bad = manifest();
     bad["extensions"][0]["settings"]["role"]["pattern"] = json!(ESCAPE);
     stack.install(PLUGIN_ID, "cloud", manifest()).await;
-    stack.install(OTHER_ID, "old-cloud", bad).await;
+    stack.install(OTHER_ID, "old-cloud", manifest()).await;
+    stack.left_by_an_older_server(OTHER_ID, &bad).await;
     for (seed, id, name, plugin) in [
         (1, PLUGIN_ID, "deploy", "cloud"),
         (2, OTHER_ID, "old-deploy", "old-cloud"),

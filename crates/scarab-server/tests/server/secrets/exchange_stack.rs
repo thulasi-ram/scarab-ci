@@ -172,7 +172,8 @@ pub fn passthrough(id: &str, base_url: &str) -> PluginConnection {
         name: "default".into(),
         base_url: base_url.into(),
         auth_scheme: PluginConnectionAuthScheme::None,
-        credential_ref: "passthrough-sessions".into(),
+        // Unique across the server's connections.
+        credential_ref: format!("passthrough-{id}"),
         ca_pem: None,
         updated_by: "amy".into(),
         updated_at: 1,
@@ -517,8 +518,7 @@ impl Stack {
         })
     }
 
-    /// Install `manifest` as `name`, written straight to the store: a
-    /// manifest an older server accepted is not checked again.
+    /// Install `manifest` as `name`.
     pub async fn install(&self, id: &str, name: &str, manifest: Value) {
         self.pg
             .install(&PluginInstallation {
@@ -545,6 +545,19 @@ impl Stack {
             })
             .await
             .unwrap();
+    }
+
+    /// Leave installation `id` with `manifest` as a server that did not check
+    /// it stored it: the store refuses an invalid one now, and does not check
+    /// what it reads.
+    pub async fn left_by_an_older_server(&self, id: &str, manifest: &Value) {
+        let updated = sqlx::query("UPDATE plugin_installations SET manifest = $2 WHERE id = $1")
+            .bind(id)
+            .bind(manifest)
+            .execute(&self.tdb.pool)
+            .await
+            .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
     }
 
     pub async fn bind(&self, connection: &PluginConnection) {
