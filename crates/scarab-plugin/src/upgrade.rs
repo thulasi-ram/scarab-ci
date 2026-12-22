@@ -1069,6 +1069,116 @@ mod tests {
         assert!(!d.widens(), "{:?}", d.widenings());
     }
 
+    /// A manifest that provides step credentials, its exchange going to `host`
+    /// (when it declares one) and asking for `returns` response headers.
+    fn with_exchange(host: Option<&str>, returns: &[&str]) -> PluginManifest {
+        let mut m = manifest();
+        m.capabilities = vec![
+            PluginCapability::UseConnection,
+            PluginCapability::ProvideStepCredentials,
+        ];
+        m.gates.clear();
+        m.connections = vec![ConnectionSlot {
+            name: "sessions".into(),
+            auth_schemes: vec!["none".into()],
+            read_rules: Vec::new(),
+            multiple: false,
+        }];
+        let mut extension = serde_json::json!({
+            "point": "step_credential",
+            "settings": { "region": { "pattern": "[a-z]{2}-[a-z]+-[0-9]" } },
+            "exchange": {
+                "connection": "sessions",
+                "requests": {
+                    "create_session": {
+                        "method": "POST",
+                        "path": "/sessions",
+                        "response_headers": returns
+                    }
+                }
+            }
+        });
+        if let Some(host) = host {
+            extension["exchange"]["host"] = host.into();
+        }
+        m.extensions = vec![serde_json::from_value(extension).unwrap()];
+        m.validate().unwrap();
+        m
+    }
+
+    /// What an upgrade changes in where an exchange goes and in what comes
+    /// back to the plugin. A new or another host asks for a passkey, and the
+    /// review shows the line it replaces. No longer declaring one does not.
+    /// Adding and removing a response header both change the request's line,
+    /// so both ask.
+    ///
+    /// Kills: another destination shown as no change.
+    #[test]
+    fn another_exchange_host_or_response_header_widens() {
+        let eu = "sessions.{region}.vendor.example";
+        let elsewhere = "sessions.{region}.elsewhere.example";
+        let host_line = |host: &str| {
+            format!("exchange host = https://{host}, {{region}} = setting region (one DNS label)")
+        };
+        let request = "exchange create_session: POST /sessions on connection sessions";
+        let returns = format!("{request}; returns header x-vendor-errortype");
+        let plain = with_exchange(None, &[]);
+        let asks = with_exchange(None, &["x-vendor-errortype"]);
+        for (case, old, new, added, removed) in [
+            (
+                "host added",
+                plain.clone(),
+                with_exchange(Some(eu), &[]),
+                vec![host_line(eu)],
+                vec![],
+            ),
+            (
+                "host changed",
+                with_exchange(Some(eu), &[]),
+                with_exchange(Some(elsewhere), &[]),
+                vec![host_line(elsewhere)],
+                vec![host_line(eu)],
+            ),
+            (
+                "host removed",
+                with_exchange(Some(eu), &[]),
+                plain.clone(),
+                vec![],
+                vec![host_line(eu)],
+            ),
+            (
+                "unchanged",
+                with_exchange(Some(eu), &["x-vendor-errortype"]),
+                with_exchange(Some(eu), &["x-vendor-errortype"]),
+                vec![],
+                vec![],
+            ),
+            (
+                "header added",
+                plain.clone(),
+                asks.clone(),
+                vec![returns.clone()],
+                vec![request.to_string()],
+            ),
+            (
+                "header removed",
+                asks,
+                plain,
+                vec![request.to_string()],
+                vec![returns],
+            ),
+        ] {
+            let d = ManifestDiff::between(&old, &new);
+            assert_eq!(d.step_credential.added, added, "{case}");
+            assert_eq!(d.step_credential.removed, removed, "{case}");
+            let reasons: Vec<String> = added
+                .iter()
+                .map(|line| format!("adds to its step credential registration: {line}"))
+                .collect();
+            assert_eq!(d.widenings(), reasons, "{case}");
+        }
+    }
+
     /// A manifest with one endpoint `mcp` whose `trigger_run` may use `may`.
     fn with_endpoint(may: &[&str], writes: u32) -> PluginManifest {
         let mut m = manifest();
