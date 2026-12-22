@@ -457,9 +457,9 @@ async fn log_mode_counts_would_denies_and_off_mode_does_no_work() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    // The harness default IS the shipped default (log) — asserted, since
-    // the rollout story depends on it.
-    assert_eq!(h.state.blob_allow.mode(), BlobAuthzMode::Log);
+    // The harness runs the shipped default, as every router test does.
+    assert_eq!(h.state.blob_allow.mode(), BlobAuthzMode::Enforce);
+    h.state.blob_allow.set_mode(BlobAuthzMode::Log);
 
     let fenced = h.step_token("run-log", "build", "a1");
     let foreign = seed_foreign_blob(&h).await;
@@ -484,7 +484,7 @@ async fn log_mode_counts_would_denies_and_off_mode_does_no_work() {
     let (_, metrics_body) = h.call("GET", "/metrics", None).await;
     assert!(
         metrics_body.contains("scarab_depot_blob_authz_would_deny_total{mode=\"log\"} 1"),
-        "the flip-to-enforce evidence is on /metrics: {metrics_body}"
+        "the count is on /metrics: {metrics_body}"
     );
 
     h.state.blob_allow.set_mode(BlobAuthzMode::Off);

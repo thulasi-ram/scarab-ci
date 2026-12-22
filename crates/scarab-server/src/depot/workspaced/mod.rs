@@ -79,15 +79,16 @@
 //!   unguessable bits — was a secrecy claim about addresses this system
 //!   itself reprints (drain records, ledgers, logs, `/have` echoes); the
 //!   allowlist makes confidentiality a reachability check at the door
-//!   instead. Rollout-gated by `SCARAB_DEPOT_BLOB_AUTHZ` (`off|log|enforce`,
-//!   default `log` — identical computation, deny site differs);
+//!   instead. `SCARAB_DEPOT_BLOB_AUTHZ` picks the mode: `enforce`, the
+//!   default, answers 403; `log` does the same work, counts the read and
+//!   serves it; `off` does no work;
 //! - **a Cache restore** (`.../flat` of a root that only the `cache_roots`
 //!   claim names) is a 404, so a miss, unless the Run's own Org stored
 //!   everything under the root ([`marks`], git-bug 0543d7c). Nothing checked a
 //!   Cache's children when it was saved, so a saved root could name another
 //!   Org's trees and blobs. The 404 is in force whatever
 //!   `SCARAB_DEPOT_BLOB_AUTHZ` says; such a root also grants no blob read,
-//!   which only `enforce` turns into a refusal;
+//!   which `log` and `off` do not refuse;
 //! - **`/have`** answers a fenced token about its own Org's content only;
 //! - **writes** accept any valid token. Safe by construction: a
 //!   content-addressed write whose hash this service verified cannot overwrite
@@ -693,9 +694,9 @@ pub fn router_with_pack_linger(
     db: sqlx::PgPool,
     pack_linger: Option<std::time::Duration>,
 ) -> Result<Router, StorageError> {
-    // The acceptance tests get the production DEFAULT mode (`log`, ticket
-    // 52ef3aa) — the in-file tests that exercise `enforce`/`off` flip the
-    // live state's knob instead of a second constructor.
+    // The acceptance tests get the production DEFAULT mode (`enforce`, ticket
+    // 52ef3aa) — the in-file tests that exercise `log`/`off` flip the live
+    // state's knob instead of a second constructor.
     router_and_state(
         warm_dir,
         cold,
@@ -706,7 +707,7 @@ pub fn router_with_pack_linger(
             budget_bytes: None,
             min_free_inodes_percent: DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
         },
-        BlobAuthzMode::Log,
+        BlobAuthzMode::default(),
     )
     .map(|(router, _)| router)
 }
@@ -884,10 +885,10 @@ fn open_state(
         warm_used_bytes: Arc::new(AtomicU64::new(0)),
         db,
         packs: Arc::new(Mutex::new(BTreeMap::new())),
-        // The rollout default (ticket 52ef3aa). `serve` overrides it from
+        // The shipped default (ticket 52ef3aa). `serve` overrides it from
         // `SCARAB_DEPOT_BLOB_AUTHZ` via `router_and_state`; tests flip it
         // through `set_mode`.
-        blob_allow: Arc::new(BlobAllowlist::new(BlobAuthzMode::Log)),
+        blob_allow: Arc::new(BlobAllowlist::new(BlobAuthzMode::default())),
         blob_put_budget: Arc::new(tokio::sync::Semaphore::new(BLOB_PUT_BUDGET_BYTES as usize)),
         run_orgs: Arc::new(RunOrgs::default()),
         restore_checks: Arc::new(tokio::sync::Semaphore::new(RESTORE_CHECKS_ASKING)),

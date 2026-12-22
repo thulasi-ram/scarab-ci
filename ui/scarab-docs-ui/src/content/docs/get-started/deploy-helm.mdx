@@ -616,13 +616,22 @@ step that saves a Cache uploads it again. The Depot checks when it starts, and l
 `the warm volume does not keep extended attributes` when it finds none.
 
 That limit covers what a step may publish without uploading it, and what a Cache restores. Reads by
-content hash have their own setting, `workspace.blobAuthz`. With `log`, the default, a step's Depot
-credential can read any stored file whose hash it knows, whichever org stored it, and
-`scarab_depot_blob_authz_would_deny_total` counts the reads outside the step's own inputs. With
-`enforce` those are refused.
+content hash have their own setting, `workspace.blobAuthz`:
 
-Upgrading from 0.25 has an order (servers first, then the Depot), and saved Caches are a miss until
-a Run saves them again: see "Upgrading from 0.25.0" in `deploy/helm/scarab/README.md`.
+| Value | A read outside the step's own inputs and Caches |
+|-------|--------------------------------------------------|
+| `enforce` (default) | refused with a 403 and counted |
+| `log` | counted and served, so a step that knows the hash of another org's file can read it |
+| `off` | served, with no check and no count |
+
+The count is `scarab_depot_blob_authz_would_deny_total`. The Depot logs
+`blob read outside the token's roots closure` with the run and the step, for the first such read
+after it starts and then for one in 100. If the refused read is the step's own input fetch, the
+attempt fails before the step's commands start. A refused Cache restore is a miss.
+
+Upgrading from 0.25 has an order (servers first, then the Depot), saved Caches are a miss until
+a Run saves them again, and `workspace.blobAuthz` changes its default from `log` to `enforce`: see
+"Upgrading from 0.25.0" in `deploy/helm/scarab/README.md`.
 
 ### Where step Pods run
 

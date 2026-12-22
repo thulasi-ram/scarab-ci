@@ -110,6 +110,18 @@ upgrade:
   starts and logs `the warm volume does not keep extended attributes`. See
   [The Data Depot's volume](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-data-depots-volume)
   (git-bug 0543d7c).
+- **The Data Depot refuses a Step's read of a stored file outside the Step's own inputs and
+  Caches** (git-bug 0543d7c). `workspace.blobAuthz` (`SCARAB_DEPOT_BLOB_AUTHZ`) now defaults to
+  `enforce`; it was `log`, which counted such a read and served it. A value you set is kept. To go
+  back, set `workspace.blobAuthz: log`, or `off` for no check, and upgrade the release.
+  - A refused read is a 403 that names the blob, the Run, the Step and the Attempt, and it is
+    counted in `scarab_depot_blob_authz_would_deny_total{mode="enforce"}`. The Depot logs
+    `blob read outside the token's roots closure` with the Run and the Step, for the first such
+    read after it starts and then for one in 100. If the Step's own input fetch is refused, the
+    Attempt fails before the Step's commands start. A refused Cache restore is a miss.
+  - Runs in flight during the upgrade go on: their credentials stay valid, and a Step fetches only
+    what its credential names. A Depot replica that still runs 0.25 serves such reads until it is
+    replaced. A Cache restore that starts on an old replica and goes on at a new one can be a miss.
 
 ### Security
 
@@ -136,10 +148,10 @@ upgrade:
   own Org stored, a Cache restores only what its own Org stored, and the Depot answers "do you
   have this?" about the Org's own content only. Content that several Orgs use is uploaded once per
   Org, and a Run with no Org shares with no other Run.
-  - This does not limit reads by hash. While `workspace.blobAuthz` is `log`, the default, a Step
-    credential can still read any stored file whose content hash it knows, whichever Org stored
-    it. `log` counts such reads in `scarab_depot_blob_authz_would_deny_total`; `enforce` refuses
-    them.
+  - A Step credential could also read any stored file whose content hash it knew, whichever Org
+    stored it. `workspace.blobAuthz` now defaults to `enforce`, which refuses a read outside the
+    Step's own inputs and Caches (see Breaking changes). With `log` or `off` such a read is still
+    served.
   - The limit holds once every Depot replica runs this version. Until then a 0.25 replica still
     accepts another Org's content by hash, and what a Step publishes that way stays readable to
     the Steps that take its output, with `enforce` too. Keep the roll short.

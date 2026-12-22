@@ -734,10 +734,25 @@ Run saves them again, unless the Org also published the file. The Depot logs
 `cache restore: not all of it was stored by the Run's Org; a miss` for such a
 restore, and for a Cache saved before the upgrade described below.
 
-**Reads by content hash are a separate limit.** In `workspace.blobAuthz: log`,
-the default, a Step credential can read any stored file whose hash it knows,
-whichever Org stored it; the Depot only counts reads outside the Step's own
-inputs. `enforce` refuses them.
+**Reads by content hash are a separate limit.** With
+`workspace.blobAuthz: enforce`, the default, a Step credential reads only the
+files of the Step's own inputs and Caches. The Depot answers 403 to any other read and counts it in
+`scarab_depot_blob_authz_would_deny_total{mode="enforce"}`. The body names the
+blob and the Run, Step and Attempt. The Depot's log names them too, for the
+first such read of each Depot process and then one in 100:
+
+```sh
+kubectl logs -n <namespace> --tail=-1 \
+  -l app.kubernetes.io/name=scarab-workspace,app.kubernetes.io/instance=<release> \
+  | grep "blob read outside the token's roots closure"
+```
+
+When the refused read is the Step's own input fetch, the fetch exits 3 without a
+retry, the Attempt fails before the Step's commands start, and the Step is
+launched again like after other infrastructure failures. A refused Cache restore
+is a miss. We know of no Step whose own fetch is refused; if you see one, set
+`log` and report it. `log` counts such reads and serves them, so a Step that
+knows the hash of another Org's file can read it. `off` checks nothing.
 
 **More than one replica.** Drains and input fetches can land on any replica.
 Two replicas pass the ADR-0077 rank 1 fault runs (`just test chaos`). A Cache is the
@@ -805,6 +820,14 @@ Migration 0153 adds `depot_packs.dedup_scope`, which Org stored a pack, and
   more, and a Cache saved through that replica is a miss. It also still accepts
   another Org's content by hash. The limit to one Org holds once the last old
   replica is gone, so keep the roll short.
+- **Reads by content hash are refused outside a Step's own inputs.**
+  `workspace.blobAuthz` now defaults to `enforce`; it was `log`. A value you set
+  is kept. Runs in flight go on: their credentials stay valid, and what a Step
+  fetches is what its credential names. Each Depot replica applies its own
+  version's default, so an old replica serves such reads until it is replaced.
+  A Cache restore that starts on an old replica and goes on at a new one can be
+  a miss. To go back, set `workspace.blobAuthz: log` (or `off`) and upgrade the
+  release.
 - **Caches saved before the upgrade are a miss** until a Run saves them again,
   unless the Org also published all of the Cache as Step outputs. A Run that
   only restores a Cache does not repair it.
@@ -1358,7 +1381,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `workspace.warmBudgetBytes` | `""` = 90% of the volume | warm space bound in plain bytes on disk (`SCARAB_WORKSPACE_WARM_BUDGET_BYTES`); the sweep evicts to 80% of it, committed-durable content first |
 | `workspace.warmMinFreeInodesPercent` | `""` = 10 | share of the warm volume's inodes the sweep keeps free (`SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT`, 0 to 99); under it the sweep evicts even with bytes under budget. Dedicated volume only (it counts the whole filesystem); `0` turns it off, as on a shared disk; a filesystem with no fixed inode table has no floor |
 | `workspace.fetcherImage` | `""` (`ghcr.io/thulasi-ram/scarab-wsfetch:<image.tag or appVersion>`) | the fetch init container and drain helper in every workspace Step Pod (`SCARAB_WSFETCH_IMAGE`); a whole image reference to use another |
-| `workspace.blobAuthz` | `""` = `log` | blob-read authorization mode (`SCARAB_DEPOT_BLOB_AUTHZ`, ticket 52ef3aa): `off`/`log`/`enforce`; flip to `enforce` after `scarab_depot_blob_authz_would_deny_total` stays zero over a representative window. Caveat: `log` runs the real closure walk, so a roots claim holding an unwalkable root (absent from warm+packs+cold) 500s blob reads that miss the allowlist where `off` would have served them — intended fail-closed-on-availability behavior |
+| `workspace.blobAuthz` | `""` = `enforce` | which stored files a Step's Depot credential may read by content hash (`SCARAB_DEPOT_BLOB_AUTHZ`, ticket 52ef3aa). `enforce`: those of its own inputs and Caches, 403 for any other. `log`: the same check, but such a read is counted in `scarab_depot_blob_authz_would_deny_total` and served. `off`: no check. Under `enforce` and `log`, a Step whose input is gone from the warm tier, the packs and the cold tier gets a 500 for a blob the Depot has not already allowed it, where `off` would serve a blob that still exists |
 | `workspace.replicaCount` | `1` | one per failure domain; above 1, one Service per replica carries each Cache to its home replica (above) |
 | `workspace.podAnnotations` | `{}` | annotations on the workspace Pods only, over the shared `podAnnotations` (above) |
 | `workspace.podSecurityContext` | `{fsGroupChangePolicy: OnRootMismatch}` | merged over the shared `podSecurityContext` for the workspace Pods (above) |

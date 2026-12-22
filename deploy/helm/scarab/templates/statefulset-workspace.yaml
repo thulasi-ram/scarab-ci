@@ -128,8 +128,8 @@ spec:
             {{- end }}
             {{- with .Values.workspace.blobAuthz }}
             # Blob-read authorization mode (ticket 52ef3aa). Unset renders
-            # nothing and the service defaults to `log` (compute the
-            # roots-closure allowlist, count would-denies, never refuse).
+            # nothing and the service defaults to `enforce` (403 for a blob
+            # outside the token's roots closure).
             - name: SCARAB_DEPOT_BLOB_AUTHZ
               value: {{ . | quote }}
             {{- end }}

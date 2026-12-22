@@ -558,7 +558,7 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
             warm_min_free_inodes_percent: 10,
             helper_cpu_millis: None,
             helper_memory_mib: None,
-            blob_authz: BlobAuthzMode::Log,
+            blob_authz: BlobAuthzMode::default(),
             cache_home: None,
         }),
         github_webhook_secret: None,

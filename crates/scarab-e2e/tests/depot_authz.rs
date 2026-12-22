@@ -1,11 +1,11 @@
 //! **No Step of the whole e2e suite reads a blob its token does not cover.**
 //!
 //! The Depot checks every blob read of a Step against the inputs its token
-//! names. In `log` mode (`workspace.blobAuthz`) it serves a read outside them
-//! and counts it; in `enforce` it refuses it, and the Step fails. This gate
-//! decides whether `enforce` can be the default: the count must not move
-//! while the suite runs. It adds both modes up, so it stays valid after the
-//! default changes.
+//! names. In `enforce` (`workspace.blobAuthz`), the default, it refuses a read
+//! outside them and counts it; in `log` it serves and counts it. The count
+//! must not move while the suite runs: a refused Cache restore is only a miss,
+//! so the suite could pass with it. The gate adds both modes up, so it holds
+//! in either.
 //!
 //! Three tests that are one gate, run by `deploy/kind/e2e.sh` in this order
 //! with the suite between them, each by its exact name:

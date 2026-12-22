@@ -47,7 +47,7 @@
 //! See [`WorkspaceClaims`] and the service's own module docs. In one line:
 //! tree reads are checked against the token's `roots` and `cache_roots`; blob
 //! reads are checked against the **blob closure** of those roots (ticket
-//! 52ef3aa — rollout-gated by `SCARAB_DEPOT_BLOB_AUTHZ`). A cache root's
+//! 52ef3aa; `SCARAB_DEPOT_BLOB_AUTHZ` can turn that off). A cache root's
 //! closure is best-effort (git-bug 2a79b73): a replica that cannot walk it
 //! leaves it out of the grant instead of failing the walk.
 
