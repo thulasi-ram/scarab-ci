@@ -98,11 +98,12 @@ TXT
 build_source=github.com/scarab-ci/image//build.yaml
 trust_step() { # $1 the step's number
   cat <<TXT
-    $1. Org settings > Libraries > scarab-ci::image::build > Build sandbox: trust
-       $build_source, or Runs that build an image are refused. The dogfood
-       pipeline does not push (the library's push Step runs with no
-       credential and exits without pushing), so it needs no
-       registry-credential trust.
+    $1. Org settings > Libraries > scarab-ci::image::build: check that
+       $build_source has the build sandbox, or Runs that build an image are
+       refused. Installing the library gives it; allow it here if it is off.
+       The dogfood pipeline does not push (the library's push Step runs with
+       no credential and exits without pushing), so it needs no registry
+       credential, no forge credentials and no cloud identity.
 TXT
 }
 

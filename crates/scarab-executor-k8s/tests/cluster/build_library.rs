@@ -696,6 +696,12 @@ async fn the_build_library_refuses_a_committed_symlink_context_out_of_the_worksp
 fn build_library_with_secrets() -> String {
     let mut library = BUILD_LIBRARY.to_string();
     for (at, added) in [
+        // The library's own list names every secret its Steps read.
+        (
+            "\n  build_sandbox: { reason: \"Runs BuildKit to build the Dockerfile\" }\n",
+            "  secrets:\n    - { name: BUILD_TOKEN, reason: \"The Dockerfile reads it\" }\n    \
+             - { name: OTHER_TOKEN, reason: \"The Dockerfile must not find it\" }\n",
+        ),
         (
             "\n    security: { sandbox: rootless-buildkit }\n",
             "    secrets: [BUILD_TOKEN, OTHER_TOKEN]\n",

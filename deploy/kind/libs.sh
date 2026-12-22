@@ -30,10 +30,10 @@
 #      …/library-trust), so a Step of the library receives the connection's
 #      long-lived token: the stack has no GitHub App to mint one per Run;
 #      and trusts build.yaml's source for the build sandbox, so its build
-#      Step may run rootless BuildKit. The build library is not trusted with
-#      the registry credential or forge credentials: no pipeline of the stack
-#      pushes, so its push Step exits without pushing (it still pulls the
-#      crane image the library pins).
+#      Step may run rootless BuildKit, and with the registry credential. It
+#      gets no forge credentials and no cloud identity. No pipeline of the
+#      stack pushes, so its push Step exits without pushing (it still pulls
+#      the push image the library pins).
 #
 # The calls carry no credential: dev and e2e modes run SCARAB_DEV_INSECURE,
 # so step-up is off. Idempotent.
@@ -143,7 +143,7 @@ fi
 # and trust its source with each GRANT (forge_credentials, build_sandbox,
 # registry_credential).
 install_lib() {
-  local file="$1" name="$2" source fetched hash current replaces carry accept grant
+  local file="$1" name="$2" source fetched hash current replaces carry accept allow identities grant
   shift 2
   source="$host/$org/$libs_repo//$file.yaml@$commit"
   echo "==> installing lib:$name into $org from $source"
@@ -166,8 +166,21 @@ install_lib() {
     # What the version asks for that the installed one does not, or that
     # changed: the install names each.
     accept="$(echo "$fetched" | json '",".join("\"%s\"" % e["key"] for e in (d.get("permissions") or {}).get("entries") or [] if e.get("change"))')"
+    # A library that lists its permissions is refused until its source holds
+    # the ones it requires, so the install gives each GRANT the list asks for
+    # and the source does not hold.
+    allow="$(echo "$fetched" | GRANTS="$*" python3 -I -c '
+import json, os, sys
+d = json.load(sys.stdin)
+asked = d.get("permissions") or {}
+listed = {e["kind"] for e in asked.get("entries") or []} if asked.get("declared") else set()
+held = set(d.get("carried_grants") or [])
+print(",".join(json.dumps(g) for g in os.environ["GRANTS"].split() if g in listed - held))')"
+    # The stack has no cloud account, so a library that asks for a cloud
+    # identity gets none: the install has to say so for each.
+    identities="$(echo "$fetched" | json '",".join("\"%s\":null" % e["name"] for e in (d.get("permissions") or {}).get("entries") or [] if e["kind"] == "cloud_identity")')"
     call POST "/v1/orgs/$org/library-installations" \
-      "{\"name\":\"$name\",\"content_hash\":\"$hash\",\"replaces\":$replaces,\"carry_grants\":[$carry],\"accept\":[$accept]}" >/dev/null
+      "{\"name\":\"$name\",\"content_hash\":\"$hash\",\"replaces\":$replaces,\"carry_grants\":[$carry],\"accept\":[$accept],\"allow\":[$allow],\"cloud_identities\":{$identities}}" >/dev/null
     echo "    installed ${hash:0:12}"
   else
     echo "    ${hash:0:12} is installed already"

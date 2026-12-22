@@ -506,8 +506,8 @@ The `clone` step kind is gone. A `clone:` step fails the pipeline check with a m
 
 Scarab's build library, `lib:scarab-ci::image::build`, builds an image from the Run's workspace with
 rootless BuildKit, for the node's own platform or for each platform you list, and pushes it when you
-ask. An org admin installs it and trusts its source for the build sandbox, and with the registry
-credential to push; no org has it until then
+ask. An org admin installs it, and gives it what it asks for: the build sandbox, and to push, a
+registry credential or a cloud identity. No org has it until then
 ([Install Scarab's build library](/scarab-ci/usage/libraries/#install-scarabs-build-library)).
 
 ```yaml
@@ -546,9 +546,10 @@ push step:
   (`image/build[arch=native]` here), so two builds whose workspaces a later step receives write
   different paths. With `push: false` the image stays in BuildKit and no layout is written.
 - `image/push` needs every build step and pushes their layouts with
-  [crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane). It receives only
-  the build steps' workspaces (`inputs: [build]`), not those of the steps the invoke needs. It
-  holds the registry credential, runs no code from your repository, and removes the layouts from
+  [crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane), from the image
+  `ghcr.io/scarab-ci/image-push` (crane, a busybox shell and Amazon's ECR credential helper). It
+  receives only the build steps' workspaces (`inputs: [build]`), not those of the steps the invoke needs. It
+  holds the registry login, runs no code from your repository, and removes the layouts from
   its own workspace when it is done, so a step that needs only `image` does not receive them.
   With `push: false` it exits 0 without pushing and writes no result.
 
@@ -661,11 +662,23 @@ request's push step exit 0 before this check.
   buildkitd's PID namespace and could reach what the build step holds. For the same reason Scarab gives the build steps no login to pull private base images;
   for ECR, a placement profile can
   ([Private base images in ECR](/scarab-ci/usage/pushing-to-ecr/#private-base-images-in-ecr)).
+- **A cloud identity for Amazon ECR.** From version 0.4.0, which needs Scarab 0.26.0, the library
+  asks for a cloud identity `registry`, which an org admin chooses on the library's page
+  ([Cloud identities of a library](/scarab-ci/usage/libraries/#cloud-identities-of-a-library)). The
+  Pipeline does not name it. With one chosen, a push to a private ECR registry
+  (`<account>.dkr.ecr.<region>.amazonaws.com`) takes its login from that identity only: the push
+  step asks ECR for a login before its first registry write, and fails when ECR gives none, without
+  trying `REGISTRY_AUTH`. The identity must be one the
+  [AWS plugin](/scarab-ci/usage/cloud-identities/#aws) serves. Every other registry, public ECR and
+  the ECR FIPS hosts included, uses the registry credential above. With none chosen, ECR does too,
+  and the Run page says that the step runs without the identity. With `push: false` the step does
+  not ask for it. A push step that has the identity may not name a placement profile that sets a
+  ServiceAccount: the Run is refused. We have not run this push against AWS.
 - **No registry cache.** The library offers no `cache: registry`: writing a cache to a registry
   needs the push credential in a build step. The S3 cache is reached with the build Pod's own
   identity, such as a ServiceAccount a placement profile sets; Scarab passes no credential.
 - **A fork pull request**, or a Run locked out of its Environment's secrets, gets no registry
-  credential, and Scarab sets `SCARAB_FORK_PR=true` on every step, so the builds export no layer
+  credential and no cloud identity, and Scarab sets `SCARAB_FORK_PR=true` on every step, so the builds export no layer
   cache and write no layout, and the push step pushes nothing, exits 0 and publishes no `push`
   result, whatever `push` says. The builds still import the cache. No Pipeline or library may
   set `SCARAB_FORK_PR`.
@@ -715,9 +728,11 @@ request's push step exit 0 before this check.
   `image:` now fails to compile, with an error that says it ``names step `image`, which library
   `lib:scarab-ci::image::build` does not have``. Write `build:` instead.
 
-- **IR version 4.** The library reads its build steps as a list and joins them, so every Pipeline
-  that invokes it compiles to IR version 4, with one platform too. Every server replica must
-  understand IR version 4 before an org upgrades the library
+- **IR version 10.** From version 0.4.0 the library lists its permissions, so every Pipeline that
+  invokes it compiles to IR version 10, which Scarab 0.26.0 reads. Every server replica must run
+  0.26.0 or later before an org installs that version
+  ([Permissions](/scarab-ci/usage/libraries/#permissions)). Earlier versions compile to IR version
+  4, because the library reads its build steps as a list
   ([A matrix from an input](/scarab-ci/usage/libraries/#a-matrix-from-an-input)).
 
 The `build` step kind is gone. A `build:` step fails the pipeline check with one error that holds

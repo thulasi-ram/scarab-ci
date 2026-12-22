@@ -106,7 +106,14 @@ async fn a_private_repo_clones_with_the_forge_token_and_nothing_else_gets_it() {
         .cloned()
         .unwrap_or_else(|| panic!("clone is not installed: {libs:#}"));
     assert_eq!(clone["content_hash"], clone_hash.as_str(), "{clone:#}");
-    assert_eq!(clone["source"], clone_source.as_str(), "{clone:#}");
+    // Without its commit: a commit of the seeded repository that changed
+    // another library leaves this install at the commit it came from.
+    let installed_from = clone["source"].as_str().unwrap_or_default();
+    assert_eq!(
+        installed_from.rsplit_once('@').map(|(path, _)| path),
+        Some(trust_key.as_str()),
+        "{clone:#}"
+    );
     assert!(
         libs["trusted_sources"]
             .as_array()

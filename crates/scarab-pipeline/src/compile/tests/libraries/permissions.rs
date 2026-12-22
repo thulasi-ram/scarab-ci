@@ -222,8 +222,26 @@ fn the_check_names_what_a_library_list_gets_wrong() {
     );
 }
 
-/// The lists Scarab builds for the two libraries people have installed
-/// today, which have none.
+/// A build library as it was before it had a list: a sandboxed build Step,
+/// and a push Step with the registry credential.
+const UNLISTED_BUILD: &str = r#"
+kind: library
+interface:
+  inputs:
+    - { name: push, type: boolean, required: false, default: false }
+steps:
+  - id: build
+    image: buildkit:1
+    security: { sandbox: rootless-buildkit }
+  - id: push
+    image: crane:1
+    needs: [build]
+    registry_auth: ${{ inputs.push }}
+"#;
+
+/// The list Scarab builds for a library that has none (the clone library,
+/// and a build library before its list), and the build library's own list,
+/// which is read as written.
 #[test]
 fn a_library_with_no_list_gets_one_built_from_its_steps() {
     let read = |content: &str| {
@@ -247,7 +265,7 @@ fn a_library_with_no_list_gets_one_built_from_its_steps() {
         (key.to_string(), optional, steps.to_string(), dockerfile)
     };
     assert_eq!(
-        read(BUILD_LIBRARY),
+        read(UNLISTED_BUILD),
         vec![
             entry("build_sandbox", false, "build", true),
             entry("registry_credential", true, "push", false),
@@ -258,6 +276,29 @@ fn a_library_with_no_list_gets_one_built_from_its_steps() {
     assert_eq!(
         read(CLONE_LIBRARY),
         vec![entry("forge_credentials", false, "git", false)]
+    );
+
+    let own = asked_permissions(BUILD_LIBRARY).unwrap();
+    assert!(own.declared);
+    assert_eq!(
+        own.entries
+            .iter()
+            .map(|e| {
+                assert!(e.reason.is_some(), "{}", e.key);
+                entry(
+                    &e.key.to_string(),
+                    e.optional,
+                    &e.steps().join(","),
+                    e.builds_dockerfile(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            entry("cloud_identity:registry", true, "push", false),
+            entry("build_sandbox", false, "build", true),
+            entry("registry_credential", true, "push", false),
+            entry("forge_credentials", true, "push", false),
+        ]
     );
 }
 

@@ -24,9 +24,11 @@ use crate::status::with_unschedulable_grace;
 /// lists images answers as it would for a build step.
 const CHECK_IMAGE: &str = "moby/buildkit:rootless";
 
-/// The prefix of the checked Pod's name. The API server completes it; a dry
-/// run stores nothing.
-const CHECK_POD_PREFIX: &str = "scarab-sandbox-check-";
+/// The checked Pod's name. A fixed one, since a dry run stores nothing: the
+/// chart's admission policy refuses a Pod whose Secret volumes are not named
+/// after the Pod, which they are not once the API server completes a
+/// `generateName`.
+const CHECK_POD_NAME: &str = "scarab-sandbox-check";
 
 /// What the startup check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,8 +107,8 @@ impl K8sExecutor {
         }
     }
 
-    /// The Pod the check sends: a build step's, as a launch makes it, under
-    /// a generated name. A placement the sandbox conflicts with is the
+    /// The Pod the check sends: a build step's, as a launch makes it, named
+    /// [`CHECK_POD_NAME`]. A placement the sandbox conflicts with is the
     /// answer itself; one that fails to apply leaves the Pod without it.
     fn sandbox_check_pod(&self) -> Result<Pod, ProcessSandboxCheck> {
         let step = StepRun {
@@ -122,7 +124,7 @@ impl K8sExecutor {
         let fetch = self.workspace_fetch.as_ref();
         let workspace = self.workspace_cas.is_some() && fetch.is_some();
         let pod = build_pod(
-            "sandbox-check",
+            CHECK_POD_NAME,
             &self.namespace,
             &step,
             &spec,
@@ -132,13 +134,10 @@ impl K8sExecutor {
             fetch,
         );
         let pod = with_buildkit_process_sandbox(pod, &spec, true);
-        let mut pod =
-            apply_placement(pod.clone(), &step.step.0, &spec, &self.placement).unwrap_or(pod);
+        let pod = apply_placement(pod.clone(), &step.step.0, &spec, &self.placement).unwrap_or(pod);
         if let Some(why) = process_sandbox_refusal(&pod, SandboxCheck::Placed) {
             return Err(ProcessSandboxCheck::Unsupported(why));
         }
-        pod.metadata.name = None;
-        pod.metadata.generate_name = Some(CHECK_POD_PREFIX.to_string());
         Ok(with_unschedulable_grace(pod, self.unschedulable_grace_secs))
     }
 }

@@ -219,11 +219,13 @@ build library's source is not trusted for the build sandbox:
    and install it under its default name, `scarab-ci::image::build`. The
    dogfood pipeline's `build` step invokes it: `build/build[arch=native]` builds and
    `build/push` would push.
-5. On the build library's page, trust its source,
-   `github.com/scarab-ci/image//build.yaml`, for the build sandbox.
-   The dogfood build does not push (its push Step runs with no credential
-   and exits without pushing), so the source needs no trust with the
-   registry credential or forge credentials.
+   Installing it gives its source the build sandbox. The dogfood build does
+   not push (its push Step runs with no credential and exits without
+   pushing), so leave the registry credential and the forge credentials off
+   and choose None for the cloud identity `registry`.
+5. If the build library's page says its source,
+   `github.com/scarab-ci/image//build.yaml`, does not have the build
+   sandbox, allow it there.
 6. To call the API, issue a token in Org settings > API tokens.
 
 To check that the member is refused an admin action, sign in as the member and
@@ -593,8 +595,9 @@ pushed first.
   credential, so its push Step launches as a trusted one does. No pipeline of
   the stack pushes, so its push Step exits without pushing; without that
   trust it would run with no credential and exit the same way. The build
-  library is not trusted with forge credentials. Both Steps pull the images
-  the library pins by digest (BuildKit from Docker Hub, crane from gcr.io).
+  library is not trusted with forge credentials, and the install gives it no
+  cloud identity. Both Steps pull the images
+  the library pins by digest (BuildKit from Docker Hub, `scarab-ci/image-push` from ghcr.io).
   `just stack up` runs it for `SCARAB_DEV_ORG`; `just test e2e` runs it for
   `scarab-admin`, the org of the forge_token cases.
 - The forgejo-onboarding case installs `notify.yaml` from the same repository

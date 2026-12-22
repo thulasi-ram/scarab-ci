@@ -476,7 +476,7 @@ fn build_spec() -> StepSpec {
 /// and no sandbox.
 fn push_spec(forge_library: bool) -> StepSpec {
     StepSpec {
-        image: "gcr.io/go-containerregistry/crane:debug@sha256:abc".into(),
+        image: "ghcr.io/scarab-ci/image-push:sha-abc@sha256:abc".into(),
         command: vec!["/busybox/sh".into(), "-c".into(), "exit 0".into()],
         run_as_user: Some(1000),
         sandbox: None,
@@ -1468,8 +1468,8 @@ async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_fo
         assert_eq!(credentialed, ["x/push"], "{yaml}");
         assert_eq!(
             ir.ir_version,
-            scarab_pipeline::IR_VERSION_INSTANCES,
-            "a matrix from an input and `map` compile at IR 4"
+            scarab_pipeline::IR_VERSION_LIBRARY_PERMISSIONS,
+            "a library with a permissions list compiles at IR 10"
         );
 
         let libs = build_library(&[]).await;

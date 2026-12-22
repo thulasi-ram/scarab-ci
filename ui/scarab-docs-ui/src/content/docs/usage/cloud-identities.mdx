@@ -446,14 +446,23 @@ cannot hand one step a credential it got for another identity.
 ## AWS
 
 AWS IAM Roles Anywhere takes certificates, so AWS roles are `certificate` identities served by the
-AWS plugin, which is coming. Until it is installed, this server gives no credential for a
-`certificate` identity, and the Run page says so on the step.
+[AWS plugin](https://github.com/scarab-ci/plugin-aws), whose README has the setup on both sides. It
+has not been tried against AWS yet: read its "Not checked yet" before you give it a role that can
+change something. Until it is installed, this server gives no credential for a `certificate`
+identity, and the Run page says so on the step.
 
 On EKS, a step with an identity has neither the IAM role of the ServiceAccount that other steps share
 ([above](#the-serviceaccount-a-step-does-not-get)) nor the role of the node, which the chart closes to
 steps by default ([The node metadata service](/scarab-ci/get-started/deploy-helm/#the-node-metadata-service)).
 The IAM Roles for Service Accounts webhook also sets `AWS_REGION` and `AWS_DEFAULT_REGION` on the
 Pods it changes, and it no longer changes this one: set `AWS_REGION` in the step's `env:`.
+
+Scarab's build library can push to a private Amazon ECR registry with an AWS identity. Version 0.4.0
+of the library, which needs Scarab 0.26.0, asks for one under the entry `registry`: create the
+identity with a role that may push, and choose it on the library's page. The library takes the region
+from the registry's host, so nothing sets `AWS_REGION` for it. See
+[A cloud identity instead of the profile](/scarab-ci/usage/pushing-to-ecr/#a-cloud-identity-instead-of-the-profile).
+We have not run this push against AWS.
 
 ## For plugin authors: serving certificate identities
 

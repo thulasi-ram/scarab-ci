@@ -67,9 +67,8 @@ fn get<'a>(env: &'a [(String, String)], name: &str) -> &'a str {
 
 /// The repository's own Pipelines compile. ci.yaml stays at the IR version
 /// it had before instance lists and `join`; dogfood.yaml invokes the build
-/// library, whose push Step reads its build instances as a list, so it
-/// compiles at that version, and its build is one `native` instance that
-/// is not pushed.
+/// library, which lists its permissions, so it compiles at that version,
+/// and its build is one `native` instance that is not pushed.
 #[test]
 fn the_repository_pipelines_compile() {
     let mut libraries = libraries();
@@ -101,7 +100,10 @@ fn the_repository_pipelines_compile() {
         "dogfood.yaml",
         include_str!("../../../.scarab/dogfood.yaml"),
     );
-    assert_eq!(dogfood.ir_version, scarab_pipeline::IR_VERSION_INSTANCES);
+    assert_eq!(
+        dogfood.ir_version,
+        scarab_pipeline::IR_VERSION_LIBRARY_PERMISSIONS
+    );
     let build = step(&dogfood, "build/build[arch=native]");
     let env = launch(build, serde_json::json!({})).unwrap();
     assert_eq!(get(&env, "SCARAB_BUILD_PUSH"), "false");
