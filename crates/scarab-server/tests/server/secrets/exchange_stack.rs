@@ -21,7 +21,6 @@ use axum::Json;
 use base64::Engine;
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
-use tokio::io::AsyncReadExt;
 use tower::ServiceExt;
 
 use scarab_cloud_identity::signing::CloudIdentitySigner;
@@ -235,84 +234,6 @@ impl Cloud {
     }
 }
 
-/// What a TLS client says before it knows whom it talks to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientHello {
-    /// The host it wants (SNI).
-    pub host: String,
-    /// The protocols it offers (ALPN).
-    pub alpn: Vec<String>,
-}
-
-impl ClientHello {
-    /// One handshake record, as RFC 8446 §4.1.2 lays it out.
-    async fn read(stream: &mut tokio::net::TcpStream) -> Self {
-        let mut head = [0u8; 5];
-        stream.read_exact(&mut head).await.unwrap();
-        assert_eq!(head[0], 22, "not a TLS handshake record");
-        let mut record = vec![0u8; u16::from_be_bytes([head[3], head[4]]).into()];
-        stream.read_exact(&mut record).await.unwrap();
-
-        /// Cut a value off the front of `rest` whose length is in its first
-        /// `width` bytes.
-        fn sized<'a>(rest: &mut &'a [u8], width: usize) -> &'a [u8] {
-            let (len, after) = rest.split_at(width);
-            let len = len.iter().fold(0, |n, b| (n << 8) | usize::from(*b));
-            let (value, after) = after.split_at(len);
-            *rest = after;
-            value
-        }
-        // Type and length, version, random.
-        let mut rest = &record[4 + 2 + 32..];
-        sized(&mut rest, 1); // session id
-        sized(&mut rest, 2); // cipher suites
-        sized(&mut rest, 1); // compression methods
-        let mut extensions = sized(&mut rest, 2);
-        let mut hello = Self {
-            host: String::new(),
-            alpn: Vec::new(),
-        };
-        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
-        while !extensions.is_empty() {
-            let (kind, after) = extensions.split_at(2);
-            extensions = after;
-            let mut value = sized(&mut extensions, 2);
-            match kind {
-                [0, 0] => {
-                    let mut names = sized(&mut value, 2);
-                    names = &names[1..]; // name type: host
-                    hello.host = text(sized(&mut names, 2));
-                }
-                [0, 16] => {
-                    let mut protocols = sized(&mut value, 2);
-                    while !protocols.is_empty() {
-                        hello.alpn.push(text(sized(&mut protocols, 1)));
-                    }
-                }
-                _ => {}
-            }
-        }
-        hello
-    }
-}
-
-/// A server that reads each client's first TLS message, records it and hangs
-/// up: enough to see where a request goes and as whom. No request is ever
-/// sent to it, and the client sees an unreachable upstream.
-pub async fn tls_listener() -> (u16, Arc<Mutex<Vec<ClientHello>>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let hellos = seen.clone();
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let hello = ClientHello::read(&mut stream).await;
-            hellos.lock().unwrap().push(hello);
-        }
-    });
-    (port, seen)
-}
-
 /// One exchange from the plugin's side: what core asked it, and the calls it
 /// makes on the broker for it.
 #[derive(Clone)]
@@ -368,7 +289,12 @@ impl Exchange {
 
     /// Send `body` through the broker's passthrough route with the headers
     /// the manifest declares, and `more`.
-    pub async fn send(&self, leaf: &str, body: &Value, more: &[(&str, &str)]) -> reqwest::Response {
+    pub async fn send(
+        &self,
+        leaf: &str,
+        body: &impl ToString,
+        more: &[(&str, &str)],
+    ) -> reqwest::Response {
         let mut request = reqwest::Client::new()
             .post(format!(
                 "{}/_scarab/plugin/v1/step-credential/connections/sessions/sessions",
@@ -683,13 +609,13 @@ impl Stack {
     }
 
     /// Stop the broker's journal, then drop the database: each passthrough
-    /// request the broker refused or could not deliver, in order, as where it
-    /// was to go and why it did not get there.
-    pub async fn refused_requests(self) -> Vec<(String, String)> {
+    /// request, in order, as where it was to go and why it did not get there,
+    /// which is empty when it did.
+    pub async fn journaled(self) -> Vec<(String, String)> {
         assert!(self.journal.finish(std::time::Duration::from_secs(5)).await);
         let rows = sqlx::query_as(
             "SELECT COALESCE(upstream_path, ''), COALESCE(denied_reason, '')
-               FROM plugin_broker_journal WHERE phase = 'refused' ORDER BY id",
+               FROM plugin_broker_journal WHERE phase IN ('refused', 'end') ORDER BY id",
         )
         .fetch_all(&self.tdb.pool)
         .await

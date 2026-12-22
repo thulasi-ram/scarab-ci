@@ -110,6 +110,10 @@ scarab-cloud-identity = { path = "crates/scarab-cloud-identity" }
 # Property testing for pure domain folds (invariant suites). Dev-dependency
 # only; never linked into a binary.
 proptest = { version = "1", default-features = false, features = ["std"] }
+# The server's side of TLS, for a test's stand-in of an https upstream.
+# Dev-dependency only; in the tree already through reqwest and kube. The same
+# provider as `rustls` below.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 
 # --- infra (only inside adapter / binary crates) ---------------------------
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "net"] }

@@ -219,10 +219,10 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
         Some(&StatusCode::FORBIDDEN),
         "the declared request"
     );
-    let refused = stack.refused_requests().await;
+    let journaled = stack.journaled().await;
     assert!(
-        refused.iter().any(|(_, why)| why == "suspended"),
-        "no `suspended` row in the journal: {refused:?}"
+        journaled.iter().any(|(_, why)| why == "suspended"),
+        "no `suspended` row in the journal: {journaled:?}"
     );
 }
 

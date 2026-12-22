@@ -10,4 +10,5 @@ mod matrix_editor;
 mod project_name_case;
 mod redaction;
 mod secret_match;
+mod tls_cloud;
 mod withheld;

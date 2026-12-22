@@ -119,3 +119,5 @@ kube = { workspace = true }
 # A slow object store stand-in (the true external) for the Depot's pack
 # writer: a part upload that never finishes.
 object_store = { workspace = true }
+# The fake cloud of the step credential exchange tests (ADR-0090) speaks TLS.
+tokio-rustls = { workspace = true }

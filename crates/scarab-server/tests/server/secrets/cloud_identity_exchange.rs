@@ -2,12 +2,9 @@
 //! cloud's answer, and what a person sees when there is no credential
 //! (ADR-0090, git-bug b4f62b0).
 //!
-//! Real servers and fakes: [`super::exchange_stack`]. The clouds behind a
-//! host template are listeners that read a TLS client's first message and
-//! hang up: a request's host is proved by the name the broker asks for, and
-//! no request is answered there.
+//! Real servers and fakes: [`super::exchange_stack`], and for the clouds
+//! behind a host template [`super::tls_cloud`].
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -17,10 +14,11 @@ use serde_json::{json, Value};
 use scarab_cloud_identity::CloudIdentityStore;
 use scarab_engine::ports::ExecState;
 use scarab_engine::{RunStatus, MAX_DELIVERY_ATTEMPTS};
-use scarab_plugin::PluginStore;
+use scarab_plugin::{PluginConnection, PluginStore};
 use scarab_server::plugin::broker_proxy::CONNECTION_HEADER;
 
 use super::exchange_stack::*;
+use super::tls_cloud::{Received, TlsCloud};
 use super::withheld::Captured;
 
 const TEMPLATE: &str = "https://sessions.{region}.vendor.example";
@@ -29,6 +27,36 @@ const US: &str = "sessions.us-east-1.vendor.example";
 /// A second installation, beside [`PLUGIN_ID`].
 const OTHER_ID: &str = "00000000c6";
 const WORDS: &str = "the role does not trust this anchor";
+
+/// The binding of [`PLUGIN_ID`] on [`TEMPLATE`], for the hosts of `cloud`.
+fn regional_binding(cloud: &TlsCloud) -> PluginConnection {
+    PluginConnection {
+        ca_pem: Some(cloud.ca_pem.clone()),
+        ..passthrough(PLUGIN_ID, TEMPLATE)
+    }
+}
+
+/// The declared body of the tests' identities with the plugin's own spacing:
+/// one core must not write anew, as the plugin signs its bytes.
+fn signed_body(core: &Exchange) -> String {
+    serde_json::to_string_pretty(&core.declared_body()).unwrap()
+}
+
+/// The request a plugin signed for `host`, as `host` receives it.
+fn signed_for(host: &str) -> Received {
+    let body = json!({
+        "roleArn": ROLE,
+        "trustAnchorArn": TRUST_ANCHOR,
+        "durationSeconds": 900
+    });
+    Received {
+        sni: host.into(),
+        alpn: "http/1.1".into(),
+        host: host.into(),
+        path: "/sessions".into(),
+        body: serde_json::to_string_pretty(&body).unwrap(),
+    }
+}
 
 /// Kills: a `destination` sent, null or not, to a plugin whose manifest
 /// declares no host: one built before the field refuses the request. The
@@ -73,31 +101,43 @@ async fn only_a_plugin_that_declares_a_host_is_told_the_destination() {
 
 /// One installation, one binding, two regions: each identity's request goes
 /// to the host its own region names, the one the plugin was told to sign
-/// for, over HTTP/1.1 (the only protocol whose `Host` the broker sets), and
-/// the journal says which.
+/// for. It arrives as signed, `Host` and body, over HTTP/1.1 although the
+/// host prefers `h2` (where there is no `Host` header to sign), and that
+/// host's answer is the one the plugin reads. The journal says which.
 ///
 /// Kills: both identities' requests in one region; a signed host that
-/// differs from the one connected to; a journal that cannot tell them apart.
+/// differs from the one connected to; a body written anew; a client that
+/// takes `h2`; a journal that cannot tell the two apart.
 #[tokio::test]
 async fn each_identity_goes_to_its_own_region() {
-    let (eu_port, eu) = tls_listener().await;
-    let (us_port, us) = tls_listener().await;
-    let ports = BTreeMap::from([(EU.to_string(), eu_port), (US.to_string(), us_port)]);
-    let Some(stack) = Stack::new(ports).await else {
+    let cloud = TlsCloud::new(&[EU, US]).await;
+    let Some(stack) = Stack::new(cloud.ports()).await else {
         return;
     };
     stack.install(PLUGIN_ID, "cloud", regional_manifest()).await;
-    stack.bind(&passthrough(PLUGIN_ID, TEMPLATE)).await;
-    stack.plugin_does(|core| async move {
-        let (leaf, _) = core.sign().await;
-        core.send(&leaf, &core.declared_body(), &[]).await;
-        refuses(WORDS)
+    stack.bind(&regional_binding(&cloud)).await;
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let read = answers.clone();
+    stack.plugin_does(move |core| {
+        let read = read.clone();
+        async move {
+            let (leaf, expires_at) = core.sign().await;
+            let answer = core.send(&leaf, &signed_body(&core), &[]).await;
+            let status = answer.status();
+            let session = answer.text().await.unwrap();
+            read.lock().unwrap().push((status, session.clone()));
+            gives(&session, expires_at)
+        }
     });
     for (seed, name, region) in [(1, "eu", "eu-west-1"), (2, "us", "us-east-1")] {
         let identity = identity(seed, name, "cloud", settings_in(region));
         stack.define(&identity).await;
         let run = stack.push(name).await;
+        stack.backend.script_outcome(ExecState::Succeeded);
         stack.launch(&run).await;
+        let (_, launched) = stack.launched(&run).await;
+        let admitted = launched.expect("`build` was launched").admitted_identities;
+        assert_eq!(admitted.len(), 1, "{name}");
     }
 
     let told: Vec<Value> = stack
@@ -106,36 +146,29 @@ async fn each_identity_goes_to_its_own_region() {
         .map(|request| request["destination"].clone())
         .collect();
     assert_eq!(told, [json!(EU), json!(US)]);
-    let http1_to = |host: &str| ClientHello {
-        host: host.into(),
-        alpn: vec!["http/1.1".into()],
-    };
-    assert_eq!(*eu.lock().unwrap(), [http1_to(EU)]);
-    assert_eq!(*us.lock().unwrap(), [http1_to(US)]);
-    let journaled = |host: &str| (format!("{host}/sessions"), "upstream unreachable".into());
-    assert_eq!(
-        stack.refused_requests().await,
-        [journaled(EU), journaled(US)]
-    );
+    assert_eq!(cloud.received(EU), [signed_for(EU)]);
+    assert_eq!(cloud.received(US), [signed_for(US)]);
+    let session_of = |host: &str| (StatusCode::OK, TlsCloud::session_of(host));
+    assert_eq!(*answers.lock().unwrap(), [session_of(EU), session_of(US)]);
+    let delivered = |host: &str| (format!("{host}/sessions"), String::new());
+    assert_eq!(stack.journaled().await, [delivered(EU), delivered(US)]);
 }
 
 /// The host is the one of the settings the exchange started with. During an
 /// exchange that started for the EU: the plugin asks for another `Host`; the
 /// identity moves to another region; the connection is bound to a template
-/// the manifest does not declare. The first two still go to the EU, and the
-/// third goes nowhere.
+/// the manifest does not declare. The first two still reach the EU as signed
+/// for it, and the third goes nowhere.
 ///
 /// Kills: a plugin, or an edit while a plugin signs, that picks the host.
 #[tokio::test]
 async fn nothing_during_an_exchange_moves_its_host() {
-    let (eu_port, eu) = tls_listener().await;
-    let (us_port, us) = tls_listener().await;
-    let ports = BTreeMap::from([(EU.to_string(), eu_port), (US.to_string(), us_port)]);
-    let Some(stack) = Stack::new(ports).await else {
+    let cloud = TlsCloud::new(&[EU, US]).await;
+    let Some(stack) = Stack::new(cloud.ports()).await else {
         return;
     };
     stack.install(PLUGIN_ID, "cloud", regional_manifest()).await;
-    stack.bind(&passthrough(PLUGIN_ID, TEMPLATE)).await;
+    stack.bind(&regional_binding(&cloud)).await;
     let deploy = identity(1, "deploy", "cloud", settings_in("eu-west-1"));
     stack.define(&deploy).await;
     let statuses = Arc::new(Mutex::new(Vec::new()));
@@ -145,16 +178,14 @@ async fn nothing_during_an_exchange_moves_its_host() {
         let seen = seen.clone();
         async move {
             let (leaf, _) = core.sign().await;
-            let sent = core
-                .send(&leaf, &core.declared_body(), &[("host", US)])
-                .await;
+            let sent = core.send(&leaf, &signed_body(&core), &[("host", US)]).await;
             seen.lock().unwrap().push(sent.status());
             refuses(WORDS)
         }
     });
     let run = stack.push("deploy").await;
     stack.launch(&run).await;
-    assert_eq!(eu.lock().unwrap().len(), 1, "the plugin's `Host`");
+    assert_eq!(cloud.received(EU), [signed_for(EU)], "the plugin's `Host`");
 
     let (seen, pg, id) = (statuses.clone(), stack.pg.clone(), deploy.id.clone());
     stack.plugin_does(move |core| {
@@ -166,14 +197,13 @@ async fn nothing_during_an_exchange_moves_its_host() {
                 .update_cloud_identity("acme", &id, &moved, 2)
                 .await
                 .unwrap());
-            let sent = core.send(&leaf, &core.declared_body(), &[]).await;
+            let sent = core.send(&leaf, &signed_body(&core), &[]).await;
             seen.lock().unwrap().push(sent.status());
             refuses(WORDS)
         }
     });
     let run = stack.push("deploy").await;
     stack.launch(&run).await;
-    assert_eq!(eu.lock().unwrap().len(), 2, "the identity's new region");
     let back = service("cloud", settings_in("eu-west-1"));
     assert!(stack
         .pg
@@ -188,7 +218,7 @@ async fn nothing_during_an_exchange_moves_its_host() {
             let (leaf, _) = core.sign().await;
             let undeclared = passthrough(PLUGIN_ID, "https://old.{region}.vendor.example");
             pg.put_connection(&undeclared).await.unwrap();
-            let sent = core.send(&leaf, &core.declared_body(), &[]).await;
+            let sent = core.send(&leaf, &signed_body(&core), &[]).await;
             seen.lock().unwrap().push(sent.status());
             refuses(WORDS)
         }
@@ -198,18 +228,13 @@ async fn nothing_during_an_exchange_moves_its_host() {
 
     assert_eq!(
         *statuses.lock().unwrap(),
-        [
-            StatusCode::BAD_GATEWAY,
-            StatusCode::BAD_GATEWAY,
-            StatusCode::CONFLICT
-        ]
+        [StatusCode::OK, StatusCode::OK, StatusCode::CONFLICT]
     );
-    let hosts: Vec<String> = eu.lock().unwrap().iter().map(|h| h.host.clone()).collect();
-    assert_eq!(hosts, [EU, EU]);
-    assert!(us.lock().unwrap().is_empty());
-    let to_eu = || (format!("{EU}/sessions"), "upstream unreachable".to_string());
+    assert_eq!(cloud.received(EU), [signed_for(EU), signed_for(EU)]);
+    assert!(cloud.received(US).is_empty());
+    let to_eu = || (format!("{EU}/sessions"), String::new());
     assert_eq!(
-        stack.refused_requests().await,
+        stack.journaled().await,
         [
             to_eu(),
             to_eu(),
