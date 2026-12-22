@@ -51,6 +51,28 @@ export function slotView(s: SlotFields): SlotView {
   return { passthrough, summary, count, full, canAdd: s.multiple ? !full : count === 0 };
 }
 
+/** The fields of a slot that say what host its manifest declares. */
+export type SlotHostFields = { auth_schemes: readonly string[]; base_url_template?: string | null };
+
+/** Whether `base_url`, bound in passthrough slot `s`, is a host template its
+ *  manifest no longer declares: the broker refuses the slot's requests until
+ *  it is bound again. */
+export function hostChanged(s: SlotHostFields, base_url: string): boolean {
+  return s.auth_schemes.includes("none") && base_url.includes("{") && base_url !== s.base_url_template;
+}
+
+/** The setting a host template's placeholder names: `region` in
+ *  `https://sessions.{region}.example.com`. */
+export function templateSetting(template: string): string {
+  return /\{([^{}]*)\}/.exec(template)?.[1] ?? "";
+}
+
+/** The base URL the bind form starts with: what is bound now, unless the
+ *  manifest no longer declares it, else the host the manifest declares. */
+export function initialBaseUrl(s: SlotHostFields, bound: string | undefined): string {
+  return bound !== undefined && !hostChanged(s, bound) ? bound : (s.base_url_template ?? "");
+}
+
 /** Why `name` cannot be a new connection's name in a slot that already
  *  holds `taken`, as a field error (`field`) or a footer message (`taken`);
  *  both `null` when it can be saved. An empty name is not yet an error. */

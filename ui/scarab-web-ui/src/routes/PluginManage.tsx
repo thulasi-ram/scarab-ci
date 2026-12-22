@@ -879,7 +879,8 @@ function Links(props: {
   const prefillOf = (l: PluginLink) => {
     const from = l.prefill_from_connection;
     const url = from ? props.connections().find((c) => c.slot === from)?.base_url : null;
-    return from && url ? { connection: from, url } : null;
+    // A host template is no address a link could open.
+    return from && url && !url.includes("{") ? { connection: from, url } : null;
   };
   const [error, setError] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);

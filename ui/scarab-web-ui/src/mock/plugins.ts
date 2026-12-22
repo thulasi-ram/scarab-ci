@@ -211,7 +211,8 @@ export const pluginInstallation = (
 });
 // `aws` serves certificate cloud identities: its manifest declares the
 // settings an identity holds, the one request it may send Roles Anywhere,
-// and the variables it sets in the Step.
+// the host template those requests go to, and the variables it sets in the
+// Step.
 const AWS_REPO = "ghcr.io/scarab-ci/plugin-aws";
 // The settings an `aws` identity holds: the manifest's `setting` lines, and
 // what the plugins read for the identity form answers.
@@ -225,6 +226,8 @@ const awsSettings = [
     pattern: "arn:aws:rolesanywhere:[a-z0-9-]+:[0-9]{12}:trust-anchor/[0-9a-f-]{36}",
   },
 ];
+/** The host the `aws` manifest declares, as a base URL. */
+const AWS_BASE_URL_TEMPLATE = "https://rolesanywhere.{region}.amazonaws.com";
 const awsManifest: PluginManifestDto = {
   plugin: "aws",
   image: AWS_REPO,
@@ -237,10 +240,10 @@ const awsManifest: PluginManifestDto = {
     ...awsSettings.map(
       (r) => `setting ${r.name}${r.optional ? " (optional)" : ""} matches ${JSON.stringify(r.pattern)}`,
     ),
+    `exchange host = ${AWS_BASE_URL_TEMPLATE}, {region} = setting region (one DNS label)`,
     'exchange create_session: POST /sessions on connection rolesanywhere; header authorization = pattern "AWS4-X509-ECDSA-SHA256 Credential=[0-9]+/[0-9]{8}/[a-z0-9-]+/rolesanywhere/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]+"; header content-type = "application/json"; header x-amz-date = pattern "[0-9]{8}T[0-9]{6}Z"; header x-amz-x509 = the issued certificate; body "profileArn" = setting profile_arn; body "roleArn" = setting role_arn; body "trustAnchorArn" = setting trust_anchor_arn',
     "env AWS_CONTAINER_CREDENTIALS_FULL_URI = the credential server's address",
     "env AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE = the credential server's token file",
-    "env AWS_REGION = setting region",
   ],
   step_credential_plugin_chosen: [
     "exchange create_session: header authorization",
@@ -383,7 +386,8 @@ export const pluginConnections: Record<string, PluginConnectionDto[]> = {
     pluginConnection("rolesanywhere", {
       auth_schemes: ["none"],
       read_rules: [],
-      base_url: "https://rolesanywhere.us-east-1.amazonaws.com",
+      base_url: AWS_BASE_URL_TEMPLATE,
+      base_url_template: AWS_BASE_URL_TEMPLATE,
       auth_scheme: "none",
       credential_set: false,
     }),
@@ -713,14 +717,20 @@ export function pluginConnectionRoute(p: string, method: string, body: string): 
       return new Response(`slot \`${slotName}\` already holds 32 connections, the most it may`, { status: 409 });
     }
     const req = JSON.parse(body || "{}") as { base_url?: string; credential?: string | null; ca_pem?: string | null };
-    const base = storedUrl(req.base_url ?? "");
+    const asked = (req.base_url ?? "").trim().replace(/\/+$/, "");
+    // A passthrough slot takes its host template as it is, and no other URL
+    // with a placeholder.
+    const base = asked === slot.base_url_template ? asked : storedUrl(asked);
     if (!base) return new Response("base_url must be an http or https URL", { status: 400 });
+    if (slot.auth_schemes.includes("none") && base !== slot.base_url_template && /[{}]|%7[bd]/i.test(base)) {
+      return new Response("base_url holds a placeholder but is not the host the plugin's manifest declares", { status: 400 });
+    }
     // Every bind asks for its own passkey, as on the server; the credential
     // is not in the summary.
     if (connectionScene === "stepup") {
       return stepUpRefusal("plugin_connection.put", "Set a plugin connection", "action", `acme/${inst}/${slotName}/${name}`, [
         `base_url = ${base}`,
-        `base_url host = ${new URL(base).hostname}`,
+        `base_url host = ${base.replace(/^https?:\/\//, "").replace(/[:/].*$/, "")}`,
         "credential = (hidden)",
       ]);
     }

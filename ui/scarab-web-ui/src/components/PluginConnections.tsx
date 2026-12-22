@@ -37,6 +37,7 @@ import {
   credentialBadge,
   INSECURE_HTTP_WARNING,
   isInsecureHttp,
+  passthroughBaseUrlError,
   ruleLabel,
   toConnectionBody,
   toLinkBody,
@@ -47,6 +48,8 @@ import {
   connectionNameError,
   connectionNotice,
   DEFAULT_CONNECTION,
+  hostChanged,
+  initialBaseUrl,
   journalConnectionHref,
   linkCell,
   MAX_CONNECTIONS_PER_SLOT,
@@ -58,6 +61,7 @@ import {
   resumeWaitsLine,
   slotView,
   suspendWaitsLine,
+  templateSetting,
   waitCount,
   waitsChoosing,
 } from "../plugin-connections";
@@ -369,6 +373,13 @@ function SlotBlock(props: {
           reads only <span class="mono">{s().read_rules.map(ruleLabel).join(", ")}</span>
         </Show>
       </div>
+      <Show when={s().connections.some((c) => hostChanged(s(), c.base_url))}>
+        <p class="pc-slot-meta plg-warn" role="note">
+          <Icon icon="alert-triangle" size={12} /> The host the plugin's manifest declares changed since this
+          connection was bound. The broker refuses its requests, and steps get no credential from the plugin, until
+          you rebind it.
+        </p>
+      </Show>
       <Show when={v().full}>
         <p class="pc-slot-meta plg-warn" role="note">
           <Icon icon="alert-triangle" size={12} /> {MAX_CONNECTIONS_PER_SLOT} of {MAX_CONNECTIONS_PER_SLOT}: a slot
@@ -782,7 +793,7 @@ function ConnectionDialog(props: DialogBase & { connection?: PluginSlotConnectio
   const [name, setName] = createSignal(fixedName() ?? "");
   // The credential is never prefilled: the server cannot give it back.
   const [form, setForm] = createSignal<ConnectionForm>({
-    base_url: props.connection?.base_url ?? "",
+    base_url: initialBaseUrl(props.slot, props.connection?.base_url),
     credential: "",
     ca_pem: props.connection?.ca_pem ?? "",
   });
@@ -791,8 +802,10 @@ function ConnectionDialog(props: DialogBase & { connection?: PluginSlotConnectio
     rebinding()
       ? { field: null, taken: null }
       : connectionNameError(name(), s().slot, s().connections.map((c) => c.name));
-  const built = () => toConnectionBody(form(), passthrough());
-  const urlProblem = () => connectionBaseUrlError(form().base_url);
+  const template = () => s().base_url_template ?? null;
+  const built = () => toConnectionBody(form(), passthrough(), template());
+  const urlProblem = () =>
+    passthrough() ? passthroughBaseUrlError(form().base_url, template()) : connectionBaseUrlError(form().base_url);
   // A form error other than the URL's (shown at its field), once the admin
   // has typed what it is about.
   const formProblem = () => {
@@ -896,12 +909,26 @@ function ConnectionDialog(props: DialogBase & { connection?: PluginSlotConnectio
       <Field
         label="Base URL"
         error={urlProblem()}
-        help="Every request the plugin sends on this connection goes here, and nowhere else."
+        help={
+          <Show
+            when={template()}
+            fallback="Every request the plugin sends on this connection goes here, and nowhere else."
+          >
+            {(t) => (
+              <>
+                The host the plugin's manifest declares is <span class="mono">{t()}</span>. Each cloud identity's{" "}
+                <span class="mono">{templateSetting(t())}</span> setting fills in the placeholder; the plugin does not
+                choose it. To send every identity's requests to one host, give a fixed{" "}
+                <span class="mono">https://host[:port]</span> instead.
+              </>
+            )}
+          </Show>
+        }
       >
         <Input
           mono
           autofocus={!!fixedName()}
-          placeholder="https://argocd.example.com"
+          placeholder={template() ?? "https://argocd.example.com"}
           value={form().base_url}
           onValue={(v) => set("base_url", v)}
         />

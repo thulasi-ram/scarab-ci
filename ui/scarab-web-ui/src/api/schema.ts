@@ -4111,8 +4111,11 @@ export interface components {
              */
             status?: number | null;
             /**
-             * @description The path forwarded upstream; absent when it was refused before a read
-             *     rule matched.
+             * @description The path forwarded upstream; absent when it was refused before a rule
+             *     matched. On a passthrough slot, the host the request went to comes
+             *     first (`sessions.eu-west-1.example.com/sessions`), since it may
+             *     differ between requests; a request refused before its host was known
+             *     has the path alone.
              */
             upstream_path?: string | null;
         };
@@ -4243,7 +4246,7 @@ export interface components {
          * @description Whether a plugin installation can serve a credential now.
          * @enum {string}
          */
-        CloudIdentityPluginStateDto: "serving" | "killed" | "held" | "connection_not_passthrough";
+        CloudIdentityPluginStateDto: "serving" | "killed" | "held" | "connection_not_passthrough" | "connection_host_changed";
         /**
          * @description What a cloud is configured with once to trust this install's cloud
          *     identity credentials. Public material only: no key.
@@ -6890,8 +6893,21 @@ export interface components {
              *     requests of a step credential exchange.
              */
             auth_schemes: string[];
-            /** @description Where every request on it goes — and nowhere else. */
+            /**
+             * @description Where every request on it goes — and nowhere else. On a passthrough
+             *     slot it may be `base_url_template`.
+             */
             base_url?: string | null;
+            /**
+             * @description The host the manifest declares for a passthrough slot, as a base URL
+             *     with one `{setting}`: `https://sessions.{region}.example.com`. Bind it
+             *     exactly as it is, and each cloud identity's setting of that name
+             *     picks the host of its requests. Absent: the manifest declares none.
+             *     A `base_url` that holds a `{setting}` and differs from this is one
+             *     the manifest no longer declares: the broker refuses the slot's
+             *     requests until it is bound again.
+             */
+            base_url_template?: string | null;
             /**
              * @description The CA certificates (PEM) that are the ONLY trust anchors for
              *     `base_url`; absent = the platform's roots. Certificates are public.
@@ -7916,7 +7932,8 @@ export interface components {
              * @description `https://host[:port][/prefix]` (or `http://`, warned about). Every
              *     request the plugin sends on this slot goes here; it cannot pick
              *     another host. A passthrough (`none`) slot takes `https://host[:port]`
-             *     alone: no `http://` and no path.
+             *     alone, with no `http://` and no path, or the slot's
+             *     `base_url_template` exactly.
              */
             base_url: string;
             /**
