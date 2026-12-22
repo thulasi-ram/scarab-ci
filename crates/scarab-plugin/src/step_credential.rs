@@ -57,6 +57,9 @@ pub const MAX_EXCHANGE_REQUESTS: usize = 4;
 /// The most headers, and the most body fields, one exchange request may
 /// declare.
 pub const MAX_EXCHANGE_HEADERS: usize = 16;
+/// The most response headers an exchange rule may ask the broker to pass
+/// back.
+pub const MAX_EXCHANGE_RESPONSE_HEADERS: usize = 8;
 pub const MAX_EXCHANGE_BODY_FIELDS: usize = 16;
 /// The longest exchange request path and constant, in characters.
 pub const MAX_EXCHANGE_PATH_CHARS: usize = 256;
@@ -96,6 +99,34 @@ pub const EXCHANGE_TRANSPORT_HEADERS: [&str; 9] = [
     "trailer",
     "upgrade",
     "proxy-connection",
+];
+
+/// Response headers a rule may not ask for, besides
+/// [`EXCHANGE_TRANSPORT_HEADERS`]: they set a cookie, send the caller
+/// elsewhere, or carry a challenge or a credential.
+const REFUSED_RESPONSE_HEADERS: [&str; 10] = [
+    "set-cookie",
+    "set-cookie2",
+    "location",
+    "refresh",
+    "www-authenticate",
+    "proxy-authenticate",
+    "authorization",
+    "proxy-authorization",
+    "authentication-info",
+    "proxy-authentication-info",
+];
+
+/// Words a response header's name may not hold. A declared header is for the
+/// name of an error. A credential belongs in the JSON body, whose strings
+/// core records, so that a Plugin cannot hand a Step another identity's.
+const CREDENTIAL_HEADER_WORDS: [&str; 6] = [
+    "token",
+    "secret",
+    "credential",
+    "cookie",
+    "password",
+    "session",
 ];
 
 /// What a `step_credential` registration declares (ADR-0090). See the
@@ -164,6 +195,12 @@ pub struct ExchangeRequestRule {
     /// Each top-level field of the JSON object body. Empty: no body.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub body: BTreeMap<String, ValueBinding>,
+    /// Response headers the broker passes back to the Plugin, by lowercase
+    /// name, besides the ones it always passes: where a cloud names its
+    /// error. Left out of the JSON when empty, so the hash of a manifest
+    /// approved before it existed is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<String>,
 }
 
 /// What one header or body field of an exchange request must hold.
@@ -236,6 +273,16 @@ pub struct StepCredentialAnswer {
     pub credential_document: String,
     /// When the credential in it expires, unix seconds.
     pub expires_at: i64,
+}
+
+/// What a Plugin answers core's `POST /step-credential`, with any status but
+/// 200, when it has no credential to give. Other fields are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepCredentialRefusal {
+    /// Why, for a person: what the cloud answered, say. Core cuts and cleans
+    /// it, and drops it when the cloud answered any request of the exchange
+    /// with success.
+    pub error: String,
 }
 
 /// Why core refuses a name for a Step container's environment variable that
@@ -649,6 +696,9 @@ impl StepCredentialRegistration {
                     binding.describe()
                 ));
             }
+            for header in &rule.response_headers {
+                line.push_str(&format!("; returns header {header}"));
+            }
             lines.push(line);
         }
         for (name, binding) in &self.env {
@@ -796,12 +846,7 @@ impl ExchangeRequestRule {
             ));
         }
         for (header, binding) in &self.headers {
-            let token = !header.is_empty()
-                && header.len() <= MAX_STEP_CREDENTIAL_NAME_CHARS
-                && header
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !token {
+            if !is_header_name(header) {
                 return invalid(format!(
                     "{at}: header `{}` must be 1-{MAX_STEP_CREDENTIAL_NAME_CHARS} of `a-z`, \
                      `0-9` and `-`",
@@ -830,6 +875,24 @@ impl ExchangeRequestRule {
             }
             binding.validate(&format!("{at} body field `{field}`"), false, settings)?;
         }
+        if self.response_headers.len() > MAX_EXCHANGE_RESPONSE_HEADERS {
+            return invalid(format!(
+                "{at}: at most {MAX_EXCHANGE_RESPONSE_HEADERS} response headers"
+            ));
+        }
+        for (i, header) in self.response_headers.iter().enumerate() {
+            if let Some(why) = response_header_refusal(header) {
+                return invalid(format!(
+                    "{at}: response header `{}` {why}",
+                    header.escape_debug()
+                ));
+            }
+            if self.response_headers[..i].contains(header) {
+                return invalid(format!(
+                    "{at}: response header `{header}` is declared twice"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -837,6 +900,46 @@ impl ExchangeRequestRule {
     pub fn label(&self) -> String {
         format!("{} {}", self.method, self.path)
     }
+}
+
+/// A header name a rule may declare: 1 to
+/// [`MAX_STEP_CREDENTIAL_NAME_CHARS`] of `a-z`, `0-9` and `-`.
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_STEP_CREDENTIAL_NAME_CHARS
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Why a rule may not ask the broker to pass response header `name` back,
+/// `None` when it may.
+fn response_header_refusal(name: &str) -> Option<String> {
+    if !is_header_name(name) {
+        return Some(format!(
+            "must be 1-{MAX_STEP_CREDENTIAL_NAME_CHARS} of `a-z`, `0-9` and `-`"
+        ));
+    }
+    if EXCHANGE_TRANSPORT_HEADERS.contains(&name) {
+        return Some("describes one HTTP hop; the broker never passes it back".into());
+    }
+    if name.starts_with("x-scarab-") {
+        return Some("is the broker's to set; a rule may not declare it".into());
+    }
+    if REFUSED_RESPONSE_HEADERS.contains(&name) {
+        return Some(
+            "sets a cookie, redirects or authenticates; the broker never passes it back".into(),
+        );
+    }
+    CREDENTIAL_HEADER_WORDS
+        .iter()
+        .find(|word| name.contains(*word))
+        .map(|word| {
+            format!(
+                "holds the word `{word}`; a response header is for an error's name, and a \
+                 credential belongs in the JSON body"
+            )
+        })
 }
 
 /// What an exchange rule's bindings resolve to for one exchange.
