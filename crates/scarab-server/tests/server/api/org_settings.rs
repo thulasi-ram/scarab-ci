@@ -19,7 +19,7 @@ use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope}
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeSecrets, InMemoryDb, InMemoryObjectStore, InMemoryRbac,
-    InMemorySessions,
+    InMemorySessions, SeedRoles,
 };
 
 /// A principal with NO global roles — only scoped bindings decide.

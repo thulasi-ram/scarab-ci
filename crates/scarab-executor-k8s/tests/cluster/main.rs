@@ -28,11 +28,13 @@
 
 //!
 //! The cases are grouped by what they cover: [`pods`] (a step Pod's life),
-//! [`workspace`], [`clone`], [`build_library`], [`results`] and [`services`]
+//! [`workspace`], [`clone`], [`build_library`], [`results`],
+//! [`node_metadata`] and [`services`]
 //! (shared services); [`support`] holds the harness they share.
 
 mod build_library;
 mod clone;
+mod node_metadata;
 mod pods;
 mod results;
 mod services;

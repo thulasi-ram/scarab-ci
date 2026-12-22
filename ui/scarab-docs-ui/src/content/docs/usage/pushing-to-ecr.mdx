@@ -57,6 +57,10 @@ with it. Take it off before you go on:
 - an EKS Pod Identity association for that namespace and ServiceAccount
   (`aws eks list-pod-identity-associations --cluster-name <cluster> --namespace <namespace>`).
 
+A step that asks for a [cloud identity](/scarab-ci/usage/cloud-identities/#the-serviceaccount-a-step-does-not-get)
+does not get the baseline's ServiceAccount, and its launch is refused while the `default`
+ServiceAccount has an IAM role.
+
 The chart's own `serviceAccount.annotations` (the server's role for its S3 bucket) are on the
 server's ServiceAccount. Step Pods use it only if a baseline or profile names it.
 

@@ -146,8 +146,10 @@ pub(crate) fn with_buildkit_process_sandbox(mut pod: Pod, spec: &StepSpec, on: b
     pod
 }
 
-/// Where the launch checks a Pod made for BuildKit's process sandbox
-/// ([`process_sandbox_refusal`]).
+/// Where the launch checks a Pod it may refuse ([`process_sandbox_refusal`],
+/// [`credentials_need_process_sandbox`], [`cluster_token_refusal`]).
+///
+/// [`cluster_token_refusal`]: crate::overlay::cluster_role::cluster_token_refusal
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SandboxCheck {
     /// The Pod after the operator's placement, before anything is sent.
@@ -320,9 +322,22 @@ pub(crate) fn api_refusal(pod: &Pod, err: &kube::Error) -> Option<String> {
 /// never a value.
 ///
 /// Asked of the Pod, not of the server's setting: a re-drive can find a Pod
-/// made under another setting. A Pod made for the sandbox that lost what the
-/// sandbox needs is [`process_sandbox_refusal`]'s to refuse.
-pub(crate) fn credentials_need_process_sandbox(pod: &Pod, spec: &StepSpec) -> Option<String> {
+/// made under another setting. `sandbox_on`, the setting, only picks the
+/// advice. A Pod made for the sandbox that lost what the sandbox needs is
+/// [`process_sandbox_refusal`]'s to refuse.
+///
+/// The registry credential is not on the list, on purpose. Before the process
+/// sandbox existed (0.11.1), a library an org trusts with it could build and
+/// push in one step, and with the sandbox off such a library still works. So
+/// with the sandbox off a Dockerfile `RUN` in that step can reach the
+/// registry credential through `/proc`. Scarab's build library gives it only
+/// to its push step, which runs no Dockerfile.
+pub(crate) fn credentials_need_process_sandbox(
+    pod: &Pod,
+    spec: &StepSpec,
+    sandbox_on: bool,
+    at: SandboxCheck,
+) -> Option<String> {
     let mut held: Vec<String> = Vec::new();
     held.extend(
         spec.resolved_secrets
@@ -342,16 +357,31 @@ pub(crate) fn credentials_need_process_sandbox(pod: &Pod, spec: &StepSpec) -> Op
             .iter()
             .map(|a| format!("a credential for the cloud identity `{}`", a.name)),
     );
-    (!held.is_empty() && made_without_process_sandbox(pod, spec)).then(|| {
-        format!(
-            "this build step asks for {}, and BuildKit's process sandbox is off: a Dockerfile RUN \
-             would share a process namespace with buildkitd, which can read every file of the \
-             step. The step was given nothing. Set the Scarab chart value \
-             `scarab.build.processSandbox: \"on\"` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=on` on the \
-             server), or build without them",
-            held.join(", ")
-        )
-    })
+    if held.is_empty() || !made_without_process_sandbox(pod, spec) {
+        return None;
+    }
+    let (made, outcome) = match at {
+        SandboxCheck::Stored => (
+            "the Pod found for it was made without",
+            "The Pod was deleted",
+        ),
+        SandboxCheck::Placed | SandboxCheck::DryRun => {
+            ("its Pod would be made without", "No Pod was created")
+        }
+    };
+    let advice = if sandbox_on {
+        "The process sandbox is on now, so run the step again: Scarab makes its new Pod with it"
+    } else {
+        "BuildKit's process sandbox is off on this server: set the Scarab chart value \
+         `scarab.build.processSandbox: \"on\"` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=on` on the \
+         server), or build without them"
+    };
+    Some(format!(
+        "this build step asks for {}, and {made} BuildKit's process sandbox: a Dockerfile RUN in \
+         it shares a process namespace with buildkitd, which can read every file of the step. \
+         {outcome}. {advice}",
+        held.join(", ")
+    ))
 }
 
 /// Whether `pod`, the Pod of a step with `spec`, is a build step's Pod made

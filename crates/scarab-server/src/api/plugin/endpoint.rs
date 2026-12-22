@@ -21,6 +21,7 @@ use crate::plugin::endpoint::{
 };
 use crate::plugin::endpoint_address::{canonical_endpoint_url, endpoint_registration};
 use crate::plugin::state::PluginState;
+use crate::plugin::store::installation_of_org;
 
 /// A 401 naming where the caller learns how to get a token (RFC 9728).
 fn unauthorized(metadata_url: &str, invalid_token: bool) -> Response {
@@ -187,10 +188,9 @@ pub(crate) async fn plugin_endpoint(
     let Some(plugins) = st.plugins.as_deref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let installation = match plugins.installation_by_id(&id).await {
-        Ok(Some(i)) if i.org == org => i,
-        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(e) => return crate::plugin::store::plugin_store_api_error(e).into_response(),
+    let installation = match installation_of_org(plugins, &org, &id).await {
+        Ok(i) => i,
+        Err(e) => return e.into_response(),
     };
     let Some(registration) = endpoint_registration(&installation, &endpoint_path) else {
         return StatusCode::NOT_FOUND.into_response();

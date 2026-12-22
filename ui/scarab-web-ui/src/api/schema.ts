@@ -2555,7 +2555,9 @@ export interface paths {
          *
          *     With no `subjects` filter this is a **re-sync**: an import row at this
          *     Project for someone the forge no longer lists is deleted. Only on a complete
-         *     listing — any failed page fails the call and writes nothing. Native grants
+         *     listing — any failed page fails the call and writes nothing. The highest
+         *     role it writes is Admin at the Project, which the caller must hold to call
+         *     it, so it cannot give anyone more than the caller has. Native grants
          *     and native revokes are never touched, and authorization keeps reading only
          *     native storage: the forge is consulted here, not on the authz hot path.
          */
@@ -4274,6 +4276,13 @@ export interface components {
              *     is given.
              */
             jwks: Record<string, never>;
+            /**
+             * @description Whether this install's placement config gives every Step a
+             *     ServiceAccount. A Step that asks for a cloud identity does not get
+             *     it, and so loses that ServiceAccount's cloud role. Which one it is
+             *     is on the Run page only.
+             */
+            steps_lose_service_account: boolean;
         };
         /**
          * @description One compile error with the fields a reader acts on: the Step,
@@ -9532,21 +9541,23 @@ export interface components {
              *     `skipped` | `no_match` | `unreadable` | `not_collected` |
              *     `overridden` | `too_large` | `not_set_up` | `not_repository_code` |
              *     `form_not_served` | `no_longer_admitted` | `changed` |
-             *     `environment_replaced`. (`no_environment` is said
+             *     `environment_replaced` | `cloud_identity`. (`no_environment` is said
              *     only of a Run created before Run creation refused such Steps.) Other
              *     values may follow.
              */
             cause: string;
             /**
              * @description What: `secrets` | `cloud_identity` | `forge_token` |
-             *     `registry_credential` | `results` | `artifacts` | `resources`, or
+             *     `registry_credential` | `results` | `artifacts` | `resources` |
+             *     `process_sandbox` | `service_account`, or
              *     `oidc_token` on a Run from 0.17 or earlier. Other values may follow;
              *     show one as it is.
              */
             kind: string;
             /**
              * @description The sentence the Run page shows. It names only what the Pipeline
-             *     file names (secrets, steps, the Environment).
+             *     file names (secrets, steps, the Environment), and for
+             *     `service_account` the ServiceAccount the Step does not get.
              */
             reason: string;
         };
@@ -18562,14 +18573,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not a browser session, or the viewer cannot read the Run */
+            /** @description not a browser session */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server */
+            /** @description no such Run or one the viewer cannot read, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server */
             404: {
                 headers: {
                     [name: string]: unknown;

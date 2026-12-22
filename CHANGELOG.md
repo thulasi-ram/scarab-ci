@@ -133,11 +133,61 @@ upgrade:
   step with both `security.sandbox` and `forge_token` used to get the token. Now it fails before its
   Pod is created and is not retried, because a Dockerfile `RUN` there shares a process namespace
   with buildkitd, which can read the step's files. A build step's secrets (new in this release) and
-  cloud identity credentials follow the same rule. With `"on"`, the default, nothing changes.
-  Scarab's own build library holds none of these. If you run a library that does, set the value to
-  `"on"`, or drop `forge_token` from its build step (git-bug 3cd6b6d).
-  - A build step with a forge token that is running during the upgrade can be stopped and fail, if
-    the new server picks its launch up again. Let such builds finish first, or run them again.
+  cloud identity credentials follow the same rule. A registry credential (`registry_auth`) does not:
+  the step still gets it. Scarab's own build library holds none of these in its build step. If you
+  run a library that does, set the value to `"on"`, or drop `forge_token` from its build step
+  (git-bug 3cd6b6d).
+  - With `"on"`, the default, a new build starts as before. With either value, a build whose Pod was
+    made without the sandbox, which holds such a credential, can be stopped and fail when a server
+    of this version picks up its launch again: during the upgrade, or after you change the value to
+    `"on"`. Let such builds finish first, or run them again.
+- **A step that asks for cloud identities no longer gets the ServiceAccount every step shares**
+  (git-bug 5eeceea). This applies to installs where steps list `identities:` and
+  `scarab.placement` sets a `serviceAccountName` in the baseline or the default profile. The cluster
+  could give the step that ServiceAccount's cloud role, and the cloud's SDK could use it in place of
+  the identity. The step now runs with its identities alone.
+  - It loses that ServiceAccount's cloud role, its Kubernetes API rights and its `imagePullSecrets`.
+    On EKS it also loses the `AWS_REGION` that came with the role.
+  - A step that lists `identities:` and names a profile with a `serviceAccountName` is refused when
+    the Run is created.
+  - A step that lists `identities:` is refused at launch while the `default` ServiceAccount of the
+    step namespace has a cloud role.
+  - Before you upgrade, look for `serviceAccountName` in `scarab.placement` and for `identities:` in
+    your Pipelines. To find the steps from Scarab itself, save a Policy in audit mode at
+    `run.create` with the condition `has(step.identities) && size(step.identities) > 0`, and read its
+    decisions after a day of Runs. For each such step, give the identity's role everything the step
+    does in the cloud, set `AWS_REGION` in its `env:`, and move a call to the Kubernetes API to a step
+    of its own. Move pull secrets to the baseline's `spec.imagePullSecrets`. Take any cloud role off
+    the `default` ServiceAccount.
+  - The Run page names such a step before it starts, the identity pages say it where an identity is
+    edited, and the server says it at start. A step that is running during the upgrade keeps the Pod
+    it has. See
+    [Cloud identities](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#the-serviceaccount-a-step-does-not-get).
+- **Steps can no longer use the cloud role of the node they run on** (git-bug dc03e80). The chart
+  now writes a NetworkPolicy, `<release>-node-metadata`, in the namespace step Pods run in. It closes
+  the cloud's metadata addresses (`169.254.169.254` and four others) to the Pods of Runs and leaves
+  every other address open. It works only if the cluster's network enforces NetworkPolicy, which
+  Scarab does not check. Image pulls by the kubelet are not affected.
+  - What breaks: a step, a shared service or a debug shell that has no credential of its own and used
+    the node's role. Its cloud call times out, or the SDK says it has no credentials. So does a
+    placement profile that gets its role from EKS Pod Identity (`169.254.170.23`). Steps that run
+    during the upgrade are cut off too.
+  - Before you upgrade, find who uses the role. On AWS, CloudTrail lists the calls made as the node's
+    role: the session name is the instance id. Leave out the calls the node makes itself (image pulls
+    from ECR, the network plugin, the kubelet). Give each step that is left a cloud identity, or a
+    placement profile with a ServiceAccount of its own.
+  - To keep the old behaviour, set `scarab.nodeMetadata.block: false` for the whole install, or name
+    orgs in `scarab.nodeMetadata.allowedOrgs`. With EKS Pod Identity, take `169.254.170.23/32` and
+    `fd00:ec2::23/128` off `scarab.nodeMetadata.addresses`.
+  - **If you already have a NetworkPolicy that limits the egress of step Pods, set
+    `scarab.nodeMetadata.block: false`** and leave the metadata addresses out of what yours allows.
+    Kubernetes adds policies up, so the chart's would open every other address your policy closes,
+    and a policy of yours that allows the metadata addresses opens them again. `helm upgrade` stops
+    when it finds one; Argo CD and `helm template` cannot. In a namespace that had no egress policy,
+    steps reach what they reached before, except these addresses.
+  - On EKS also set the nodes' metadata hop limit to 1: a new Pod can start before the network
+    applies its policies. See
+    [The node metadata service](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-node-metadata-service).
 
 ### Security
 
@@ -146,8 +196,12 @@ upgrade:
   owner is an org owner. Now nobody grants, changes or revokes a role above the one they hold there,
   and a token goes up to its ceiling. An org's only owner can no longer be revoked, lowered, or
   dropped by linking two accounts. The refusal is 403, or 409 for the only owner, and says why. The
-  UI offers only the roles you may grant. Look at your org's owners under Settings › Members after
-  the upgrade: roles granted before it stay. See
+  UI offers only the roles you may grant. An owner nobody can sign in as (a name kept from an old
+  role, with no account) does not count as another owner. The rule holds once every server replica
+  runs this version: an older replica still accepts such a request. At start the server also warns
+  about each `scarab.oauth.owners` entry nobody has signed in as, since the first person to sign in
+  with that login becomes an owner of every org. Look at your org's owners under
+  Settings › Members after the upgrade: roles granted before it stay. See
   [Settings](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#settings)
   (git-bug 7637936).
 - `unsafe-libyaml` is no longer in the tree (RUSTSEC-2024-0449: archived, no maintained

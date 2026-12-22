@@ -420,6 +420,17 @@ file=${SCARAB_SECRETS:-/scarab/secrets}/NPM_TOKEN
 
 A Dockerfile then reads it with `RUN --mount=type=secret,id=npm_token`, at `/run/secrets/npm_token`.
 
+If the library also offers the S3 layer cache, a fork's build must not import it. Change the line that
+adds `--import-cache` so that it applies only when the build is not a fork's, as the
+`--export-cache` line below it does:
+
+```sh
+[ "$fork" = true ] || set -- "$@" --import-cache "$s3"
+[ "$fork" = true ] || set -- "$@" --export-cache "$s3,mode=max"
+```
+
+In `build.yaml`, `fork` is `true` unless `SCARAB_FORK_PR` is `false`.
+
 - The Pipeline that invokes the library must name an `environment:`, as for any step with
   `secrets:`. A fork pull request's build runs with no secret, so the file is not there.
 - BuildKit's process sandbox must be on, which is the default. With
@@ -432,7 +443,11 @@ A Dockerfile then reads it with `RUN --mount=type=secret,id=npm_token`, at `/run
 - A Dockerfile can copy a secret it mounts into a layer, or send it elsewhere. Whoever can edit the
   Dockerfile can read the secrets the library passes to it.
 - BuildKit leaves a secret's value out of its cache key, so a new value does not rerun a cached
-  `RUN`.
+  `RUN`. A build without the secret also reuses that `RUN`'s cached layer, with every file it
+  wrote: private packages, or a generated `.npmrc`. A fork pull request that keeps the Dockerfile up
+  to that `RUN` and adds a line after it could read them. So a library that passes secrets does not
+  import its layer cache in a fork's build, as above, and whoever can read the cache bucket can read
+  those layers.
 - The build sandbox trust covers these secrets; there is no separate grant. An upgrade that adds
   `secrets:` to a step shows it in the diff on the review page.
 

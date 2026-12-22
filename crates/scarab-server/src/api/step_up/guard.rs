@@ -39,7 +39,7 @@ use scarab_identity::{security_event_kind as kind, Action, Scope};
 use crate::auth::preset::{with_route_operation, RouteOperation};
 use crate::auth::tokens::count_token_use_once;
 use crate::auth::{authenticate, Caller};
-use crate::base::orgs::canonical_org_of;
+use crate::base::orgs::{canonical_org_of, KnownOrg};
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
 use crate::step_up::guard::{
@@ -230,6 +230,17 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         }
         _ => None,
     };
+    // A failed read names no Org; the handler reads the same list and fails
+    // too.
+    let known_org = match op.org_of {
+        OrgOf::KnownPath(name) => match param(name) {
+            Some(typed) => canonical_org_of(st.connections.as_deref(), &typed)
+                .await
+                .ok(),
+            None => None,
+        },
+        _ => None,
+    };
     // The scope the operation's handler authorizes at — what a token's scope
     // must cover before a request is raised for it.
     let requested_scope = match op.org_of {
@@ -248,15 +259,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
             _ => None,
         },
         OrgOf::Path(name) => param(name).map(Scope::Org),
-        // A failed read names no Org; the handler reads the same list and
-        // fails too.
-        OrgOf::KnownPath(name) => match param(name) {
-            Some(typed) => canonical_org_of(st.connections.as_deref(), &typed)
-                .await
-                .ok()
-                .map(Scope::Org),
-            None => None,
-        },
+        OrgOf::KnownPath(_) => known_org.clone().map(Scope::Org),
         OrgOf::Query(name) => query_param(name).map(Scope::Org),
         OrgOf::Body(ptr) => body_str(ptr).map(Scope::Org),
         OrgOf::BodyTrimmed(ptr) => body_str(ptr).map(|o| Scope::Org(o.trim().to_string())),
@@ -323,6 +326,9 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         named: Arc::default(),
     };
     let mut req = rebuild(parts, bytes);
+    if let Some(org) = known_org {
+        req.extensions_mut().insert(KnownOrg(org));
+    }
 
     if conditional {
         req.extensions_mut().insert(ctx.clone());

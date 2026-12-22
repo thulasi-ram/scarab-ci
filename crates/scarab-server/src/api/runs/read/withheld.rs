@@ -16,7 +16,8 @@ use crate::exec::withheld as stored;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct WithheldDto {
     /// What: `secrets` | `cloud_identity` | `forge_token` |
-    /// `registry_credential` | `results` | `artifacts` | `resources`, or
+    /// `registry_credential` | `results` | `artifacts` | `resources` |
+    /// `process_sandbox` | `service_account`, or
     /// `oidc_token` on a Run from 0.17 or earlier. Other values may follow;
     /// show one as it is.
     pub kind: String,
@@ -25,12 +26,13 @@ pub struct WithheldDto {
     /// `skipped` | `no_match` | `unreadable` | `not_collected` |
     /// `overridden` | `too_large` | `not_set_up` | `not_repository_code` |
     /// `form_not_served` | `no_longer_admitted` | `changed` |
-    /// `environment_replaced`. (`no_environment` is said
+    /// `environment_replaced` | `cloud_identity`. (`no_environment` is said
     /// only of a Run created before Run creation refused such Steps.) Other
     /// values may follow.
     pub cause: String,
     /// The sentence the Run page shows. It names only what the Pipeline
-    /// file names (secrets, steps, the Environment).
+    /// file names (secrets, steps, the Environment), and for
+    /// `service_account` the ServiceAccount the Step does not get.
     pub reason: String,
 }
 

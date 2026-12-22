@@ -312,7 +312,7 @@ async fn an_ended_runs_teardown_reaches_a_unit_whose_handle_was_never_recorded()
     // The launch the crash cut short: the unit exists, no handle recorded.
     let unit = w
         .exec
-        .launch_service(&run_id(), 1, "db", &Default::default())
+        .launch_service(&run_id(), 1, "db", &Default::default(), None)
         .await
         .unwrap();
     assert!(cancel_run_request(&*w.db, &*w.clock, &run_id(), None, None)
@@ -434,7 +434,7 @@ async fn a_teardown_waits_for_a_unit_whose_handle_is_not_recorded_yet() {
 
     // The launch lands now, and its handle write fails.
     w.exec
-        .launch_service(&run_id(), 1, "db", &Default::default())
+        .launch_service(&run_id(), 1, "db", &Default::default(), None)
         .await
         .unwrap();
     w.clock.advance(UNRECORDED_HANDLE_WAIT_MS / 2);

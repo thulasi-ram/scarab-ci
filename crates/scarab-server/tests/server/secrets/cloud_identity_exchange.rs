@@ -598,7 +598,7 @@ async fn an_unreadable_plugin_holds_back_only_the_steps_it_serves() {
     assert_eq!(admitted.len(), 1);
 
     let why = "plugin `new-cloud` needs Scarab 999.0.0 or later; this server is ";
-    stack.launch(&waiting).await;
+    stack.launch_again(&waiting).await;
     assert!(stack.launched(&waiting).await.1.is_none());
     let page = stack.page(&waiting).await;
     assert!(page.contains(why), "{page}");

@@ -126,6 +126,9 @@ For a Forgejo host the same four point at `/login/oauth/authorize`,
 (a bootstrap measure until scoped RBAC, ADR-0049 C2); everyone else authenticates
 as **Viewer**. An empty list means nobody can administer the install, and the
 chart warns about this on install. An entry matches the subject **or** a verified email claim.
+An entry that is a login goes to the first person who signs in with it: have the person sign in
+first, then add the entry. At start the server logs a warning for each entry nobody has signed in
+as.
 
 ### Plain OAuth2 vs OIDC (`scarab.oauth.issuer`)
 
@@ -480,6 +483,36 @@ With the policy on, the render fails when:
 | `scarab.admissionPolicy.allowServiceAccounts` | `[]` | ServiceAccounts a step Pod may run as besides `default` and the placement config's |
 
 The policy is `templates/admission-policy.yaml`.
+
+## Node metadata (`scarab.nodeMetadata`)
+
+A cloud's node metadata service gives the node's own role to any Pod that asks. The chart writes a
+NetworkPolicy, `<release>-node-metadata`, in the namespace step Pods run in. It closes
+`scarab.nodeMetadata.addresses` to the Pods the server makes for Runs and leaves every other address
+open.
+
+| Key | Default | Notes |
+|-----|---------|-------|
+| `scarab.nodeMetadata.block` | `true` | `false`: every Step of the install may use the node's role |
+| `scarab.nodeMetadata.allowedOrgs` | `[]` | orgs whose Pods may use it all the same, fork pull requests' included |
+| `scarab.nodeMetadata.addresses` | see `values.yaml` | CIDRs to close |
+
+It works only if the cluster's network enforces NetworkPolicy; otherwise it closes nothing and
+nothing says so. To check, run a Pod the policy selects and one it does not. The first must time
+out, and the second must get an answer, an HTTP error included:
+
+```sh
+for labels in app.kubernetes.io/managed-by=scarab,scarab.io/run=check app=check; do
+  kubectl -n <step namespace> run metadata-check --rm -i --restart=Never --image=busybox:1.36 \
+    --labels="$labels" -- sh -c 'sleep 10; wget -T 3 -S -O /dev/null http://169.254.169.254/'
+done
+```
+
+Kubernetes adds policies up. An egress policy of yours that allows these addresses opens them
+again, and this one opens everything else yours closes: if you already limit the egress of step
+Pods, set `block: false` and leave these addresses out of yours. The install stops when Helm finds
+such a policy; `helm template` and Argo CD cannot look. The docs page "Deploy with Helm", "The node
+metadata service", covers the EKS hop limit, EKS Pod Identity and what a blocked Step looks like.
 
 ## Step Pod placement (`scarab.placement`, ADR-0055)
 
@@ -1378,6 +1411,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `scarab.connections` | `[]` | declarative, config-owned forge connections (above) |
 | `scarab.placement` | `{}` | step Pod baseline + PlacementProfiles (above); required on an all-tainted cluster |
 | `scarab.placement.author_overlay` | nothing listed | label, annotation and toleration keys a step's own `k8s_overlay` may set (above) |
+| `scarab.nodeMetadata.block` / `.allowedOrgs` / `.addresses` | `true` / `[]` / see `values.yaml` | closes the cloud's node metadata service to step Pods with a NetworkPolicy; see [Node metadata](#node-metadata-scarabnodemetadata) |
 | `scarab.build.processSandbox` | `"on"` | `"on"`: the build library's build steps run in a Pod with its own user namespace (`hostUsers: false`, `procMount: Unmasked`), so BuildKit runs each Dockerfile `RUN` in its own PID namespace. Needs user namespaces for Pods: Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on), containerd 2.0 or later with runc 1.2 or later, Linux 6.3 or later. On a cluster without them every build step fails with a message naming this value, at once when the server can read the node's events, otherwise after the step's start deadline. Build Pods are made for the sandbox; Scarab's build library from scarab-ci/image@610919b fails rather than build without it there and confirms it in a `process_sandbox` result, and a build step whose library does not confirm it (an older one, or another publisher's) is named on its Run. At start the server checks with a dry-run create and warns in its log and to org admins; the check changes nothing. A placement that sets `hostNetwork`, `hostPID`, `hostIPC` or `volumeDevices` (none of which Kubernetes allows with `hostUsers: false`) fails build steps before their Pod is created. Ids inside BuildKit run 0 to 65534, so a layer with files owned by 65535 is expected to fail. An org's build library from before scarab-ci/image@dd717b8 keeps BuildKit's no-sandbox flag in this Pod; move each org's to 610919b or later. `"off"`: the build Pod of 0.11.1. Quote both: YAML reads a bare `on`/`off` as `true`/`false`, which mean the same (`SCARAB_BUILDKIT_PROCESS_SANDBOX`). See the docs page *Build steps and user namespaces* |
 | `workspace.enabled` | `true` | the ADR-0061 workspace service; renders only when a workspace token secret exists (above) |
 | `workspace.dataDir` | `/var/lib/scarab/cas` | where the warm tier's PVC is mounted (`SCARAB_WORKSPACE_DATA_DIR`) |

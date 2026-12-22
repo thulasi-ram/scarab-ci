@@ -33,6 +33,19 @@ import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import { Field, Input, Select } from "./Field";
 
+/** What a Step loses by asking for an identity on an install whose placement
+ *  config sets a ServiceAccount. It does not name the ServiceAccount: a
+ *  person here may not have access to the Runs that show it. */
+export function ServiceAccountNote() {
+  return (
+    <>
+      This install's placement config gives every Step a Kubernetes ServiceAccount. A Step that asks for
+      a cloud identity does not get it, so it loses that ServiceAccount's cloud role, Kubernetes API
+      rights and image pull secrets. Give the identity's role everything the Step does in the cloud.
+    </>
+  );
+}
+
 export default function CloudIdentityDialog(props: {
   org: string;
   /** The repository's Project; none is the Org level. */
@@ -42,6 +55,9 @@ export default function CloudIdentityDialog(props: {
   /** The page has Environments, but only an org admin defines an identity
    *  in one: say so where the Scope field would be. */
   environmentsWithheld?: boolean;
+  /** The install's placement config gives every Step a ServiceAccount, which
+   *  a Step that asks for an identity runs without. */
+  losesServiceAccount?: boolean;
   /** Edit this identity; none creates one. */
   identity?: CloudIdentity;
   onClose: () => void;
@@ -149,6 +165,11 @@ export default function CloudIdentityDialog(props: {
         </>
       }
     >
+      <Show when={props.losesServiceAccount}>
+        <p class="plg-warn" role="status">
+          <Icon icon="alert-triangle" size={12} /> <ServiceAccountNote />
+        </p>
+      </Show>
       <ModalSection n={1} title="Identity">
         <Show
           when={props.identity}

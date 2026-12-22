@@ -209,7 +209,11 @@ impl InMemoryState {
         Ok(self
             .steps
             .get(&(run.clone(), step.clone()))
-            .and_then(|r| r.spec.clone()))
+            .and_then(|r| r.spec.clone())
+            .map(|spec| StepSpec {
+                org: self.run_tenant.get(run).map(|(org, _)| org.clone()),
+                ..spec
+            }))
     }
 
     fn record_step_transition(

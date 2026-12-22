@@ -502,15 +502,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Operator placement config (ADR-0055): the cluster baseline + named
     // PlacementProfile registry, one gitops-managed file. A bad path/parse is a
     // boot failure (ADR-0048), mirroring the files above. Empty when unset.
-    let placement: PlacementConfig = match &config.placement_config_file {
+    let mut placement: PlacementConfig = match &config.placement_config_file {
         Some(path) => {
             let raw = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read SCARAB_PLACEMENT_CONFIG_FILE {path}: {e}"))?;
-            scarab_yaml::from_str(&raw)
+            scarab_yaml::from_str::<PlacementConfig>(&raw)
                 .map_err(|e| format!("invalid placement config {path}: {e}"))?
         }
         None => PlacementConfig::default(),
     };
+    placement.node_metadata_orgs = config.node_metadata.orgs.clone();
     placement
         .validate()
         .map_err(|e| format!("invalid placement config: {e}"))?;

@@ -46,6 +46,10 @@ struct Cluster {
     refuses: Option<(StatusCode, &'static str)>,
     /// The create stores the Pod without those fields.
     stores_without_fields: bool,
+    /// The create stores the Pod without any trace of the sandbox, the subid
+    /// volume, its mounts and its annotation gone too, as an admission
+    /// webhook could.
+    stores_without_sandbox: bool,
     /// It answers 409, as when a concurrent launcher created the Pod first;
     /// the Pod is stored all the same.
     conflict: bool,
@@ -71,6 +75,8 @@ struct Fake {
     deleted: Mutex<Vec<(String, Value)>>,
     /// Secrets POSTed.
     secrets: Mutex<Vec<Value>>,
+    /// The step's identity Secret, which a refresh reads and replaces.
+    identity_secret: Mutex<Option<Value>>,
     /// The query strings of the Event LISTs.
     event_lists: Mutex<Vec<String>>,
 }
@@ -98,6 +104,24 @@ fn without_fields(mut pod: Value) -> Value {
     {
         if let Some(sc) = c["securityContext"].as_object_mut() {
             sc.remove("procMount");
+        }
+    }
+    pod
+}
+
+/// [`without_fields`], and without what says the Pod was made for the
+/// sandbox.
+fn without_sandbox(pod: Value) -> Value {
+    let mut pod = without_fields(pod);
+    pod["metadata"]["annotations"] = json!({});
+    let volume = |v: &Value| v["name"] != "scarab-buildkit-subid";
+    pod["spec"]["volumes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(volume);
+    for c in pod["spec"]["containers"].as_array_mut().unwrap() {
+        if let Some(mounts) = c["volumeMounts"].as_array_mut() {
+            mounts.retain(volume);
         }
     }
     pod
@@ -194,6 +218,9 @@ async fn create_pod(
     if fake.cluster.stores_without_fields {
         answer = without_fields(answer);
     }
+    if fake.cluster.stores_without_sandbox {
+        answer = without_sandbox(answer);
+    }
     *fake.stored.lock().unwrap() = Some(answer.clone());
     if fake.cluster.conflict {
         return status(
@@ -211,6 +238,21 @@ async fn create_secret(
 ) -> (StatusCode, Json<Value>) {
     fake.secrets.lock().unwrap().push(secret.clone());
     (StatusCode::CREATED, Json(secret))
+}
+
+async fn get_secret(State(fake): State<Arc<Fake>>) -> (StatusCode, Json<Value>) {
+    match fake.identity_secret.lock().unwrap().clone() {
+        Some(secret) => (StatusCode::OK, Json(secret)),
+        None => status(StatusCode::NOT_FOUND, "NotFound", "no secret".into()),
+    }
+}
+
+async fn replace_secret(
+    State(fake): State<Arc<Fake>>,
+    Json(secret): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    *fake.identity_secret.lock().unwrap() = Some(secret.clone());
+    (StatusCode::OK, Json(secret))
 }
 
 async fn list_events(
@@ -242,6 +284,10 @@ async fn fake_api(fake: Fake) -> (String, Arc<Fake>) {
         )
         .route("/api/v1/namespaces/{ns}/pods", post(create_pod))
         .route("/api/v1/namespaces/{ns}/secrets", post(create_secret))
+        .route(
+            "/api/v1/namespaces/{ns}/secrets/{name}",
+            get(get_secret).put(replace_secret),
+        )
         .route("/api/v1/namespaces/{ns}/events", get(list_events))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -306,6 +352,7 @@ fn build_spec() -> StepSpec {
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
+        org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         credential_server_token: None,
@@ -841,6 +888,88 @@ async fn a_started_pod_made_without_the_sandbox_is_adopted() {
         .expect("adopted");
     assert!(fake.deleted.lock().unwrap().is_empty());
     assert!(fake.posted.lock().unwrap().is_empty());
+}
+
+/// With the sandbox on, a started Pod made without it is not left running
+/// when this launch holds a credential for the step: it is deleted, no Secret
+/// is written, and the reason speaks of that Pod, not of a setting that is
+/// on.
+#[tokio::test]
+async fn a_started_pod_made_without_the_sandbox_gets_no_credential() {
+    for (held, spec) in credential_specs() {
+        let (url, fake) = fake_api(Fake::default()).await;
+        pod_made_with_the_sandbox_off(&fake, &url, true).await;
+        fake.secrets.lock().unwrap().clear();
+
+        let err = executor(&url)
+            .launch(&step(), &spec)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(&err, ExecError::Refused(why)
+                if why.contains(held)
+                    && why.contains("the Pod found for it was made without")
+                    && why.contains("run the step again")
+                    && !why.contains("is off")),
+            "{held}: {err:?}"
+        );
+        assert_eq!(fake.deleted.lock().unwrap().len(), 1, "{held}");
+        assert_deletes_at_once(&fake);
+        assert!(fake.secrets.lock().unwrap().is_empty(), "{held}");
+    }
+}
+
+/// The Pod the API server stored is asked the same question: one a webhook
+/// took every trace of the sandbox from is deleted before a credential is
+/// written for it.
+#[tokio::test]
+async fn a_pod_stored_without_a_trace_of_the_sandbox_gets_no_credential() {
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            stores_without_sandbox: true,
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let err = executor(&url)
+        .launch(&step(), &secret_spec())
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&err, ExecError::Refused(why) if why.contains("`NPM_TOKEN`")),
+        "{err:?}"
+    );
+    assert_eq!(fake.deleted.lock().unwrap().len(), 1);
+    assert!(fake.secrets.lock().unwrap().is_empty());
+}
+
+/// A refresh gives a build step's Pod made without the sandbox no further
+/// credential: its identity file is emptied. One made for the sandbox gets
+/// the new one.
+#[tokio::test]
+async fn a_refresh_empties_the_identity_of_a_pod_made_without_the_sandbox() {
+    let (_, spec) = credential_specs().remove(2);
+    for (on, want) in [(true, "v"), (false, "")] {
+        let (url, fake) = fake_api(Fake::default()).await;
+        executor(&url)
+            .with_buildkit_process_sandbox(on)
+            .launch(&step(), &build_spec())
+            .await
+            .expect("launched");
+        *fake.identity_secret.lock().unwrap() = Some(json!({
+            "metadata": { "name": "x", "namespace": NS, "resourceVersion": "1" },
+            "data": { "cache-aws.token": "b2xk" },
+        }));
+        executor(&url)
+            .refresh_identity_tokens(&step(), &spec)
+            .await
+            .expect("refreshed");
+        let secret = fake.identity_secret.lock().unwrap().clone().unwrap();
+        let data: k8s_openapi::ByteString =
+            serde_json::from_value(secret["data"]["cache-aws.token"].clone()).unwrap();
+        assert_eq!(data.0, want.as_bytes(), "sandbox {on}");
+    }
 }
 
 /// With the sandbox off, the same unstarted Pod is the Pod the launch would

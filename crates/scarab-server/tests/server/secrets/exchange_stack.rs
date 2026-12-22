@@ -566,13 +566,15 @@ impl Stack {
         )
     }
 
-    /// Try `run`'s Step once. A launch that failed before, of this Run or
-    /// another, is not tried again.
+    /// Try `run`'s Step once. A launch that fails here is held for the
+    /// server's window of 30 s, so [`Self::launch_again`] does not try it
+    /// again: a test that wants a second try makes the first with that too.
     pub async fn launch(&self, run: &RunId) {
         self.scheduler().tick(run).await.unwrap();
     }
 
-    /// Try `run`'s Step once more: each launch that failed is due at once.
+    /// Try `run`'s Step, holding nothing: a launch that fails here is due
+    /// again at once.
     pub async fn launch_again(&self, run: &RunId) {
         let due = self.scheduler().with_outbox_visibility_ms(0);
         due.tick(run).await.unwrap();

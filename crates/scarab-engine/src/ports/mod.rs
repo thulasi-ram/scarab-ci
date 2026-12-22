@@ -415,6 +415,14 @@ pub trait RunFactStore: Send + Sync {
     /// The compiled IR stored on a run, or `None` if unset / the run is unknown.
     async fn run_ir(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError>;
 
+    /// [`run_ir`](Self::run_ir) with the Run's org (the first half of
+    /// [`run_tenant`](Self::run_tenant), `None` for a Run of no repository),
+    /// in one read of the Run's row.
+    async fn run_ir_and_org(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<(serde_json::Value, Option<String>)>, DbError>;
+
     /// Record a run's **resolved launch parameters** (ADR-0043) — the fully
     /// typed `name → value` map produced by
     /// `scarab_pipeline::params::resolve_params` at creation. Frozen for the life
@@ -814,6 +822,7 @@ pub trait StepStore: Send + Sync {
 
     /// The durable launch spec for a step, or `None` if unset. Stored at run
     /// creation so a resumed run can re-launch the same step after a crash.
+    /// [`StepSpec::org`] is the Run's, read with it.
     async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError>;
 
     /// Record a step status transition (guarded by optimistic concurrency on

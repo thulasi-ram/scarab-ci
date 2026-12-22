@@ -19,14 +19,13 @@ use tower::ServiceExt;
 
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{
-    api_token_hash, ApiToken, ApiTokenStore, Binding, BindingOrigin, Principal, RbacStore, Role,
-    Scope,
+    api_token_hash, ApiToken, ApiTokenStore, Binding, BindingOrigin, Principal, Role, Scope,
 };
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeForge, FakeSecrets, InMemoryApiTokens, InMemoryDb,
-    InMemoryObjectStore, InMemoryRbac, InMemorySessions,
+    InMemoryObjectStore, InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 const T0: i64 = 1_000_000;

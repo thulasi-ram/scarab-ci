@@ -26,7 +26,7 @@ use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeSecrets, InMemoryApiTokens, InMemoryChallenges, InMemoryDb,
     InMemoryObjectStore, InMemoryPasskeys, InMemoryRbac, InMemorySecurityEvents, InMemorySessions,
-    InMemoryStepUp,
+    InMemoryStepUp, SeedRoles,
 };
 use scarab_webauthn::soft::{SoftAlg, SoftPasskey};
 use scarab_webauthn::RelyingParty;

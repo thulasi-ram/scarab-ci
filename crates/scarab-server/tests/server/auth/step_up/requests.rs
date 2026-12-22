@@ -585,6 +585,9 @@ async fn a_human_demoted_before_the_confirm_fails_it() {
     let (amy, mut soft) = amy_in_browser(&h).await;
     let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Admin).await;
     let id = raise(&h, &token, "v").await;
+    // Another Owner, so amy is not the last one.
+    h.grant("olga", Scope::Org("acme".into()), Role::Owner)
+        .await;
     h.grant("amy", Scope::Org("acme".into()), Role::Member)
         .await;
     let (st, done) = confirm(&h, &amy, &mut soft, &id).await;

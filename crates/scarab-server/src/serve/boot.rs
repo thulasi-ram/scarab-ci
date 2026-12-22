@@ -251,6 +251,26 @@ pub async fn wire_login(
         .with_auth(default, pg.clone())
         // Admin-typed subjects must name a Principal (ADR-0069 §3).
         .with_identities(pg.clone());
+    let owner_entries: Vec<String> = config
+        .oauth
+        .iter()
+        .flat_map(|p| p.owners.iter().cloned())
+        .collect();
+    match crate::oauth::owners_nobody_signed_in_as(pg.as_ref(), &owner_entries).await {
+        Ok(entries) => {
+            for entry in entries {
+                tracing::warn!(
+                    %entry,
+                    "login: nobody has signed in as this scarab.oauth.owners entry yet; whoever \
+                     first signs in with that login becomes an owner of every org, so check its \
+                     spelling"
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "login: could not check whether the owners entries have signed in")
+        }
+    }
     for login in providers {
         state = state.with_oauth_login(login);
     }
@@ -293,14 +313,9 @@ pub async fn wire_login(
             tracing::warn!(error = %e, "step-up: could not list admins for the boot count");
             Default::default()
         });
-        let entries: Vec<String> = config
-            .oauth
-            .iter()
-            .flat_map(|p| p.owners.iter().cloned())
-            .collect();
         let owners = crate::step_up::resolve_owner_entries(
             Some(pg.as_ref() as &dyn scarab_identity::IdentityStore),
-            &entries,
+            &owner_entries,
         )
         .await;
         admins.extend(owners.principals);

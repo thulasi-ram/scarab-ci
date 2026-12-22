@@ -55,6 +55,21 @@ export const bindings: MockBinding[] = [
   { id: pid("t.nguyen"), handle: "t.nguyen", role: "viewer", project: "scarab", display_name: "Taylor Nguyen", claimed: true, origin: "import" },
   { id: pid("okta:s.patel@acme.example"), handle: "okta:s.patel@acme.example", role: "viewer", project: "", display_name: "Sam Patel", claimed: true, origin: "native" },
 ];
+/** `?org_role=admin`: the caller is an admin of acme and nothing on the whole
+ *  server, Morgan owns acme, and Jordan owns its `scarab` repository. */
+export function setOrgRoleScene(scene: string | null) {
+  if (scene !== "admin") return;
+  me.roles = [];
+  me.global_admin = false;
+  me.admin_orgs = ["acme"];
+  const give = (handle: string, project: string, role: string) => {
+    for (const b of bindings) if (b.handle === handle && b.project === project) b.role = role;
+  };
+  give("a.kim", "", "admin");
+  give("m.diaz", "", "owner");
+  give("j.lee", "scarab", "owner");
+}
+
 // What the forge lists as each repository's collaborators, already mapped to
 // roles (admin → admin, write → member, read → viewer). A re-sync of `scarab`
 // raises Taylor to member and adds Priya; a repository not listed here has an

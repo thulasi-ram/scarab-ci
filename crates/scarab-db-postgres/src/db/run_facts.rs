@@ -30,6 +30,18 @@ impl RunFactStore for PostgresDb {
         Ok(row.and_then(|r| r.get::<Option<Value>, _>("ir")))
     }
 
+    async fn run_ir_and_org(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<(serde_json::Value, Option<String>)>, DbError> {
+        let row = sqlx::query("SELECT ir, tenant_org FROM runs WHERE id = $1")
+            .bind(&run.0)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(row.and_then(|r| Some((r.get::<Option<Value>, _>("ir")?, r.get("tenant_org")))))
+    }
+
     async fn set_run_params(
         &self,
         run: &RunId,

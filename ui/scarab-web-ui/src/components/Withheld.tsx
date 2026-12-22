@@ -1,6 +1,6 @@
 // What a Run's Steps were given less of than the Pipeline declares: the Run
-// page's notices (what fork code is withheld and what to start instead, then
-// the rest) and the Step pane's lines, one per item with its reason.
+// page's notices (what fork code is withheld and what to start instead, the
+// Steps that run without the operator's ServiceAccount, then the rest) and the Step pane's lines, one per item with its reason.
 import { For, Show } from "solid-js";
 import type { RunStatus, StepStatus } from "../api/runs";
 import {
@@ -22,7 +22,8 @@ function Reason(props: { text: string }) {
   );
 }
 
-/** The Run's notices: one for fork code, one for anything else withheld. */
+/** The Run's notices: one for fork code, one for the ServiceAccount a Step
+ *  with cloud identities runs without, one for anything else withheld. */
 export function RunWithheldNotices(props: { run: RunStatus }) {
   const split = () => runWithheld(props.run);
   return (
@@ -42,6 +43,16 @@ export function RunWithheldNotices(props: { run: RunStatus }) {
             </For>
             . A fork's pull request, or a run started at a commit rather than a branch or tag, is treated this way.
             To give a run what it declares, start it from a branch or tag of this repository.
+          </span>
+        </p>
+      </Show>
+      <Show when={split().serviceAccountSteps.length > 0}>
+        <p class="rp-notice rd-withheld" role="status">
+          <Icon icon="alert-triangle" size={13} />
+          <span>
+            Steps that ask for cloud identities run without the ServiceAccount the operator's placement
+            config sets: <b>{stepsText(split().serviceAccountSteps)}</b>. A step that relied on that
+            ServiceAccount's cloud role fails at the call that needs it. Select a step for the details.
           </span>
         </p>
       </Show>

@@ -40,6 +40,7 @@ use scarab_server::oauth::{LeftOrg, ListingPass, OAuthAuthenticator, OrgMemberLi
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeExecutor, FakeSecrets, InMemoryObjectStore, InMemorySessions,
+    SeedRoles,
 };
 
 /// Ada's and Bob's GitHub account ids.

@@ -2314,7 +2314,10 @@ supported: a layer that uses one is refused.
 Step Pods, service Pods and debug Pods do not mount a Kubernetes ServiceAccount token
 (`automountServiceAccountToken: false`), so code in a step cannot call the Kubernetes API with the
 namespace's default ServiceAccount. A step that needs the API names a placement profile that sets
-both `serviceAccountName` and `automountServiceAccountToken: true`.
+both `serviceAccountName` and `automountServiceAccountToken: true`. It cannot also ask for a cloud
+identity: a step with `identities:` gets no ServiceAccount from the baseline or the default profile,
+and may not name a profile that sets one (see
+[Cloud identities](/scarab-ci/usage/cloud-identities/#the-serviceaccount-a-step-does-not-get)).
 
 A shared service's Pod (pipeline-level `services:`) gets the placement baseline and the
 `default: true` profile, as a step Pod that names no profile does, so it schedules on the same

@@ -217,18 +217,26 @@ impl StepStore for PostgresDb {
     }
 
     async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError> {
-        let row = sqlx::query("SELECT spec FROM step_runs WHERE run_id = $1 AND step_id = $2")
-            .bind(&run.0)
-            .bind(&step.0)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(db_err)?;
-        match row.and_then(|r| r.get::<Option<Value>, _>("spec")) {
-            Some(v) => Ok(Some(
-                serde_json::from_value(v).map_err(|e| DbError::Other(e.to_string()))?,
-            )),
-            None => Ok(None),
-        }
+        let row = sqlx::query(
+            "SELECT s.spec, r.tenant_org
+             FROM step_runs s JOIN runs r ON r.id = s.run_id
+             WHERE s.run_id = $1 AND s.step_id = $2",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(db_err)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let Some(spec) = row.get::<Option<Value>, _>("spec") else {
+            return Ok(None);
+        };
+        let mut spec: StepSpec =
+            serde_json::from_value(spec).map_err(|e| DbError::Other(e.to_string()))?;
+        spec.org = row.get("tenant_org");
+        Ok(Some(spec))
     }
 
     async fn record_step_transition(

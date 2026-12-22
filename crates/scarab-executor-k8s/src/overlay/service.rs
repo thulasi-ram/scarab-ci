@@ -18,7 +18,8 @@ use k8s_openapi::api::core::v1::Pod;
 ///
 /// A service names no placement profile, and has no `k8s_overlay` and no
 /// `resources` of its own, so these are the only layers. Some parts of each
-/// layer are left out ([`service_layer`]):
+/// layer are left out, the ServiceAccount by
+/// [`PlacementConfig::service_layers`] and the rest by [`service_layer`]:
 ///
 /// - `serviceAccountName`, `serviceAccount` and
 ///   `automountServiceAccountToken`. The service runs an image the Pipeline
@@ -54,9 +55,13 @@ use k8s_openapi::api::core::v1::Pod;
 /// step Pod that uses a service refuses it too). Each is the operator's
 /// config, which no retry changes: the launch refuses the service with the
 /// reason, and the service fails at once.
+///
+/// `org` is the Run's: the Pod of one the operator named may reach the
+/// node metadata service ([`PlacementConfig::mark_node_metadata`]).
 pub(crate) fn apply_service_placement(
     mut pod: Pod,
     placement: &PlacementConfig,
+    org: Option<&str>,
 ) -> Result<Pod, PlacementError> {
     if let Some(resources) = service_container_resources(&placement.default_resources) {
         if let Some(c) = pod.spec.as_mut().and_then(|s| {
@@ -69,41 +74,28 @@ pub(crate) fn apply_service_placement(
     }
     let built_meta = pod.metadata.clone();
     let built_labels = built_meta.labels.clone().unwrap_or_default();
-    let service_layer = |layer: &serde_json::Value| service_layer(layer, &built_labels);
-    let mut layers: Vec<(String, serde_json::Value)> = Vec::new();
-    if let Some(base) = placement.baseline.as_ref().and_then(service_layer) {
-        layers.push(("the placement baseline".to_string(), base));
-    }
-    if let Some(profile) = placement.default_profile() {
-        if let Some(k8s) = profile.k8s.as_ref().and_then(service_layer) {
-            layers.push((format!("placement_profile `{}`", profile.name), k8s));
+    let layers = placement.service_layers();
+    if !layers.is_empty() {
+        let mut pod_value = serde_json::to_value(&pod).map_err(|e| format!("pod encode: {e}"))?;
+        let built = ScarabOwned::of(&pod_value);
+        for (source, layer) in layers {
+            let layer = service_layer(layer, &built_labels);
+            pod = merge_layer(&mut pod_value, &built, &source, &layer, None)?;
+            service_pod_kept(&source, &built_meta, &pod)?;
         }
     }
-    if layers.is_empty() {
-        return Ok(pod);
-    }
-    let mut pod_value = serde_json::to_value(&pod).map_err(|e| format!("pod encode: {e}"))?;
-    let built = ScarabOwned::of(&pod_value);
-    for (source, layer) in &layers {
-        pod = merge_layer(&mut pod_value, &built, source, layer, None)?;
-        service_pod_kept(source, &built_meta, &pod)?;
-    }
+    placement.mark_node_metadata(&mut pod, org);
     Ok(pod)
 }
 
 /// An operator layer as a shared service's Pod gets it
-/// ([`apply_service_placement`]): without the ServiceAccount fields,
-/// `restartPolicy`, `activeDeadlineSeconds`, `readinessGates`, the
-/// `scarab.io/` labels not in `built_labels`, and the entries for the
-/// `step` container. `None` when there is nothing to merge.
+/// ([`apply_service_placement`]): without `restartPolicy`,
+/// `activeDeadlineSeconds`, `readinessGates`, the `scarab.io/` labels not in
+/// `built_labels`, and the entries for the `step` container.
 fn service_layer(
-    layer: &serde_json::Value,
+    mut layer: serde_json::Value,
     built_labels: &std::collections::BTreeMap<String, String>,
-) -> Option<serde_json::Value> {
-    if layer.is_null() {
-        return None;
-    }
-    let mut layer = layer.clone();
+) -> serde_json::Value {
     if let Some(labels) = layer
         .pointer_mut("/metadata/labels")
         .and_then(serde_json::Value::as_object_mut)
@@ -114,14 +106,7 @@ fn service_layer(
         .get_mut("spec")
         .and_then(serde_json::Value::as_object_mut)
     {
-        for key in [
-            "serviceAccountName",
-            "serviceAccount",
-            "automountServiceAccountToken",
-            "restartPolicy",
-            "activeDeadlineSeconds",
-            "readinessGates",
-        ] {
+        for key in ["restartPolicy", "activeDeadlineSeconds", "readinessGates"] {
             spec.remove(key);
         }
         let mut no_containers_left = false;
@@ -136,7 +121,7 @@ fn service_layer(
             spec.remove("containers");
         }
     }
-    Some(layer)
+    layer
 }
 
 /// The label prefix Scarab selects and finds its objects by. A layer's
@@ -261,7 +246,7 @@ mod tests {
     fn a_service_pod_gets_the_baseline_and_default_resources_and_keeps_its_own() {
         use crate::pod::services::build_service_pod;
         let built = build_service_pod("run-1", "db", 1, "ns", &postgres());
-        let placed = super::apply_service_placement(built.clone(), &tainted_pool_placement())
+        let placed = super::apply_service_placement(built.clone(), &tainted_pool_placement(), None)
             .expect("placed");
 
         let ps = placed.spec.clone().unwrap();
@@ -328,7 +313,7 @@ mod tests {
                 ..Default::default()
             };
             let built = build_service_pod("run-1", "db", 1, "ns", &postgres());
-            let text = super::apply_service_placement(built, &placement)
+            let text = super::apply_service_placement(built, &placement, None)
                 .unwrap_err()
                 .to_string();
             assert!(text.starts_with("the placement baseline "), "{text}");
@@ -377,7 +362,7 @@ mod tests {
             ..Default::default()
         };
         let built = build_service_pod("run-1", "db", 1, "ns", &postgres());
-        let err = super::apply_service_placement(built, &placement)
+        let err = super::apply_service_placement(built, &placement, None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -417,7 +402,7 @@ mod tests {
                 ..Default::default()
             };
             let built = build_service_pod("run-1", "db", 1, "ns", &postgres());
-            let placed = super::apply_service_placement(built.clone(), &placement)
+            let placed = super::apply_service_placement(built.clone(), &placement, None)
                 .unwrap_or_else(|e| panic!("{gates}: {e}"));
             let labels = placed.metadata.labels.clone().unwrap();
             assert_eq!(labels, {

@@ -887,6 +887,99 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
     }
 }
 
+/// [`InMemoryRbac`]'s rows, by [`rbac_key`].
+type RoleRows = HashMap<
+    (String, String, String),
+    (
+        Option<scarab_identity::Role>,
+        scarab_identity::BindingOrigin,
+    ),
+>;
+
+/// The highest role `subject` is bound to in `scope`, its Org's inherited.
+fn bound_role(
+    rows: &RoleRows,
+    subject: &str,
+    scope: &scarab_identity::Scope,
+) -> Option<scarab_identity::Role> {
+    let at = |scope: &scarab_identity::Scope| {
+        rows.get(&rbac_key(subject, scope))
+            .and_then(|(role, _)| *role)
+    };
+    at(scope).max(at(&scarab_identity::Scope::Org(scope.org().to_string())))
+}
+
+/// Role bindings a test starts from, over any [`scarab_identity::RbacStore`]:
+/// written with a configured owner's authority. The port has no write that
+/// skips the rules, so an Org's only Owner is not lowered or revoked here
+/// either.
+#[async_trait]
+pub trait SeedRoles {
+    /// Seed `binding`: a role granted in Scarab, or one a forge import gave.
+    async fn grant(
+        &self,
+        binding: &scarab_identity::Binding,
+        origin: scarab_identity::BindingOrigin,
+    ) -> Result<(), IdentityError>;
+    /// Revoke `subject`'s role at `scope` in Scarab.
+    async fn revoke(
+        &self,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Result<(), IdentityError>;
+}
+
+#[async_trait]
+impl<S: scarab_identity::RbacStore + ?Sized> SeedRoles for S {
+    async fn grant(
+        &self,
+        binding: &scarab_identity::Binding,
+        origin: scarab_identity::BindingOrigin,
+    ) -> Result<(), IdentityError> {
+        match origin {
+            scarab_identity::BindingOrigin::Native => {
+                seed_native(self, &binding.subject, &binding.scope, Some(binding.role)).await
+            }
+            scarab_identity::BindingOrigin::Import => {
+                let seeds = [(binding.subject.clone(), binding.role)];
+                self.import_seeds(&binding.scope, "seeded by a test", &seeds, false)
+                    .await
+                    .map(|_| ())
+            }
+        }
+    }
+
+    async fn revoke(
+        &self,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Result<(), IdentityError> {
+        seed_native(self, subject, scope, None).await
+    }
+}
+
+async fn seed_native<S: scarab_identity::RbacStore + ?Sized>(
+    store: &S,
+    subject: &str,
+    scope: &scarab_identity::Scope,
+    to: Option<scarab_identity::Role>,
+) -> Result<(), IdentityError> {
+    let change = scarab_identity::RoleChange {
+        subject: subject.to_string(),
+        scope: scope.clone(),
+        to,
+        by: scarab_identity::RoleChanger {
+            subject: "the test".to_string(),
+            global: Some(scarab_identity::Role::Owner),
+            ceiling: None,
+        },
+    };
+    match store.change_role(&change).await? {
+        scarab_identity::RoleChangeOutcome::Changed => Ok(()),
+        refused => Err(IdentityError::Conflict(format!("{change:?}: {refused:?}"))),
+    }
+}
+
 /// An in-memory [`scarab_identity::RbacStore`] with the same origin semantics
 /// as the Postgres adapter: native rows are authoritative (imports never
 /// clobber them), a native revoke is a tombstone imports cannot resurrect,
@@ -896,15 +989,7 @@ pub struct InMemoryRbac {
     /// (subject, org, project folded to ASCII lower case) → (role, origin);
     /// project "" = org scope; role None = native tombstone. One row per
     /// Project name ignoring case, as Postgres keys it (migration 0129).
-    rows: Mutex<
-        HashMap<
-            (String, String, String),
-            (
-                Option<scarab_identity::Role>,
-                scarab_identity::BindingOrigin,
-            ),
-        >,
-    >,
+    rows: Mutex<RoleRows>,
     /// (subject, org, project) → the provider an import row was seeded via
     /// (ADR-0069 `imported_via`); absent = native, or pre-provenance.
     via: Mutex<HashMap<(String, String, String), String>>,
@@ -966,27 +1051,6 @@ impl InMemoryRbac {
 
 #[async_trait]
 impl scarab_identity::RbacStore for InMemoryRbac {
-    async fn grant(
-        &self,
-        binding: &scarab_identity::Binding,
-        origin: scarab_identity::BindingOrigin,
-    ) -> Result<(), IdentityError> {
-        let key = rbac_key(&binding.subject, &binding.scope);
-        let mut rows = self.rows.lock().unwrap();
-        let written = match origin {
-            scarab_identity::BindingOrigin::Native => true,
-            scarab_identity::BindingOrigin::Import => !matches!(
-                rows.get(&key),
-                Some((_, scarab_identity::BindingOrigin::Native))
-            ),
-        };
-        if written {
-            rows.insert(key.clone(), (Some(binding.role), origin));
-            self.spell(&key, &binding.scope);
-        }
-        Ok(())
-    }
-
     async fn change_role(
         &self,
         change: &scarab_identity::RoleChange,
@@ -994,14 +1058,17 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         let key = rbac_key(&change.subject, &change.scope);
         // One lock from the read to the write, as Postgres holds its own.
         let mut rows = self.rows.lock().unwrap();
+        let changers = bound_role(&rows, &change.by.subject, &change.scope);
         let current = rows.get(&key).and_then(|(role, _)| *role);
+        // Whether anyone can sign in as another Owner is the identity
+        // store's to know: here each one counts.
         let another_owner = rows.iter().any(|((subject, org, project), (role, _))| {
             subject != &change.subject
                 && org == change.scope.org()
                 && project.is_empty()
                 && *role == Some(scarab_identity::Role::Owner)
         });
-        let outcome = change.decide(current, another_owner);
+        let outcome = change.decide(changers, current, another_owner);
         if outcome == scarab_identity::RoleChangeOutcome::Changed {
             rows.insert(
                 key.clone(),
@@ -1012,34 +1079,12 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         Ok(outcome)
     }
 
-    async fn revoke(
-        &self,
-        subject: &str,
-        scope: &scarab_identity::Scope,
-    ) -> Result<(), IdentityError> {
-        let key = rbac_key(subject, scope);
-        self.rows
-            .lock()
-            .unwrap()
-            .insert(key.clone(), (None, scarab_identity::BindingOrigin::Native));
-        self.spell(&key, scope);
-        Ok(())
-    }
-
     async fn role_of(
         &self,
         subject: &str,
         scope: &scarab_identity::Scope,
     ) -> Result<Option<scarab_identity::Role>, IdentityError> {
-        let rows = self.rows.lock().unwrap();
-        let exact = rows.get(&rbac_key(subject, scope)).and_then(|(r, _)| *r);
-        let org = rows
-            .get(&rbac_key(
-                subject,
-                &scarab_identity::Scope::Org(scope.org().to_string()),
-            ))
-            .and_then(|(r, _)| *r);
-        Ok(exact.max(org))
+        Ok(bound_role(&self.rows.lock().unwrap(), subject, scope))
     }
 
     async fn max_role(

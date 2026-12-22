@@ -329,3 +329,29 @@ forge credentials. The release notes say each of these.
   gets the sandbox only if an admin trusts its source, the same as Scarab's.
 - Multi-arch builds are one invoke per architecture, each naming its placement profile, and a
   later Step that merges the per-arch images into one index; a `platforms` input can come later.
+
+## Amendment (2026-12-23): what a sandboxed Step may hold
+
+Decided by the owner on 2026-12-23 (git-bug 3cd6b6d). The amendment of 2026-11-12 let a Step with
+`security.sandbox` hold no secret, so a library could not pass a private package token to a
+Dockerfile. This replaces that rule and leaves the rest of that amendment as it is.
+
+- **Secrets, as files only.** A sandboxed library Step may list `secrets:`. Each one is a file under
+  `/scarab/secrets/`; `env: true` does not compile there. An environment variable reaches every
+  process of the build container, and BuildKit's `--secret` reads a file.
+- **Never beside `registry_auth`.** One Step does not compile with both. The registry credential can
+  replace the image everyone pulls, and a Dockerfile author can influence the Step that would hold
+  both. The push stays in a Step of its own.
+- **No secret, forge token or identity credential without BuildKit's process sandbox.** With
+  `scarab.build.processSandbox: "off"`, or in a Pod made without it, a sandboxed Step that would be
+  given one fails before BuildKit starts. Without that sandbox a `RUN` shares a process namespace
+  with buildkitd, which can read every file of the Step, so the only thing between a Dockerfile and
+  the credentials is the kernel's check on `/proc`.
+- **The registry credential is not under that last rule.** A sandboxed Step of a source trusted with
+  `registry_credential` still gets it with the process sandbox off. That grant is a separate decision
+  by an org admin, and a library that builds and pushes in one Step worked that way before the
+  process sandbox existed. A `RUN` in such a Step may be able to read the credential.
+
+What this does not protect: whoever can edit the Dockerfile can read each secret the library passes
+to it, and a layer a secret was used to make can be read by any build that imports the layer cache.
+A library that passes secrets does not import that cache in a fork's build.

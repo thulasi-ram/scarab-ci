@@ -18,7 +18,7 @@ use scarab_identity::{ApiTokenStore, Binding, BindingOrigin, Principal, RbacStor
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeForge, InMemoryApiTokens, InMemoryDb, InMemoryObjectStore,
-    InMemoryRbac, InMemorySessions,
+    InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;

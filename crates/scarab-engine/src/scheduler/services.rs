@@ -327,6 +327,7 @@ impl<'a> Scheduler<'a> {
     async fn launch_service_bounded(
         &self,
         run: &RunId,
+        org: Option<&str>,
         take: i64,
         svc: &scarab_pipeline::SharedServiceSpec,
         created_at: Timestamp,
@@ -334,7 +335,7 @@ impl<'a> Scheduler<'a> {
     ) -> Result<Option<ExecHandle>, SchedulerError> {
         match self
             .executor
-            .launch_service(run, take, &svc.name, &svc.spec)
+            .launch_service(run, take, &svc.name, &svc.spec, org)
             .await
         {
             Ok(handle) => {
@@ -521,7 +522,7 @@ impl<'a> Scheduler<'a> {
     }
 
     async fn reconcile_services_as_leader(&self, run: &RunId) -> Result<(), SchedulerError> {
-        let Some(ir) = self.db.run_ir(run).await? else {
+        let Some((ir, org)) = self.db.run_ir_and_org(run).await? else {
             return Ok(());
         };
         let services = Self::pipeline_services(&ir);
@@ -632,7 +633,7 @@ impl<'a> Scheduler<'a> {
                     self.db
                         .create_run_service(self.leader.as_ref(), run, take, &svc.name, now)
                         .await?;
-                    self.launch_service_bounded(run, take, svc, now, now)
+                    self.launch_service_bounded(run, org.as_deref(), take, svc, now, now)
                         .await?;
                 }
                 // Born but not launched while a Fork Run approval gate holds
@@ -655,7 +656,7 @@ impl<'a> Scheduler<'a> {
                     let handle = match &r.handle {
                         Some(h) => Some(ExecHandle(h.clone())),
                         None => {
-                            self.launch_service_bounded(run, take, svc, born, now)
+                            self.launch_service_bounded(run, org.as_deref(), take, svc, born, now)
                                 .await?
                         }
                     };

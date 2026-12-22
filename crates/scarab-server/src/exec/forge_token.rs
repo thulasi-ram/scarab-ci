@@ -1615,8 +1615,9 @@ impl Executor for ForgeCredentialExecutor {
         take: i64,
         name: &str,
         spec: &scarab_pipeline::ServiceSpec,
+        org: Option<&str>,
     ) -> Result<ExecHandle, ExecError> {
-        self.inner.launch_service(run, take, name, spec).await
+        self.inner.launch_service(run, take, name, spec, org).await
     }
 
     async fn service_ready(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
@@ -1710,7 +1711,7 @@ mod tests {
         };
 
         let handle = decorator
-            .launch_service(&run, 0, "db", &spec)
+            .launch_service(&run, 0, "db", &spec, None)
             .await
             .expect("launch_service must forward to inner, not hit the reject default");
 

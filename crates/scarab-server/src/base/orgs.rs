@@ -206,6 +206,12 @@ pub(crate) fn canonical_org(known: &[String], org: &str) -> String {
     }
 }
 
+/// The Org a request's path names, as [`canonical_org_of`] answered it to the
+/// step-up guard: a request extension, so the handler acts on the Org the
+/// guard recorded and the list is read once.
+#[derive(Debug, Clone)]
+pub(crate) struct KnownOrg(pub(crate) String);
+
 /// [`canonical_org`] over the server's Org list. No registry wired = no
 /// list: `org` as typed.
 pub(crate) async fn canonical_org_of(
@@ -218,7 +224,7 @@ pub(crate) async fn canonical_org_of(
     let known = connections
         .list_orgs()
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
     Ok(canonical_org(&known, org))
 }
 

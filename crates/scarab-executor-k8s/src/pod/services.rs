@@ -1167,6 +1167,10 @@ mod tests {
             spec.policy_types.as_deref(),
             Some(&["Ingress".to_string()][..])
         );
+        // Policies add up: with no egress of its own, this one neither opens
+        // the node metadata addresses the chart's policy closes to the
+        // service Pod, nor has egress that one could open (git-bug dc03e80).
+        assert!(spec.egress.is_none());
         // Ingress source peer = same-run Pods with the db opt-in label.
         let rule = &spec.ingress.unwrap()[0];
         let peer_sel = rule.from.as_ref().unwrap()[0]

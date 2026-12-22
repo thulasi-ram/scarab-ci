@@ -628,7 +628,7 @@ async fn a_timer_lengthened_while_it_holds_the_gate_refuses_the_release() {
 /// where `anonymous` holds Member on `acme/Web` (the Project's name in
 /// another case) and carol holds Member on `acme`.
 async fn standing_stack(owners: &[&str]) -> Stack {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let mut protection = rules(&[ME, "carol"]);
     protection.wait_timer_s = 60;
     protection.approval_gate.required_approvals = Some(2);
@@ -702,7 +702,7 @@ async fn approved_by_carol_and_me(s: &Stack) -> RunId {
 /// longer holds Write on the Project.
 #[tokio::test]
 async fn an_approver_whose_role_was_revoked_after_approving_does_not_release_the_gate() {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let s = standing_stack(&[]).await;
     let run = approved_by_carol_and_me(&s).await;
     let rbac = &s.standing.as_ref().unwrap().rbac;
@@ -767,7 +767,7 @@ async fn a_kept_leavers_earlier_approval_does_not_release_the_gate() {
 /// Write with no binding, so her approval counts at the release.
 #[tokio::test]
 async fn an_owner_named_by_handle_still_counts_at_the_release() {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let s = standing_stack(&["carol"]).await;
     let run = approved_by_carol_and_me(&s).await;
     let rbac = &s.standing.as_ref().unwrap().rbac;
@@ -785,7 +785,7 @@ async fn an_owner_named_by_handle_still_counts_at_the_release() {
 /// binding may be that owner, so carol's approval still counts.
 #[tokio::test]
 async fn an_email_owner_entry_keeps_counting_an_approver_with_no_role() {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let s = standing_stack(&["github:boss@acme.test"]).await;
     let run = approved_by_carol_and_me(&s).await;
     let rbac = &s.standing.as_ref().unwrap().rbac;
@@ -802,7 +802,7 @@ async fn an_email_owner_entry_keeps_counting_an_approver_with_no_role() {
 /// timer release read standing from the same role bindings and security
 /// log, with no owners entries.
 async fn sign_in_approvers(s: &mut Stack, who: &[&str]) {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let rbac = Arc::new(scarab_testkit::InMemoryRbac::new());
     let security_events = Arc::new(scarab_testkit::InMemorySecurityEvents::new());
     let mut auth = scarab_testkit::FakeAuthenticator::new();
@@ -902,7 +902,7 @@ async fn approve_as(s: &Stack, run: &RunId, who: &str) -> (StatusCode, Value) {
 /// who no longer holds Write on the Project.
 #[tokio::test]
 async fn an_approval_from_someone_who_lost_their_role_does_not_count_at_the_next_approval() {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let mut protection = rules(&["ada", "bob"]);
     protection.approval_gate.required_approvals = Some(2);
     let mut s = Stack::new(protection).await;

@@ -807,6 +807,7 @@ async fn a_merge_that_would_leave_an_org_without_an_owner_is_refused() {
     use scarab_identity::{
         Binding, BindingOrigin, FoldedPasskey, IdentityError, LinkOutcome, RbacStore, Role, Scope,
     };
+    use scarab_testkit::SeedRoles;
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;

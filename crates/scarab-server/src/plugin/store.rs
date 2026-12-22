@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::StatusCode;
 use scarab_engine::{Db, DbError, StepRun};
-use scarab_plugin::{PluginInstallation, PluginStore, PluginStoreError, DEFAULT_CONNECTION};
+use scarab_plugin::{
+    PluginInstallation, PluginStore, PluginStoreError, StoredInstallation, DEFAULT_CONNECTION,
+};
 
 use crate::base::error::ApiError;
 
@@ -23,6 +25,26 @@ pub const PLUGIN_CONNECTION_CREDENTIALS_ORG: &str = "_plugin_connections";
 pub fn plugin_connection_secret_scope() -> scarab_secrets::SecretScope {
     scarab_secrets::SecretScope::Org {
         org: PLUGIN_CONNECTION_CREDENTIALS_ORG.to_string(),
+    }
+}
+
+/// `org`'s installation `id`. The org is compared first: another org's is not
+/// found, whether or not this server can read it.
+pub(crate) async fn installation_of_org(
+    plugins: &dyn PluginStore,
+    org: &str,
+    id: &str,
+) -> Result<PluginInstallation, ApiError> {
+    match plugins
+        .stored_installation_by_id(id)
+        .await
+        .map_err(plugin_store_api_error)?
+    {
+        Some(StoredInstallation::Readable(i)) if i.org == org => Ok(*i),
+        Some(StoredInstallation::Unreadable(u)) if u.org == org => {
+            Err(plugin_store_api_error(u.into()))
+        }
+        _ => Err(ApiError::NotFound),
     }
 }
 

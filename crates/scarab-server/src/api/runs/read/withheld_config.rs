@@ -1,8 +1,9 @@
 //! What a Run gets less of than its Pipeline declares because of this
 //! server's config or the Run's stored settings, derived when the Run is
 //! read (git-bug 869e9e3): `resources:` an operator placement layer replaces
-//! (P3), `results:` a server without results egress never collects (RS4),
-//! and a `cancel-in-progress` or `replace-waiting` the Run does not get (X1,
+//! (P3), the ServiceAccount of an operator placement layer that a Step with
+//! `identities:` does not get (git-bug 5eeceea), `results:` a server without
+//! results egress never collects (RS4), and a `cancel-in-progress` or `replace-waiting` the Run does not get (X1,
 //! ADR-0092). The rest of the Run page's list is in
 //! [`super::withheld`].
 //!
@@ -42,7 +43,11 @@ impl<'a> ServerFacts<'a> {
         results: &[String],
     ) -> Vec<WithheldDto> {
         let mut out: Vec<Withheld> = Vec::new();
-        out.extend(spec.and_then(|spec| resources_replaced(spec, self.placement?)));
+        if let (Some(spec), Some(placement)) = (spec, self.placement) {
+            let taken = placement.taken_from(spec);
+            out.extend(resources_replaced(&taken.resources_replaced_by));
+            out.extend(taken.service_account.as_ref().map(service_account_left_out));
+        }
         if !results.is_empty() && !self.collects_results {
             out.push(results_not_collected());
         }
@@ -83,14 +88,10 @@ impl StoredPipeline {
     }
 }
 
-/// A Step whose declared `resources:` an operator layer of `placement`
-/// replaces (P3): the layers are merged after the Step's own values, and
-/// nothing limits what they set.
-fn resources_replaced(
-    spec: &StepSpec,
-    placement: &scarab_executor_k8s::PlacementConfig,
-) -> Option<Withheld> {
-    let layers = placement.layers_replacing_resources(spec);
+/// A Step whose declared `resources:` the operator's `layers` replace (P3):
+/// they are merged after the Step's own values, and nothing limits what they
+/// set.
+fn resources_replaced(layers: &[String]) -> Option<Withheld> {
     (!layers.is_empty()).then(|| {
         Withheld::new(
             WithheldKind::Resources,
@@ -102,6 +103,25 @@ fn resources_replaced(
             ),
         )
     })
+}
+
+/// A Step with `identities:` that runs without `account`, which an operator
+/// layer sets for every Step (git-bug 5eeceea). Said
+/// from the Run's creation on, before the Step starts. It names the
+/// ServiceAccount, which only a person who can view the Run reads here. The
+/// version is in the sentence because an Attempt an earlier one launched had
+/// the ServiceAccount.
+fn service_account_left_out(account: &scarab_executor_k8s::SharedServiceAccount) -> Withheld {
+    Withheld::new(
+        WithheldKind::ServiceAccount,
+        WithheldCause::CloudIdentity,
+        format!(
+            "since Scarab 0.26.0 a step that asks for cloud identities does not get the \
+             ServiceAccount `{}` that {} sets. This step runs with its identities alone: without \
+             that ServiceAccount's cloud role, Kubernetes API rights and imagePullSecrets",
+            account.name, account.layer
+        ),
+    )
 }
 
 /// A Step that declares `results:` on a k8s server with no results egress

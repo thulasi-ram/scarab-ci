@@ -771,6 +771,7 @@ async fn write_run_from_ir(
                 allow_failure: step.allow_failure.clone(),
                 // Filled at each launch from the Run's stored file roots.
                 run_file_roots: Vec::new(),
+                org: None,
             };
             db.create_step_run(run, &step_id, Some(&spec), &needs, now)
                 .await?;

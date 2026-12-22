@@ -204,37 +204,76 @@ pub struct RoleChange {
     pub scope: Scope,
     /// The role to hold at `scope` from now on; `None` revokes.
     pub to: Option<Role>,
-    /// The role whoever asks holds in `scope`, an Org role inherited and an
-    /// API token's ceiling applied: no role above it is granted, changed or
-    /// revoked.
-    pub asked_by: Role,
+    pub by: RoleChanger,
+}
+
+/// Whoever asks for a [`RoleChange`]: what the role they act with is made of,
+/// besides their bindings, which the store reads as it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleChanger {
+    pub subject: String,
+    /// The role they hold in every Org, as a configured owner does.
+    pub global: Option<Role>,
+    /// The most their credential allows: an API token's own role.
+    pub ceiling: Option<Role>,
+}
+
+impl RoleChanger {
+    /// The role they act with where their bindings give them `bound`.
+    pub fn acts_as(&self, bound: Option<Role>) -> Option<Role> {
+        let live = self.global.max(bound);
+        match self.ceiling {
+            Some(ceiling) => live.map(|role| role.min(ceiling)),
+            None => live,
+        }
+    }
 }
 
 /// What [`RbacStore::change_role`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleChangeOutcome {
     Changed,
-    /// Nothing written: the role asked for is above [`RoleChange::asked_by`].
-    GrantsHigherRole,
-    /// Nothing written: `subject` holds this role at the scope, and it is
-    /// above [`RoleChange::asked_by`].
-    HoldsHigherRole(Role),
+    /// Nothing written: whoever asks does not administer the scope (any
+    /// more).
+    NotAnAdmin,
+    /// Nothing written: the role asked for is above `own`, the one whoever
+    /// asks acts with.
+    GrantsHigherRole {
+        own: Role,
+    },
+    /// Nothing written: `subject` holds `held` at the scope, and it is above
+    /// `own`, the one whoever asks acts with.
+    HoldsHigherRole {
+        own: Role,
+        held: Role,
+    },
     /// Nothing written: `subject` is the Org's only Owner, and the change
     /// would leave it none.
     LastOwner,
 }
 
 impl RoleChange {
-    /// Whether the change may be made: `current` is the role `subject` holds
-    /// at exactly this scope, and `another_owner` whether someone else is an
-    /// Owner of the Org. Both must be read under the lock the write is made
-    /// under. [`RoleChangeOutcome::Changed`] = write it.
-    pub fn decide(&self, current: Option<Role>, another_owner: bool) -> RoleChangeOutcome {
-        if self.to > Some(self.asked_by) {
-            return RoleChangeOutcome::GrantsHigherRole;
+    /// Whether the change may be made: `changers` is the highest role
+    /// whoever asks is bound to in the scope, the Org's inherited; `current`
+    /// the one `subject` holds at exactly this scope; and `another_owner`
+    /// whether someone else is an Owner of the Org. All three must be read
+    /// under the lock the write is made under.
+    /// [`RoleChangeOutcome::Changed`] = write it.
+    pub fn decide(
+        &self,
+        changers: Option<Role>,
+        current: Option<Role>,
+        another_owner: bool,
+    ) -> RoleChangeOutcome {
+        let acts_as = self.by.acts_as(changers);
+        let Some(own) = acts_as.filter(|role| role.allows(Action::Administer)) else {
+            return RoleChangeOutcome::NotAnAdmin;
+        };
+        if self.to > Some(own) {
+            return RoleChangeOutcome::GrantsHigherRole { own };
         }
-        if let Some(held) = current.filter(|held| *held > self.asked_by) {
-            return RoleChangeOutcome::HoldsHigherRole(held);
+        if let Some(held) = current.filter(|held| *held > own) {
+            return RoleChangeOutcome::HoldsHigherRole { own, held };
         }
         let ends_an_owner = matches!(self.scope, Scope::Org(_))
             && current == Some(Role::Owner)
@@ -286,20 +325,14 @@ impl Rbac {
 /// inheritance, exactly like [`Rbac::role_of`].
 #[async_trait]
 pub trait RbacStore: Send + Sync {
-    /// Upsert a binding. `Native` grants always win; an `Import` grant seeds
-    /// or refreshes only rows that are still import-owned — it never clobbers
-    /// a native grant or a native revoke. Checks nobody's authority: a
-    /// change a person asks for goes through [`RbacStore::change_role`].
-    async fn grant(&self, binding: &Binding, origin: BindingOrigin) -> Result<(), IdentityError>;
     /// Natively grant, change or revoke a role on a person's behalf, unless
-    /// [`RoleChange::decide`] refuses it. The rows it is decided on are read
-    /// in the transaction that writes, and two changes in one Org take
-    /// turns, so two Owners revoking each other cannot both succeed.
+    /// [`RoleChange::decide`] refuses it. The rows it is decided on, those of
+    /// whoever asks included, are read in the transaction that writes, and
+    /// two changes in one Org take turns: two Owners revoking each other
+    /// cannot both succeed, and an Owner demoted a moment ago changes nothing
+    /// as one. A native row always wins over an import; a revoke is a durable
+    /// tombstone, which later imports cannot resurrect.
     async fn change_role(&self, change: &RoleChange) -> Result<RoleChangeOutcome, IdentityError>;
-    /// Natively revoke `subject`'s binding at `scope`: a durable tombstone —
-    /// later imports cannot resurrect the grant. Checks nobody's authority,
-    /// as [`RbacStore::grant`].
-    async fn revoke(&self, subject: &str, scope: &Scope) -> Result<(), IdentityError>;
     /// The highest role `subject` holds in `scope`, Org inheritance applied.
     async fn role_of(&self, subject: &str, scope: &Scope) -> Result<Option<Role>, IdentityError>;
     /// The highest role `subject` holds **anywhere** — any Org, any Project

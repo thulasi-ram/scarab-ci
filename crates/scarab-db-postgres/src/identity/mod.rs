@@ -134,15 +134,52 @@ async fn lock_org_roles(
     Ok(())
 }
 
-/// Whether someone other than `subject` is an Owner of `org`.
+/// The highest role `subject` is bound to in `scope`: the scope, its
+/// Project's name ignoring ASCII case (flow audit 0.14.0 M7; migration 0129
+/// keeps one row per spelling), and the enclosing Org, whose role inherits
+/// down (ADR-0049). A tombstone (role NULL) grants nothing.
+async fn bound_role<'e, E>(
+    exec: E,
+    subject: &str,
+    scope: &scarab_identity::Scope,
+) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let (org, project) = scope_cols(scope);
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT role FROM rbac_bindings
+         WHERE subject = $1 AND org = $2
+           AND (lower(project COLLATE \"C\") = lower($3 COLLATE \"C\") OR project = '')
+           AND role IS NOT NULL",
+    )
+    .bind(subject)
+    .bind(org)
+    .bind(project)
+    .fetch_all(exec)
+    .await
+    .map_err(identity_err)?;
+    Ok(roles.iter().filter_map(|r| role_from_str(r)).max())
+}
+
+/// Whether someone other than `subject` is an Owner of `org`. A Principal
+/// that nobody has signed in as and that has no account to sign in with (a
+/// placeholder migration 0093 made for a binding that named nobody) is not
+/// one: it cannot administer the Org.
 async fn has_another_owner(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &str,
     subject: &str,
 ) -> Result<bool, scarab_identity::IdentityError> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM rbac_bindings
-                        WHERE org = $1 AND project = '' AND role = $3 AND subject <> $2)",
+        "SELECT EXISTS (
+             SELECT 1 FROM rbac_bindings b
+             WHERE b.org = $1 AND b.project = '' AND b.role = $3 AND b.subject <> $2
+               AND NOT EXISTS (
+                   SELECT 1 FROM principals p
+                   WHERE p.id = b.subject AND p.claimed_at IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM principal_identities i
+                                     WHERE i.principal_id = p.id)))",
     )
     .bind(org)
     .bind(subject)
@@ -154,15 +191,12 @@ async fn has_another_owner(
 
 /// Write `subject`'s native row at `scope`, over whatever is there; `None`
 /// is the revoke tombstone.
-async fn write_native_role<'e, E>(
-    exec: E,
+async fn write_native_role(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     subject: &str,
     scope: &scarab_identity::Scope,
     role: Option<scarab_identity::Role>,
-) -> Result<(), scarab_identity::IdentityError>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
+) -> Result<(), scarab_identity::IdentityError> {
     let (org, project) = scope_cols(scope);
     sqlx::query(
         "INSERT INTO rbac_bindings (subject, org, project, role, origin)
@@ -175,7 +209,7 @@ where
     .bind(org)
     .bind(project)
     .bind(role.map(role_str))
-    .execute(exec)
+    .execute(&mut **tx)
     .await
     .map_err(identity_err)?;
     Ok(())
@@ -183,54 +217,6 @@ where
 
 #[async_trait]
 impl scarab_identity::RbacStore for PostgresDb {
-    async fn grant(
-        &self,
-        binding: &scarab_identity::Binding,
-        origin: scarab_identity::BindingOrigin,
-    ) -> Result<(), scarab_identity::IdentityError> {
-        let (org, project) = scope_cols(&binding.scope);
-        match origin {
-            // Native is authoritative: unconditional upsert (also clears a
-            // tombstone by writing a real role over it).
-            scarab_identity::BindingOrigin::Native => {
-                write_native_role(
-                    self.pool(),
-                    &binding.subject,
-                    &binding.scope,
-                    Some(binding.role),
-                )
-                .await?;
-            }
-            // An import only seeds/refreshes rows it owns — a native grant or
-            // a native revoke tombstone is NEVER clobbered by a re-sync.
-            scarab_identity::BindingOrigin::Import => {
-                sqlx::query(
-                    "INSERT INTO rbac_bindings (subject, org, project, role, origin)
-                     VALUES ($1, $2, $3, $4, 'import')
-                     ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
-                     DO UPDATE SET role = EXCLUDED.role, project = EXCLUDED.project
-                     WHERE rbac_bindings.origin = 'import'",
-                )
-                .bind(&binding.subject)
-                .bind(org)
-                .bind(project)
-                .bind(role_str(binding.role))
-                .execute(self.pool())
-                .await
-                .map_err(identity_err)?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn revoke(
-        &self,
-        subject: &str,
-        scope: &scarab_identity::Scope,
-    ) -> Result<(), scarab_identity::IdentityError> {
-        write_native_role(self.pool(), subject, scope, None).await
-    }
-
     async fn change_role(
         &self,
         change: &scarab_identity::RoleChange,
@@ -238,8 +224,9 @@ impl scarab_identity::RbacStore for PostgresDb {
         let (org, project) = scope_cols(&change.scope);
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         lock_org_roles(&mut tx, org).await?;
-        // Its own statement after the lock, so it sees what the change
+        // Statements of their own after the lock, so they see what the change
         // before it committed.
+        let changers = bound_role(&mut *tx, &change.by.subject, &change.scope).await?;
         let current: Option<Option<String>> = sqlx::query_scalar(
             "SELECT role FROM rbac_bindings
              WHERE subject = $1 AND org = $2
@@ -253,9 +240,9 @@ impl scarab_identity::RbacStore for PostgresDb {
         .map_err(identity_err)?;
         let current = current.flatten().as_deref().and_then(role_from_str);
         let another_owner = has_another_owner(&mut tx, org, &change.subject).await?;
-        let outcome = change.decide(current, another_owner);
+        let outcome = change.decide(changers, current, another_owner);
         if outcome == scarab_identity::RoleChangeOutcome::Changed {
-            write_native_role(&mut *tx, &change.subject, &change.scope, change.to).await?;
+            write_native_role(&mut tx, &change.subject, &change.scope, change.to).await?;
             tx.commit().await.map_err(identity_err)?;
         }
         Ok(outcome)
@@ -266,27 +253,7 @@ impl scarab_identity::RbacStore for PostgresDb {
         subject: &str,
         scope: &scarab_identity::Scope,
     ) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError> {
-        let (org, project) = scope_cols(scope);
-        // The scope, its Project's name ignoring ASCII case (flow audit
-        // 0.14.0 M7; migration 0129 keeps one row per spelling), + the
-        // enclosing org (Org role inherits down, ADR-0049); tombstones (role
-        // NULL) grant nothing.
-        let rows = sqlx::query(
-            "SELECT role FROM rbac_bindings
-             WHERE subject = $1 AND org = $2
-               AND (lower(project COLLATE \"C\") = lower($3 COLLATE \"C\") OR project = '')
-               AND role IS NOT NULL",
-        )
-        .bind(subject)
-        .bind(org)
-        .bind(project)
-        .fetch_all(self.pool())
-        .await
-        .map_err(identity_err)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| role_from_str(&r.get::<String, _>("role")))
-            .max())
+        bound_role(self.pool(), subject, scope).await
     }
 
     async fn max_role(
@@ -411,7 +378,7 @@ impl scarab_identity::RbacStore for PostgresDb {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         for (subject, role) in seeds {
             // `origin = 'import'` guard: a native grant or tombstone is never
-            // touched, exactly as `grant(.., Import)`.
+            // touched.
             sqlx::query(
                 "INSERT INTO rbac_bindings (subject, org, project, role, origin, imported_via)
                  VALUES ($1, $2, $3, $4, 'import', $5)

@@ -60,6 +60,11 @@
 #      carries (the server's own); a set value wins.
 #  12. workspace.warmMinFreeInodesPercent: 0 renders "0", and null or ""
 #      render nothing (never "<nil>", which the Depot refuses).
+#  13. scarab.nodeMetadata (git-bug dc03e80). By default one NetworkPolicy in
+#      the step namespace selects the Pods of Runs and allows every address
+#      but the listed ones; `block: false` renders none; allowedOrgs adds one
+#      that selects the label the server puts on those orgs' Pods. The
+#      ConfigMap tells the server which. The local executor renders neither.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4).
@@ -396,4 +401,38 @@ floor_env() {
 [ -z "$(floor_env --set-string workspace.warmMinFreeInodesPercent=)" ] \
   || fail "warmMinFreeInodesPercent=\"\" renders a value"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images and the inode floor render as expected"
+# 13. The node metadata service.
+node_metadata() { # <helm args...>: the policies, then what the server is told
+  local out
+  out=$(helm template t "$chart" "${base[@]}" "$@")
+  yq -N 'select(.kind == "NetworkPolicy" and (.metadata.name | test("node-metadata")))
+    | .metadata.name + " " + .metadata.namespace + " " + (.spec | @json)' <<<"$out"
+  yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab")
+    | (.data.SCARAB_NODE_METADATA // "unset") + " " + (.data.SCARAB_NODE_METADATA_ORGS // "none")' <<<"$out"
+}
+run_pods='"matchExpressions":[{"key":"scarab.io/run","operator":"Exists"}]'
+blocked='t-scarab-node-metadata ci-steps {"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"scarab"},'"$run_pods"'},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["169.254.169.254/32","169.254.170.2/32","169.254.170.23/32"]}},{"ipBlock":{"cidr":"::/0","except":["fd00:ec2::254/128","fd00:ec2::23/128"]}},{"namespaceSelector":{}}]}]}'
+allowed='t-scarab-node-metadata-allowed-orgs ci-steps {"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"scarab","scarab.io/node-metadata":"allowed"},'"$run_pods"'},"policyTypes":["Egress"],"egress":[{}]}'
+got=$(node_metadata)
+[ "$got" = "$blocked
+blocked none" ] || fail "nodeMetadata by default renders
+$got"
+got=$(node_metadata --set-json 'scarab.nodeMetadata.allowedOrgs=["acme","Other"]')
+[ "$got" = "$blocked
+$allowed
+blocked acme,Other" ] || fail "nodeMetadata with two allowed orgs renders
+$got"
+got=$(node_metadata --set scarab.nodeMetadata.block=false)
+[ "$got" = "open none" ] || fail "nodeMetadata.block=false renders
+$got"
+got=$(node_metadata --set scarab.executor=local)
+[ "$got" = "unset none" ] || fail "nodeMetadata with the local executor renders
+$got"
+for bad in scarab.nodeMetadata.block=off scarab.nodeMetadata.addresses= \
+  'scarab.nodeMetadata.addresses={169.254.169.254}' scarab.nodeMetadata.allowedOrgs=acme; do
+  if helm template t "$chart" "${base[@]}" --set-string "$bad" >/dev/null 2>&1; then
+    fail "$bad rendered; want a failure"
+  fi
+done
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor and the node metadata policies render as expected"

@@ -21,7 +21,9 @@ use scarab_server::{
     dispatch_run, router, trigger_runs_from_event, AdmissionPorts, AppState, DispatchKind,
     LogService,
 };
-use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryObjectStore};
+use scarab_testkit::{
+    FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryObjectStore, SeedRoles,
+};
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 
@@ -678,7 +680,7 @@ async fn other_tenants_newer_runs_do_not_crowd_the_callers_runs_list() {
     let none = scarab_engine::TenantScope::none();
     assert!(db.list_runs_in(&none, 200).await.unwrap().is_empty());
 
-    scarab_identity::RbacStore::grant(
+    SeedRoles::grant(
         pg.as_ref(),
         &scarab_identity::Binding {
             subject: "amy".into(),

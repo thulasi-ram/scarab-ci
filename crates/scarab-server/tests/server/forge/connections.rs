@@ -24,12 +24,12 @@ use tower::ServiceExt;
 
 use scarab_engine::stores::*;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
-use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
+use scarab_identity::{Binding, BindingOrigin, Principal, Role, Scope};
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeForge, FakeSecrets, InMemoryDb, InMemoryObjectStore,
-    InMemoryRbac, InMemorySessions,
+    InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 const CRED_REF: &str = "github-app";

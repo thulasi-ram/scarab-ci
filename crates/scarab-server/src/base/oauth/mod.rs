@@ -37,7 +37,9 @@ use scarab_identity::{
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
-use crate::base::config::{is_plain_http_off_loopback, owner_entry_email, OAuthConfig};
+use crate::base::config::{
+    is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email, OAuthConfig,
+};
 
 /// The orgs a person belongs to as their forge reports it at sign-in.
 /// The forge account a Forgejo connection serves, by its immutable id.
@@ -1263,9 +1265,52 @@ impl Authenticator for OAuthAuthenticator {
     }
 }
 
+/// The owners entries nobody has signed in as, each once: they name an account
+/// only by a login, so the first person to sign in with that login becomes an
+/// Owner of every Org. An entry that can only match a verified email is left
+/// out. One store read.
+pub(crate) async fn owners_nobody_signed_in_as(
+    identities: &dyn scarab_identity::IdentityStore,
+    entries: &[String],
+) -> Result<Vec<String>, scarab_identity::IdentityError> {
+    let mut entries = entries.to_vec();
+    entries.sort();
+    entries.dedup();
+    let people = identities.lookup_many(&entries).await?;
+    entries.retain(|entry| {
+        !is_email_owner_entry(entry)
+            && !people.iter().any(|p| {
+                (p.id == *entry || p.handle == *entry)
+                    && (p.claimed_at.is_some() || p.merged_into.is_some())
+            })
+    });
+    Ok(entries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Someone who signed in, and an email entry, need no warning.
+    #[tokio::test]
+    async fn owners_entries_nobody_signed_in_as_are_named() {
+        let ids = scarab_testkit::InMemoryIdentities::new();
+        ids.seed(
+            "alice",
+            &ProviderIdentity {
+                provider: "default".into(),
+                external_id: "1".into(),
+                handle: "alice".into(),
+                email: None,
+                email_verified: false,
+                display_name: None,
+            },
+        );
+        ids.seed_placeholder("kept");
+        let entries = ["alice", "alcie", "kept", "okta:ada@example.com", "alcie"].map(String::from);
+        let named = owners_nobody_signed_in_as(&ids, &entries).await.unwrap();
+        assert_eq!(named, ["alcie", "kept"]);
+    }
 
     /// The RFC 7636 appendix-B test vector — proves the challenge is
     /// base64url(SHA-256(ascii(verifier))) and not something a provider will

@@ -61,11 +61,11 @@ function Manage(props: { org: string; id: string }) {
     () => me()?.id,
     (id) => getMember(props.org, id),
   );
-  const ownKnown = () => own.state === "ready" || own.state === "refreshing" || own.state === "errored";
+  const ownKnown = () => own.state === "ready" || own.state === "refreshing";
   const grantable = () =>
     grantableRoles([
       ...(me()?.roles ?? []),
-      ...(own.error ? [] : (own()?.bindings ?? [])).filter((b) => !b.project).map((b) => b.role),
+      ...(own()?.bindings ?? []).filter((b) => !b.project).map((b) => b.role),
     ]);
 
   return (
@@ -90,7 +90,14 @@ function Manage(props: { org: string; id: string }) {
           </>
         }
       />
-      <Show when={!member.error} fallback={<p class="error">Could not load this member.</p>}>
+      <Show
+        when={!member.error && !own.error}
+        fallback={
+          <p class="error">
+            {member.error ? "Could not load this member." : "Could not load your own roles in this org."}
+          </p>
+        }
+      >
         <Show when={(!member.loading || member()) && ownKnown()} fallback={<p class="empty">loading…</p>}>
           <Show
             when={row()}

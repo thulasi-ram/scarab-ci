@@ -33,10 +33,9 @@ use utoipa::ToSchema;
 use scarab_engine::{RunId, StepId};
 use scarab_identity::Action;
 use scarab_plugin::{
-    PluginFrameSession, PluginInstallation, StoredInstallation, UiExtensionPoint,
-    UiPageUnavailable, UiPath, DEFAULT_CONNECTION, FRAME_SESSION_IDLE_MS,
-    FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
-    PLUGIN_FRAME_CONTEXT_HEADER,
+    PluginFrameSession, PluginInstallation, UiExtensionPoint, UiPageUnavailable, UiPath,
+    DEFAULT_CONNECTION, FRAME_SESSION_IDLE_MS, FRAME_SESSION_MAX_LIFETIME_MS,
+    MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION, PLUGIN_FRAME_CONTEXT_HEADER,
 };
 
 use crate::api::plugin::endpoint::refused;
@@ -48,7 +47,7 @@ use crate::plugin::frame::{
     RunPluginGates, SessionRefusal, StaticRefusal, MAX_FRAME_RESPONSE_BYTES, PLUGIN_FRAMES_PATH,
 };
 use crate::plugin::state::PluginState;
-use crate::plugin::store::plugin_store_api_error;
+use crate::plugin::store::{installation_of_org, plugin_store_api_error};
 use crate::plugin::upstream::UpstreamAnswer;
 
 /// The longest `If-None-Match` passed on to the Plugin.
@@ -237,8 +236,8 @@ async fn frame_links(
         (status = 200, body = MintPluginFrameResponse),
         (status = 400, description = "an unknown place, or a step given for `run_panel` or missing for `step_panel`"),
         (status = 401, description = "not signed in"),
-        (status = 403, description = "not a browser session, or the viewer cannot read the Run"),
-        (status = 404, description = "no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"),
+        (status = 403, description = "not a browser session"),
+        (status = 404, description = "no such Run or one the viewer cannot read, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"),
         (status = 429, description = "the viewer's login session holds as many live frame sessions of this installation as it may (`plugin_frame_sessions_full`)"),
         (status = 503, description = "the installation is killed (`plugin_killed`) or held by the plugin runtime (`plugin_held`)")
     )
@@ -263,8 +262,9 @@ pub(crate) async fn mint_plugin_frame(
     let Some(scope) = run_scope(st.db.as_ref(), &run).await else {
         return Err(ApiError::NotFound);
     };
+    // As a Run that is not there: the answer does not say that it exists.
     if !caller.may(&st, Action::Read, &scope).await? {
-        return Err(ApiError::Forbidden);
+        return Err(ApiError::NotFound);
     }
     let scarab_identity::Scope::Project { org, .. } = &scope else {
         return Err(ApiError::NotFound);
@@ -278,18 +278,7 @@ pub(crate) async fn mint_plugin_frame(
     let (Some(plugins), true) = (st.plugins.as_deref(), st.frames.mintable()) else {
         return Err(ApiError::NotFound);
     };
-    // The org first: another org's installation is not found, readable or not.
-    let installation = match plugins
-        .stored_installation_by_id(&body.installation_id)
-        .await
-        .map_err(plugin_store_api_error)?
-    {
-        Some(StoredInstallation::Readable(i)) if &i.org == org => *i,
-        Some(StoredInstallation::Unreadable(u)) if &u.org == org => {
-            return Err(plugin_store_api_error(u.into()))
-        }
-        _ => return Err(ApiError::NotFound),
-    };
+    let installation = installation_of_org(plugins, org, &body.installation_id).await?;
     let page = installation
         .ui_page(point)
         .map_err(|why| unavailable(why, &installation))?;

@@ -1166,6 +1166,13 @@ pub struct StepSpec {
     /// Step written in the Pipeline file; always empty for a Library Step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_file_roots: Vec<FileInputRoot>,
+    /// The Run's org, `None` for a Run of no repository. Not part of the
+    /// stored spec: the store fills it from the Run's row in the read that
+    /// returns the spec ([`StepStore::step_spec`](crate::stores::StepStore::step_spec)).
+    /// The k8s executor marks the Pods of the orgs the operator lets reach
+    /// the cloud's node metadata service.
+    #[serde(skip)]
+    pub org: Option<String>,
     /// The workspace-relative paths this step **publishes** downstream
     /// (ADR-0007), authored as `outputs:`. Empty = the whole workspace (the
     /// implicit default). Unlike [`workspace_inputs`](Self::workspace_inputs)

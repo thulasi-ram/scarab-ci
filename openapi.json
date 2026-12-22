@@ -9990,7 +9990,7 @@
           "Auth & Identity"
         ],
         "summary": "Seed (and re-sync) bindings from forge collaborators",
-        "description": "Each collaborator is resolved by the forge's **immutable** user id through\nthe login provider that IS this forge (`forge_url` = the connection's\n`base_url`). Someone nobody has signed in as yet becomes an unclaimed\nPrincipal holding exactly that identity — so whoever later signs in with\nthat forge account claims these roles, and a stranger who takes over the\nlogin does not.\n\nWith no `subjects` filter this is a **re-sync**: an import row at this\nProject for someone the forge no longer lists is deleted. Only on a complete\nlisting — any failed page fails the call and writes nothing. Native grants\nand native revokes are never touched, and authorization keeps reading only\nnative storage: the forge is consulted here, not on the authz hot path.",
+        "description": "Each collaborator is resolved by the forge's **immutable** user id through\nthe login provider that IS this forge (`forge_url` = the connection's\n`base_url`). Someone nobody has signed in as yet becomes an unclaimed\nPrincipal holding exactly that identity — so whoever later signs in with\nthat forge account claims these roles, and a stranger who takes over the\nlogin does not.\n\nWith no `subjects` filter this is a **re-sync**: an import row at this\nProject for someone the forge no longer lists is deleted. Only on a complete\nlisting — any failed page fails the call and writes nothing. The highest\nrole it writes is Admin at the Project, which the caller must hold to call\nit, so it cannot give anyone more than the caller has. Native grants\nand native revokes are never touched, and authorization keeps reading only\nnative storage: the forge is consulted here, not on the authz hot path.",
         "operationId": "import_bindings",
         "responses": {
           "200": {
@@ -11694,10 +11694,10 @@
             "description": "not signed in"
           },
           "403": {
-            "description": "not a browser session, or the viewer cannot read the Run"
+            "description": "not a browser session"
           },
           "404": {
-            "description": "no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"
+            "description": "no such Run or one the viewer cannot read, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"
           },
           "429": {
             "description": "the viewer's login session holds as many live frame sessions of this installation as it may (`plugin_frame_sessions_full`)"
@@ -14354,7 +14354,8 @@
         "required": [
           "issuer",
           "jwks",
-          "ca_bundle_pem"
+          "ca_bundle_pem",
+          "steps_lose_service_account"
         ],
         "properties": {
           "ca_bundle_pem": {
@@ -14368,6 +14369,10 @@
           "jwks": {
             "type": "object",
             "description": "Every token public key, as a JWKS document (`{\"keys\": [...]}`): what\na cloud that takes tokens (a GCP workload identity provider, Vault)\nis given."
+          },
+          "steps_lose_service_account": {
+            "type": "boolean",
+            "description": "Whether this install's placement config gives every Step a\nServiceAccount. A Step that asks for a cloud identity does not get\nit, and so loses that ServiceAccount's cloud role. Which one it is\nis on the Run page only."
           }
         }
       },
@@ -23920,15 +23925,15 @@
         "properties": {
           "cause": {
             "type": "string",
-            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large` | `not_set_up` | `not_repository_code` |\n`form_not_served` | `no_longer_admitted` | `changed` |\n`environment_replaced`. (`no_environment` is said\nonly of a Run created before Run creation refused such Steps.) Other\nvalues may follow."
+            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large` | `not_set_up` | `not_repository_code` |\n`form_not_served` | `no_longer_admitted` | `changed` |\n`environment_replaced` | `cloud_identity`. (`no_environment` is said\nonly of a Run created before Run creation refused such Steps.) Other\nvalues may follow."
           },
           "kind": {
             "type": "string",
-            "description": "What: `secrets` | `cloud_identity` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources`, or\n`oidc_token` on a Run from 0.17 or earlier. Other values may follow;\nshow one as it is."
+            "description": "What: `secrets` | `cloud_identity` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources` |\n`process_sandbox` | `service_account`, or\n`oidc_token` on a Run from 0.17 or earlier. Other values may follow;\nshow one as it is."
           },
           "reason": {
             "type": "string",
-            "description": "The sentence the Run page shows. It names only what the Pipeline\nfile names (secrets, steps, the Environment)."
+            "description": "The sentence the Run page shows. It names only what the Pipeline\nfile names (secrets, steps, the Environment), and for\n`service_account` the ServiceAccount the Step does not get."
           }
         }
       },

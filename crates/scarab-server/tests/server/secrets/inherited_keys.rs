@@ -17,12 +17,12 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
-use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
+use scarab_identity::{Binding, BindingOrigin, Principal, Role, Scope};
 use scarab_secrets::SecretScope;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeSecrets, InMemoryDb, InMemoryEnvironmentGovernance,
-    InMemoryObjectStore, InMemoryRbac, InMemorySessions,
+    InMemoryObjectStore, InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 /// Org values whose bytes must never appear in a response.

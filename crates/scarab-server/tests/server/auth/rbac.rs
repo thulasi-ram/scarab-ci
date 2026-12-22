@@ -14,14 +14,15 @@ use scarab_engine::stores::*;
 use scarab_engine::RunId;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{
-    Binding, BindingOrigin, IdentityStore, Principal, ProviderIdentity, RbacStore, Role, Scope,
+    Binding, BindingOrigin, IdentityStore, Placeholder, Principal, ProviderIdentity, RbacStore,
+    Role, Scope,
 };
 use scarab_server::config::OAuthConfig;
 use scarab_server::oauth::OAuthAuthenticator;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeForge, InMemoryApiTokens, InMemoryDb, InMemoryIdentities,
-    InMemoryObjectStore, InMemoryRbac, InMemorySessions,
+    InMemoryObjectStore, InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 /// A principal with NO global roles — only scoped bindings decide.
@@ -915,6 +916,30 @@ async fn an_org_keeps_its_last_owner() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
 }
 
+/// The web UI names a person by id. A refusal names them by handle.
+#[tokio::test]
+async fn a_refused_role_change_names_the_person_by_handle() {
+    let h = harness();
+    // Signed in, so her id is a minted one and not her handle.
+    let olga = h
+        .identities
+        .sign_in(&account("3", "olga"), "olga", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let root = login(&h.app, "root-code").await;
+    for (subject, role) in [(olga.as_str(), "owner"), ("amy", "admin")] {
+        let (status, why) = change_role(&h, &root, "acme", subject, Some(role), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    }
+    let amy = login(&h.app, "amy-code").await;
+    for (session, refused) in [(&root, StatusCode::CONFLICT), (&amy, StatusCode::FORBIDDEN)] {
+        let (status, why) = change_role(&h, session, "acme", &olga, None, None).await;
+        assert_eq!(status, refused, "{why}");
+        assert!(why.contains("`olga` is") && !why.contains(&olga), "{why}");
+    }
+}
+
 /// `ACME` is `acme` typed in another case: the role is written there, and no
 /// second org appears. The caller's authority is read there too.
 #[tokio::test]
@@ -942,6 +967,22 @@ async fn an_org_typed_in_another_case_is_the_known_org() {
         let resp = h.app.clone().oneshot(get(uri, &amy)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{uri}");
     }
+    h.forge.set_collaborators(&[("3003", "carol", "write")]);
+    let import = Request::builder()
+        .method("POST")
+        .uri("/v1/repos/ACME/app/bindings/import")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {amy}"))
+        .body(Body::from("{}"))
+        .unwrap();
+    let resp = h.app.clone().oneshot(import).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let imported = body_json(resp).await;
+    assert_eq!(imported[0]["project"], "app", "{imported}");
+    let carol = imported[0]["id"].as_str().unwrap();
+    let held = h.rbac.bindings_of(carol).await.unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].scope.org(), "acme");
     let (status, why) = change_role(&h, &amy, "ACME", "eve", None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
     assert_eq!(org_role(&h, "eve").await, None);

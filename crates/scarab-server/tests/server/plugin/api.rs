@@ -31,8 +31,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{EventPayload, RunId};
 use scarab_identity::{
-    ApiTokenStore, Binding, BindingOrigin, PrincipalToken, PrincipalTokenKind, RbacStore, Role,
-    Scope,
+    ApiTokenStore, Binding, BindingOrigin, PrincipalToken, PrincipalTokenKind, Role, Scope,
 };
 use scarab_plugin::{
     DelegatedCallStore, DelegatedCallerHandle, PluginInstallation, PluginStore,
@@ -44,7 +43,7 @@ use scarab_server::plugin::api::{
 use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::test_support::StaticFetcher;
 use scarab_server::{broker, router, ApiError, AppState, LogService};
-use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
+use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore, SeedRoles};
 
 const CLOCK_START_MS: i64 = 1_000_000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -204,7 +203,7 @@ async fn world() -> Option<World> {
     let public = router(st.clone());
     let broker = broker::router(st.clone());
     install(&public, "mcp", &source('1'), &image('a')).await;
-    RbacStore::grant(
+    SeedRoles::grant(
         &*pg,
         &Binding {
             subject: "amy".into(),

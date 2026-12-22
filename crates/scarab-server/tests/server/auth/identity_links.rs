@@ -28,7 +28,7 @@ use scarab_project::EnvironmentGovernanceStore;
 use scarab_server::config::OAuthConfig;
 use scarab_server::oauth::OAuthAuthenticator;
 use scarab_server::{router, AppState, LogService};
-use scarab_testkit::{FakeClock, InMemoryObjectStore};
+use scarab_testkit::{FakeClock, InMemoryObjectStore, SeedRoles};
 
 /// A stub provider: `good-code` → an access token; `/user` answers whatever
 /// the test currently says the signed-in account is. `token_calls` counts

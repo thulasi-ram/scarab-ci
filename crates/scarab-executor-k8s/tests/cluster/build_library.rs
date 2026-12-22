@@ -257,6 +257,7 @@ fn library_spec_with(
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
+        org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         credential_server_token: None,
@@ -307,8 +308,9 @@ async fn the_build_library_builds_and_pushes_to_a_local_registry() {
 
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns.clone(), client)
-        // No Pod with `hostUsers: false` starts on the kind node
-        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        // The kind node starts no Pod with `hostUsers: false` until e2e.sh
+        // has mounted a clean sysfs on it (git-bug dfa1b5f), and the stack
+        // runs builds without the process sandbox: so does this case.
         .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
@@ -507,8 +509,9 @@ async fn the_build_library_builds_one_listed_platform_and_pushes_one_image() {
         .expect("a node's architecture");
     let platform = format!("linux/{arch}");
     let exec = K8sExecutor::with_client(ns.clone(), client)
-        // No Pod with `hostUsers: false` starts on the kind node
-        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        // The kind node starts no Pod with `hostUsers: false` until e2e.sh
+        // has mounted a clean sysfs on it (git-bug dfa1b5f), and the stack
+        // runs builds without the process sandbox: so does this case.
         .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
@@ -636,8 +639,9 @@ async fn the_build_library_refuses_a_committed_symlink_context_out_of_the_worksp
     let ws = workspace_fixture();
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns, client)
-        // No Pod with `hostUsers: false` starts on the kind node
-        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        // The kind node starts no Pod with `hostUsers: false` until e2e.sh
+        // has mounted a clean sysfs on it (git-bug dfa1b5f), and the stack
+        // runs builds without the process sandbox: so does this case.
         .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
@@ -794,12 +798,15 @@ RUN --mount=type=secret,id=build_token set -eu; \
         .expect("output")
         .expect("the build Step published its workspace");
 
-    // `tr`: busybox grep reads a line only up to its first NUL.
+    // `tr`: busybox grep reads a line only up to its first NUL. The first
+    // `grep` proves the pattern can match in this busybox: with a typo in it
+    // every blob would look clean.
     let scan = StepSpec {
         workspace_inputs: vec![built],
         ..busybox_spec(
             &format!(
                 "set -eu; marked=0; \
+                 echo sekret-x-token-live | grep -qE '{values}'; \
                  for f in /workspace/{}/blobs/sha256/*; do \
                    {{ gunzip < \"$f\" 2>/dev/null || cat \"$f\"; }} | tr '\\0' '\\n' > /tmp/blob; \
                    if grep -E '{values}' /tmp/blob; then echo \"$f holds a secret\"; exit 1; fi; \
@@ -961,8 +968,9 @@ async fn the_build_library_push_step_joins_two_architectures_in_a_local_registry
     let (port, received) = results_listener().await;
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns.clone(), client)
-        // No Pod with `hostUsers: false` starts on the kind node
-        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        // The kind node starts no Pod with `hostUsers: false` until e2e.sh
+        // has mounted a clean sysfs on it (git-bug dfa1b5f), and the stack
+        // runs builds without the process sandbox: so does this case.
         .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())

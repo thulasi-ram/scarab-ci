@@ -6,11 +6,11 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
+use scarab_identity::{Binding, BindingOrigin, Principal, Role, Scope};
 use scarab_plugin::{InstallationState, PluginStore, RuntimeStatus};
 use scarab_server::test_support::ARGOCD_MANIFEST_SOURCE;
 use scarab_server::{broker, router, AppState};
-use scarab_testkit::{FakeAuthenticator, InMemoryRbac, InMemorySessions};
+use scarab_testkit::{FakeAuthenticator, InMemoryRbac, InMemorySessions, SeedRoles};
 
 use crate::plugin::install::{
     apps, argocd, call, call_with_headers, fetch, install, installed, migrated, state, whoami, Apps,

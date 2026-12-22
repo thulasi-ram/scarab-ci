@@ -13,14 +13,14 @@ use scarab_engine::stores::RunStore;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{
     ApiTokenStore, Binding, BindingOrigin, LoginKind, Principal, PrincipalToken,
-    PrincipalTokenKind, RbacStore, Role, Scope, Session, SessionStore,
+    PrincipalTokenKind, Role, Scope, Session, SessionStore,
 };
 use scarab_server::state::UploadLimits;
 use scarab_server::{router, AppState, LogService};
 use scarab_storage::ObjectStore;
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeForge, InMemoryApiTokens, InMemoryDb, InMemoryObjectStore,
-    InMemoryRbac, InMemorySessions,
+    InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 const T0: i64 = 1_000_000_000;

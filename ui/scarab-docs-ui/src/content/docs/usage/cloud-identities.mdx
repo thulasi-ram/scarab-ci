@@ -154,6 +154,27 @@ its claims are not secret. A token that a replacement has replaced stays redacte
 no longer counts toward the 256 KiB of values a log is checked against (see
 [Run logs](/scarab-ci/usage/run-logs/)), so a step that runs for hours stays under it.
 
+### The ServiceAccount a step does not get
+
+On EKS, GKE and AKS a Kubernetes ServiceAccount can carry a cloud role, and the cluster gives it to
+every Pod that runs as that ServiceAccount. A cloud SDK can use that role in place of the identity
+without a word. So a step that lists `identities:` runs with its identities alone:
+
+- It does not get the ServiceAccount that the operator's placement baseline or default profile sets,
+  also when its identity was withheld. It loses that ServiceAccount's cloud role, its Kubernetes API
+  rights and its `imagePullSecrets`. The Run page says so before the step starts, and the pages where
+  an identity is created or edited say it when the install sets such a ServiceAccount.
+- It may not name a placement profile that sets a ServiceAccount. Scarab refuses the Run when it is
+  created, and the launch when the profile changed since.
+- Its Pod runs as the `default` ServiceAccount of the namespace steps run in, which must have no
+  cloud role. When the cluster adds a token of it for a cloud to the step container, Scarab refuses
+  the launch and names the ServiceAccount and the token's audience. An operator takes the role off:
+  the annotation on the ServiceAccount, or the EKS Pod Identity association.
+
+A step cannot have both an identity and Kubernetes API rights: split it in two. Give the identity's
+role everything the step does in the cloud. Put pull secrets that every step needs in the baseline's
+`spec.imagePullSecrets`, which the step still gets.
+
 ## Runs with an Environment
 
 In a Run an Environment governs, a cloud identity is the Environment's authority: its allowed
@@ -425,6 +446,12 @@ cannot hand one step a credential it got for another identity.
 AWS IAM Roles Anywhere takes certificates, so AWS roles are `certificate` identities served by the
 AWS plugin, which is coming. Until it is installed, this server gives no credential for a
 `certificate` identity, and the Run page says so on the step.
+
+On EKS, a step with an identity has neither the IAM role of the ServiceAccount that other steps share
+([above](#the-serviceaccount-a-step-does-not-get)) nor the role of the node, which the chart closes to
+steps by default ([The node metadata service](/scarab-ci/get-started/deploy-helm/#the-node-metadata-service)).
+The IAM Roles for Service Accounts webhook also sets `AWS_REGION` and `AWS_DEFAULT_REGION` on the
+Pods it changes, and it no longer changes this one: set `AWS_REGION` in the step's `env:`.
 
 ## For plugin authors: serving certificate identities
 

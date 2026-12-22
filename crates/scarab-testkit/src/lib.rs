@@ -49,7 +49,7 @@ pub use executor::{FakeExecutor, LaunchHook};
 pub use forge::{fake_commit_sha, FakeForge, ForgeGate, RegisteredHook};
 pub use identity::{
     FakeAuthenticator, InMemoryApiTokens, InMemoryIdentities, InMemoryOAuth, InMemoryRbac,
-    InMemorySessions,
+    InMemorySessions, SeedRoles,
 };
 pub use object_store::InMemoryObjectStore;
 pub use secrets::FakeSecrets;

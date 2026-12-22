@@ -84,6 +84,7 @@ fn spec(cache: Option<CacheConfig>) -> StepSpec {
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
+        org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         credential_server_token: None,

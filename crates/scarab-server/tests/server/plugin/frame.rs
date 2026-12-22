@@ -27,7 +27,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::{Clock, RunId, Scheduler, StepId};
 use scarab_forge::{Event, RepoRef};
-use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
+use scarab_identity::{Binding, BindingOrigin, Principal, Role, Scope};
 use scarab_plugin::{InstallationState, PluginStore, RuntimeStatus};
 use scarab_server::config::ClientAddresses;
 use scarab_server::plugin::policy::PluginPolicy;
@@ -37,6 +37,7 @@ use scarab_server::test_support::{
 use scarab_server::{router, trigger_runs_from_event, AdmissionPorts, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeExecutor, FakeForge, InMemoryObjectStore, InMemorySessions,
+    SeedRoles,
 };
 
 mod connection_links;
@@ -619,12 +620,13 @@ async fn a_frame_is_minted_for_a_browser_session_and_a_gate_the_plugin_releases(
     // A cookie without its CSRF token is refused.
     let a = w.mint(&ada[..1], live.clone()).await;
     assert_eq!(a.status, StatusCode::FORBIDDEN);
-    // A viewer who cannot read the Run.
+    // A viewer who cannot read the Run gets the answer of a Run that is not
+    // there.
     let eve = login(&w.app, "eve-code").await;
     let eve_cookie = eve.cookie();
     let eve: Vec<(&str, &str)> = eve_cookie.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let a = w.mint(&eve, live.clone()).await;
-    assert_eq!(a.status, StatusCode::FORBIDDEN);
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
     // An installation of another org, and the same one when this server
     // cannot read it: its name and the version it needs are that org's.
     for unreadable in [false, true] {

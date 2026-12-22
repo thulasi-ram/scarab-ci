@@ -27,14 +27,14 @@ use tower::ServiceExt;
 
 use scarab_engine::stores::LeaseStore;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
-use scarab_identity::{Binding, BindingOrigin, RbacStore, Role, Scope};
+use scarab_identity::{Binding, BindingOrigin, Role, Scope};
 use scarab_server::config::OAuthConfig;
 use scarab_server::forge::router::RegistryForge;
 use scarab_server::oauth::{OAuthAuthenticator, OrgMemberListing, ORG_LISTING_LEASE};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeClock, FakeSecrets, InMemoryDb, InMemoryIdentities, InMemoryObjectStore, InMemoryRbac,
-    InMemorySessions,
+    InMemorySessions, SeedRoles,
 };
 
 /// acme's account id and installation, and globex's.

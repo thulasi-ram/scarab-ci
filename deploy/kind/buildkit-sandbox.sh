@@ -58,7 +58,11 @@
 # this cluster. The likely cause is the kind node itself: its /sys has files
 # bind-mounted over it (/sys/devices/virtual/dmi/id/product_{name,uuid}), and
 # the kernel refuses a fresh sysfs mount in a user namespace unless sysfs is
-# mounted somewhere with nothing over it.
+# mounted somewhere with nothing over it. `just test e2e` makes such a mount
+# (/run/scarab-sysfs, deploy/kind/e2e.sh), and it stays until the node restarts:
+# on a node that has it, Pods with hostUsers: false can start and the variants
+# measure something else than the results above. `docker exec <node> mountpoint
+# /run/scarab-sysfs` tells which node this is.
 #
 # Output: stdout, and deploy/kind/.state/buildkit-sandbox/ (one file per
 # variant). Deletes the namespace on exit; nothing else in the cluster changes.

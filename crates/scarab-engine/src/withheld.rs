@@ -50,6 +50,8 @@ pub enum WithheldKind {
     Resources,
     /// BuildKit's process sandbox, which the Step's Pod was made for.
     ProcessSandbox,
+    /// The ServiceAccount the operator's placement gives every Step.
+    ServiceAccount,
 }
 
 impl WithheldKind {
@@ -63,6 +65,7 @@ impl WithheldKind {
             Self::Artifacts => "artifacts",
             Self::Resources => "resources",
             Self::ProcessSandbox => "process_sandbox",
+            Self::ServiceAccount => "service_account",
         }
     }
 }
@@ -132,6 +135,8 @@ pub enum WithheldCause {
     /// name created since: its cloud identities are the new Environment's
     /// authority, which the Run was never admitted to.
     EnvironmentReplaced,
+    /// The Step asks for a cloud identity, which it runs with instead.
+    CloudIdentity,
 }
 
 impl WithheldCause {
@@ -158,6 +163,7 @@ impl WithheldCause {
             Self::NoLongerAdmitted => "no_longer_admitted",
             Self::Changed => "changed",
             Self::EnvironmentReplaced => "environment_replaced",
+            Self::CloudIdentity => "cloud_identity",
         }
     }
 
@@ -193,7 +199,9 @@ pub struct Withheld {
     pub cause: String,
     /// Names only from the Pipeline file (secret names, step ids, the
     /// Environment's name) and fixed wording: never a host, a token, a
-    /// library's source or a store's error.
+    /// library's source or a store's error. One name is the operator's: the
+    /// ServiceAccount a Step with cloud identities does not get
+    /// ([`WithheldKind::ServiceAccount`]).
     pub reason: String,
 }
 
@@ -242,6 +250,7 @@ impl Withheld {
             FormNotServed,
             NoLongerAdmitted,
             Changed,
+            CloudIdentity,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)

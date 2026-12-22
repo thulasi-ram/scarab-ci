@@ -737,6 +737,7 @@ async fn published_artifacts_are_durably_indexed_in_postgres() {
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
+        org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         credential_server_token: None,

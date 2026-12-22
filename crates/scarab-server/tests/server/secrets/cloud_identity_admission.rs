@@ -143,6 +143,8 @@ struct Stack {
     signer: Option<Arc<CloudIdentitySigner>>,
     backend: Arc<FakeExecutor>,
     logs: Arc<LogService>,
+    /// The operator's placement config Run creation and the Run page read.
+    placement: Option<scarab_executor_k8s::PlacementConfig>,
     _tdb: crate::common::TestDb,
 }
 
@@ -184,12 +186,20 @@ impl Stack {
             )),
             signer: signed.then(crate::common::cloud_identity::signer),
             backend: Arc::new(FakeExecutor::new()),
+            placement: None,
             _tdb: tdb,
         })
     }
 
     /// The Runs `event` creates from `yaml`.
     async fn trigger(&self, yaml: &str, event: &Event) -> Vec<RunId> {
+        self.try_trigger(yaml, event)
+            .await
+            .expect("admission answers")
+    }
+
+    /// [`trigger`](Self::trigger), or why Run creation failed.
+    async fn try_trigger(&self, yaml: &str, event: &Event) -> Result<Vec<RunId>, String> {
         let forge = FakeForge::new()
             .with_minted_tokens()
             .with_file(".scarab/ci.yaml", yaml)
@@ -198,9 +208,10 @@ impl Stack {
         let mut ports = AdmissionPorts::governance(Some(self.governance.as_ref()));
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = self.signer.as_deref();
+        ports.placement = self.placement.as_ref();
         trigger_run_from_event(&forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
             .await
-            .expect("admission answers")
+            .map_err(|e| e.to_string())
     }
 
     /// The message of the latest refused Run, which must be refused for a
@@ -248,6 +259,13 @@ impl Stack {
         );
         self.backend.script_outcome(state);
         sched.tick(run).await.unwrap();
+    }
+
+    async fn build_attempts(&self, run: &RunId) -> Vec<scarab_engine::Attempt> {
+        self.db
+            .attempts_of_step(run, &StepId("build".into()))
+            .await
+            .unwrap()
     }
 
     /// `build`'s Step, fenced to its newest Attempt, and its handle.
@@ -311,7 +329,11 @@ impl Stack {
             Arc::new(InMemoryObjectStore::new()),
             self.db.clone(),
         ));
-        let app = router(AppState::new(self.db.clone(), self.clock.clone(), logs));
+        let mut state = AppState::new(self.db.clone(), self.clock.clone(), logs);
+        if let Some(placement) = &self.placement {
+            state = state.with_placement(placement.clone());
+        }
+        let app = router(state);
         let resp = app
             .oneshot(
                 Request::builder()
@@ -387,6 +409,59 @@ async fn run_creation_refuses_an_identity_the_run_cannot_have() {
             .await
             .len(),
         1
+    );
+}
+
+/// git-bug 5eeceea: a Step with `identities:` runs without the ServiceAccount
+/// the operator's placement gives every Step, and the Run page says so from
+/// the Run's creation, before anything is launched, naming it and the layer.
+/// With no ServiceAccount in the placement it says nothing. A profile the
+/// Step names that sets one refuses the Run.
+#[tokio::test]
+async fn the_run_page_names_the_service_account_an_identity_step_does_not_get() {
+    let Some(mut s) = Stack::new(true).await else {
+        return;
+    };
+    let config = |spec: Value| -> scarab_executor_k8s::PlacementConfig {
+        serde_json::from_value(serde_json::json!({
+            "baseline": { "spec": spec },
+            "profiles": [
+                { "name": "tofu", "k8s": { "spec": { "serviceAccountName": "tofu-admin" } } }
+            ]
+        }))
+        .unwrap()
+    };
+    let yaml = pipeline("", "[sccache]");
+    s.placement = Some(config(
+        serde_json::json!({ "serviceAccountName": "ci-base" }),
+    ));
+    let run = s.trigger(&yaml, &push()).await.remove(0);
+    assert!(s.build_attempts(&run).await.is_empty(), "nothing launched");
+    let withheld = s.withheld(&run).await;
+    let [(kind, cause, why)] = withheld.as_slice() else {
+        panic!("one notice: {withheld:?}");
+    };
+    assert_eq!(
+        (kind.as_str(), cause.as_str()),
+        ("service_account", "cloud_identity")
+    );
+    assert!(
+        why.contains("`ci-base`") && why.contains("the placement baseline"),
+        "{why}"
+    );
+
+    s.placement = Some(config(
+        serde_json::json!({ "nodeSelector": { "pool": "ci" } }),
+    ));
+    assert_eq!(s.withheld(&run).await, []);
+
+    let named = yaml.replace(" }\n", ", placement_profiles: [tofu] }\n");
+    let refused = s.try_trigger(&named, &push()).await.expect_err("refused");
+    assert!(
+        refused.contains("step `build`")
+            && refused.contains("`tofu`")
+            && !refused.contains("tofu-admin"),
+        "{refused}"
     );
 }
 
