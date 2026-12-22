@@ -101,6 +101,8 @@ pub(super) struct BlobAllowInner {
     /// [`BLOB_AUTHZ_LRU_CAP_BYTES`], a field so the eviction test can shrink
     /// it without fixturing gigabytes.
     pub(super) cap_bytes: usize,
+    /// [`BLOB_AUTHZ_MAX_ENTRY_BLOBS`], a field for the same reason.
+    pub(super) max_entry_blobs: usize,
 }
 
 /// What one allowlist lookup concluded.
@@ -150,6 +152,7 @@ impl BlobAllowlist {
                 bytes: 0,
                 tick: 0,
                 cap_bytes: BLOB_AUTHZ_LRU_CAP_BYTES,
+                max_entry_blobs: BLOB_AUTHZ_MAX_ENTRY_BLOBS,
             }),
             inflight: Mutex::new(HashMap::new()),
             next_walk_id: AtomicU64::new(0),
@@ -258,7 +261,7 @@ impl BlobAllowlist {
     }
 
     /// Merge `blobs` — the complete closure of `granted_roots` — into the
-    /// token's entry. Over [`BLOB_AUTHZ_MAX_ENTRY_BLOBS`] the entry is
+    /// token's entry. Over [`BlobAllowInner::max_entry_blobs`] the entry is
     /// dropped instead of cached (F4); over [`BlobAllowInner::cap_bytes`]
     /// least-recent OTHER entries are evicted.
     pub(super) fn grant(
@@ -287,6 +290,21 @@ impl BlobAllowlist {
         inner.tick += 1;
         let tick = inner.tick;
 
+        // Every waiter of one shared walk grants the same result. A root's
+        // closure never changes, so an entry that has seen these roots gains
+        // nothing, and merging millions of hashes once per waiter would hold
+        // this lock, and every other blob read, for seconds.
+        if let Some(entry) = inner.entries.get_mut(&key) {
+            if granted_roots.iter().all(|r| entry.roots_seen.contains(r))
+                && unwalkable
+                    .iter()
+                    .all(|r| entry.roots_seen.contains(r) || entry.unwalkable.contains(r))
+            {
+                entry.tick = tick;
+                return;
+            }
+        }
+
         let merged = match inner.entries.remove(&key) {
             Some(existing) => {
                 inner.bytes = inner.bytes.saturating_sub(existing.blobs.len() * 32);
@@ -298,6 +316,8 @@ impl BlobAllowlist {
                     .collect();
                 union.sort_unstable();
                 union.dedup();
+                // The LRU counts 32 bytes per hash held, not the capacity.
+                union.shrink_to_fit();
                 let mut roots_seen = existing.roots_seen;
                 roots_seen.extend(granted_roots.iter().cloned());
                 let mut unwalkable_seen = existing.unwalkable;
@@ -326,10 +346,10 @@ impl BlobAllowlist {
             },
         };
 
-        // F4: a pathological closure is never cached — walking per-request
-        // (behind the singleflight) is the bounded cost; thrashing every
-        // other token out of the LRU is not.
-        if merged.blobs.len() > BLOB_AUTHZ_MAX_ENTRY_BLOBS {
+        // F4: a closure over half the LRU is never cached — walking
+        // per-request (behind the singleflight) is slow for its own token;
+        // thrashing every other token out of the LRU is slow for all.
+        if merged.blobs.len() > inner.max_entry_blobs {
             return;
         }
 

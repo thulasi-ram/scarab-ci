@@ -609,21 +609,18 @@ async fn concurrent_misses_on_one_token_share_one_walk() {
 }
 
 /// Amendment F4 at the unit grain: a closure over the per-entry cap is
-/// never cached — the entry is dropped, so a monorepo token walks
-/// per-request instead of thrashing every other token out of the LRU —
-/// while an under-cap closure caches normally.
+/// never cached — the entry is dropped, so its token walks per-request
+/// instead of thrashing every other token out of the LRU — while an
+/// under-cap closure caches normally.
 #[test]
 fn an_over_threshold_closure_is_never_cached() {
     let list = BlobAllowlist::new(BlobAuthzMode::Enforce);
     let key = [7u8; 32];
     let roots = vec!["r".repeat(64)];
 
-    let mut huge: Vec<[u8; 32]> = Vec::with_capacity(BLOB_AUTHZ_MAX_ENTRY_BLOBS + 1);
-    for i in 0..=BLOB_AUTHZ_MAX_ENTRY_BLOBS as u64 {
-        let mut b = [0u8; 32];
-        b[..8].copy_from_slice(&i.to_be_bytes());
-        huge.push(b);
-    }
+    // The production cap is 64 MiB of hashes; shrunk so the fixture is not.
+    list.inner.lock().unwrap().max_entry_blobs = 3;
+    let huge: Vec<[u8; 32]> = (0..4u8).map(|i| [i; 32]).collect();
     list.grant(key, i64::MAX / 2, &roots, huge);
     assert!(
         list.inner.lock().unwrap().entries.is_empty(),

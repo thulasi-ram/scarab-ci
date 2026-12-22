@@ -175,13 +175,12 @@ const HAVE_MAX_HASHES: usize = 10_000;
 /// eviction only costs the next miss a rebuild walk, never a wrong answer.
 const BLOB_AUTHZ_LRU_CAP_BYTES: usize = 128 * 1024 * 1024;
 
-/// Per-entry blob cap (ticket 52ef3aa F4): a token whose roots closure is
-/// larger than this is NOT cached — each of its blob reads walks behind the
-/// per-token singleflight instead — so one pathological monorepo token
-/// cannot thrash every other token's entry out of the LRU. Knob-less on
-/// purpose; the constant is sized ~4x the 50k-file workspace ADR-0061
-/// measured against.
-const BLOB_AUTHZ_MAX_ENTRY_BLOBS: usize = 200_000;
+/// Per-entry blob cap (ticket 52ef3aa F4): half the LRU's bytes, about two
+/// million blobs, so one token's entry never takes the whole LRU from every
+/// other token. A closure over it is NOT cached, and then each of its blob
+/// reads walks every tree again; a fixed cap of 200,000 made a large but
+/// ordinary workspace pay that on every GET. Knob-less on purpose.
+const BLOB_AUTHZ_MAX_ENTRY_BLOBS: usize = BLOB_AUTHZ_LRU_CAP_BYTES / 2 / 32;
 
 /// Sample rate for the would-deny warn (ticket 52ef3aa amendment 8): the
 /// 1st, 101st, 201st… would-denied read logs; the counter
