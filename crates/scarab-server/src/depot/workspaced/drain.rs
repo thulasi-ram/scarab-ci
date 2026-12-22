@@ -24,7 +24,8 @@ use crate::depot::workspaced::have::{
     durable_present_of, recheck_closure_present, record_borrow_edges,
 };
 use crate::depot::workspaced::pack::{
-    insert_pack_rows, seal_fence_packs, tree_bytes_via_pack_then_loose,
+    discard_commit_pack, insert_pack_rows, seal_fence_bodies, tree_bytes_via_pack_then_loose,
+    write_commit_pack,
 };
 use crate::depot::workspaced::{fence_rows_error, warm_blob_path, warm_volume_error};
 use crate::depot::workspaced::{
@@ -378,9 +379,10 @@ fn drain_state_incomplete_422(fence: &Fence, detail: String) -> Response {
 }
 
 /// A one-shot seam for the tests ONLY: run something in the window between
-/// [`post_drain`]'s durable-presence gate and its record transaction —
-/// exactly where a concurrent pack-reclaim pass can delete the fence's staged
-/// rows out from under a gate that already passed (git-bug ad79c90). The
+/// [`post_drain`]'s durable-presence gate and its record transaction, after
+/// its commit pack is written — exactly where a concurrent pack-reclaim pass
+/// can delete the fence's staged rows out from under a gate that already
+/// passed (git-bug ad79c90), or another POST can commit its record. The
 /// repo's concurrency-test lesson applies: this window is a few queries wide,
 /// so a scheduled race would miss it essentially always — the interleaving is
 /// CONSTRUCTED instead. Keyed by fence so parallel tests in one binary cannot
@@ -525,21 +527,19 @@ pub(super) async fn post_drain(
     }
 
     // ADR-0067 parts 4, 8, 10 — the commit point, in the only safe order:
-    // 1. body packs complete + commit pack lands (bytes — atomic, in the
-    //    bucket, reachable by nothing yet);
-    // 2. ONE transaction: pack rows, member rows, drain-record row (pointers).
-    // A crash between 1 and 2 leaves unreachable pack bytes, which is safe
-    // and reclaimable; a row naming an incomplete pack is the state this
-    // ordering exists to make impossible. Error records seal nothing — the
-    // session stays open for the retried drain.
-    let (sealed, commit) = if record.error.is_none() {
-        let effective = record
-            .pruned_root
-            .clone()
-            .unwrap_or_else(|| record.root.clone());
-        seal_fence_packs(&state, &fence, &record.root, &effective).await?
+    // 1. body packs complete (bytes — atomic, in the bucket);
+    // 2. the durable-presence gate, so a refused POST writes no commit pack;
+    // 3. the commit pack lands, at a key of this POST's own (bytes, reachable
+    //    by nothing yet);
+    // 4. ONE transaction: pack rows, member rows, drain-record row (pointers).
+    // A crash before 4 leaves unreachable pack bytes, which is safe and
+    // reclaimable; a row naming an incomplete pack is the state this ordering
+    // exists to make impossible. Error records seal nothing — the session
+    // stays open for the retried drain.
+    let sealed = if record.error.is_none() {
+        seal_fence_bodies(&state, &fence).await?
     } else {
-        (Vec::new(), None)
+        Vec::new()
     };
 
     // The durable-presence gate: a SUCCESS record commits only if the
@@ -549,8 +549,8 @@ pub(super) async fn post_drain(
     // COMMITTED pack is durable whoever asks; this fence's own staged rows
     // count too, because this very transaction commits them). Without it, a
     // Depot restart between the drain's PUTs and its record POST destroys
-    // the in-memory pack session, `seal_fence_packs` answers `(empty, None)`,
-    // the warm/ledger validation above still passes (both survive on the PVC
+    // the in-memory pack session, `seal_fence_bodies` answers empty, the
+    // warm/ledger validation above still passes (both survive on the PVC
     // and in Postgres) — and the commit would write a success record backed
     // by zero pack rows. Error records skip this on purpose: they exist
     // precisely because the ingest may not have happened.
@@ -596,6 +596,13 @@ pub(super) async fn post_drain(
             return Ok(drain_state_incomplete_422(&fence, detail));
         }
     }
+
+    let commit = if record.error.is_none() {
+        let effective = record.pruned_root.as_deref().unwrap_or(&record.root);
+        write_commit_pack(&state, &fence, &record.root, effective, &sealed).await?
+    } else {
+        None
+    };
 
     #[cfg(test)]
     run_after_drain_gate_hook(&state, &fence_key(&fence)).await;
@@ -665,6 +672,7 @@ pub(super) async fn post_drain(
                 tx.rollback()
                     .await
                     .map_err(|e| fence_rows_error("roll back drain transaction", e))?;
+                discard_commit_pack(&state, &commit).await;
                 let detail = format!(
                     "drain state lost — re-drive: {} {hex} of the published closure \
                      left the pack index between validation and commit (reclaimed \
@@ -721,6 +729,7 @@ pub(super) async fn post_drain(
     if persisted == 0 {
         // The answer is known; a dropped transaction rolls back anyway.
         let _ = tx.rollback().await;
+        discard_commit_pack(&state, &commit).await;
         return Ok(success_record_exists_409(&fence));
     }
     tx.commit()

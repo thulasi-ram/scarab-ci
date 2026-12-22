@@ -934,7 +934,7 @@ async fn a_drain_record_is_browse_read_only_and_survives_a_restart() {
 /// The restart window (R1): the drain's PUTs went through router A, whose
 /// process then died — warm (the PVC) and the write ledger (Postgres)
 /// both survive, the in-memory pack session does not. The record POST
-/// arrives at the restarted router, `seal_fence_packs` finds no session,
+/// arrives at the restarted router, `seal_fence_bodies` finds no session,
 /// and before the durable-presence gate the old validation (warm + ledger)
 /// passed — committing a SUCCESS record with zero pack rows behind it.
 ///

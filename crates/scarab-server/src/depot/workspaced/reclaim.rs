@@ -388,8 +388,8 @@ pub async fn reclaim_stale_staging_once(
 /// That is crash debris (a drain that died between multipart-complete and
 /// row staging), commit packs whose record transaction never ran (a
 /// succeeded drain ALWAYS has a `kind = 'commit'` row, so a rowless old
-/// `commit.pack` is a pre-record crash), and the bytes behind rows the row
-/// pass deleted. See the STOP LINE above [`pack_reclaim_pass`]: an object
+/// commit pack is a pre-record crash or a POST that lost), and the bytes
+/// behind rows the row pass deleted. See the STOP LINE above [`pack_reclaim_pass`]: an object
 /// with ANY row is untouchable here — committed-pack expiry is ec294b7's,
 /// not this scan's.
 ///

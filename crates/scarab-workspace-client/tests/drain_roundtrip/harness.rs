@@ -190,6 +190,22 @@ pub(crate) async fn member_rows_for(pool: &sqlx::PgPool, hex: &str) -> i64 {
         .expect("count member rows")
 }
 
+/// The key of the fence's commit pack, off the one row that names it. Each
+/// record POST writes at a key of its own, so the row is the only way to it.
+pub(crate) async fn commit_pack_key(pool: &sqlx::PgPool, fence_key: &str) -> String {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT pack_key FROM depot_packs WHERE fence_key = $1 AND kind = 'commit'",
+    )
+    .bind(fence_key)
+    .fetch_all(pool)
+    .await
+    .expect("commit pack rows");
+    let [key] = keys.as_slice() else {
+        panic!("a recorded fence has exactly one commit pack row: {keys:?}");
+    };
+    key.clone()
+}
+
 /// A cached workspace: durable source beside a cache dir the drain must treat
 /// as scratch.
 pub(crate) fn build_cached_workspace(root: &std::path::Path) {
