@@ -190,7 +190,9 @@ upgrade:
   A server older than that refuses the fetch, the install and the upgrade with
   ``plugin `aws` needs Scarab 0.27.0 or later; this server is 0.26.0``, before it reads the fields
   it does not know. The review shows the version. Approved manifests keep their SHA-256. 0.25.0 and
-  older do not know the field and refuse a manifest that has it as an unknown field. See
+  older do not know the field and refuse a manifest that has it as an unknown field. Install such a
+  plugin only after every server replica runs this version, and uninstall it before you roll back to
+  0.25.0 or older, as for one with `host`. See
   [Say which Scarab a plugin needs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#say-which-scarab-a-plugin-needs).
 
 ### Enhancement

@@ -1253,7 +1253,8 @@ newer Scarab stored and that it cannot read. From 0.26.0 this affects that insta
 
 - The Plugins list and the installation's page say `unreadable`, with the version it needs or the
   parse error. You can still kill and uninstall it. Everything else on it is refused with the
-  reason (503).
+  reason (503), so you cannot suspend or delete one of its connections; uninstalling it deletes
+  their credentials.
 - Nothing acts for it. A step that uses its identities fails to launch and is tried again, a running
   step keeps its credential until that expires, its gates keep waiting, and its pages and broker
   calls are refused.

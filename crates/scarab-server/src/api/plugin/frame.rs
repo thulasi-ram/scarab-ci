@@ -33,9 +33,10 @@ use utoipa::ToSchema;
 use scarab_engine::{RunId, StepId};
 use scarab_identity::Action;
 use scarab_plugin::{
-    PluginFrameSession, PluginInstallation, UiExtensionPoint, UiPageUnavailable, UiPath,
-    DEFAULT_CONNECTION, FRAME_SESSION_IDLE_MS, FRAME_SESSION_MAX_LIFETIME_MS,
-    MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION, PLUGIN_FRAME_CONTEXT_HEADER,
+    PluginFrameSession, PluginInstallation, StoredInstallation, UiExtensionPoint,
+    UiPageUnavailable, UiPath, DEFAULT_CONNECTION, FRAME_SESSION_IDLE_MS,
+    FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
+    PLUGIN_FRAME_CONTEXT_HEADER,
 };
 
 use crate::api::plugin::endpoint::refused;
@@ -277,12 +278,16 @@ pub(crate) async fn mint_plugin_frame(
     let (Some(plugins), true) = (st.plugins.as_deref(), st.frames.mintable()) else {
         return Err(ApiError::NotFound);
     };
+    // The org first: another org's installation is not found, readable or not.
     let installation = match plugins
-        .installation_by_id(&body.installation_id)
+        .stored_installation_by_id(&body.installation_id)
         .await
         .map_err(plugin_store_api_error)?
     {
-        Some(i) if &i.org == org => i,
+        Some(StoredInstallation::Readable(i)) if &i.org == org => *i,
+        Some(StoredInstallation::Unreadable(u)) if &u.org == org => {
+            return Err(plugin_store_api_error(u.into()))
+        }
         _ => return Err(ApiError::NotFound),
     };
     let page = installation

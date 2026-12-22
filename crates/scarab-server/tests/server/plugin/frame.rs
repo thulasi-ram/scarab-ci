@@ -625,14 +625,24 @@ async fn a_frame_is_minted_for_a_browser_session_and_a_gate_the_plugin_releases(
     let eve: Vec<(&str, &str)> = eve_cookie.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let a = w.mint(&eve, live.clone()).await;
     assert_eq!(a.status, StatusCode::FORBIDDEN);
-    // An installation of another org.
-    let a = w
-        .mint(
-            &ada,
-            json!({ "installation_id": w.other_org_prod, "point": "step_panel", "step": "live" }),
-        )
-        .await;
-    assert_eq!(a.status, StatusCode::NOT_FOUND);
+    // An installation of another org, and the same one when this server
+    // cannot read it: its name and the version it needs are that org's.
+    for unreadable in [false, true] {
+        if unreadable {
+            sqlx::query("UPDATE plugin_installations SET manifest = manifest || '{\"later\": 1}' WHERE id = $1")
+                .bind(&w.other_org_prod)
+                .execute(&w.tdb.pool)
+                .await
+                .unwrap();
+        }
+        let a = w
+            .mint(
+                &ada,
+                json!({ "installation_id": w.other_org_prod, "point": "step_panel", "step": "live" }),
+            )
+            .await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND, "unreadable: {unreadable}");
+    }
     // A step that is not a gate, and a gate another installation releases.
     for step in ["bump", "stage"] {
         let a = w
