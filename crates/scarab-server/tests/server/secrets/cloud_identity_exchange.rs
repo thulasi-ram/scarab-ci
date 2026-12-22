@@ -336,15 +336,21 @@ async fn the_plugin_reads_the_declared_headers_of_the_clouds_answer() {
     stack.cleanup().await;
 }
 
-/// The plugin's words, where they are shown today: the server's log. Once
-/// the cloud answered a request of the exchange with success they are gone,
-/// whatever the answer's body and whatever came after it.
+/// The Run page says what the broker saw of the cloud's last answer: its
+/// status, and the error type in the header the manifest names. The plugin's
+/// words are in the server's log only, and once the cloud answered a request
+/// of the exchange with success not there either, whatever the answer's body
+/// and whatever came after it.
 ///
-/// Kills: a plugin that publishes the credential it just got; a success
-/// that is recorded only for a JSON body; an answer core cannot read quoted
-/// back; a string of a refusal passed off as a credential.
+/// Kills: a plugin whose words reach everyone who can view the Run, or that
+/// says something else than the cloud did; an error type taken from a header
+/// that is not the declared one, or shown with what a cloud adds to it; a
+/// refusal still shown after a success; a plugin that publishes the
+/// credential it just got; a success that is recorded only for a JSON body;
+/// an answer core cannot read quoted back; a string of a refusal passed off
+/// as a credential.
 #[tokio::test]
-async fn a_plugins_words_are_dropped_once_the_cloud_gave_a_credential() {
+async fn the_run_page_has_the_clouds_answer_and_the_log_the_plugins_words() {
     let Some(stack) = Stack::new(Default::default()).await else {
         return;
     };
@@ -356,7 +362,11 @@ async fn a_plugins_words_are_dropped_once_the_cloud_gave_a_credential() {
         .with_max_level(tracing::Level::WARN)
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
-    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    let mut asks = manifest();
+    let request = &mut asks["extensions"][0]["exchange"]["requests"]["create_session"];
+    request["response_headers"] = json!(["x-vendor-errortype", "x-vendor-reason"]);
+    request["error_type_header"] = json!("x-vendor-errortype");
+    stack.install(PLUGIN_ID, "cloud", asks).await;
     stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
     stack
         .define(&identity(1, "deploy", "cloud", settings()))
@@ -367,36 +377,88 @@ async fn a_plugins_words_are_dropped_once_the_cloud_gave_a_credential() {
     let ok = StatusCode::OK;
     let no = StatusCode::FORBIDDEN;
     let says = json!({"error": WORDS}).to_string();
-    let shown = format!("plugin `cloud` gave no credential and says: \"{WORDS}\"");
-    let answered = "the cloud answered, and plugin `cloud` gave no credential";
-    let nothing = "plugin `cloud` gave no credential and no reason that can be shown";
-    for (case, cloud, plugin, logged) in [
+    let shown = format!("plugin_said=\"{WORDS}\"");
+    let nothing = "plugin_said=nothing that can be shown";
+    let denied = "the cloud answered 403 (AccessDenied)";
+    let answered = "the cloud answered with success, and plugin `cloud` gave no usable credential";
+    let named = "AccessDenied:http://internal.vendor.example/";
+    for (case, cloud, plugin, logged, seen) in [
         // The control: without it every row could pass with no words at all.
-        ("refused", vec![(no, REFUSAL)], says.clone(), shown.as_str()),
+        (
+            "refused",
+            vec![(no, named, REFUSAL)],
+            says.clone(),
+            shown.as_str(),
+            denied,
+        ),
+        (
+            "refused in no plain name",
+            vec![(no, "Access denied!", REFUSAL)],
+            says.clone(),
+            shown.as_str(),
+            "the cloud answered 403.",
+        ),
+        (
+            "refused, then throttled",
+            vec![
+                (no, named, REFUSAL),
+                (StatusCode::TOO_MANY_REQUESTS, "", ""),
+            ],
+            says.clone(),
+            shown.as_str(),
+            "the cloud answered 429.",
+        ),
         (
             "a JSON session",
-            vec![(ok, SESSION)],
+            vec![(ok, "", SESSION)],
             says.clone(),
+            nothing,
             answered,
         ),
-        ("an XML session", vec![(ok, XML)], says.clone(), answered),
+        (
+            "an XML session",
+            vec![(ok, "", XML)],
+            says.clone(),
+            nothing,
+            answered,
+        ),
+        (
+            "a refusal, then a session",
+            vec![(no, named, REFUSAL), (ok, "", SESSION)],
+            says.clone(),
+            nothing,
+            answered,
+        ),
         (
             "a session, then a refusal",
-            vec![(ok, SESSION), (no, REFUSAL)],
+            vec![(ok, "", SESSION), (no, named, REFUSAL)],
             says,
-            answered,
+            nothing,
+            denied,
         ),
-        ("not JSON", vec![(no, REFUSAL)], WORDS.to_string(), nothing),
+        (
+            "not JSON",
+            vec![(no, named, REFUSAL)],
+            WORDS.to_string(),
+            nothing,
+            denied,
+        ),
         (
             "not words",
-            vec![(no, REFUSAL)],
+            vec![(no, named, REFUSAL)],
             json!({"error": 5, "message": WORDS}).to_string(),
             nothing,
+            denied,
         ),
     ] {
         let calls = cloud.len();
-        for (status, body) in cloud {
-            stack.cloud.answer(status, HeaderMap::new(), body);
+        for (status, error_type, body) in cloud {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-vendor-reason", HeaderValue::from_static("Another"));
+            if !error_type.is_empty() {
+                headers.insert("x-vendor-errortype", error_type.parse().unwrap());
+            }
+            stack.cloud.answer(status, headers, body);
         }
         stack.plugin_does(move |core| {
             let answer = (StatusCode::BAD_GATEWAY, plugin.clone());
@@ -414,6 +476,12 @@ async fn a_plugins_words_are_dropped_once_the_cloud_gave_a_credential() {
         assert!(log.contains(logged), "{case}: {log}");
         assert_eq!(log.contains(WORDS), logged == shown, "{case}: {log}");
         assert!(stack.launched(&run).await.1.is_none(), "{case}");
+        let page = stack.page(&run).await;
+        let note = format!("step `build`: cloud identity `deploy`: {seen}");
+        assert!(page.contains(&note), "{case}: {page}");
+        for text in [WORDS, "internal.vendor", "Another"] {
+            assert!(!page.contains(text), "{case}: {page}");
+        }
     }
 
     stack.cloud.answer(no, HeaderMap::new(), REFUSAL);
@@ -488,10 +556,11 @@ async fn a_stored_pattern_core_cannot_use_withholds_only_its_own_identity() {
 }
 
 /// A launch the plugin refuses twice and then serves: the Step runs with the
-/// credential, and the Run page says of the two refusals neither that the
+/// credential. The activity log says once why it waited, and neither that the
 /// Step got less than it declares nor what the plugin said.
 ///
-/// Kills: a Step marked as given less after it got its credential.
+/// Kills: a Step marked as given less after it got its credential; an entry
+/// for each try.
 #[tokio::test]
 async fn a_step_served_at_the_third_try_was_given_everything() {
     let Some(stack) = Stack::new(Default::default()).await else {
@@ -521,8 +590,15 @@ async fn a_step_served_at_the_third_try_was_given_everything() {
     let admitted = launched.expect("`build` was launched").admitted_identities;
     assert_eq!(admitted.len(), 1);
     let page = stack.page(&run).await;
-    assert!(!page.contains("cloud identity `deploy`"), "{page}");
-    assert!(!page.contains(WORDS), "{page}");
+    let entries = page.matches("CloudIdentityExchangeFailed").count();
+    assert_eq!(entries, 1, "{page}");
+    assert!(
+        page.contains("step `build`: cloud identity `deploy`: plugin `cloud` gave no usable"),
+        "{page}"
+    );
+    for text in ["StepWithheld", WORDS] {
+        assert!(!page.contains(text), "{page}");
+    }
     stack.cleanup().await;
 }
 
@@ -532,8 +608,9 @@ async fn a_step_served_at_the_third_try_was_given_everything() {
 /// for those who may read the identity; the page is for everyone who can
 /// view the Run.
 ///
-/// Kills: a JSON error that quotes the field or value it stopped at, and a
-/// refusal that quotes the manifest's pattern (c7f250cd0).
+/// Kills: a JSON error that quotes the field or value it stopped at; a
+/// refusal that quotes the manifest's pattern (c7f250cd0); a dead-lettered
+/// Run that does not say why.
 #[tokio::test]
 async fn the_run_page_says_why_in_cores_words_only() {
     /// Text only the plugin sent.
@@ -559,34 +636,36 @@ async fn the_run_page_says_why_in_cores_words_only() {
             .await;
     }
 
+    let unseen = "plugin `cloud` gave no usable credential, and Scarab saw no answer from the \
+                  cloud";
     for (case, name, status, answer, why) in [
         (
             "words",
             "deploy",
             StatusCode::BAD_GATEWAY,
             json!({"error": format!("no {MARK}")}),
-            "answered the step credential request with 502",
+            unseen,
         ),
         (
             "a value of the wrong type",
             "deploy",
             StatusCode::OK,
             json!({"credential_document": "e30=", "expires_at": MARK}),
-            "in a form core does not expect",
+            unseen,
         ),
         (
             "an unknown field",
             "deploy",
             StatusCode::OK,
             json!({"credential_document": "e30=", "expires_at": 1, MARK: 1}),
-            "in a form core does not expect",
+            unseen,
         ),
         (
             "no destination",
             "nowhere",
             StatusCode::OK,
             json!({}),
-            "give the exchange no destination",
+            "the identity's settings give the exchange no destination",
         ),
     ] {
         stack.plugin_does(move |_| {
@@ -604,7 +683,11 @@ async fn the_run_page_says_why_in_cores_words_only() {
             "{case}"
         );
         let page = stack.page(&run).await;
-        assert!(page.contains(why), "{case}: {page}");
+        // The dead-letter reason, and the activity log's one entry.
+        let why = format!("cloud identity `{name}`: {why}");
+        assert!(page.matches(&why).count() >= 2, "{case}: {page}");
+        let entries = page.matches("CloudIdentityExchangeFailed").count();
+        assert_eq!(entries, 1, "{case}: {page}");
         for text in [MARK, pattern, nowhere] {
             assert!(!page.contains(text), "{case}: {page}");
         }

@@ -21,8 +21,8 @@ use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore,
 };
 use scarab_engine::{
-    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, StepRun, Withheld,
-    WithheldCause as Cause,
+    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, EventKind, EventPayload,
+    ExecError, StepRun, Timestamp, Withheld, WithheldCause as Cause, EVENT_VERSION,
 };
 use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
@@ -482,6 +482,91 @@ pub(crate) async fn decide_cloud_identities(
     Ok(decisions)
 }
 
+/// An exchange with a plugin that gave no credential: what everyone who can
+/// view the Run is told of it. The rest is in the server's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExchangeGaveNone {
+    /// The identity's name.
+    pub identity: String,
+    /// [`ExchangeFailure::seen`](crate::exec::step_credential::ExchangeFailure::seen).
+    pub seen: String,
+}
+
+impl std::fmt::Display for ExchangeGaveNone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cloud identity `{}`: {}", self.identity, self.seen)
+    }
+}
+
+/// Why [`admit_credentials`] admitted nothing.
+#[derive(Debug)]
+pub(crate) enum NotAdmitted {
+    /// A plugin's exchange gave no credential.
+    Exchange(ExchangeGaveNone),
+    Exec(ExecError),
+}
+
+impl From<ExecError> for NotAdmitted {
+    fn from(e: ExecError) -> Self {
+        Self::Exec(e)
+    }
+}
+
+/// The `event` of the Run event [`record_exchange_failure`] appends.
+pub(crate) const IDENTITY_EXCHANGE_FAILED: &str = "CloudIdentityExchangeFailed";
+
+/// Say on `step`'s Run's event log that its launch got no credential, for
+/// `failure`: once per Attempt and identity, though the launch is retried. A
+/// `Raw` entry with a `note`, which the activity log shows as text. It is not
+/// a [`Withheld`] record: a Step that starts at a later try with its
+/// credential was given everything. Best effort: a failed read or write is
+/// logged, and the launch fails for its own reason.
+pub(crate) async fn record_exchange_failure(
+    db: &dyn Db,
+    step: &StepRun,
+    failure: &ExchangeGaveNone,
+    at: Timestamp,
+) {
+    let Some(attempt) = step.current_attempt() else {
+        return;
+    };
+    let payload = serde_json::json!({
+        "event": IDENTITY_EXCHANGE_FAILED,
+        "step": step.step.0,
+        "attempt": attempt.id.0,
+        "identity": failure.identity,
+        "note": format!("step `{}`: {failure}. Scarab tries again", step.step.0),
+    });
+    let said = |held: &serde_json::Value| {
+        ["event", "step", "attempt", "identity"]
+            .iter()
+            .all(|key| held[key] == payload[key])
+    };
+    let appended = match db.events(&step.run).await {
+        Ok(events)
+            if events
+                .iter()
+                .any(|e| matches!(&e.kind, EventPayload::Raw(held) if said(held))) =>
+        {
+            return
+        }
+        Ok(_) => {
+            db.append_event(&EventKind {
+                version: EVENT_VERSION,
+                run: step.run.clone(),
+                kind: EventPayload::Raw(payload),
+                at,
+            })
+            .await
+        }
+        Err(e) => Err(e),
+    };
+    if let Err(e) = appended {
+        tracing::warn!(run = %step.run.0, step = %step.step.0, error = %e,
+            "recording why a step got no credential failed; the activity log does not show it");
+    }
+}
+
 /// The identities of `decisions` the launch admitted, each with its
 /// credential, as the launch spec carries them; each withheld one is pushed
 /// onto `withheld`. `now` is unix seconds.
@@ -495,7 +580,7 @@ pub(crate) async fn decide_cloud_identities(
 ///   ones it no longer admits withhold the identity.
 ///
 /// A credential that cannot be made (a token not signed, an exchange that
-/// fails) fails the launch, or the refresh, as an infrastructure failure,
+/// fails: [`NotAdmitted::Exchange`]) fails the launch, or the refresh, as an infrastructure failure,
 /// before anything is written: the launch can be retried. At a launch, a
 /// variable that two identities, or an identity and the Step's own `env:`
 /// or a secret it reads as a variable, both set refuses the launch: the
@@ -509,7 +594,7 @@ pub(crate) async fn admit_credentials(
     now: i64,
     occasion: &Occasion<'_>,
     withheld: &mut Vec<Withheld>,
-) -> Result<Vec<AdmittedCloudIdentity>, ExecError> {
+) -> Result<Vec<AdmittedCloudIdentity>, NotAdmitted> {
     let mut admitted: Vec<AdmittedCloudIdentity> = Vec::new();
     for decision in decisions {
         let (identity, step, plugin) = match decision {
@@ -551,12 +636,12 @@ pub(crate) async fn admit_credentials(
                                 .any(|a| a.env().iter().any(|(e, _)| e == *n))
                     })
                 }) {
-                    return Err(ExecError::Refused(format!(
+                    return Err(NotAdmitted::Exec(ExecError::Refused(format!(
                         "cloud identity `{}` sets the environment variable `{name}`, which the \
                          step's `env:`, one of its secrets or another of its cloud identities \
                          sets too",
                         identity.name
-                    )));
+                    ))));
                 }
                 // `decide_cloud_identities` admits a certificate identity
                 // only with an exchanger.
@@ -567,15 +652,16 @@ pub(crate) async fn admit_credentials(
                     .exchange(&plugin, &identity, &step, occasion.exchange_timeout())
                     .await
                     .map_err(|e| {
-                        // The plugin's words go to the log only: who else may
-                        // read them is not decided.
+                        // The detail and the plugin's words go to the log
+                        // only; the Run page says what core saw.
+                        let seen = e.seen(&installation.name);
                         tracing::warn!(identity = %identity.id, plugin = %installation.name,
-                            error = %e.detail, reason = %e.sentence(&installation.name),
+                            error = %e.detail, seen = %seen, plugin_said = %e.said(),
                             "cloud identity: the step credential exchange failed");
-                        ExecError::Launch(format!(
-                            "cloud identity `{}`: the exchange with plugin `{}` failed: {}",
-                            identity.name, installation.name, e.detail
-                        ))
+                        NotAdmitted::Exchange(ExchangeGaveNone {
+                            identity: identity.name.to_string(),
+                            seen,
+                        })
                     })?;
                 (
                     AdmittedCredential::Document {

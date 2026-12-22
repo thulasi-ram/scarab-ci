@@ -40,6 +40,12 @@
 //! credential document the plugin returns may hold no other long string. One
 //! that cannot be recorded is a 502 to the plugin, so core never takes a
 //! plugin that holds a credential for one that holds none.
+//!
+//! Any other answer is recorded as the cloud's last refusal: its status, and
+//! its error type when the rule names the header that holds one and the value
+//! reads as one ([`error_type`]). It is what the Run page says when the
+//! exchange gives no credential, so it is what the broker saw, whatever the
+//! plugin tells core. A refusal of the broker's own is not recorded.
 
 use std::sync::Arc;
 
@@ -53,7 +59,8 @@ use base64::Engine;
 use tokio::time::Instant;
 
 use scarab_cloud_identity::{
-    exchange_token_sha256, CarriedStrings, ANSWERED_WITH_SUCCESS, MAX_EXCHANGE_CALLS,
+    exchange_token_sha256, CarriedStrings, CloudRefusal, ANSWERED_WITH_SUCCESS,
+    MAX_CLOUD_ERROR_TYPE_CHARS, MAX_EXCHANGE_CALLS,
 };
 use scarab_plugin::{
     match_exchange_request, ExchangeBindings, ExchangeRequestRule, PluginConnection,
@@ -61,6 +68,7 @@ use scarab_plugin::{
     PLUGIN_EXCHANGE_TOKEN_HEADER,
 };
 
+use crate::base::text::holds_opaque_run;
 use crate::plugin::broker_proxy::destination::resolve_exchange_destination;
 use crate::plugin::broker_proxy::journal::Draft;
 use crate::plugin::broker_proxy::upstream::{
@@ -314,6 +322,20 @@ pub(crate) async fn forward_exchange(
         {
             return refusal.respond();
         }
+    } else {
+        let error_type = matched
+            .rule
+            .error_type_header
+            .as_deref()
+            .and_then(|name| response_headers.get(name))
+            .and_then(|value| error_type(value.to_str().ok()?));
+        let refusal = CloudRefusal {
+            status: status.as_u16(),
+            error_type,
+        };
+        proxy
+            .record_refusal(&token_sha256, &installation.id, &refusal)
+            .await;
     }
     // Last, from the stored row, so nothing the upstream sent stands in for
     // it. A stored name is a DNS-1123 label, so always a valid header value.
@@ -332,6 +354,21 @@ pub(crate) async fn forward_exchange(
     *resp.headers_mut() = response_headers;
     resp.extensions_mut().insert(UpstreamResponse);
     resp
+}
+
+/// The error type in `value`, the response header the matched rule names for
+/// it, or `None`: what stands before the first `:`, `;` or `#` (a cloud may
+/// add an address there), when that is a letter and then letters, digits,
+/// `.` and `_`, at most [`MAX_CLOUD_ERROR_TYPE_CHARS`] in all, and does not
+/// look like a key. Everyone who can view the Run reads it.
+fn error_type(value: &str) -> Option<String> {
+    let name = value.split([':', ';', '#']).next()?.trim();
+    let plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'));
+    (plain && name.len() <= MAX_CLOUD_ERROR_TYPE_CHARS && !holds_opaque_run(name))
+        .then(|| name.to_string())
 }
 
 impl BrokerProxy {
@@ -419,6 +456,28 @@ impl BrokerProxy {
                     "broker: an exchange response was not recorded; the plugin gets no answer");
                 Err(refusal("the broker could not record it"))
             }
+        }
+    }
+
+    /// Record on the exchange that the cloud refused a request of it. The
+    /// plugin gets the cloud's answer whether or not this is stored; the Run
+    /// page then says less.
+    async fn record_refusal(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        refusal: &CloudRefusal,
+    ) {
+        let Some(exchanges) = self.exchanges.as_deref() else {
+            return;
+        };
+        let now = self.now_ms().await;
+        if let Err(e) = exchanges
+            .record_exchange_refusal(token_sha256, installation_id, refusal, now)
+            .await
+        {
+            tracing::warn!(error = %e, installation = %installation_id,
+                "broker: the cloud's refusal was not recorded; the Run page does not show it");
         }
     }
 
@@ -557,6 +616,37 @@ impl BrokerProxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kills: an address, a sentence, markup or a key from a cloud's header
+    /// on the Run page.
+    #[test]
+    fn an_error_type_is_one_plain_name() {
+        let longest = format!("A{}", ".b".repeat(31));
+        for (value, kept) in [
+            ("AccessDeniedException", Some("AccessDeniedException")),
+            ("Client.Access_Denied2", Some("Client.Access_Denied2")),
+            (
+                "ValidationException:http://internal.vendor.example/doc/",
+                Some("ValidationException"),
+            ),
+            ("Throttled; retry=5", Some("Throttled")),
+            ("Throttled#7", Some("Throttled")),
+            (longest.as_str(), Some(longest.as_str())),
+            (&format!("{longest}.b"), None),
+            ("", None),
+            (":AccessDenied", None),
+            ("7Denied", None),
+            ("_Denied", None),
+            ("Access Denied", None),
+            ("Access-Denied", None),
+            ("<b>Denied</b>", None),
+            ("Accès", None),
+            // 32 letters and digits in a row.
+            ("Abcdefgh1jkLmn0pqrstuvwxyzabcdef", None),
+        ] {
+            assert_eq!(error_type(value).as_deref(), kept, "{value:?}");
+        }
+    }
 
     #[test]
     fn the_slot_and_path_are_split_raw() {

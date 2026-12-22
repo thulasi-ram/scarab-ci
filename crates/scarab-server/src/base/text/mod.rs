@@ -1,5 +1,5 @@
-//! Text a person reads: which characters hide or rearrange it, and the
-//! matching core of the log redactor.
+//! Text a person reads: which characters hide or rearrange it, what in it
+//! looks like a key, and the matching core of the log redactor.
 
 pub(crate) mod redact;
 
@@ -39,4 +39,36 @@ pub fn is_invisible(c: char) -> bool {
                 | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E0FFF}'
         )
+}
+
+/// The longest run of characters a text from outside Scarab may hold before
+/// the run is taken for a key or a token ([`holds_opaque_run`]).
+const MAX_OPAQUE_RUN_CHARS: usize = 31;
+
+/// Does `text` hold a run longer than [`MAX_OPAQUE_RUN_CHARS`] that looks
+/// like a key or a token? A filter for accidents, such as an error message
+/// that quotes the request it is about. It is no defence against a writer
+/// who wants a secret read: a dot or a space every 31 characters, or letters
+/// that are not ASCII, get one through.
+///
+/// A run of `[A-Za-z0-9+=]` looks like one. A run of `[A-Za-z0-9+/=_-]`
+/// (base64 and base64url) does when it mixes upper case, lower case and
+/// digits. Some harmless text does too, such as a long role and session name,
+/// and is dropped.
+pub(crate) fn holds_opaque_run(text: &str) -> bool {
+    let long_run = |of: fn(char) -> bool, opaque: fn(&str) -> bool| {
+        text.split(|c| !of(c))
+            .any(|run| run.len() > MAX_OPAQUE_RUN_CHARS && opaque(run))
+    };
+    long_run(
+        |c| c.is_ascii_alphanumeric() || matches!(c, '+' | '='),
+        |_| true,
+    ) || long_run(
+        |c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'),
+        |run| {
+            run.bytes().any(|b| b.is_ascii_uppercase())
+                && run.bytes().any(|b| b.is_ascii_lowercase())
+                && run.bytes().any(|b| b.is_ascii_digit())
+        },
+    )
 }

@@ -24,23 +24,26 @@
 //!    identity. A plugin that has none answers another status and
 //!    `{"error": …}`, its reason in words ([`PluginWords`]).
 //!
-//! The plugin's words are text from code an org admin installed, for
-//! whoever reads why a Step has no credential, so they are read as if the
-//! plugin lies:
+//! # Why there is no credential
+//!
+//! The Run page is read by everyone who can view the Run, so it says only
+//! what core saw itself ([`ExchangeFailure::seen`]): what the broker recorded
+//! of the cloud's last answer (its status, and the error type from the
+//! header the manifest names), or that there was none.
+//!
+//! The plugin's words are text from code an org admin installed. They go to
+//! the server's log only, and are read as if the plugin lies:
 //!
 //! - It publishes the credential it just got: no words are kept once the
 //!   cloud answered any request of the exchange with success, which the
-//!   broker records, not the plugin ([`Reason::CloudAnswered`]).
+//!   broker records, not the plugin.
 //! - It publishes an earlier credential or its private key: nothing here
 //!   stops that. Dropping text with a long opaque run ([`holds_opaque_run`])
 //!   catches a plugin that quotes a key by accident; one that means to only
-//!   has to break the key up or write it in other letters. What is left is
-//!   that the text is bounded, visible and under the plugin's name, and that
-//!   it goes to the server's log only.
-//! - It misleads, forges another line or hides text: the words are one
-//!   bounded line inside quotation marks, after core's own words and the
-//!   plugin's name, with no quotation mark, backtick, control, bidi or
-//!   zero-width character in it ([`ExchangeFailure::sentence`]).
+//!   has to break the key up or write it in other letters.
+//! - It forges another line or hides text: the words are one bounded line
+//!   inside quotation marks, with no quotation mark, backtick, control, bidi
+//!   or zero-width character in it ([`PluginWords`]).
 //!
 //! No other text of the plugin's leaves this module: an answer core cannot
 //! read or accept is described in core's words and numbers, never quoted
@@ -59,8 +62,8 @@ use base64::Engine;
 
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
-    exchange_token_sha256, CarriedStrings, CloudIdentity, StepCredentialExchange,
-    StepCredentialExchangeStore, STEP_CREDENTIAL_EXCHANGE_TTL_MS,
+    exchange_token_sha256, CarriedStrings, CloudIdentity, CloudRefusal, ExchangeAnswers,
+    StepCredentialExchange, StepCredentialExchangeStore, STEP_CREDENTIAL_EXCHANGE_TTL_MS,
 };
 use scarab_engine::Clock;
 use scarab_engine::MIN_DOCUMENT_STRING_BYTES;
@@ -70,7 +73,7 @@ use scarab_plugin::{
     STEP_CREDENTIAL_PATH,
 };
 
-use crate::base::text::is_invisible;
+use crate::base::text::{holds_opaque_run, is_invisible};
 use crate::plugin::broker_proxy::resolve_exchange_destination;
 use crate::plugin::upstream::PluginUpstream;
 
@@ -243,67 +246,95 @@ pub(crate) struct ExchangedCredential {
 /// Why an exchange gave no credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExchangeFailure {
-    /// Core's own account, for the server's log and the launch failure. It
-    /// may name the plugin's address inside the cluster, and never quotes
-    /// what the plugin answered.
+    /// Core's own account, for the server's log. It may name the plugin's
+    /// address inside the cluster, and never quotes what the plugin
+    /// answered.
     pub detail: String,
-    reason: Reason,
+    /// The plugin's own reason, for the server's log.
+    said: Option<PluginWords>,
+    seen: Seen,
 }
 
-/// What the plugin gave as its reason.
+/// How far an exchange that gave no credential came, as core saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Reason {
-    /// Its words, cleaned.
-    Said(PluginWords),
-    /// Nothing core can show: it said nothing, its words were refused, core
-    /// never asked it, or core cannot tell whether the cloud answered.
-    None,
-    /// The cloud answered a request of the exchange with success, so the
-    /// plugin may hold a live credential and its words could carry it. They
-    /// are dropped.
+enum Seen {
+    /// The identity's settings name no host the manifest admits.
+    NoDestination,
+    /// Core could not start the exchange, or read what became of it.
+    NotRun,
+    /// The plugin could not be reached, or gave no whole answer.
+    PluginSilent,
+    /// The plugin took longer than core waits for it.
+    PluginLate,
+    /// The plugin answered without a credential core accepts, and the broker
+    /// recorded no answer from the cloud: it refused the plugin's requests,
+    /// could not reach the cloud, or got none.
+    NoCloudAnswer,
+    /// The cloud's last answer was a refusal.
+    CloudRefused(CloudRefusal),
+    /// The cloud's last answer was a success.
     CloudAnswered,
 }
 
-/// A failure of core's own, with no words of the plugin's.
-impl From<String> for ExchangeFailure {
-    fn from(detail: String) -> Self {
+impl ExchangeFailure {
+    fn new(seen: Seen, detail: impl Into<String>) -> Self {
         Self {
-            detail,
-            reason: Reason::None,
+            detail: detail.into(),
+            said: None,
+            seen,
         }
     }
-}
 
-impl ExchangeFailure {
-    /// The failure as a person is told it, naming the installation `plugin`.
-    /// It leaves [`Self::detail`] out.
-    pub(crate) fn sentence(&self, plugin: &str) -> String {
-        match &self.reason {
-            Reason::Said(words) => {
-                format!(
-                    "plugin `{plugin}` gave no credential and says: \"{}\"",
-                    words.0
-                )
+    /// What everyone who can view the Run is told, naming the installation
+    /// `plugin`: core's words, the cloud's status and its error type.
+    pub(crate) fn seen(&self, plugin: &str) -> String {
+        match &self.seen {
+            Seen::NoDestination => "the identity's settings give the exchange no destination the \
+                                    plugin's manifest admits"
+                .to_string(),
+            Seen::NotRun => format!("Scarab could not run the exchange with plugin `{plugin}`"),
+            Seen::PluginSilent => format!("plugin `{plugin}` did not answer"),
+            Seen::PluginLate => format!("plugin `{plugin}` did not answer in time"),
+            Seen::NoCloudAnswer => format!(
+                "plugin `{plugin}` gave no usable credential, and Scarab saw no answer from the \
+                 cloud"
+            ),
+            Seen::CloudRefused(CloudRefusal {
+                status,
+                error_type: Some(error_type),
+            }) => format!("the cloud answered {status} ({error_type})"),
+            Seen::CloudRefused(CloudRefusal { status, .. }) => {
+                format!("the cloud answered {status}")
             }
-            Reason::None => {
-                format!("plugin `{plugin}` gave no credential and no reason that can be shown")
-            }
-            Reason::CloudAnswered => format!(
-                "the cloud answered, and plugin `{plugin}` gave no credential; a server operator \
-                 finds the reason in the plugin's log"
+            Seen::CloudAnswered => format!(
+                "the cloud answered with success, and plugin `{plugin}` gave no usable credential"
             ),
         }
     }
 
-    /// The failure once core knows what the broker recorded of the exchange:
-    /// `carried`, or `None` when that cannot be read. The plugin's words stay
-    /// only when the cloud answered none of its requests with success.
-    fn after(mut self, carried: Option<&CarriedStrings>) -> Self {
-        self.reason = match carried {
-            Some(c) if c.any_success() => Reason::CloudAnswered,
-            Some(_) => self.reason,
-            None => Reason::None,
-        };
+    /// The plugin's words, quoted, for the server's log.
+    pub(crate) fn said(&self) -> String {
+        match &self.said {
+            Some(words) => format!("\"{}\"", words.0),
+            None => "nothing that can be shown".to_string(),
+        }
+    }
+
+    /// The failure once core has what the broker recorded of the exchange.
+    /// The cloud's last answer says more than how the plugin answered core.
+    /// The plugin's words stay only when the cloud answered none of its
+    /// requests with success: it may hold a live credential otherwise, and
+    /// its words could carry it.
+    fn after(mut self, answers: &ExchangeAnswers) -> Self {
+        let any_success = answers.carried.any_success();
+        if let Some(refusal) = &answers.refusal {
+            self.seen = Seen::CloudRefused(refusal.clone());
+        } else if any_success {
+            self.seen = Seen::CloudAnswered;
+        }
+        if any_success {
+            self.said = None;
+        }
         self
     }
 }
@@ -311,10 +342,6 @@ impl ExchangeFailure {
 /// The most of a plugin's words core keeps, before the `…` that marks a cut.
 const MAX_PLUGIN_WORDS_CHARS: usize = 300;
 const MAX_PLUGIN_WORDS_BYTES: usize = 600;
-
-/// The longest run of characters a plugin's words may hold before they are
-/// taken for a key or a token ([`holds_opaque_run`]).
-const MAX_OPAQUE_RUN_CHARS: usize = 31;
 
 /// A plugin's own reason for giving no credential, cleaned: one line of at
 /// most [`MAX_PLUGIN_WORDS_CHARS`] characters that a person can read inside
@@ -354,34 +381,6 @@ impl PluginWords {
             format!("{}…", &line[..end])
         }))
     }
-}
-
-/// Does `text` hold a run longer than [`MAX_OPAQUE_RUN_CHARS`] that looks
-/// like a key or a token? A filter for accidents, such as an error message
-/// that quotes the request it is about. It is no defence against a plugin
-/// that wants a secret read: a dot or a space every 31 characters, or letters
-/// that are not ASCII, get one through.
-///
-/// A run of `[A-Za-z0-9+=]` looks like one. A run of `[A-Za-z0-9+/=_-]`
-/// (base64 and base64url) does when it mixes upper case, lower case and
-/// digits. Some harmless text does too, such as a long role and session name,
-/// and is dropped.
-fn holds_opaque_run(text: &str) -> bool {
-    let long_run = |of: fn(char) -> bool, opaque: fn(&str) -> bool| {
-        text.split(|c| !of(c))
-            .any(|run| run.len() > MAX_OPAQUE_RUN_CHARS && opaque(run))
-    };
-    long_run(
-        |c| c.is_ascii_alphanumeric() || matches!(c, '+' | '='),
-        |_| true,
-    ) || long_run(
-        |c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'),
-        |run| {
-            run.bytes().any(|b| b.is_ascii_uppercase())
-                && run.bytes().any(|b| b.is_ascii_lowercase())
-                && run.bytes().any(|b| b.is_ascii_digit())
-        },
-    )
 }
 
 /// Core's side of an exchange: asks a plugin for a Step's credential.
@@ -445,7 +444,8 @@ impl StepCredentialExchanger {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
-        let destination = signed_destination(plugin, &settings)?;
+        let destination = signed_destination(plugin, &settings)
+            .map_err(|e| ExchangeFailure::new(Seen::NoDestination, e))?;
         let exchange = StepCredentialExchange {
             token_sha256: token_sha256.clone(),
             installation_id: installation.id.clone(),
@@ -460,7 +460,9 @@ impl StepCredentialExchanger {
         self.exchanges
             .start_exchange(&exchange, now)
             .await
-            .map_err(|e| format!("starting the exchange: {e}"))?;
+            .map_err(|e| {
+                ExchangeFailure::new(Seen::NotRun, format!("starting the exchange: {e}"))
+            })?;
         let request = StepCredentialRequest {
             exchange_token: token,
             identity: StepCredentialIdentity {
@@ -474,42 +476,56 @@ impl StepCredentialExchanger {
             Some(limit) => tokio::time::timeout(limit, self.ask(installation, &request))
                 .await
                 .unwrap_or_else(|_| {
-                    Err(ExchangeFailure::from(format!(
-                        "plugin `{}` did not answer the step credential request within {} s",
-                        installation.name,
-                        limit.as_secs()
-                    )))
+                    Err(ExchangeFailure::new(
+                        Seen::PluginLate,
+                        format!(
+                            "plugin `{}` did not answer the step credential request within {} s",
+                            installation.name,
+                            limit.as_secs()
+                        ),
+                    ))
                 }),
             None => self.ask(installation, &request).await,
         };
         // Ended whatever the answer: the token must not outlive this call.
-        let carried = match self.exchanges.end_exchange(&token_sha256).await {
-            Ok(Some(carried)) => carried,
+        // Without what the broker recorded, core cannot tell whether the
+        // plugin holds a credential, so its words are not kept.
+        let answers = match self.exchanges.end_exchange(&token_sha256).await {
+            Ok(Some(answers)) => answers,
             Ok(None) => {
-                let expired = "the exchange expired before the plugin answered".to_string();
-                return Err(ExchangeFailure::from(expired).after(None));
+                return Err(ExchangeFailure::new(
+                    Seen::PluginLate,
+                    "the exchange expired before the plugin answered",
+                ));
             }
             Err(e) => {
                 tracing::warn!(error = %e, installation = %installation.id,
                     "step credential: the exchange could not be ended; it expires within a minute");
-                return Err(ExchangeFailure::from(format!("ending the exchange: {e}")).after(None));
+                return Err(ExchangeFailure::new(
+                    Seen::NotRun,
+                    format!("ending the exchange: {e}"),
+                ));
             }
         };
         let now = self.clock.now().await.0 / 1000;
         answer
-            .and_then(|answer| Ok(check_answer(&answer, now, &carried)?))
-            .map_err(|failure| failure.after(Some(&carried)))
+            .and_then(|answer| {
+                check_answer(&answer, now, &answers.carried)
+                    .map_err(|e| ExchangeFailure::new(Seen::NoCloudAnswer, e))
+            })
+            .map_err(|failure| failure.after(&answers))
     }
 
-    /// `POST /step-credential` to `installation`, and its answer read. A
-    /// refusal keeps the plugin's words, which only [`Self::exchange`] can
-    /// decide to show.
+    /// `POST /step-credential` to `installation`, and its answer read. The
+    /// failure is as the plugin's answer has it: [`Self::exchange`] adds what
+    /// the broker saw, and decides whether its words are kept.
     async fn ask(
         &self,
         installation: &PluginInstallation,
         request: &StepCredentialRequest,
     ) -> Result<StepCredentialAnswer, ExchangeFailure> {
-        let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+        let body = serde_json::to_vec(request)
+            .map_err(|e| ExchangeFailure::new(Seen::NotRun, e.to_string()))?;
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::CONTENT_TYPE,
@@ -525,7 +541,8 @@ impl StepCredentialExchanger {
                 Some(body),
                 MAX_ANSWER_BYTES,
             )
-            .await?;
+            .await
+            .map_err(|e| ExchangeFailure::new(Seen::PluginSilent, e))?;
         if answer.status() != StatusCode::OK {
             let words = serde_json::from_slice::<StepCredentialRefusal>(answer.body())
                 .ok()
@@ -536,18 +553,22 @@ impl StepCredentialExchanger {
                     installation.name,
                     answer.status()
                 ),
-                reason: words.map_or(Reason::None, Reason::Said),
+                said: words,
+                seen: Seen::NoCloudAnswer,
             });
         }
         serde_json::from_slice(answer.body()).map_err(|e| {
             // Where the JSON error is and its kind, not its text.
             tracing::warn!(installation = %installation.id, line = e.line(), column = e.column(),
                 kind = ?e.classify(), "step credential: the plugin's answer could not be read");
-            ExchangeFailure::from(format!(
-                "plugin `{}` answered the step credential request in a form core does not \
-                 expect: not `{{credential_document, expires_at}}`",
-                installation.name
-            ))
+            ExchangeFailure::new(
+                Seen::NoCloudAnswer,
+                format!(
+                    "plugin `{}` answered the step credential request in a form core does not \
+                     expect: not `{{credential_document, expires_at}}`",
+                    installation.name
+                ),
+            )
         })
     }
 }

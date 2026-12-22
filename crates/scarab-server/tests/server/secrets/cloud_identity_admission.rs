@@ -26,8 +26,8 @@ use scarab_cloud_identity::{
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass, IdentityRefresh};
 use scarab_engine::{
-    AdmittedCloudIdentity, AttemptId, AttemptOutcome, Clock, Db, Executor, RunId, Scheduler,
-    StepId, StepRun, StepStatus,
+    AdmittedCloudIdentity, AttemptId, AttemptOutcome, Clock, Db, EventPayload, Executor, RunId,
+    Scheduler, StepId, StepRun, StepStatus,
 };
 use scarab_forge::{Event, RepoRef};
 use scarab_secrets::SecretScope;
@@ -1063,7 +1063,8 @@ async fn the_refresher_renews_attempts_side_by_side() {
 
 /// Kills: a retry counted from before a refresh that took long, so an
 /// Attempt whose plugin hangs is due again the moment its refresh fails,
-/// and takes a slot every pass.
+/// and takes a slot every pass; an activity log that shows the error meant
+/// for the server's log, or leaves out why.
 #[tokio::test]
 async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
     use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS, RETRY_AFTER_MS};
@@ -1080,7 +1081,8 @@ async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
             clock.advance(2 * RETRY_AFTER_MS);
             Box::pin(async {
                 Some(IdentityRefresh::Failed {
-                    error: "the plugin did not answer".into(),
+                    error: "the plugin at http://plugin.internal did not answer".into(),
+                    reason: Some("cloud identity `sccache`: the cloud answered 403".into()),
                     expires_at: None,
                 })
             })
@@ -1103,6 +1105,27 @@ async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
     s.clock.advance(RETRY_AFTER_MS);
     refresher.pass().await.unwrap();
     assert_eq!(calls(), 2);
+
+    let notes: Vec<String> =
+        s.db.events(&run)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventPayload::Raw(v) if v["event"] == "CloudIdentityRefreshFailed" => {
+                    Some(v.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+    let [note] = notes.as_slice() else {
+        panic!("one entry for a run of failures: {notes:?}");
+    };
+    assert!(
+        note.contains(". Reason: cloud identity `sccache`: the cloud answered 403\""),
+        "{note}"
+    );
+    assert!(!note.contains("plugin.internal"), "{note}");
 }
 
 /// Kills: the next refresh after a slow success counted from when the call

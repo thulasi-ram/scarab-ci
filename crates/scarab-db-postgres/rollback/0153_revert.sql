@@ -12,7 +12,8 @@
 --      ran 0153 may run against the database while this runs, or after it:
 --      a Depot that knows the column fails every drain without it);
 --   2. back up the database;
---   3. run 0154_revert.sql first, if 0154 was applied.
+--   3. run 0155_revert.sql and 0154_revert.sql first, whichever were
+--      applied.
 -- Then run it, e.g. `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0153_revert.sql`
 -- (so psql exits non-zero when a statement fails).
 --

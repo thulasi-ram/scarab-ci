@@ -6,7 +6,7 @@
 use crate::common::fresh_db;
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
-    exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName,
+    exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName, CloudRefusal,
     StepCredentialExchange, StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
     MAX_EXCHANGE_RESPONSE_STRINGS,
 };
@@ -78,11 +78,63 @@ async fn an_exchange_keeps_the_strings_its_responses_carried() {
     let kept = db.end_exchange(&token).await.unwrap().expect("open");
     let all: Vec<String> = (0..MAX_EXCHANGE_RESPONSE_STRINGS).map(hash).collect();
     assert_eq!(
-        kept,
+        kept.carried,
         all.into_iter().collect::<CarriedStrings>(),
         "the first 256, each once"
     );
     assert!(db.end_exchange(&token).await.unwrap().is_none(), "gone");
+    tdb.cleanup().await;
+}
+
+/// The cloud's last answer, when it was no success: a later refusal replaces
+/// it and a success takes it away.
+///
+/// Kills: a launch that succeeds at the second request and then reads as
+/// refused; a refusal recorded for another installation or past expiry.
+#[tokio::test]
+async fn an_exchange_keeps_the_clouds_last_answer_when_it_was_a_refusal() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let refusal = |status: u16, error_type: Option<&str>| CloudRefusal {
+        status,
+        error_type: error_type.map(String::from),
+    };
+    let denied = refusal(403, Some("AccessDenied"));
+    let throttled = refusal(429, None);
+    let token = exchange_token_sha256("token");
+    // Each: the answers in order, `None` for a success, and what is kept.
+    for (answers, kept) in [
+        (vec![], None),
+        (vec![Some(&denied)], Some(&denied)),
+        (vec![Some(&denied), Some(&throttled)], Some(&throttled)),
+        (vec![Some(&denied), None], None),
+        (vec![None, Some(&denied)], Some(&denied)),
+    ] {
+        start(&db, &token).await;
+        for answer in &answers {
+            match answer {
+                Some(refusal) => db
+                    .record_exchange_refusal(&token, "pi-aws", refusal, 2_000)
+                    .await
+                    .unwrap(),
+                None => assert!(db
+                    .record_exchange_response_strings(&token, "pi-aws", &[], 2_000)
+                    .await
+                    .unwrap()),
+            }
+        }
+        for (installation, now) in [("pi-other", 2_000), ("pi-aws", 61_000)] {
+            db.record_exchange_refusal(&token, installation, &refusal(500, None), now)
+                .await
+                .unwrap();
+        }
+        let ended = db.end_exchange(&token).await.unwrap().expect("open");
+        assert_eq!(ended.refusal.as_ref(), kept, "{answers:?}");
+    }
     tdb.cleanup().await;
 }
 

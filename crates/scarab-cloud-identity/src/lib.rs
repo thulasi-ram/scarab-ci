@@ -20,9 +20,9 @@ mod exchange;
 pub mod signing;
 
 pub use exchange::{
-    exchange_token_sha256, CarriedStrings, StepCredentialExchange, StepCredentialExchangeStore,
-    ANSWERED_WITH_SUCCESS, MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS,
-    STEP_CREDENTIAL_EXCHANGE_TTL_MS,
+    exchange_token_sha256, CarriedStrings, CloudRefusal, ExchangeAnswers, StepCredentialExchange,
+    StepCredentialExchangeStore, ANSWERED_WITH_SUCCESS, MAX_CLOUD_ERROR_TYPE_CHARS,
+    MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS, STEP_CREDENTIAL_EXCHANGE_TTL_MS,
 };
 
 use async_trait::async_trait;

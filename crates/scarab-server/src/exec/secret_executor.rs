@@ -38,7 +38,7 @@ use scarab_engine::ports::{ExecHandle, ExecState, Executor, IdentityRefresh, Log
 use scarab_engine::{Db, ExecError, StepRun, StepSpec};
 use scarab_secrets::{SecretProvider, SecretScope};
 
-use crate::exec::cloud_identity::Occasion;
+use crate::exec::cloud_identity::{NotAdmitted, Occasion};
 use crate::exec::withheld::{self, attempt_number};
 use crate::logs::LogService;
 
@@ -786,14 +786,25 @@ impl SecretInjectingExecutor {
                     admission.environment.as_ref(),
                 )
                 .await?;
-                crate::exec::cloud_identity::admit_credentials(
+                let admitted = crate::exec::cloud_identity::admit_credentials(
                     self.cloud_identities.as_ref(),
                     decisions,
                     now.0 / 1000,
                     &occasion,
                     &mut withheld,
                 )
-                .await?
+                .await;
+                match admitted {
+                    Ok(admitted) => admitted,
+                    Err(NotAdmitted::Exchange(failure)) => {
+                        return Ok(IdentityRefresh::Failed {
+                            error: failure.to_string(),
+                            reason: Some(failure.to_string()),
+                            expires_at: held.iter().map(|h| h.identity.expires_at).min(),
+                        })
+                    }
+                    Err(NotAdmitted::Exec(e)) => return Err(e),
+                }
             }
             Err(ExecError::Refused(why)) => {
                 withheld.extend(
@@ -1167,7 +1178,22 @@ impl Executor for SecretInjectingExecutor {
             &occasion,
             &mut withheld,
         )
-        .await?;
+        .await;
+        let admitted = match admitted {
+            Ok(admitted) => admitted,
+            Err(NotAdmitted::Exchange(failure)) => {
+                let now = self.clock.now().await;
+                crate::exec::cloud_identity::record_exchange_failure(
+                    self.db.as_ref(),
+                    step,
+                    &failure,
+                    now,
+                )
+                .await;
+                return Err(ExecError::Launch(failure.to_string()));
+            }
+            Err(NotAdmitted::Exec(e)) => return Err(e),
+        };
         if !admitted.is_empty() {
             let s = base.get_or_insert_with(|| spec.clone());
             // A credential server in the Pod when the Step reads an
@@ -1423,6 +1449,7 @@ impl Executor for SecretInjectingExecutor {
             Ok(refresh) => Ok(refresh),
             Err(e) => Ok(IdentityRefresh::Failed {
                 error: e.to_string(),
+                reason: None,
                 expires_at,
             }),
         }

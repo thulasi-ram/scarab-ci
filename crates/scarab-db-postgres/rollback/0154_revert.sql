@@ -8,7 +8,8 @@
 --
 -- Before running it:
 --   1. scale every Scarab server and the Data Depot to zero;
---   2. back up the database.
+--   2. back up the database;
+--   3. run 0155_revert.sql first, if 0155 was applied.
 -- Then run it, e.g. `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0154_revert.sql`
 -- (so psql exits non-zero when a statement fails).
 --

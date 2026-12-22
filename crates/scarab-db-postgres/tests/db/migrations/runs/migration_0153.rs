@@ -11,8 +11,9 @@ use sqlx::PgPool;
 const COLUMN: i64 = 153;
 const BACKFILL: i64 = 154;
 
-/// In the order they are run.
-const REVERTS: [&str; 2] = [
+/// In the order they are run, 0155's first: it was added after these two.
+const REVERTS: [&str; 3] = [
+    include_str!("../../../../rollback/0155_revert.sql"),
     include_str!("../../../../rollback/0154_revert.sql"),
     include_str!("../../../../rollback/0153_revert.sql"),
 ];
@@ -134,7 +135,7 @@ async fn packs_committed_before_0153_get_the_scope_of_their_run() {
     tdb.cleanup().await;
 }
 
-/// Both reverts run twice, drop the column and forget both migrations, so a
+/// The reverts run twice, drop the column and forget the migrations, so a
 /// server from before them starts again; one from after them then migrates
 /// again, and a pack committed meanwhile gets its scope.
 ///
@@ -155,11 +156,12 @@ async fn the_reverts_run_twice_and_the_next_upgrade_fills_the_scopes() {
             sqlx::raw_sql(revert).execute(&pool).await.unwrap();
         }
     }
-    let recorded: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (153, 154)")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version IN (153, 154, 155)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(recorded, 0);
     let columns: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.columns
