@@ -328,7 +328,8 @@ pub(crate) async fn forward_exchange(
             .error_type_header
             .as_deref()
             .and_then(|name| response_headers.get(name))
-            .and_then(|value| error_type(value.to_str().ok()?));
+            .and_then(|value| error_type(value.to_str().ok()?))
+            .filter(|name| !was_sent(name, matched.headers.iter().map(|(_, value)| value), &body));
         let refusal = CloudRefusal {
             status: status.as_u16(),
             error_type,
@@ -369,6 +370,25 @@ fn error_type(value: &str) -> Option<String> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'));
     (plain && name.len() <= MAX_CLOUD_ERROR_TYPE_CHARS && !holds_opaque_run(name))
         .then(|| name.to_string())
+}
+
+/// Whether `name` stands in a header value or the body of the request the
+/// plugin sent, in any case. A service that echoes a request header into the
+/// response header would otherwise let the plugin write what the Run page
+/// shows as the cloud's words.
+fn was_sent(
+    name: &str,
+    header_values: impl IntoIterator<Item = impl AsRef<str>>,
+    body: &[u8],
+) -> bool {
+    let holds = |sent: &[u8]| {
+        sent.windows(name.len())
+            .any(|part| part.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    holds(body)
+        || header_values
+            .into_iter()
+            .any(|value| holds(value.as_ref().as_bytes()))
 }
 
 impl BrokerProxy {
@@ -645,6 +665,22 @@ mod tests {
             ("Abcdefgh1jkLmn0pqrstuvwxyzabcdef", None),
         ] {
             assert_eq!(error_type(value).as_deref(), kept, "{value:?}");
+        }
+    }
+
+    /// Mutations killed: looking at the headers or at the body only; an
+    /// echo in another case let through; every type dropped.
+    #[test]
+    fn a_type_the_plugin_sent_is_an_echo() {
+        let headers = ["application/json", "id=Chosen.By_plugin;v=1"];
+        let body = br#"{"note":"InTheBody"}"#;
+        for (name, echo) in [
+            ("Chosen.By_plugin", true),
+            ("chosen.by_PLUGIN", true),
+            ("InTheBody", true),
+            ("AccessDeniedException", false),
+        ] {
+            assert_eq!(was_sent(name, headers, body), echo, "{name}");
         }
     }
 
