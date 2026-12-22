@@ -2917,6 +2917,7 @@ dependencies = [
  "reqwest",
  "scarab-chaos",
  "scarab-db-postgres",
+ "scarab-executor-k8s",
  "scarab-forge",
  "scarab-project",
  "serde",
