@@ -861,6 +861,17 @@ fn a_response_header_names_an_error_and_never_carries_a_credential() {
     ])
     .validate(&[passthrough("sessions")])
     .unwrap();
+    let mut reg = with(&["x-vendor-errortype", "x-vendor-reason"]);
+    rule(&mut reg).error_type_header = Some("x-vendor-errortype".into());
+    reg.validate(&[passthrough("sessions")]).unwrap();
+    let line = reg.describe().join("\n");
+    assert!(
+        line.contains("; the Run page shows the error type in header x-vendor-errortype"),
+        "{line}"
+    );
+    rule(&mut reg).error_type_header = Some("x-vendor-other".into());
+    assert!(refusal(&reg)
+        .contains("error_type_header `x-vendor-other` is not one of its response_headers"));
     let asks = with(&["x-vendor-errortype", "x-vendor-reason"]).describe();
     let line = asks
         .iter()

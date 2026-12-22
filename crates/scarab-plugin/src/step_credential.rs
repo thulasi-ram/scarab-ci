@@ -211,6 +211,12 @@ pub struct ExchangeRequestRule {
     /// approved before it existed is unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub response_headers: Vec<String>,
+    /// The one of `response_headers` that holds the cloud's name for an
+    /// error (`AccessDenied`). When the cloud refuses the request, the Run
+    /// page shows it beside the status. Left out of the JSON when absent, as
+    /// `response_headers` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_type_header: Option<String>,
 }
 
 /// What one header or body field of an exchange request must hold.
@@ -757,6 +763,11 @@ impl StepCredentialRegistration {
             for header in &rule.response_headers {
                 line.push_str(&format!("; returns header {header}"));
             }
+            if let Some(header) = &rule.error_type_header {
+                line.push_str(&format!(
+                    "; the Run page shows the error type in header {header}"
+                ));
+            }
             lines.push(line);
         }
         for (name, binding) in &self.env {
@@ -948,6 +959,14 @@ impl ExchangeRequestRule {
             if self.response_headers[..i].contains(header) {
                 return invalid(format!(
                     "{at}: response header `{header}` is declared twice"
+                ));
+            }
+        }
+        if let Some(header) = &self.error_type_header {
+            if !self.response_headers.contains(header) {
+                return invalid(format!(
+                    "{at}: error_type_header `{}` is not one of its response_headers",
+                    header.escape_debug()
                 ));
             }
         }
