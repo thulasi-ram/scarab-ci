@@ -229,8 +229,11 @@ fn the_page_pipeline_routes_ecr_push_only_to_the_build_librarys_push_step() {
         push.registry_auth.asks(),
         "the push step asks for registry_auth"
     );
-    // One platform too: the library reads its build Steps as a list.
-    assert_eq!(ir.ir_version, scarab_pipeline::IR_VERSION_INSTANCES);
+    // The library lists its permissions.
+    assert_eq!(
+        ir.ir_version,
+        scarab_pipeline::IR_VERSION_LIBRARY_PERMISSIONS
+    );
 }
 
 fn repo() -> RepoRef {

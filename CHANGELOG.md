@@ -18,6 +18,17 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Dependency
+
+- **The build library is pinned at version 0.4.0**, in the tests and the kind stack. An org gets
+  that version by upgrading its own installation, once every server runs 0.26.0. It lists the
+  permissions it asks for: the build sandbox and, each optional, the registry credential, the forge
+  credentials and a cloud identity `registry`. With an identity chosen for `registry`, a push to a
+  private Amazon ECR registry logs in with it and needs no stored login and no placement profile;
+  this needs the AWS plugin and has not been run against AWS. The push step runs
+  `ghcr.io/scarab-ci/image-push` in place of crane's image from `gcr.io`. See
+  [Install Scarab's build library](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#install-scarabs-build-library).
+
 ## [0.26.0] - 2026-12-23
 
 ### Breaking changes

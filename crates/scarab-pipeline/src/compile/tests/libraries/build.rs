@@ -235,9 +235,7 @@ fn the_build_library_compiles_to_a_credential_free_build_and_a_push() {
             "a per-architecture build runs on the profile its invoke names"
         );
     }
-    assert!(push
-        .image
-        .starts_with("gcr.io/go-containerregistry/crane:debug@sha256:"));
+    assert!(push.image.starts_with("ghcr.io/scarab-ci/image-push:"));
     assert_eq!(
         step("deploy").needs.0,
         ["image/push"],

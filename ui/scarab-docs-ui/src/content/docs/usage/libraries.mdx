@@ -393,34 +393,54 @@ platform or for each platform you list, and pushes it with crane
 It is the file `build.yaml` in the repository
 [scarab-ci/image](https://github.com/scarab-ci/image). Its matrix step `build` has one instance
 per platform, each building in the build sandbox with no registry credential; its step `push`
-pushes and holds the credential. Install it the same way as the clone library, then give its
-source the trust its steps need:
+pushes and holds the credential.
+
+From version 0.4.0 the library lists its [permissions](#permissions), and needs Scarab 0.26.0 or
+later on every server:
+
+| It asks for | Used by | Optional | What it is for |
+|---|---|---|---|
+| the build sandbox | `build` | no | running BuildKit |
+| the registry credential | `push` | yes | the `REGISTRY_AUTH` secret, for any registry |
+| the forge credentials | `push` | yes | the forge's own registry (GHCR, the Forgejo package registry), when no `REGISTRY_AUTH` secret is set |
+| a cloud identity, `registry` | `push` | yes | a private Amazon ECR registry |
+
+The push step asks for its three only with `push: true`. Install the library the same way as the
+clone library:
 
 1. Settings › Libraries › **Install library**, with the file
    `github.com/scarab-ci/image//build.yaml` and a tag or a full commit of that repository as
    the ref.
-2. Keep the default name, `scarab-ci::image::build`. Review the file and install it.
-   Confirm with your passkey.
-3. Trust its source for the build sandbox
-   ([below](#trusting-a-library-for-the-build-sandbox)). Without that, a Run that invokes it is
-   refused with the reason. That is all a build with `push: false` needs.
-4. To push, trust its source with the registry credential
-   ([below](#trusting-a-library-with-the-registry-credential)) and set a `REGISTRY_AUTH` secret,
-   which the push step receives. Without the trust the push step gets no credential, the Run page
-   says so, and the push fails at a registry that needs a login. To push to the forge's own
-   registry (GHCR, the Forgejo package registry) with no `REGISTRY_AUTH` secret, also trust its
-   source with forge credentials
-   ([below](#trusting-a-library-with-forge-credentials)). The build steps never receive a
-   credential, so they pull only public base images, unless a placement profile logs their Pods
-   in to ECR ([Private base images in ECR](/scarab-ci/usage/pushing-to-ecr/#private-base-images-in-ecr)).
+2. Keep the default name, `scarab-ci::image::build`, and review the file and its list. Installing
+   gives the build sandbox, which is all a build with `push: false` needs. Leave the boxes of the
+   optional grants on for the pushes you make, choose a cloud identity for `registry` or **None**,
+   install, and confirm with your passkey.
+3. To push with a stored login, set a `REGISTRY_AUTH` secret, which the push step receives when
+   the source has the registry credential. The forge's own login needs the registry credential and
+   the forge credentials, both. A push with none of the logins fails at a registry that needs one,
+   and the Run page says what the step did not get.
+4. To push to a private Amazon ECR registry with no stored login, choose a cloud identity that the
+   [AWS plugin](/scarab-ci/usage/cloud-identities/#aws) serves
+   ([A cloud identity instead of the profile](/scarab-ci/usage/pushing-to-ecr/#a-cloud-identity-instead-of-the-profile)).
 5. If a placement profile grants push access (a ServiceAccount with a push role, say), the
    operator marks it `registry_auth_only: true`, and Pipelines route it to the push step with
    `placement_profiles: { push: [<profile>] }`, beside `build: [...]` or a coordinate key for
    each build step. Scarab applies a marked profile only to that step,
-   and only when the launch found that step eligible for a registry credential (step 4, in a Run
-   that is not a fork pull request), whether or not a `REGISTRY_AUTH` secret exists
+   and only when the launch found that step eligible for a registry credential (its source has the
+   registry credential, and the Run is not a fork pull request's), whether or not a
+   `REGISTRY_AUTH` secret exists
    ([Placement & resources](/scarab-ci/usage/pipeline-syntax/#placement--resources)). Named on a
-   build step it fails that step's launch.
+   build step it fails that step's launch. A step with a cloud identity may not name a profile that
+   sets a ServiceAccount, so choose **None** for `registry` to keep such a profile.
+
+An earlier version has no list. Install it, then trust its source for the build sandbox
+([below](#trusting-a-library-for-the-build-sandbox)), and to push, with the registry credential
+([below](#trusting-a-library-with-the-registry-credential)) and, for the forge's own registry, with
+forge credentials ([below](#trusting-a-library-with-forge-credentials)). It has no cloud identity.
+
+The build steps never receive a credential, so they pull only public base images, unless a
+placement profile logs their Pods in to ECR
+([Private base images in ECR](/scarab-ci/usage/pushing-to-ecr/#private-base-images-in-ecr)).
 
 The push step runs as uid 1000 (`security: { run_as_user: 1000 }`), not as root, so an org
 Policy that denies run-as-root does not refuse it.
@@ -429,10 +449,19 @@ Policy that denies run-as-root does not refuse it.
 its build step's `image` result, and refuses (exit 2) when there is none. Set the chart value
 `secrets.resultsTokenSecret` ([`push: true` needs step results](/scarab-ci/usage/pipeline-syntax/#building-an-image)).
 
-The library pins the rootless BuildKit image and the crane image by digest. A newer BuildKit or
+The library pins the rootless BuildKit image and the push step's image by digest. From version
+0.4.0 the push step runs `ghcr.io/scarab-ci/image-push`, which holds crane, a busybox shell and
+Amazon's ECR credential helper; before, it ran crane's own image from `gcr.io`. A newer BuildKit or
 crane is a new version of the file: upgrade the installation, and trust carries over because the
 source is the same. To run a different builder, or BuildKit with other flags, install your own
 library and trust its source instead. It gets the sandbox on the same terms as Scarab's.
+
+**Upgrading to version 0.4.0.** Upgrade every server to 0.26.0 first: an older one refuses to install
+the library, and refuses each Run compiled with it. The nodes must be able to pull from `ghcr.io`.
+The review page marks the cloud identity `registry` as new, and the registry credential and the
+forge credentials as changed, because the push step runs another image. With **None** for
+`registry`, pushes use the login they used before. Before you roll the servers back, put the
+library back to its earlier version.
 
 **Upgrading from the version with an `image` step.** The library's build step was `image`; it is
 now the matrix step `build`, with one instance per platform. After the upgrade:
@@ -443,7 +472,8 @@ now the matrix step `build`, with one instance per platform. After the upgrade:
   Write `build:` instead (or `"build[arch=native]":`).
 - `outputs.<id>.image` (BuildKit's metadata) is gone: a matrix step's results cannot be exported,
   and reading it is a compile error. Read `outputs.<id>.push` for the pushed digest.
-- Every Pipeline that invokes the library compiles to IR version 4, so upgrade every server
+- Every Pipeline that invokes the library compiles to IR version 4 (10 from the library's version
+  0.4.0, which needs Scarab 0.26.0), so upgrade every server
   replica before you upgrade the library. A server older than 0.8.0 cannot read IR version 4 and
   refuses each Run that invokes it ([below](#a-matrix-from-an-input)). To roll the server back,
   first put the library back to its earlier version.

@@ -2,17 +2,16 @@
 # rootless BuildKit, for the node's own platform or for each platform you
 # list, and push it when asked. One Step holds the registry credential and
 # makes every registry write. An org admin installs it like any library,
-# from github.com/scarab-ci/image//build.yaml at a tagged
-# commit, and trusts that source for the build sandbox before any Run may
-# use it, and with the registry credential before any Run may push with it.
-# A build with `push: false` needs only the build-sandbox trust.
+# from github.com/scarab-ci/image//build.yaml at a tagged commit. The
+# review page shows what it asks for (`permissions:` below), and installing
+# it gives that: the build sandbox, which every Run needs, and to push the
+# registry credential, the forge credentials and a cloud identity, each of
+# which the admin can leave out. A build with `push: false` needs only the
+# build sandbox.
 #
-# It needs Scarab 0.18.0 or later (`requires:` below). Its BuildKit,
-# moby/buildkit v0.35.2-rootless, carries shadow 4.20, whose newuidmap
-# refuses a subordinate id file whose last line has no newline; Scarab
-# before 0.18.0 wrote /etc/subuid that way in a Pod made for BuildKit's
-# process sandbox, so every build failed there (scarab-ci #292). An older
-# server refuses to install it.
+# It needs Scarab 0.26.0 or later (`requires:` below), the first release that
+# reads a library's `permissions:`. An older server refuses to install it.
+# Install it once every server of the install runs 0.26.0.
 #
 # One platform, the node's own (`platforms` defaults to `native`):
 #
@@ -31,7 +30,6 @@
 #     placement_profiles:
 #       "build[arch=linux/amd64]": [amd64-builders]
 #       "build[arch=linux/arm64]": [arm64-builders]
-#       push: [ecr-push]
 #     with:
 #       image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:${{ outputs.meta.tag }}
 #       platforms: linux/amd64,linux/arm64
@@ -45,6 +43,10 @@
 #     needs: [checkout]
 #     with:
 #       image: ghcr.io/acme/app
+#
+# The two pushes above go to Amazon ECR, with the cloud identity the org chose
+# for `registry` (app/push, below): the Pipeline names no identity and no
+# placement profile for it.
 #
 # Deploy by `${{ outputs.app.push.digest }}`.
 #
@@ -94,20 +96,32 @@
 #              `image`'s tag and each extra tag. With two or more it pushes
 #              the index that joins them under `image`'s tag, tags each
 #              image <tag>-<architecture> (with `arch_tags`), then tags the
-#              index with each extra tag. It asks for the registry
-#              credential only with `push: true` (`registry_auth:
-#              ${{ inputs.push }}`, decided when the Run is created): Scarab
-#              mounts the Run's registry credential (the REGISTRY_AUTH
-#              secret at Repo scope, then Org scope, else the forge's own
-#              registry credential when the org trusts this source with
-#              forge credentials) at /scarab/registry/config.json and points
-#              DOCKER_CONFIG at it, when the org trusts this file's source
-#              with the registry credential. Without that trust the Step
-#              still runs, with no credential, the Run page says it got
-#              none, and the registry refuses an unauthenticated push. With
-#              `push: false` the Step asks for no credential: it needs no
-#              registry trust, the Run page shows no notice, and a placement
-#              profile that carries a registry credential is left out. A
+#              index with each extra tag. It logs in to one registry, the
+#              one `image` names, with the first of these it has:
+#
+#                1. for a private Amazon ECR registry
+#                   (<account>.dkr.ecr.<region>.amazonaws.com), the cloud
+#                   identity the org chose for `registry`. It must be one
+#                   that Scarab's AWS plugin serves. The Step asks ECR for a
+#                   login before its first registry write, and fails when
+#                   ECR gives none. It does not fall back to the logins
+#                   below;
+#                2. the REGISTRY_AUTH secret at Repo scope, then Org scope;
+#                3. the forge's own registry credential, when the org gave
+#                   this source the forge credentials.
+#
+#              For 2 and 3 Scarab mounts the login at
+#              /scarab/registry/config.json and points DOCKER_CONFIG at it,
+#              when the org gave this source the registry credential. A FIPS
+#              ECR host, public.ecr.aws and every other registry use those.
+#              With none of the three the Step still runs, the Run page says
+#              what it did not get, and the registry refuses the push.
+#              The Step asks for each only with `push: true`
+#              (`registry_auth: ${{ inputs.push }}` and the identity's `if`,
+#              decided when the Run is created). With `push: false` it asks
+#              for none: it needs no grant and no approval, the Run page
+#              shows no notice, and a placement profile that carries a
+#              registry credential is left out. A
 #              `push` that is not known when the Run is created (a caller's
 #              template that reads `event` or `outputs`) counts as `true`.
 #              Scarab refuses a Run only for a `registry_auth` Step the
@@ -127,7 +141,11 @@
 # that no coordinate key names, `build[arch=<platform>]` places one
 # instance, and `push` places the push Step. So with one platform both
 # `{ build: [arm64-builders], push: [ecr-push] }` and
-# `{ "build[arch=native]": [arm64-builders], push: [ecr-push] }` work.
+# `{ "build[arch=native]": [arm64-builders], push: [ecr-push] }` work. A
+# Step with a cloud identity may not name a profile that sets a
+# ServiceAccount: Scarab refuses the Run. An org that pushes to ECR with
+# such a profile chooses None for `registry`, or takes the profile out of
+# the Pipeline.
 #
 # The push Step checks every layout, and rewrites each layout's index.json
 # (below), before its first registry write, so a Step it refuses (exit 2)
@@ -185,11 +203,11 @@
 # The build Steps' `image` results (BuildKit's metadata) are not an output
 # of the library: a matrix Step's results cannot be exported.
 #
-# A fork pull request, or a Run locked out of its Environment's secrets, gets
-# no registry credential, and Scarab tells every Step so with
-# SCARAB_FORK_PR=true: the build Steps then export no layer cache and write
-# no layout, and the push Step pushes nothing and exits 0, whatever the
-# inputs say. A missing SCARAB_FORK_PR is treated the same way.
+# A fork pull request, or a Run locked out of its Environment's secrets,
+# gets no registry credential and no cloud identity, and Scarab tells every
+# Step so with SCARAB_FORK_PR=true: the build Steps then export no layer
+# cache and write no layout, and the push Step pushes nothing and exits 0,
+# whatever the inputs say. A missing SCARAB_FORK_PR is treated the same way.
 #
 # Every input reaches the scripts through an environment variable, never the
 # command. The build Steps resolve the context and the Dockerfile with
@@ -198,6 +216,13 @@
 # profile's ServiceAccount, for example); Scarab passes no credential. A
 # registry cache is not offered, as writing one needs the push credential
 # in a build Step.
+#
+# A fork pull request's build reads the shared layer cache and never writes
+# it. So whoever opens a pull request can read what an earlier build's RUN
+# left in a layer. This file passes the Dockerfile no secret. A copy that
+# adds `secrets:` to the build Step lists them under `permissions: secrets:`
+# and must not import the cache in a fork's build: see the comment at
+# --import-cache.
 #
 # An operator marks a profile that grants push access `registry_auth_only`.
 # Scarab applies it only to the push Step, only when that Step asks for the
@@ -254,7 +279,13 @@
 #               Step refuses it (exit 2) when it holds a registry login
 kind: library
 requires:
-  scarab: ">=0.18.0"
+  scarab: ">=0.26.0"
+permissions:
+  cloud_identities:
+    - { name: registry, reason: "Pushes the image to Amazon ECR", optional: true }
+  build_sandbox: { reason: "Runs BuildKit to build the Dockerfile" }
+  registry_credential: { reason: "Pushes the image", optional: true }
+  forge_credentials: { reason: "Pushes to the forge's own registry when no REGISTRY_AUTH secret is set", optional: true }
 interface:
   inputs:
     - name: image
@@ -500,6 +531,14 @@ steps:
             esac
             s3="type=s3,region=$region,bucket=$bucket"
             [ -z "$name" ] || s3="$s3,name=$name"
+            # A fork pull request's build reads this cache too, and its
+            # author can add a RUN that prints a cached layer. That is safe
+            # only because this file gives the Dockerfile no secret: BuildKit
+            # leaves a secret's value out of its cache key, so a build
+            # without the secret reuses the layers of a RUN that had it, with
+            # every file that RUN wrote. A copy of this file that passes
+            # secrets must skip this line in a fork's build, as the export
+            # below does.
             set -- "$@" --import-cache "$s3"
             [ "$fork" = true ] || set -- "$@" --export-cache "$s3,mode=max"
             ;;
@@ -711,8 +750,13 @@ steps:
     # Only the build Steps' workspaces reach this Step, not those of the
     # Steps the invoke needs.
     inputs: [build]
-    image: gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b
+    # crane, a busybox shell and Amazon's ECR credential helper (push/),
+    # written by scripts/pin-push-image.sh.
+    image: ghcr.io/scarab-ci/image-push:sha-81075472151c88824e87f41be955955099f109c7@sha256:fc5ca9e331dca771b30d182d4704597dfb8edd14c9b25946beaef4400d6b44b7
     registry_auth: ${{ inputs.push }}
+    # `if` and not a `when:` on the Step: a caller's `needs: [app]` reaches
+    # this Step, so a skipped push would skip every Step behind the invoke.
+    identities: [{ name: registry, if: "${{ inputs.push }}" }]
     # The image's default user is root. crane and busybox need no user of
     # their own, so the Step runs as uid 1000, the build Steps' uid. It
     # reads and cleans the workspace through the workspace group, as every
@@ -919,6 +963,36 @@ steps:
         # under an index.
         many=false
         [ "$nlayouts" -eq 1 ] || many=true
+        # Scarab sets SCARAB_LIBRARY_IDENTITY_REGISTRY when it gave this Step
+        # the cloud identity the org chose for `registry`. Its AWS credential
+        # is served inside the Pod, where the helper's SDK finds it. A push
+        # to a private ECR registry takes its login from it, and from nothing
+        # else: DOCKER_CONFIG names a directory of this Step's own, so a
+        # REGISTRY_AUTH that Scarab mounted is not read. Any other registry
+        # keeps DOCKER_CONFIG as Scarab, or a placement profile, set it.
+        host=${repo%%/*}
+        ecr=false
+        case "$host" in
+          [0-9]*.dkr.ecr.*.amazonaws.com | [0-9]*.dkr.ecr.*.amazonaws.com.cn)
+            [ -z "${SCARAB_LIBRARY_IDENTITY_REGISTRY-}" ] || ecr=true
+            ;;
+        esac
+        if [ "$ecr" = true ]; then
+          DOCKER_CONFIG=$(mktemp -d "${TMPDIR:-/tmp}/scarab-ecr.XXXXXX") || fail "cannot make a directory for the registry login"
+          # The registry's own region, <account>.dkr.ecr.<region>.amazonaws.com.
+          AWS_REGION=${host#*.dkr.ecr.}
+          AWS_REGION=${AWS_REGION%%.amazonaws.com*}
+          # The helper keeps logins and its log in ~/.ecr, and uid 1000 has
+          # no home here: no login is written, and the log goes beside the
+          # config.
+          AWS_ECR_DISABLE_CACHE=true
+          AWS_ECR_CACHE_DIR=$DOCKER_CONFIG
+          export DOCKER_CONFIG AWS_REGION AWS_ECR_DISABLE_CACHE AWS_ECR_CACHE_DIR
+          # The checks on `image` leave no character in $host that JSON
+          # escapes.
+          printf '{"credHelpers":{"%s":"ecr-login"}}\n' "$host" > "$DOCKER_CONFIG/config.json" ||
+            fail "cannot write the registry login's config"
+        fi
         # crane's --insecure also skips TLS verification, so a registry
         # login would go to whoever answers at the registry's host.
         if [ "$insecure" = true ] && [ -e "${DOCKER_CONFIG-}/config.json" ]; then
@@ -1209,6 +1283,16 @@ steps:
           esac
           [ "${#hex}" -eq 64 ] || { echo "scarab: crane reported $1" >&2; exit 1; }
         }
+        # crane reads a helper that fails as "no login" and pushes without
+        # one, and ECR's refusal of that names no cause. So the helper is
+        # asked once here, and what AWS answered goes to the log. Its output
+        # is the login itself, so it is dropped.
+        if [ "$ecr" = true ] &&
+          ! printf '%s' "$host" | docker-credential-ecr-login get > /dev/null; then
+          echo "scarab: not pushed: Amazon ECR gave the cloud identity $SCARAB_LIBRARY_IDENTITY_REGISTRY no login for $host" >&2
+          grep 'level=error' "$DOCKER_CONFIG/log/ecr-login.log" >&2 || :
+          exit 1
+        fi
         # Every check is done. From here on the Step writes to the
         # registry: each layout's image by digest, then for one image its
         # tag and the extra tags; for two or more the index, the arch tags,

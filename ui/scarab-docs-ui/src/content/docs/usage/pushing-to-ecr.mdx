@@ -459,10 +459,14 @@ A library can list a [cloud identity](/scarab-ci/usage/cloud-identities/) among 
 and an org admin chooses which one it gets
 ([Permissions](/scarab-ci/usage/libraries/#permissions)). The push step then holds a push role that
 Scarab gives to that step alone, with no ServiceAccount and no placement profile. It needs Scarab
-0.26.0 on every server, the [AWS plugin](/scarab-ci/usage/cloud-identities/#aws), and a version of
-the build library whose permissions list asks for a cloud identity `registry`. The review page
-shows whether the version you fetched does. A version that does not list one needs the profile
-above.
+0.26.0 on every server, the [AWS plugin](/scarab-ci/usage/cloud-identities/#aws), and version 0.4.0
+or later of the build library, whose permissions list asks for a cloud identity `registry`. An
+earlier version needs the profile above. We have not run this push against AWS.
+
+The push step asks ECR for a login with the identity before its first registry write, and fails
+with ECR's answer in its log when it gets none. It does not fall back to `REGISTRY_AUTH`. The
+identity serves private registries (`<account>.dkr.ecr.<region>.amazonaws.com`) only; public ECR
+and the FIPS hosts still need a stored login or the profile.
 
 Move one Project at a time. A step with a cloud identity may not name a profile that sets a
 ServiceAccount: Scarab refuses such a Run. So the identity and the Pipeline change together, in each
