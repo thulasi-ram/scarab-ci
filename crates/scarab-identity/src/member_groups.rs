@@ -310,4 +310,32 @@ mod tests {
         assert!(group_name(&"é".repeat(64)).is_ok());
         assert!(group_name(&"é".repeat(65)).is_err());
     }
+
+    /// Whoever deletes a group has to find every rule that names it: the
+    /// refusal tells an Environment's own rule from a Project's overlay.
+    #[test]
+    fn a_group_in_use_is_refused_with_each_rule_that_names_it() {
+        let in_use = MemberGroupError::InUse(vec![
+            GroupUse {
+                environment: "production".into(),
+                project: None,
+            },
+            GroupUse {
+                environment: "staging".into(),
+                project: Some("web-api".into()),
+            },
+        ]);
+        assert_eq!(
+            in_use.to_string(),
+            "the group is still an approver of environment `production`, \
+             environment `staging` for project `web-api`"
+        );
+    }
+
+    /// A failed read of people is a store failure, never "no such group".
+    #[test]
+    fn an_identity_store_failure_stays_a_store_failure() {
+        let e = MemberGroupError::from(IdentityError::Issuance("connection refused".into()));
+        assert!(matches!(&e, MemberGroupError::Store(m) if m.contains("connection refused")));
+    }
 }
