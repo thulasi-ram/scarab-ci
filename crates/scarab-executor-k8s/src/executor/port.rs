@@ -20,7 +20,7 @@ use crate::pod::credential_server::{
     credential_server_restarted, identity_placement_refusal, with_credential_server,
 };
 use crate::pod::process_sandbox::{
-    api_refusal, process_sandbox_refusal, secrets_need_process_sandbox,
+    api_refusal, credentials_need_process_sandbox, process_sandbox_refusal,
     with_buildkit_process_sandbox, SandboxCheck,
 };
 use crate::pod::services::{
@@ -279,10 +279,10 @@ impl Executor for K8sExecutor {
         // Before the placement overlay, and before the copy kept for the
         // overlay's dry run below.
         pod = with_buildkit_process_sandbox(pod, spec, self.buildkit_process_sandbox);
-        // A build step that reads secrets needs it (git-bug 3cd6b6d). The
+        // A build step that holds credentials needs it (git-bug 3cd6b6d). The
         // placement below may not change what was added here, and
         // `process_sandbox_refusal` checks the rest.
-        if let Some(why) = secrets_need_process_sandbox(&pod, spec) {
+        if let Some(why) = credentials_need_process_sandbox(&pod, spec) {
             return Err(ExecError::Refused(why));
         }
         // The Run's shared services by their declared names (git-bug 4f065ab),

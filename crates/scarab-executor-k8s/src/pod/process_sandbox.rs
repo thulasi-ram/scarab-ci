@@ -309,25 +309,48 @@ pub(crate) fn api_refusal(pod: &Pod, err: &kube::Error) -> Option<String> {
         })
 }
 
-/// Why `pod`, the Pod of a step with `spec`, may not be given the step's
-/// secrets (git-bug 3cd6b6d): it is a build step's Pod made without
-/// BuildKit's process sandbox, so a Dockerfile `RUN` shares a PID namespace
-/// with buildkitd, which can read every secret of the step, and only the
-/// kernel's capability rule keeps the `RUN` from reading them through
-/// `/proc`. `None` when the launch resolved no secret, as for a fork pull
-/// request's Run.
+/// Why `pod`, the Pod of a step with `spec`, may not be given the credentials
+/// this launch holds for the step (git-bug 3cd6b6d): its secrets, its forge
+/// token, its cloud identity credentials. It is a build step's Pod made
+/// without BuildKit's process sandbox, so a Dockerfile `RUN` shares a PID
+/// namespace with buildkitd, which can read every file of the step, and only
+/// the kernel's capability rule keeps the `RUN` from reading them through
+/// `/proc`. `None` when the launch holds none of them, as for the secrets of
+/// a fork pull request's Run. The message names what the step was to get,
+/// never a value.
 ///
 /// Asked of the Pod, not of the server's setting: a re-drive can find a Pod
 /// made under another setting. A Pod made for the sandbox that lost what the
 /// sandbox needs is [`process_sandbox_refusal`]'s to refuse.
-pub(crate) fn secrets_need_process_sandbox(pod: &Pod, spec: &StepSpec) -> Option<String> {
-    (!spec.resolved_secrets.is_empty() && made_without_process_sandbox(pod, spec)).then(|| {
-        "this build step reads secrets, and BuildKit's process sandbox is off: a Dockerfile RUN \
-         would share a process namespace with buildkitd, which can read every secret of the \
-         step. The step was given none. Set the Scarab chart value \
-         `scarab.build.processSandbox: \"on\"` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=on` on the \
-         server), or build without secrets"
-            .to_string()
+pub(crate) fn credentials_need_process_sandbox(pod: &Pod, spec: &StepSpec) -> Option<String> {
+    let mut held: Vec<String> = Vec::new();
+    held.extend(
+        spec.resolved_secrets
+            .0
+            .iter()
+            .map(|(name, _)| format!("the secret `{name}`")),
+    );
+    if spec
+        .forge_token
+        .as_ref()
+        .is_some_and(|f| f.credential.is_some())
+    {
+        held.push("a forge token (`forge_token`)".to_string());
+    }
+    held.extend(
+        spec.admitted_identities
+            .iter()
+            .map(|a| format!("a credential for the cloud identity `{}`", a.name)),
+    );
+    (!held.is_empty() && made_without_process_sandbox(pod, spec)).then(|| {
+        format!(
+            "this build step asks for {}, and BuildKit's process sandbox is off: a Dockerfile RUN \
+             would share a process namespace with buildkitd, which can read every file of the \
+             step. The step was given nothing. Set the Scarab chart value \
+             `scarab.build.processSandbox: \"on\"` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=on` on the \
+             server), or build without them",
+            held.join(", ")
+        )
     })
 }
 

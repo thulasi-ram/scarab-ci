@@ -10,7 +10,7 @@ use crate::names::{
 };
 use crate::overlay::apply_placement;
 use crate::pod::process_sandbox::{
-    made_without_process_sandbox, process_sandbox_refusal, secrets_need_process_sandbox,
+    credentials_need_process_sandbox, made_without_process_sandbox, process_sandbox_refusal,
     SandboxCheck,
 };
 use crate::pod::secrets::{
@@ -224,10 +224,11 @@ impl K8sExecutor {
     /// under the operator's earlier setting, and killing a running build on
     /// an upgrade does more harm.
     ///
-    /// Last, when this launch resolved secrets for the step, a build step's
-    /// Pod made without the sandbox is deleted, started or not, and the step
-    /// refused ([`secrets_need_process_sandbox`]). The launch that made the
-    /// Pod resolved none, or it would have been refused.
+    /// Last, when this launch holds secrets, a forge token or cloud identity
+    /// credentials for the step, a build step's Pod made without the sandbox
+    /// is deleted, started or not, and the step refused
+    /// ([`credentials_need_process_sandbox`]). The launch that made the Pod
+    /// held none, or an earlier version made it.
     pub(crate) async fn adopt(
         &self,
         pods: &Api<Pod>,
@@ -258,9 +259,9 @@ impl K8sExecutor {
                  earlier version) and has started; it keeps running as it was made"
             );
         }
-        // No secret is written for a build step's Pod made without the
+        // No credential is written for a build step's Pod made without the
         // sandbox, whoever made it.
-        if let Some(why) = secrets_need_process_sandbox(&pod, spec) {
+        if let Some(why) = credentials_need_process_sandbox(&pod, spec) {
             return self
                 .refuse_stored_sandbox_pod(pods, pod, why, step, spec)
                 .await;
@@ -515,7 +516,7 @@ enum SandboxPodDeleted {
 }
 
 /// Delete a step Pod that [`process_sandbox_refusal`] or
-/// [`secrets_need_process_sandbox`] refused (git-bug dfa1b5f), at once
+/// [`credentials_need_process_sandbox`] refused (git-bug dfa1b5f), at once
 /// (grace 0: its build container may already run in the node's user
 /// namespace) and only this Pod (its uid as a precondition, so a Pod created
 /// since under the same name is kept).
@@ -548,7 +549,7 @@ async fn delete_refused_sandbox_pod(
 
 impl K8sExecutor {
     /// Delete `pod`, a stored Pod [`process_sandbox_refusal`] or
-    /// [`secrets_need_process_sandbox`] refused with `why`, and refuse the
+    /// [`credentials_need_process_sandbox`] refused with `why`, and refuse the
     /// step (git-bug dfa1b5f). When another Pod took its name since (a
     /// concurrent launcher deleted this one and created its own), that Pod is
     /// read again and adopted ([`Self::adopt`]) like any Pod found under the

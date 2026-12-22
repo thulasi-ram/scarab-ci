@@ -402,49 +402,94 @@ async fn the_sandbox_off_sends_the_earlier_pod() {
     assert!(fake.deleted.lock().unwrap().is_empty());
 }
 
-/// [`build_spec`] for a build step that reads the secret `NPM_TOKEN`: as a
-/// launch that resolved it, and as one that was given none (a fork pull
-/// request's Run).
-fn secret_specs() -> (StepSpec, StepSpec) {
-    let mut withheld = build_spec();
-    withheld.secrets = vec![scarab_pipeline::SecretRef::file("NPM_TOKEN")];
-    let mut resolved = withheld.clone();
-    resolved.resolved_secrets =
+/// [`build_spec`] for a build step that reads the secret `NPM_TOKEN`, as a
+/// launch that resolved it.
+fn secret_spec() -> StepSpec {
+    let mut spec = build_spec();
+    spec.secrets = vec![scarab_pipeline::SecretRef::file("NPM_TOKEN")];
+    spec.resolved_secrets =
         scarab_engine::ResolvedSecrets(vec![("NPM_TOKEN".into(), b"v".to_vec())]);
-    (resolved, withheld)
+    spec
 }
 
-fn assert_refused_for_secrets(err: &ExecError) {
+/// A build step per kind of credential, and what a refusal calls it.
+fn credential_specs() -> Vec<(&'static str, StepSpec)> {
+    let mut forge = build_spec();
+    forge.forge_token = Some(scarab_engine::ForgeTokenConfig {
+        access: scarab_pipeline::ForgeToken::Read,
+        owner: "acme".into(),
+        name: "web".into(),
+        read_only: false,
+        trusted_library: None,
+        credential: Some(scarab_engine::ForgeCredential {
+            username: "x-access-token".into(),
+            token: "v".into(),
+            minted: true,
+        }),
+    });
+    let mut identity = build_spec();
+    identity.identities = vec!["cache-aws".into()];
+    identity.admitted_identities = vec![scarab_engine::AdmittedCloudIdentity {
+        name: "cache-aws".into(),
+        id: "ciabc".into(),
+        environment: None,
+        credential: scarab_engine::AdmittedCredential::Token("v".into()),
+        issued_at: 0,
+        expires_at: 600,
+    }];
+    vec![
+        ("the secret `NPM_TOKEN`", secret_spec()),
+        ("a forge token", forge),
+        ("the cloud identity `cache-aws`", identity),
+    ]
+}
+
+/// The same step as a launch that holds no credential for it (a fork pull
+/// request's Run, say).
+fn without_credentials(spec: &StepSpec) -> StepSpec {
+    let mut spec = spec.clone();
+    spec.resolved_secrets = Default::default();
+    spec.admitted_identities.clear();
+    if let Some(forge) = spec.forge_token.as_mut() {
+        forge.credential = None;
+    }
+    spec
+}
+
+fn assert_refused_holding(held: &str, err: &ExecError) {
     assert!(
-        matches!(err, ExecError::Refused(why) if why.contains("process sandbox is off")),
-        "{err:?}"
+        matches!(err, ExecError::Refused(why)
+            if why.contains(held) && why.contains("process sandbox is off")),
+        "{held}: {err:?}"
     );
 }
 
-/// With the sandbox off, a build step that reads a secret is refused (not a
-/// launch error the scheduler retries) with no Pod stored. A Run given none
-/// still builds, and a re-drive that then resolves the secret deletes that
-/// Pod instead of writing the secret for it.
+/// With the sandbox off, a build step that holds a secret, a forge token or
+/// a cloud identity credential is refused (not a launch error the scheduler
+/// retries) with no Pod stored. A launch that holds none still builds, and a
+/// re-drive that then holds one deletes that Pod instead of writing the
+/// credential for it.
 #[tokio::test]
-async fn the_sandbox_off_refuses_a_build_that_reads_secrets() {
-    let (url, fake) = fake_api(Fake::default()).await;
-    let exec = off_executor(&url);
-    let (resolved, withheld) = secret_specs();
+async fn the_sandbox_off_refuses_a_build_that_holds_a_credential() {
+    for (held, spec) in credential_specs() {
+        let (url, fake) = fake_api(Fake::default()).await;
+        let exec = off_executor(&url);
 
-    let err = exec.launch(&step(), &resolved).await.expect_err("refused");
-    assert_refused_for_secrets(&err);
-    assert!(fake.posted.lock().unwrap().is_empty());
+        let err = exec.launch(&step(), &spec).await.expect_err("refused");
+        assert_refused_holding(held, &err);
+        assert!(fake.posted.lock().unwrap().is_empty(), "{held}");
 
-    exec.launch(&step(), &withheld)
-        .await
-        .expect("launched without the secret");
-    assert_eq!(fake.posted.lock().unwrap().len(), 1);
+        exec.launch(&step(), &without_credentials(&spec))
+            .await
+            .unwrap_or_else(|e| panic!("launched without {held}: {e:?}"));
+        assert_eq!(fake.posted.lock().unwrap().len(), 1, "{held}");
 
-    let err = exec.launch(&step(), &resolved).await.expect_err("refused");
-    assert_refused_for_secrets(&err);
-    assert_eq!(fake.deleted.lock().unwrap().len(), 1);
-    assert_deletes_at_once(&fake);
-    assert!(fake.secrets.lock().unwrap().is_empty());
+        let err = exec.launch(&step(), &spec).await.expect_err("refused");
+        assert_refused_holding(held, &err);
+        assert_eq!(fake.deleted.lock().unwrap().len(), 1, "{held}");
+        assert_deletes_at_once(&fake);
+        assert!(fake.secrets.lock().unwrap().is_empty(), "{held}");
+    }
 }
 
 /// With the sandbox on, the build step's Pod mounts its secrets and the
@@ -452,9 +497,8 @@ async fn the_sandbox_off_refuses_a_build_that_reads_secrets() {
 #[tokio::test]
 async fn the_sandbox_on_gives_a_build_its_secrets() {
     let (url, fake) = fake_api(Fake::default()).await;
-    let (resolved, _) = secret_specs();
     executor(&url)
-        .launch(&step(), &resolved)
+        .launch(&step(), &secret_spec())
         .await
         .expect("launched");
     let posted = fake.posted.lock().unwrap();

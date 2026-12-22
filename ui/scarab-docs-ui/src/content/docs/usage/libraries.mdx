@@ -338,8 +338,10 @@ the old name.
 
 A step with `forge_token` receives a forge credential ([Pipeline syntax](/scarab-ci/usage/pipeline-syntax/#forge-credentials-forge_token)).
 On a Forgejo or GitHub token connection that credential is one long-lived token, so only a step
-from a library installed from a source your org trusts receives it. No source is trusted by
-default, Scarab's clone library included. An org admin trusts a source on the library's page under
+from a library installed from a source your org trusts receives it. A step that also sets
+`security.sandbox` receives one only with BuildKit's process sandbox on, as for
+[secrets](#secrets-in-a-build-step). No source is trusted by default, Scarab's clone library
+included. An org admin trusts a source on the library's page under
 Settings › Libraries (**Trust source**), or with the API:
 
 ```sh
