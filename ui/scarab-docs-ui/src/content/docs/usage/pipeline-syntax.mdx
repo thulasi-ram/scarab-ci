@@ -686,7 +686,9 @@ request's push step exit 0 before this check.
   library or `k8s_overlay` may set. The build library uses the sandbox from the commit that reads that variable
   on; an earlier commit keeps BuildKit's process sandbox off. Only a step from an installed library whose source
   the org trusts for the build sandbox gets it; a step written in your Pipeline file never does.
-  A sandboxed step may not have `secrets:`. The push step runs in the default restricted Pod
+  A sandboxed step may read `secrets:` as files, which the build library does not do and a library
+  of your own can ([Secrets in a build step](/scarab-ci/usage/libraries/#secrets-in-a-build-step)).
+  The push step runs in the default restricted Pod
   shape as uid 1000, so an org Policy that denies run-as-root does not refuse it.
 - **Placement per step.** A list in the invoke step's `placement_profiles` reaches every step. The
   map form routes each list to its own steps: `build` reaches every build step that no

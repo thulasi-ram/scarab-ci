@@ -793,7 +793,9 @@ same, and are the values of Scarab 0.11.2 to 0.15. With `"off"`, BuildKit runs w
 `--oci-worker-no-process-sandbox` in the build step's Pod of 0.11.1: a `RUN` shares buildkitd's
 PID namespace and can list its processes, and the kernel's capability rule keeps it from reading
 their memory, environment and files (see
-[Hardening the nodes that run step Pods](#hardening-the-nodes-that-run-step-pods)).
+[Hardening the nodes that run step Pods](#hardening-the-nodes-that-run-step-pods)). A build step
+that is given `secrets:` fails with `"off"`
+([Secrets in a build step](/scarab-ci/usage/libraries/#secrets-in-a-build-step)).
 
 An org's build library (github.com/scarab-ci/image) from before commit dd717b8 does not read
 `SCARAB_BUILDKIT_PROCESS_SANDBOX` (see [How the build library uses it](#how-the-build-library-uses-it)):

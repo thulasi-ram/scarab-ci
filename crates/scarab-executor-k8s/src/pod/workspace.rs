@@ -249,10 +249,10 @@ pub fn workspace_feed_is_satisfiable(
 /// Whether a sandboxed Step may launch (ADR-0018, amendment of 2026-11-12):
 /// the sandbox is a fixed Pod shape, so a stored spec that also carries an
 /// ADR-0039 grant (`run_as_root`, capabilities, `privileged`) is refused
-/// rather than merged, and so is one that names `secrets:`, which would sit
-/// in the container that runs with seccomp off beside the registry
-/// credential. The compiler refuses both; this covers a spec that reached
-/// the executor another way. Not sandboxed: `Ok`.
+/// rather than merged, and so is one that takes a secret as an environment
+/// variable or holds secrets beside the registry credential. The compiler
+/// refuses these; this covers a spec that reached the executor another way.
+/// Not sandboxed: `Ok`.
 pub fn sandbox_is_launchable(spec: &StepSpec) -> Result<(), String> {
     let Some(sandbox) = &spec.sandbox else {
         return Ok(());
@@ -268,9 +268,17 @@ pub fn sandbox_is_launchable(spec: &StepSpec) -> Result<(), String> {
             sandbox.sandbox.as_str()
         ));
     }
-    if !spec.secrets.is_empty() {
+    if spec.secrets.iter().any(|s| s.env) {
         return Err(format!(
-            "step refused: a step with `security.sandbox: {}` must not name `secrets:`",
+            "step refused: a step with `security.sandbox: {}` reads its secrets only as files, \
+             not with `env: true`",
+            sandbox.sandbox.as_str()
+        ));
+    }
+    if !spec.secrets.is_empty() && spec.registry_auth.is_some() {
+        return Err(format!(
+            "step refused: a step with `security.sandbox: {}` must not name both `secrets:` and \
+             `registry_auth`",
             sandbox.sandbox.as_str()
         ));
     }

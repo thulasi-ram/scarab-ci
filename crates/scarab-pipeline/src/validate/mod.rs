@@ -261,11 +261,23 @@ pub(crate) fn validate_with(
                     step.id
                 ));
             }
-            // A secret would sit in the container that runs with seccomp off
-            // and, with `registry_auth`, holds the registry credential.
-            if !step.secrets.is_empty() {
+            // The sandboxed container runs with seccomp off. A secret there
+            // is a file the library's command hands to a build; it is never
+            // an environment variable, which every process the command
+            // starts would inherit, and never beside the registry
+            // credential. The executor launches such a Step only in a Pod
+            // made for BuildKit's process sandbox.
+            for secret in step.secrets.iter().filter(|s| s.env) {
                 diagnostics.push(format!(
-                    "step `{}`: a step with `security.sandbox` must not set `secrets:`",
+                    "step `{}`: secret `{}` has `env: true`; a step with `security.sandbox` \
+                     reads its secrets only as files",
+                    step.id, secret.name
+                ));
+            }
+            if !step.secrets.is_empty() && step.registry_auth.asks() {
+                diagnostics.push(format!(
+                    "step `{}`: a step with `security.sandbox` must not set both `secrets:` and \
+                     `registry_auth`",
                     step.id
                 ));
             }

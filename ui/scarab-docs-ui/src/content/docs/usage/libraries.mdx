@@ -393,6 +393,47 @@ again each time the step launches, so removing it
 `DELETE` that names no `grant` removes every grant of the source. Trusting needs a step-up;
 removing trust does not.
 
+### Secrets in a build step
+
+For library authors. A step with `security.sandbox` may list `secrets:`, so your own build library
+can pass a private package token to a Dockerfile. Scarab's build library lists none. The step reads
+each secret as a file: `env: true` does not compile there, and neither does `registry_auth` beside
+`secrets:`. In a copy of `build.yaml`, name the secrets on the `build` step:
+
+```yaml
+requires:
+  scarab: ">=0.26.0"
+# …
+  - id: build
+    security: { sandbox: rootless-buildkit }
+    secrets: [NPM_TOKEN]
+```
+
+and in its script, before BuildKit starts, hand the file to BuildKit:
+
+```sh
+file=${SCARAB_SECRETS:-/scarab/secrets}/NPM_TOKEN
+[ ! -f "$file" ] || set -- "$@" --secret "id=npm_token,src=$file"
+```
+
+A Dockerfile then reads it with `RUN --mount=type=secret,id=npm_token`, at `/run/secrets/npm_token`.
+
+- The Pipeline that invokes the library must name an `environment:`, as for any step with
+  `secrets:`. A fork pull request's build runs with no secret, so the file is not there.
+- BuildKit's process sandbox must be on, which is the default. With
+  `scarab.build.processSandbox: "off"`, a build step that is given a secret fails before its Pod is
+  created and is not retried: a `RUN` would share a process namespace with buildkitd, which can read
+  every secret of the step.
+- Scarab makes the Pod for the process sandbox but cannot see how the library starts BuildKit. One
+  that keeps `--oci-worker-no-process-sandbox` runs without it, and the Run page says the library
+  did not confirm it.
+- A Dockerfile can copy a secret it mounts into a layer, or send it elsewhere. Whoever can edit the
+  Dockerfile can read the secrets the library passes to it.
+- BuildKit leaves a secret's value out of its cache key, so a new value does not rerun a cached
+  `RUN`.
+- The build sandbox trust covers these secrets; there is no separate grant. An upgrade that adds
+  `secrets:` to a step shows it in the diff on the review page.
+
 ## Trusting a library with the registry credential
 
 A step with `registry_auth: true` may receive the Run's registry credential: the `REGISTRY_AUTH`

@@ -309,6 +309,28 @@ pub(crate) fn api_refusal(pod: &Pod, err: &kube::Error) -> Option<String> {
         })
 }
 
+/// Why `pod`, the Pod of a step with `spec`, may not be given the step's
+/// secrets (git-bug 3cd6b6d): it is a build step's Pod made without
+/// BuildKit's process sandbox, so a Dockerfile `RUN` shares a PID namespace
+/// with buildkitd, which can read every secret of the step, and only the
+/// kernel's capability rule keeps the `RUN` from reading them through
+/// `/proc`. `None` when the launch resolved no secret, as for a fork pull
+/// request's Run.
+///
+/// Asked of the Pod, not of the server's setting: a re-drive can find a Pod
+/// made under another setting. A Pod made for the sandbox that lost what the
+/// sandbox needs is [`process_sandbox_refusal`]'s to refuse.
+pub(crate) fn secrets_need_process_sandbox(pod: &Pod, spec: &StepSpec) -> Option<String> {
+    (!spec.resolved_secrets.is_empty() && made_without_process_sandbox(pod, spec)).then(|| {
+        "this build step reads secrets, and BuildKit's process sandbox is off: a Dockerfile RUN \
+         would share a process namespace with buildkitd, which can read every secret of the \
+         step. The step was given none. Set the Scarab chart value \
+         `scarab.build.processSandbox: \"on\"` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=on` on the \
+         server), or build without secrets"
+            .to_string()
+    })
+}
+
 /// Whether `pod`, the Pod of a step with `spec`, is a build step's Pod made
 /// without BuildKit's process sandbox: neither the subid annotation nor the
 /// subid volume. Such a Pod was made while the setting was off, or by a

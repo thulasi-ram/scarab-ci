@@ -107,6 +107,14 @@ for _ in $(seq 1 30); do kc get serviceaccount default -n "$tns" >/dev/null 2>&1
 # so the node never pulls it (lib.sh's pull_image and load_image).
 pull_image postgres:16
 load_image postgres:16
+# A second, clean sysfs mount on the node, so it starts Pods with
+# `hostUsers: false` (a_dockerfile_reads_a_mounted_build_secret_and_no_other).
+# kind bind-mounts files over the node's /sys, and the kernel lets a user
+# namespace mount sysfs only when some sysfs mount has nothing over it
+# (deploy/kind/buildkit-sandbox.sh has the measured error). The release still
+# builds with the process sandbox off.
+docker exec "$node" sh -c \
+  'mountpoint -q /run/scarab-sysfs || { mkdir -p /run/scarab-sysfs && mount -t sysfs sysfs /run/scarab-sysfs; }'
 # The plain-HTTP registry the build library case
 # (the_build_library_builds_and_pushes_to_a_local_registry) pushes to, with
 # its `insecure_push` input, and then reads the tag list of, from inside the

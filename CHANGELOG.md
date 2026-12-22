@@ -194,6 +194,17 @@ upgrade:
   plugin only after every server replica runs this version, and uninstall it before you roll back to
   0.25.0 or older, as for one with `host`. See
   [Say which Scarab a plugin needs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#say-which-scarab-a-plugin-needs).
+- **A build library can pass secrets to a Dockerfile.** A library step with `security.sandbox` may
+  list `secrets:`, which the compiler refused, and hand the files to BuildKit for
+  `RUN --mount=type=secret`. They are files only: `env: true`, and `registry_auth` beside
+  `secrets:`, are still refused. A build step that is given a secret fails before its Pod is
+  created when `scarab.build.processSandbox` is `"off"`. A fork pull request's build gets none. No
+  new grant is needed: a source the org already trusts for the build sandbox can add `secrets:` in
+  an upgrade, and the upgrade's diff shows it. Scarab's own build library reads no secret. Set
+  `requires: { scarab: ">=0.26.0" }` in a library that does, and install it only after every server
+  replica runs this version. See
+  [Secrets in a build step](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#secrets-in-a-build-step)
+  (git-bug 3cd6b6d).
 
 ### Enhancement
 

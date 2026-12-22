@@ -10,7 +10,8 @@ use crate::names::{
 };
 use crate::overlay::apply_placement;
 use crate::pod::process_sandbox::{
-    made_without_process_sandbox, process_sandbox_refusal, SandboxCheck,
+    made_without_process_sandbox, process_sandbox_refusal, secrets_need_process_sandbox,
+    SandboxCheck,
 };
 use crate::pod::secrets::{
     forge_token_secret, identity_secret, registry_secret, step_secrets_secret,
@@ -222,6 +223,11 @@ impl K8sExecutor {
     /// the sandbox. One that started is left running and logged: it was made
     /// under the operator's earlier setting, and killing a running build on
     /// an upgrade does more harm.
+    ///
+    /// Last, when this launch resolved secrets for the step, a build step's
+    /// Pod made without the sandbox is deleted, started or not, and the step
+    /// refused ([`secrets_need_process_sandbox`]). The launch that made the
+    /// Pod resolved none, or it would have been refused.
     pub(crate) async fn adopt(
         &self,
         pods: &Api<Pod>,
@@ -251,6 +257,13 @@ impl K8sExecutor {
                  process sandbox (under an earlier scarab.build.processSandbox, or by an \
                  earlier version) and has started; it keeps running as it was made"
             );
+        }
+        // No secret is written for a build step's Pod made without the
+        // sandbox, whoever made it.
+        if let Some(why) = secrets_need_process_sandbox(&pod, spec) {
+            return self
+                .refuse_stored_sandbox_pod(pods, pod, why, step, spec)
+                .await;
         }
         if has_value_ledger_label(&pod) {
             self.ensure_step_secrets(&name, &pod, step, spec).await?;
@@ -501,10 +514,11 @@ enum SandboxPodDeleted {
     Replaced,
 }
 
-/// Delete a step Pod that [`process_sandbox_refusal`] refused (git-bug
-/// dfa1b5f), at once (grace 0: its build container may already run in the
-/// node's user namespace) and only this Pod (its uid as a precondition, so
-/// a Pod created since under the same name is kept).
+/// Delete a step Pod that [`process_sandbox_refusal`] or
+/// [`secrets_need_process_sandbox`] refused (git-bug dfa1b5f), at once
+/// (grace 0: its build container may already run in the node's user
+/// namespace) and only this Pod (its uid as a precondition, so a Pod created
+/// since under the same name is kept).
 async fn delete_refused_sandbox_pod(
     pods: &Api<Pod>,
     name: &str,
@@ -527,20 +541,20 @@ async fn delete_refused_sandbox_pod(
         Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(SandboxPodDeleted::Gone),
         Err(kube::Error::Api(ae)) if ae.code == 409 => Ok(SandboxPodDeleted::Replaced),
         Err(e) => Err(ExecError::Launch(format!(
-            "deleting pod {name}, made for BuildKit's process sandbox and stored without its \
-             fields: {e}"
+            "deleting pod {name}, refused for BuildKit's process sandbox: {e}"
         ))),
     }
 }
 
 impl K8sExecutor {
-    /// Delete `pod`, a stored Pod [`process_sandbox_refusal`] refused with
-    /// `why`, and refuse the step (git-bug dfa1b5f). When another Pod took
-    /// its name since (a concurrent launcher deleted this one and created
-    /// its own), that Pod is read again and adopted ([`Self::adopt`]) like
-    /// any Pod found under the name, instead of refusing the step for a Pod
-    /// that is gone. Should that Pod be refused too, the launch fails to be
-    /// retried, and the retry finds whatever then holds the name.
+    /// Delete `pod`, a stored Pod [`process_sandbox_refusal`] or
+    /// [`secrets_need_process_sandbox`] refused with `why`, and refuse the
+    /// step (git-bug dfa1b5f). When another Pod took its name since (a
+    /// concurrent launcher deleted this one and created its own), that Pod is
+    /// read again and adopted ([`Self::adopt`]) like any Pod found under the
+    /// name, instead of refusing the step for a Pod that is gone. Should that
+    /// Pod lack the sandbox's fields too, the launch fails to be retried, and
+    /// the retry finds whatever then holds the name.
     pub(crate) async fn refuse_stored_sandbox_pod(
         &self,
         pods: &Api<Pod>,

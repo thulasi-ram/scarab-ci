@@ -69,6 +69,8 @@ struct Fake {
     dry_run_arrived: tokio::sync::Notify,
     /// DELETEs: the name and the `DeleteOptions` body.
     deleted: Mutex<Vec<(String, Value)>>,
+    /// Secrets POSTed.
+    secrets: Mutex<Vec<Value>>,
     /// The query strings of the Event LISTs.
     event_lists: Mutex<Vec<String>>,
 }
@@ -203,6 +205,14 @@ async fn create_pod(
     (StatusCode::CREATED, Json(answer))
 }
 
+async fn create_secret(
+    State(fake): State<Arc<Fake>>,
+    Json(secret): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    fake.secrets.lock().unwrap().push(secret.clone());
+    (StatusCode::CREATED, Json(secret))
+}
+
 async fn list_events(
     State(fake): State<Arc<Fake>>,
     RawQuery(query): RawQuery,
@@ -231,6 +241,7 @@ async fn fake_api(fake: Fake) -> (String, Arc<Fake>) {
             get(get_pod).delete(delete_pod),
         )
         .route("/api/v1/namespaces/{ns}/pods", post(create_pod))
+        .route("/api/v1/namespaces/{ns}/secrets", post(create_secret))
         .route("/api/v1/namespaces/{ns}/events", get(list_events))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -389,6 +400,74 @@ async fn the_sandbox_off_sends_the_earlier_pod() {
     assert_eq!(sandbox_env(&posted[0]).as_deref(), Some("false"));
     assert!(fake.dry_runs.lock().unwrap().is_empty());
     assert!(fake.deleted.lock().unwrap().is_empty());
+}
+
+/// [`build_spec`] for a build step that reads the secret `NPM_TOKEN`: as a
+/// launch that resolved it, and as one that was given none (a fork pull
+/// request's Run).
+fn secret_specs() -> (StepSpec, StepSpec) {
+    let mut withheld = build_spec();
+    withheld.secrets = vec![scarab_pipeline::SecretRef::file("NPM_TOKEN")];
+    let mut resolved = withheld.clone();
+    resolved.resolved_secrets =
+        scarab_engine::ResolvedSecrets(vec![("NPM_TOKEN".into(), b"v".to_vec())]);
+    (resolved, withheld)
+}
+
+fn assert_refused_for_secrets(err: &ExecError) {
+    assert!(
+        matches!(err, ExecError::Refused(why) if why.contains("process sandbox is off")),
+        "{err:?}"
+    );
+}
+
+/// With the sandbox off, a build step that reads a secret is refused (not a
+/// launch error the scheduler retries) with no Pod stored. A Run given none
+/// still builds, and a re-drive that then resolves the secret deletes that
+/// Pod instead of writing the secret for it.
+#[tokio::test]
+async fn the_sandbox_off_refuses_a_build_that_reads_secrets() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    let exec = off_executor(&url);
+    let (resolved, withheld) = secret_specs();
+
+    let err = exec.launch(&step(), &resolved).await.expect_err("refused");
+    assert_refused_for_secrets(&err);
+    assert!(fake.posted.lock().unwrap().is_empty());
+
+    exec.launch(&step(), &withheld)
+        .await
+        .expect("launched without the secret");
+    assert_eq!(fake.posted.lock().unwrap().len(), 1);
+
+    let err = exec.launch(&step(), &resolved).await.expect_err("refused");
+    assert_refused_for_secrets(&err);
+    assert_eq!(fake.deleted.lock().unwrap().len(), 1);
+    assert_deletes_at_once(&fake);
+    assert!(fake.secrets.lock().unwrap().is_empty());
+}
+
+/// With the sandbox on, the build step's Pod mounts its secrets and the
+/// launch writes them.
+#[tokio::test]
+async fn the_sandbox_on_gives_a_build_its_secrets() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    let (resolved, _) = secret_specs();
+    executor(&url)
+        .launch(&step(), &resolved)
+        .await
+        .expect("launched");
+    let posted = fake.posted.lock().unwrap();
+    assert!(
+        step_container(&posted[0])["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["mountPath"] == "/scarab/secrets" && m["readOnly"] == json!(true)),
+        "{:#}",
+        posted[0]
+    );
+    assert_eq!(fake.secrets.lock().unwrap().len(), 1);
 }
 
 /// The dry run shows the API server would drop the fields: the step is
