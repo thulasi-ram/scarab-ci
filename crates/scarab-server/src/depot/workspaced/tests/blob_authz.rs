@@ -1007,11 +1007,13 @@ async fn without_postgres_a_cache_is_a_miss_and_a_required_read_is_not() {
 /// here with 4 addresses to a question. A root over 40 hashes nobody stored
 /// costs one question. Ten blobs the Org has only in a pack cost three and are
 /// a hit. One made-up hash beside nine of them is a miss wherever it sorts:
-/// the check asks in address order, from the end.
+/// the check asks in address order, from the end. No permit is held once a
+/// question is answered, so a long walk after it holds up no other restore.
 ///
 /// Mutations killed: one question for any number of hashes (one, not three); a
 /// check that asks about its first chunk only (the last row is a hit); one
-/// that goes on after a gap (more than one question for the 40).
+/// that goes on after a gap (more than one question for the 40); a permit kept
+/// to the end of the check.
 #[tokio::test]
 async fn a_restore_check_asks_in_chunks_and_stops_at_the_first_gap() {
     let Some(h) = marked_harness().await else {
@@ -1056,6 +1058,8 @@ async fn a_restore_check_asks_in_chunks_and_stops_at_the_first_gap() {
     ] {
         save.tree(&root, Some("cache-only")).await;
         let checked = restore_check_in_chunks(&h.state, &save.fence, &root.hash, 4).await;
-        assert_eq!(checked.expect("the check ends"), expected, "{case}");
+        let (hit, asked, free) = checked.expect("the check ends");
+        assert_eq!((hit, asked), expected, "{case}");
+        assert_eq!(free, RESTORE_CHECKS_ASKING, "{case}: permits free");
     }
 }

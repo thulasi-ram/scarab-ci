@@ -10,7 +10,12 @@
 //! Each fenced PUT therefore marks the file with the Run's Org, as an
 //! extended attribute: it costs no inode, it leaves with the file, and it
 //! survives a restart. Several Orgs may store the same bytes, so a file
-//! carries one attribute per Org, up to [`MAX_MARKS`].
+//! carries one attribute per Org, up to [`MAX_MARKS`]. The value is when the
+//! mark was set, and says only which one to drop: when one more Org stores the
+//! file, the oldest goes. The Orgs that share more files than that take turns
+//! to miss. In the kernel's order the same few would miss each time. A random
+//! one would be another Org's on each file, and one file without its mark is
+//! a miss for the whole Cache.
 //!
 //! What must stay true:
 //!
@@ -61,8 +66,8 @@ use crate::depot::workspaced::{
 /// attributes under `user.`.
 const MARK_PREFIX: &str = "user.scarab.";
 
-/// The most marks one file keeps. ext4 has room for about 85 of these names
-/// in its 4 KiB block, and `listxattr` fails past 64 KiB of names on xfs.
+/// The most marks one file keeps. ext4 has room for about 70 of them in its
+/// 4 KiB block, and `listxattr` fails past 64 KiB of names on xfs.
 const MAX_MARKS: usize = 32;
 
 /// How long a Run's Org is remembered, and that Postgres did not answer:
@@ -139,7 +144,7 @@ impl MarkReader {
         let Some(mark) = &self.mark.0 else { return };
         if let Ok(Some(names)) = attribute_names(path, &mut self.buf) {
             if marks_in(names).count() < MAX_MARKS {
-                let _ = sys::set(path, &mark.0);
+                let _ = sys::set(path, &mark.0, &stamp_now());
             }
         }
     }
@@ -218,25 +223,43 @@ pub(super) async fn seed_warm(
     };
 
     let (at, ours, len) = (path.clone(), mark.clone(), bytes.len() as u64);
-    let (before, kept) = tokio::task::spawn_blocking(move || {
+    let before = tokio::task::spawn_blocking(move || {
         let mut buf = vec![0; NAMES_BUF];
-        let names = attribute_names(&at, &mut buf)
-            .map_err(|e| warm_volume_error("list attributes", &at, e))?;
+        let Some(names) = attribute_names(&at, &mut buf)
+            .map_err(|e| warm_volume_error("list attributes", &at, e))?
+        else {
+            return Ok(Before::default());
+        };
+        let accepted = ours.accept(names);
         // A file of another length was cut short by a crash. The mtime call
         // also finds out whether the sweep took the file just now.
-        let kept = names.is_some_and(|names| ours.accept(names))
+        let kept = accepted
             && std::fs::metadata(&at).is_ok_and(|meta| meta.len() == len)
             && filetime::set_file_mtime(&at, filetime::FileTime::now()).is_ok();
-        Ok::<_, WsError>((names.map(<[u8]>::to_vec), kept))
+        let others = if kept {
+            Vec::new()
+        } else {
+            marks_in(names)
+                .map(|name| Mark(CString::new(name).expect("split at NUL")))
+                .filter(|other| ours.0.as_ref() != Some(other))
+                .map(|other| (sys::stamp(&at, &other.0), other))
+                .collect()
+        };
+        Ok::<_, WsError>(Before {
+            here: true,
+            ours: accepted,
+            kept,
+            others,
+        })
     })
     .await
     .map_err(|e| WsError::Backend(format!("reading a warm file's marks: {e}")))??;
-    if kept {
+    if before.kept {
         return Ok(true);
     }
     let already = match fence {
-        None => before.is_some(),
-        Some(_) => before.as_ref().is_some_and(|names| mark.accept(names)),
+        None => before.here,
+        Some(_) => before.ours,
     };
 
     warm_put(state, &format!("{dir}/{hash}"), bytes).await?;
@@ -245,24 +268,48 @@ pub(super) async fn seed_warm(
         let mut left = MAX_MARKS;
         // This Org's mark first: it is the one this PUT promises.
         if let Some(own) = &mark.0 {
-            if let Err(e) = sys::set(&path, &own.0) {
+            if let Err(e) = sys::set(&path, &own.0, &stamp_now()) {
                 mark_not_set(&path, &e);
                 return;
             }
             left -= 1;
         }
-        let before = before.unwrap_or_default();
-        let others = marks_in(&before)
-            .filter(|name| mark.0.as_ref().is_none_or(|own| *name != own.0.as_bytes()));
-        for name in others.take(left) {
-            let name = CString::new(name).expect("split at NUL");
-            if sys::set(&path, &name).is_err() {
+        let mut others = before.others;
+        others.sort_by_key(|(stamp, _)| std::cmp::Reverse(*stamp));
+        for (stamp, other) in others.into_iter().take(left) {
+            if sys::set(&path, &other.0, &stamp.unwrap_or_default()).is_err() {
                 return;
             }
         }
     })
     .await;
     Ok(already)
+}
+
+/// What [`seed_warm`] found at the address before it wrote.
+#[derive(Default)]
+struct Before {
+    here: bool,
+    /// It has the Org's mark.
+    ours: bool,
+    /// It is the Org's, whole and touched: there is nothing to write.
+    kept: bool,
+    /// The other Orgs' marks, each with when it was set.
+    others: Vec<(Option<Stamp>, Mark)>,
+}
+
+/// When a mark was set, as its value: microseconds since 1970, big-endian, so
+/// that the bytes sort by age. A mark without a readable one is `None`, which
+/// sorts as the oldest.
+type Stamp = [u8; 8];
+
+fn stamp_now() -> Stamp {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since.as_micros())
+        .unwrap_or(u64::MAX)
+        .to_be_bytes()
 }
 
 /// The PUT's own mark was not set. Never the PUT's failure. The volume without
@@ -363,12 +410,14 @@ fn attribute_names<'b>(path: &Path, buf: &'b mut [u8]) -> io::Result<Option<&'b 
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sys {
-    //! The two calls std has no wrapper for.
+    //! The calls std has no wrapper for.
 
     use std::ffi::{CStr, CString};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+
+    use super::Stamp;
 
     fn c_path(path: &Path) -> io::Result<CString> {
         Ok(CString::new(path.as_os_str().as_bytes())?)
@@ -387,17 +436,31 @@ mod sys {
         usize::try_from(len).map_err(|_| io::Error::last_os_error())
     }
 
-    /// Set an attribute with an empty value: its name is all it says.
-    pub(super) fn set(path: &Path, name: &CStr) -> io::Result<()> {
-        let path = c_path(path)?;
-        // SAFETY: both strings are NUL-terminated, and an empty value is
-        // never read.
+    /// The value of a mark, unless it is missing or not a [`Stamp`].
+    pub(super) fn stamp(path: &Path, name: &CStr) -> Option<Stamp> {
+        let path = c_path(path).ok()?;
+        let mut stamp = Stamp::default();
+        let to = stamp.as_mut_ptr().cast::<libc::c_void>();
+        // SAFETY: both strings are NUL-terminated, and the kernel writes at
+        // most `stamp.len()` bytes to `to`.
         #[cfg(target_os = "linux")]
-        let done = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), std::ptr::null(), 0, 0) };
+        let len = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), to, stamp.len()) };
         // SAFETY: as above.
         #[cfg(target_os = "macos")]
-        let done =
-            unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), std::ptr::null(), 0, 0, 0) };
+        let len = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), to, stamp.len(), 0, 0) };
+        (usize::try_from(len) == Ok(stamp.len())).then_some(stamp)
+    }
+
+    pub(super) fn set(path: &Path, name: &CStr, stamp: &Stamp) -> io::Result<()> {
+        let path = c_path(path)?;
+        let (from, len) = (stamp.as_ptr().cast::<libc::c_void>(), stamp.len());
+        // SAFETY: both strings are NUL-terminated, and `from` points to `len`
+        // bytes.
+        #[cfg(target_os = "linux")]
+        let done = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), from, len, 0) };
+        // SAFETY: as above.
+        #[cfg(target_os = "macos")]
+        let done = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), from, len, 0, 0) };
         if done == 0 {
             Ok(())
         } else {
@@ -412,11 +475,17 @@ mod sys {
     use std::io;
     use std::path::Path;
 
+    use super::Stamp;
+
+    pub(super) fn stamp(_: &Path, _: &CStr) -> Option<Stamp> {
+        None
+    }
+
     pub(super) fn list(_: &Path, _: &mut [u8]) -> io::Result<usize> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn set(_: &Path, _: &CStr) -> io::Result<()> {
+    pub(super) fn set(_: &Path, _: &CStr, _: &Stamp) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

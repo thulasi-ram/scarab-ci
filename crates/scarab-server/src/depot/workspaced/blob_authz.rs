@@ -530,7 +530,6 @@ pub(super) async fn cache_root_in_scope(state: &WorkspaceState, fence: &Fence, r
             fence,
             mark,
             deadline,
-            asking: None,
             chunk: HAVE_MAX_HASHES,
             #[cfg(test)]
             asked: 0,
@@ -576,8 +575,6 @@ struct RestoreCheck<'a> {
     fence: &'a Fence,
     mark: OrgMark,
     deadline: Instant,
-    /// Held from the first index question to the end of the check.
-    asking: Option<tokio::sync::SemaphorePermit<'a>>,
     /// The most addresses one index question holds.
     chunk: usize,
     /// How many index questions were asked.
@@ -586,26 +583,26 @@ struct RestoreCheck<'a> {
 }
 
 /// Tests only: the check with `chunk` addresses to a question, instead of the
-/// [`HAVE_MAX_HASHES`] that no fixture can afford. The answer, and how many
-/// questions it took.
+/// [`HAVE_MAX_HASHES`] that no fixture can afford. The answer, how many
+/// questions it took, and how many permits were free before the check ended.
 #[cfg(test)]
 pub(super) async fn restore_check_in_chunks(
     state: &WorkspaceState,
     fence: &Fence,
     root: &str,
     chunk: usize,
-) -> Result<(bool, usize), WsError> {
+) -> Result<(bool, usize, usize), WsError> {
     let mut check = RestoreCheck {
         state,
         fence,
         mark: org_mark(state, &fence.run).await,
         deadline: Instant::now() + RESTORE_CHECK_TIMEOUT,
-        asking: None,
         chunk,
         asked: 0,
     };
     let hit = check.all_in_scope(root).await?;
-    Ok((hit, check.asked))
+    let free = state.restore_checks.available_permits();
+    Ok((hit, check.asked, free))
 }
 
 impl RestoreCheck<'_> {
@@ -716,10 +713,11 @@ impl RestoreCheck<'_> {
         };
         let key = fence_key(self.fence);
         for chunk in hashes.chunks(self.chunk) {
-            if self.asking.is_none() {
-                let permit = self.state.restore_checks.acquire().await;
-                self.asking = Some(permit.map_err(|e| WsError::Backend(e.to_string()))?);
-            }
+            // For this question only. Held to the end of the check, a root
+            // over millions of made-up blobs would keep it while it reads the
+            // warm volume, and every other restore would wait for nothing.
+            let permit = self.state.restore_checks.acquire().await;
+            let permit = permit.map_err(|e| WsError::Backend(e.to_string()))?;
             #[cfg(test)]
             {
                 self.asked += 1;
@@ -744,6 +742,7 @@ impl RestoreCheck<'_> {
             )
             .await?;
             tx.commit().await.map_err(failed)?;
+            drop(permit);
             // A second look: another Org's PUT replaces the file, and puts
             // the marks back a moment later.
             let unknown = chunk

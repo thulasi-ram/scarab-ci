@@ -410,12 +410,15 @@ async fn another_orgs_content_answers_like_content_nobody_has() {
 // --- marks ------------------------------------------------------------------
 
 /// A file keeps at most 32 marks, and the last Org to PUT it has one, so an
-/// Org is told of its own content however many others have it.
+/// Org is told of its own content however many others have it. The marks that
+/// go are the oldest, so no Org is the one that always loses its own.
 ///
 /// Mutations killed: no cap (40 names, then a full attribute block and a 500);
-/// the other Orgs' marks put back before the PUT's own, which then has no room.
+/// the other Orgs' marks put back before the PUT's own, which then has no
+/// room; the marks to keep taken in the order the volume lists them; a mark put
+/// back with the time of the PUT that puts it back.
 #[tokio::test]
-async fn a_file_keeps_32_marks_and_the_last_puts_own() {
+async fn a_file_keeps_the_newest_32_marks() {
     let Some(h) = marked_harness().await else {
         return;
     };
@@ -431,6 +434,12 @@ async fn a_file_keeps_32_marks_and_the_last_puts_own() {
         drain.blob(bytes, CACHE_ONLY).await;
         assert!(drain.told_warm(&blob).await, "org-{n} after its PUT");
         assert_eq!(marks_on(&path).len(), (puts + 1).min(32), "PUT {puts}");
+    }
+    // Org 0 stored it first, lost its mark, and stored it again at the end.
+    for n in 0..40 {
+        let drain = Drain::of(&h, &format!("run-{n}"), "build");
+        let newest = n == 0 || n >= 9;
+        assert_eq!(drain.told_warm(&blob).await, newest, "org-{n} at the end");
     }
 }
 

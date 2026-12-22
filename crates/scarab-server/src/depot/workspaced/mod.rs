@@ -177,8 +177,8 @@ use crate::depot::workspaced::warm::{reap_farm_residue, resolve_warm_budget, War
 /// the control plane's browse token for everything.
 const HAVE_MAX_HASHES: usize = 10_000;
 
-/// How many Cache restore checks may ask the pack index at one time, per
-/// replica. The pool has sqlx's default of 10 connections, and `/have` and
+/// How many questions Cache restore checks may ask the pack index at one
+/// time, per replica. The pool has sqlx's default of 10 connections, and `/have` and
 /// the drain records need the others.
 const RESTORE_CHECKS_ASKING: usize = 4;
 
@@ -513,7 +513,7 @@ struct WorkspaceState {
     /// The Orgs of the Runs heard from lately ([`marks`]). Replica-local: a
     /// lost entry costs one read of the Run's row.
     run_orgs: Arc<RunOrgs>,
-    /// The Cache restore checks that may ask the pack index at one time
+    /// One permit per question a Cache restore check asks the pack index
     /// ([`RESTORE_CHECKS_ASKING`]).
     restore_checks: Arc<tokio::sync::Semaphore>,
 }
