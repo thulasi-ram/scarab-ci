@@ -285,6 +285,46 @@ pub struct StepCredentialRefusal {
     pub error: String,
 }
 
+/// Why a registration does not admit an identity's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsRefusal {
+    reason: String,
+    /// The pattern it is about, or the regular expression error that quotes
+    /// it.
+    pattern: Option<String>,
+}
+
+impl SettingsRefusal {
+    /// The refusal without the pattern: it names settings, requests and
+    /// headers, whose names a manifest may write in a few characters only. A
+    /// pattern is any text the Plugin's author wrote, so what everyone who
+    /// can view a Run reads leaves it out.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
+/// A refusal with no pattern to show.
+impl From<String> for SettingsRefusal {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            pattern: None,
+        }
+    }
+}
+
+/// The whole refusal, pattern included: for whoever defines the identity.
+impl std::fmt::Display for SettingsRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)?;
+        match &self.pattern {
+            Some(pattern) => write!(f, ": {pattern}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Why core refuses a name for a Step container's environment variable that
 /// a Plugin binds, or `None` when it may bind it.
 ///
@@ -559,12 +599,19 @@ impl StepCredentialRegistration {
     /// refuses now. One of a setting the identity holds, or of any exchange
     /// header, is an error here too, so the identity is withheld with that
     /// reason instead of failing in the exchange.
-    pub fn check_identity_settings(&self, settings: &Map<String, Value>) -> Result<(), String> {
+    pub fn check_identity_settings(
+        &self,
+        settings: &Map<String, Value>,
+    ) -> Result<(), SettingsRefusal> {
         for (request, rule) in &self.exchange.requests {
             for (header, binding) in &rule.headers {
                 if let ValueBinding::Pattern(p) = binding {
-                    compile_pattern(p).map_err(|e| {
-                        format!("exchange request `{request}` header `{header}`: {e}")
+                    compile_pattern(p).map_err(|e| SettingsRefusal {
+                        reason: format!(
+                            "exchange request `{request}` header `{header}` has a pattern core \
+                             cannot use"
+                        ),
+                        pattern: Some(e),
                     })?;
                 }
             }
@@ -580,7 +627,8 @@ impl StepCredentialRegistration {
                     } else {
                         known.join(", ")
                     }
-                ));
+                )
+                .into());
             }
         }
         let host_setting = self.exchange.host_setting();
@@ -589,12 +637,12 @@ impl StepCredentialRegistration {
                 if rule.optional {
                     continue;
                 }
-                return Err(format!("setting `{name}` is required"));
+                return Err(format!("setting `{name}` is required").into());
             };
             let value = rule.check(name, value)?;
             if host_setting == Some(name) {
                 if let Some(why) = host_label_refusal(value) {
-                    return Err(format!("setting `{name}` {why}"));
+                    return Err(format!("setting `{name}` {why}").into());
                 }
             }
         }

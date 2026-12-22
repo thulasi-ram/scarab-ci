@@ -32,13 +32,17 @@
 //!   cloud answered any request of the exchange with success, which the
 //!   broker records, not the plugin ([`Reason::CloudAnswered`]).
 //! - It publishes an earlier credential or its private key: text with a long
-//!   opaque run is dropped whole. A plugin that breaks a kept credential up
-//!   with spaces still gets it through; it is bounded, visible and under the
-//!   plugin's name.
+//!   opaque run is dropped whole ([`holds_opaque_run`]). A plugin that breaks
+//!   a kept credential up with spaces still gets it through; it is bounded,
+//!   visible and under the plugin's name.
 //! - It misleads, forges another line or hides text: the words are one
 //!   bounded line inside quotation marks, after core's own words and the
 //!   plugin's name, with no quotation mark, backtick, control, bidi or
 //!   zero-width character in it ([`ExchangeFailure::sentence`]).
+//!
+//! No other text of the plugin's leaves this module: an answer core cannot
+//! read or accept is described in core's words and numbers, never quoted
+//! (a JSON error quotes the field or value it stopped at).
 //!
 //! The exchange is a Postgres row rather than a token core signs, because
 //! the plugin's calls may land on any replica, the token signs once (a
@@ -238,7 +242,8 @@ pub(crate) struct ExchangedCredential {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExchangeFailure {
     /// Core's own account, for the server's log and the launch failure. It
-    /// may name the plugin's address inside the cluster.
+    /// may name the plugin's address inside the cluster, and never quotes
+    /// what the plugin answered.
     pub detail: String,
     reason: Reason,
 }
@@ -305,8 +310,8 @@ impl ExchangeFailure {
 const MAX_PLUGIN_WORDS_CHARS: usize = 300;
 const MAX_PLUGIN_WORDS_BYTES: usize = 600;
 
-/// The longest run of `[A-Za-z0-9+=]` a plugin's words may hold. A key or a
-/// token is a longer one; a cloud's error names and resource names are not.
+/// The longest run of characters a plugin's words may hold that could be a
+/// key or a token ([`holds_opaque_run`]).
 const MAX_OPAQUE_RUN_CHARS: usize = 31;
 
 /// A plugin's own reason for giving no credential, cleaned: one line of at
@@ -349,11 +354,28 @@ impl PluginWords {
     }
 }
 
-/// Does `text` hold a run of `[A-Za-z0-9+=]` longer than
-/// [`MAX_OPAQUE_RUN_CHARS`]?
+/// Does `text` hold a run longer than [`MAX_OPAQUE_RUN_CHARS`] that could be
+/// a key or a token? One of `[A-Za-z0-9+=]` is. One of `[A-Za-z0-9+/=_-]`
+/// (base64 and base64url) is when it mixes upper case, lower case and
+/// digits: a path or a hyphenated name is as long, and seldom has all three.
+/// One that does, such as a role's session with both in its name, is dropped
+/// with a credential's.
 fn holds_opaque_run(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '=')))
-        .any(|run| run.len() > MAX_OPAQUE_RUN_CHARS)
+    let long_run = |of: fn(char) -> bool, opaque: fn(&str) -> bool| {
+        text.split(|c| !of(c))
+            .any(|run| run.len() > MAX_OPAQUE_RUN_CHARS && opaque(run))
+    };
+    long_run(
+        |c| c.is_ascii_alphanumeric() || matches!(c, '+' | '='),
+        |_| true,
+    ) || long_run(
+        |c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'),
+        |run| {
+            run.bytes().any(|b| b.is_ascii_uppercase())
+                && run.bytes().any(|b| b.is_ascii_lowercase())
+                && run.bytes().any(|b| b.is_ascii_digit())
+        },
+    )
 }
 
 /// Core's side of an exchange: asks a plugin for a Step's credential.
@@ -512,9 +534,12 @@ impl StepCredentialExchanger {
             });
         }
         serde_json::from_slice(answer.body()).map_err(|e| {
+            // Where the JSON error is and its kind, not its text.
+            tracing::warn!(installation = %installation.id, line = e.line(), column = e.column(),
+                kind = ?e.classify(), "step credential: the plugin's answer could not be read");
             ExchangeFailure::from(format!(
-                "plugin `{}` answered the step credential request with a body that is not \
-                 `{{credential_document, expires_at}}`: {e}",
+                "plugin `{}` answered the step credential request in a form core does not \
+                 expect: not `{{credential_document, expires_at}}`",
                 installation.name
             ))
         })
@@ -541,6 +566,13 @@ fn signed_destination(
     };
     resolve_exchange_destination(registration, &plugin.exchange_base_url, settings)
         .map(|d| Some(d.authority))
+        .map_err(|e| {
+            // It may quote the manifest's pattern, which is the plugin's text.
+            tracing::warn!(installation = %plugin.installation.id, error = ?e,
+                "step credential: the exchange has no destination");
+            "the identity's settings give the exchange no destination the plugin's manifest admits"
+                .to_string()
+        })
 }
 
 /// The document of `answer`, when it is base64 of 1 to

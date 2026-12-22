@@ -655,7 +655,11 @@ fn certificate_env(
         .step_credential()
         .ok_or_else(|| "it registers no step credential".to_string())
         .and_then(|registration| {
-            registration.check_identity_settings(&settings)?;
+            // Without the pattern: the withheld list is read by everyone who
+            // can view the Run, and a pattern is text of the plugin's.
+            registration
+                .check_identity_settings(&settings)
+                .map_err(|e| e.reason().to_string())?;
             let env = registration.resolve_env(identity.name.as_str(), &settings)?;
             Ok((env, registration.reads_through_credential_server()))
         });

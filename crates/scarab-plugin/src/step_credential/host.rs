@@ -14,7 +14,8 @@
 use serde_json::{Map, Value};
 
 use super::{
-    compile_pattern, exchange_pattern_refusal, ExchangeDeclaration, StepCredentialRegistration,
+    compile_pattern, exchange_pattern_refusal, ExchangeDeclaration, SettingsRefusal,
+    StepCredentialRegistration,
 };
 use crate::{is_dns1123_label, PluginError};
 
@@ -167,7 +168,9 @@ impl StepCredentialRegistration {
         let value = settings
             .get(name)
             .ok_or_else(|| refused(format!("setting `{name}` is not set")))?;
-        let value = rule.check(name, value).map_err(refused)?;
+        let value = rule
+            .check(name, value)
+            .map_err(|e| refused(e.to_string()))?;
         if let Some(why) = host_label_refusal(value) {
             return Err(refused(format!("setting `{name}` {why}")));
         }
@@ -219,23 +222,29 @@ impl super::SettingRule {
     /// [`MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS`](super::MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS)
     /// characters that the pattern matches whole. The message names the
     /// setting, never its value.
-    pub(super) fn check<'v>(&self, name: &str, value: &'v Value) -> Result<&'v str, String> {
+    pub(super) fn check<'v>(
+        &self,
+        name: &str,
+        value: &'v Value,
+    ) -> Result<&'v str, SettingsRefusal> {
         let Some(value) = value.as_str() else {
-            return Err(format!("setting `{name}` must be a string"));
+            return Err(format!("setting `{name}` must be a string").into());
         };
         let most = super::MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS;
         if value.chars().count() > most || value.chars().any(char::is_control) {
-            return Err(format!(
-                "setting `{name}` must be one line of at most {most} characters"
-            ));
+            return Err(
+                format!("setting `{name}` must be one line of at most {most} characters").into(),
+            );
         }
-        let pattern =
-            compile_pattern(&self.pattern).map_err(|e| format!("setting `{name}`: {e}"))?;
+        let pattern = compile_pattern(&self.pattern).map_err(|e| SettingsRefusal {
+            reason: format!("setting `{name}` has a pattern core cannot use"),
+            pattern: Some(e),
+        })?;
         if !pattern.is_match(value) {
-            return Err(format!(
-                "setting `{name}` does not match the plugin's pattern `{}`",
-                self.pattern
-            ));
+            return Err(SettingsRefusal {
+                reason: format!("setting `{name}` does not match the plugin's pattern for it"),
+                pattern: Some(format!("`{}`", self.pattern)),
+            });
         }
         Ok(value)
     }
