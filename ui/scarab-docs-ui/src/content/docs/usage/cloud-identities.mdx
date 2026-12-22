@@ -271,12 +271,17 @@ values against those declarations; it does not know what they mean.
 To use one:
 
 1. Install the plugin. Its manifest asks for `provide_step_credentials`; the install review lists
-   each setting, request and variable on its own line.
-2. Bind the plugin's passthrough connection to the cloud's address. It holds no credential. Give
+   each setting, request and variable on its own line, and the host the requests go to when the
+   manifest declares one.
+2. Bind the plugin's passthrough connection to the cloud's address. It holds no credential. When
+   the manifest declares a host such as `sessions.{region}.example.com`, the form is filled in with
+   `https://sessions.{region}.example.com`: bind it as it is, and one installation serves every
+   region ([One installation for every region](#one-installation-for-every-region)). Otherwise give
    an `https://` base URL with no path (`https://sessions.example.com`, not
    `https://sessions.example.com/v1`): the plugin signs each request with the path its exchange
    rule names, and a path prefix in the connection would make the cloud see a different path than
-   the one signed. Scarab refuses an `http://` URL or one with a path.
+   the one signed. Scarab refuses an `http://` URL or one with a path. Binding asks for your
+   passkey.
 3. Create the identity with `"form": "certificate"`, `"plugin"` (the installation's name) and
    `"settings"`, an object of strings. Scarab refuses a key the plugin does not declare, a missing
    required one, and a value that does not match the plugin's pattern for it.
@@ -294,6 +299,33 @@ it), is recorded in the step's value ledger before it is written, so a step that
 reports. A document counts toward the 256 KiB of values a log is redacted with until the next
 replacement, or until the plugin's expiry if that comes first, so a step that runs for hours keeps
 its log.
+
+### One installation for every region
+
+A cloud that has a host per region, such as `sessions.eu-west-1.example.com`, needs no plugin per
+region. The plugin's manifest declares the host with one placeholder, `sessions.{region}.example.com`,
+and the placeholder names an identity setting:
+
+- An org admin approves the host with the manifest (it has its own line in the install review) and
+  binds the connection to it with a passkey. A plugin upgrade that changes the host shows it as a
+  changed line and asks for a passkey, and the connection has to be bound again: until then the
+  broker refuses its requests, and the identity form and Run creation say so.
+- The value is the identity's `region` setting. It must match the pattern the manifest gives the
+  setting, and be one DNS label: `a-z`, `0-9` and `-`, at most 63 characters, no dot. So it cannot
+  name a host outside `.example.com`. Scarab checks it when the identity is saved, at each launch,
+  and again when the broker sends the request.
+- The plugin does not choose the host. The broker takes the setting from the exchange Scarab
+  started, not from the plugin's request.
+
+Scarab knows no region names: a value the pattern admits and the cloud does not have fails when
+the host is looked up, and the launch fails as an infrastructure failure. A suffix where anyone can register a
+name, such as a shared hosting domain, would let a setting pick someone else's host, so read the
+host before you approve it.
+
+To send every identity's requests to one host instead, bind a fixed `https://host[:port]`. The
+placeholder's setting then does not affect where requests go. A cloud whose hosts do not all fit
+one template (another domain for some regions, say) needs a second installation bound to a fixed
+host.
 
 ### The credential server
 
@@ -336,9 +368,9 @@ Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERV
 The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
 infrastructure failure and is retried. A step gets no credential, and the Run page says why, while
 the plugin is not installed, is killed or held by the plugin runtime, was not approved to
-provide step credentials, or the connection its exchange uses is not bound as passthrough; Run
-creation refuses a Run whose step asks for such an identity, with the reason. A
-variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
+provide step credentials, or the connection its exchange uses is not bound as passthrough or was
+bound to a host its manifest no longer declares; Run creation refuses a Run whose step asks for
+such an identity, with the reason. A variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
 another of its identities also sets refuses the launch.
 
 The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
@@ -373,6 +405,7 @@ extensions:
       region: { pattern: "[a-z]{2}-[a-z]+-[0-9]" }
     exchange:
       connection: sessions
+      host: "sessions.{region}.example.com"   # optional
       requests:
         create_session:
           method: POST
@@ -403,8 +436,14 @@ extensions:
   string or a random string (`.*`, `.+` and the like). The broker refuses a request with any
   other header or field, a field twice, a value its binding does not admit, or a query. One
   exchange token takes five calls to the broker (the signing and four requests); later ones are
-  refused. `host`, `content-length` and the other hop headers are set by the
-  broker and may not be declared.
+  refused. The `host`, `content-length` and other hop headers are set by the
+  broker and may not be declared. The broker sends the request over HTTP/1.1.
+- **`exchange.host`** (optional): the host those requests go to, over https, when it differs
+  between identities. Lowercase DNS labels, one of which is `{<setting>}` as a whole label, with
+  at least two literal labels after it; no scheme, port or path. The setting it names is not
+  `optional`, and its pattern does not match a random string. Without `host`, an org admin binds
+  one fixed host. Install a plugin that declares `host` only once every server replica runs a
+  version that knows it: an older one cannot read the manifest.
 - **`env`**: each variable of the step container, bound to `setting: <name>`,
   `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
   `credential_server_token_file` (`/scarab/identity/.server-token`). A plugin never chooses a
@@ -426,7 +465,9 @@ For each step and each refresh:
 
 1. Scarab sends `POST /step-credential` to the plugin's port 8080 with
    `{"exchange_token", "identity": {"id", "name"}, "settings"}`. The token is single use and
-   lasts a minute.
+   lasts a minute. When the manifest declares `exchange.host`, the request also has
+   `"destination"`, the `host` or `host:port` the broker will send this exchange's requests to,
+   whether an org admin bound the declared host or a fixed one. Sign for that host.
 2. The plugin makes a key and sends `POST /_scarab/plugin/v1/step-credential/sign` to the broker,
    with its broker token and `{"exchange_token", "csr"}` (the CSR's DER, base64). Scarab answers
    `{"certificate", "chain", "expires_at"}`. The certificate's subject is Scarab's, never the
@@ -435,7 +476,8 @@ For each step and each refresh:
    `/_scarab/plugin/v1/step-credential/connections/<slot>/<path>` on the broker, with its broker
    token in `x-scarab-broker-token` (its `Authorization` header is the cloud's) and the exchange
    token in `x-scarab-exchange-token`. The broker forwards the request unchanged to the bound
-   address when an exchange rule admits it, returns the response, and journals the call.
+   address, its placeholder filled in from the identity's setting, when an exchange rule admits it,
+   returns the response, and journals the call with the host it went to.
 4. The plugin answers step 1 with `{"credential_document", "expires_at"}`: the document, base64,
    at most 16 KiB, and when it expires (unix seconds, no more than 12 hours ahead).
    The document is a JSON object, and every string in it of 16 bytes or more, keys included,

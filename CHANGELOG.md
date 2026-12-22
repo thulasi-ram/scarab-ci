@@ -100,6 +100,23 @@ upgrade:
   CVE-2026-140097 (vite) and the high-severity advisories Trivy reported in its lockfile.
 - The web UI moves to solid-js 1.9.20, which takes seroval 1.6.12 and fixes CVE-2026-104846.
 
+### Features
+
+- **One installation of a certificate plugin can serve every region of a cloud.** A plugin
+  manifest's step credential exchange can declare the `host` its requests go to, such as
+  `sessions.{region}.example.com`. The placeholder names an identity setting: Scarab fills it in
+  with the identity's own value, which must match the plugin's pattern and be one DNS label, and
+  the plugin does not choose it. An org admin approves the host with the manifest and binds the
+  connection to it with a passkey; the form is filled in, and a fixed `https://host[:port]` still
+  works. The plugin gets the host in `destination`, to sign for it. `GET …/connections` adds
+  `base_url_template`, and an identity's plugin has a new state, `connection_host_changed`, after
+  an upgrade that changes the host until the connection is bound again. The broker journal's
+  `upstream_path` starts with the host on exchange requests, and exchange requests go out over
+  HTTP/1.1. Install a plugin whose manifest declares `host` only after every server replica runs
+  this version, and uninstall it before you roll the server back: an older server cannot read its
+  manifest, so it lists none of that org's plugins and its plugin runtime reads no org's. See
+  [One installation for every region](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#one-installation-for-every-region).
+
 ### Bug Fixes
 
 - A Step whose need's workspace snapshot was deleted mid-Run (by retention) no longer starts
