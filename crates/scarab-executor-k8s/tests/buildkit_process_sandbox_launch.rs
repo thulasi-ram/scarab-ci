@@ -1166,12 +1166,25 @@ async fn a_pod_the_api_server_refuses_for_the_sandbox_fails_the_step() {
 }
 
 /// The server's startup check sends one dry-run create of a build step's
-/// Pod, as a launch makes it with the sandbox, under a generated name; the
-/// API server keeping the fields is `Kept`, and nothing is stored.
+/// Pod, as a launch makes it with the sandbox; the API server keeping the
+/// fields is `Kept`, and nothing is stored. Each Secret volume is named after
+/// the Pod, or the chart's admission policy refuses the Pod and the check
+/// never answers.
 #[tokio::test]
 async fn the_startup_check_dry_runs_a_build_pod() {
     let (url, fake) = fake_api(Fake::default()).await;
     let check = executor(&url)
+        .with_workspace_cas(Arc::new(scarab_workspace_client::WorkspaceClient::new(
+            "http://workspace:9000",
+            "t",
+        )))
+        .with_workspace_service(scarab_executor_k8s::WorkspaceFetch {
+            url: "http://workspace:9000".into(),
+            token_secret: b"key".to_vec(),
+            fetcher_image: "wsfetch:test".into(),
+            helper_resources: Default::default(),
+            cache_home: None,
+        })
         .check_process_sandbox(std::time::Duration::from_secs(10))
         .await;
     assert_eq!(check, ProcessSandboxCheck::Kept);
@@ -1185,11 +1198,18 @@ async fn the_startup_check_dry_runs_a_build_pod() {
         json!("Unmasked")
     );
     assert_eq!(sandbox_env(pod).as_deref(), Some("true"));
-    assert!(pod["metadata"].get("name").is_none(), "{pod:#}");
-    assert_eq!(
-        pod["metadata"]["generateName"],
-        json!("scarab-sandbox-check-")
-    );
+    let name = pod["metadata"]["name"].as_str().expect("a named Pod");
+    assert!(pod["metadata"].get("generateName").is_none(), "{pod:#}");
+    let secrets: Vec<&str> = pod["spec"]["volumes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["secret"]["secretName"].as_str())
+        .collect();
+    assert!(!secrets.is_empty(), "a build step mounts one: {pod:#}");
+    for secret in secrets {
+        assert!(secret.starts_with(&format!("{name}-")), "{secret}");
+    }
     assert!(fake.posted.lock().unwrap().is_empty());
     assert!(fake.stored.lock().unwrap().is_none());
 }

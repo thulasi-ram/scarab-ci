@@ -18,6 +18,12 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- The server's startup check of BuildKit's process sandbox works with the chart's admission policy
+  on, which is the default. The policy refused the Pod the check asks about, so the check logged
+  that it could not tell. Builds were not affected.
+
 ### Dependency
 
 - **The build library is pinned at version 0.4.0**, in the tests and the kind stack. An org gets
