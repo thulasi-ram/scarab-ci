@@ -350,8 +350,9 @@ pub(super) fn probe_marks(warm_dir: &Path) {
             warm_dir = %warm_dir.display(),
             error = ?kept.err(),
             "the warm volume does not keep extended attributes (`user.*`), so the Depot \
-             cannot tell which Org stored a file: every Cache restore is a miss and every \
-             drain uploads its cache directories again. Use a block or local volume \
+             cannot tell which Org stored a file: a Cache restore is a miss unless the Org \
+             also published all of it, and every drain uploads its cache directories \
+             again. Use a block or local volume \
              (ext4, xfs) for workspace.persistence, not NFS"
         );
     }
