@@ -374,14 +374,59 @@ mod tests {
         };
         [
             exec.launch(&step, &busybox()).await.expect_err("step"),
-            exec.launch_service(&step.run, 0, "db", &service)
+            exec.launch_service(&step.run, 0, "db", &service, None)
                 .await
                 .expect_err("service"),
-            exec.launch_debug(&step, "busybox:latest", &Default::default(), None, 60)
+            exec.launch_debug(&step, "busybox:latest", &Default::default(), None, 60, None)
                 .await
                 .err()
                 .expect("debug"),
         ]
+    }
+
+    /// A debug shell's Pod carries the label that opens the node metadata
+    /// service when the operator named the Run's org, and not for another
+    /// org's Run (git-bug dc03e80). The fake API server keeps the Pod's
+    /// labels and refuses the create, so nothing waits for a Pod.
+    #[tokio::test]
+    async fn a_debug_shell_is_labelled_for_a_named_org_only() {
+        use std::sync::{Arc, Mutex};
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let labels = Arc::new(Mutex::new(Vec::new()));
+        let seen = labels.clone();
+        let app = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+            let seen = seen.clone();
+            async move {
+                let pod: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let label = pod["metadata"]["labels"]["scarab.io/node-metadata"].clone();
+                seen.lock().unwrap().push(label);
+                axum::http::StatusCode::FORBIDDEN
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = kube::Config::new(format!("http://{addr}").parse().unwrap());
+        let exec = K8sExecutor::with_client("ci", kube::Client::try_from(config).unwrap())
+            .with_placement(crate::PlacementConfig {
+                node_metadata_orgs: vec!["acme".into()],
+                ..Default::default()
+            });
+        let step = step_with_attempt("run-1", "build", "a1");
+        for org in [Some("acme"), Some("other"), None] {
+            exec.launch_debug(&step, "busybox:1.36", &Default::default(), None, 60, org)
+                .await
+                .err()
+                .expect("the create is refused");
+        }
+        assert_eq!(
+            *labels.lock().unwrap(),
+            [
+                serde_json::json!("allowed"),
+                Default::default(),
+                Default::default()
+            ]
+        );
     }
 
     /// The fake API server's answers to the Pod creates of an overlaid

@@ -60,6 +60,7 @@ fn installation(org: &str, name: &str, id: &str) -> PluginInstallation {
             extensions: Vec::new(),
             ui: Vec::new(),
             links: Default::default(),
+            minimum_scarab_version: None,
         },
         manifest_sha256: "0".repeat(64),
         source: None,
@@ -545,7 +546,7 @@ async fn hold_installation(
 }
 
 /// A bind's read of the installation row under its lock.
-const BIND_LOCK: &str = "%SELECT manifest FROM plugin_installations%FOR UPDATE%";
+const BIND_LOCK: &str = "%manifest%FROM plugin_installations%FOR UPDATE%";
 
 /// Wait until `n` binds wait on the installation row's lock.
 async fn until_binds_blocked(pool: &sqlx::PgPool, n: i64) {

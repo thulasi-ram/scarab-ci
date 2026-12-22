@@ -1,11 +1,11 @@
 //! Inlining `invoke:` steps, naming the libraries they call, and refusing a
 //! library whose `requires:` leaves out this Scarab version.
 
-use super::{
+use crate::compile::limits::MAX_INVOKE_DEPTH;
+use crate::compile::tests::{
     as_library, compile, compile_with, errors, errors_with, installed, library_errors, libs,
     parse_error, raw_libs,
 };
-use crate::compile::limits::MAX_INVOKE_DEPTH;
 use crate::compile::{
     check_installed_library, compile_with_libraries, compile_yaml_with_libs, is_library, Libraries,
 };
@@ -417,6 +417,7 @@ fn invoke_targets_are_refused_with_a_reason() {
         files: libs(&[(".scarab/lib/a.yaml", "steps: [{ id: a, image: busybox }]")]),
         installed: BTreeMap::new(),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     };
     for (target, needle) in [
         (
@@ -639,6 +640,7 @@ fn an_installed_library_out_of_range_is_refused_by_version_before_its_syntax() {
             &newer_library(">=0.0.1, <0.0.2"),
         )]),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     };
     let errs = library_errors(&caller("lib:acme::libs::new"), &libraries);
     assert_eq!(

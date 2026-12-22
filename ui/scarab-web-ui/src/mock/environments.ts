@@ -1,6 +1,8 @@
 // Environments in the mock: the org Environments, their project overlays and
 // privilege grants, and the merge that resolves them.
+import { detailsOf } from "./groups";
 import {
+  type EffectiveDto,
   type EnvironmentProjectDto,
   type GrantDto,
   type OrgEnvironmentDto,
@@ -130,7 +132,7 @@ export const grants: Record<string, Record<string, GrantDto>> = {
 export function effectiveOf(
   b: RulesDto,
   overlay: OverlayDto | undefined,
-): ProjectEnvironmentDto["effective"] {
+): EffectiveDto {
   return {
     approvers: [...new Set([...b.approvers, ...(overlay?.approvers ?? [])])],
     allowed_ref_layers: overlay ? [b.allowed_refs, overlay.allowed_refs] : [b.allowed_refs],
@@ -156,13 +158,15 @@ export function projectEnvironments(project: string): ProjectEnvironmentDto[] {
   return orgEnvironments
     .map((env) => {
       const overlay = overlays[env.name]?.[project];
+      const effective = effectiveOf(env.protection, overlay);
       return {
         name: env.name,
         display_name: env.display_name ?? null,
         eligible: eligible(env, project),
         baseline: env.protection,
         overlay: overlay ?? null,
-        effective: effectiveOf(env.protection, overlay),
+        effective,
+        approver_details: detailsOf(effective.approvers),
         privilege_grant: grants[env.name]?.[project] ?? null,
       };
     })
@@ -205,6 +209,12 @@ export function deleteBlockers(
   };
 }
 
+/** An Environment as its routes answer it. */
+export const servedEnvironment = (env: OrgEnvironmentDto) => ({
+  ...env,
+  approver_details: detailsOf(env.protection.approvers),
+});
+
 /** `GET …/environments/{env}/projects`: who holds an overlay or grant. */
 export function environmentProjects(env: OrgEnvironmentDto): EnvironmentProjectDto[] {
   const names = new Set([
@@ -215,6 +225,7 @@ export function environmentProjects(env: OrgEnvironmentDto): EnvironmentProjectD
     project,
     eligible: eligible(env, project),
     overlay: overlays[env.name]?.[project] ?? null,
+    approver_details: detailsOf(overlays[env.name]?.[project]?.approvers ?? []),
     privilege_grant: grants[env.name]?.[project] ?? null,
   }));
 }

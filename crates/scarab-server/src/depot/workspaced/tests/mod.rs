@@ -572,6 +572,7 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
         step_timeout_secs: 3600,
         unschedulable_grace_secs: 300,
         buildkit_process_sandbox: false,
+        node_metadata: Default::default(),
         driver_stall_cutoff_secs: 60,
         driver_stalled_after_secs: 90,
         log_automata_budget_mib: 128,

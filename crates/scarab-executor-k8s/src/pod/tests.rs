@@ -79,8 +79,10 @@ fn admitted_grants_are_applied_as_exceptions() {
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
+        org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: Default::default(),
         services: vec![],
@@ -816,8 +818,8 @@ fn a_sandboxed_step_gets_the_rootless_buildkit_pod_shape() {
 
 /// A stored sandboxed spec that also carries an ADR-0039 grant is
 /// refused at launch rather than merged into the sandbox's Pod shape,
-/// and so is one that names a secret (git-bug df660b6: it would sit
-/// beside the registry credential).
+/// and so is one that takes a secret as an environment variable or holds
+/// one beside the registry credential (git-bug df660b6).
 #[test]
 fn a_sandbox_with_a_grant_is_refused_at_launch() {
     let mut spec = busybox();
@@ -838,9 +840,21 @@ fn a_sandbox_with_a_grant_is_refused_at_launch() {
     }
     let mut with_secret = spec.clone();
     with_secret.secrets = vec![scarab_pipeline::SecretRef::file("NPM_TOKEN")];
+    assert_eq!(sandbox_is_launchable(&with_secret), Ok(()));
+    let mut beside_registry = with_secret.clone();
+    beside_registry.registry_auth = Some(Default::default());
+    assert!(sandbox_is_launchable(&beside_registry)
+        .unwrap_err()
+        .contains("registry_auth"));
+    beside_registry.secrets.clear();
+    beside_registry.identities = vec!["ecr-push".into()];
+    assert!(sandbox_is_launchable(&beside_registry)
+        .unwrap_err()
+        .contains("registry_auth"));
+    with_secret.secrets = vec![scarab_pipeline::SecretRef::file_and_env("NPM_TOKEN")];
     assert!(sandbox_is_launchable(&with_secret)
         .unwrap_err()
-        .contains("secrets"));
+        .contains("only as files"));
     assert_eq!(sandbox_is_launchable(&busybox()), Ok(()));
 }
 

@@ -19,6 +19,7 @@ fn libraries() -> Libraries {
             InstalledLibrary {
                 content: BUILD.to_string(),
                 source: "github.com/scarab-ci/image//build.yaml@1111111111111111111111111111111111111111".to_string(),
+                cloud_identities: Default::default(),
             },
         )]),
         ..Default::default()
@@ -79,6 +80,7 @@ fn the_repository_pipelines_compile() {
             source:
                 "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111"
                     .to_string(),
+            cloud_identities: Default::default(),
         },
     );
     libraries.files.insert(

@@ -3,6 +3,7 @@
 //! Scarab owns. A shared service's Pod gets the operator's layers through
 //! [`service`].
 
+pub(crate) mod cluster_role;
 mod service;
 
 pub(crate) use service::apply_service_placement;
@@ -12,7 +13,7 @@ use crate::names::{
     CREDENTIAL_SERVER_CONTAINER, RESULTS_EGRESS_CONTAINER, SERVICE_CONTAINER_PREFIX,
     STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
 };
-use crate::placement::{registry_auth_only_applies, PlacementConfig};
+use crate::placement::{LayerRefusal, PlacementConfig};
 use crate::resources::step_container_resources;
 use crate::strategic_merge::{strategic_merge, MergeAt};
 use k8s_openapi::api::core::v1::Pod;
@@ -28,10 +29,16 @@ use scarab_engine::{ExecError, StepSpec};
 /// the Pod's keyed lists (containers, env, volumes, …) merge item by item,
 /// tolerations accumulate, and every other list replaces.
 ///
-/// Returns `Err` if a step names a PlacementProfile absent from the registry; if
-/// a step names a `registry_auth_only` profile without asking for
-/// `registry_auth` (see [`registry_auth_only_applies`], checked before the
-/// profile is merged); or if a layer names or removes a container Scarab added
+/// A step that asks for cloud identities does not get the ServiceAccount of
+/// the baseline or of the default profile
+/// ([`PlacementConfig::step_layers`], git-bug 5eeceea).
+///
+/// The Pod keeps the labels Scarab built it with, and carries the one that
+/// opens the node metadata service only when the operator named the Run's
+/// org ([`PlacementConfig::mark_node_metadata`], git-bug dc03e80).
+///
+/// Returns `Err` if the step names a PlacementProfile it may not have
+/// ([`PlacementConfig::step_layers`]), or if a layer names or removes a container Scarab added
 /// to the Pod other than the step container (the results-egress sidecar, the
 /// workspace containers, service sidecars): those carry Scarab's own wiring.
 /// The step author's `k8s_overlay` is held to more: it may set only the fields
@@ -40,11 +47,11 @@ use scarab_engine::{ExecError, StepSpec};
 /// check the server makes at Run creation), it may not name a volume the Pod
 /// already holds, and it may add to the Pod but not change or remove anything
 /// Scarab, the baseline or a profile set. The operator's layers are not
-/// limited by these rules. An error the overlay causes is marked
-/// [`PlacementError::authored`].
+/// limited by these rules. An error the overlay causes is marked `authored`
+/// ([`PlacementError`]).
 /// Fail-closed, never a silently mis-scheduled or mis-wired Pod. A no-op
-/// (returns the Pod unchanged) when there is no baseline, no profile, no overlay
-/// and no resources, preserving the pre-0055 behavior exactly. `step` names the
+/// (returns the Pod unchanged) when there is no baseline, no profile, no overlay,
+/// no resources and no org the operator named, preserving the pre-0055 behavior exactly. `step` names the
 /// Step in an error.
 pub(crate) fn apply_placement(
     mut pod: Pod,
@@ -65,47 +72,16 @@ pub(crate) fn apply_placement(
         }
     }
 
-    // 2. The layers, in order: baseline → named profiles (in order) → k8s_overlay.
-    // The bool marks the step author's overlay, which is held to
+    // 2. The layers, in order: baseline → profiles → k8s_overlay. The bool
+    // marks the step author's overlay, which is held to
     // `AUTHOR_OVERLAY_FIELDS` and may not change what the layers before it set.
-    let mut layers: Vec<(String, &serde_json::Value, bool)> = Vec::new();
-    if let Some(base) = &placement.baseline {
-        layers.push(("the placement baseline".to_string(), base, false));
-    }
-    // A Step that names no profile gets the operator's `default: true`
-    // profile, if there is one (ADR-0055 §C).
-    let named: Vec<&str> = if spec.placement_profiles.is_empty() {
-        placement
-            .default_profile()
-            .map(|p| p.name.as_str())
-            .into_iter()
-            .collect()
-    } else {
-        spec.placement_profiles.iter().map(String::as_str).collect()
-    };
-    for name in named {
-        // Not the author's fault once Run creation checked the name: the
-        // operator removed the profile after the Run was created, or two
-        // replicas hold different config during a roll, which a retry covers.
-        let profile = placement
-            .profile(name)
-            .ok_or_else(|| placement.unknown_profile(step, name))?;
-        // The Step as the Pipeline file wrote it: no retry changes it.
-        if profile.registry_auth_only
-            && !registry_auth_only_applies(step, name, spec).map_err(PlacementError::authored)?
-        {
-            continue;
-        }
-        if let Some(k8s) = &profile.k8s {
-            layers.push((format!("placement_profile `{name}`"), k8s, false));
-        }
-    }
-    if let Some(o) = &spec.k8s_overlay {
-        layers.push(("the step's k8s_overlay".to_string(), o, true));
-    }
-    layers.retain(|(_, layer, _)| !layer.is_null());
-    if layers.is_empty() {
-        return Ok(pod);
+    let mut layers: Vec<(String, serde_json::Value, bool)> = placement
+        .step_layers(step, spec)?
+        .into_iter()
+        .map(|(source, layer)| (source, layer, false))
+        .collect();
+    if let Some(o) = spec.k8s_overlay.as_ref().filter(|o| !o.is_null()) {
+        layers.push(("the step's k8s_overlay".to_string(), o.clone(), true));
     }
 
     // 3. Merge each layer onto the Pod in turn. k8s_openapi serializes with the
@@ -113,21 +89,31 @@ pub(crate) fn apply_placement(
     // operator writes into a baseline/profile/overlay. Applying the layers one at
     // a time (rather than merging them into one overlay first) lets every check
     // name the layer that tripped it.
-    let mut pod_value = serde_json::to_value(&pod).map_err(|e| format!("pod encode: {e}"))?;
-    let built = ScarabOwned::of(&pod_value);
-    for (source, layer, authored) in &layers {
-        pod = merge_layer(
-            &mut pod_value,
-            &built,
-            source,
-            layer,
-            authored.then_some(&placement.author_overlay),
-        )
-        .map_err(|message| PlacementError {
-            authored: *authored,
-            message,
-        })?;
+    if !layers.is_empty() {
+        let mut pod_value = serde_json::to_value(&pod).map_err(|e| format!("pod encode: {e}"))?;
+        let built = ScarabOwned::of(&pod_value);
+        let built_labels = pod.metadata.labels.clone().unwrap_or_default();
+        for (source, layer, authored) in &layers {
+            pod = merge_layer(
+                &mut pod_value,
+                &built,
+                source,
+                layer,
+                authored.then_some(&placement.author_overlay),
+            )
+            .map_err(|message| PlacementError {
+                authored: *authored,
+                message,
+            })?;
+        }
+        // The chart's policies, the shared services' and the Pod sweep select
+        // a step Pod by the labels Scarab built it with.
+        pod.metadata
+            .labels
+            .get_or_insert_default()
+            .extend(built_labels);
     }
+    placement.mark_node_metadata(&mut pod, spec.org.as_deref());
     Ok(pod)
 }
 
@@ -160,8 +146,9 @@ pub(crate) fn host_network_refusal(pod: &Pod, uses: &[String]) -> Option<String>
 pub(crate) struct PlacementError {
     /// The Step as its author wrote it was refused: its `k8s_overlay` (a
     /// field it may not set, a change to what the layers before it set, or a
-    /// Pod that does not decode once it is merged), or a
-    /// `registry_auth_only` profile named on a Step that may not have it.
+    /// Pod that does not decode once it is merged), or a profile named on a
+    /// Step that may not have it (`registry_auth_only`, or one that sets a
+    /// ServiceAccount beside `identities:`).
     /// The step fails with the reason. Otherwise the operator's config or
     /// Scarab's wiring is at fault (an unknown profile, a profile that
     /// changes Scarab's containers).
@@ -178,6 +165,16 @@ impl From<String> for PlacementError {
     }
 }
 
+impl From<LayerRefusal> for PlacementError {
+    fn from(refusal: LayerRefusal) -> Self {
+        let (authored, message) = match refusal {
+            LayerRefusal::Step(message) => (true, message),
+            LayerRefusal::Config(message) => (false, message),
+        };
+        PlacementError { authored, message }
+    }
+}
+
 impl std::fmt::Display for PlacementError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -185,14 +182,6 @@ impl std::fmt::Display for PlacementError {
 }
 
 impl PlacementError {
-    /// A refusal of the Step as its author wrote it.
-    fn authored(message: String) -> Self {
-        PlacementError {
-            authored: true,
-            message,
-        }
-    }
-
     /// The launch's error: [`ExecError::Refused`] for the author's overlay,
     /// which the scheduler records as the step's `Config` failure with this
     /// reason, [`ExecError::Launch`] for the rest.

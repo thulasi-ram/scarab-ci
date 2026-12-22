@@ -30,7 +30,7 @@ use crate::common::{fresh_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
     ApiTokenStore, Binding, BindingOrigin, OAuthClientMetadataHost, OAuthStore, Principal,
-    PrincipalToken, PrincipalTokenKind, RbacStore, Role, Scope,
+    PrincipalToken, PrincipalTokenKind, Role, Scope,
 };
 use scarab_plugin::{
     InstallationState, PluginInstallation, PluginManifest, PluginStore, RuntimeStatus,
@@ -43,7 +43,9 @@ use scarab_server::plugin::oauth_server::pkce_s256_challenge;
 use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::test_support::StaticFetcher;
 use scarab_server::{router, AppState, LogService};
-use scarab_testkit::{FakeAuthenticator, FakeClock, InMemoryObjectStore, InMemorySessions};
+use scarab_testkit::{
+    FakeAuthenticator, FakeClock, InMemoryObjectStore, InMemorySessions, SeedRoles,
+};
 
 const CLOCK_START_MS: i64 = 1_000_000_000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -150,6 +152,7 @@ fn manifest() -> PluginManifest {
         .unwrap()],
         ui: Vec::new(),
         links: Default::default(),
+        minimum_scarab_version: None,
     }
 }
 
@@ -329,7 +332,7 @@ async fn world() -> Option<World> {
     PluginStore::install(&*pg, &installation(ID, NAME))
         .await
         .unwrap();
-    RbacStore::grant(
+    SeedRoles::grant(
         &*pg,
         &Binding {
             subject: "amy".into(),
@@ -719,6 +722,26 @@ async fn the_endpoint_refuses_before_the_plugin_is_reached() {
         challenge,
         format!("Bearer resource_metadata=\"{metadata}\"")
     );
+    // globex's own endpoint URL for acme's installation: not found, also
+    // when this server cannot read the installation.
+    let audience = canonical_endpoint_url(PUBLIC, "globex", ID, "mcp");
+    let theirs = put_oauth_token(&w.pg, "t-theirs", "globex", &audience).await;
+    sqlx::query(
+        "UPDATE plugin_installations SET manifest = manifest || '{\"later\": 1}' WHERE id = $1",
+    )
+    .bind(ID)
+    .execute(&w.tdb.pool)
+    .await
+    .unwrap();
+    let req = Request::builder()
+        .method("POST")
+        .uri(audience.trim_start_matches(PUBLIC))
+        .header("authorization", format!("Bearer {theirs}"))
+        .header("content-type", "application/json")
+        .body(Body::from(listing("ok")))
+        .unwrap();
+    let (status, body) = read(send(&w.app, req).await).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
     assert!(
         w.plugin_saw().is_empty(),

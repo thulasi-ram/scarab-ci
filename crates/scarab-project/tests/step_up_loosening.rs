@@ -82,8 +82,7 @@ fn a_change_that_expects_nothing_counts_as_a_loosening() {
     .is_empty());
 }
 
-/// Approvers are named as `shown` gives them, in the words and in the
-/// judgement.
+/// Approvers are named as `shown` gives them, and compared by id.
 #[test]
 fn loosenings_name_approvers_as_they_are_shown() {
     let change = EnvironmentGovernanceChange::Baseline {
@@ -92,7 +91,10 @@ fn loosenings_name_approvers_as_they_are_shown() {
         rules: &rules(&["u-1"], &[]),
         expected: Some(&rules(&["u-1", "u-2"], &[])),
     };
-    let handles = |ids: &[String]| ids.iter().map(|id| format!("github:{id}")).collect();
+    let handles = |id: &str| scarab_project::NamedApprover {
+        id: id.to_string(),
+        shown: format!("github:{id}"),
+    };
     assert_eq!(
         whats(change.loosenings_naming_approvers(handles)),
         vec!["removes approver `github:u-2`"]

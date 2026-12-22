@@ -19,6 +19,7 @@ use crate::launch::governance::{
     admission_refusal_message, resolve_governance, run_cache_scope, Admission, AdmissionPorts,
     AdmissionRefusal, AdmittedFacts, RunGovernance,
 };
+use crate::launch::library_permissions;
 use crate::launch::origin::{
     forge_read_retried, origin_sha, repo_page_path, run_id_for, TriggerError,
 };
@@ -257,14 +258,15 @@ pub(crate) async fn installed_libraries(
             .map_err(|e| DbError::Other(format!("library store: {e}")))?,
         None => Default::default(),
     };
-    let plugin_gates = match plugins {
+    let plugins = match plugins {
         Some(p) => plugin::admin::gates_for_compile(p, org).await?,
         None => Default::default(),
     };
     Ok(scarab_pipeline::Libraries {
         files: Default::default(),
         installed,
-        plugin_gates,
+        plugin_gates: plugins.gates,
+        unusable_plugins: plugins.unusable,
     })
 }
 
@@ -392,6 +394,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::Sandbox { messages } => ("sandbox", messages),
         AdmissionRefusal::RegistryCredential { messages } => ("registry_credential", messages),
         AdmissionRefusal::CloudIdentity { messages } => ("cloud_identity", messages),
+        AdmissionRefusal::LibraryPermission { messages } => ("library_permission", messages),
         AdmissionRefusal::ApprovalGate { messages } => ("approval_gate", messages),
         AdmissionRefusal::FileInput { messages } => ("file_input", messages),
         AdmissionRefusal::PluginConnection { messages } => ("plugin_connection", messages),
@@ -515,6 +518,7 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::Sandbox { .. }
         | AdmissionRefusal::RegistryCredential { .. }
         | AdmissionRefusal::CloudIdentity { .. }
+        | AdmissionRefusal::LibraryPermission { .. }
         | AdmissionRefusal::ApprovalGate { .. }
         | AdmissionRefusal::FileInput { .. }
         | AdmissionRefusal::PluginConnection { .. } => Some((
@@ -559,15 +563,35 @@ async fn admit_unrecorded(
         .ok_or_else(|| TriggerError::Pipeline("event carries no repository".into()))?;
     // A library Step's `registry_auth` taken from an input is decided first,
     // so every check below and the stored Run read the decided value.
-    // So is each plugin gate connection taken from an input (ADR 0097 §9).
+    // So is each plugin gate connection taken from an input (ADR 0097 §9),
+    // and whether a library Step asks for a cloud identity (ADR 0099 §1).
     let (decided, registry_auth_off) = registry_auth_ir(ir, params, ports.placement);
     let decided = crate::launch::connections::connections_ir(decided, params);
+    let decided = library_permissions::identity_if_ir(decided, params);
     let ir: &scarab_pipeline::PipelineIr = &decided;
 
     let gov = match admission_before_policies(ports.governance, event, ir, repo).await? {
         Ok(gov) => gov,
         Err(refusal) => return Ok(Admission::Refused(refusal)),
     };
+    // What each library Step gets of the permissions its library lists (ADR
+    // 0099 §6), before the approval gate below: a Step left without an
+    // optional identity does not ask for one.
+    let library = match library_permissions::decide(
+        Some(forge),
+        ports,
+        event,
+        repo,
+        std::borrow::Cow::Borrowed(ir),
+        &gov,
+        guarded_off,
+    )
+    .await?
+    {
+        Ok(decided) => decided,
+        Err(refusal) => return Ok(Admission::Refused(refusal)),
+    };
+    let ir: &scarab_pipeline::PipelineIr = &library.ir;
     // Who starts the Run, as a Principal: the `run.create` Policies read it,
     // and the Run keeps it for the `gate.resolve` Policies. A follow-up
     // names no one of its own to `run.create`, and keeps the starter of the
@@ -660,6 +684,7 @@ async fn admit_unrecorded(
         trusted_only: &tokens.trusted_only,
         sandbox: &sandbox.trusted,
         registry: &registry,
+        library: &library.steps,
         cache_scope: run_cache_scope(forge, event, ir, &gov).await,
         author_overlay: ports.author_overlay.unwrap_or(&shipped_overlay_keys),
         placement: ports.placement,

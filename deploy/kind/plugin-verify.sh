@@ -106,6 +106,19 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# A run that failed left its plugin enabled. Its Pod reads the fake every
+# minute with that run's token, which this run would count as a request without
+# the credential.
+for old in $(curl -sf "$api/v1/orgs/$org/plugins" | python3 -I -c '
+import json, re, sys
+d = json.load(sys.stdin)
+rows = d if isinstance(d, list) else next(v for v in d.values() if isinstance(v, list))
+print("\n".join(r["name"] for r in rows if r["state"] == "enabled" and re.fullmatch(r"argo-\d+", r["name"])))
+'); do
+  step "stopping $old, which an earlier failed run left enabled"
+  curl -sf -X POST "$api/v1/orgs/$org/plugins/$old/kill" -H 'content-type: application/json' -d '{}' >/dev/null \
+    || fail "could not stop $old"
+done
 argo_token="verify-$(date +%s)-$RANDOM"
 step "starting the fake Argo CD"
 kc -n "$ns" delete pod,service,configmap "$fake_name" --ignore-not-found --wait=true >/dev/null

@@ -6,6 +6,7 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_identity::{RbacStore, Role, Scope};
+use scarab_testkit::SeedRoles;
 use sqlx::PgPool;
 
 const REVERT: &str = include_str!("../../../../rollback/0129_revert.sql");

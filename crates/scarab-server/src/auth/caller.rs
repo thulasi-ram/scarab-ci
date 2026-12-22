@@ -151,6 +151,25 @@ impl Caller {
         }
     }
 
+    /// This caller as whoever asks for a role change in `scope`, for the
+    /// store to read their bindings as it writes: what [`Caller::role_in`]
+    /// answers, decided there. `None` when their token does not cover it.
+    pub(crate) fn role_changer(
+        &self,
+        scope: &scarab_identity::Scope,
+    ) -> Option<scarab_identity::RoleChanger> {
+        let ceiling = match &self.grant {
+            None => None,
+            Some(token) if token.covers(scope) => Some(token.role),
+            Some(_) => return None,
+        };
+        Some(scarab_identity::RoleChanger {
+            subject: self.principal.subject.clone(),
+            global: self.principal.roles.iter().copied().max(),
+            ceiling,
+        })
+    }
+
     /// How this caller's writes arrived (ADR-0086 §6): the PrincipalToken
     /// that authenticated it, or `None` for a session.
     pub(crate) fn delegation_trail(&self) -> Option<scarab_engine::DelegationTrail> {

@@ -6,6 +6,16 @@
 // block (the baseline merged with this repository's overlay); the merge is
 // never redone here. The expanded row sets the two layers side by side:
 // what the org baseline sets and what this repository adds on top.
+import {
+  cannotBeMet,
+  headCount,
+  knownApprovers,
+  namesAGroup,
+  peopleCount,
+  resolveEntries,
+  type ApproverDetail,
+  type Entry,
+} from "./approvers";
 import type { RulesLike } from "./environment-overlays";
 import { durationText } from "./org-environments";
 
@@ -22,6 +32,8 @@ export type RepoEnvLike = {
     require_reason: boolean;
     approval_gate?: { required_approvals?: number | null } | null;
   };
+  /** What each of `effective.approvers` stands for, one for one. */
+  approver_details?: readonly ApproverDetail[] | null;
   privilege_grant?: {
     privileged_images: readonly unknown[];
     permit_k8s_overlay: boolean;
@@ -69,24 +81,49 @@ export function waitCell(effective: RepoEnvLike["effective"]): { text: string; t
   };
 }
 
+/** The list `refs`, entries of either layer, with the names the server
+ *  gave. */
+const named = (env: RepoEnvLike, refs: readonly string[]): Entry[] =>
+  resolveEntries(refs, knownApprovers(env.effective.approvers, env.approver_details));
+
+/** How many of the baseline's people must approve, or `null` when every
+ *  entry of it must be met. People alone cannot be asked for more approvals
+ *  than there are of them; a group's entry stands for many. */
+function baselineCount(env: RepoEnvLike): number | null {
+  const base = env.baseline.approvers;
+  const set = env.effective.approval_gate?.required_approvals ?? null;
+  return set === null || base.some(namesAGroup) ? set : Math.min(set, base.length);
+}
+
+/** Why no deploy from this repository can get enough approvals, or `null`:
+ *  the baseline's rule, then the overlay's, whose every entry must be met. */
+const deploysWait = (env: RepoEnvLike): string | null =>
+  cannotBeMet(baselineCount(env), named(env, env.baseline.approvers)) ??
+  cannotBeMet(null, named(env, env.overlay?.approvers ?? []));
+
 /** How many approvals a deploy needs: the baseline's required count (every
  *  baseline approver when it sets none), plus each approver the overlay adds.
- *  An overlay approver who is also a baseline approver counts toward both. */
+ *  An overlay approver who is also a baseline approver counts toward both.
+ *  With a group in the baseline the count can be above the number of entries:
+ *  that many different people must approve. */
 export function approvalsNeeded(env: RepoEnvLike): number {
   const base = env.baseline.approvers;
   const added = [...new Set(env.overlay?.approvers ?? [])];
-  const required = Math.min(env.effective.approval_gate?.required_approvals ?? base.length, base.length);
+  const required = baselineCount(env) ?? base.length;
   const overlap = added.filter((a) => base.includes(a)).length;
   return added.length + Math.max(0, required - overlap);
 }
 
 /** The Approvers cell: `—`, the count, or `1 of 3` when fewer approvals are
- *  needed than there are approvers. */
-export function approversCell(env: RepoEnvLike): string {
-  const total = env.effective.approvers.length;
-  if (total === 0) return "—";
+ *  needed than there are people who can approve. `Nobody` or `Not enough
+ *  people` when no deploy can get its approvals, with why in `problem`. */
+export function approversCell(env: RepoEnvLike): { text: string; problem?: string } {
+  if (env.effective.approvers.length === 0) return { text: "—" };
+  const total = headCount(named(env, env.effective.approvers)).people;
+  const problem = deploysWait(env);
+  if (problem) return { text: total === 0 ? "Nobody" : "Not enough people", problem };
   const needed = approvalsNeeded(env);
-  return needed < total ? `${needed} of ${total}` : String(total);
+  return { text: needed < total ? `${needed} of ${total}` : String(total) };
 }
 
 /** The approvers this repository's overlay adds to the baseline's. */
@@ -215,12 +252,16 @@ export function ruleDiff(env: RepoEnvLike): RuleDiffRow[] {
     if (grant.permit_k8s_overlay) parts.push("raw k8s_overlay allowed");
     privileges = parts.join(", ");
   }
-  const approvers = [...b.approvers, ...added];
+  // A person by handle, a group by name and how many people it has.
+  const names = (refs: readonly string[]) =>
+    named(env, refs)
+      .map((e) => (e.kind === "person" ? e.name : `${e.name} (${peopleCount(e.size)})`))
+      .join(", ") || none;
   return [
     {
       rule: "Approvers",
-      org: b.approvers.length > 0 ? b.approvers.join(", ") : none,
-      now: approvers.length > 0 ? approvers.join(", ") : none,
+      org: names(b.approvers),
+      now: names([...b.approvers, ...added]),
       changed: added.length > 0,
       mono: true,
     },

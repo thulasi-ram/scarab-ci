@@ -59,7 +59,7 @@ use crate::auth::authenticate;
 use crate::auth::caller::Caller;
 use crate::base::error::ApiError;
 use crate::base::people;
-use crate::govern::gate_release::{ApprovalRule, GateReleaseChecks};
+use crate::govern::gate_release::{ApprovalRule, Awaits, GateReleaseChecks};
 use crate::state::AppState;
 
 /// The page size when none is asked for, and the most a page holds.
@@ -566,8 +566,11 @@ fn failure_key(f: &GateFailure) -> ListKey {
 /// with the approvals so far. That takes write in the repository; an
 /// Environment approval gate of an Environment with approvers also takes
 /// being an approver whose approval it still needs. A gate the caller
-/// already approved, or may only reject, is not listed. Paged by a cursor;
-/// `total` counts the whole list.
+/// already approved, or may only reject, is not listed, with one exception:
+/// a gate that has its approvals and was not released, because a forge team
+/// could not be read when they were given, is listed for each of its
+/// approvers until one approves again. Paged by a cursor; `total` counts the
+/// whole list.
 #[utoipa::path(
     get,
     path = "/v1/gates/waiting",
@@ -603,6 +606,7 @@ pub(crate) async fn list_waiting_gates(
         st.db.as_ref(),
         st.environment_governance.as_deref(),
         st.libraries.as_deref(),
+        st.approvers(),
     );
     let mut listed = Vec::new();
     for w in waits {
@@ -679,7 +683,9 @@ pub(crate) async fn list_waiting_gates(
 /// approval, no gate of a Run whose Environment cannot be resolved releases
 /// (the gate is held: a reject on its Run's page is the way out), and the
 /// gate's [`ApprovalRule`] under the Environment's rules resolved now
-/// decides whom it waits on ([`ApprovalRule::waiting_on`]).
+/// decides whom it waits on ([`ApprovalRule::waiting_on`]). One whose
+/// approvals are enough and that nothing releases waits on every approver
+/// ([`Awaits::Again`]), or it would be on nobody's list.
 async fn awaited_approvals(
     st: &AppState,
     releases: &mut GateReleaseChecks<'_>,
@@ -702,21 +708,26 @@ async fn awaited_approvals(
         &st.db.gate_wait_approvers(&w.run, &w.step).await?,
     )
     .await;
-    // Approver lists and approvals compare as ids, as the approve route
-    // compares them.
-    let environment = Ok(match environment {
-        Some(p) => Some(people::canonical_protection(st.identities.as_deref(), &p).await),
-        None => None,
-    });
-    let rule = ApprovalRule::of(approval_gate, &environment);
-    let Some(progress) = rule.waiting_on(&given, &caller.principal.subject) else {
-        return Ok(None);
+    let rule = ApprovalRule::of(approval_gate, Some(environment.as_deref()));
+    let person = &caller.principal.subject;
+    let progress = match rule.waiting_on(&given, person) {
+        None => return Ok(None),
+        // The scheduler releases it when the timer runs out.
+        Some(Awaits::Again(_)) if wait_timer_runs(st, w).await? => return Ok(None),
+        Some(Awaits::Approval(progress) | Awaits::Again(progress)) => progress,
     };
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     Ok(Some(GateApprovalsDto {
         given: count(progress.counted),
         needed: count(progress.needed),
     }))
+}
+
+/// Whether `w`'s approvals met the Environment's rules when one was given, so
+/// that its wait timer releases it.
+async fn wait_timer_runs(st: &AppState, w: &GateWait) -> Result<bool, ApiError> {
+    let events = st.db.events(&w.run).await?;
+    Ok(scarab_engine::environment_approval_met(&events, &w.step).is_some())
 }
 
 /// The gates a person rejected and the gates that expired in the Runs the

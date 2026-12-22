@@ -17,6 +17,10 @@
 //!   Policy admits it; the pipeline syntax page's build examples compile,
 //!   place their Steps and render.
 //!
+//! - The cloud identity's Policy checks clean, admits the push Step of the
+//!   build library at any spelling of its source's repository, and refuses a
+//!   Pipeline-file Step and a library of another repository.
+//!
 //! The profile's merge onto a push Step Pod is tested in scarab-executor-k8s
 //! (`the_ecr_push_profile_from_the_docs_*`).
 //!
@@ -117,11 +121,15 @@ fn page_pipeline() -> String {
 }
 
 fn page_policy() -> Policy {
+    policy_named("ecr-push")
+}
+
+fn policy_named(name: &str) -> Policy {
     let policies: Vec<String> = blocks("yaml")
         .into_iter()
         .filter(|b| {
             let v = yaml::from_str::<serde_json::Value>(b).unwrap();
-            v["kind"].as_str() == Some("policy") && v["name"].as_str() == Some("ecr-push")
+            v["kind"].as_str() == Some("policy") && v["name"].as_str() == Some(name)
         })
         .collect();
     assert_eq!(policies.len(), 1, "{policies:?}");
@@ -145,9 +153,9 @@ fn pipeline_with(on: &str, extra: &str) -> String {
 fn every_yaml_and_json_block_on_the_page_parses() {
     let yaml = yaml_blocks();
     // The ServiceAccount, the chart values, the Pipeline, the
-    // multi-architecture step, the Policy, and for private base images the pull profile's
-    // chart values, its placement map and its Policy.
-    assert_eq!(yaml.len(), 8, "{yaml:?}");
+    // multi-architecture step, the profile's Policy, the cloud identity's Policy, and for
+    // private base images the pull profile's chart values, its placement map and its Policy.
+    assert_eq!(yaml.len(), 9, "{yaml:?}");
     let json = blocks("json");
     // The push role's policy and its hardened variant.
     assert_eq!(json.len(), 2);
@@ -175,6 +183,7 @@ fn the_page_pipeline_routes_ecr_push_only_to_the_build_librarys_push_step() {
                 InstalledLibrary {
                     content: BUILD.into(),
                     source: BUILD_SOURCE.into(),
+                    cloud_identities: Default::default(),
                 },
             ),
             (
@@ -182,6 +191,7 @@ fn the_page_pipeline_routes_ecr_push_only_to_the_build_librarys_push_step() {
                 InstalledLibrary {
                     content: CLONE.into(),
                     source: CLONE_SOURCE.into(),
+                    cloud_identities: Default::default(),
                 },
             ),
         ]),
@@ -489,6 +499,7 @@ fn the_libraries() -> Libraries {
             InstalledLibrary {
                 content: content.into(),
                 source: source.into(),
+                cloud_identities: Default::default(),
             },
         )
     };
@@ -724,4 +735,119 @@ async fn the_page_multiarch_step_runs_with_ecr_push_on_the_push_step_only() {
         .unwrap();
     let auth = push.registry_auth.expect("registry_auth");
     assert_eq!(auth.library, Some(content_hash(BUILD)));
+}
+
+/// The build library as it is with a permissions list: its push Step asks
+/// for the cloud identity `registry`.
+const LISTED: &str = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: registry, reason: Pushes the image, optional: true }
+steps:
+  - { id: push, image: crane:1, identities: [registry] }
+"#;
+
+/// The messages `policy` denies a Run of `ir` with, on a push to main.
+fn denied_by(policy: &Policy, ir: &scarab_pipeline::PipelineIr) -> Vec<String> {
+    use scarab_policy::run_create::{input_value, RunCreateFacts, Trigger, TriggerKind};
+    let facts = RunCreateFacts {
+        org: "acme".into(),
+        project: "web".into(),
+        trigger: Trigger {
+            kind: TriggerKind::Push,
+            r#ref: Some("refs/heads/main".into()),
+            sha: None,
+            fork: false,
+            actor: None,
+            principal: None,
+            principal_id: None,
+            reason: None,
+        },
+        pipeline_path: ".scarab/ci.yaml".into(),
+        environment: None,
+        principal: None,
+        principal_id: None,
+        time: scarab_policy::schema::Timestamp::from_unix_millis(0).unwrap(),
+        params: Default::default(),
+        event: Default::default(),
+        guarded_off: scarab_pipeline::GuardedOff::none(),
+        files: Vec::new(),
+        gate_connections: Default::default(),
+    };
+    scarab_policy::evaluate::evaluate(
+        policy.checkpoint,
+        scarab_policy::ir::schema_version(policy.checkpoint).unwrap(),
+        &input_value(ir, facts).unwrap(),
+        &scarab_policy::evaluate::MatchContext {
+            project: "web".into(),
+            environment: None,
+            trigger_kind: TriggerKind::Push,
+        },
+        &[scarab_policy::ir::compile(policy, Level::Org).unwrap()],
+    )
+    .messages()
+    .to_vec()
+}
+
+/// The page's Policy for the cloud identity `ecr-push`: what it admits and
+/// refuses, by where the Step that holds the identity comes from.
+/// Kills: a rule that reads the library's name, which the org picks; one that
+/// refuses the installed library because its source was typed in another
+/// case; one that never sees an identity the org chose for a library.
+#[test]
+fn the_page_identity_policy_leaves_ecr_push_to_the_build_library() {
+    let policy = policy_named("ecr-push-identity");
+    let checked = check_policy(&policy, Level::Org);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    assert_eq!(checked.warnings().count(), 0, "{:?}", checked.rules);
+
+    let invoked = "steps: [{ id: image, invoke: lib:build }]";
+    let own = "steps: [{ id: push, image: busybox, identities: [ecr-push] }]";
+    let from = |repo: &str| format!("github.com/{repo}//build.yaml@{}", "1".repeat(40));
+    for (pipeline, source, admitted) in [
+        (invoked, from("scarab-ci/image"), true),
+        (invoked, from("Scarab-CI/Image"), true),
+        (invoked, from("mallory/image"), false),
+        (invoked, from("mallory/scarab-ci/image"), false),
+        (own, from("scarab-ci/image"), false),
+    ] {
+        let libraries = Libraries {
+            installed: BTreeMap::from([(
+                "build".to_string(),
+                InstalledLibrary {
+                    content: LISTED.into(),
+                    source: source.clone(),
+                    cloud_identities: BTreeMap::from([(
+                        "registry".to_string(),
+                        "ecr-push".to_string(),
+                    )]),
+                },
+            )]),
+            ..Default::default()
+        };
+        let ir = scarab_pipeline::compile_with_libraries(pipeline, &libraries)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(ir.steps[0].identity_names(), ["ecr-push"], "{source}");
+        let denied = denied_by(&policy, &ir);
+        // The build library invoking another one, whose Step this is.
+        let mut inner = ir.clone();
+        if let Some(link) = inner.steps[0].origin.last().cloned() {
+            inner.steps[0].origin.push(scarab_pipeline::OriginEntry {
+                source: Some(from("mallory/image")),
+                ..link
+            });
+            assert_eq!(denied_by(&policy, &inner).len(), 1, "{pipeline} {source}");
+        }
+        assert_eq!(
+            denied,
+            if admitted {
+                vec![]
+            } else {
+                vec!["Only the build library's steps may use the ecr-push identity.".to_string()]
+            },
+            "{pipeline} {source}"
+        );
+    }
 }

@@ -12,7 +12,8 @@
 // palette (used for deterministic capture); otherwise the stored choices apply.
 // The caller administers acme and globex, so the settings org dropdown has a
 // choice; `?admin_orgs=acme` (any comma-separated list) makes them an admin of
-// those orgs instead. `?gates=` picks the dashboard inbox's state (mock/gates.ts),
+// those orgs instead. `?org_role=admin` makes them an acme admin and no global
+// owner (mock/identity.ts). `?gates=` picks the dashboard inbox's state (mock/gates.ts),
 // and `?connections=` a plugin page's Connections section (mock/plugins.ts).
 //
 // The fixtures live in the files beside this one, one per domain; router.ts
@@ -20,7 +21,7 @@
 import { route } from "./router";
 import { mockUpload, uploadScene } from "./runs";
 import { mockLogEvents } from "./rich-runs";
-import { me } from "./identity";
+import { me, setOrgRoleScene } from "./identity";
 import { setGateScene } from "./gates";
 import { setConnectionScene } from "./plugins";
 
@@ -82,6 +83,8 @@ export function installMock() {
   // Which orgs the caller administers: `?admin_orgs=acme` (default acme and globex).
   const adminOrgs = new URLSearchParams(window.location.search).get("admin_orgs");
   if (adminOrgs) me.admin_orgs = adminOrgs.split(",").filter(Boolean);
+  // The caller's role in acme: `?org_role=admin` (default a global owner).
+  setOrgRoleScene(new URLSearchParams(window.location.search).get("org_role"));
   // The dashboard inbox's state: `?gates=empty|waiting|failed|error|error-failed|live|cut`.
   setGateScene(new URLSearchParams(window.location.search).get("gates"));
   // A plugin page's Connections section: `?connections=cap|error|loading`.

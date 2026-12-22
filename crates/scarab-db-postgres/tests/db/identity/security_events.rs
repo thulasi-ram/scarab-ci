@@ -5,9 +5,10 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
-    security_event_kind as kind, Binding, BindingOrigin, OrgSecurityEventLog, RbacStore, Role,
-    Scope, SecurityEvent, SecurityEventFilter,
+    security_event_kind as kind, Binding, BindingOrigin, OrgSecurityEventLog, Role, Scope,
+    SecurityEvent, SecurityEventFilter,
 };
+use scarab_testkit::SeedRoles;
 
 fn event(id: &str, org: Option<&str>, kind: &str, subject: &str) -> SecurityEvent {
     SecurityEvent {

@@ -39,7 +39,7 @@ async fn secret_injecting_executor_forwards_launch_service_to_inner() {
 
     // Must NOT return the default-impl reject error — it must forward.
     let handle = decorator
-        .launch_service(&run, 0, "db", &spec)
+        .launch_service(&run, 0, "db", &spec, None)
         .await
         .expect("launch_service must forward to inner, not hit the reject default");
 

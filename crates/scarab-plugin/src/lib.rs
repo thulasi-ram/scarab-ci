@@ -32,6 +32,7 @@ mod delegation;
 mod extension;
 mod frame;
 mod link;
+mod readable;
 mod step_credential;
 mod storage;
 mod store;
@@ -73,6 +74,11 @@ pub use link::{
     LinkKey, LinkSlot, LinkSlotState, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS, MAX_LINK_SLOTS,
 };
 
+pub use readable::{
+    stated_minimum_version, Installations, ManifestUnreadable, StoredInstallation,
+    UnreadableInstallation, SCARAB_VERSION,
+};
+
 pub use step_credential::{
     match_exchange_request, step_env_name_refusal, EnvBinding, ExchangeBindings,
     ExchangeDeclaration, ExchangeDestinationRefusal, ExchangeMatch, ExchangeRefusal,
@@ -89,8 +95,8 @@ pub use storage::{
 };
 
 pub use store::{
-    PluginInstallationVersion, PluginStore, PluginStoreError, PluginUninstall, PluginUpgrade,
-    PluginUpgraded, UpgradeBase, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
+    BoundCredential, PluginInstallationVersion, PluginStore, PluginStoreError, PluginUninstall,
+    PluginUpgrade, PluginUpgraded, UpgradeBase, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
 pub use ui::{
@@ -391,6 +397,13 @@ pub struct PluginManifest {
     /// before link slots existed does not change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, LinkSlot>,
+    /// The oldest Scarab that runs the plugin, `X.Y.Z`. A server below it
+    /// refuses the manifest by version, before it reads the rest
+    /// ([`PluginManifest::from_json`]). Absent from a manifest that names
+    /// none, so the SHA-256 of a manifest approved before this field existed
+    /// does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_scarab_version: Option<String>,
 }
 
 impl PluginManifest {
@@ -467,6 +480,11 @@ impl PluginManifest {
                  lowercase letters, digits or `-`)",
                 self.plugin
             ));
+        }
+        if let Some(minimum) = &self.minimum_scarab_version {
+            if let Err(e) = readable::check_minimum_version(Some(&self.plugin), minimum) {
+                return invalid(e.to_string());
+            }
         }
         if let Some(image) = &self.image {
             if !is_image_repository(image) {
@@ -1281,6 +1299,7 @@ mod tests {
             extensions: Vec::new(),
             ui: Vec::new(),
             links: Default::default(),
+            minimum_scarab_version: None,
         }
     }
 

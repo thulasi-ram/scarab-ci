@@ -26,15 +26,16 @@ import { A, useSearchParams } from "@solidjs/router";
 import { grantRole, listMembers, listVisitors, type OrgVisitor } from "../api/client";
 import { absTime, relTime } from "../fmt";
 import {
+  grantableRoles,
   memberHref,
   orgMemberRows,
-  ORG_ROLES,
   repoCountLabel,
   hasForgeAccounts,
   withoutForgeAccount,
   type MemberRow,
   type SuggestedPerson,
 } from "../identities";
+import { me } from "../session";
 import Icon from "./Icon";
 import Chips from "./Chips";
 import BusyButton, { useAction } from "./BusyButton";
@@ -66,6 +67,8 @@ export default function Members(props: { org: string }) {
   const available = () => !members.loading && !members.error && members() !== null;
   const roleless = (r: MemberRow) => !r.orgRole && r.repos.length === 0;
   const suggested = (): SuggestedPerson[] => visitorRows();
+  const mine = () =>
+    grantableRoles([...(me()?.roles ?? []), allRows().find((r) => r.id === me()?.id)?.orgRole]);
   // Nothing, not 0, until the list has loaded.
   const memberCount = () => (members.loading && !members() ? "" : allRows().length);
   const visitorCount = () =>
@@ -261,6 +264,7 @@ export default function Members(props: { org: string }) {
             org={props.org}
             person={g === true ? undefined : (g as Person)}
             suggested={suggested()}
+            roles={mine()}
             onClose={() => setGranting(null)}
             onGranted={(subject, role) => {
               setGranting(null);
@@ -282,6 +286,8 @@ export function GrantRoleDialog(props: {
   person?: { id: string; handle: string };
   /** People the picker offers first: the org's signed-in people with no role. */
   suggested?: SuggestedPerson[];
+  /** The roles offered: the ones the viewer may grant. */
+  roles: string[];
   onClose: () => void;
   onGranted: (subject: string, role: string) => void;
 }) {
@@ -352,7 +358,7 @@ export function GrantRoleDialog(props: {
       </Field>
       <Field label="Role" help={`Held on all of ${props.org}. A grant to someone with an org role replaces it.`}>
         <Select value={role()} onValue={setRole}>
-          <For each={ORG_ROLES}>{(r) => <option value={r}>{r}</option>}</For>
+          <For each={props.roles}>{(r) => <option value={r}>{r}</option>}</For>
         </Select>
       </Field>
     </Modal>

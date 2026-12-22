@@ -23,6 +23,7 @@ use axum::routing::MethodRouter;
 use axum::Router;
 
 use crate::api::cloud_identities as ci;
+use crate::api::groups::member_groups as groups;
 use crate::api::libraries as lib;
 use crate::api::org_environments as oe;
 use crate::api::policies as pol;
@@ -419,12 +420,60 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/orgs/{org}/security/fork-run-approval",
             &ops::SETTINGS_READ,
-            crate::api::fork_run_approval::get_fork_run_approval,
+            crate::api::runs::fork_run_approval::get_fork_run_approval,
         )
         .put(
             "/v1/orgs/{org}/security/fork-run-approval",
             &ops::FORK_RUN_APPROVAL_PUT,
-            crate::api::fork_run_approval::put_fork_run_approval,
+            crate::api::runs::fork_run_approval::put_fork_run_approval,
+        )
+        // An org's member groups (ADR-0098): members read them, admins
+        // change them.
+        .get(
+            "/v1/orgs/{org}/groups",
+            &ops::SETTINGS_READ,
+            groups::list_groups,
+        )
+        .post(
+            "/v1/orgs/{org}/groups",
+            &ops::MEMBER_GROUP_CREATE,
+            groups::create_group,
+        )
+        .put(
+            "/v1/orgs/{org}/groups/{id}",
+            &ops::MEMBER_GROUP_RENAME,
+            groups::rename_group,
+        )
+        .delete(
+            "/v1/orgs/{org}/groups/{id}",
+            &ops::MEMBER_GROUP_DELETE,
+            groups::delete_group,
+        )
+        .post(
+            "/v1/orgs/{org}/groups/{id}/members",
+            &ops::MEMBER_GROUP_MEMBER_ADD,
+            groups::add_group_members,
+        )
+        .delete(
+            "/v1/orgs/{org}/groups/{id}/members/{principal}",
+            &ops::MEMBER_GROUP_MEMBER_REMOVE,
+            groups::remove_group_member,
+        )
+        // The forge teams approvers may name.
+        .get(
+            "/v1/orgs/{org}/forge-teams",
+            &ops::SETTINGS_READ,
+            crate::api::groups::forge_groups::list_forge_teams,
+        )
+        .get(
+            "/v1/orgs/{org}/forge-groups",
+            &ops::SETTINGS_READ,
+            crate::api::groups::forge_groups::list_forge_groups,
+        )
+        .post(
+            "/v1/orgs/{org}/forge-groups",
+            &ops::FORGE_GROUP_ADD,
+            crate::api::groups::forge_groups::add_forge_group,
         )
         // Diagnoses and their Repairs (git-bug 38f1443): org admins read
         // them, and repair one with a passkey each time.
@@ -986,6 +1035,17 @@ fn route_list(routes: Routes) -> Routes {
             &ops::LIBRARY_UNTRUST,
             lib::untrust_library_source,
         )
+        .put(
+            "/v1/orgs/{org}/library-cloud-identities",
+            &ops::LIBRARY_IDENTITY_CHOOSE,
+            lib::choose_library_identity,
+        )
+        .strict_body::<lib::ChooseLibraryIdentityRequest>()
+        .delete(
+            "/v1/orgs/{org}/library-cloud-identities",
+            &ops::LIBRARY_IDENTITY_CLEAR,
+            lib::clear_library_identity,
+        )
         .post(
             "/v1/orgs/{org}/plugin-fetch",
             &ops::PLUGIN_FETCH,
@@ -1428,6 +1488,7 @@ impl BodyRules for crate::api::auth::tokens::MintTokenRequest {}
 impl BodyRules for crate::api::auth::rbac::BindingRequest {}
 impl BodyRules for crate::api::auth::rbac::ImportBindingsRequest {}
 impl BodyRules for lib::TrustSourceRequest {}
+impl BodyRules for lib::ChooseLibraryIdentityRequest {}
 impl BodyRules for crate::api::plugin::admin::InstallPluginRequest {}
 impl BodyRules for crate::api::plugin::admin::PutPluginConnectionRequest {}
 impl BodyRules for crate::api::forge::connections::CreateConnectionRequest {}

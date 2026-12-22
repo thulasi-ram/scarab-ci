@@ -141,7 +141,7 @@ pub(crate) async fn debug_pod_step(
         .ok_or(ApiError::NotFound)?
         .clone();
     let step = StepId(step);
-    let (sr, image, resources, snapshot) = debug_pod_plan(st.db.as_ref(), &run, &step).await?;
+    let (sr, image, resources, snapshot, org) = debug_pod_plan(st.db.as_ref(), &run, &step).await?;
     // ADR-0076 §6: a debug Pod runs the Step's image, so a Step inlined from
     // a yanked library version gets none, as a launch would not.
     match crate::govern::libraries::stored_step_yank_refusal(
@@ -169,7 +169,14 @@ pub(crate) async fn debug_pod_step(
                 ))
                 .await;
             match launcher
-                .launch_debug(&sr, &image, &resources, snapshot.as_deref(), 3600)
+                .launch_debug(
+                    &sr,
+                    &image,
+                    &resources,
+                    snapshot.as_deref(),
+                    3600,
+                    org.as_deref(),
+                )
                 .await
             {
                 Ok(dp) => {
@@ -210,6 +217,7 @@ async fn debug_pod_plan(
         String,
         scarab_pipeline::Resources,
         Option<String>,
+        Option<String>,
     ),
     ApiError,
 > {
@@ -229,7 +237,7 @@ async fn debug_pod_plan(
             ApiError::BadRequest(format!("the step's image does not render: {reason}"))
         })?;
     let snapshot = db.step_output(run, step).await?;
-    Ok((sr, spec.image, spec.resources, snapshot))
+    Ok((sr, spec.image, spec.resources, snapshot, spec.org))
 }
 
 /// The subprotocol the debug shell's WebSocket speaks. The server selects it,
@@ -268,7 +276,7 @@ mod debug_pod_tests {
         db.create_step_run(&run, &step, Some(&spec), &[], Timestamp(0))
             .await
             .unwrap();
-        let Ok((_, image, _, _)) = debug_pod_plan(&db, &run, &step).await else {
+        let Ok((_, image, _, _, _)) = debug_pod_plan(&db, &run, &step).await else {
             panic!("the debug Pod plan failed");
         };
         assert_eq!(image, "busybox:1.36-linux");
@@ -287,7 +295,7 @@ mod debug_pod_tests {
         match debug_pod_plan(&db, &run, &bad).await {
             Err(ApiError::BadRequest(m)) => assert!(m.contains("does not render"), "{m}"),
             Err(_) => panic!("expected a bad request"),
-            Ok((_, image, _, _)) => panic!("expected a refusal, got image {image}"),
+            Ok((_, image, _, _, _)) => panic!("expected a refusal, got image {image}"),
         }
     }
 }

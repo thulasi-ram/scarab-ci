@@ -17,6 +17,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
+use crate::base::people::ApproverDto;
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
@@ -334,9 +335,11 @@ async fn changed_environment(
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PutEnvironmentProtectionRequest {
-    /// Principal handles or ids: each must name an
-    /// existing Principal; a merged one is stored as the Principal it now is.
-    /// All must approve.
+    /// Principal handles or ids, and ids of member groups. A person must be
+    /// an existing Principal; a merged one is stored as the Principal it now
+    /// is. A group must be one of this org. Every entry must be met, a group
+    /// by any one of its members, unless `required_approvals` says how many
+    /// people must approve.
     #[serde(default)]
     pub approvers: Vec<String>,
     /// Ref globs (`refs/heads/main`, `refs/tags/*`); empty = any ref.
@@ -366,8 +369,8 @@ pub struct PutApprovalGateRules {
     /// waits until approved or rejected.
     #[serde(default)]
     pub added_gate_expiry_s: Option<u32>,
-    /// How many of `approvers` must approve, 1 to their number; omitted =
-    /// every one.
+    /// How many of `approvers` must approve, 1 to their number, or more when
+    /// one of them is a group; omitted = every one.
     #[serde(default)]
     pub required_approvals: Option<u32>,
     /// Seconds an approval stays good for at launch; omitted = 86400.
@@ -440,6 +443,10 @@ pub struct EnvironmentProjectDto {
     /// Whether the Environment's eligibility admits it now.
     pub eligible: bool,
     pub overlay: Option<EnvironmentProjectOverlayDto>,
+    /// The overlay's `approvers`, one for one: whether each is a person or a
+    /// group, its name, and how many people it stands for. Empty with no
+    /// overlay.
+    pub approver_details: Vec<ApproverDto>,
     pub privilege_grant: Option<EnvironmentProjectPrivilegeGrantDto>,
     /// The privilege grant's entity tag, for `If-Match` on its PUT; absent
     /// when there is no grant.
@@ -452,9 +459,21 @@ impl From<&EnvironmentProjectRecord> for EnvironmentProjectDto {
             project: r.project.clone(),
             eligible: r.eligible,
             overlay: r.overlay.as_ref().map(Into::into),
+            approver_details: Vec::new(),
             privilege_grant: r.privilege_grant.as_ref().map(Into::into),
             privilege_grant_etag: r.privilege_grant.as_ref().map(privilege_grant_etag),
         }
+    }
+}
+
+/// A stored approver as the confirmation of a change compares and names it.
+fn named_approver(
+    people: &crate::base::people::People,
+    stored: &str,
+) -> scarab_project::NamedApprover {
+    scarab_project::NamedApprover {
+        id: people.id(stored),
+        shown: people.name(stored),
     }
 }
 
@@ -486,9 +505,7 @@ pub(crate) async fn get_environment_protection(
         .await?
         .ok_or(ApiError::NotFound)?;
     let dto: EnvironmentProtectionRulesDto = (&environment.protection).into();
-    Ok(Json(
-        crate::base::people::shown(st.identities.as_deref(), dto).await,
-    ))
+    Ok(Json(st.approvers().shown(&org, dto, true).await))
 }
 
 /// Replace an Environment's baseline. Administer on the Org (ADR-0071 §7).
@@ -508,7 +525,7 @@ pub(crate) async fn get_environment_protection(
         (status = 200, body = OrgEnvironmentDto, headers(
             ("ETag" = String, description = "the Environment's entity tag as stored")
         )),
-        (status = 400, description = "an approver who is not a Scarab user, an empty entry, or a malformed precondition"),
+        (status = 400, description = "an approver who is neither a Scarab user nor a group of the org, an empty entry, or a malformed precondition"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such Environment, or not configured"),
         (status = 412, description = "`If-Match` did not hold: the Environment changed since it was read; reload")
@@ -527,7 +544,8 @@ pub(crate) async fn put_environment_protection(
     let store = governance_store(&st)?;
     let current = stored_environment(store, &org, &env).await?;
     let rules = checked_rules(
-        st.identities.as_deref(),
+        st.approvers(),
+        &org,
         scarab_project::EnvironmentProtectionRules {
             approvers: body.approvers,
             allowed_refs: body.allowed_refs,
@@ -556,18 +574,13 @@ pub(crate) async fn put_environment_protection(
     // ADR-0073 §3 rule E1: loosening the baseline is a crown jewel.
     // Judged against what the form was read from, before any step-up.
     unchanged_since_read(&precondition, Some(&current.etag()), "this Environment")?;
-    // Judged over handles, so the person confirming reads "removes approver
-    // `github:amy`" and not an id (ADR-0080 §3).
-    let people = crate::base::people::People::lookup(
-        st.identities.as_deref(),
-        current
-            .protection
-            .approvers
-            .iter()
-            .chain(&rules.approvers)
-            .map(String::as_str),
-    )
-    .await;
+    // Judged on ids, and said in names, so the person confirming reads
+    // "removes approver `github:amy`" and not an id (ADR-0080 §3).
+    let listed = current.protection.approvers.iter().chain(&rules.approvers);
+    let people = st
+        .approvers()
+        .people(&org, listed.map(String::as_str), false)
+        .await;
     let change = EnvironmentGovernanceChange::Baseline {
         org: &org,
         environment: &env,
@@ -576,14 +589,14 @@ pub(crate) async fn put_environment_protection(
     };
     step_up_unless_tightening(
         &guard,
-        change.loosenings_naming_approvers(|approvers| people.handles(approvers)),
+        change.loosenings_naming_approvers(|a| named_approver(&people, a)),
     )
     .await?;
     let stored = changed_environment(&st, store, change, &principal.subject).await?;
     let dto: OrgEnvironmentDto = (&stored).into();
     Ok((
         etag_header(&stored),
-        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
+        Json(st.approvers().shown(&org, dto, true).await),
     ))
 }
 
@@ -621,9 +634,7 @@ pub(crate) async fn list_environment_projects(
         dto.project = project_or_typed(&st, &org, dto.project).await?;
         dtos.push(dto);
     }
-    Ok(Json(
-        crate::base::people::shown(st.identities.as_deref(), dtos).await,
-    ))
+    Ok(Json(st.approvers().shown(&org, dtos, true).await))
 }
 
 /// One Project's overlay in an Environment. Read on the Project (an org
@@ -696,7 +707,7 @@ pub(crate) async fn get_environment_project_overlay(
         (status = 200, body = EnvironmentProjectOverlayDto, headers(
             ("ETag" = String, description = "the overlay's entity tag as stored")
         )),
-        (status = 400, description = "an approver who is not a Scarab user, an empty entry, or a malformed precondition"),
+        (status = 400, description = "an approver who is neither a Scarab user nor a group of the org, an empty entry, or a malformed precondition"),
         (status = 403, description = "not an admin of the project or org"),
         (status = 404, description = "no such Environment, or not configured"),
         (status = 409, description = "the org has no such project, or the project is not eligible for the Environment"),
@@ -738,7 +749,8 @@ pub(crate) async fn put_environment_project_overlay(
     // An overlay carries the default approval gate: the baseline's is the
     // one that applies.
     let rules = checked_rules(
-        st.identities.as_deref(),
+        st.approvers(),
+        &org,
         scarab_project::EnvironmentProtectionRules {
             approvers: body.approvers,
             allowed_refs: body.allowed_refs,
@@ -757,23 +769,22 @@ pub(crate) async fn put_environment_project_overlay(
     };
     // ADR-0073 §3 rule E1: loosening an overlay
     // (toward the baseline) is a crown jewel; creating one never loosens.
-    let people = crate::base::people::People::lookup(
-        st.identities.as_deref(),
-        governance
-            .overlay
-            .iter()
-            .flat_map(|o| &o.rules.approvers)
-            .chain(&overlay.rules.approvers)
-            .map(String::as_str),
-    )
-    .await;
+    let listed = governance
+        .overlay
+        .iter()
+        .flat_map(|o| &o.rules.approvers)
+        .chain(&overlay.rules.approvers);
+    let people = st
+        .approvers()
+        .people(&overlay.org, listed.map(String::as_str), false)
+        .await;
     let change = EnvironmentGovernanceChange::ProjectOverlay {
         overlay: &overlay,
         expected: Some(governance.overlay.as_ref()),
     };
     step_up_unless_tightening(
         &guard,
-        change.loosenings_naming_approvers(|approvers| people.handles(approvers)),
+        change.loosenings_naming_approvers(|a| named_approver(&people, a)),
     )
     .await?;
     let now = st.clock.now().await.0;
@@ -1033,6 +1044,9 @@ impl crate::base::people::ShowsPeople for EnvironmentProjectDto {
         self.overlay.refs()
     }
     fn show(&mut self, people: &crate::base::people::People) {
-        self.overlay.show(people);
+        if let Some(overlay) = &mut self.overlay {
+            self.approver_details = people.approvers(&overlay.approvers);
+            overlay.show(people);
+        }
     }
 }

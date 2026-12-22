@@ -516,7 +516,7 @@ async fn a_stored_pattern_core_cannot_use_withholds_only_its_own_identity() {
     bad["extensions"][0]["settings"]["role"]["pattern"] = json!(ESCAPE);
     stack.install(PLUGIN_ID, "cloud", manifest()).await;
     stack.install(OTHER_ID, "old-cloud", manifest()).await;
-    stack.left_by_an_older_server(OTHER_ID, &bad).await;
+    stack.left_by_another_server(OTHER_ID, &bad).await;
     for (seed, id, name, plugin) in [
         (1, PLUGIN_ID, "deploy", "cloud"),
         (2, OTHER_ID, "old-deploy", "old-cloud"),
@@ -552,6 +552,68 @@ async fn a_stored_pattern_core_cannot_use_withholds_only_its_own_identity() {
         "{page}"
     );
     assert!(!page.contains(ESCAPE), "{page}");
+    stack.cleanup().await;
+}
+
+/// A plugin a newer server stored serves nobody here, and withholds nothing
+/// for good: a Step that uses it is not started without its credential, says
+/// why on the Run page, and is tried again once the plugin can be read. A
+/// Run created meanwhile is refused with the same words. Another plugin's
+/// Step gets its credential.
+///
+/// Kills: one unreadable installation failing every launch of the org; a
+/// Step started without the credential it asks for; a page that quotes the
+/// stored manifest.
+#[tokio::test]
+async fn an_unreadable_plugin_holds_back_only_the_steps_it_serves() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    let mut newer = manifest();
+    newer["a_later_field"] = json!(true);
+    newer["minimum_scarab_version"] = json!("999.0.0");
+    for (seed, id, name, plugin) in [
+        (1, PLUGIN_ID, "deploy", "cloud"),
+        (2, OTHER_ID, "new-deploy", "new-cloud"),
+    ] {
+        stack.install(id, plugin, manifest()).await;
+        stack.bind(&passthrough(id, &stack.cloud.url)).await;
+        stack
+            .define(&identity(seed, name, plugin, settings()))
+            .await;
+    }
+    let waiting = stack.push("new-deploy").await;
+    stack.left_by_another_server(OTHER_ID, &newer).await;
+    stack.plugin_does(|core| async move {
+        let (leaf, expires_at) = core.sign().await;
+        let session = core.send(&leaf, &core.declared_body(), &[]).await;
+        gives(&session.text().await.unwrap(), expires_at)
+    });
+    stack.backend.script_outcome(ExecState::Succeeded);
+
+    let served = stack.push("deploy").await;
+    stack.launch(&served).await;
+    let (_, launched) = stack.launched(&served).await;
+    let admitted = launched.expect("`build` was launched").admitted_identities;
+    assert_eq!(admitted.len(), 1);
+
+    let why = "plugin `new-cloud` needs Scarab 999.0.0 or later; this server is ";
+    stack.launch_again(&waiting).await;
+    assert!(stack.launched(&waiting).await.1.is_none());
+    let page = stack.page(&waiting).await;
+    assert!(page.contains(why), "{page}");
+    for text in ["StepWithheld", "a_later_field"] {
+        assert!(!page.contains(text), "{page}");
+    }
+    assert!(stack.trigger("new-deploy").await.is_empty());
+    let refusal = stack.refusal().await;
+    assert!(refusal.contains(why), "{refusal}");
+    assert_eq!(stack.asked().len(), 1, "the unreadable one is not asked");
+
+    stack.left_by_another_server(OTHER_ID, &manifest()).await;
+    stack.plugin_does(|_| async { refuses(WORDS) });
+    stack.launch_again(&waiting).await;
+    assert_eq!(stack.asked()[1]["identity"]["name"], json!("new-deploy"));
     stack.cleanup().await;
 }
 

@@ -2,8 +2,8 @@
 //! registry.
 
 use crate::support::{
-    enter_tier, kube_client, poll_to_terminal, terminal_with_log, tier_var, unique_run,
-    workspace_fixture, WorkspaceFixture,
+    busybox_spec, enter_tier, kube_client, poll_to_terminal, terminal_with_log, tier_var,
+    unique_run, workspace_fixture, WorkspaceFixture,
 };
 use scarab_engine::ports::ExecState;
 use scarab_engine::{
@@ -16,6 +16,9 @@ use scarab_executor_k8s::K8sExecutor;
 /// default `platforms` (`native`).
 const NATIVE_BUILD: &str = "image/build[arch=native]";
 
+/// The build library: the pinned copy in scarab-testkit.
+const BUILD_LIBRARY: &str = include_str!("../../../scarab-testkit/fixtures/libraries/build.yaml");
+
 /// The build library (the pinned copy in scarab-testkit) compiled as Run
 /// creation stores it, for one invoke `image` whose `with:` holds `with`
 /// (YAML lines, each after the first indented six spaces). Every build Step
@@ -23,16 +26,23 @@ const NATIVE_BUILD: &str = "image/build[arch=native]";
 /// push Step `image/push` holds
 /// the credential and is not sandboxed.
 fn build_library_ir(with: &str) -> scarab_pipeline::PipelineIr {
+    library_ir(BUILD_LIBRARY, with)
+}
+
+/// [`build_library_ir`] for the library file `content`, invoked in the
+/// Environment `ci`, which a Step that reads secrets needs.
+fn library_ir(content: &str, with: &str) -> scarab_pipeline::PipelineIr {
     let ir = scarab_pipeline::compile_with_libraries(
         &format!(
-            "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    with:\n      {with}"
+            "environment: ci\nsteps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    with:\n      {with}"
         ),
         &scarab_pipeline::Libraries {
             installed: std::collections::BTreeMap::from([(
                 "scarab-ci::image::build".to_string(),
                 scarab_pipeline::InstalledLibrary {
-                    content: include_str!("../../../scarab-testkit/fixtures/libraries/build.yaml").to_string(),
+                    content: content.to_string(),
                     source: "github.com/scarab-ci/image//build.yaml@test".into(),
+                    cloud_identities: Default::default(),
                 },
             )]),
             ..Default::default()
@@ -213,7 +223,7 @@ fn library_spec_with(
         image: rendered.image,
         command: rendered.command,
         env,
-        secrets: vec![],
+        secrets: s.secrets.clone(),
         // As Run creation admits it: `run_as_user: 0` is root, a non-zero
         // uid rides as itself (git-bug 1a20384).
         run_as_root: s.security.as_ref().is_some_and(|sec| sec.runs_as_root()),
@@ -248,8 +258,10 @@ fn library_spec_with(
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
+        org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
@@ -298,8 +310,9 @@ async fn the_build_library_builds_and_pushes_to_a_local_registry() {
 
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns.clone(), client)
-        // No Pod with `hostUsers: false` starts on the kind node
-        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        // The kind node starts no Pod with `hostUsers: false` until e2e.sh
+        // has mounted a clean sysfs on it (git-bug dfa1b5f), and the stack
+        // runs builds without the process sandbox: so does this case.
         .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
@@ -498,8 +511,9 @@ async fn the_build_library_builds_one_listed_platform_and_pushes_one_image() {
         .expect("a node's architecture");
     let platform = format!("linux/{arch}");
     let exec = K8sExecutor::with_client(ns.clone(), client)
-        // No Pod with `hostUsers: false` starts on the kind node
-        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        // The kind node starts no Pod with `hostUsers: false` until e2e.sh
+        // has mounted a clean sysfs on it (git-bug dfa1b5f), and the stack
+        // runs builds without the process sandbox: so does this case.
         .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
@@ -627,8 +641,9 @@ async fn the_build_library_refuses_a_committed_symlink_context_out_of_the_worksp
     let ws = workspace_fixture();
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns, client)
-        // No Pod with `hostUsers: false` starts on the kind node
-        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        // The kind node starts no Pod with `hostUsers: false` until e2e.sh
+        // has mounted a clean sysfs on it (git-bug dfa1b5f), and the stack
+        // runs builds without the process sandbox: so does this case.
         .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
@@ -672,6 +687,152 @@ async fn the_build_library_refuses_a_committed_symlink_context_out_of_the_worksp
             other => panic!("context {context}: expected Failed(2), got {other:?}"),
         }
         exec.cancel(&h).await.expect("cleanup build");
+    }
+}
+
+/// The build library as an org's own copy that gives its build Step two
+/// secrets and passes each to BuildKit as a build secret, under its name in
+/// lower case.
+fn build_library_with_secrets() -> String {
+    let mut library = BUILD_LIBRARY.to_string();
+    for (at, added) in [
+        (
+            "\n    security: { sandbox: rootless-buildkit }\n",
+            "    secrets: [BUILD_TOKEN, OTHER_TOKEN]\n",
+        ),
+        (
+            "\n        case \"${SCARAB_BUILD_CACHE-none}\" in\n",
+            r#"        for pair in BUILD_TOKEN:build_token OTHER_TOKEN:other_token; do
+          file=${SCARAB_SECRETS:-/scarab/secrets}/${pair%%:*}
+          if [ -f "$file" ]; then
+            set -- "$@" --secret "id=${pair#*:},src=$file"
+          elif [ "$fork" = false ]; then
+            fail "secret ${pair%%:*} was not given to this step"
+          fi
+        done
+"#,
+        ),
+    ] {
+        assert_eq!(library.matches(at).count(), 1, "{at}");
+        library = library.replace(at, &format!("\n{added}{}", &at[1..]));
+    }
+    library
+}
+
+/// LIVE build secrets (git-bug 3cd6b6d): a build Step with two secrets, in
+/// a Pod made for BuildKit's process sandbox. The Dockerfile's `RUN` mounts
+/// one of them, checks its digest, and finds no other secret: not beside the
+/// one it mounted, nor in the command line, environment or root directory of
+/// any process under `/proc`, where it sees no buildkitd, rootlesskit or
+/// buildctl either. Then a Step that reads the build Step's workspace finds
+/// neither value in any blob of the image: its layers (uncompressed), its
+/// config, which holds the history, and its manifest. The same scan finds a
+/// text the `RUN` wrote to a file, so it does read the layers.
+///
+/// It needs a node that starts a Pod with `hostUsers: false`. `just test
+/// e2e` prepares the kind node for that (deploy/kind/e2e.sh).
+#[tokio::test]
+#[ignore = "requires a dev kubernetes cluster; opt in with SCARAB_TEST_KUBE=1"]
+async fn a_dockerfile_reads_a_mounted_build_secret_and_no_other() {
+    let ns = enter_tier();
+    let ws = workspace_fixture();
+    let run_id = unique_run("run-build-secret");
+    let exec = K8sExecutor::with_client(ns.clone(), kube_client().await)
+        .with_buildkit_process_sandbox(true)
+        .with_workspace_cas(ws.cas.clone())
+        .with_workspace_depot(ws.depot.clone())
+        .with_workspace_service(ws.fetch.clone());
+
+    // Neither text below holds a value: the Dockerfile's commands are in the
+    // image's history and in the RUN's own /proc entry. The pattern matches
+    // both values and does not match itself.
+    let (build_token, other_token) = ("sekret-build-token-live", "sekret-other-token-live");
+    let values = "sekret-[a-z]+-token-live";
+    let dockerfile = r#"FROM busybox
+RUN --mount=type=secret,id=build_token set -eu; \
+  test "$(sha256sum < /run/secrets/build_token | cut -d' ' -f1)" = DIGEST; \
+  test "$(ls /run/secrets)" = build_token; \
+  for p in /proc/[0-9]*; do \
+    if cat $p/cmdline $p/environ 2>/dev/null | tr '\0' '\n' | grep -E 'VALUES|[b]uildkitd|[r]ootlesskit|[b]uildctl'; then \
+      echo "$p is outside this RUN"; exit 1; \
+    fi; \
+    test ! -e $p/root/scarab; \
+  done; \
+  printf 'layer-%s' marker > /proof.txt
+"#
+    .replace("DIGEST", &scarab_storage::sha256_hex(build_token.as_bytes()))
+    .replace("VALUES", values);
+
+    use scarab_storage::Cas as _;
+    let ctx = tempfile::tempdir().expect("context dir");
+    std::fs::write(ctx.path().join("Dockerfile"), dockerfile).unwrap();
+    let root = ws
+        .depot
+        .ingest(ctx.path().to_str().unwrap())
+        .await
+        .expect("ingest context")
+        .root
+        .0;
+
+    // `push: true` writes the image to the workspace; nothing is pushed.
+    let ir = library_ir(
+        &build_library_with_secrets(),
+        "image: registry.example/scarab-test:secret\n      push: true\n",
+    );
+    let spec = StepSpec {
+        resolved_secrets: scarab_engine::ResolvedSecrets(vec![
+            ("BUILD_TOKEN".into(), build_token.into()),
+            ("OTHER_TOKEN".into(), other_token.into()),
+        ]),
+        ..library_spec_with(&ir, NATIVE_BUILD, vec![root], &Default::default())
+    };
+    let build = library_step_run(&run_id, NATIVE_BUILD, vec![StepId("checkout".into())]);
+    let h = exec.launch(&build, &spec).await.expect("launch build");
+    let (terminal, log) = terminal_with_log(&exec, &ns, &h, 300).await;
+    assert_eq!(
+        terminal,
+        Some(ExecState::Succeeded),
+        "the RUN reads the secret it mounts and finds no other\n{log}"
+    );
+    let built = exec
+        .output(&h)
+        .await
+        .expect("output")
+        .expect("the build Step published its workspace");
+
+    // `tr`: busybox grep reads a line only up to its first NUL. The first
+    // `grep` proves the pattern can match in this busybox: with a typo in it
+    // every blob would look clean.
+    let scan = StepSpec {
+        workspace_inputs: vec![built],
+        ..busybox_spec(
+            &format!(
+                "set -eu; marked=0; \
+                 echo sekret-x-token-live | grep -qE '{values}'; \
+                 for f in /workspace/{}/blobs/sha256/*; do \
+                   {{ gunzip < \"$f\" 2>/dev/null || cat \"$f\"; }} | tr '\\0' '\\n' > /tmp/blob; \
+                   if grep -E '{values}' /tmp/blob; then echo \"$f holds a secret\"; exit 1; fi; \
+                   if grep -q layer-marker /tmp/blob; then marked=$((marked+1)); fi; \
+                 done; \
+                 test \"$marked\" = 1",
+                layout_rel(NATIVE_BUILD)
+            ),
+            true,
+        )
+    };
+    let sh = exec
+        .launch(&library_step_run(&run_id, "scan", vec![]), &scan)
+        .await
+        .expect("launch scan");
+    let (terminal, log) = terminal_with_log(&exec, &ns, &sh, 120).await;
+    assert_eq!(
+        terminal,
+        Some(ExecState::Succeeded),
+        "no blob of the image holds a secret value\n{log}"
+    );
+
+    for handle in [&sh, &h] {
+        exec.cancel(handle).await.expect("cleanup");
     }
 }
 
@@ -809,8 +970,9 @@ async fn the_build_library_push_step_joins_two_architectures_in_a_local_registry
     let (port, received) = results_listener().await;
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns.clone(), client)
-        // No Pod with `hostUsers: false` starts on the kind node
-        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        // The kind node starts no Pod with `hostUsers: false` until e2e.sh
+        // has mounted a clean sysfs on it (git-bug dfa1b5f), and the stack
+        // runs builds without the process sandbox: so does this case.
         .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())

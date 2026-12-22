@@ -106,6 +106,16 @@ data:
          server's default is on. An unquoted on/off reaches here as
          true/false, which the server reads the same. */}}
   SCARAB_BUILDKIT_PROCESS_SANDBOX: {{ dig "build" "processSandbox" "on" .Values.scarab | toString | quote }}
+  {{- if eq .Values.scarab.executor "k8s" }}
+  {{- if include "scarab.nodeMetadataBlocks" . }}
+  SCARAB_NODE_METADATA: "blocked"
+  {{- with .Values.scarab.nodeMetadata.allowedOrgs }}
+  SCARAB_NODE_METADATA_ORGS: {{ join "," . | quote }}
+  {{- end }}
+  {{- else }}
+  SCARAB_NODE_METADATA: "open"
+  {{- end }}
+  {{- end }}
   {{- if ne (toString .Values.scarab.driverStallCutoffSecs) "" }}
   SCARAB_DRIVER_STALL_CUTOFF_SECS: {{ .Values.scarab.driverStallCutoffSecs | quote }}
   {{- end }}

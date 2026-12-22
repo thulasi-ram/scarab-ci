@@ -18,7 +18,7 @@ use scarab_identity::{ApiTokenStore, Binding, BindingOrigin, Principal, RbacStor
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeForge, InMemoryApiTokens, InMemoryDb, InMemoryObjectStore,
-    InMemoryRbac, InMemorySessions,
+    InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -1350,4 +1350,38 @@ async fn a_misnamed_scope_key_mints_nothing() {
         assert!(msg.contains(&format!("`{key}`")), "{msg}");
     }
     assert!(h.tokens.list("acme").await.unwrap().is_empty());
+}
+
+/// A role is granted up to what the token may do, whatever its owner holds:
+/// an admin token of an Owner makes nobody an Owner.
+#[tokio::test]
+async fn a_token_grants_no_role_above_its_ceiling() {
+    let h = harness();
+    let root = root_owning(&h, "acme").await;
+    let (token, _) = mint(
+        &h,
+        &root,
+        "acme",
+        serde_json::json!({ "name": "ci", "role": "admin", "expires_in_days": 30 }),
+    )
+    .await;
+    let acme = Scope::Org("acme".into());
+    for (bearer, status, held) in [
+        (&token, StatusCode::FORBIDDEN, None),
+        (&root, StatusCode::NO_CONTENT, Some(Role::Owner)),
+    ] {
+        let resp = h
+            .app
+            .clone()
+            .oneshot(send(
+                "PUT",
+                "/v1/orgs/acme/bindings",
+                bearer,
+                Some(serde_json::json!({ "subject": "eve", "role": "owner" })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), status);
+        assert_eq!(h.rbac.role_of("eve", &acme).await.unwrap(), held);
+    }
 }

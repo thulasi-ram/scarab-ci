@@ -20,7 +20,7 @@ use scarab_identity::{
     Binding, BindingOrigin, FoldedPasskey, IdentityError, IdentityStore, LinkOutcome, Placeholder,
     ProviderIdentity, RbacStore, Role, Scope,
 };
-use scarab_testkit::{InMemoryIdentities, InMemoryRbac};
+use scarab_testkit::{InMemoryIdentities, InMemoryRbac, SeedRoles};
 
 macro_rules! contract_test {
     ($name:ident, $contract:ident) => {

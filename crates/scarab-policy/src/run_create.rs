@@ -766,7 +766,7 @@ pub fn input_from_pipeline(
                 &what,
                 "secrets",
             )?),
-            identities: Some(capped(s.identities.clone(), &what, "cloud identities")?),
+            identities: Some(capped(s.identity_names(), &what, "cloud identities")?),
             // A compiled Step holds a list; a map left by a Step that was not
             // inlined is refused, never read as no profile.
             placement_profiles: capped(

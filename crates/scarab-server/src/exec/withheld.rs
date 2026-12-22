@@ -11,7 +11,7 @@
 
 use scarab_engine::{
     Db, DeployContext, StepRun, StepSpec, StepWithheld, Timestamp, Withheld,
-    WithheldCause as Cause, WithheldKind as Kind,
+    WithheldCause as Cause, WithheldKind as Kind, WithheldLog,
 };
 
 /// The number of the Attempt being launched, from 1. The `StepRun` a launch
@@ -149,10 +149,12 @@ pub(crate) fn stored_forge_token(
 /// refused it (flow audit R2), the repository's own Step, which
 /// `written_by_repository` says ([`written_by_repository`] of the stored
 /// Pipeline's Step). The two are told apart: the repository's own Step has
-/// no library to blame.
+/// no library to blame. `identities` are the cloud identities the Step holds
+/// ([`held_identities`]).
 pub(crate) fn stored_registry_credential(
     config: &scarab_engine::RegistryAuthConfig,
     written_by_repository: bool,
+    identities: &[&str],
 ) -> Option<Withheld> {
     if config.locked_out {
         return Some(registry_fork_code());
@@ -160,18 +162,125 @@ pub(crate) fn stored_registry_credential(
     if config.library.is_some() {
         return None;
     }
-    Some(Withheld::new(
-        Kind::RegistryCredential,
-        Cause::NotTrusted,
-        if written_by_repository {
+    Some(NoRegistryCredential::stored(written_by_repository).withheld(identities))
+}
+
+/// A `registry_auth` Step that gets no registry credential, and why. What
+/// follows from it depends on the cloud identities the Step holds: with none,
+/// a push from it fails; with one, the Step asks with that instead.
+pub(crate) struct NoRegistryCredential {
+    cause: Cause,
+    why: String,
+    /// The stored Run says it, so the launch only logs it.
+    stored: bool,
+}
+
+impl NoRegistryCredential {
+    /// Decided from state read at the launch, for `cause`; `why` is the
+    /// start of the sentence, with no full stop.
+    pub(crate) fn at_launch(cause: Cause, why: impl Into<String>) -> Self {
+        Self {
+            cause,
+            why: why.into(),
+            stored: false,
+        }
+    }
+
+    /// A Step stored with no library: see [`stored_registry_credential`].
+    pub(crate) fn stored(written_by_repository: bool) -> Self {
+        let why = if written_by_repository {
             "this step is written in the repository (in the Pipeline file or a `file:` \
-             library), and such a step never gets the registry credential; a push from it \
-             fails at the registry"
+             library), and such a step never gets the registry credential"
         } else {
             "this step's library is not one the org trusts with the registry credential, so it \
-             gets none; a push from it fails at the registry"
-        },
-    ))
+             gets none"
+        };
+        Self {
+            cause: Cause::NotTrusted,
+            why: why.to_string(),
+            stored: true,
+        }
+    }
+
+    fn withheld(&self, identities: &[&str]) -> Withheld {
+        let then = match identities {
+            [] => "a push from it fails at the registry".to_string(),
+            [one] => format!("it asks with its cloud identity `{one}` instead"),
+            many => format!(
+                "it asks with its cloud identities {} instead",
+                names(many.iter().copied())
+            ),
+        };
+        registry(self.cause, format!("{}; {then}", self.why))
+    }
+
+    /// Tell `step`, which holds no cloud identity: onto `items`, which the
+    /// launch records, or only logged when the stored Run says it.
+    pub(crate) fn tell(&self, step: &StepRun, items: &mut Vec<Withheld>) {
+        self.tell_holding(step, &[], items);
+    }
+
+    fn tell_holding(&self, step: &StepRun, identities: &[&str], items: &mut Vec<Withheld>) {
+        let w = self.withheld(identities);
+        if self.stored {
+            warn(step, &w);
+        } else {
+            items.push(w);
+        }
+    }
+
+    /// Tell `step`, which was stored with cloud identities `asked`, once it
+    /// has launched: that launch recorded the ones it did not give. One more
+    /// read of the Run's event log; when it fails, the Step counts as holding
+    /// all of them.
+    pub(crate) async fn tell_launched(
+        &self,
+        db: Option<&dyn Db>,
+        step: &StepRun,
+        asked: &[String],
+        at: Timestamp,
+    ) {
+        if self.stored && attempt_number(step) != 1 {
+            return;
+        }
+        let events = match db {
+            Some(db) => db.events(&step.run).await.unwrap_or_else(|e| {
+                tracing::warn!(run = %step.run.0, error = %e, "reading which cloud identities a step was launched without failed");
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
+        let log = WithheldLog::from_events(&events);
+        let not_given = step
+            .current_attempt()
+            .map(|a| log.of_attempt(&step.step, &a.id))
+            .unwrap_or_default();
+        let mut items = Vec::new();
+        self.tell_holding(step, &held_identities(asked, not_given), &mut items);
+        record(db, step, items, at).await;
+    }
+}
+
+/// Those of `asked`, a Step's stored cloud identities, that its Attempt was
+/// given: all but the ones a launch recorded in `recorded` as withheld. Each
+/// such record names its identity as "cloud identity `<name>`". One that a
+/// refresh stopped renewing was given.
+pub(crate) fn held_identities<'a>(asked: &'a [String], recorded: &[Withheld]) -> Vec<&'a str> {
+    asked
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            let named = format!("cloud identity `{name}`");
+            !recorded.iter().any(|w| {
+                w.kind == Kind::CloudIdentity.as_str()
+                    && !matches!(
+                        w.known_cause(),
+                        Some(Cause::Changed | Cause::NoLongerAdmitted)
+                    )
+                    && w.reason.contains(&named)
+            })
+        })
+        .collect()
 }
 
 /// Whether the stored Pipeline's `step` is the repository's own: written

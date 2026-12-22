@@ -4,7 +4,6 @@ import {
   confirmMerge,
   mergedNotice,
   pendingMergeId,
-  addToList,
   canUnlink,
   isLinkOnly,
   linkNotice,
@@ -22,12 +21,26 @@ import {
   resyncDiff,
   withoutForgeAccount,
   hasForgeAccounts,
+  grantableRoles,
 } from "./identities";
 
 const github = { id: "default", name: "GitHub", default: true };
 const okta = { id: "okta", name: "Okta", default: false };
 // Link-only: accounts on it are linked, nobody signs in with it.
 const forgejo = { id: "forgejo", name: "Forgejo", default: false, login: false };
+
+describe("grantableRoles", () => {
+  it("goes up to the highest role held, on the whole server or in the org", () => {
+    expect(grantableRoles(["admin"])).toEqual(["viewer", "member", "admin"]);
+    expect(grantableRoles(["admin", "owner"])).toEqual(["viewer", "member", "admin", "owner"]);
+    // `/v1/me` spells the roles held on the whole server with a capital.
+    expect(grantableRoles(["Owner", null])).toContain("owner");
+  });
+
+  it("leaves out owner while the viewer's own role is not known", () => {
+    expect(grantableRoles([undefined])).toEqual(["viewer", "member", "admin"]);
+  });
+});
 
 describe("loginChoices", () => {
   it("keeps the single provider-agnostic button for one provider or none", () => {
@@ -212,14 +225,6 @@ describe("resyncDiff", () => {
       removed: [{ id: "pcy", handle: "cy", display: "cy", role: "member" }],
     });
     expect(resyncDiff(before, before, "web")).toEqual({ added: [], changed: [], removed: [] });
-  });
-});
-
-describe("addToList", () => {
-  it("appends a picked id once, normalizing separators", () => {
-    expect(addToList("", "github:alice")).toBe("github:alice");
-    expect(addToList("a ,b", "github:alice")).toBe("a, b, github:alice");
-    expect(addToList("github:alice", "github:alice")).toBe("github:alice");
   });
 });
 

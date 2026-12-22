@@ -132,6 +132,91 @@ pub fn is_cloud_identity_name(name: &str) -> bool {
         && name.len() <= MAX_CLOUD_IDENTITY_NAME_CHARS
 }
 
+/// One entry of a Step's `identities:`. In a Pipeline file it is the name of
+/// a cloud identity. In a library it names an entry of the library's
+/// `cloud_identities`, and may be written `{ name: registry, if: "${{
+/// inputs.push }}" }`: the Step asks for it only when that `boolean` input of
+/// the library is true (ADR 0099 §1). A compiled Step holds identity names,
+/// and no `if`.
+///
+/// Serialized as the bare name when it has no `if`, the shape stored before
+/// the map form existed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityRef {
+    pub name: String,
+    pub only_if: Option<String>,
+}
+
+impl IdentityRef {
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            only_if: None,
+        }
+    }
+
+    /// The input the `if` reads, when it is written as exactly
+    /// `${{ inputs.<name> }}`.
+    pub(crate) fn input_name(&self) -> Option<String> {
+        exact_input_name(self.only_if.as_deref()?)
+    }
+}
+
+impl From<&str> for IdentityRef {
+    fn from(name: &str) -> Self {
+        Self::named(name)
+    }
+}
+
+impl Serialize for IdentityRef {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let Some(only_if) = &self.only_if else {
+            return s.serialize_str(&self.name);
+        };
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("IdentityRef", 2)?;
+        st.serialize_field("name", &self.name)?;
+        st.serialize_field("if", only_if)?;
+        st.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IdentityRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Entry {
+            name: String,
+            #[serde(default, rename = "if")]
+            only_if: Option<String>,
+        }
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = IdentityRef;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(
+                    "a cloud identity name, or (in a library) `{ name: ENTRY, if: \"${{ \
+                     inputs.<name> }}\" }`",
+                )
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<IdentityRef, E> {
+                Ok(IdentityRef::named(v))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<IdentityRef, A::Error> {
+                let e = Entry::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(IdentityRef {
+                    name: e.name,
+                    only_if: e.only_if,
+                })
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
 /// The directory a Step's cloud identity tokens are mounted in (ADR-0090):
 /// one directory per identity, holding its token as the file `token`.
 pub const CLOUD_IDENTITY_DIR: &str = "/scarab/identity";

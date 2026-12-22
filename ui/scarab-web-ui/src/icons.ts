@@ -62,6 +62,7 @@ import {
   Eye,
   Upload,
   FileX,
+  Users,
 } from "lucide";
 
 // IconNode = Array<[tagName, attributes]>.
@@ -104,6 +105,8 @@ const ICONS: Record<string, IconNode> = {
   sun: Sun as IconNode,
   moon: Moon as IconNode,
   user: User as IconNode,
+  // A member group among an environment's approvers.
+  users: Users as IconNode,
   // The Workspace-Snapshot retention affordances: the manual pin
   // and the cold tier's time bound.
   pin: Pin as IconNode,

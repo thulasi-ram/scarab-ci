@@ -162,6 +162,14 @@ impl OrgSecurityEventLog for RefusesEnrollmentAfterAWindow {
     ) -> Result<Vec<SecurityEvent>, IdentityError> {
         self.inner.list(filter).await
     }
+
+    async fn last_left(
+        &self,
+        org: &str,
+        principals: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, IdentityError> {
+        self.inner.last_left(org, principals).await
+    }
 }
 
 /// An enrollment that cannot be recorded is undone. The undo used to remove

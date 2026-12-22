@@ -90,11 +90,11 @@ async fn two_runs_that_declare_db_each_reach_their_own() {
     // Run A's service first: before the fix, Run B's launch found the
     // Service `db` A made and left it in place.
     let ha = exec
-        .launch_service(&RunId(a.clone()), 1, "db", &marked_server("from-a"))
+        .launch_service(&RunId(a.clone()), 1, "db", &marked_server("from-a"), None)
         .await
         .expect("launch Run A's db");
     let hb = exec
-        .launch_service(&RunId(b.clone()), 1, "db", &marked_server("from-b"))
+        .launch_service(&RunId(b.clone()), 1, "db", &marked_server("from-b"), None)
         .await
         .expect("launch Run B's db");
     wait_ready(&exec, &ha).await;
@@ -143,7 +143,7 @@ async fn each_take_reaches_its_own_db_while_an_earlier_takes_step_runs() {
     let run = unique_run("svc-takes");
     let rid = RunId(run.clone());
     let h1 = exec
-        .launch_service(&rid, 1, "db", &marked_server("take-1"))
+        .launch_service(&rid, 1, "db", &marked_server("take-1"), None)
         .await
         .expect("launch Take 1's db");
     wait_ready(&exec, &h1).await;
@@ -175,7 +175,7 @@ async fn each_take_reaches_its_own_db_while_an_earlier_takes_step_runs() {
     assert!(reached, "the Take 1 Step never reached Take 1's db");
 
     let h2 = exec
-        .launch_service(&rid, 2, "db", &marked_server("take-2"))
+        .launch_service(&rid, 2, "db", &marked_server("take-2"), None)
         .await
         .expect("launch Take 2's db");
     wait_ready(&exec, &h2).await;
@@ -245,7 +245,7 @@ async fn a_shared_service_pod_carries_the_placement_baseline() {
     let exec = K8sExecutor::with_client(ns.clone(), client.clone()).with_placement(placement);
     let run = unique_run("svc-placed");
     let h = exec
-        .launch_service(&RunId(run), 1, "db", &marked_server("placed"))
+        .launch_service(&RunId(run), 1, "db", &marked_server("placed"), None)
         .await
         .expect("launch the db");
     wait_ready(&exec, &h).await;

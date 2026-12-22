@@ -5,11 +5,12 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_policy::library::{
-    content_hash, pinned_commit, LibraryStore, LibraryStoreError, LibraryVersion, LibraryYank,
-    NewInstallation, Replaces, TrustGrant, TrustedSource,
+    content_hash, pinned_commit, InstallGives, LibraryIdentityChoice, LibraryStore,
+    LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant,
+    TrustedSource,
 };
 use scarab_testkit::InMemoryLibraries;
 
@@ -53,6 +54,11 @@ contract_test!(
 contract_test!(
     an_install_carrying_grants_names_exactly_the_grants_its_source_holds,
     install_carrying
+);
+contract_test!(an_install_writes_what_it_gives_or_nothing, install_giving);
+contract_test!(
+    an_identity_choice_is_for_one_entry_of_one_source,
+    identity_choices
 );
 contract_test!(
     an_installation_keeps_the_ref_and_commit_it_was_installed_with,
@@ -836,6 +842,172 @@ async fn install_carrying(store: &dyn LibraryStore) {
         matches!(err, LibraryStoreError::UnknownVersion(_)),
         "{err:?}"
     );
+}
+
+/// What an install gives (ADR 0099) is stored with the installation: the
+/// grants and choices are there after it, and none is after an install the
+/// store refuses, here because a grant the admin carried was taken back
+/// after the fetch. A choice that moved after the fetch refuses it too.
+/// Kills: an install that writes back an identity another admin cleared.
+async fn install_giving(store: &dyn LibraryStore) {
+    let file = "github.com/acme/libs//deploy.yaml";
+    let v1 = version("acme", V1, &format!("{file}@aaaa"));
+    let v2 = version("acme", V2, &format!("{file}@bbbb"));
+    store.put_version(&v1).await.unwrap();
+    store.put_version(&v2).await.unwrap();
+    let gives = |identity: Option<&str>| InstallGives {
+        allow: BTreeSet::from([TrustGrant::RegistryCredential]),
+        cloud_identities: BTreeMap::from([("registry".to_string(), identity.map(str::to_string))]),
+        shown_cloud_identities: BTreeMap::new(),
+    };
+    let grants = || async {
+        store
+            .trusted_sources("acme")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.source, t.grant, t.trusted_by))
+            .collect::<Vec<_>>()
+    };
+
+    // The admin carried the sandbox grant, which the source lost since.
+    let sandbox = BTreeSet::from([TrustGrant::BuildSandbox]);
+    let new = install("acme", &v1.content_hash, 1);
+    let err = store
+        .install_giving(&new, &Replaces::Nothing, &sandbox, &gives(Some("ecr-push")))
+        .await
+        .unwrap_err();
+    assert_eq!(err, LibraryStoreError::CarriedGrants(BTreeSet::new()));
+    assert!(grants().await.is_empty());
+    assert!(store
+        .identity_choices("acme", file)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let none = BTreeSet::new();
+    store
+        .install_giving(&new, &Replaces::Nothing, &none, &gives(Some("ecr-push")))
+        .await
+        .unwrap();
+    assert_eq!(
+        grants().await,
+        vec![(
+            file.to_string(),
+            TrustGrant::RegistryCredential,
+            new.installed_by.clone()
+        )]
+    );
+    let chosen = store.identity_choices("acme", file).await.unwrap();
+    assert_eq!(chosen["registry"].identity, "ecr-push");
+    assert_eq!(chosen["registry"].chosen_by, new.installed_by);
+    assert_eq!(chosen["registry"].chosen_at, 1);
+
+    // An upgrade that names none for the entry takes the choice back, once it
+    // says which choice it was shown.
+    let held = &BTreeSet::from([TrustGrant::RegistryCredential]);
+    let upgrade = |shown: Option<&str>| {
+        let new = install("acme", &v2.content_hash, 2);
+        let replaces = Replaces::Version(v1.content_hash.clone());
+        let gives = InstallGives {
+            allow: BTreeSet::new(),
+            shown_cloud_identities: shown
+                .map(|identity| ("registry".to_string(), identity.to_string()))
+                .into_iter()
+                .collect(),
+            ..gives(None)
+        };
+        async move { store.install_giving(&new, &replaces, held, &gives).await }
+    };
+    for shown in [None, Some("other")] {
+        assert_eq!(
+            upgrade(shown).await.unwrap_err(),
+            LibraryStoreError::IdentityChoiceMoved {
+                request: "registry".into(),
+                now: Some("ecr-push".into()),
+            }
+        );
+    }
+    let chosen = store.identity_choices("acme", file).await.unwrap();
+    assert_eq!(chosen["registry"].identity, "ecr-push");
+    upgrade(Some("ecr-push")).await.unwrap();
+    assert!(store
+        .identity_choices("acme", file)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// A choice reaches the entry it was made for, in every installation of the
+/// file, and nothing else: not a renamed entry, not the same entry of the
+/// same path in another repository, not another org.
+async fn identity_choices(store: &dyn LibraryStore) {
+    let file = "github.com/acme/libs//deploy.yaml";
+    let v1 = version("acme", V1, &format!("{file}@aaaa"));
+    let fork = version("acme", V2, "github.com/mallory/libs//deploy.yaml@aaaa");
+    for (v, name) in [
+        (&v1, "acme::libs::deploy"),
+        (&fork, "mallory::libs::deploy"),
+    ] {
+        store.put_version(v).await.unwrap();
+        let mut new = install("acme", &v.content_hash, 1);
+        new.name = name.into();
+        store.install(&new, &Replaces::Nothing).await.unwrap();
+    }
+    let choice = |identity: &str, at: i64| LibraryIdentityChoice {
+        org: "acme".into(),
+        source: file.into(),
+        request: "registry".into(),
+        identity: identity.into(),
+        chosen_by: "user:amy".into(),
+        chosen_at: at,
+        step_up_ref: None,
+    };
+    store.choose_identity(&choice("ecr-push", 5)).await.unwrap();
+
+    let chosen = |of: &'static str| async move {
+        let installed = store.installed_for_compile("acme").await.unwrap();
+        installed[of].cloud_identities.clone()
+    };
+    assert_eq!(
+        chosen("acme::libs::deploy").await,
+        BTreeMap::from([("registry".to_string(), "ecr-push".to_string())])
+    );
+    assert!(chosen("mallory::libs::deploy").await.is_empty());
+    assert!(store
+        .identity_choices("globex", file)
+        .await
+        .unwrap()
+        .is_empty());
+    // The repository compares ignoring case, as a grant's does.
+    let recased = store
+        .identity_choices("acme", "github.com/Acme/Libs//deploy.yaml")
+        .await
+        .unwrap();
+    assert_eq!(recased["registry"].identity, "ecr-push");
+    assert!(!recased.contains_key("image-registry"));
+
+    // The same choice again keeps its record; another one replaces it.
+    let again = store.choose_identity(&choice("ecr-push", 6)).await.unwrap();
+    assert_eq!(again.chosen_at, 5);
+    let other = store
+        .choose_identity(&choice("ghcr-push", 7))
+        .await
+        .unwrap();
+    assert_eq!((other.identity.as_str(), other.chosen_at), ("ghcr-push", 7));
+
+    // Another entry's name clears nothing.
+    let cleared = store
+        .clear_identity("acme", file, "image-registry")
+        .await
+        .unwrap();
+    assert!(cleared.is_none());
+    let cleared = store
+        .clear_identity("acme", file, "registry")
+        .await
+        .unwrap();
+    assert_eq!(cleared.expect("cleared").identity, "ghcr-push");
+    assert!(chosen("acme::libs::deploy").await.is_empty());
 }
 
 /// git-bug 9c54b46, the race: a trust grant made while an install carrying

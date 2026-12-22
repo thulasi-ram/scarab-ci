@@ -362,12 +362,12 @@ pub(crate) async fn create_run(
             admit_k8s_overlay(None, step.k8s_overlay.as_ref(), false, &st.author_overlay).map_err(
                 |v| ApiError::BadRequest(format!("step `{}`: {}", step.id, v.join("; "))),
             )?;
-        // An inline step has no `registry_auth`.
+        // An inline step has no `registry_auth` and no `identities`.
         let refused = placement_profile_refusals(
             st.placement.as_deref(),
             &step.id,
             &step.placement_profiles,
-            false,
+            Default::default(),
         );
         if !refused.is_empty() {
             return Err(ApiError::BadRequest(refused.join("; ")));
@@ -405,6 +405,7 @@ pub(crate) async fn create_run(
             registry_auth_decided_off: false,
             identities: Vec::new(),
             admitted_identities: Vec::new(),
+            library: Default::default(),
             credential_server_token: None,
             resolved_secrets: Default::default(),
             services: step.services.clone(),
@@ -416,6 +417,7 @@ pub(crate) async fn create_run(
             allow_failure: None,
             // An inline run declares no file input (refused above).
             run_file_roots: Vec::new(),
+            org: None,
         };
         let needs: Vec<StepId> = step.needs.iter().map(|n| StepId(n.clone())).collect();
         admitted_steps.push((StepId(step.id.clone()), spec, needs));

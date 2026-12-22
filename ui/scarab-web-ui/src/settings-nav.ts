@@ -48,6 +48,7 @@ export const ACCOUNT_SECTIONS: readonly SettingsSection[] = [
 export const ORG_SECTIONS: readonly SettingsSection[] = [
   { id: "connections", label: "Connections", sub: "the forges this org is connected to" },
   { id: "members", label: "Members", sub: "who holds which role" },
+  { id: "groups", label: "Groups", sub: "people an environment's approvers can name" },
   { id: "environments", label: "Environments", sub: "where deploys land" },
   { id: "plugins", label: "Plugins", sub: "installed plugins" },
   { id: "libraries", label: "Libraries", sub: "installed libraries" },
@@ -79,6 +80,10 @@ export const accountHref = (section: string) => `/settings/${section}`;
 
 export const orgHref = (org: string, section: string) =>
   `/orgs/${encodeURIComponent(org)}/settings/${section}`;
+
+/** A member group's page. By id: a group can be renamed. */
+export const groupHref = (org: string, id: string) =>
+  `${orgHref(org, "groups")}/${encodeURIComponent(id)}/manage`;
 
 /** The library review page of `org`, without a query. */
 export const libraryReviewHref = (org: string) => `${orgHref(org, "libraries")}/review`;

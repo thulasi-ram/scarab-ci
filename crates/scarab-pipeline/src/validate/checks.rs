@@ -6,9 +6,9 @@ use crate::cel::list_forms::{self, Compared, Coordinate, MAX_FILTER_LEG_CHECKS};
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, Scope, ScopeInputs};
 use crate::step::{
-    is_cloud_identity_name, is_env_var_name, is_secret_file_name, CacheSpec, ExitCodes, StepSpec,
-    MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES,
-    RESERVED_SECRET_FILES, SECRETS_DIR,
+    is_cloud_identity_name, is_env_var_name, is_secret_file_name, CacheSpec, ExitCodes,
+    IdentityRef, StepSpec, MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE, MAX_CLOUD_IDENTITY_NAME_CHARS,
+    MAX_STEP_IDENTITIES, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -251,9 +251,9 @@ pub(crate) fn validate_secrets(step: &StepSpec, diagnostics: &mut Vec<String>) {
     }
 }
 
-/// A Step's `identities:` (ADR-0090): only on a Step that runs an image,
-/// only on a Step written in the Pipeline file (a library Step never names
-/// one), at most [`MAX_STEP_IDENTITIES`], each a cloud identity name
+/// A Step's `identities:` (ADR-0090): only on a Step that runs an image; on
+/// a library Step only the ones the org chose for the entries of its
+/// library's list (ADR 0099 §5), which the compiler wrote; at most [`MAX_STEP_IDENTITIES`], each a cloud identity name
 /// ([`is_cloud_identity_name`]) listed once. A Run with no Environment may
 /// ask for identities, so `environment:` is not required.
 pub(crate) fn validate_identities(step: &StepSpec, diagnostics: &mut Vec<String>) {
@@ -267,10 +267,24 @@ pub(crate) fn validate_identities(step: &StepSpec, diagnostics: &mut Vec<String>
         ));
     }
     if let Some(link) = step.origin.last() {
+        let chosen = |i: &IdentityRef| {
+            step.library_requests
+                .iter()
+                .any(|r| r.given && r.identity.as_ref() == Some(&i.name))
+        };
+        if !step.identities.iter().all(chosen) {
+            diagnostics.push(format!(
+                "step `{}`: library `{}` names a cloud identity the org did not choose for it",
+                step.id, link.name
+            ));
+        }
+    }
+    if let Some(i) = step.identities.iter().find(|i| i.only_if.is_some()) {
         diagnostics.push(format!(
-            "step `{}`: `identities` is written in library `{}`; a library Step never names a \
-             cloud identity, only a Step in the Pipeline file does",
-            step.id, link.name
+            "step `{}`: cloud identity `{}` has an `if`, which only a library's step may have; \
+             use `when:` on the step",
+            step.id,
+            i.name.escape_debug()
         ));
     }
     if step.identities.len() > MAX_STEP_IDENTITIES {
@@ -282,7 +296,7 @@ pub(crate) fn validate_identities(step: &StepSpec, diagnostics: &mut Vec<String>
         ));
     }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for name in &step.identities {
+    for name in step.identities.iter().map(|i| &i.name) {
         if !is_cloud_identity_name(name) {
             diagnostics.push(format!(
                 "step `{}`: cloud identity name `{}` must be 1-{MAX_CLOUD_IDENTITY_NAME_CHARS} \

@@ -9,6 +9,7 @@ pub mod file_inputs;
 pub mod followups;
 pub mod forge_status;
 pub mod governance;
+pub mod library_permissions;
 pub mod origin;
 pub mod persist;
 pub mod ports;

@@ -1215,12 +1215,12 @@ impl scarab_plugin::PluginStore for HeldJournal {
     async fn installations(
         &self,
         org: &str,
-    ) -> Result<Vec<scarab_plugin::PluginInstallation>, scarab_plugin::PluginStoreError> {
+    ) -> Result<scarab_plugin::Installations, scarab_plugin::PluginStoreError> {
         self.inner.installations(org).await
     }
     async fn all_installations(
         &self,
-    ) -> Result<Vec<scarab_plugin::PluginInstallation>, scarab_plugin::PluginStoreError> {
+    ) -> Result<scarab_plugin::Installations, scarab_plugin::PluginStoreError> {
         self.inner.all_installations().await
     }
     async fn set_installation_state(
@@ -1230,7 +1230,7 @@ impl scarab_plugin::PluginStore for HeldJournal {
         state: scarab_plugin::InstallationState,
         by: &str,
         at: i64,
-    ) -> Result<Option<scarab_plugin::PluginInstallation>, scarab_plugin::PluginStoreError> {
+    ) -> Result<Option<scarab_plugin::StoredInstallation>, scarab_plugin::PluginStoreError> {
         self.inner
             .set_installation_state(org, name, state, by, at)
             .await
@@ -1305,6 +1305,12 @@ impl scarab_plugin::PluginStore for HeldJournal {
         connection: &scarab_plugin::PluginConnection,
     ) -> Result<Option<String>, scarab_plugin::PluginStoreError> {
         self.inner.put_connection(connection).await
+    }
+    async fn bound_credentials(
+        &self,
+        org: Option<&str>,
+    ) -> Result<Vec<scarab_plugin::BoundCredential>, scarab_plugin::PluginStoreError> {
+        self.inner.bound_credentials(org).await
     }
     async fn connections(
         &self,
@@ -1447,6 +1453,9 @@ async fn shutdown_writes_the_journal_entries_still_queued() {
 /// once it has stayed unreferenced for the grace period across sweeps; the
 /// bound credential, a key just written (a bind in progress) and keys of
 /// other shapes are kept.
+///
+/// Kills: the bound credentials counted through the installations this
+/// server can read, which deletes those of one it cannot.
 #[tokio::test]
 async fn an_orphaned_connection_credential_is_swept_after_its_grace() {
     use scarab_engine::Clock;
@@ -1461,6 +1470,12 @@ async fn an_orphaned_connection_credential_is_swept_after_its_grace() {
     assert_eq!(bind(&h, "https://argo.acme.test").await.0, StatusCode::OK);
     let bound = h.secrets.list_scoped(&plugin_scope()).await.unwrap();
     assert_eq!(bound.len(), 1, "{bound:?}");
+    // Its installation is one this server cannot read (a newer server stored
+    // it): its credential is bound all the same.
+    sqlx::query("UPDATE plugin_installations SET manifest = manifest || '{\"later\": 1}'")
+        .execute(&h.tdb.pool)
+        .await
+        .unwrap();
     for key in ["pc-orphan", "not-a-connection-credential"] {
         h.secrets
             .put(

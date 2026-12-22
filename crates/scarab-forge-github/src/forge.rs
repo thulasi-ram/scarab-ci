@@ -4,15 +4,15 @@
 use async_trait::async_trait;
 use scarab_forge::{
     filter_refs, preflight::ForgeCapabilities, ChangedPaths, CheckoutCredential, Collaborator,
-    Commit, Event, ForgeError, ForgePort, ForgeRef, PathsUnknown, Permissions, RefKind, RepoRef,
-    Status, WebhookDelivery,
+    Commit, Event, ForgeError, ForgePort, ForgeRef, ForgeTeam, PathsUnknown, Permissions, RefKind,
+    RepoRef, Status, TeamMember, WebhookDelivery,
 };
 use serde_json::Value;
 
 use crate::app_jwt::{sign_app_jwt, GithubApp};
 use crate::changed_paths::{compare_changed_paths, pr_file_paths};
 use crate::event::normalize;
-use crate::request::{github_request, http_client, now_unix_secs};
+use crate::request::{github_request, github_request_within, http_client, now_unix_secs};
 use crate::responses::{
     capabilities_from_app, collaborator_from, error_text, installation_account_of, next_link,
     ok_json, permissions_from_str, read_body, read_capped,
@@ -30,6 +30,10 @@ const CHECKOUT_CRED_TTL_SECS: i64 = 55 * 60;
 fn reach_permissions() -> Value {
     serde_json::json!({ "contents": "read", "metadata": "read", "statuses": "write" })
 }
+
+/// What an installation needs before GitHub answers who is in a team.
+const NEEDS_MEMBERS_READ: &str = "the GitHub App needs the Organization permission Members: read";
+
 /// How the adapter authenticates.
 enum Auth {
     /// A fixed token (PAT / pre-minted installation token) — dev and tests.
@@ -211,6 +215,70 @@ impl GithubForge {
         token: &str,
     ) -> Result<reqwest::Response, ForgeError> {
         github_request(build, token).await
+    }
+
+    /// The items of a paged list about teams, through `Link`, until there are
+    /// more than `most`. Asked once, with no back-off. A redirect is an error,
+    /// as in [`is_org_member`](ForgePort::is_org_member); a `404` is
+    /// [`NotFound`](ForgeError::NotFound), and a `403` that is not a rate
+    /// limit is [`Forbidden`](ForgeError::Forbidden).
+    ///
+    /// Not checked against GitHub: which of the two it answers when an
+    /// installation loses Members: read. Both read as "nobody", with their
+    /// own text.
+    async fn team_items(
+        &self,
+        path: &str,
+        token: &str,
+        most: usize,
+    ) -> Result<Vec<Value>, ForgeError> {
+        let mut out = Vec::new();
+        let mut next = Some(self.url(path));
+        while let Some(url) = next.take().filter(|_| out.len() <= most) {
+            let asked = reqwest::Url::parse(&url).map_err(|e| ForgeError::Api(e.to_string()))?;
+            let resp = github_request_within(|| self.client.get(asked.clone()), token, 1).await?;
+            let answered = resp.url();
+            if answered.origin() != asked.origin() || answered.path() != asked.path() {
+                return Err(ForgeError::Api(
+                    "GitHub redirected a request about a team".into(),
+                ));
+            }
+            let status = resp.status();
+            next = next_link(resp.headers());
+            match status {
+                reqwest::StatusCode::OK => {}
+                reqwest::StatusCode::NOT_FOUND => {
+                    return Err(ForgeError::NotFound(
+                        "GitHub answered 404: no such team, or this connection may not see it"
+                            .into(),
+                    ))
+                }
+                reqwest::StatusCode::FORBIDDEN => {
+                    // A secondary limit may come with neither `Retry-After`
+                    // nor an exhausted window: only its text says so.
+                    let body = error_text(resp).await;
+                    return Err(if body.to_ascii_lowercase().contains("rate limit") {
+                        ForgeError::RateLimited {
+                            retry_after_secs: None,
+                            detail: "403 for a secondary rate limit".into(),
+                        }
+                    } else {
+                        ForgeError::Forbidden(NEEDS_MEMBERS_READ.into())
+                    });
+                }
+                _ => {
+                    return Err(ForgeError::Api(format!(
+                        "{status}: {}",
+                        error_text(resp).await
+                    )))
+                }
+            }
+            let Value::Array(items) = ok_json(resp).await? else {
+                return Err(ForgeError::Api("a list about a team is not a list".into()));
+            };
+            out.extend(items);
+        }
+        Ok(out)
     }
 
     /// A conditional GET of the JSON at `url`: a 404 is
@@ -1234,6 +1302,97 @@ impl ForgePort for GithubForge {
             }
         }
         Ok(out)
+    }
+
+    /// `GET /orgs/{org}/teams`, 100 a page. An App connection pinned to an
+    /// installation asks under its account's login now, once it has Members:
+    /// read; a token connection confirms that the org named `org` has id
+    /// `account_id` first. A team owned by the enterprise, not the org
+    /// (`organization_id` missing beside an `enterprise_id`), is left out.
+    ///
+    /// GitHub's documentation shows a secret team to the org's owners and the
+    /// team's members, and does not say whether an App sees it. One it does
+    /// not see is not in the list.
+    async fn list_teams(&self, org: &str, account_id: u64) -> Result<Vec<ForgeTeam>, ForgeError> {
+        let account = self.installation_account(org, Some(account_id)).await?;
+        let token = self.connection_token().await?;
+        let org = match account {
+            Some(a) if a.user => {
+                return Err(ForgeError::Unsupported(format!(
+                    "`{}` is a user account, which has no teams",
+                    a.login
+                )))
+            }
+            Some(a) if !a.members_read => {
+                return Err(ForgeError::Forbidden(NEEDS_MEMBERS_READ.into()))
+            }
+            Some(a) => a.login,
+            None => {
+                self.org_answers(org, Some(account_id), &token).await?;
+                org.to_string()
+            }
+        };
+        let path = format!(
+            "/orgs/{}/teams?per_page=100",
+            scarab_forge::encode_url_component(&org)
+        );
+        let items = self.team_items(&path, &token, usize::MAX).await?;
+        let mut teams = Vec::with_capacity(items.len());
+        for t in &items {
+            let owner = t.get("organization_id").and_then(Value::as_u64);
+            let enterprise = t.get("enterprise_id").is_some_and(|e| !e.is_null());
+            if owner.map_or(enterprise, |id| id != account_id) {
+                continue;
+            }
+            let (Some(id), Some(slug)) = (
+                t.get("id").and_then(Value::as_u64),
+                t.get("slug").and_then(Value::as_str),
+            ) else {
+                return Err(ForgeError::Api(format!(
+                    "a team of `{org}` has no id or no slug"
+                )));
+            };
+            teams.push(ForgeTeam {
+                id,
+                path: format!("{org}/{slug}"),
+            });
+        }
+        Ok(teams)
+    }
+
+    /// `GET /organizations/{account}/team/{team}/members`, 100 a page: by
+    /// numeric ids, so renaming the org or the team changes nothing. GitHub's
+    /// documentation gives the route as another form of the one by slug, which
+    /// takes an installation token with Members: read, and says the members of
+    /// child teams are in the list.
+    ///
+    /// Not tried against GitHub. If it refuses the numeric form, each read
+    /// fails and nobody's approval counts through the team.
+    async fn team_members(
+        &self,
+        account_id: u64,
+        team_id: u64,
+        most: usize,
+    ) -> Result<Vec<TeamMember>, ForgeError> {
+        let token = self.connection_token().await?;
+        let path = format!("/organizations/{account_id}/team/{team_id}/members?per_page=100");
+        self.team_items(&path, &token, most)
+            .await?
+            .iter()
+            .map(|m| {
+                let id = m.get("id").and_then(Value::as_u64);
+                let login = m.get("login").and_then(Value::as_str);
+                match (id, login) {
+                    (Some(id), Some(login)) => Ok(TeamMember {
+                        external_id: id.to_string(),
+                        login: login.to_string(),
+                    }),
+                    _ => Err(ForgeError::Api(
+                        "a member of a team has no id or no login".into(),
+                    )),
+                }
+            })
+            .collect()
     }
 
     /// `affiliation=all`: outside collaborators, org members with access, and

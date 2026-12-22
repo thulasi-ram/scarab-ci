@@ -906,6 +906,7 @@ async fn reaping_drops_dead_rows_and_dead_bodies_only() {
 #[tokio::test]
 async fn orgs_of_lists_the_orgs_a_subject_is_bound_in() {
     use scarab_identity::{Binding, BindingOrigin, RbacStore, Scope};
+    use scarab_testkit::SeedRoles;
     let Some((tdb, db)) = db().await else { return };
     for (scope, role) in [
         (Scope::Org("acme".into()), Role::Admin),

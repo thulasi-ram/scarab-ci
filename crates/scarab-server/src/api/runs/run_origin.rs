@@ -27,6 +27,7 @@ use utoipa::ToSchema;
 
 use scarab_engine::{RunId, StepId, StepRun};
 use scarab_identity::Action;
+use scarab_plugin::{InstallationState, StoredInstallation};
 
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
@@ -234,7 +235,9 @@ pub struct PluginGateViewDto {
     /// before Runs chose connections shows `default` in each slot. When the
     /// installation is gone, what Run creation stored, if anything.
     pub connections: BTreeMap<String, String>,
-    /// `enabled` or `killed`; absent when the installation is gone.
+    /// `enabled`, `killed`, or `unreadable` when this server cannot read the
+    /// installation (a newer Scarab stored it), so its answer is not taken
+    /// here; absent when the installation is gone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -520,24 +523,39 @@ async fn plugin_gate_view(
     let released = st.db.step_results(run, &step_id).await?;
     let expires_after = s.gate.as_ref().and_then(|g| g.expires_after).map(u64::from);
     let installation = match (st.plugins.as_deref(), st.db.run_tenant(run).await?) {
-        (Some(p), Some((org, _))) => p.installation(&org, &g.installation).await.ok().flatten(),
+        (Some(p), Some((org, _))) => p
+            .stored_installation(&org, &g.installation)
+            .await
+            .ok()
+            .flatten(),
         _ => None,
     };
     // Read from the gate's row, not the IR: the IR holds only the names a
     // step gave, never `default`.
     let stored = st.db.gate_connections(run, &step_id).await?;
-    let connections = match &installation {
-        Some(i) => scarab_plugin::chosen_connections(&i.manifest, stored.as_ref()),
+    let connections = match installation.as_ref().and_then(|i| i.manifest()) {
+        Some(manifest) => scarab_plugin::chosen_connections(manifest, stored.as_ref()),
         None => stored.unwrap_or_default(),
+    };
+    let (plugin_state, killed_by, killed_at) = match installation {
+        Some(StoredInstallation::Readable(i)) => (Some(i.state.as_str()), i.killed_by, i.killed_at),
+        // Turned off says more than unreadable: only an admin undoes it.
+        Some(StoredInstallation::Unreadable(u)) if u.state == Some(InstallationState::Killed) => (
+            Some(InstallationState::Killed.as_str()),
+            u.killed_by,
+            u.killed_at,
+        ),
+        Some(StoredInstallation::Unreadable(_)) => (Some("unreadable"), None, None),
+        None => (None, None, None),
     };
     Ok(PluginGateViewDto {
         releaser: format!("plugin:{}", g.installation),
         installation: g.installation.clone(),
         gate: g.gate.clone(),
         connections,
-        plugin_state: installation.as_ref().map(|i| i.state.as_str().to_string()),
-        killed_by: installation.as_ref().and_then(|i| i.killed_by.clone()),
-        killed_at: installation.as_ref().and_then(|i| i.killed_at),
+        plugin_state: plugin_state.map(str::to_string),
+        killed_by,
+        killed_at,
         expires_after,
         waiting_since,
         expires_at: match (waiting_since, expires_after) {

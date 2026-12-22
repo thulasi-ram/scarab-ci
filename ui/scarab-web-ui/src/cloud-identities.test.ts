@@ -92,6 +92,20 @@ describe("the plugin a certificate identity names", () => {
     expect(pluginStateLabel("connection_host_changed")).toBe("connection must be bound again");
     expect(pickablePlugins(moved, "").map((p) => p.name)).toEqual(["aws", "aws-new", "aws-moved"]);
   });
+
+  // Kills: a killed plugin the server cannot read taken for one that declares
+  // no settings, so an edit of its identity would send none.
+  it("does not know the settings of a plugin the server cannot read, killed or not", () => {
+    const reason = "plugin `aws-next` needs Scarab 0.27.0 or later; this server is 0.26.0";
+    for (const state of ["unreadable", "killed"] as const) {
+      const next = [...installs, { ...plugin("aws-next", state), settings: [], reason }];
+      expect(pickedPlugin(next, "aws-next")).toEqual({
+        known: false,
+        why: "Plugin `aws-next` needs Scarab 0.27.0 or later; this server is 0.26.0. Its settings are unknown here.",
+      });
+      expect(pickablePlugins(next, "").map((p) => p.name)).not.toContain("aws-next");
+    }
+  });
 });
 
 describe("names and scopes", () => {

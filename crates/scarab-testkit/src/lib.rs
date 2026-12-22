@@ -15,16 +15,19 @@
 mod environment_governance;
 pub use environment_governance::{environment_id_for, InMemoryEnvironmentGovernance};
 
+/// In-memory `MemberGroupStore` and `ForgeGroupStore` (ADR-0098).
+mod groups;
+pub use groups::{InMemoryForgeGroups, InMemoryMemberGroups};
+
 /// An in-memory `PolicyStore` (ADR-0075) with the Postgres adapter's
 /// versioning, name and concurrency rules.
 mod policies;
 pub use policies::InMemoryPolicies;
-// The in-memory `ForkRunApprovalStore` (ADR-0086 §9).
-mod fork_run_approval;
-pub use fork_run_approval::InMemoryForkRunApproval;
+// In-memory stores of what an org sets for itself: its Fork Run approval
+// (ADR-0086 §9) and its leak check limits.
+mod org_settings;
+pub use org_settings::{InMemoryForkRunApproval, InMemoryLeakCheckLimits};
 // The in-memory `LibraryStore` (ADR-0076).
-mod leak_checks;
-pub use leak_checks::InMemoryLeakCheckLimits;
 mod libraries;
 pub use libraries::InMemoryLibraries;
 
@@ -46,10 +49,10 @@ mod secrets;
 pub use clock::FakeClock;
 pub use db::{seed_log_row, DbHook, InMemoryDb};
 pub use executor::{FakeExecutor, LaunchHook};
-pub use forge::{fake_commit_sha, FakeForge, ForgeGate, RegisteredHook};
+pub use forge::{fake_commit_sha, FakeForge, ForgeGate, RegisteredHook, TeamAnswer};
 pub use identity::{
     FakeAuthenticator, InMemoryApiTokens, InMemoryIdentities, InMemoryOAuth, InMemoryRbac,
-    InMemorySessions,
+    InMemorySessions, SeedRoles,
 };
 pub use object_store::InMemoryObjectStore;
 pub use secrets::FakeSecrets;

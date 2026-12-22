@@ -42,6 +42,7 @@ pub trait DebugLauncher: Send + Sync {
         resources: &scarab_pipeline::Resources,
         snapshot_root: Option<&str>,
         ttl_secs: u64,
+        org: Option<&str>,
     ) -> Result<DebugPod, ExecError>;
     async fn attach_debug(&self, pod: &str) -> Result<AttachIo, ExecError>;
     async fn teardown_debug(&self, pod: &str) -> Result<(), ExecError>;
@@ -56,6 +57,7 @@ impl DebugLauncher for K8sExecutor {
         resources: &scarab_pipeline::Resources,
         snapshot_root: Option<&str>,
         ttl_secs: u64,
+        org: Option<&str>,
     ) -> Result<DebugPod, ExecError> {
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let pods: Api<Pod> = Api::namespaced(client, &self.namespace);
@@ -103,7 +105,7 @@ impl DebugLauncher for K8sExecutor {
             ));
             volumes.push(workspace_token_volume(&name));
         }
-        let pod = build_debug_pod(
+        let mut pod = build_debug_pod(
             &name,
             &self.namespace,
             step,
@@ -113,6 +115,8 @@ impl DebugLauncher for K8sExecutor {
             init_containers,
             volumes,
         );
+        // The shell reaches what the step reached, no more.
+        self.placement.mark_node_metadata(&mut pod, org);
         pods.create(&PostParams::default(), &pod)
             .await
             .map_err(|e| {

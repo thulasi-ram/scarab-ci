@@ -25,6 +25,17 @@ scarab-server is deployed as release "{{ .Release.Name }}" in namespace "{{ .Rel
      with rights to create ValidatingAdmissionPolicy and
      ValidatingAdmissionPolicyBinding.
 {{- end }}
+{{- if include "scarab.nodeMetadataBlocks" . }}
+  Node metadata: closed to step Pods by NetworkPolicy {{ include "scarab.fullname" . }}-node-metadata
+     {{- with .Values.scarab.nodeMetadata.allowedOrgs }} (open to: {{ join ", " . }}){{ end }}.
+     It works only if the cluster's network enforces NetworkPolicy; the chart
+     cannot tell. The README, "Node metadata", has a command that checks.
+{{- else }}
+
+  ⚠  scarab.nodeMetadata.block is false: unless a NetworkPolicy of yours or
+     the cloud's own setting stops it, a step can read the cloud role of the
+     node it runs on.
+{{- end }}
 {{- end }}
 {{- with include "scarab.removedOidcValues" . }}
 

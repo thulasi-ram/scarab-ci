@@ -296,3 +296,83 @@ export async function putPrivilegeGrant(
 export async function deletePrivilegeGrant(org: string, env: string, project: string): Promise<void> {
   await send(`${projectPath(org, env, project)}/privilege-grant`, "DELETE");
 }
+
+// --- What an Environment's approvers can name besides people: the org's
+// member groups, and teams on its forge. Whoever may read the org reads them;
+// its admins change the groups and add the teams. Adding a person to a group
+// asks for a passkey, which `send` handles. ---
+
+/** A group, its members and where it is an approver. */
+export type MemberGroup = components["schemas"]["MemberGroupDto"];
+
+const groupsPath = (org: string, id?: string) =>
+  `/v1/orgs/${encodeURIComponent(org)}/groups${id === undefined ? "" : `/${encodeURIComponent(id)}`}`;
+
+/** The org's groups, by name. `null`: this server keeps none. */
+export async function listGroups(org: string): Promise<MemberGroup[] | null> {
+  const res = await fetch(groupsPath(org));
+  if (res.status === 404) return null;
+  if (res.status === 401) setUnauthenticated(true);
+  if (!res.ok) throw new Error((await res.text()).trim() || `could not list groups (${res.status})`);
+  return (await res.json()) as MemberGroup[];
+}
+
+/** Create an empty group. */
+export async function createGroup(org: string, name: string): Promise<MemberGroup> {
+  return (await (await send(groupsPath(org), "POST", { name })).json()) as MemberGroup;
+}
+
+/** Rename a group. An Environment names it by id, so nothing else changes. */
+export async function renameGroup(org: string, id: string, name: string): Promise<void> {
+  await send(groupsPath(org, id), "PUT", { name });
+}
+
+/** Delete a group. Refused while an Environment's approvers name it. */
+export async function deleteGroup(org: string, id: string): Promise<void> {
+  await send(groupsPath(org, id), "DELETE");
+}
+
+/** Add people by handle, all or none. */
+export async function addGroupMembers(org: string, id: string, members: string[]): Promise<void> {
+  await send(`${groupsPath(org, id)}/members`, "POST", { members });
+}
+
+/** Take a person out, by id. */
+export async function removeGroupMember(org: string, id: string, principal: string): Promise<void> {
+  await send(`${groupsPath(org, id)}/members/${encodeURIComponent(principal)}`, "DELETE");
+}
+
+/** A forge team approvers may name, with who was in it when last read. */
+export type ForgeGroup = components["schemas"]["ForgeGroupDto"];
+
+/** A team on the org's forge. `group` is set once approvers may name it. */
+export type ForgeTeam = components["schemas"]["ForgeTeamDto"];
+
+const forgeGroupsPath = (org: string) => `/v1/orgs/${encodeURIComponent(org)}/forge-groups`;
+
+/** The forge teams approvers may name, by name. `null`: this server
+ *  keeps no groups. The forge is not asked. */
+export async function listForgeGroups(org: string): Promise<ForgeGroup[] | null> {
+  const res = await fetch(forgeGroupsPath(org));
+  if (res.status === 404) return null;
+  if (res.status === 401) setUnauthenticated(true);
+  if (!res.ok) throw new Error((await res.text()).trim() || `could not list forge teams (${res.status})`);
+  return (await res.json()) as ForgeGroup[];
+}
+
+/** Every team of the org's forge account, asked of the forge now. Org admins
+ *  only: `null` for anyone else, and on a server that keeps no groups. The
+ *  error says why the forge's teams cannot be named. */
+export async function listForgeTeams(org: string): Promise<ForgeTeam[] | null> {
+  const res = await fetch(`/v1/orgs/${encodeURIComponent(org)}/forge-teams`);
+  if (res.status === 403 || res.status === 404) return null;
+  if (res.status === 401) setUnauthenticated(true);
+  if (!res.ok) throw new Error((await res.text()).trim() || `could not list forge teams (${res.status})`);
+  return (await res.json()) as ForgeTeam[];
+}
+
+/** Let approvers name a forge team. It gives nobody a right by itself. */
+export async function addForgeGroup(org: string, team: ForgeTeam): Promise<ForgeGroup> {
+  const body = { connection: team.connection, team_id: team.team_id };
+  return (await (await send(forgeGroupsPath(org), "POST", body)).json()) as ForgeGroup;
+}

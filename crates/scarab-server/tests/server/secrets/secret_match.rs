@@ -107,6 +107,14 @@ impl OrgSecurityEventLog for RefusesCheckRecords {
     ) -> Result<Vec<SecurityEvent>, IdentityError> {
         self.0.list(filter).await
     }
+
+    async fn last_left(
+        &self,
+        org: &str,
+        principals: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, IdentityError> {
+        self.0.last_left(org, principals).await
+    }
 }
 
 /// An event log that, once armed, counts the counts the limits make (a list
@@ -134,6 +142,14 @@ impl OrgSecurityEventLog for CountsTheCounts {
             self.counts.fetch_add(1, Ordering::SeqCst);
         }
         self.inner.get().unwrap().list(filter).await
+    }
+
+    async fn last_left(
+        &self,
+        org: &str,
+        principals: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, IdentityError> {
+        self.inner.get().unwrap().last_left(org, principals).await
     }
 }
 
@@ -299,6 +315,7 @@ async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, val
                 extensions: Vec::new(),
                 ui: Vec::new(),
                 links: Default::default(),
+                minimum_scarab_version: None,
             },
             manifest_sha256: "0".repeat(64),
             source: None,

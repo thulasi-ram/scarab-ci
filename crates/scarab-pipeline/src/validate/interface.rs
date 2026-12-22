@@ -43,8 +43,8 @@ pub(crate) fn validate_interface(
         }
     }
 
-    // An input that reaches a Step with `forge_token`, `registry_auth` or a
-    // `security.sandbox` must be a value the library can check (ADR-0076 §2,
+    // An input that reaches a Step with `forge_token`, `registry_auth`,
+    // `identities` or a `security.sandbox` must be a value the library can check (ADR-0076 §2,
     // ADR-0018 amendment of 2026-11-12): a free string would let the caller
     // write into a Step that holds a credential or runs with seccomp off.
     for (name, lib_step, what) in guarded_input_reads(lib) {
@@ -189,8 +189,9 @@ pub(crate) fn check_with(
 }
 
 /// What a Step holds that its inputs must be checked for: `forge_token`,
-/// a `security.sandbox` or `registry_auth`, named as a message names it;
-/// `None` for a Step with none of them.
+/// a `security.sandbox`, `registry_auth` or `identities` (whether or not the
+/// org chose one, ADR 0099 §8), named as a message names it; `None` for a
+/// Step with none of them.
 fn guarded_by(step: &StepSpec) -> Option<&'static str> {
     if step.forge_token.is_some() {
         Some("`forge_token`")
@@ -198,13 +199,15 @@ fn guarded_by(step: &StepSpec) -> Option<&'static str> {
         Some("`security.sandbox`")
     } else if step.registry_auth.asks() {
         Some("`registry_auth`")
+    } else if !step.identities.is_empty() {
+        Some("`identities`")
     } else {
         None
     }
 }
 
 /// Each `(input, step, what)` where a library Step with `forge_token`, a
-/// sandbox or `registry_auth` ([`guarded_by`], named by `what`) reads
+/// sandbox, `registry_auth` or `identities` ([`guarded_by`], named by `what`) reads
 /// `inputs.<input>` in its image, command or env, or takes a matrix
 /// dimension's values from it, once per pair. A read of `inputs` whole
 /// counts as a read of every input.

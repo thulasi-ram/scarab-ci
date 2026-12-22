@@ -29,6 +29,13 @@ pub enum ForgeError {
     /// [`read_file_at_ref`](ForgePort::read_file_at_ref).
     #[error("not found: {0}")]
     NotFound(String),
+    /// The forge refused the call for a permission this connection's
+    /// credential lacks. The text says which, in fixed words. Returned by
+    /// [`list_teams`](ForgePort::list_teams) and
+    /// [`team_members`](ForgePort::team_members); other calls report a `403`
+    /// as [`Api`](ForgeError::Api).
+    #[error("the forge refused the connection: {0}")]
+    Forbidden(String),
     /// The forge refused the call for its rate limit, after the adapter's own
     /// retries. Distinct from [`Api`](ForgeError::Api), which several callers
     /// read as "that file is not there": a rate-limited read says nothing

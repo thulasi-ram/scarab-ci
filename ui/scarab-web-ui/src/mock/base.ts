@@ -14,9 +14,15 @@ export type RunStatusDto = Omit<components["schemas"]["RunStatusResponse"], "ste
 export type RunSummaryDto = components["schemas"]["RunSummaryDto"];
 export type ArtifactDto = components["schemas"]["ArtifactDto"];
 export type ServiceStatusDto = components["schemas"]["ServiceStatusDto"];
-export type OrgEnvironmentDto = components["schemas"]["OrgEnvironmentDto"];
 export type RulesDto = components["schemas"]["EnvironmentProtectionRulesDto"];
 export type OverlayDto = components["schemas"]["EnvironmentProjectOverlayDto"];
+export type EffectiveDto = components["schemas"]["EffectiveProtectionDto"];
+/** An Environment as the fixtures hold it: the route that serves it adds who
+ *  its approvers are ([`detailsOf`] in groups.ts). */
+export type OrgEnvironmentDto = Omit<components["schemas"]["OrgEnvironmentDto"], "approver_details">;
+export type ApproverDto = components["schemas"]["ApproverDto"];
+export type MemberGroupDto = components["schemas"]["MemberGroupDto"];
+export type ForgeGroupDto = components["schemas"]["ForgeGroupDto"];
 export type GrantDto = components["schemas"]["EnvironmentProjectPrivilegeGrantDto"];
 export type ProjectEnvironmentDto = components["schemas"]["ProjectEnvironmentDto"];
 export type EnvironmentProjectDto = components["schemas"]["EnvironmentProjectDto"];

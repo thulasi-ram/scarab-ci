@@ -8,7 +8,8 @@ use scarab_plugin::{
     BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, InstallationState, ItemChange,
     LinkSlot, LinkSlotChange, ManifestDiff, PluginCapability, PluginConnection, PluginInstallation,
     PluginManifest, PluginStorage, PluginStorageState, RequestRule, RuntimeStatus, SetDiff,
-    DEFAULT_CONNECTION, PLUGIN_STORAGE_OWNER_ANNOTATION,
+    StoredInstallation, UnreadableInstallation, DEFAULT_CONNECTION,
+    PLUGIN_STORAGE_OWNER_ANNOTATION,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -122,6 +123,9 @@ pub struct PluginManifestDto {
     /// each to a base URL; until then the page shows no link there. Empty
     /// without `contribute_ui`.
     pub links: Vec<LinkSlotDto>,
+    /// The oldest Scarab the plugin says it works with, `X.Y.Z`; absent when
+    /// it says none. A server below it refuses the manifest.
+    pub minimum_scarab_version: Option<String>,
 }
 
 /// A link slot a manifest declares.
@@ -268,6 +272,7 @@ impl From<&PluginManifest> for PluginManifestDto {
                 .iter()
                 .map(|(name, slot)| LinkSlotDto::of(name, slot))
                 .collect(),
+            minimum_scarab_version: m.minimum_scarab_version.clone(),
         }
     }
 }
@@ -318,6 +323,8 @@ pub enum InstallationStateDto {
     Enabled,
     /// Stopped by the kill switch: nothing it sends is accepted.
     Killed,
+    /// A state this server does not know, of an `unreadable` installation.
+    Unknown,
 }
 
 impl From<InstallationState> for InstallationStateDto {
@@ -339,6 +346,8 @@ pub enum RuntimeStatusDto {
     ProbeFailed,
     Error,
     Stopped,
+    /// A status this server does not know, of an `unreadable` installation.
+    Unknown,
 }
 
 impl From<RuntimeStatus> for RuntimeStatusDto {
@@ -354,6 +363,20 @@ impl From<RuntimeStatus> for RuntimeStatusDto {
     }
 }
 
+/// Why this server cannot read an installation.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UnreadablePluginDto {
+    /// In one sentence, naming the version it needs when its manifest says
+    /// one.
+    pub reason: String,
+    /// The oldest Scarab its manifest says it needs; absent when it says
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_scarab_version: Option<String>,
+    /// What could not be read, and the error.
+    pub detail: String,
+}
+
 /// A PluginInstallation.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PluginInstallationDto {
@@ -367,7 +390,14 @@ pub struct PluginInstallationDto {
     /// `plugin:<name>` — what it acts as in audit.
     pub principal: String,
     pub image: String,
-    pub manifest: PluginManifestDto,
+    /// What it was approved with. Absent when this server cannot read it
+    /// (`unreadable` says why).
+    pub manifest: Option<PluginManifestDto>,
+    /// Set when this server cannot read the stored installation, which a
+    /// newer Scarab stored: nothing acts for it here, and what was
+    /// installed is left as it is. It can be killed and uninstalled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<UnreadablePluginDto>,
     pub manifest_sha256: String,
     /// Where the approved manifest was read,
     /// `<host>/<owner>/<repo>//<path>@<commit>`. Absent for an installation
@@ -376,6 +406,7 @@ pub struct PluginInstallationDto {
     /// The ForgeConnection the source was read through; absent = read
     /// anonymously, or not recorded.
     pub source_connection: Option<String>,
+    /// Empty when the installation is `unreadable`.
     pub config: BTreeMap<String, String>,
     pub state: InstallationStateDto,
     pub runtime_status: RuntimeStatusDto,
@@ -388,7 +419,8 @@ pub struct PluginInstallationDto {
     pub killed_by: Option<String>,
     /// Unix-ms.
     pub killed_at: Option<i64>,
-    /// The PersistentVolumeClaim its Pod mounts; absent = none.
+    /// The PersistentVolumeClaim its Pod mounts; absent = none, or not read
+    /// for an `unreadable` installation.
     pub storage: Option<PluginStorageDto>,
     /// With no storage set, the storage removed last: setting it again
     /// needs no passkey, setting other storage asks for one. Absent while
@@ -473,6 +505,61 @@ pub(super) async fn installation_view(
     }
 }
 
+/// [`installation_view`] of one this server cannot read: the columns it can,
+/// and why.
+pub(super) async fn unreadable_view(
+    st: &PluginState,
+    u: &UnreadableInstallation,
+) -> PluginInstallationDto {
+    let people = crate::base::people::People::lookup(
+        st.identities.as_deref(),
+        [u.approved_by.as_str()]
+            .into_iter()
+            .chain(u.killed_by.as_deref()),
+    )
+    .await;
+    PluginInstallationDto {
+        id: u.id.clone(),
+        org: u.org.clone(),
+        name: u.name.clone(),
+        plugin: u.plugin.clone(),
+        principal: u.principal().subject().to_string(),
+        image: u.image.clone(),
+        manifest: None,
+        unreadable: Some(UnreadablePluginDto {
+            reason: u.reason(),
+            minimum_scarab_version: u.minimum_scarab_version.clone(),
+            detail: u.detail.clone(),
+        }),
+        manifest_sha256: u.manifest_sha256.clone(),
+        source: u.source.clone(),
+        source_connection: u.source_connection.clone(),
+        config: BTreeMap::new(),
+        state: u
+            .state
+            .map_or(InstallationStateDto::Unknown, InstallationStateDto::from),
+        runtime_status: u
+            .runtime_status
+            .map_or(RuntimeStatusDto::Unknown, RuntimeStatusDto::from),
+        runtime_message: u.runtime_message.clone(),
+        probe_passed_at: u.probe_passed_at,
+        approved_by: people.handle(&u.approved_by),
+        approved_at: u.approved_at,
+        killed_by: people.handle_opt(u.killed_by.as_deref()),
+        killed_at: u.killed_at,
+        storage: None,
+        last_storage: None,
+    }
+}
+
+/// [`installation_view`] or [`unreadable_view`].
+pub(super) async fn stored_view(st: &PluginState, i: &StoredInstallation) -> PluginInstallationDto {
+    match i {
+        StoredInstallation::Readable(i) => installation_view(st, i).await,
+        StoredInstallation::Unreadable(u) => unreadable_view(st, u).await,
+    }
+}
+
 fn installation_dto(i: &PluginInstallation) -> PluginInstallationDto {
     PluginInstallationDto {
         id: i.id.clone(),
@@ -481,7 +568,8 @@ fn installation_dto(i: &PluginInstallation) -> PluginInstallationDto {
         plugin: i.plugin.clone(),
         principal: i.principal().subject().to_string(),
         image: i.image.clone(),
-        manifest: (&i.manifest).into(),
+        manifest: Some((&i.manifest).into()),
+        unreadable: None,
         manifest_sha256: i.manifest_sha256.clone(),
         source: i.source.clone(),
         source_connection: i.source_connection.clone(),
@@ -596,6 +684,9 @@ pub struct ManifestDiffDto {
     pub gates: ManifestDiffGroupDto,
     /// The image repository the manifest names.
     pub image: ManifestDiffGroupDto,
+    /// The oldest Scarab the manifest names. Another one asks for no
+    /// step-up.
+    pub minimum_scarab_version: ManifestDiffGroupDto,
     /// Endpoint operations by `<path>/<operation>`, each compared as its
     /// whole definition; one that changed is both removed and added.
     pub endpoint_operations: ManifestDiffGroupDto,
@@ -705,6 +796,7 @@ impl From<&ManifestDiff> for ManifestDiffDto {
             config_keys: (&d.config_keys).into(),
             gates: (&d.gates).into(),
             image: (&d.image).into(),
+            minimum_scarab_version: (&d.minimum_scarab_version).into(),
             endpoint_operations: (&d.endpoint_operations).into(),
             ui: (&d.ui).into(),
             links: (&d.links).into(),

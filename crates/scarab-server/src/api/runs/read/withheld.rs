@@ -16,7 +16,8 @@ use crate::exec::withheld as stored;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct WithheldDto {
     /// What: `secrets` | `cloud_identity` | `forge_token` |
-    /// `registry_credential` | `results` | `artifacts` | `resources`, or
+    /// `registry_credential` | `results` | `artifacts` | `resources` |
+    /// `process_sandbox` | `service_account`, or
     /// `oidc_token` on a Run from 0.17 or earlier. Other values may follow;
     /// show one as it is.
     pub kind: String,
@@ -25,12 +26,13 @@ pub struct WithheldDto {
     /// `skipped` | `no_match` | `unreadable` | `not_collected` |
     /// `overridden` | `too_large` | `not_set_up` | `not_repository_code` |
     /// `form_not_served` | `no_longer_admitted` | `changed` |
-    /// `environment_replaced`. (`no_environment` is said
+    /// `environment_replaced` | `cloud_identity`. (`no_environment` is said
     /// only of a Run created before Run creation refused such Steps.) Other
     /// values may follow.
     pub cause: String,
     /// The sentence the Run page shows. It names only what the Pipeline
-    /// file names (secrets, steps, the Environment).
+    /// file names (secrets, steps, the Environment), and for
+    /// `service_account` the ServiceAccount the Step does not get.
     pub reason: String,
 }
 
@@ -67,20 +69,23 @@ pub(crate) fn step_withheld(
     log: &WithheldLog,
 ) -> Vec<WithheldDto> {
     let mut out: Vec<Withheld> = Vec::new();
+    let recorded = step
+        .current_attempt()
+        .map(|attempt| log.of_attempt(&step.step, &attempt.id))
+        .unwrap_or_default();
     if let Some(spec) = spec {
         out.extend(stored::stored_secrets(spec, ctx));
+        // What its library's list asks for and the Run was created without.
+        out.extend(spec.library.withheld.iter().cloned());
         out.extend(stored::stored_forge_token(spec, asked_forge_token));
-        out.extend(
-            spec.registry_auth
-                .as_ref()
-                .and_then(|c| stored::stored_registry_credential(c, written_by_repository)),
-        );
+        out.extend(spec.registry_auth.as_ref().and_then(|c| {
+            let held = stored::held_identities(&spec.identities, recorded);
+            stored::stored_registry_credential(c, written_by_repository, &held)
+        }));
     }
-    if let Some(attempt) = step.current_attempt() {
-        for w in log.of_attempt(&step.step, &attempt.id) {
-            if !out.contains(w) {
-                out.push(w.clone());
-            }
+    for w in recorded {
+        if !out.contains(w) {
+            out.push(w.clone());
         }
     }
     out.into_iter().map(WithheldDto::from).collect()

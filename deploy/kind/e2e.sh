@@ -41,6 +41,10 @@
 # auto-retries: a red run is a real bug, not flake to mask. The release stays
 # in e2e mode afterwards (`just stack up` switches back); the tunnel is
 # deleted.
+#
+# The tunnel is a Cloudflare quick tunnel, and its address sometimes never
+# gets a DNS record. `SCARAB_E2E_TUNNEL=0 just test e2e` runs every pass but
+# the forge_token cases (5), and says at the end that it left them out.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -84,8 +88,10 @@ plugin_values="$here/.state/e2e-plugin-values.json"
 cat > "$plugin_values" <<EOF
 {"plugins": {"enabled": true, "trustedPublishers": ["ghcr.io/scarab-ci/plugin-mcp"]}}
 EOF
-# Only this recipe asks up.sh for the public Forgejo tunnel.
-SCARAB_E2E_TUNNEL=1 SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
+# Only this recipe asks up.sh for the public Forgejo tunnel. CI never sets it
+# to 0: that leaves a pass out.
+tunnel="${SCARAB_E2E_TUNNEL:-1}"
+SCARAB_E2E_TUNNEL="$tunnel" SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
 scarab_addr
 # Before the port-forwards below, which a restart would break.
 fresh_depot_counts
@@ -101,6 +107,14 @@ for _ in $(seq 1 30); do kc get serviceaccount default -n "$tns" >/dev/null 2>&1
 # so the node never pulls it (lib.sh's pull_image and load_image).
 pull_image postgres:16
 load_image postgres:16
+# A second, clean sysfs mount on the node, so it starts Pods with
+# `hostUsers: false` (a_dockerfile_reads_a_mounted_build_secret_and_no_other).
+# kind bind-mounts files over the node's /sys, and the kernel lets a user
+# namespace mount sysfs only when some sysfs mount has nothing over it
+# (deploy/kind/buildkit-sandbox.sh has the measured error). The release still
+# builds with the process sandbox off.
+docker exec "$node" sh -c \
+  'mountpoint -q /run/scarab-sysfs || { mkdir -p /run/scarab-sysfs && mount -t sysfs sysfs /run/scarab-sysfs; }'
 # The plain-HTTP registry the build library case
 # (the_build_library_builds_and_pushes_to_a_local_registry) pushes to, with
 # its `insecure_push` input, and then reads the tag list of, from inside the
@@ -208,7 +222,7 @@ export SCARAB_TEST_CLONE_SHA
 SCARAB_TEST_CLONE_TOKEN="${SCARAB_TEST_CLONE_TOKEN:-$(gh auth token 2>/dev/null || true)}"
 export SCARAB_TEST_CLONE_TOKEN
 
-echo "==> e2e against $base (Pods reach the host at $pod_host; Forgejo via 127.0.0.1:$forgejo_port and $SCARAB_TEST_FORGEJO_HTTPS_URL)"
+echo "==> e2e against $base (Pods reach the host at $pod_host; Forgejo via 127.0.0.1:$forgejo_port and ${SCARAB_TEST_FORGEJO_HTTPS_URL:-no tunnel})"
 rc=0
 pass() { # $1 name, rest: cargo nextest run args
   local name="$1"; shift
@@ -240,7 +254,11 @@ pass file-inputs -p scarab-e2e --test file_inputs --test-threads 1
 # concurrent commits ("incorrect old value provided").
 pass forgejo-adapter -p scarab-forge-forgejo --test live --test-threads 1
 pass forgejo-onboarding -p scarab-e2e --test forgejo_onboarding --run-ignored all --test-threads 1
-pass forgejo-tunnel -p scarab-e2e --test forgejo_tunnel --run-ignored all --test-threads 1
+if [ "$tunnel" = 1 ]; then
+  pass forgejo-tunnel -p scarab-e2e --test forgejo_tunnel --run-ignored all --test-threads 1
+else
+  echo "==> pass: forgejo-tunnel NOT RUN (SCARAB_E2E_TUNNEL=$tunnel)"
+fi
 pass cluster -p scarab-executor-k8s -p scarab-plugin-k8s --test cluster --run-ignored all
 case plugin-argocd in
   *"$filter"*)
@@ -252,4 +270,5 @@ esac
 gate no_read_fell_outside_its_token
 pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1
 gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted
+[ "$tunnel" = 1 ] || echo "==> NOT RUN: the forge_token cases (SCARAB_E2E_TUNNEL=$tunnel). This is not a full e2e run."
 exit "$rc"

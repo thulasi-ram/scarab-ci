@@ -92,11 +92,36 @@ describe("row cells", () => {
   });
 
   it("counts approvers, and says how many of them are needed", () => {
-    expect(approversCell(env({}))).toBe("—");
-    expect(approversCell(env({ approvers: ["a"] }, { approvers: ["b"] }))).toBe("2");
+    expect(approversCell(env({}))).toEqual({ text: "—" });
+    expect(approversCell(env({ approvers: ["a"] }, { approvers: ["b"] }))).toEqual({ text: "2" });
     const some = env({ approvers: ["a", "b", "c"] });
     some.effective.approval_gate = { required_approvals: 1 };
-    expect(approversCell(some)).toBe("1 of 3");
+    expect(approversCell(some)).toEqual({ text: "1 of 3" });
+    // Three people cannot be asked for five approvals: every one is enough.
+    some.effective.approval_gate = { required_approvals: 5 };
+    expect(approversCell(some)).toEqual({ text: "3" });
+  });
+
+  it("counts a group's people, and says when no deploy can get its approvals", () => {
+    const g = `~g_${"0".repeat(32)}`;
+    const group = (size: number) => ({ id: g, kind: "group" as const, name: "release-managers", size });
+    const withGroup = (size: number, required = 2) => {
+      const e = env({ approvers: [g] }, undefined, { approver_details: [group(size)] });
+      e.effective.approval_gate = { required_approvals: required };
+      return e;
+    };
+    expect(approversCell(withGroup(4))).toEqual({ text: "2 of 4" });
+    expect(approversCell(withGroup(0)).text).toBe("Nobody");
+    const short = approversCell(withGroup(2, 3));
+    expect(short.text).toBe("Not enough people");
+    expect(short.problem).toMatch(/3 people must approve and only 2 can/);
+    // The baseline's rule can be met, and this repository's own approver is
+    // an empty group.
+    const added = env({ approvers: ["a"] }, { approvers: [g] }, {
+      approver_details: [{ id: "p_a", kind: "person", name: "a", size: 1 }, group(0)],
+    });
+    expect(approversCell(added).problem).toMatch(/through release-managers/);
+    expect(ruleDiff(withGroup(4))[0]).toMatchObject({ org: "release-managers (4 people)", changed: false });
   });
 });
 

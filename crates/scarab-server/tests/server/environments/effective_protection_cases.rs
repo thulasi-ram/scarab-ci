@@ -10,7 +10,8 @@ use scarab_project::{
     DEFAULT_MAX_APPROVAL_AGE_S,
 };
 use scarab_server::api::org_environments::{
-    EffectiveProtectionDto, PutEnvironmentProjectOverlayRequest, PutEnvironmentProtectionRequest,
+    EffectiveProtectionDto, EnvironmentProjectOverlayDto, EnvironmentProtectionRulesDto,
+    PutEnvironmentProjectOverlayRequest, PutEnvironmentProtectionRequest,
 };
 use serde_json::Value;
 
@@ -76,5 +77,22 @@ fn the_server_merge_gives_every_fixture_case_its_effective_rules() {
         );
         let got = serde_json::to_value(EffectiveProtectionDto::from(&merged)).unwrap();
         assert_eq!(got, case["effective"], "case `{name}`");
+    }
+}
+
+/// A client reads the rules, changes one field and sends the object back, so
+/// a baseline and an overlay are written in the shape they are read in.
+/// Kills: a field a read adds inside them, which the write refuses.
+#[test]
+fn what_a_read_answers_is_what_a_write_takes() {
+    let file: Value = serde_json::from_str(CASES).expect("the fixture is JSON");
+    for case in file["cases"].as_array().expect("a `cases` array") {
+        let rules = baseline(&case["baseline"]);
+        let read = serde_json::to_value(EnvironmentProtectionRulesDto::from(&rules)).unwrap();
+        assert_eq!(baseline(&read), rules);
+        if let Some(o) = overlay(&case["overlay"]) {
+            let read = serde_json::to_value(EnvironmentProjectOverlayDto::from(&o)).unwrap();
+            assert_eq!(overlay(&read).expect("an overlay").rules, o.rules);
+        }
     }
 }

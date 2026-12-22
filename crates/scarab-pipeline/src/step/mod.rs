@@ -6,6 +6,7 @@ mod credentials;
 mod failure;
 mod gate;
 mod matrix;
+mod permissions;
 mod profiles;
 mod resources;
 mod security;
@@ -14,7 +15,7 @@ mod services;
 pub use credentials::{
     cloud_identity_credential_server_url, cloud_identity_credentials_file,
     cloud_identity_token_env, cloud_identity_token_file, is_cloud_identity_name, is_env_var_name,
-    is_secret_file_name, ForgeToken, RegistryAuth, SecretRef,
+    is_secret_file_name, ForgeToken, IdentityRef, RegistryAuth, SecretRef,
     CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR, CLOUD_IDENTITY_ENV_PREFIX,
     CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE,
     MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES, RESERVED_SECRET_FILES, SECRETS_DIR,
@@ -29,6 +30,10 @@ pub use gate::{
 };
 pub(crate) use matrix::CoordinatePlacement;
 pub use matrix::{Matrix, MatrixDimension};
+pub use permissions::{
+    library_identity_env, GrantPermission, LibraryPermissions, LibraryRequest, NamedPermission,
+    PermissionKey, PermissionKind, LIBRARY_IDENTITY_ENV_PREFIX,
+};
 pub use profiles::{
     default_profile, profile_named, validate_profile_registry, NamedProfile, PlacementProfile,
     PlacementProfiles, RetentionProfile,
@@ -186,10 +191,13 @@ pub struct StepSpec {
     /// Environment. Run creation refuses a name that resolves to nothing. In
     /// an Environment-governed Run an identity is the Environment's
     /// authority; in a Run with no Environment the Step gets one only when
-    /// the Run builds the repository's own code. Only a Step written in the
-    /// Pipeline file may name any: a library Step never does.
+    /// the Run builds the repository's own code. In a library file a Step
+    /// names entries of the library's `cloud_identities` instead, and the
+    /// compiler writes the identities the org chose for them here (ADR 0099
+    /// §5); a chosen name that resolves to nothing refuses the Run only when
+    /// the entry is required.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub identities: Vec<String>,
+    pub identities: Vec<IdentityRef>,
     /// Privilege escalation this step *requests* above the hardened baseline
     /// (ADR-0039). Absent = the restricted default. A request carries no
     /// authority: `run-as-root` is self-service, but `add_capabilities` and
@@ -378,6 +386,12 @@ pub struct StepSpec {
     /// decision existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_approval_gate: Option<bool>,
+    /// The entries of its library's `permissions:` this Step uses and Run
+    /// creation decides on (ADR 0099 §5, §6). Written only by the compiler
+    /// and Run creation: an authored one is a compile error. Empty on a Step
+    /// of the Pipeline file and of a library with no list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_requests: Vec<LibraryRequest>,
 }
 
 impl StepSpec {

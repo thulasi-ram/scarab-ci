@@ -257,6 +257,7 @@ const trust = {
   },
   ca_bundle_pem:
     "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ2xvdWQgaWRlbnRpdHkgQ0EgbW9jazAKBggqhkjOPQQD\n-----END CERTIFICATE-----\n",
+  steps_lose_service_account: false,
 };
 
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";

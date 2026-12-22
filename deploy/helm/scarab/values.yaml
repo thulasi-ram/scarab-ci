@@ -290,6 +290,12 @@ scarab:
   # role, an init container that logs in) `registry_auth_only: true`. Authors
   # name profiles, so the marker is what keeps it off steps that run their code.
   #
+  # A `serviceAccountName` in the baseline or the default profile reaches
+  # every Step, a fork pull request's included, except a Step that asks for
+  # cloud identities (`identities:`): that one runs without it, and may not
+  # name a profile that sets one. Put pull secrets every Step needs in the
+  # baseline's `spec.imagePullSecrets`, not on the ServiceAccount.
+  #
   # `author_overlay` lists the label, annotation and toleration keys a step's
   # own `k8s_overlay` may set (where an Environment permits overlays). Each
   # entry is an exact key, `prefix/*` (every key under that prefix) or `*`
@@ -304,6 +310,49 @@ scarab:
   #     annotation_keys: ["karpenter.sh/do-not-disrupt"]
   #     toleration_keys: [nvidia.com/gpu]
   placement: {}
+
+  # --- node metadata (git-bug dc03e80) -------------------------------------
+  # A cloud's node metadata service answers any Pod on the node, with no
+  # login, and on AWS its answer includes credentials of the node's own role.
+  # Every Step of every org then has that role. The chart writes a
+  # NetworkPolicy in the namespace step Pods run in
+  # (templates/networkpolicy-node-metadata.yaml) that closes `addresses` to
+  # the Pods the server makes for Runs: Steps, shared services and debug
+  # shells. Everything else stays reachable, and so do the server's and the
+  # Data Depot's own calls. The kubelet pulls images outside any Pod, so image
+  # pulls with the node's role keep working.
+  #
+  # It works only if the cluster's network enforces NetworkPolicy. Where none
+  # does, Kubernetes stores the policy and nothing is closed, with no error.
+  # The README, "Node metadata", has a command that checks. On EKS set the
+  # nodes' metadata hop limit to 1 as well: a new Pod can start before the
+  # network applies its policy.
+  #
+  # Kubernetes adds the policies of a namespace up. An egress policy of yours
+  # that allows these addresses to step Pods opens them again, and this one
+  # opens every other address that yours closes. If a policy of yours already
+  # limits the egress of step Pods, leave these addresses out of what it
+  # allows and set `block: false`. `helm install` and `helm upgrade` stop when
+  # they find such a policy; a renderer that does not read the cluster (`helm
+  # template`, Argo CD) cannot.
+  nodeMetadata:
+    # false: every Step of the install may use the node's role.
+    block: true
+    # Orgs whose Pods may reach `addresses` all the same, and with them the
+    # role of the node: every Run of the org, a fork pull request's included.
+    # Names compare ignoring case. Only the operator sets this; an org admin
+    # cannot. Example: allowedOrgs: [acme]
+    allowedOrgs: []
+    # The addresses to close, as CIDRs. An install that gives placement
+    # profiles a role with EKS Pod Identity takes out 169.254.170.23/32 and
+    # fd00:ec2::23/128: that agent gives a Pod the role of its own
+    # ServiceAccount, not the node's.
+    addresses:
+      - 169.254.169.254/32   # AWS, Google Cloud, Azure, Oracle Cloud
+      - fd00:ec2::254/128    # AWS over IPv6
+      - 169.254.170.2/32     # AWS ECS tasks
+      - 169.254.170.23/32    # the EKS Pod Identity agent
+      - fd00:ec2::23/128     # the EKS Pod Identity agent over IPv6
 
   # --- step Pod admission policy (git-bug 07f0de3) -------------------------
   # A ValidatingAdmissionPolicy and binding (templates/admission-policy.yaml)

@@ -22,6 +22,7 @@ import {
   type RulesForm,
   type RulesLike,
 } from "./environment-overlays";
+import { namesAGroup } from "./approvers";
 import { orgHref } from "./settings-nav";
 
 /** The editable fields. The name is the URL, not the body. */
@@ -233,17 +234,25 @@ function positiveSeconds(raw: string): number | null | undefined {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
-/** Why the required approvals cannot be saved, or `null`. `approvers` is the
- *  number of baseline approvers the form names. */
-export function requiredApprovalsError(raw: string, approvers: number): string | null {
+/** The most people a group can hold (the server's limit). */
+const MAX_GROUP_PEOPLE = 500;
+
+/** Why the required approvals cannot be saved, or `null`. `approvers` are the
+ *  entries of the form's baseline list. A group's members change without this
+ *  list, so a count above today's people is not an error: the page says that
+ *  deploys then wait. */
+export function requiredApprovalsError(raw: string, approvers: readonly string[]): string | null {
   const t = raw.trim();
   if (t === "") return null;
-  if (approvers === 0) return "Add approvers first.";
+  if (approvers.length === 0) return "Add approvers first.";
+  const groups = approvers.filter(namesAGroup).length;
+  const most = approvers.length - groups + groups * MAX_GROUP_PEOPLE;
   const n = Number(t);
-  if (!Number.isInteger(n) || n < 1 || n > approvers) {
-    return approvers === 1
-      ? "With one approver, the only count is 1."
-      : `A whole number from 1 to ${approvers}, the number of approvers.`;
+  if (!Number.isInteger(n) || n < 1 || n > most) {
+    if (most === 1) return "With one approver, the only count is 1.";
+    return groups > 0
+      ? `A whole number from 1 to ${most}.`
+      : `A whole number from 1 to ${most}, the number of approvers.`;
   }
   return null;
 }
@@ -257,7 +266,7 @@ export function toBaselineBody(rules: RulesForm, gate: ApprovalGateForm): Built<
   const protection = toProtectionBody(rules);
   if (protection.error !== undefined) return { error: protection.error };
   const p = protection.body;
-  const required = requiredApprovalsError(gate.requiredApprovals, p.approvers.length);
+  const required = requiredApprovalsError(gate.requiredApprovals, p.approvers);
   if (required !== null) return { error: `Required approvals: ${required}` };
   const expiry = positiveSeconds(gate.addedGateExpiryS);
   if (expiry === undefined) {

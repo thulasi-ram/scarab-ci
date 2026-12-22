@@ -68,6 +68,12 @@ pub enum ApiError {
     /// Too many of something pending (429) — a requester's live
     /// StepUpConfirmationRequests (ADR-0073 §6). The text says what.
     TooManyRequests(String),
+    /// The person had this server ask a forge too often (429): they may ask
+    /// again after `Retry-After`. The text says what they asked for.
+    AskedTooOften {
+        retry_after_secs: u64,
+        message: String,
+    },
     /// This server holds as many files in memory as it allows, for the
     /// person (429) or for the replica (503): an upload, a download or a
     /// dispatch's files. It clears as the others finish, so the answer
@@ -190,6 +196,15 @@ impl IntoResponse for ApiError {
             ApiError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m).into_response(),
             ApiError::Compile(body) => (StatusCode::BAD_REQUEST, body).into_response(),
             ApiError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m).into_response(),
+            ApiError::AskedTooOften {
+                retry_after_secs,
+                message,
+            } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from(retry_after_secs))],
+                message,
+            )
+                .into_response(),
             ApiError::SlotBusy { status, message } => (
                 status,
                 [(

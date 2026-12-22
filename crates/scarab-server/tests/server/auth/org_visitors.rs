@@ -21,13 +21,13 @@ use super::org_members::{
 use scarab_engine::stores::*;
 use scarab_engine::{RunId, Timestamp};
 use scarab_forge::ForgeConnectionStore;
-use scarab_identity::{Binding, BindingOrigin, IdentityStore, RbacStore, Role, Scope};
+use scarab_identity::{Binding, BindingOrigin, IdentityStore, Role, Scope};
 use scarab_server::forge::router::RegistryForge;
 use scarab_server::oauth::OAuthAuthenticator;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeClock, FakeSecrets, InMemoryApiTokens, InMemoryDb, InMemoryIdentities, InMemoryObjectStore,
-    InMemoryRbac, InMemorySessions,
+    InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 /// The server with orgs acme and globex as GitHub App installations on the

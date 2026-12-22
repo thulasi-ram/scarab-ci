@@ -39,6 +39,16 @@ pub(crate) async fn github_request(
     build: impl Fn() -> reqwest::RequestBuilder,
     bearer: &str,
 ) -> Result<reqwest::Response, ForgeError> {
+    github_request_within(build, bearer, MAX_HTTP_ATTEMPTS).await
+}
+
+/// [`github_request`] with at most `attempts` attempts: 1 for a call somebody
+/// waits for, which reports a rate limit at once.
+pub(crate) async fn github_request_within(
+    build: impl Fn() -> reqwest::RequestBuilder,
+    bearer: &str,
+    attempts: u32,
+) -> Result<reqwest::Response, ForgeError> {
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -66,7 +76,7 @@ pub(crate) async fn github_request(
             .get("retry-after")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok());
-        if rate_limited && attempt < MAX_HTTP_ATTEMPTS {
+        if rate_limited && attempt < attempts {
             let wait = retry_after
                 .unwrap_or(2 * attempt as u64)
                 .min(MAX_BACKOFF_SECS);

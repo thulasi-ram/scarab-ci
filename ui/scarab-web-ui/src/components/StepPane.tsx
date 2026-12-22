@@ -1543,7 +1543,10 @@ export default function StepPane(props: {
                             when={g().plugin_state === "killed"}
                             fallback={
                               <>
-                                <span class="plg-enabled">● {g().plugin_state ?? "not installed"}</span> · gate{" "}
+                                <span class={g().plugin_state === "unreadable" ? "plg-killed" : "plg-enabled"}>
+                                  ● {g().plugin_state ?? "not installed"}
+                                </span>{" "}
+                                · gate{" "}
                                 <span class="mono">{g().gate}</span>
                               </>
                             }

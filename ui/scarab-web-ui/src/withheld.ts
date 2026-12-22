@@ -1,7 +1,8 @@
 // What a Run's Steps were given less of than the Pipeline declares, as the
 // Run page shows it: a line per item on the Step's pane, and on the Run a
-// notice for what fork code is withheld (with what to do about it) and one
-// for the rest. The server sends each Step's `withheld` list and the Run's
+// notice for what fork code is withheld (with what to do about it), one for
+// the ServiceAccount a Step with cloud identities runs without, and one for
+// the rest. The server sends each Step's `withheld` list and the Run's
 // roll-up; `kind` and `cause` are open sets, so a value this UI does not know
 // is shown as it is.
 import type { RunStatus, StepStatus } from "./api/runs";
@@ -14,6 +15,8 @@ export type RunWithheldItem = { kind: string; cause: string; steps: string[] };
 
 /** The cause the fork-code notice covers. */
 export const FORK_CODE = "fork_code";
+/** The kind the ServiceAccount notice covers. */
+export const SERVICE_ACCOUNT = "service_account";
 
 /** What a Step was given less of, as a noun phrase for a list. */
 const KIND_NOUN: Record<string, string> = {
@@ -29,6 +32,7 @@ const KIND_NOUN: Record<string, string> = {
   concurrency: "cancel-in-progress",
   replace_waiting: "replace-waiting",
   process_sandbox: "BuildKit's process sandbox",
+  service_account: "the operator's ServiceAccount",
 };
 
 /** What a Step was given less of, as the label before its reason. */
@@ -42,6 +46,7 @@ const KIND_LABEL: Record<string, string> = {
   artifacts: "Artifacts",
   resources: "Resources",
   process_sandbox: "Process sandbox",
+  service_account: "ServiceAccount",
 };
 
 /** Why, in a few words, for the run-level list. */
@@ -67,6 +72,8 @@ const CAUSE_WORDS: Record<string, string> = {
     "its plugin cannot serve it now: the plugin is killed, held by the plugin runtime or not installed, its exchange connection is not bound as passthrough or must be bound again, or the identity's settings no longer match what it accepts",
   no_longer_admitted: "the step's launch checks no longer admit it, so it is not renewed",
   changed: "its name now names another identity than the step launched with, so it is not renewed",
+  not_chosen: "the org chose none for the step's library",
+  permission_removed: "the org took back or changed its choice for the step's library since the run was created",
   environment_replaced: "the run's Environment was deleted and created again since the run was created",
   queued: "a deploy run, or one an Environment governs, waits its turn instead (replace-waiting replaces only runs that have not started deploying)",
 };
@@ -139,11 +146,13 @@ export function stepWithheld(step: Pick<StepStatus, "secrets_withheld" | "withhe
   return items;
 }
 
-/** The Run's roll-up split for its two notices: what fork code is withheld,
- *  and the rest. A Run from a server that sends only `secrets_withheld` gets
+/** The Run's roll-up split for its notices: what fork code is withheld, the
+ *  Steps with cloud identities that run without the operator's
+ *  ServiceAccount (the Pipeline never declared it), and the rest. A Run from a server that sends only `secrets_withheld` gets
  *  the secrets entry, naming the Steps that say so. */
 export function runWithheld(run: Pick<RunStatus, "secrets_withheld" | "withheld" | "steps">): {
   fork: RunWithheldItem[];
+  serviceAccountSteps: string[];
   other: RunWithheldItem[];
 } {
   const all: RunWithheldItem[] = [...(run.withheld ?? [])];
@@ -156,7 +165,8 @@ export function runWithheld(run: Pick<RunStatus, "secrets_withheld" | "withheld"
   }
   return {
     fork: all.filter((w) => w.cause === FORK_CODE),
-    other: all.filter((w) => w.cause !== FORK_CODE),
+    serviceAccountSteps: all.filter((w) => w.kind === SERVICE_ACCOUNT).flatMap((w) => w.steps),
+    other: all.filter((w) => w.cause !== FORK_CODE && w.kind !== SERVICE_ACCOUNT),
   };
 }
 

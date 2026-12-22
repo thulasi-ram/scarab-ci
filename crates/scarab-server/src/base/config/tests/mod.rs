@@ -45,6 +45,37 @@ fn webhook_delivery_retention_defaults_to_30_and_refuses_under_7() {
     }
 }
 
+/// git-bug dc03e80: the server reads what the chart did about the node
+/// metadata service, reports it without a claim that it is out of reach, and
+/// refuses a value it does not know.
+#[test]
+fn node_metadata_is_reported_as_the_chart_set_it() {
+    let read = |vars: &'static [(&'static str, &'static str)]| {
+        Config::resolve_from(&cli(Some("postgres://localhost/scarab")), dev_env(vars))
+            .map(|c| c.node_metadata)
+    };
+    let unset = read(&[]).unwrap();
+    assert_eq!(unset, NodeMetadata::default());
+    assert!(unset.report().contains("does not know"));
+    let open = read(&[("SCARAB_NODE_METADATA", "open")]).unwrap();
+    assert_eq!(open.blocked, Some(false));
+    let blocked = read(&[
+        ("SCARAB_NODE_METADATA", "blocked"),
+        ("SCARAB_NODE_METADATA_ORGS", "acme, Other-Org,"),
+    ])
+    .unwrap();
+    assert_eq!(blocked.blocked, Some(true));
+    assert_eq!(blocked.orgs, ["acme", "Other-Org"]);
+    let line = blocked.report();
+    assert!(
+        line.contains("except the Pods of acme, Other-Org"),
+        "{line}"
+    );
+    assert!(line.contains("did not check"), "{line}");
+    let err = read(&[("SCARAB_NODE_METADATA", "true")]).unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidNodeMetadata(_)), "{err}");
+}
+
 /// git-bug dfa1b5f: BuildKit's process sandbox is on unless the operator
 /// sets `SCARAB_BUILDKIT_PROCESS_SANDBOX=off`. `true` and `false`, the values
 /// of 0.11.2 to 0.15 (and what an unquoted YAML `on` or `off` becomes), keep

@@ -96,7 +96,9 @@ import {
   orgEnvironments,
   overlays,
   projectEnvironments,
+  servedEnvironment,
 } from "./environments";
+import { groupsRoute } from "./groups";
 import {
   ARGOCD_SOURCE_PATH,
   brokerJournal,
@@ -167,7 +169,7 @@ export function route(pathname: string, search: string, method: string, body = "
   // Ahead of the library routes, which answer every other repo's refused
   // runs with an empty list.
   if (p === "/v1/repos/acme/scarab/refused-runs") return json({ refused: scheduleRefused });
-  const lib = libraryRoute(p, method, json, body);
+  const lib = libraryRoute(p, method, json, body, search);
   if (lib) return lib;
   const pol = policyRoute(p, search, method, body, json);
   if (pol) return pol;
@@ -263,6 +265,8 @@ export function route(pathname: string, search: string, method: string, body = "
       ),
     );
   }
+  const groups = groupsRoute(method, p, body, orgEnvironments, overlays);
+  if (groups) return groups;
   const imported = p.match(/^\/v1\/repos\/[^/]+\/([^/]+)\/bindings\/import$/);
   if (imported) return json(mockResync(decodeURIComponent(imported[1]!)));
   if (p === "/v1/repos") return json(projects);
@@ -383,7 +387,7 @@ export function route(pathname: string, search: string, method: string, body = "
   }
 
   // Org-level Environments: list, one, and echoing writes.
-  if (/^\/v1\/orgs\/[^/]+\/environments$/.test(p)) return json(orgEnvironments);
+  if (/^\/v1\/orgs\/[^/]+\/environments$/.test(p)) return json(orgEnvironments.map(servedEnvironment));
   // Duplicate: the copy is kept for this page load, so "Open" lands on it.
   if ((m = p.match(/^\/v1\/orgs\/([^/]+)\/environments\/([^/]+)\/duplicate$/)) && method === "POST") {
     const old = decodeURIComponent(m[2]!);
@@ -409,7 +413,7 @@ export function route(pathname: string, search: string, method: string, body = "
     grants[name] = { ...(grants[old] ?? {}) };
     return json(
       {
-        environment: copy,
+        environment: servedEnvironment(copy),
         copied: {
           overlays: Object.keys(overlays[old] ?? {}).sort(),
           privilege_grants: Object.keys(grants[old] ?? {}).sort(),
@@ -448,7 +452,7 @@ export function route(pathname: string, search: string, method: string, body = "
       // page, so its manage page opens.
       const req = JSON.parse(body || "{}") as { display_name?: string | null; description?: string };
       const written = { display_name: req.display_name ?? null, description: req.description ?? "" };
-      if (found) return json({ ...found, ...written });
+      if (found) return json({ ...servedEnvironment(found), ...written });
       const created = {
         id: mockEnvironmentId(name),
         org: decodeURIComponent(m[1]!),
@@ -467,9 +471,9 @@ export function route(pathname: string, search: string, method: string, body = "
         updated_by: "a.kim",
       };
       orgEnvironments.push(created as (typeof orgEnvironments)[number]);
-      return json(created);
+      return json(servedEnvironment(created));
     }
-    return found ? json(found) : new Response("not found", { status: 404 });
+    return found ? json(servedEnvironment(found)) : new Response("not found", { status: 404 });
   }
   // Governance: baseline, eligibility, projects, overlays,
   // grants. Bodies are not visible here, so writes echo what is stored.
@@ -499,7 +503,7 @@ export function route(pathname: string, search: string, method: string, body = "
         },
       };
       env.updated_at = now;
-      return json(env);
+      return json(servedEnvironment(env));
     }
     return json(env.eligibility);
   }

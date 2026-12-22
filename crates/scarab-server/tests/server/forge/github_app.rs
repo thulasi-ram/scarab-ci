@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use tower::ServiceExt;
 
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeError, ForgePort};
-use scarab_identity::{Binding, BindingOrigin, RbacStore, Role, Scope};
-use scarab_testkit::FakeForge;
+use scarab_identity::{Binding, BindingOrigin, Role, Scope};
+use scarab_testkit::{FakeForge, SeedRoles};
 
 use super::connections::{
     authed, body_bytes, harness, harness_with_adapters, login, Harness, DEV_PUBLIC_URL,

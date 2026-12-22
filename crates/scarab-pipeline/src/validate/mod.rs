@@ -261,11 +261,30 @@ pub(crate) fn validate_with(
                     step.id
                 ));
             }
-            // A secret would sit in the container that runs with seccomp off
-            // and, with `registry_auth`, holds the registry credential.
-            if !step.secrets.is_empty() {
+            // The sandboxed container runs with seccomp off. A secret there
+            // is a file the library's command hands to a build; it is never
+            // an environment variable, which every process the command
+            // starts would inherit, and never beside the registry
+            // credential. The executor launches such a Step only in a Pod
+            // made for BuildKit's process sandbox.
+            for secret in step.secrets.iter().filter(|s| s.env) {
                 diagnostics.push(format!(
-                    "step `{}`: a step with `security.sandbox` must not set `secrets:`",
+                    "step `{}`: secret `{}` has `env: true`; a step with `security.sandbox` \
+                     reads its secrets only as files",
+                    step.id, secret.name
+                ));
+            }
+            if !step.secrets.is_empty() && step.registry_auth.asks() {
+                diagnostics.push(format!(
+                    "step `{}`: a step with `security.sandbox` must not set both `secrets:` and \
+                     `registry_auth`",
+                    step.id
+                ));
+            }
+            if step.asks_library_identity() && step.registry_auth.asks() {
+                diagnostics.push(format!(
+                    "step `{}`: a step with `security.sandbox` must not set both `identities:` \
+                     and `registry_auth`",
                     step.id
                 ));
             }
@@ -307,6 +326,15 @@ pub(crate) fn validate_with(
                 step.id
             ));
         }
+        // Nor may a library Step that may hold a cloud identity (ADR 0099
+        // §8), whether or not the org gave it one: a sidecar runs an image
+        // of its own in the same Pod.
+        if step.asks_library_identity() && !step.services.is_empty() {
+            diagnostics.push(format!(
+                "step `{}`: a library step with `identities` must not set `services:`",
+                step.id
+            ));
+        }
         // The image and command of a Step that holds a forge or registry
         // credential, or runs in the sandbox, are written where the Step is
         // written (ADR-0076 §2): a `${{ … }}` in either would let a value
@@ -315,6 +343,11 @@ pub(crate) fn validate_with(
         // Outside values reach it only through `env:`.
         let holder = if step.forge_token.is_some() {
             Some(("`forge_token`", "a forge credential is mounted beside them"))
+        } else if step.asks_library_identity() {
+            Some((
+                "`identities`",
+                "a cloud identity's credential is mounted beside them",
+            ))
         } else if step.sandbox().is_some() {
             Some((
                 "`security.sandbox`",

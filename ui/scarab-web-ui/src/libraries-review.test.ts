@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import {
   carriedGrantBox,
-  carryGrants,
   declaredInputs,
   diffLines,
   diffSides,
@@ -171,18 +170,6 @@ describe("review checks", () => {
 });
 
 describe("grants an install carries", () => {
-  it("needs every carried grant ticked before it sends them", () => {
-    const carried = ["forge_credentials", "registry_credential"] as const;
-    expect(carryGrants(carried, new Set())).toBeNull();
-    expect(carryGrants(carried, new Set(["registry_credential"]))).toBeNull();
-    expect(carryGrants(carried, new Set(["registry_credential", "forge_credentials"]))).toEqual([
-      "forge_credentials",
-      "registry_credential",
-    ]);
-  });
-  it("sends an empty list when the source holds no grant", () => {
-    expect(carryGrants([], new Set())).toEqual([]);
-  });
   it("names what each grant lets a Step do", () => {
     expect(carriedGrantBox("forge_credentials").label).toMatch(/forge credentials/);
     expect(carriedGrantBox("registry_credential").help).toMatch(/registry_auth/);

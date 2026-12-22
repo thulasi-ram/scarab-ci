@@ -219,6 +219,63 @@ pub struct TrustedSource {
     pub step_up_ref: Option<String>,
 }
 
+/// The cloud identity an org chose for one entry of a library's
+/// `permissions.cloud_identities` (ADR 0099 §4). Kept like the grants, per
+/// source without its commit ([`trust_key`]), and per entry name: every
+/// installation of the file uses it, and a renamed entry or a file from
+/// another source has none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryIdentityChoice {
+    pub org: String,
+    /// `<host>/<owner>/<repo>//<path>`, no `@<commit>`.
+    pub source: String,
+    /// The entry's name in the library file.
+    pub request: String,
+    /// The name of a cloud identity, looked up per Project and Environment
+    /// when a Run is created.
+    pub identity: String,
+    pub chosen_by: String,
+    pub chosen_at: i64,
+    /// The StepUpConfirmation that approved it, when one was needed.
+    pub step_up_ref: Option<String>,
+}
+
+/// What an install gives a library's source, written with the installation
+/// or not at all (ADR 0099 §3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallGives {
+    /// The grants added to the ones the source holds.
+    pub allow: BTreeSet<TrustGrant>,
+    /// For each entry of `permissions.cloud_identities`, the identity name
+    /// it gets, or `None` for none: a choice made before is then removed.
+    pub cloud_identities: BTreeMap<String, Option<String>>,
+    /// The choices the admin was shown: each entry the source had an identity
+    /// for, and its name. An install is refused when one of
+    /// `cloud_identities` has another choice now
+    /// ([`LibraryStoreError::IdentityChoiceMoved`]).
+    pub shown_cloud_identities: BTreeMap<String, String>,
+}
+
+impl InstallGives {
+    /// Refused when an entry this install names has another choice in
+    /// `chosen` than the admin was shown.
+    pub fn check_shown(
+        &self,
+        chosen: &BTreeMap<String, LibraryIdentityChoice>,
+    ) -> Result<(), LibraryStoreError> {
+        for request in self.cloud_identities.keys() {
+            let now = chosen.get(request).map(|c| &c.identity);
+            if now != self.shown_cloud_identities.get(request) {
+                return Err(LibraryStoreError::IdentityChoiceMoved {
+                    request: request.clone(),
+                    now: now.cloned(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What an org's trust in a library source is keyed by: the source without
 /// its `@<commit>` (ADR-0076 §9), so an upgrade from the same source keeps
 /// it.
@@ -312,6 +369,13 @@ pub enum LibraryStoreError {
     /// install names in `carry_grants`; these are the grants it holds now.
     #[error("the org trusts the source with other grants than the install names")]
     CarriedGrants(BTreeSet<TrustGrant>),
+    /// The source has another cloud identity chosen for `request` than the
+    /// admin who installs was shown; `now` is the one it has, if any.
+    #[error("the cloud identity chosen for `{request}` changed since it was read")]
+    IdentityChoiceMoved {
+        request: String,
+        now: Option<String>,
+    },
     #[error("library store: {0}")]
     Store(String),
 }
@@ -348,12 +412,25 @@ pub trait LibraryStore: Send + Sync {
     /// of the source waits for it to commit, so a grant made at the same time
     /// never reaches the new version unacknowledged. This default reads and
     /// then installs, not atomically; the stores override it.
-    async fn install_carrying(
+    ///
+    /// `gives` is written in the same transaction: the grants it adds and the
+    /// cloud identities it chooses, each recorded with the installation's
+    /// `installed_by`, `installed_at` and `step_up_ref`. It is refused with
+    /// [`LibraryStoreError::IdentityChoiceMoved`] when a choice it replaces
+    /// is not the one shown, read in the same transaction. This default gives
+    /// nothing, and refuses to when asked.
+    async fn install_giving(
         &self,
         new: &NewInstallation,
         replaces: &Replaces,
         carry_grants: &BTreeSet<TrustGrant>,
+        gives: &InstallGives,
     ) -> Result<LibraryInstallation, LibraryStoreError> {
+        if gives != &InstallGives::default() {
+            return Err(LibraryStoreError::Store(
+                "this library store cannot give permissions with an install".into(),
+            ));
+        }
         let version = self
             .version(&new.org, &new.content_hash)
             .await?
@@ -370,6 +447,51 @@ pub trait LibraryStore: Send + Sync {
             return Err(LibraryStoreError::CarriedGrants(held));
         }
         self.install(new, replaces).await
+    }
+
+    /// [`install_giving`](Self::install_giving) that adds nothing to what
+    /// the source holds.
+    async fn install_carrying(
+        &self,
+        new: &NewInstallation,
+        replaces: &Replaces,
+        carry_grants: &BTreeSet<TrustGrant>,
+    ) -> Result<LibraryInstallation, LibraryStoreError> {
+        self.install_giving(new, replaces, carry_grants, &InstallGives::default())
+            .await
+    }
+
+    /// The identities `org` chose for the entries of the library at `source`
+    /// ([`trust_match_key`]), by entry name. A store that keeps none has
+    /// none, which only ever gives less.
+    async fn identity_choices(
+        &self,
+        _org: &str,
+        _source: &str,
+    ) -> Result<BTreeMap<String, LibraryIdentityChoice>, LibraryStoreError> {
+        Ok(BTreeMap::new())
+    }
+
+    /// Chooses an identity for one entry, replacing the choice before it.
+    /// Choosing the same identity again keeps the first record and returns
+    /// it.
+    async fn choose_identity(
+        &self,
+        _choice: &LibraryIdentityChoice,
+    ) -> Result<LibraryIdentityChoice, LibraryStoreError> {
+        Err(LibraryStoreError::Store(
+            "this library store does not keep cloud identity choices".into(),
+        ))
+    }
+
+    /// Removes the choice for one entry; the removed one, or `None`.
+    async fn clear_identity(
+        &self,
+        _org: &str,
+        _source: &str,
+        _request: &str,
+    ) -> Result<Option<LibraryIdentityChoice>, LibraryStoreError> {
+        Ok(None)
     }
 
     async fn installation(
@@ -397,7 +519,8 @@ pub trait LibraryStore: Send + Sync {
         -> Result<Vec<LibraryInstallation>, LibraryStoreError>;
 
     /// What the compiler resolves `lib:` against in `org`: each library
-    /// name with its installed content and source.
+    /// name with its installed content, its source and the cloud identities
+    /// the org chose for its entries.
     async fn installed_for_compile(
         &self,
         org: &str,

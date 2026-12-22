@@ -5,8 +5,8 @@
 use scarab_engine::DbError;
 use scarab_project::{EnvironmentProtectionRules, OrgEnvironmentError};
 
+use crate::base::approvers::Approvers;
 use crate::base::error::ApiError;
-use crate::base::orgs::resolve_typed_subject;
 
 /// An [`OrgEnvironmentError`] as the API answers it.
 impl From<OrgEnvironmentError> for ApiError {
@@ -26,9 +26,9 @@ impl From<OrgEnvironmentError> for ApiError {
 
 /// The rules a request writes, checked: no empty entry (an empty
 /// approver or ref glob matches nobody, so it is a typo, not a rule), and
-/// every approver resolved to the Principal
-/// it names (ADR-0069 §3) — exactly what the retired per-repo PUT checked,
-/// because approvers are matched by exact string at the gate. Then the
+/// every approver resolved to the Principal it names (ADR-0069 §3), or to a
+/// member group of `org` ([`Approvers::checked`]): approvers are matched by
+/// exact string at the gate. Then the
 /// approval gate's settings (a baseline's; an overlay carries the default)
 /// against the resolved approvers.
 ///
@@ -39,7 +39,8 @@ impl From<OrgEnvironmentError> for ApiError {
 /// are empty. Stored data from before this check keeps a timer with no
 /// approvers; it is read back and does nothing.
 pub(crate) async fn checked_rules(
-    identities: Option<&dyn scarab_identity::IdentityStore>,
+    approvers: Approvers<'_>,
+    org: &str,
     requested: EnvironmentProtectionRules,
     inherited_approvers: &[String],
 ) -> Result<EnvironmentProtectionRules, ApiError> {
@@ -48,17 +49,7 @@ pub(crate) async fn checked_rules(
             "an allowed ref must not be empty".into(),
         ));
     }
-    let mut resolved: Vec<String> = Vec::with_capacity(requested.approvers.len());
-    for approver in &requested.approvers {
-        if approver.trim().is_empty() {
-            return Err(ApiError::BadRequest("an approver must not be empty".into()));
-        }
-        let principal = resolve_typed_subject(identities, approver).await?;
-        // Two entries that resolve to one Principal are one approval.
-        if !resolved.contains(&principal) {
-            resolved.push(principal);
-        }
-    }
+    let resolved = approvers.checked(org, &requested.approvers).await?;
     requested.approval_gate.validate(&resolved)?;
     if requested.wait_timer_s > 0 && inherited_approvers.is_empty() && resolved.is_empty() {
         return Err(ApiError::BadRequest(

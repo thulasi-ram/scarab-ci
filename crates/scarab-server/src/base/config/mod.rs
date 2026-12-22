@@ -108,6 +108,7 @@ mod client_address;
 mod cloud_identity;
 mod connections;
 mod error;
+mod node_metadata;
 mod oauth;
 mod plugins;
 mod report;
@@ -124,6 +125,7 @@ pub use cloud_identity::{
 pub(crate) use connections::forge_base_url;
 pub use connections::{connections_from_env, ConnectionSpec};
 pub use error::ConfigError;
+pub use node_metadata::NodeMetadata;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
 pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
@@ -278,6 +280,10 @@ pub struct Config {
     /// empty) is the default; `off` (also `false`) builds without it, for a
     /// cluster without user namespaces for Pods.
     pub buildkit_process_sandbox: bool,
+    /// `SCARAB_NODE_METADATA`, `SCARAB_NODE_METADATA_ORGS`: whether the
+    /// chart's NetworkPolicy closes the cloud's node metadata service to step
+    /// Pods, and the orgs it stays open to (git-bug dc03e80).
+    pub node_metadata: NodeMetadata,
     /// `SCARAB_DRIVER_STALL_CUTOFF_SECS`: how long a scheduler driver cycle
     /// may go without progress before it is cut off and the next starts
     /// (git-bug afa9f07). Default 60, from 30 to 3600.
@@ -945,6 +951,7 @@ impl Config {
             step_timeout_secs,
             unschedulable_grace_secs,
             buildkit_process_sandbox,
+            node_metadata: NodeMetadata::from_env(&env)?,
             driver_stall_cutoff_secs,
             driver_stalled_after_secs,
             log_automata_budget_mib,

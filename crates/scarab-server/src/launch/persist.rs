@@ -752,9 +752,12 @@ async fn write_run_from_ir(
                 identities: if off {
                     Vec::new()
                 } else {
-                    step.identities.clone()
+                    step.identity_names()
                 },
                 admitted_identities: Vec::new(),
+                // What the Step's library was given, which each launch checks
+                // again (ADR 0099 §7).
+                library: admitted.library.get(&step.id).cloned().unwrap_or_default(),
                 credential_server_token: None,
                 resolved_secrets: Default::default(),
                 // Sidecar services (ADR-0058) co-locate in this executed step's Pod.
@@ -771,6 +774,7 @@ async fn write_run_from_ir(
                 allow_failure: step.allow_failure.clone(),
                 // Filled at each launch from the Run's stored file roots.
                 run_file_roots: Vec::new(),
+                org: None,
             };
             db.create_step_run(run, &step_id, Some(&spec), &needs, now)
                 .await?;

@@ -73,7 +73,9 @@ and has no error anywhere:
   `forge_token: write`).
 - **Members: read** (App → *Permissions → Organization*): the org's Members page lists org members
   who hold no role in Scarab, and Scarab checks membership at sign-in with this permission. Without
-  it GitHub answers `403`, sign-in still works, and Members lists only people with a role.
+  it GitHub answers `403`, sign-in still works, and Members lists only people with a role. A
+  [team named as an approver](/scarab-ci/usage/groups/#forge-teams) needs it too: without it nobody can
+  approve through the team.
 
 You do not have to verify these by eye: the org's **Settings › Connections** runs a preflight against the
 App and names whatever is missing (`GET /v1/connections/{id}/preflight`), so a misconfigured App
@@ -501,11 +503,12 @@ listing.
 When the forge says someone with a row has left the org (the listing no longer lists them, or a
 sign-in's check answers that they are not a member), Scarab takes away what came from the forge:
 it deletes the roles a forge import gave them in the org, removes them from the approver lists of
-the org's Environments, and revokes their API tokens scoped to the org. Roles an admin granted
+the org's Environments and out of its [groups](/scarab-ci/usage/groups/), and revokes their API
+tokens scoped to the org. Roles an admin granted
 stay. An Environment's only approver stays on its list, because an Environment with no approvers
 lets anyone with write approve. So does an approver whose removal would leave fewer approvers than
 the Environment's required count: with 2 required of alice and bob, removing bob would let alice
-alone approve. Each removal, and each approver kept, is a `left_org.` event in the
+alone approve. A group they leave empty stays empty: a gate that needs it waits. Each removal, and each approver kept, is a `left_org.` event in the
 org's security log. A removal is made in one transaction with its event: when the log cannot
 record it, nothing is taken away, and the next listing or sign-in tries again. A failed or empty listing, and an org whose App installation is not recorded,
 take nothing away, and so does a Forgejo org whose id the connection has not read. With 5 or
@@ -532,9 +535,20 @@ it in the last 90 days. Someone known only to another org on the same server is 
 of a name. Typing their whole handle (`github:erin`) still finds them, by handle only, without
 their name or linked accounts, so you can grant a role to someone who has signed in but not yet
 opened the org. **Manage** on a row opens the person's page
-(`/orgs/<org>/settings/members/<subject>/manage`), where you change or revoke their org role
+(`/orgs/<org>/settings/members/<subject>/manage`), where you grant, change or revoke their org role
 (revoking asks you to type the subject) and see their repository roles, each linking to that
-repository's Access. A role on one repository
+repository's Access.
+
+You can grant roles up to your own, and change or revoke only roles that are not above it. An
+admin can make someone else an admin or take that role away, but only an owner can make an owner
+or change one. An API token goes up to its role ceiling, whoever owns it. A person in
+`scarab.oauth.owners` counts as an owner of every org. An org with an owner keeps at least one: to
+revoke or lower the only one, make someone else an owner first. The same rule refuses to link two
+accounts when that would drop the only owner. An owner nobody can sign in as does not count. The
+server refuses such a request with 403, or 409 for the only owner, and says why. An org name typed
+in another case (`ACME` for `acme`) means the org Scarab knows.
+
+A role on one repository
 is managed on that repository's **Settings** tab, under **Access** (org admins only). It lists who
 holds a role on the repository and whether it was granted in Scarab or came from the forge's
 collaborators, then, greyed, the people whose org role reaches it. **Re-sync collaborators**
@@ -584,6 +598,7 @@ Every key in this table exists in `values.yaml`:
 | `rbac.create` | `true` | Role/RoleBinding for Pod execution; with `false`, an empty `scarab.namespace` means the release namespace |
 | `ingress.enabled` | `false` | expose the HTTP API. Scarab's clients name a Step by its key; an API caller that sends a Step id with `/` needs a proxy that keeps `%2F` (see [A proxy in front of Scarab](#a-proxy-in-front-of-scarab)) |
 | `scarab.resultsApiUrl` | the in-cluster Service | where step Pods post results; leave it empty, or point it at the in-cluster Service |
+| `scarab.nodeMetadata.*` | on | closes the cloud's node metadata service, and with it the node's role, to steps; see [The node metadata service](#the-node-metadata-service) |
 | `scarab.build.processSandbox` | `"on"` | runs the build library's build steps in a user-namespaced Pod so BuildKit uses its process sandbox. It needs user namespaces for Pods, and limits the file owner ids a build can unpack; on a cluster without them build steps fail until it is `"off"` (see [Build steps and user namespaces](#build-steps-and-user-namespaces)) |
 
 See `deploy/helm/scarab/README.md` and `values.yaml` for every value.
@@ -793,7 +808,14 @@ same, and are the values of Scarab 0.11.2 to 0.15. With `"off"`, BuildKit runs w
 `--oci-worker-no-process-sandbox` in the build step's Pod of 0.11.1: a `RUN` shares buildkitd's
 PID namespace and can list its processes, and the kernel's capability rule keeps it from reading
 their memory, environment and files (see
-[Hardening the nodes that run step Pods](#hardening-the-nodes-that-run-step-pods)).
+[Hardening the nodes that run step Pods](#hardening-the-nodes-that-run-step-pods)). A build step
+that is given `secrets:` ([Secrets in a build step](/scarab-ci/usage/libraries/#secrets-in-a-build-step)),
+a `forge_token` or a cloud identity's credential fails with `"off"`, before its Pod is created.
+Scarab's build library asks for none of them. A registry credential (`registry_auth: true`) is the
+exception: a build step of your own library still gets it with `"off"`, because an org admin has
+trusted that library's source with it by a grant of its own, and a library that builds and pushes in
+one step keeps working. Someone who can edit the Dockerfile may be able to read it there. Keep it on a step
+without `security.sandbox`, as Scarab's library does for the push.
 
 An org's build library (github.com/scarab-ci/image) from before commit dd717b8 does not read
 `SCARAB_BUILDKIT_PROCESS_SANDBOX` (see [How the build library uses it](#how-the-build-library-uses-it)):
@@ -946,6 +968,73 @@ Pod Security: the step namespace needs the `privileged` level for build steps, a
 `restricted` refuses `procMount: Unmasked`, and `baseline` admits it only with the default
 seccomp profile and no AppArmor override, under which rootlesskit cannot start. Build steps
 already ran with seccomp and AppArmor unconfined, which only `privileged` admits.
+
+### The node metadata service
+
+A cloud's node metadata service (`169.254.169.254` on AWS, Google Cloud and Azure) answers any Pod
+on the node, with no login. On AWS its answer includes credentials of the node's own role, so every
+step of every org could act as that role. The chart closes the service to steps by default.
+
+It does so with a Kubernetes NetworkPolicy, `<release>-node-metadata`, in the namespace step Pods
+run in. The policy selects the Pods Scarab makes for Runs (steps, shared services and debug shells)
+and allows every address except the ones in `scarab.nodeMetadata.addresses`. The server and the Data
+Depot are not selected. The kubelet pulls images outside any Pod, so image pulls with the node's
+role keep working.
+
+| Key | Default | Notes |
+|-----|---------|-------|
+| `scarab.nodeMetadata.block` | `true` | `false`: every step of the install may use the node's role |
+| `scarab.nodeMetadata.allowedOrgs` | `[]` | orgs whose Pods may use it all the same, fork pull requests' included. The server labels their Pods, and a second policy opens every address to that label. No placement profile and no `k8s_overlay` can set the label |
+| `scarab.nodeMetadata.addresses` | AWS, Google Cloud, Azure, Oracle Cloud, ECS, EKS Pod Identity | the addresses to close, as CIDRs |
+
+These are chart values only. An org admin cannot change them in Scarab: the node's role belongs to
+whoever runs the cluster, and other orgs share the node.
+
+**What enforces it.** Kubernetes stores a NetworkPolicy whether or not anything enforces it. On a
+cluster whose network does not, the policy closes nothing, and neither Helm nor Scarab gives an
+error. Scarab does not check. To check yourself, run a Pod the policy selects and one it does not:
+
+```bash
+for labels in app.kubernetes.io/managed-by=scarab,scarab.io/run=check app=check; do
+  kubectl -n <step namespace> run metadata-check --rm -i --restart=Never --image=busybox:1.36 \
+    --labels="$labels" -- sh -c 'sleep 10; wget -T 3 -S -O /dev/null http://169.254.169.254/'
+done
+```
+
+The first must time out. The second must get an answer, an HTTP error included. If both time out,
+something else closes the service, and the check says nothing about the policy.
+
+**On EKS, set the hop limit too.** A new Pod can start before the VPC CNI applies its policies, and
+in that moment the service answers. Require IMDSv2 and set `httpPutResponseHopLimit: 1` on the nodes
+that run steps (in the `metadataOptions` of the launch template or the Karpenter `EC2NodeClass`): a
+Pod is one hop further away than the node, so the answer does not reach it. This holds for every Pod
+on those nodes that is not on the host network, other workloads' included.
+
+**Your own policies add to it.** Kubernetes adds up the policies that select a Pod:
+
+- An egress policy of yours that allows these addresses to step Pods opens them again.
+- If you already limit the egress of step Pods, the chart's policy opens every other address to them.
+  Leave the metadata addresses out of what your policy allows and set
+  `scarab.nodeMetadata.block: false`. `helm install` and `helm upgrade` stop when they find an
+  egress policy that selects step Pods. `helm template` and Argo CD do not read the cluster, so
+  check before you upgrade: `kubectl -n <step namespace> get networkpolicy`.
+- In a namespace that had no egress policy, a step reaches what it reached before, except the listed
+  addresses. Ingress does not change. On networks where an address block does not match a cluster
+  node (Cilium, by its documentation; we have not run it), a call to a node's own address or to a
+  Pod on the host network needs a policy of that network's own kind.
+- The policies Scarab makes for shared services limit ingress only. They open none of these
+  addresses, and this policy does not change who may reach a service.
+
+**EKS Pod Identity.** The default list also closes the Pod Identity agent (`169.254.170.23`), which
+gives a Pod the role of its ServiceAccount. If a placement profile gets its role that way, take
+`169.254.170.23/32` and `fd00:ec2::23/128` off the list.
+
+**What a blocked step looks like.** The call to the cloud fails after a timeout, or the SDK says it
+has no credentials: `Unable to locate credentials` from the AWS CLI, `no EC2 IMDS role found` from
+the AWS SDK for Go. The step relied on the node's role. Give it a
+[cloud identity](/scarab-ci/usage/cloud-identities/), or a placement profile with a ServiceAccount
+that has the role it needs. An SDK may also have read its region from the service: set `AWS_REGION`
+on the step.
 
 ### Hardening the nodes that run step Pods
 
@@ -1192,8 +1281,8 @@ or trusted by default. An org admin installs one under Organization settings ›
    [library source](/scarab-ci/usage/libraries/#install-a-library): without credentials from
    github.com or a Forgejo connection's host, or through a connection of your org for a private
    repository. It checks the manifest and shows what the plugin asks for: its capabilities, its
-   connection slots and the requests each slot allows, its config keys and its gates. Nothing is
-   installed yet.
+   connection slots and the requests each slot allows, its config keys and its gates. A manifest
+   that needs a newer Scarab is refused here, with the version. Nothing is installed yet.
 2. **Install.** Name the installation and give the plugin's image pinned by digest,
    `<repository>@sha256:<digest>`, from any registry your cluster pulls from. Scarab reads the
    source again and refuses the install (409) if the manifest is no longer the one you reviewed.
@@ -1224,6 +1313,47 @@ A manifest can name the image repository the plugin ships as, in its `image` fie
 install or upgrade with an image of any other repository (400), so the manifest cannot be paired
 with someone else's build. A manifest without `image` installs with any repository, and the review
 says that it names none.
+
+#### Say which Scarab a plugin needs
+
+This one is for plugin authors. A manifest can name the oldest Scarab it runs on, at its top level:
+
+```json
+"minimum_scarab_version": "0.26.0"
+```
+
+The value is three numbers; a range, a `v` or a pre-release is refused. Scarab reads it before the
+rest of the manifest, at the fetch, the install and the upgrade. An older server then refuses with
+the version, also when the manifest has fields it does not know:
+
+```
+plugin `aws` needs Scarab 0.27.0 or later; this server is 0.26.0
+```
+
+Scarab understands the field from 0.26.0. 0.25.0 and older refuse any manifest that has it, as an
+unknown field, so leave it out if your plugin still has to install there. Raise it in the release
+that starts to use a newer manifest field. The review shows it, and a change to it alone asks for no
+passkey.
+
+#### A plugin the server cannot read
+
+During a rolling upgrade, or after you roll Scarab back, a server can find an installation that a
+newer Scarab stored and that it cannot read. From 0.26.0 this affects that installation alone:
+
+- The Plugins list and the installation's page say `unreadable`, with the version it needs or the
+  parse error. You can still kill and uninstall it. Everything else on it is refused with the
+  reason (503), so you cannot suspend or delete one of its connections; uninstalling it deletes
+  their credentials.
+- Nothing acts for it. A step that uses its identities fails to launch and is tried again, a running
+  step keeps its credential until that expires, its gates keep waiting, and its pages and broker
+  calls are refused.
+- The plugin runtime leaves its Deployment, token and storage as they are, and logs the
+  installation and the reason once. It stops the Deployment when you kill the plugin, or when the
+  plugin namespace's isolation fails its check, as it does for every plugin.
+
+Upgrade Scarab and it works again; there is nothing to repair. On 0.25.0 and older, one such
+installation empties its org's plugin list and stops the plugin runtime for every org, so uninstall
+it before you roll back that far.
 
 #### Upgrade a plugin
 
@@ -1638,7 +1768,13 @@ which also covers moving an install whose GitHub provider signs people in today.
 
 ### Grant the first roles
 
-The people in `scarab.oauth.owners` are Owners each time they sign in. To give anyone a role
+The people in `scarab.oauth.owners` are Owners each time they sign in. An entry that is a login
+goes to the first person who signs in with that login, so a misspelt one, or a login its owner has
+since given up, can make a stranger an Owner of every org. Have the person sign in first and then
+add their handle or their Scarab id (`p_` and 32 hex characters), or use their verified email on an
+OIDC provider. At start the server logs a warning for each entry nobody has signed in as.
+
+To give anyone a role
 before an Owner can do it in the UI, or to have an install's first members listed on the org's
 Members page, run the server binary with the database URL:
 
@@ -1650,7 +1786,8 @@ scarab-server admin grant --org acme --subject github:alice --role member --reas
 Scarab id (`p_` and 32 hex characters) works too. `--role` is `viewer`, `member`, `admin` or
 `owner`. The person must have signed in once; until then the command exits 3 and says so. The command sets the role exactly: it lowers a higher
 role, restores a revoked one, and turns a role a forge import gave into one the forge sync
-does not change. When the person already holds that role, nothing is written. Each grant is
+does not change. It is not held to the rules of the Members page: it can make anyone an owner, and
+lower an org's only owner. When the person already holds that role, nothing is written. Each grant is
 recorded in the org's event log as `binding.operator_grant`, with the host, OS user and
 reason, in the same transaction as the role. The command needs only `--database-url` or
 `SCARAB_DATABASE_URL` and never migrates the database.

@@ -51,12 +51,37 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::authorize_scoped;
+use crate::auth::caller::Caller;
+use crate::auth::{authorize_caller, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
+use crate::base::people::{ApproverDto, ShowsPeople};
 use crate::govern::state::GovernState;
 
 use crate::api::org_environments::duplicate::refuse_leftover_secrets;
+
+/// Whether `answer` shows `caller` who is in the groups it names: whoever may
+/// read `org` sees that, and someone who may read one Project of it a group's
+/// name and size only. Not asked when it names no group.
+pub(crate) async fn shows_members<S: crate::auth::AuthState + ?Sized>(
+    st: &S,
+    caller: &Caller,
+    org: &str,
+    answer: &(impl ShowsPeople + Sync),
+) -> Result<bool, ApiError> {
+    let names_a_group = answer
+        .refs()
+        .into_iter()
+        .any(scarab_identity::names_a_group);
+    if !names_a_group {
+        return Ok(false);
+    }
+    match authorize_caller(st, caller, Action::Read, Some(&rbac_scope(org, None))).await {
+        Ok(()) => Ok(true),
+        Err(ApiError::Forbidden) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
 
 /// Free a handler's claim on an Environment name, and wait until it is
 /// free, before the handler answers: a caller's next request on the name
@@ -138,6 +163,10 @@ pub struct OrgEnvironmentDto {
     /// The baseline every Project's Deploy Runs obey. Read-only here:
     /// written through `…/protection`, never by the whole-Environment PUT.
     pub protection: EnvironmentProtectionRulesDto,
+    /// `protection.approvers`, one for one: whether each is a person or a
+    /// group, its name, and how many people it stands for. Beside the rules,
+    /// so `protection` can be sent back as it is.
+    pub approver_details: Vec<ApproverDto>,
     /// Which Projects may deploy here. Read-only here: written through
     /// `…/eligibility`.
     pub eligibility: EnvironmentEligibilityDto,
@@ -158,6 +187,7 @@ impl From<&OrgEnvironment> for OrgEnvironmentDto {
             display_name: e.display_name.clone(),
             description: e.description.clone(),
             protection: (&e.protection).into(),
+            approver_details: Vec::new(),
             eligibility: (&e.eligibility).into(),
             created_at: e.created_at,
             updated_at: e.updated_at,
@@ -419,6 +449,10 @@ pub struct ProjectEnvironmentDto {
     pub overlay_etag: Option<String>,
     /// What admission enforces: the baseline merged with the overlay.
     pub effective: EffectiveProtectionDto,
+    /// `effective.approvers`, one for one: whether each is a person or a
+    /// group, its name, and how many people it stands for. Every approver of
+    /// the baseline and of the overlay is among them.
+    pub approver_details: Vec<ApproverDto>,
     /// This Project's privileges here, if an admin granted any.
     pub privilege_grant: Option<EnvironmentProjectPrivilegeGrantDto>,
 }
@@ -436,6 +470,7 @@ impl From<&DeployGovernance> for ProjectEnvironmentDto {
                 .map(|o| EnvironmentProtectionRulesDto::overlay(&o.rules)),
             overlay_etag: g.overlay.as_ref().map(governance::overlay_etag),
             effective: (&g.effective_protection()).into(),
+            approver_details: Vec::new(),
             privilege_grant: g.privilege_grant.as_ref().map(Into::into),
         }
     }
@@ -463,9 +498,7 @@ pub(crate) async fn list_org_environments(
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let environments = store.list_org_environments(&org).await?;
     let dtos: Vec<OrgEnvironmentDto> = environments.iter().map(Into::into).collect();
-    Ok(Json(
-        crate::base::people::shown(st.identities.as_deref(), dtos).await,
-    ))
+    Ok(Json(st.approvers().shown(&org, dtos, true).await))
 }
 
 /// One Environment. Read on the Org.
@@ -500,7 +533,7 @@ pub(crate) async fn get_org_environment(
     let dto: OrgEnvironmentDto = (&environment).into();
     Ok((
         etag_header(&environment),
-        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
+        Json(st.approvers().shown(&org, dto, true).await),
     ))
 }
 
@@ -663,7 +696,7 @@ pub(crate) async fn put_org_environment(
     let dto: OrgEnvironmentDto = (&stored).into();
     Ok((
         etag_header(&stored),
-        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
+        Json(st.approvers().shown(&stored.org, dto, true).await),
     ))
 }
 
@@ -692,6 +725,7 @@ impl crate::base::people::ShowsPeople for OrgEnvironmentDto {
         refs
     }
     fn show(&mut self, people: &crate::base::people::People) {
+        self.approver_details = people.approvers(&self.protection.approvers);
         self.protection.show(people);
         people.show_one(&mut self.updated_by);
     }
@@ -707,6 +741,7 @@ impl crate::base::people::ShowsPeople for ProjectEnvironmentDto {
     fn show(&mut self, people: &crate::base::people::People) {
         self.baseline.show(people);
         self.overlay.show(people);
+        self.approver_details = people.approvers(&self.effective.approvers);
         self.effective.show(people);
     }
 }

@@ -112,8 +112,10 @@ steps:
         gcloud run deploy web --region europe-west1 --source .
 ```
 
-A step may list up to 8 identities. Only a step in the Pipeline file names them: a library step
-never does. Run creation refuses a Run in which a step that will run (one its `when:` does not
+A step may list up to 8 identities. A step in the Pipeline file names them. A step of an installed
+library names an entry of the library's permissions list instead, and an org admin chooses the
+identity for it ([Permissions](/scarab-ci/usage/libraries/#cloud-identities-of-a-library)). Run
+creation refuses a Run in which a step that will run (one its `when:` does not
 leave out) asks for an identity that resolves to nothing for the Run's org, Project and
 Environment, and every such Run on a server with no signing keys.
 
@@ -153,6 +155,27 @@ stores `***`. Five minutes after a token expires it is no longer redacted: it ca
 its claims are not secret. A token that a replacement has replaced stays redacted until then but
 no longer counts toward the 256 KiB of values a log is checked against (see
 [Run logs](/scarab-ci/usage/run-logs/)), so a step that runs for hours stays under it.
+
+### The ServiceAccount a step does not get
+
+On EKS, GKE and AKS a Kubernetes ServiceAccount can carry a cloud role, and the cluster gives it to
+every Pod that runs as that ServiceAccount. A cloud SDK can use that role in place of the identity
+without a word. So a step that lists `identities:` runs with its identities alone:
+
+- It does not get the ServiceAccount that the operator's placement baseline or default profile sets,
+  also when its identity was withheld. It loses that ServiceAccount's cloud role, its Kubernetes API
+  rights and its `imagePullSecrets`. The Run page says so before the step starts, and the pages where
+  an identity is created or edited say it when the install sets such a ServiceAccount.
+- It may not name a placement profile that sets a ServiceAccount. Scarab refuses the Run when it is
+  created, and the launch when the profile changed since.
+- Its Pod runs as the `default` ServiceAccount of the namespace steps run in, which must have no
+  cloud role. When the cluster adds a token of it for a cloud to the step container, Scarab refuses
+  the launch and names the ServiceAccount and the token's audience. An operator takes the role off:
+  the annotation on the ServiceAccount, or the EKS Pod Identity association.
+
+A step cannot have both an identity and Kubernetes API rights: split it in two. Give the identity's
+role everything the step does in the cloud. Put pull secrets that every step needs in the baseline's
+`spec.imagePullSecrets`, which the step still gets.
 
 ## Runs with an Environment
 
@@ -409,7 +432,9 @@ have not tried each of them against AWS:
 A step gets no credential, and the Run page says why, while the plugin is not installed, is killed or held by the plugin runtime, was not approved to
 provide step credentials, or the connection its exchange uses is not bound as passthrough or was
 bound to a host its manifest no longer declares; Run creation refuses a Run whose step asks for
-such an identity, with the reason. A variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
+such an identity, with the reason. While the server cannot read the plugin's installation (a newer
+Scarab stored it), the launch of such a step fails and is tried again, and a running step keeps the
+credential it has until that expires. A variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
 another of its identities also sets refuses the launch.
 
 The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
@@ -423,6 +448,12 @@ cannot hand one step a credential it got for another identity.
 AWS IAM Roles Anywhere takes certificates, so AWS roles are `certificate` identities served by the
 AWS plugin, which is coming. Until it is installed, this server gives no credential for a
 `certificate` identity, and the Run page says so on the step.
+
+On EKS, a step with an identity has neither the IAM role of the ServiceAccount that other steps share
+([above](#the-serviceaccount-a-step-does-not-get)) nor the role of the node, which the chart closes to
+steps by default ([The node metadata service](/scarab-ci/get-started/deploy-helm/#the-node-metadata-service)).
+The IAM Roles for Service Accounts webhook also sets `AWS_REGION` and `AWS_DEFAULT_REGION` on the
+Pods it changes, and it no longer changes this one: set `AWS_REGION` in the step's `env:`.
 
 ## For plugin authors: serving certificate identities
 
@@ -498,9 +529,11 @@ extensions:
   the status, and everyone who can view the Run reads it. Scarab takes what stands before the first
   `:`, `;` or `#`, and shows it only when it is 1 to 64 letters, digits, `.` and `_`, starts with a
   letter and has no run of 32 letters and digits. Otherwise the page has the status alone.
-- **Upgrade the servers first.** Install a plugin that declares `host`, `response_headers` or
-  `error_type_header` only once every server replica runs a version that knows the field: an older one cannot read the
-  manifest. Uninstall it before you roll the servers back.
+- **Name the Scarab you need.** `host`, `response_headers` and `error_type_header` need Scarab
+  0.26.0. Put `"minimum_scarab_version": "0.26.0"` at the top level of the manifest; see
+  [Say which Scarab a plugin needs](/scarab-ci/get-started/deploy-helm/#say-which-scarab-a-plugin-needs).
+  Install such a plugin only once every server replica runs 0.26.0, and uninstall it before you
+  roll the servers back to 0.25.0 or older.
 - **`env`**: each variable of the step container, bound to `setting: <name>`,
   `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
   `credential_server_token_file` (`/scarab/identity/.server-token`). A plugin never chooses a

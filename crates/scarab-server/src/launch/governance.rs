@@ -232,6 +232,10 @@ pub(crate) enum AdmissionRefusal {
     /// one whose plugin is not installed, or any on a server that has no
     /// cloud identity signer. Each message names the Step.
     CloudIdentity { messages: Vec<String> },
+    /// A Step's library requires a permission the org has not given it, or a
+    /// cloud identity the Run cannot have (ADR 0099 §6). Each message names
+    /// the Step, the library and who can fix it.
+    LibraryPermission { messages: Vec<String> },
     /// The Environment's approval-gate rule refuses the Run: Steps use the
     /// Environment's authority with no `manual` gate upstream, and the
     /// Environment, which has approvers, refuses such a Run instead of adding
@@ -265,6 +269,9 @@ pub(crate) struct AdmittedFacts<'a> {
     /// those that may receive the forge-derived one, each with the content
     /// hash of the library version the org trusts for it.
     pub(crate) registry: &'a forge_token::RegistryAdmission,
+    /// What each library Step got of the permissions its library lists, by
+    /// Step id ([`library_permissions::decide`](super::library_permissions::decide)).
+    pub(crate) library: &'a std::collections::BTreeMap<String, scarab_engine::LibraryStep>,
     /// The Run's cache scope ([`run_cache_scope`]); `None` turns its Cache
     /// off.
     pub(crate) cache_scope: Option<scarab_engine::CacheScope>,
@@ -569,6 +576,9 @@ pub(crate) fn admission_refusal_message(
         AdmissionRefusal::CloudIdentity { messages } => {
             Refusal::CloudIdentity(messages).to_string()
         }
+        AdmissionRefusal::LibraryPermission { messages } => {
+            Refusal::LibraryPermission(messages).to_string()
+        }
         AdmissionRefusal::ApprovalGate { messages }
         | AdmissionRefusal::FileInput { messages }
         | AdmissionRefusal::PluginConnection { messages } => messages.join("; "),
@@ -720,8 +730,11 @@ pub(crate) fn admit_step_privileges(
     // A map left by a Step that was not inlined is refused when the Run is
     // written; there are no names to check here.
     if let Ok(names) = step.placement_profiles.compiled() {
-        let refused =
-            placement_profile_refusals(placement, &step.id, names, step.registry_auth.asks());
+        let asks = scarab_executor_k8s::StepAsks {
+            registry_auth: step.registry_auth.asks(),
+            identities: !step.identities.is_empty(),
+        };
+        let refused = placement_profile_refusals(placement, &step.id, names, asks);
         if !refused.is_empty() {
             return Err(refused.join("; "));
         }
@@ -730,19 +743,20 @@ pub(crate) fn admit_step_privileges(
 }
 
 /// What the operator's placement config refuses in a Step's
-/// `placement_profiles` (RT-R2-2): a name its registry does not hold, and a
-/// `registry_auth_only` profile on a Step without `registry_auth`. Each
-/// message names the Step. Both come from the Pipeline file, so the Run is
+/// `placement_profiles` (RT-R2-2): a name its registry does not hold, a
+/// `registry_auth_only` profile on a Step without `registry_auth`, and a
+/// profile that sets a ServiceAccount on a Step with `identities:`. Each
+/// message names the Step. All come from the Pipeline file, so the Run is
 /// refused when it is created instead of failing at every launch. `None`:
 /// this server runs no k8s executor, and nothing is checked.
 pub(crate) fn placement_profile_refusals(
     placement: Option<&scarab_executor_k8s::PlacementConfig>,
     step: &str,
     names: &[String],
-    registry_auth: bool,
+    asks: scarab_executor_k8s::StepAsks,
 ) -> Vec<String> {
     placement
-        .map(|p| p.profile_refusals(step, names, registry_auth))
+        .map(|p| p.profile_refusals(step, names, asks))
         .unwrap_or_default()
 }
 

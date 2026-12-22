@@ -601,8 +601,11 @@ export interface paths {
          *     with the approvals so far. That takes write in the repository; an
          *     Environment approval gate of an Environment with approvers also takes
          *     being an approver whose approval it still needs. A gate the caller
-         *     already approved, or may only reject, is not listed. Paged by a cursor;
-         *     `total` counts the whole list.
+         *     already approved, or may only reject, is not listed, with one exception:
+         *     a gate that has its approvals and was not released, because a forge team
+         *     could not be read when they were given, is listed for each of its
+         *     approvers until one approves again. Paged by a cursor; `total` counts the
+         *     whole list.
          */
         get: operations["list_waiting_gates"];
         put?: never;
@@ -1269,6 +1272,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/forge-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** An org's forge groups */
+        get: operations["list_forge_groups"];
+        put?: never;
+        /** Let approvers name a forge team */
+        post: operations["add_forge_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/forge-teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The teams on an org's forge */
+        get: operations["list_forge_teams"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/gates": {
         parameters: {
             query?: never;
@@ -1376,6 +1414,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** An org's member groups */
+        get: operations["list_groups"];
+        put?: never;
+        /** Create a member group */
+        post: operations["create_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/groups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Rename a member group */
+        put: operations["rename_group"];
+        post?: never;
+        /** Delete a member group */
+        delete: operations["delete_group"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/groups/{id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add people to a member group (step-up) */
+        post: operations["add_group_members"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/groups/{id}/members/{principal}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a person from a member group */
+        delete: operations["remove_group_member"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/libraries": {
         parameters: {
             query?: never;
@@ -1405,6 +1513,24 @@ export interface paths {
         /** Fetch a library version to review before installing */
         post: operations["fetch_library"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/library-cloud-identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Choose the cloud identity a library gets */
+        put: operations["choose_library_identity"];
+        post?: never;
+        /** Take back the cloud identity a library gets */
+        delete: operations["clear_library_identity"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2555,7 +2681,9 @@ export interface paths {
          *
          *     With no `subjects` filter this is a **re-sync**: an import row at this
          *     Project for someone the forge no longer lists is deleted. Only on a complete
-         *     listing — any failed page fails the call and writes nothing. Native grants
+         *     listing — any failed page fails the call and writes nothing. The highest
+         *     role it writes is Admin at the Project, which the caller must hold to call
+         *     it, so it cannot give anyone more than the caller has. Native grants
          *     and native revokes are never touched, and authorization keeps reading only
          *     native storage: the forge is consulted here, not on the authz hot path.
          */
@@ -2955,7 +3083,10 @@ export interface paths {
          *     (`admits`) and its wait timer has run out on the gate's wait
          *     clock. Only its approvers approve it: anyone else is refused (403
          *     `not_an_approver`) before a step-up is asked, and the approvals a 202
-         *     lists are the approvers' only. Approvals that complete the rules early
+         *     lists are the approvers' only. When its approvers name a forge team, the
+         *     forge is asked who is in it first, unless it was under a minute ago; while
+         *     it does not say, nobody's approval counts through the team. Approvals that
+         *     complete the rules early
          *     are kept: the gate is released by the scheduler when the timer runs out.
          *     On release the
          *     deployment is written to the legacy history. Every other `manual` gate is
@@ -3723,6 +3854,18 @@ export interface components {
             /** @description The server's version, e.g. `0.3.2`. */
             version: string;
         };
+        /** @description `POST /v1/orgs/{org}/forge-groups` body. */
+        AddForgeGroupRequest: {
+            /** @description The org's connection to the forge. */
+            connection: string;
+            /** Format: int64 */
+            team_id: number;
+        };
+        /** @description `POST /v1/orgs/{org}/groups/{id}/members` body. */
+        AddGroupMembersRequest: {
+            /** @description The handle or the id of each person to add: all are added, or none. */
+            members: string[];
+        };
         /** @description One issued token, as the API describes it — record only, never the secret. */
         ApiTokenDto: {
             /**
@@ -3846,6 +3989,49 @@ export interface components {
              */
             attempt: string;
         };
+        /** @description One entry of an Environment's approver list, as a page shows it. */
+        ApproverDto: {
+            /**
+             * @description What a write of the list sends back for this entry: the person's or
+             *     the group's id.
+             */
+            id: string;
+            kind: components["schemas"]["ApproverKindDto"];
+            /** @description The person's handle, or the group's name. */
+            name: string;
+            /**
+             * @description The logins in a forge team that nobody has signed in to Scarab as, for
+             *     a caller who may read the org. Their approval counts once they sign in.
+             */
+            not_signed_in?: string[] | null;
+            /**
+             * @description Who is in the group, for a caller who may read the org. Absent for a
+             *     person, and for any other caller.
+             */
+            people?: components["schemas"]["PersonDto"][] | null;
+            /**
+             * @description Why nobody can approve through the entry now, when there is a reason
+             *     beside an empty group.
+             */
+            problem?: string | null;
+            /**
+             * Format: int64
+             * @description When Scarab last read who is in a forge team (unix ms).
+             */
+            read_at?: number | null;
+            /**
+             * Format: int32
+             * @description How many people the entry stands for: 1 for a person. For a forge
+             *     team, those of its members who have signed in to Scarab. An approver
+             *     with none is met by nobody's approval.
+             */
+            size: number;
+        };
+        /**
+         * @description What an approver is.
+         * @enum {string}
+         */
+        ApproverKindDto: "person" | "group" | "forge_group";
         /**
          * @description One artifact **version** in a run's list (immutable per attempt).
          *     `step`/`attempt` are the publishing provenance (empty strings on rows
@@ -4180,6 +4366,14 @@ export interface components {
              */
             name: string;
         };
+        ChooseLibraryIdentityRequest: {
+            /** @description The name of the cloud identity it gets. */
+            identity: string;
+            /** @description The entry's name in the library's `permissions.cloud_identities`. */
+            request: string;
+            /** @description `<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped. */
+            source: string;
+        };
         /** @description A cloud identity. */
         CloudIdentityDto: {
             audience?: string | null;
@@ -4228,7 +4422,15 @@ export interface components {
             name: string;
             /** @description The plugin's own name, from its manifest. */
             plugin: string;
-            /** @description The settings an identity that names it holds, by name. */
+            /**
+             * @description Why this server cannot read it, naming the version it needs when its
+             *     manifest says one.
+             */
+            reason?: string | null;
+            /**
+             * @description The settings an identity that names it holds, by name. Empty for one
+             *     this server cannot read.
+             */
             settings: components["schemas"]["CloudIdentityPluginSettingDto"][];
             state: components["schemas"]["CloudIdentityPluginStateDto"];
         };
@@ -4246,7 +4448,7 @@ export interface components {
          * @description Whether a plugin installation can serve a credential now.
          * @enum {string}
          */
-        CloudIdentityPluginStateDto: "serving" | "killed" | "held" | "connection_not_passthrough" | "connection_host_changed";
+        CloudIdentityPluginStateDto: "serving" | "killed" | "held" | "connection_not_passthrough" | "connection_host_changed" | "unreadable";
         /**
          * @description What a cloud is configured with once to trust this install's cloud
          *     identity credentials. Public material only: no key.
@@ -4266,6 +4468,13 @@ export interface components {
              *     is given.
              */
             jwks: Record<string, never>;
+            /**
+             * @description Whether this install's placement config gives every Step a
+             *     ServiceAccount. A Step that asks for a cloud identity does not get
+             *     it, and so loses that ServiceAccount's cloud role. Which one it is
+             *     is on the Run page only.
+             */
+            steps_lose_service_account: boolean;
         };
         /**
          * @description One compile error with the fields a reader acts on: the Step,
@@ -5017,6 +5226,12 @@ export interface components {
         };
         /** @description One Project's standing in one Environment, for the Environment's admin. */
         EnvironmentProjectDto: {
+            /**
+             * @description The overlay's `approvers`, one for one: whether each is a person or a
+             *     group, its name, and how many people it stands for. Empty with no
+             *     overlay.
+             */
+            approver_details: components["schemas"]["ApproverDto"][];
             /** @description Whether the Environment's eligibility admits it now. */
             eligible: boolean;
             overlay?: null | components["schemas"]["EnvironmentProjectOverlayDto"];
@@ -5213,6 +5428,11 @@ export interface components {
             diff: string;
             name: string;
             /**
+             * @description What this version asks the org for, compared with `current`: the
+             *     install names in `accept` every entry with a `change`.
+             */
+            permissions: components["schemas"]["LibraryPermissionsDto"];
+            /**
              * @description The `ref` of the request, trimmed; `null` when the source named the
              *     commit. When this content was stored already from another file, the
              *     stored version's, as `source` is.
@@ -5296,6 +5516,49 @@ export interface components {
              */
             step_up_reasons: string[];
         };
+        /** @description A forge team approvers may name, with Scarab's copy of who is in it. */
+        ForgeGroupDto: {
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            created_at: number;
+            /** @description The handle of the admin who added it. */
+            created_by: string;
+            /** @description What an Environment's `approvers` names it by. */
+            id: string;
+            members: components["schemas"]["ForgeGroupMemberDto"][];
+            /** @description `acme/platform`, as the forge named it when it was last added. */
+            name: string;
+            /** @description Why the last read failed, and what that means. */
+            problem?: string | null;
+            /**
+             * Format: int64
+             * @description When Scarab last read the members (unix ms).
+             */
+            read_at: number;
+            /** @description Where it is an approver. */
+            used_by: components["schemas"]["GroupUseDto"][];
+        };
+        /** @description One account in a team, as last read. */
+        ForgeGroupMemberDto: {
+            login: string;
+            person?: null | components["schemas"]["PersonDto"];
+        };
+        /** @description A team the org's connection can see on the forge. */
+        ForgeTeamDto: {
+            /** @description The connection it was seen through. */
+            connection: string;
+            /** @description The id approvers name it by, when it was named before. */
+            group?: string | null;
+            /** @description `acme/platform`, as the forge names it now. */
+            name: string;
+            /**
+             * Format: int64
+             * @description The forge's id of the team.
+             */
+            team_id: number;
+        };
         /**
          * @description An org's Fork Run approval setting: `GET` and `PUT`
          *     `/v1/orgs/{org}/security/fork-run-approval`.
@@ -5333,6 +5596,12 @@ export interface components {
              *     had already released.
              */
             approvals?: string[] | null;
+            /**
+             * @description Why approvals given through a forge team were not counted: the forge
+             *     did not say who is in it. The approval is recorded; approving again
+             *     asks the forge again. Absent otherwise.
+             */
+            note?: string | null;
             /** @description The gate has released (now or before this approval). */
             released: boolean;
             /**
@@ -5652,10 +5921,43 @@ export interface components {
             /** @description Why the installations could not be listed, when they could not. */
             installations_unavailable?: string | null;
         };
+        /** @description An entry only the installed version has. */
+        GonePermissionDto: {
+            /** @description The source keeps the grant or the choice after the install. */
+            held: boolean;
+            key: string;
+            kind: components["schemas"]["PermissionKindDto"];
+            name?: string | null;
+        };
         /** @description A permission the forge reports as granted. */
         GrantedPermissionDto: {
             level: string;
             name: string;
+        };
+        /** @description One person in a group. */
+        GroupMemberDto: {
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            added_at: number;
+            /** @description The handle of the admin who added them. */
+            added_by: string;
+            /**
+             * @description They left the org after they were added, so their approval does not
+             *     count through this group until they are added again.
+             */
+            left_org: boolean;
+            person: components["schemas"]["PersonDto"];
+        };
+        /** @description An Environment, or a Project's overlay in it, whose approvers name a group. */
+        GroupUseDto: {
+            environment: string;
+            /**
+             * @description The Project whose overlay names it; absent for the Environment's own
+             *     rules.
+             */
+            project?: string | null;
         };
         /** @description A merge waiting for a passkey of the Principal it folds in. */
         IdentityMergeDto: {
@@ -5698,7 +6000,29 @@ export interface components {
             /** @description May run as a privileged container. */
             privileged?: boolean;
         };
+        /** @description A library another one invokes. */
+        InnerLibraryDto: {
+            declared: boolean;
+            entries: components["schemas"]["LibraryPermissionDto"][];
+            installed: boolean;
+            /** @description The library name, as `invoke: lib:<name>` writes it. */
+            library: string;
+        };
         InstallLibraryRequest: {
+            /**
+             * @description The `key` of every entry of the fetch's `permissions` that has a
+             *     `change`: what the version asks for that is new or changed since the
+             *     installed one, and on a first install everything on its list. Refused
+             *     when one is missing. A first install of a library with no
+             *     `permissions:` list needs none.
+             */
+            accept?: string[];
+            /**
+             * @description Grants the version's `permissions:` list asks for and the source does
+             *     not hold, which this install gives it. A required one left out is
+             *     refused; an optional one may be left out.
+             */
+            allow?: components["schemas"]["TrustGrantDto"][];
             /**
              * @description The grants the version's source holds, which the version
              *     gets once installed: exactly the fetch's `carried_grants`, in any
@@ -5707,6 +6031,15 @@ export interface components {
              *     omitted when the source holds none.
              */
             carry_grants?: components["schemas"]["TrustGrantDto"][];
+            /**
+             * @description For every entry of the version's `permissions.cloud_identities`, by
+             *     its name in the library: the name of the cloud identity it gets, or
+             *     `null` for none. An entry left out is refused. A Run that needs an
+             *     entry with none is refused, unless the entry is optional.
+             */
+            cloud_identities?: {
+                [key: string]: string | null;
+            };
             /** @description A version fetched into this org. */
             content_hash: string;
             /** @description The library name to install under, as `invoke: lib:<name>` writes it. */
@@ -5730,6 +6063,15 @@ export interface components {
              *     commit of the version's most recent fetch.
              */
             resolved_commit?: string | null;
+            /**
+             * @description The choices the fetch showed: for each entry of its `permissions`
+             *     with an `identity`, that name by the entry's name. An install is
+             *     refused with 409 when the choice for an entry in `cloud_identities`
+             *     is another one now, or one was made since. Omitted: none was shown.
+             */
+            shown_cloud_identities?: {
+                [key: string]: string;
+            };
         };
         /** @description `POST /v1/orgs/{org}/plugins`. */
         InstallPluginRequest: {
@@ -5762,7 +6104,7 @@ export interface components {
          * @description Whether an installation's broker calls are accepted.
          * @enum {string}
          */
-        InstallationStateDto: "enabled" | "killed";
+        InstallationStateDto: "enabled" | "killed" | "unknown";
         /** @description An installation of the plugin a fetch read. */
         InstalledPluginManifestDto: {
             image: string;
@@ -5847,6 +6189,27 @@ export interface components {
              */
             per_hour: number;
         };
+        /**
+         * @description The cloud identity an org chose for one entry of a library's
+         *     `permissions.cloud_identities`.
+         */
+        LibraryCloudIdentityDto: {
+            /** Format: int64 */
+            chosen_at: number;
+            chosen_by: string;
+            /**
+             * @description The cloud identity's name, looked up for the Run's Environment, then
+             *     its Project, then the org.
+             */
+            identity: string;
+            /** @description The entry's name in the library. */
+            request: string;
+            /**
+             * @description `<host>/<owner>/<repo>//<path>`, without a commit. Every installation
+             *     of the file uses the choice.
+             */
+            source: string;
+        };
         LibraryInstallationDto: {
             content_hash: string;
             /**
@@ -5859,6 +6222,7 @@ export interface components {
             installed_by: string;
             /** @description The library name, as `invoke: lib:<name>` writes it. */
             name: string;
+            permissions?: null | components["schemas"]["LibraryPermissionsDto"];
             /**
              * @description The branch, tag or commit the admin fetched the installed version
              *     at, as typed. `null` when the fetch named the commit in the source
@@ -5877,6 +6241,62 @@ export interface components {
              */
             source: string;
             yanked?: null | components["schemas"]["LibraryYankDto"];
+        };
+        /** @description One entry of a library's list. */
+        LibraryPermissionDto: {
+            /** @description One of them builds a Dockerfile, whose commands are not the library's. */
+            builds_dockerfile: boolean;
+            change?: null | components["schemas"]["PermissionChangeDto"];
+            /** @description Why it changed, one sentence each. */
+            changed_because: string[];
+            /**
+             * @description The source holds the grant, or the org chose a cloud identity for the
+             *     entry. Always `false` for a secret, which nobody gives.
+             */
+            held: boolean;
+            /** @description The name of the cloud identity the org chose for the entry. */
+            identity?: string | null;
+            /**
+             * @description What an install writes in `accept` for it: `secret:npm_token`,
+             *     `cloud_identity:registry`, `build_sandbox`.
+             */
+            key: string;
+            kind: components["schemas"]["PermissionKindDto"];
+            /**
+             * @description The secret's name, or the entry's name in the library for a cloud
+             *     identity. `null` for a grant.
+             */
+            name?: string | null;
+            /** @description The library works without it. */
+            optional: boolean;
+            /** @description Why, in the library author's words; `null` in a list Scarab built. */
+            reason?: string | null;
+            /** @description The library's Steps that use it. */
+            steps: string[];
+        };
+        /** @description What a library asks the org for. */
+        LibraryPermissionsDto: {
+            /**
+             * @description The other names this file is installed under in the org, at any
+             *     commit. They receive the same grants and cloud identities.
+             */
+            also_installed_as: string[];
+            /**
+             * @description The library file has a `permissions:` list. `false`: Scarab built
+             *     this one from the file's Steps, with no reasons.
+             */
+            declared: boolean;
+            entries: components["schemas"]["LibraryPermissionDto"][];
+            /**
+             * @description What the installed version asks for and this one does not. Empty
+             *     when nothing is compared.
+             */
+            gone: components["schemas"]["GonePermissionDto"][];
+            /**
+             * @description The installed libraries this one invokes, directly or through another,
+             *     each with its own list. Its grants and identities are its source's.
+             */
+            inner: components["schemas"]["InnerLibraryDto"][];
         };
         LibraryYankDto: {
             /** @description The Runs a yank with `cancel_runs` cancelled. Omitted otherwise. */
@@ -6008,6 +6428,11 @@ export interface components {
              *     bindings are kept.
              */
             links_changed: components["schemas"]["LinkSlotChangeDto"][];
+            /**
+             * @description The oldest Scarab the manifest names. Another one asks for no
+             *     step-up.
+             */
+            minimum_scarab_version: components["schemas"]["ManifestDiffGroupDto"];
             /**
              * @description Names of the connection slots that declare `multiple`: may hold
              *     several named connections. An added one asks for a step-up.
@@ -6185,6 +6610,33 @@ export interface components {
             handle: string;
             id: string;
         };
+        /** @description A member group of an org. */
+        MemberGroupDto: {
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            created_at: number;
+            /** @description The handle of the admin who created it. */
+            created_by: string;
+            /** @description What an Environment's `approvers` names it by. */
+            id: string;
+            members: components["schemas"]["GroupMemberDto"][];
+            name: string;
+            /**
+             * @description Where it is an approver. While this is not empty the group cannot be
+             *     deleted.
+             */
+            used_by: components["schemas"]["GroupUseDto"][];
+        };
+        /** @description `POST /v1/orgs/{org}/groups` and `PUT …/groups/{id}` body. */
+        MemberGroupNameRequest: {
+            /**
+             * @description 1 to 64 characters, unique in the org ignoring case, without `:`, `~`
+             *     or a backtick.
+             */
+            name: string;
+        };
         /**
          * @description Why a person is listed as a member of an org.
          * @enum {string}
@@ -6347,6 +6799,12 @@ export interface components {
         };
         /** @description An org-level Environment in its minimal shape (MMP step 1). */
         OrgEnvironmentDto: {
+            /**
+             * @description `protection.approvers`, one for one: whether each is a person or a
+             *     group, its name, and how many people it stands for. Beside the rules,
+             *     so `protection` can be sent back as it is.
+             */
+            approver_details: components["schemas"]["ApproverDto"][];
             /**
              * Format: int64
              * @description Unix-ms.
@@ -6780,6 +7238,13 @@ export interface components {
             /** @description Pass as `after` for the next page; absent on the last. */
             next?: string | null;
         };
+        /** @enum {string} */
+        PermissionChangeDto: "new" | "changed";
+        /**
+         * @description What an entry is for.
+         * @enum {string}
+         */
+        PermissionKindDto: "cloud_identity" | "secret" | "build_sandbox" | "registry_credential" | "forge_credentials";
         /** @description A person as an API response names them. */
         PersonDto: {
             display_name?: string | null;
@@ -7005,7 +7470,11 @@ export interface components {
             killed_at?: number | null;
             killed_by?: string | null;
             outputs: components["schemas"]["GateOutputDto"][];
-            /** @description `enabled` or `killed`; absent when the installation is gone. */
+            /**
+             * @description `enabled`, `killed`, or `unreadable` when this server cannot read the
+             *     installation (a newer Scarab stored it), so its answer is not taken
+             *     here; absent when the installation is gone.
+             */
             plugin_state?: string | null;
             /** @description The Principal that may release it: `plugin:<installation>`. */
             releaser: string;
@@ -7023,6 +7492,7 @@ export interface components {
              */
             approved_at: number;
             approved_by: string;
+            /** @description Empty when the installation is `unreadable`. */
             config: {
                 [key: string]: string;
             };
@@ -7036,7 +7506,7 @@ export interface components {
             killed_at?: number | null;
             killed_by?: string | null;
             last_storage?: null | components["schemas"]["PluginStorageDto"];
-            manifest: components["schemas"]["PluginManifestDto"];
+            manifest?: null | components["schemas"]["PluginManifestDto"];
             manifest_sha256: string;
             /** @description Unique in the org and never reused. */
             name: string;
@@ -7065,6 +7535,7 @@ export interface components {
             source_connection?: string | null;
             state: components["schemas"]["InstallationStateDto"];
             storage?: null | components["schemas"]["PluginStorageDto"];
+            unreadable?: null | components["schemas"]["UnreadablePluginDto"];
         };
         /** @description A link slot's base URL, and who bound it when. */
         PluginLinkBindingDto: {
@@ -7153,6 +7624,11 @@ export interface components {
              *     without `contribute_ui`.
              */
             links: components["schemas"]["LinkSlotDto"][];
+            /**
+             * @description The oldest Scarab the plugin says it works with, `X.Y.Z`; absent when
+             *     it says none. A server below it refuses the manifest.
+             */
+            minimum_scarab_version?: string | null;
             plugin: string;
             /**
              * @description What it declares to serve `certificate` cloud identities, one line
@@ -7185,7 +7661,8 @@ export interface components {
         PluginOpenWaitDto: {
             /**
              * @description The chosen connection of each slot the installation's manifest
-             *     declares; `default` where the step named none.
+             *     declares; `default` where the step named none. Of an installation
+             *     this server cannot read, the choices stored with the wait.
              */
             connections: {
                 [key: string]: string;
@@ -7803,6 +8280,12 @@ export interface components {
          *     returned the repo's own per-repo environments.
          */
         ProjectEnvironmentDto: {
+            /**
+             * @description `effective.approvers`, one for one: whether each is a person or a
+             *     group, its name, and how many people it stands for. Every approver of
+             *     the baseline and of the overlay is among them.
+             */
+            approver_details: components["schemas"]["ApproverDto"][];
             /** @description The Environment's baseline, set by an org admin. */
             baseline: components["schemas"]["EnvironmentProtectionRulesDto"];
             /** @description What people see in place of the name; `null` shows the name. */
@@ -7845,8 +8328,8 @@ export interface components {
             replace_waiting_runs?: null | components["schemas"]["ReplaceWaitingRunsDto"];
             /**
              * Format: int32
-             * @description How many of `approvers` must approve, 1 to their number; omitted =
-             *     every one.
+             * @description How many of `approvers` must approve, 1 to their number, or more when
+             *     one of them is a group; omitted = every one.
              */
             required_approvals?: number | null;
         };
@@ -7891,9 +8374,11 @@ export interface components {
              */
             approval_gate?: components["schemas"]["PutApprovalGateRules"];
             /**
-             * @description Principal handles or ids: each must name an
-             *     existing Principal; a merged one is stored as the Principal it now is.
-             *     All must approve.
+             * @description Principal handles or ids, and ids of member groups. A person must be
+             *     an existing Principal; a merged one is stored as the Principal it now
+             *     is. A group must be one of this org. Every entry must be met, a group
+             *     by any one of its members, unless `required_approvals` says how many
+             *     people must approve.
              */
             approvers?: string[];
             /** @description A human dispatch must carry a reason. Omitted = off. */
@@ -8567,7 +9052,7 @@ export interface components {
          * @description What the plugin runtime last observed of the workload.
          * @enum {string}
          */
-        RuntimeStatusDto: "pending" | "probing" | "running" | "probe_failed" | "error" | "stopped";
+        RuntimeStatusDto: "pending" | "probing" | "running" | "probe_failed" | "error" | "stopped" | "unknown";
         /** @description One schedule, with its Pipeline's last fire. */
         ScheduleDto: {
             last_fire?: null | components["schemas"]["ScheduleFireDto"];
@@ -8793,7 +9278,9 @@ export interface components {
              *     `guard.not_consulted`, `binding.operator_grant`,
              *     `secret.match_checked`, `secret.match_limits_changed`,
              *     `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
-             *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked`,
+             *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,
+             *     `member_group.created|renamed|deleted|member_removed`,
+             *     `forge_group.added|members_changed`,
              *     `diagnosis.move_requested`, `repair.applied|refused`.
              */
             kind: string;
@@ -9378,6 +9865,21 @@ export interface components {
             connection_id: string;
             reason: string;
         };
+        /** @description Why this server cannot read an installation. */
+        UnreadablePluginDto: {
+            /** @description What could not be read, and the error. */
+            detail: string;
+            /**
+             * @description The oldest Scarab its manifest says it needs; absent when it says
+             *     none.
+             */
+            minimum_scarab_version?: string | null;
+            /**
+             * @description In one sentence, naming the version it needs when its manifest says
+             *     one.
+             */
+            reason: string;
+        };
         /**
          * @description `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
          *     audience, plugin and settings, under the rules of its form. Another key
@@ -9492,21 +9994,23 @@ export interface components {
              *     `skipped` | `no_match` | `unreadable` | `not_collected` |
              *     `overridden` | `too_large` | `not_set_up` | `not_repository_code` |
              *     `form_not_served` | `no_longer_admitted` | `changed` |
-             *     `environment_replaced`. (`no_environment` is said
+             *     `environment_replaced` | `cloud_identity`. (`no_environment` is said
              *     only of a Run created before Run creation refused such Steps.) Other
              *     values may follow.
              */
             cause: string;
             /**
              * @description What: `secrets` | `cloud_identity` | `forge_token` |
-             *     `registry_credential` | `results` | `artifacts` | `resources`, or
+             *     `registry_credential` | `results` | `artifacts` | `resources` |
+             *     `process_sandbox` | `service_account`, or
              *     `oidc_token` on a Run from 0.17 or earlier. Other values may follow;
              *     show one as it is.
              */
             kind: string;
             /**
              * @description The sentence the Run page shows. It names only what the Pipeline
-             *     file names (secrets, steps, the Environment).
+             *     file names (secrets, steps, the Environment), and for
+             *     `service_account` the ServiceAccount the Step does not get.
              */
             reason: string;
         };
@@ -11526,7 +12030,7 @@ export interface operations {
                     "application/json": components["schemas"]["StepUpRefusal"];
                 };
             };
-            /** @description the org has no such project */
+            /** @description the org has no such project, or the change would leave the org without an owner */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11566,6 +12070,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["StepUpRefusal"];
                 };
+            };
+            /** @description they are the org's only owner */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -12570,7 +13081,7 @@ export interface operations {
                     "application/json": components["schemas"]["EnvironmentProjectOverlayDto"];
                 };
             };
-            /** @description an approver who is not a Scarab user, an empty entry, or a malformed precondition */
+            /** @description an approver who is neither a Scarab user nor a group of the org, an empty entry, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12912,7 +13423,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgEnvironmentDto"];
                 };
             };
-            /** @description an approver who is not a Scarab user, an empty entry, or a malformed precondition */
+            /** @description an approver who is neither a Scarab user nor a group of the org, an empty entry, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12950,6 +13461,158 @@ export interface operations {
                 content?: never;
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_forge_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeGroupDto"][];
+                };
+            };
+            /** @description no Read on the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description groups cannot be stored on this server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    add_forge_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddForgeGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description the team was added before */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeGroupDto"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeGroupDto"];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such connection in the org, no such team in the account it serves, or groups cannot be stored on this server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the connection's teams cannot be named, or the team cannot be read or has more than 500 members; the message says why */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description you had Scarab ask the forge about teams too often */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_forge_teams: {
+        parameters: {
+            query?: {
+                /** @description only the teams this connection of the org sees */
+                connection?: string;
+            };
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeTeamDto"][];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such connection in the org, or groups cannot be stored on this server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the org has no connection whose teams can be named, or the forge did not list them; the message says why */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description you had Scarab ask the forge about teams too often */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -13361,6 +14024,300 @@ export interface operations {
             };
         };
     };
+    list_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberGroupDto"][];
+                };
+            };
+            /** @description no Read on the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description groups cannot be stored on this server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberGroupNameRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberGroupDto"];
+                };
+            };
+            /** @description a name that is empty, too long or has a character it may not have, or a reserved org */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description groups cannot be stored on this server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the org has a group of that name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    rename_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the group's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberGroupNameRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberGroupDto"];
+                };
+            };
+            /** @description a name that is empty, too long or has a character it may not have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such group in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the org has another group of that name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the group's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such group in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the group is an approver; the message names each Environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    add_group_members: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the group's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddGroupMembersRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberGroupDto"];
+                };
+            };
+            /** @description no one named, someone who is not a Scarab user, or more than 500 members */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such group in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_group_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the group's id */
+                id: string;
+                /** @description the person's id */
+                principal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such group in the org, or the person is not in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_libraries: {
         parameters: {
             query?: never;
@@ -13444,6 +14401,109 @@ export interface operations {
             };
         };
     };
+    choose_library_identity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChooseLibraryIdentityRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryCloudIdentityDto"];
+                };
+            };
+            /** @description not a library source, not a cloud identity name, or no installed library from the source asks for the entry */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description libraries not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    clear_library_identity: {
+        parameters: {
+            query: {
+                /** @description The library's source, `<host>/<owner>/<repo>//<path>`. */
+                source: string;
+                /** @description The entry's name in the library. */
+                request: string;
+            };
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description no identity is chosen for the entry now */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not a library source */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description none was chosen, or libraries not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     install_library: {
         parameters: {
             query?: never;
@@ -13468,7 +14528,7 @@ export interface operations {
                     "application/json": components["schemas"]["LibraryInstallationDto"];
                 };
             };
-            /** @description a bad name or hash, a version not fetched into this org, one that no longer compiles here, or `carry_grants` that are not the grants the source holds */
+            /** @description a bad name or hash, a version not fetched into this org, one that no longer compiles here, `carry_grants` that are not the grants the source holds, or a permission the version asks for that the install does not name */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13491,7 +14551,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `replaces` is not what is installed now, the version is installed already at the same ref and commit, or the version was fetched again at another ref or commit than `requested_ref` and `resolved_commit` name */
+            /** @description `replaces` is not what is installed now, the version is installed already at the same ref and commit, a grant in `allow` was given since, a cloud identity was chosen, changed or cleared since, or the version was fetched again at another ref or commit than `requested_ref` and `resolved_commit` name */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14779,6 +15839,13 @@ export interface operations {
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description this server cannot read the installation, so it cannot check it */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18187,14 +19254,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project */
+            /** @description not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project; or the caller could count only through a forge team whose members the forge did not say just now (`approver_group_unread`, JSON; asked before any step-up, nothing recorded) */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            /** @description the caller had Scarab ask the forge about teams too often; `Retry-After` says when to try again */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -18508,14 +19575,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not a browser session, or the viewer cannot read the Run */
+            /** @description not a browser session */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server */
+            /** @description no such Run or one the viewer cannot read, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server */
             404: {
                 headers: {
                     [name: string]: unknown;

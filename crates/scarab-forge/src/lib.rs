@@ -25,7 +25,9 @@ mod status;
 /// (GitLab, Bitbucket) honest.
 pub mod contract;
 
-pub use access::{CheckoutCredential, Collaborator, Permissions, RegistryCredential};
+pub use access::{
+    CheckoutCredential, Collaborator, ForgeTeam, Permissions, RegistryCredential, TeamMember,
+};
 pub use caps::{
     body_too_large, cap_status_description, cap_trigger_title, CappedBody, ALLOWED_FAILURES_MAX,
     CHANGED_PATHS_MAX, COMPARE_BODY_MAX_BYTES, FORGE_BODY_MAX_BYTES, PUSH_COMPARE_COMMITS_MAX,

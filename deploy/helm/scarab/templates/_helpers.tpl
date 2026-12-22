@@ -358,6 +358,47 @@ true
 {{- if and (include "scarab.admissionPolicyWanted" .) (or $a.force (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")) -}}true{{- end -}}
 {{- end -}}
 
+{{/* Whether the chart closes the node metadata service to the Pods of Runs
+     (networkpolicy-node-metadata.yaml): scarab.nodeMetadata.block, with the
+     k8s executor. Fails the render on values that would leave the service
+     open without saying so, and, when Helm can read the cluster, on a
+     NetworkPolicy of the operator's that already limits what step Pods may
+     reach: policies add up, so the chart's would open what it closes. */}}
+{{- define "scarab.nodeMetadataBlocks" -}}
+{{- if eq .Values.scarab.executor "k8s" -}}
+{{- $m := .Values.scarab.nodeMetadata | default dict -}}
+{{- $block := toString $m.block -}}
+{{- if not (has $block (list "true" "false")) -}}
+{{- fail (printf "scarab.nodeMetadata.block is %q; it takes true or false." $block) -}}
+{{- end -}}
+{{- if eq $block "true" -}}
+{{- if not (and $m.addresses (kindIs "slice" $m.addresses)) -}}
+{{- fail "scarab.nodeMetadata.addresses is not a list with an address in it, so scarab.nodeMetadata.block would close nothing. List the node metadata addresses of your cloud, or set block to false." -}}
+{{- end -}}
+{{- range $m.addresses -}}
+{{- if not (contains "/" (toString .)) -}}
+{{- fail (printf "scarab.nodeMetadata.addresses: %q is not a CIDR; write one address as `<address>/32` (`/128` for IPv6)." (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $m.allowedOrgs (not (kindIs "slice" $m.allowedOrgs)) -}}
+{{- fail "scarab.nodeMetadata.allowedOrgs is a list of org names." -}}
+{{- end -}}
+{{- $ns := include "scarab.execNamespace" . -}}
+{{- $own := printf "%s-node-metadata" (include "scarab.fullname" .) -}}
+{{- $found := lookup "networking.k8s.io/v1" "NetworkPolicy" $ns "" -}}
+{{- range $p := ($found.items | default list) -}}
+{{- $sel := $p.spec.podSelector | default dict -}}
+{{- $labels := $sel.matchLabels | default dict -}}
+{{- $selects := or (and (not $labels) (not $sel.matchExpressions)) (eq (toString (get $labels "app.kubernetes.io/managed-by")) "scarab") -}}
+{{- if and (has "Egress" ($p.spec.policyTypes | default list)) $selects (not (hasPrefix $own $p.metadata.name)) -}}
+{{- fail (printf "NetworkPolicy %s in namespace %s already sets what step Pods may reach. Kubernetes adds policies up, so the one scarab.nodeMetadata.block renders would open every address but the node metadata ones to them. Keep yours: check that it does not allow the addresses in scarab.nodeMetadata.addresses, and set scarab.nodeMetadata.block to false." $p.metadata.name $ns) -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* The placement config's Pod fragments, as JSON [{"where": ..., "spec":
      {...}}]: the baseline and each profile's `k8s`. */}}
 {{- define "scarab.placementFragments" -}}

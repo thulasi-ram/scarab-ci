@@ -16,6 +16,7 @@
 mod broker_access;
 mod contract;
 mod third_party;
+mod unreadable;
 mod upgrade;
 mod upgrade_step_up;
 
@@ -28,7 +29,7 @@ use tower::ServiceExt;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
+use scarab_identity::{Binding, BindingOrigin, Principal, Role, Scope};
 use scarab_plugin::{PluginTokenVerifier, TokenRejected, VerifiedServiceAccount};
 use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::test_support::{
@@ -38,6 +39,7 @@ use scarab_server::test_support::{
 use scarab_server::{broker, router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, InMemoryDb, InMemoryObjectStore, InMemoryRbac, InMemorySessions,
+    SeedRoles,
 };
 
 const CLOCK_START_MS: i64 = 1_000_000;

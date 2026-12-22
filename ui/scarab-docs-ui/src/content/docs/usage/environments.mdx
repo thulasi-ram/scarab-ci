@@ -54,8 +54,8 @@ Environment has no baseline rule and admits no project until you set both on its
 ## Manage an Environment
 
 Each Environment has one page, `/orgs/<org>/settings/environments/<name>/manage`, reached with
-**Manage** on its row. It holds the display name, the description, the baseline, the approval gate
-settings and **Projects that may use** it as one form: **Save** sends only the parts you changed,
+**Manage** on its row. It holds the display name, the description, **Who approves**, the baseline, the
+approval gate settings and **Projects that may use** it as one form: **Save** sends only the parts you changed,
 and **Discard changes** puts back what is stored. Below the form, **Project overlays and grants**
 lists each project's overlay and privilege grant, with grant and withdraw, and the page ends with
 **Duplicate** and **Delete**. Deleting the Environment, or withdrawing a grant, asks you to type
@@ -103,8 +103,9 @@ Duplicate runs.
 
 An Environment's baseline protection rules are:
 
-- **`approvers`**: the people whose approval is required, each typed as their handle
-  (`github:alice`). A handle typed in another case names the same person when only one person
+- **`approvers`**: the people and [groups](/scarab-ci/usage/groups/) whose approval is required.
+  One member's approval counts for a group, which can be a team on your forge. A person is typed as their handle
+  (`github:alice`); a handle typed in another case names the same person when only one person
   matches. Scarab stores each person's id, so the list keeps naming the same people whatever
   they are called later, and shows them by handle. Approvals are recorded on a gate, not in
   a separate table: the Run's **Environment approval gate** collects distinct approver identities
@@ -121,7 +122,8 @@ An Environment's baseline protection rules are:
   non-zero timer on an Environment with none, and a timer stored before that check does nothing.
 - **Approval gate settings** (baseline only): what happens when a pipeline has no gate (add one, the
   default, or refuse the Run), the expiry of the gate the Environment adds, how many of the
-  approvers must approve (default: every one), and the maximum approval age (default 24 hours).
+  people the approvers name must approve (default: every person and every group listed), and the
+  maximum approval age (default 24 hours).
   Where only some of the approvers must approve, adding an approver needs a step-up, as removing
   one does.
 
@@ -130,10 +132,14 @@ Project's own overlay does. While such an Environment admits at least one Projec
 Environment list counts it in a warning, its row says **permissive baseline**, and its page asks
 for a baseline. An Environment that admits no Project is not counted: it takes no deploy.
 
-On the Environment's page these settings are in the **Approval gate** section: **When a pipeline has no
-approval gate** (**Add an approval gate** or **Refuse the run**), **Added gate expiry** (blank: no
-expiry), **Required approvals** (1 to the number of approvers; blank: every one) and **Maximum
-approval age**, all in seconds. The **Wait timer** field is disabled while the Environment has no
+On the Environment's page, **Who approves** has the list of approvers and **Required approvals**
+(blank: every person and every group listed). Beside it is everyone who can approve under that
+list, and how each of them counts; it changes as you edit, before you save. It warns when nobody,
+or too few people, can approve: the gate then waits.
+
+The other settings are in the **Approval gate** section: **When a pipeline has no approval gate**
+(**Add an approval gate** or **Refuse the run**), **Added gate expiry** (blank: no expiry) and
+**Maximum approval age**, the last two in seconds. The **Wait timer** field is disabled while the Environment has no
 approvers, and an Environment with a timer and no approvers shows a warning that the timer does
 nothing until approvers are added. Lowering the count, raising the age, or lengthening or removing
 the expiry loosens the baseline and needs a step-up.
@@ -214,13 +220,16 @@ write that leaves it out keeps what is stored.
 Every launch of a Step that uses the authority checks the approval again, reruns and retries
 included. The launch is refused (the Step fails `Config` with the reason) when the Run's ref is no
 longer in the allowed refs, or when no approval gate upstream of it has released with the approver
-set unchanged since its approvals were given and no longer ago than the maximum approval age. One
+set unchanged since its approvals were given and no longer ago than the maximum approval age. When
+an approver is a group, the people who approved must also still meet the rules with the group's
+members of that moment; the refresh of a running Step's cloud credentials does not check this. One
 such gate is enough: a QA approval gate released two days ago does not refuse a deploy whose own
 approval gate released a minute ago. An `external`, `timer` or `plugin` gate is never an approval gate, so a Step
 behind only those is refused at launch.
 
 A gate held by the wait timer is checked the same way when the timer runs out: if the Run's ref
-was taken out of the allowed refs, or the approver set changed, while it waited, the gate fails
+was taken out of the allowed refs, the approver set changed, or someone who approved left the group
+they counted through, while it waited, the gate fails
 with the reason a launch behind it would give, instead of releasing. The timer is the
 Environment's as it is when it runs out: if the timer was made longer while the gate waited, the
 gate fails too, rather than release before the new timer runs out. A shorter timer only means the

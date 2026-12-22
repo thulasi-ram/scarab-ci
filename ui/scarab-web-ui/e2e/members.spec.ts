@@ -146,6 +146,22 @@ test("Members lists a signed-in person with no role, granted a role from their r
   expect(errors).toEqual([]);
 });
 
+test("a person with no role is granted one on their own page", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/members");
+  const dana = page.getByRole("table", { name: "Members" }).getByRole("row").filter({ hasText: "Dana Okoye" });
+  await dana.getByRole("link", { name: "Manage" }).click();
+  await expect(page.locator(".kv").getByText("no org role")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
+
+  await choose(page, page.getByRole("combobox", { name: "Org role" }), "viewer");
+  await page.getByRole("button", { name: "Grant role" }).click();
+  await expect(page.getByText("Dana Okoye is viewer on all of acme.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Change role" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Revoke" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("Members › Signed in, no role lists who opened the org, and a grant takes the person off", async ({
   page,
 }) => {
@@ -188,6 +204,29 @@ test("Members › Signed in, no role lists who opened the org, and a grant takes
   // The address keeps the view.
   await page.goto("/orgs/acme/settings/members?view=signed-in");
   await expect(page.getByRole("table", { name: "Signed in, no role" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("an admin who is not an owner is offered roles up to admin, and no change to an owner's", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/members?org_role=admin");
+  const table = page.getByRole("table", { name: "Members" });
+  await table.getByRole("link", { name: "Jordan Lee" }).click();
+  await page.getByRole("combobox", { name: "Org role" }).click();
+  await expect(listOptions(page)).toHaveText(["viewer", "member", "admin"]);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Members" }).click();
+  await table.getByRole("link", { name: "Morgan Diaz" }).click();
+  await expect(page.getByText("Only an owner can change or revoke this role.")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Org role" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
+
+  await page.goto("/acme/scarab?tab=settings&org_role=admin");
+  const row = (who: string) =>
+    page.getByRole("table", { name: "Access to scarab" }).getByRole("row").filter({ hasText: who });
+  await expect(row("Jordan Lee").getByRole("button", { name: "Revoke" })).toBeDisabled();
+  await expect(row("Taylor Nguyen").getByRole("button", { name: "Revoke" })).toBeEnabled();
   expect(errors).toEqual([]);
 });
 

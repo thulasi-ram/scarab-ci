@@ -1,6 +1,8 @@
 //! Whether an approval recorded on an Environment approval gate still
 //! counts when it is counted: at an approval, and when the wait timer
-//! releases the gate (flow audit 0.14.0 L9).
+//! releases the gate (flow audit 0.14.0 L9). A launch behind a gate whose
+//! rules name a group asks the same, so that who approved is counted by one
+//! list at both.
 //!
 //! An approval counts while its approver holds Write or higher on the Run's
 //! Project, read from the live role bindings (the Project's name matched
@@ -13,10 +15,14 @@
 //! given again after that is judged by the Write rule alone, at the
 //! approval and at the timer release (pre-release verification 0.14.0 F4).
 
-use scarab_engine::{EventKind, EventPayload, StepId};
+use std::sync::Arc;
+
+use scarab_engine::{DeployContext, EventKind, EventPayload, StepId};
 use scarab_identity::{
     Action, IdentityStore, OrgSecurityEventLog, RbacStore, Scope, SecurityEventFilter,
 };
+
+use crate::base::approvers::Approvers;
 
 /// Why an approval does not count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +42,67 @@ pub(crate) struct ApproverStanding<'a> {
     /// The configured owners entries of every login provider.
     pub owners: &'a [String],
     pub security_events: Option<&'a dyn OrgSecurityEventLog>,
+}
+
+/// The stores of an [`ApproverStanding`], as a launch decorator holds them.
+#[derive(Clone)]
+pub(crate) struct ApproverStandingStores {
+    pub rbac: Arc<dyn RbacStore>,
+    /// The configured owners entries of every login provider.
+    pub owners: Vec<String>,
+    pub security_events: Arc<dyn OrgSecurityEventLog>,
+}
+
+/// What a launch and a wait timer's release judge recorded approvals by: who
+/// the approvers are, and whether each one who approved still counts.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordedApprovals<'a> {
+    pub approvers: Approvers<'a>,
+    /// `None` (authentication off, or a hand-built executor) counts every
+    /// approval of an approver on the list.
+    pub standing: Option<&'a ApproverStandingStores>,
+}
+
+impl RecordedApprovals<'_> {
+    /// The approvals of gate `step`'s current wait in `events` that still
+    /// count (ids), and why each other one does not, naming its approver by
+    /// handle. A store error is an error: nobody is counted on a guess.
+    pub(crate) async fn counted(
+        &self,
+        events: &[EventKind],
+        step: &StepId,
+        ctx: &DeployContext,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        let identities = self.approvers.identities;
+        let mut counted = crate::base::people::canonical_ids(
+            identities,
+            &scarab_engine::gate_approvers(events, step),
+        )
+        .await;
+        let Some(stores) = self.standing else {
+            return Ok((counted, Vec::new()));
+        };
+        let standing = ApproverStanding {
+            rbac: Some(stores.rbac.as_ref()),
+            identities,
+            owners: &stores.owners,
+            security_events: Some(stores.security_events.as_ref()),
+        };
+        let uncounted = standing
+            .uncounted(events, step, &ctx.org, &ctx.project, &ctx.environment)
+            .await?;
+        counted.retain(|a| !uncounted.iter().any(|u| &u.approver == a));
+        let people = crate::base::people::People::lookup(
+            identities,
+            uncounted.iter().map(|u| u.approver.as_str()),
+        )
+        .await;
+        let reasons = uncounted
+            .iter()
+            .map(|u| u.reason(&people.handle(&u.approver), &ctx.org, &ctx.project))
+            .collect();
+        Ok((counted, reasons))
+    }
 }
 
 /// One approval of the gate's current wait that does not count.

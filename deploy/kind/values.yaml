@@ -36,7 +36,8 @@ scarab:
   sidecarImage: scarab-results-sidecar:dev
   credentialServerImage: scarab-credential-server:dev
   # No Pod with hostUsers: false starts on the kind node (runc cannot mount
-  # sysfs in the Pod's user namespace; measured 2026-12-01, git-bug dfa1b5f),
+  # sysfs in the Pod's user namespace; measured 2026-12-01, git-bug dfa1b5f)
+  # unless `just test e2e` has mounted a clean sysfs on it (deploy/kind/e2e.sh),
   # so build Steps run BuildKit without its process sandbox here (the chart's
   # default is "on"). `just test buildkit-sandbox` probes it. Quoted: YAML
   # reads a bare off as false.

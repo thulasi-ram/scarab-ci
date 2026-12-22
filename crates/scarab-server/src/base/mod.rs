@@ -1,9 +1,9 @@
 //! The base layer: modules that every other layer may use and that use none
 //! of them.
 
-/// Whether an approval of an Environment approval gate still counts: its
-/// approver holds Write on the Project and has not left the org since.
-pub(crate) mod approval_standing;
+/// Who an Environment's approvers are, people and groups of them, and
+/// whether an approval counts.
+pub(crate) mod approvers;
 /// The wall clock production wires.
 pub mod clock;
 pub mod config;

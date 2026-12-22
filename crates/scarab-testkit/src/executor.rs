@@ -867,6 +867,7 @@ impl Executor for FakeExecutor {
         take: i64,
         name: &str,
         _spec: &scarab_pipeline::ServiceSpec,
+        _org: Option<&str>,
     ) -> Result<ExecHandle, ExecError> {
         let handle = Self::service_handle(&run.0, take, name);
         let mut st = self.inner.lock().unwrap();

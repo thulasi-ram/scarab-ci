@@ -1088,31 +1088,26 @@ async fn search(
     }
     if let Some(plugins) = st.plugins.as_deref() {
         let plugin_scope = crate::plugin::store::plugin_connection_secret_scope();
-        let installations = plugins
-            .installations(org)
+        // Of each installation, one this server cannot read included: its
+        // credentials can leak as another's can.
+        for bound in plugins
+            .bound_credentials(Some(org))
             .await
-            .map_err(crate::plugin::store::plugin_store_api_error)?;
-        for installation in installations.iter().filter(|i| i.org == org) {
-            for bound in plugins
-                .connections(&installation.id)
-                .await
-                .map_err(crate::plugin::store::plugin_store_api_error)?
-            {
-                let Some(value) = value_at(secrets, &plugin_scope, &bound.credential_ref).await?
-                else {
-                    continue;
-                };
-                searched.connections += 1;
-                if value_matches(paste, &value) {
-                    matches.push(SecretMatch::Connection {
-                        connection: SecretMatchConnectionKind::Plugin,
-                        id: installation.id.clone(),
-                        name: installation.name.clone(),
-                        slot: Some(bound.slot.clone()),
-                        connection_name: Some(bound.name.clone()),
-                        base_url: Some(bound.base_url.clone()),
-                    });
-                }
+            .map_err(crate::plugin::store::plugin_store_api_error)?
+        {
+            let Some(value) = value_at(secrets, &plugin_scope, &bound.credential_ref).await? else {
+                continue;
+            };
+            searched.connections += 1;
+            if value_matches(paste, &value) {
+                matches.push(SecretMatch::Connection {
+                    connection: SecretMatchConnectionKind::Plugin,
+                    id: bound.installation_id,
+                    name: bound.installation,
+                    slot: Some(bound.slot),
+                    connection_name: Some(bound.name),
+                    base_url: Some(bound.base_url),
+                });
             }
         }
     }

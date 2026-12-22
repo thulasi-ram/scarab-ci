@@ -7,13 +7,15 @@ use std::sync::Arc;
 use scarab_cloud_identity::CloudIdentityStore;
 use scarab_engine::{Clock, Db};
 use scarab_forge::{ForgeAdapters, ForgeConnectionStore, ForgePort};
-use scarab_identity::IdentityStore;
+use scarab_identity::{IdentityStore, MemberGroupStore, OrgSecurityEventLog};
 use scarab_policy::library::LibraryStore;
 use scarab_policy::store::PolicyStore;
 use scarab_project::{EnvironmentGovernanceStore, OrgEnvironmentStore};
 use scarab_secrets::SecretProvider;
 
 use crate::auth::{AuthPorts, AuthState, AuthStores};
+use crate::base::approvers::forge_teams::ForgeTeams;
+use crate::base::approvers::Approvers;
 use crate::base::library_fetch::AnonymousFetcher;
 use crate::govern::libraries::LibrarySources;
 
@@ -31,6 +33,9 @@ pub(crate) struct GovernState {
     pub(crate) library_fetcher: Option<Arc<dyn AnonymousFetcher>>,
     pub(crate) environment_governance: Option<Arc<dyn EnvironmentGovernanceStore>>,
     pub(crate) org_environments: Option<Arc<dyn OrgEnvironmentStore>>,
+    pub(crate) member_groups: Option<Arc<dyn MemberGroupStore>>,
+    pub(crate) forge_teams: Option<Arc<ForgeTeams>>,
+    pub(crate) security_events: Option<Arc<dyn OrgSecurityEventLog>>,
     pub(crate) secrets: Option<Arc<dyn SecretProvider>>,
     pub(crate) cloud_identities: Option<Arc<dyn CloudIdentityStore>>,
     pub(crate) policies: Option<Arc<dyn PolicyStore>>,
@@ -43,6 +48,16 @@ impl AuthState for GovernState {
 }
 
 impl GovernState {
+    /// Who an Environment's approvers are.
+    pub(crate) fn approvers(&self) -> Approvers<'_> {
+        Approvers {
+            identities: self.identities.as_deref(),
+            groups: self.member_groups.as_deref(),
+            log: self.security_events.as_deref(),
+            teams: self.forge_teams.as_deref(),
+        }
+    }
+
     /// Where library sources are read from.
     pub(crate) fn library_sources(&self) -> LibrarySources<'_> {
         LibrarySources::new(

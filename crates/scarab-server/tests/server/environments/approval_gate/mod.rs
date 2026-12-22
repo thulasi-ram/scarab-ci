@@ -16,6 +16,9 @@
 //!
 //! Hermetic: in-memory Db, governance and forge, a fake clock and executor.
 
+mod forge_teams;
+mod groups;
+
 use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
@@ -119,6 +122,11 @@ struct Standing {
     rbac: Arc<scarab_testkit::InMemoryRbac>,
     owners: Vec<String>,
     security_events: Arc<scarab_testkit::InMemorySecurityEvents>,
+    /// The member groups the approvers may name; none unless a test seeds
+    /// one.
+    groups: Arc<scarab_testkit::InMemoryMemberGroups>,
+    /// The forge teams the approvers may name, when a test has some.
+    teams: Option<forge_teams::Teams>,
 }
 
 /// A snapshot oracle over fixed `(root, path) → blob hash` entries.
@@ -222,6 +230,17 @@ impl Stack {
     /// (`SecretInjectingExecutor` with the governance and this clock), every
     /// launched step succeeding.
     async fn tick(&self, run: &RunId, n: usize) {
+        self.tick_claiming(run, n, 30_000).await;
+    }
+
+    /// [`tick`](Self::tick), a launch that errs being delivered again on the
+    /// next tick. The scheduler's own claim hides it for 30 s of the
+    /// database's time, which `clock` does not move.
+    async fn tick_redelivering(&self, run: &RunId, n: usize) {
+        self.tick_claiming(run, n, 0).await;
+    }
+
+    async fn tick_claiming(&self, run: &RunId, n: usize, claim_ms: i64) {
         let exec = self.launcher();
         let sched = Scheduler::new(
             self.db.as_ref(),
@@ -229,6 +248,7 @@ impl Stack {
             &exec,
             "sched",
         )
+        .with_outbox_visibility_ms(claim_ms)
         .with_snapshots(
             self.snapshots
                 .as_deref()
@@ -257,11 +277,19 @@ impl Stack {
         .with_policies(self.policies.clone())
         .with_clock(self.clock.clone());
         match &self.standing {
-            Some(st) => exec.with_approver_standing(
-                st.rbac.clone(),
-                st.owners.clone(),
-                st.security_events.clone(),
-            ),
+            Some(st) => {
+                let exec = exec
+                    .with_approver_standing(
+                        st.rbac.clone(),
+                        st.owners.clone(),
+                        st.security_events.clone(),
+                    )
+                    .with_member_groups(st.groups.clone(), st.security_events.clone());
+                match &st.teams {
+                    Some(teams) => exec.with_forge_teams(teams.reads.clone()),
+                    None => exec,
+                }
+            }
             None => exec,
         }
     }
@@ -628,7 +656,7 @@ async fn a_timer_lengthened_while_it_holds_the_gate_refuses_the_release() {
 /// where `anonymous` holds Member on `acme/Web` (the Project's name in
 /// another case) and carol holds Member on `acme`.
 async fn standing_stack(owners: &[&str]) -> Stack {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let mut protection = rules(&[ME, "carol"]);
     protection.wait_timer_s = 60;
     protection.approval_gate.required_approvals = Some(2);
@@ -655,10 +683,13 @@ async fn standing_stack(owners: &[&str]) -> Stack {
         .await
         .unwrap();
     }
+    let security_events = Arc::new(scarab_testkit::InMemorySecurityEvents::new());
     s.standing = Some(Standing {
         rbac,
         owners: owners.iter().map(|o| o.to_string()).collect(),
-        security_events: Arc::new(scarab_testkit::InMemorySecurityEvents::new()),
+        groups: member_groups(&s, &security_events),
+        security_events,
+        teams: None,
     });
     s
 }
@@ -702,7 +733,7 @@ async fn approved_by_carol_and_me(s: &Stack) -> RunId {
 /// longer holds Write on the Project.
 #[tokio::test]
 async fn an_approver_whose_role_was_revoked_after_approving_does_not_release_the_gate() {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let s = standing_stack(&[]).await;
     let run = approved_by_carol_and_me(&s).await;
     let rbac = &s.standing.as_ref().unwrap().rbac;
@@ -767,7 +798,7 @@ async fn a_kept_leavers_earlier_approval_does_not_release_the_gate() {
 /// Write with no binding, so her approval counts at the release.
 #[tokio::test]
 async fn an_owner_named_by_handle_still_counts_at_the_release() {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let s = standing_stack(&["carol"]).await;
     let run = approved_by_carol_and_me(&s).await;
     let rbac = &s.standing.as_ref().unwrap().rbac;
@@ -785,7 +816,7 @@ async fn an_owner_named_by_handle_still_counts_at_the_release() {
 /// binding may be that owner, so carol's approval still counts.
 #[tokio::test]
 async fn an_email_owner_entry_keeps_counting_an_approver_with_no_role() {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let s = standing_stack(&["github:boss@acme.test"]).await;
     let run = approved_by_carol_and_me(&s).await;
     let rbac = &s.standing.as_ref().unwrap().rbac;
@@ -797,12 +828,36 @@ async fn an_email_owner_entry_keeps_counting_an_approver_with_no_role() {
     assert_eq!(s.status(&run, "approve").await, StepStatus::Succeeded);
 }
 
+/// No member group yet, in the governance and the log a [`Stack`] uses.
+fn member_groups(
+    s: &Stack,
+    log: &Arc<scarab_testkit::InMemorySecurityEvents>,
+) -> Arc<scarab_testkit::InMemoryMemberGroups> {
+    Arc::new(scarab_testkit::InMemoryMemberGroups::new(
+        s.governance.clone(),
+        log.clone(),
+    ))
+}
+
 /// Turn authentication on for `s`: each of `who` signs in with
 /// `"{who}-code"` and holds Member on acme, and the approve route and the
 /// timer release read standing from the same role bindings and security
 /// log, with no owners entries.
 async fn sign_in_approvers(s: &mut Stack, who: &[&str]) {
-    use scarab_identity::RbacStore;
+    sign_in_with_teams(s, who, |_, _| None).await;
+}
+
+/// [`sign_in_approvers`], with the forge teams `teams` makes over `s` and its
+/// security log.
+async fn sign_in_with_teams(
+    s: &mut Stack,
+    who: &[&str],
+    teams: impl FnOnce(
+        &Stack,
+        &Arc<scarab_testkit::InMemorySecurityEvents>,
+    ) -> Option<forge_teams::Teams>,
+) {
+    use scarab_testkit::SeedRoles;
     let rbac = Arc::new(scarab_testkit::InMemoryRbac::new());
     let security_events = Arc::new(scarab_testkit::InMemorySecurityEvents::new());
     let mut auth = scarab_testkit::FakeAuthenticator::new();
@@ -831,20 +886,27 @@ async fn sign_in_approvers(s: &mut Stack, who: &[&str]) {
         Arc::new(InMemoryObjectStore::new()),
         s.db.clone(),
     ));
-    s.app = router(
-        AppState::new(s.db.clone(), s.clock.clone(), logs)
-            .with_environment_governance(s.governance.clone())
-            .with_auth(
-                Arc::new(auth),
-                Arc::new(scarab_testkit::InMemorySessions::new()),
-            )
-            .with_rbac(rbac.clone())
-            .with_security_events(security_events.clone()),
-    );
+    let groups = member_groups(s, &security_events);
+    let teams = teams(s, &security_events);
+    let mut state = AppState::new(s.db.clone(), s.clock.clone(), logs)
+        .with_environment_governance(s.governance.clone())
+        .with_auth(
+            Arc::new(auth),
+            Arc::new(scarab_testkit::InMemorySessions::new()),
+        )
+        .with_rbac(rbac.clone())
+        .with_security_events(security_events.clone())
+        .with_member_groups(groups.clone());
+    if let Some(teams) = &teams {
+        state = state.with_forge_teams(teams.reads.clone());
+    }
+    s.app = router(state);
     s.standing = Some(Standing {
         rbac,
         owners: Vec::new(),
         security_events,
+        groups,
+        teams,
     });
 }
 
@@ -902,7 +964,7 @@ async fn approve_as(s: &Stack, run: &RunId, who: &str) -> (StatusCode, Value) {
 /// who no longer holds Write on the Project.
 #[tokio::test]
 async fn an_approval_from_someone_who_lost_their_role_does_not_count_at_the_next_approval() {
-    use scarab_identity::RbacStore;
+    use scarab_testkit::SeedRoles;
     let mut protection = rules(&["ada", "bob"]);
     protection.approval_gate.required_approvals = Some(2);
     let mut s = Stack::new(protection).await;

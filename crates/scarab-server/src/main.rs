@@ -502,15 +502,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Operator placement config (ADR-0055): the cluster baseline + named
     // PlacementProfile registry, one gitops-managed file. A bad path/parse is a
     // boot failure (ADR-0048), mirroring the files above. Empty when unset.
-    let placement: PlacementConfig = match &config.placement_config_file {
+    let mut placement: PlacementConfig = match &config.placement_config_file {
         Some(path) => {
             let raw = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read SCARAB_PLACEMENT_CONFIG_FILE {path}: {e}"))?;
-            scarab_yaml::from_str(&raw)
+            scarab_yaml::from_str::<PlacementConfig>(&raw)
                 .map_err(|e| format!("invalid placement config {path}: {e}"))?
         }
         None => PlacementConfig::default(),
     };
+    placement.node_metadata_orgs = config.node_metadata.orgs.clone();
     placement
         .validate()
         .map_err(|e| format!("invalid placement config: {e}"))?;
@@ -643,6 +644,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // They share the adapter cache by construction.
     let registry_forge = Arc::new(registry_forge);
     let forge: Arc<dyn scarab_forge::ForgePort> = registry_forge.clone();
+    // Who is in the forge teams an org's approvers name (ADR-0098 §4), matched
+    // to people by the login providers on a forge.
+    let forge_teams = Arc::new(scarab_server::forge_teams::ForgeTeams::new(
+        pg.clone(),
+        pg.clone(),
+        registry_forge.clone(),
+        config
+            .oauth
+            .iter()
+            .filter_map(|p| Some((p.provider_id.clone(), p.forge_url.clone()?)))
+            .collect(),
+        clock.clone(),
+    ));
     // Startup validation (ADR-0046): every registered connection's credential
     // must resolve. A credential the DEPLOYMENT supplies (a config-declared
     // `credential.env`/`file`, or the kind-wide App PEM) is already in hand and
@@ -793,6 +807,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             // The executor stack: Forge(SecretInjecting(Ledger(backend))).
             // The ledger layer records each launch's mounted values before
             // the backend writes them (git-bug 2d78464).
+            // The owners entries of every login provider.
+            let login_owners = || -> Vec<String> {
+                let oauth = config.oauth.iter();
+                oauth.flat_map(|p| p.owners.iter().cloned()).collect()
+            };
             let executor: Arc<dyn Executor> = scarab_server::build_executor_stack(
                 executor,
                 logs.clone(),
@@ -816,6 +835,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .with_policies(pg.clone())
                     // ADR-0080 §3: a recorded approver set compares as ids.
                     .with_identities(pg.clone())
+                    // ADR-0098: an approval given through a group counts
+                    // while the approver is still in it.
+                    .with_member_groups(pg.clone(), pg.clone())
+                    .with_forge_teams(forge_teams.clone())
                     // ADR-0090: the cloud identities a Step asks for, decided
                     // again at each launch.
                     .with_cloud_identities(pg.clone(), cloud_identity_signer.clone())
@@ -834,18 +857,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                             ),
                         ));
                     }
-                    // flow audit 0.14.0 L9: at a timer release an approval
-                    // counts only while its approver holds Write on the
+                    // flow audit 0.14.0 L9: at a timer release, and at a
+                    // launch behind a group's approval, an approval counts
+                    // only while its approver holds Write on the
                     // Project and has not left the org since. With
                     // authentication off every caller is an Owner.
                     if !config.oauth.is_empty() {
                         secret_exec = secret_exec.with_approver_standing(
                             pg.clone(),
-                            config
-                                .oauth
-                                .iter()
-                                .flat_map(|p| p.owners.iter().cloned())
-                                .collect(),
+                            login_owners(),
                             pg.clone(),
                         );
                     }
@@ -854,7 +874,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // Mint a Step's forge credential at each launch and revoke it
                 // when its Attempt ends (ADR-0076 §9), from the unit's ledger.
                 |with_secrets, ledger_logs| {
-                    scarab_server::forge_token::ForgeCredentialExecutor::new(
+                    let mut forge_exec = scarab_server::forge_token::ForgeCredentialExecutor::new(
                         with_secrets,
                         forge.clone(),
                         ledger_logs,
@@ -870,9 +890,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // its Project (ADR-0071 §2).
                     .with_environment_governance(db.clone(), pg.clone())
                     .with_identities(pg.clone())
+                    .with_member_groups(pg.clone(), pg.clone())
+                    .with_forge_teams(forge_teams.clone())
                     // A Step whose placement profile carries its registry
                     // login is not told it has none.
-                    .with_placement(Arc::new(placement.clone()))
+                    .with_placement(Arc::new(placement.clone()));
+                    // As above, before a forge credential is asked for.
+                    if !config.oauth.is_empty() {
+                        forge_exec = forge_exec.with_approver_standing(
+                            pg.clone(),
+                            login_owners(),
+                            pg.clone(),
+                        );
+                    }
+                    forge_exec
                 },
             );
             // Local host processes finish instantly, so re-poll them quickly; k8s
@@ -987,6 +1018,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_org_environments(pg.clone())
         // Each org's leak check limits.
         .with_leak_check_limits(pg.clone())
+        .with_member_groups(pg.clone())
+        .with_forge_teams(forge_teams.clone())
         // Each org's Fork Run approval setting (ADR-0086 §9), which Run
         // creation reads.
         .with_fork_run_approval(pg.clone())
@@ -1414,6 +1447,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // drains `run_finished`; the outbox lease keeps them apart.
         scarab_server::followups::spawn(state.launch_ports(), replica_id.clone());
         tracing::info!("upstream: follow-up loop started");
+        // Read the forge teams Environments name every 15 minutes.
+        forge_teams.clone().spawn();
     }
     // The framed Plugin UI's handle, built once from the settings above: an
     // origin it cannot build frames from refuses to start.

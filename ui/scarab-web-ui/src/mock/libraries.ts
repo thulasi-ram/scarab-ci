@@ -12,6 +12,12 @@
 //   /orgs/acme/settings/libraries/review?source=…&grants=carry
 //                                                an upgrade whose source holds
 //                                                grants to confirm
+//   /orgs/acme/settings/libraries/review?source=…&perms=listed
+//                                                an upgrade to a version with a
+//                                                permissions list: new, changed
+//                                                and gone entries
+//   /orgs/acme/settings/libraries/b72d4f1e06/manage?perms=listed
+//                                                its page, with cloud identities
 //   /orgs/acme/settings/libraries/review?source=…&ref=…&stored=elsewhere
 //                                                content stored before from
 //                                                another fetch, under `main`
@@ -23,7 +29,7 @@
 //                                                commit installed
 //   /acme/edge-gateway/runs/<PLUGIN>?gate=pass | exp | kill
 //                                                (`&frames=` picks its plugin
-//                                                frames: plugin-frames.ts;
+//                                                frames: plugins/frames.ts;
 //                                                `&conn=prod-eu` names the
 //                                                gate's chosen connection,
 //                                                `default` without it)
@@ -31,7 +37,7 @@
 //   /acme/orders-api?status=refused              refused rows
 import type { components } from "../api/schema";
 import { mockStepId, mockStepKey } from "./step-keys";
-import { mockPluginFrames, pluginFrameRoute } from "./plugin-frames";
+import { mockPluginFrames, pluginFrameRoute } from "./plugins";
 
 type S = components["schemas"];
 type RunStatusDto = S["RunStatusResponse"];
@@ -249,9 +255,101 @@ function lineDiff(a: string, b: string): string {
 }
 
 /** The grants the fetched upgrade gets from its source's trust: all three
- *  with `?grants=carry`, none otherwise. */
+ *  with `?grants=carry`, the registry credential with `?perms=listed`, none
+ *  otherwise. */
 const carriedGrants = (): S["TrustGrantDto"][] =>
-  page().get("grants") === "carry" ? ["build_sandbox", "forge_credentials", "registry_credential"] : [];
+  page().get("grants") === "carry"
+    ? ["build_sandbox", "forge_credentials", "registry_credential"]
+    : listed()
+      ? ["registry_credential"]
+      : [];
+
+// ── What a library asks the org for ──────────────────────────────────────
+const listed = () => page().get("perms") === "listed";
+type Asked = S["LibraryPermissionDto"];
+const asks = (kind: Asked["kind"], name: string | null, steps: string[], o: Partial<Asked> = {}): Asked => ({
+  key: name === null ? kind : `${kind}:${name}`,
+  kind,
+  name,
+  reason: null,
+  optional: false,
+  steps,
+  builds_dockerfile: false,
+  change: null,
+  changed_because: [],
+  held: false,
+  identity: null,
+  ...o,
+});
+const permissions = (entries: Asked[], o: Partial<S["LibraryPermissionsDto"]> = {}): S["LibraryPermissionsDto"] => ({
+  declared: false,
+  entries,
+  gone: [],
+  inner: [],
+  also_installed_as: [],
+  ...o,
+});
+/** The identities chosen for deploy-helm's entries, kept until a reload. */
+const chosen: Record<string, string> = { cluster: "deploy-aws" };
+const probeInner: S["InnerLibraryDto"] = {
+  library: "acme::scarab-libs::http-probe",
+  installed: true,
+  declared: false,
+  entries: [],
+};
+/** deploy-helm's list; on an upgrade, against a version without most of it. */
+const helmPermissions = (upgrade: boolean): S["LibraryPermissionsDto"] => {
+  const change = (c: Partial<Asked>) => (upgrade ? c : {});
+  const identity = (name: string) => ({ held: name in chosen, identity: chosen[name] ?? null });
+  return permissions(
+    [
+      asks("cloud_identity", "cluster", ["helm"], {
+        reason: "Upgrades the release in the cluster",
+        ...identity("cluster"),
+        ...change({ change: "changed", changed_because: ["The `helm` step's image is another one."] }),
+      }),
+      asks("cloud_identity", "charts", ["render"], {
+        reason: "Pulls charts from a private bucket",
+        optional: true,
+        ...identity("charts"),
+        ...change({ change: "new" }),
+      }),
+      asks("secret", "helm_repo_token", ["render"], {
+        reason: "Private charts",
+        ...change({ change: "new" }),
+      }),
+      asks("forge_credentials", null, ["render"], {
+        reason: "Reads the chart from the repository",
+        optional: true,
+        ...change({ change: "new" }),
+      }),
+    ],
+    {
+      declared: true,
+      gone: upgrade ? [{ key: "registry_credential", kind: "registry_credential", name: null, held: true }] : [],
+      inner: [probeInner],
+      also_installed_as: ["old-helm"],
+    },
+  );
+};
+/** What each installed library asks for, by installation id. */
+const installedPermissions = (id: string): S["LibraryPermissionsDto"] => {
+  switch (id) {
+    case "3e81c0a9f2":
+      return permissions([asks("forge_credentials", null, ["git"], { held: true })]);
+    case "e4a61b8c39":
+      return permissions([asks("forge_credentials", null, ["tag"], { held: true })]);
+    case "91d7f05b2c":
+      return permissions([
+        asks("build_sandbox", null, ["build"], { builds_dockerfile: true }),
+        asks("registry_credential", null, ["build"], { optional: true }),
+      ]);
+    case "b72d4f1e06":
+      return listed() ? helmPermissions(false) : permissions([], { inner: [probeInner] });
+    default:
+      return permissions([]);
+  }
+};
 
 /** deploy-helm as installed. */
 const HELM_CURRENT = { content_hash: HELM, source: HELM_SRC, requested_ref: "v1.1.0", resolved_commit: commitOf(HELM_SRC) };
@@ -275,6 +373,7 @@ const fetchedUpgrade = (ref: string | null): S["FetchedLibraryDto"] => {
       diff: lineDiff(OLD, OLD),
       content_unchanged: true,
       carried_grants: carriedGrants(),
+      permissions: permissions([], { inner: [probeInner] }),
     };
   }
   return {
@@ -288,6 +387,7 @@ const fetchedUpgrade = (ref: string | null): S["FetchedLibraryDto"] => {
     diff: lineDiff(OLD, NEW),
     content_unchanged: false,
     carried_grants: carriedGrants(),
+    permissions: listed() ? helmPermissions(true) : permissions([], { inner: [probeInner] }),
   };
 };
 
@@ -393,7 +493,7 @@ function pluginRun(): RunStatusDto {
     step({ id: "sign-off", gate: "manual", status: "pending", needs: ["bump"], attempt_list: [{ id: "a1", started_at: reached, finished_at: null, failed: false, outcome: "running" }] }),
     step({ id: "announce", status: "pending", needs: ["live", "sign-off"] }),
   ]);
-  // The plugin's own page below the gate's pane (plugin-frames.ts).
+  // The plugin's own page below the gate's pane (plugins/frames.ts).
   return Object.assign(run, { plugin_frames: mockPluginFrames(v === "kill") });
 }
 
@@ -501,12 +601,20 @@ const compileErrors: S["CompileErrorDto"][] = [
 ];
 refused[0]!.errors = compileErrors;
 
+/** With `?refuse=once` the first install is refused, as when the source got a
+ *  grant since the fetch. */
+let refusedOnce = false;
+/** deploy-helm after an upgrade with `?perms=listed`, kept until a reload, so
+ *  its page offers to yank the version it replaced. */
+let helmUpgraded: Partial<S["LibraryInstallationDto"]> = {};
+
 /** The library, yank and plugin-gate routes, or null to fall through. */
 export function libraryRoute(
   p: string,
   method: string,
   json: (body: unknown, init?: ResponseInit) => Response,
   body = "",
+  search = "",
 ): Response | null {
   let m: RegExpMatchArray | null;
   if (/^\/v1\/orgs\/[^/]+\/libraries$/.test(p)) return json(orgLibraries());
@@ -515,21 +623,39 @@ export function libraryRoute(
     if (method === "DELETE") return new Response(null, { status: 204 });
     const id = decodeURIComponent(m[1]!);
     const found = orgLibraries().installations.find((l) => l.id === id);
-    return found ? json(found) : new Response("not found", { status: 404 });
+    return found
+      ? json({ ...found, ...(id === "b72d4f1e06" ? helmUpgraded : {}), permissions: installedPermissions(id) })
+      : new Response("not found", { status: 404 });
+  }
+  if (/^\/v1\/orgs\/[^/]+\/library-cloud-identities$/.test(p)) {
+    if (method === "DELETE") {
+      delete chosen[new URLSearchParams(search).get("request") ?? ""];
+      return new Response(null, { status: 204 });
+    }
+    const req = JSON.parse(body || "{}") as S["ChooseLibraryIdentityRequest"];
+    chosen[req.request] = req.identity;
+    return json({ ...req, chosen_by: "a.kim", chosen_at: now });
   }
   if (/^\/v1\/orgs\/[^/]+\/libraries\/fetch$/.test(p)) {
     const req = JSON.parse(body || "{}") as { ref?: string };
     return json(fetchedUpgrade(page().get("stored") === "elsewhere" ? "main" : req.ref?.trim() || null));
   }
   if (/^\/v1\/orgs\/[^/]+\/library-installations$/.test(p) && method === "POST") {
-    // Install echoes the reviewed version as installed now. Nothing is kept.
+    // Install echoes the reviewed version as installed now. Nothing is kept,
+    // but with `?perms=listed`.
     const req = JSON.parse(body || "{}") as {
       name?: string;
       content_hash?: string;
       carry_grants?: string[];
+      accept?: string[];
+      cloud_identities?: Record<string, string | null>;
       requested_ref?: string | null;
       resolved_commit?: string;
     };
+    if (page().get("refuse") === "once" && !refusedOnce) {
+      refusedOnce = true;
+      return new Response("the source holds more now; fetch again", { status: 409 });
+    }
     // As the server: the install names exactly the carried grants.
     const carried = carriedGrants();
     const acked = [...new Set(req.carry_grants ?? [])].sort();
@@ -538,6 +664,22 @@ export function libraryRoute(
         `the org trusts github.com/acme/scarab-libs//deploy-helm.yaml with ${carried.join(", ") || "no grant"}; name exactly those in carry_grants`,
         { status: 400 },
       );
+    }
+    if (listed()) {
+      // And accepts each new or changed entry, and names every identity.
+      const asked = helmPermissions(true).entries;
+      const missing = asked.find((e) => e.change && !(req.accept ?? []).includes(e.key));
+      if (missing) return new Response(`this version asks for \`${missing.key}\`; name it in accept`, { status: 400 });
+      for (const [entry, identity] of Object.entries(req.cloud_identities ?? {})) {
+        if (identity) chosen[entry] = identity;
+        else delete chosen[entry];
+      }
+      helmUpgraded = {
+        content_hash: HELM_NEW,
+        source: HELM_NEW_SRC,
+        requested_ref: req.requested_ref ?? null,
+        resolved_commit: commitOf(HELM_NEW_SRC),
+      };
     }
     const name = req.name ?? "acme::scarab-libs::deploy-helm";
     const was = fullLibraries.installations.find((l) => l.name === name);

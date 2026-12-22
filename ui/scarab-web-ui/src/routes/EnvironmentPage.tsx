@@ -1,8 +1,9 @@
 // One org Environment's manage page,
 // `/orgs/<org>/settings/environments/<name>/manage` (git-bug c11abc5).
 //
-// One page holds the Environment and every change to it: its display name,
-// description, baseline, approval gate and eligibility in one form (one Save,
+// One page holds the Environment and every change to it: its display name and
+// description, who approves its deploys, the baseline's other rules, the
+// approval gate and eligibility in one form over three panels (one Save,
 // sending only the parts that changed), the projects with an overlay or a
 // privilege grant here, each project's grant (edited and saved per project in
 // a dialog, so the page has one Save), Duplicate and Delete. Withdrawing a grant and deleting the Environment each ask for
@@ -63,11 +64,11 @@ import {
   toDuplicateBody,
   toEditForm,
 } from "../org-environments";
-import { addToList } from "../identities";
-import { decodeParam } from "../settings-nav";
+import { cannotBeMet, knownApprovers, resolveEntries } from "../approvers";
+import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { absTime, relTime } from "../fmt";
-import PrincipalSearch from "../components/PrincipalSearch";
+import { ApproverEntries, ApproverRoster, useApproverGroups } from "../components/ApproverRule";
 import FormSection from "../components/FormSection";
 import BusyButton, { useAction, useBusy } from "../components/BusyButton";
 import Icon from "../components/Icon";
@@ -342,7 +343,14 @@ function EditForm(props: {
   const setRule = (patch: Partial<RulesForm>) => setBaseline((b) => ({ ...b, ...patch }));
   const setGateField = (patch: Partial<ApprovalGateForm>) => setGate((g) => ({ ...g, ...patch }));
   const hasApprovers = () => formHasApprovers(baseline());
-  const approverCount = () => splitList(baseline().approvers).length;
+  // Who the list stands for: by the names the Environment came with, and for
+  // a group by its members now.
+  const groups = useApproverGroups(() => props.org);
+  const known = knownApprovers(props.env.protection.approvers, props.env.approver_details);
+  const refs = () => splitList(baseline().approvers);
+  const entries = createMemo(() => resolveEntries(refs(), known, groups.named()));
+  const requiredProblem = () => requiredApprovalsError(gate().requiredApprovals, refs());
+  const requiredCount = () => (gate().requiredApprovals.trim() === "" ? null : Number(gate().requiredApprovals));
 
   const plan = () =>
     planSave(props.env, {
@@ -430,21 +438,68 @@ function EditForm(props: {
               onValue={setDescription}
             />
           </FormSection>
+        </div>
+      </div>
 
-          <FormSection n={4} title="Baseline" note="Every project's deploys here obey these rules. A project can add to them for itself, never loosen them.">
-            <Field id="env-approvers" label="Approvers" help="Who approves this environment's approval gate, in every project. User ids, comma-separated.">
-              <Input
-                mono
-                placeholder="none"
-                value={baseline().approvers}
-                onValue={(v) => setRule({ approvers: v })}
-              />
+      <div class="panel">
+        <div class="panel-h">
+          <span>Who approves</span>
+        </div>
+        <div class="appr-split">
+          <div class="appr-rule">
+            <Field
+              id="env-required-approvals"
+              label="Required approvals"
+              error={requiredProblem()}
+              help={
+                hasApprovers()
+                  ? "Blank: every entry must approve, one person for a group. A project's own approvers are each required as well."
+                  : "Add an approver first."
+              }
+            >
+              <div class="appr-need">
+                <Input
+                  mono
+                  inputmode="numeric"
+                  class="appr-num"
+                  placeholder="all"
+                  disabled={!hasApprovers()}
+                  value={gate().requiredApprovals}
+                  onValue={(v) => setGateField({ requiredApprovals: v })}
+                />
+                <span class="person-name">of these people must approve</span>
+              </div>
             </Field>
-            <PrincipalSearch
+            <ApproverEntries
               org={props.org}
-              placeholder="Add an approver: find a user"
-              onPick={(id) => setRule({ approvers: addToList(baseline().approvers, id) })}
+              entries={entries()}
+              groups={groups}
+              none="No approvers yet."
+              onRefs={(refs) => setRule({ approvers: refs.join(", ") })}
             />
+          </div>
+          <div class="appr-now">
+            <ApproverRoster entries={entries()} />
+            <Show when={requiredProblem() === null && cannotBeMet(requiredCount(), entries())}>
+              {(why) => (
+                <p class="tok-warn env-warn" role="status">
+                  <Icon icon="alert-triangle" size={14} />
+                  <span>
+                    {why()} <A href={orgHref(props.org, "groups")}>Groups</A>
+                  </span>
+                </p>
+              )}
+            </Show>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-h">
+          <span>Other rules and projects</span>
+        </div>
+        <div class="secrets-body token-form">
+          <FormSection n={1} title="Baseline" note="Every project's deploys here obey these rules and the approvers above. A project can add to them for itself, never loosen them.">
             <Field
               id="env-refs"
               label="Allowed refs"
@@ -504,7 +559,7 @@ function EditForm(props: {
           </FormSection>
 
           <FormSection
-            n={5}
+            n={2}
             title="Approval gate"
             note="A manual gate with a step after it that uses this environment's authority: its secrets, a privilege grant, a k8s_overlay, a write forge token or the deploy mark. Only these gates need the approvers. They apply once the environment has approvers."
           >
@@ -544,25 +599,6 @@ function EditForm(props: {
               />
             </Field>
             <Field
-              id="env-required-approvals"
-              label="Required approvals"
-              error={requiredApprovalsError(gate().requiredApprovals, approverCount())}
-              help={
-                hasApprovers()
-                  ? `How many of the ${approverCount()} approvers must approve. Blank: every one. A project's own approvers are each required as well.`
-                  : "Needs approvers."
-              }
-            >
-              <Input
-                mono
-                inputmode="numeric"
-                placeholder={hasApprovers() ? `every approver (${approverCount()})` : "no approvers"}
-                disabled={!hasApprovers()}
-                value={gate().requiredApprovals}
-                onValue={(v) => setGateField({ requiredApprovals: v })}
-              />
-            </Field>
-            <Field
               id="env-max-age"
               label="Maximum approval age"
               help="A step that uses this environment is refused at launch once its approval gate released longer ago than this. Blank: 24 hours (86400)."
@@ -595,7 +631,7 @@ function EditForm(props: {
             </Field>
           </FormSection>
 
-          <FormSection n={6} title={`Projects that may use ${shownName(props.env)}`}>
+          <FormSection n={3} title={`Projects that may use ${shownName(props.env)}`}>
             <Checkbox
               checked={allProjects()}
               onChecked={setAllProjects}

@@ -19,7 +19,7 @@ use scarab_identity::{
     OAUTH_AUTHORIZATION_CODE_LIFETIME_MS, OAUTH_GRANT_IDLE_LIFETIME_MS,
     OAUTH_GRANT_MAX_LIFETIME_MS, OAUTH_REFRESH_RETRY_WINDOW_MS,
 };
-use scarab_plugin::{InstallationState, PluginInstallation};
+use scarab_plugin::{InstallationState, PluginInstallation, StoredInstallation};
 
 use crate::base::error::ApiError;
 use crate::plugin::endpoint_address::{
@@ -109,8 +109,9 @@ pub(crate) enum EndpointUse {
     /// No such installation in the org, or it registers no such endpoint:
     /// its grants end.
     Gone,
-    /// Killed, held by the runtime, or its publisher delisted: it may run
-    /// again, so its grants stay. Why, for the caller.
+    /// Killed, held by the runtime, its publisher delisted, or not readable
+    /// by this server: it may run again, so its grants stay. Why, for the
+    /// caller.
     Unavailable(String),
 }
 
@@ -125,13 +126,13 @@ pub(crate) async fn endpoint_use(
     let Some(plugins) = st.plugins.as_deref() else {
         return Ok(EndpointUse::Gone);
     };
-    let Some(installation) = plugins
-        .installation_by_id(id)
-        .await
-        .map_err(crate::plugin::store::plugin_store_api_error)?
-        .filter(|i| i.org == org)
-    else {
-        return Ok(EndpointUse::Gone);
+    let installation = match plugins.stored_installation_by_id(id).await {
+        Ok(Some(StoredInstallation::Readable(i))) if i.org == org => *i,
+        Ok(Some(StoredInstallation::Unreadable(u))) if u.org == org => {
+            return Ok(EndpointUse::Unavailable(u.reason()))
+        }
+        Ok(_) => return Ok(EndpointUse::Gone),
+        Err(e) => return Err(crate::plugin::store::plugin_store_api_error(e)),
     };
     if endpoint_registration(&installation, path).is_none() {
         return Ok(EndpointUse::Gone);

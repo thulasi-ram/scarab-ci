@@ -20,7 +20,10 @@
 //!   approvers lets anyone with write approve. Nor does it leave a baseline
 //!   with fewer approvers than its `required_approvals`: 2 of `[alice,
 //!   bob]` would become alice alone. Those entries stay, and the log says
-//!   which and why;
+//!   which and why. A list that still names a group is shortened all the
+//!   same: its count is one of people, whom the group may supply;
+//! - removes them from the org's groups, also as a group's last member: a
+//!   group with no members is met by nobody, so its gates hold;
 //! - revokes their live API tokens scoped to the org or one of its
 //!   Projects.
 //!
@@ -35,7 +38,9 @@ use std::sync::Arc;
 
 use scarab_db_postgres::{ApproverList, PostgresDb};
 use scarab_identity::security_event_kind as kind;
-use scarab_identity::{ApiTokenStore, IdentityStore, OrgSecurityEventLog, Scope, SecurityEvent};
+use scarab_identity::{
+    names_a_group, ApiTokenStore, IdentityStore, OrgSecurityEventLog, Scope, SecurityEvent,
+};
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectOverlay, OrgEnvironmentError, OrgEnvironmentStore,
 };
@@ -143,8 +148,9 @@ impl LeftOrg {
         };
         let bindings = self.bindings(&who, &names).await;
         let approvers = self.approvers(&who).await;
+        let groups = self.groups(&who).await;
         let tokens = self.tokens(&who).await;
-        bindings && approvers && tokens
+        bindings && approvers && groups && tokens
     }
 
     async fn bindings(&self, who: &Leaver<'_>, names: &[String]) -> bool {
@@ -171,6 +177,27 @@ impl LeftOrg {
             }
         }
         ok
+    }
+
+    async fn groups(&self, who: &Leaver<'_>) -> bool {
+        let event = |id: &str, name: &str| {
+            who.event(
+                kind::LEFT_ORG_GROUP_MEMBER_REMOVED,
+                name.to_string(),
+                serde_json::json!({ "group": id }),
+            )
+        };
+        match self
+            .db
+            .leave_org_groups_recorded(who.org, who.principal, &event)
+            .await
+        {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(org = who.org, principal = who.principal, error = %e, "left org: could not remove the person from the org's groups with their events");
+                false
+            }
+        }
     }
 
     async fn approvers(&self, who: &Leaver<'_>) -> bool {
@@ -213,11 +240,14 @@ impl LeftOrg {
             // shorter than `required_approvals` is released by fewer
             // approvals than the admin asked for (gate counting caps the
             // count at the list's length) and is a baseline the API
-            // refuses. Either way the person stays.
+            // refuses. Either way the person stays. With a group in the
+            // list the count is not capped.
             let required = env.protection.approval_gate.required_approvals;
             let reason = if kept.is_empty() {
                 Some("no_approver_left")
-            } else if required.is_some_and(|n| kept.len() < n as usize) {
+            } else if required.is_some_and(|n| kept.len() < n as usize)
+                && !kept.iter().any(|a| names_a_group(a))
+            {
                 Some("below_required_approvals")
             } else {
                 None

@@ -1,0 +1,534 @@
+//! A library's `permissions:` list (ADR 0099): what the check refuses, the
+//! list Scarab builds, what the compiler writes on a Step, and what an
+//! upgrade shows as new or changed.
+
+use crate::compile::permissions::{
+    asked_permissions, permission_changes, AskedPermission, PermissionChange,
+};
+use crate::compile::tests::{errors, step_by_id, BUILD_LIBRARY, CLONE_LIBRARY};
+use crate::compile::{
+    check_installed_library, compile_with_libraries, InstalledLibrary, Libraries,
+};
+use crate::ir::{PipelineIr, IR_VERSION_LIBRARY_PERMISSIONS};
+use crate::render::decide_library_identities;
+use crate::step::StepSpec;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+/// The library of ADR 0099 §1.
+const IMAGE_LIB: &str = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: registry, reason: Pushes the image, optional: true }
+  secrets:
+    - { name: npm_token, reason: Private packages in the Dockerfile }
+  build_sandbox: { reason: Runs BuildKit }
+  registry_credential: { reason: Pushes the image, optional: true }
+interface:
+  inputs:
+    - { name: push, type: boolean, required: false, default: false }
+    - { name: tag, type: string, required: false, default: latest, validate: 'value.matches("^[a-z0-9.-]+$")' }
+steps:
+  - id: build
+    image: buildkit:1
+    security: { sandbox: rootless-buildkit }
+    secrets: [npm_token]
+  - id: push
+    image: crane:1
+    needs: [build]
+    registry_auth: ${{ inputs.push }}
+    identities: [{ name: registry, if: "${{ inputs.push }}" }]
+    env: [[SCARAB_PUSH_TAG, "${{ inputs.tag }}"]]
+"#;
+
+const SOURCE: &str = "github.com/scarab-ci/image//build.yaml@abc";
+
+fn library(source: &str, content: &str, chosen: &[(&str, &str)]) -> InstalledLibrary {
+    InstalledLibrary {
+        content: content.to_string(),
+        source: source.to_string(),
+        cloud_identities: chosen
+            .iter()
+            .map(|(entry, identity)| (entry.to_string(), identity.to_string()))
+            .collect(),
+    }
+}
+
+fn compile_lib(yaml: &str, installed: &[(&str, InstalledLibrary)]) -> PipelineIr {
+    compile_with_libraries(
+        yaml,
+        &Libraries {
+            installed: installed
+                .iter()
+                .map(|(name, l)| (name.to_string(), l.clone()))
+                .collect(),
+            ..Default::default()
+        },
+    )
+    .expect("expected valid pipeline")
+}
+
+fn library_env(step: &StepSpec) -> Vec<(&str, &str)> {
+    step.env
+        .iter()
+        .filter(|(n, _)| n.starts_with("SCARAB_LIBRARY_IDENTITY_"))
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect()
+}
+
+/// `text` with `old` replaced, which must be there.
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert!(text.contains(old), "no `{old}`");
+    text.replacen(old, new, 1)
+}
+
+/// The list against the Steps, and the rules of a Step that may hold an
+/// identity. Each case changes one thing in a file that passes, and the
+/// message names it. Kills: a list that is only read, never compared; a
+/// holder rule that waits for the org to choose an identity.
+#[test]
+fn the_check_names_what_a_library_list_gets_wrong() {
+    let check =
+        |lib: &str| check_installed_library("scarab-ci::image::build", lib, &BTreeMap::new());
+    check(IMAGE_LIB).unwrap();
+
+    let push_env = r#"env: [[SCARAB_PUSH_TAG, "${{ inputs.tag }}"]]"#;
+    let cases: Vec<(String, &[&str])> = vec![
+        (
+            with(
+                IMAGE_LIB,
+                "secrets: [npm_token]",
+                "secrets: [npm_token, db_password]",
+            ),
+            &["step `build`", "secret:db_password", "does not list"],
+        ),
+        (
+            with(
+                IMAGE_LIB,
+                "    security: { sandbox: rootless-buildkit }\n",
+                "",
+            ),
+            &["`build_sandbox`", "no step"],
+        ),
+        (
+            with(IMAGE_LIB, "requires: { scarab: \">=0.26.0\" }\n", ""),
+            &["requires"],
+        ),
+        (with(IMAGE_LIB, ">=0.26.0", ">0.25.9, <1"), &["requires"]),
+        (
+            with(
+                IMAGE_LIB,
+                "Private packages in the Dockerfile }",
+                "Private packages, optional: true }",
+            ),
+            &["secret:npm_token", "always required"],
+        ),
+        (
+            with(
+                IMAGE_LIB,
+                "Runs BuildKit }",
+                "Runs BuildKit, optional: true }",
+            ),
+            &["build_sandbox", "does not work without it"],
+        ),
+        (
+            with(IMAGE_LIB, "reason: Runs BuildKit", "reason: \"\""),
+            &["build_sandbox", "1 to 200 characters"],
+        ),
+        (
+            with(
+                IMAGE_LIB,
+                r#"if: "${{ inputs.push }}""#,
+                r#"if: "${{ inputs.tag }}""#,
+            ),
+            &["entry `registry`", "inputs.tag", "not a `boolean`"],
+        ),
+        (
+            with(
+                IMAGE_LIB,
+                r#"if: "${{ inputs.push }}""#,
+                r#"if: "${{ !inputs.push }}""#,
+            ),
+            &["entry `registry`", "exactly"],
+        ),
+        (
+            with(
+                IMAGE_LIB,
+                push_env,
+                r#"env: [[SCARAB_LIBRARY_IDENTITY_REGISTRY, "${{ inputs.tag }}"]]"#,
+            ),
+            &["step `push`", "SCARAB_LIBRARY_IDENTITY_REGISTRY"],
+        ),
+        // A library with no list asks for no identity.
+        (
+            "kind: library\nsteps: [{ id: a, image: busybox, identities: [ecr-push] }]\n".into(),
+            &["step `a`", "no `permissions:` list"],
+        ),
+        // The Step that may hold an identity, checked before the org chose
+        // one. Without `registry_auth`, whose rules are the same.
+        (
+            with(
+                &with(IMAGE_LIB, "    registry_auth: ${{ inputs.push }}\n", ""),
+                "  registry_credential: { reason: Pushes the image, optional: true }\n",
+                "",
+            )
+            .replace(push_env, r#"command: [push, "${{ inputs.tag }}"]"#),
+            &["library/push", "`command[1]`", "`identities`"],
+        ),
+        (
+            with(
+                &with(IMAGE_LIB, "    registry_auth: ${{ inputs.push }}\n", ""),
+                "  registry_credential: { reason: Pushes the image, optional: true }\n",
+                "",
+            )
+            .replace(push_env, "services: [{ image: registry:2 }]"),
+            &["library/push", "`services:`"],
+        ),
+        // A string its library does not check, beside an identity alone.
+        (
+            with(
+                &with(
+                    &with(IMAGE_LIB, "    registry_auth: ${{ inputs.push }}\n", ""),
+                    "  registry_credential: { reason: Pushes the image, optional: true }\n",
+                    "",
+                ),
+                r#", validate: 'value.matches("^[a-z0-9.-]+$")'"#,
+                "",
+            ),
+            &[
+                "input `tag`",
+                "step `push`",
+                "`identities`",
+                "`validate:` rule",
+            ],
+        ),
+    ];
+    for (lib, expected) in cases {
+        let errs = check(&lib).expect_err(&lib);
+        assert!(
+            errs.iter().any(|e| expected.iter().all(|x| e.contains(x))),
+            "expected {expected:?} in {errs:?}"
+        );
+    }
+
+    let errs = errors(
+        "permissions: { build_sandbox: { reason: x } }\nsteps: [{ id: a, image: busybox }]\n",
+    );
+    assert!(
+        errs[0].contains("only a library sets `permissions`"),
+        "{errs:?}"
+    );
+}
+
+/// The lists Scarab builds for the two libraries people have installed
+/// today, which have none.
+#[test]
+fn a_library_with_no_list_gets_one_built_from_its_steps() {
+    let read = |content: &str| {
+        let asked = asked_permissions(content).unwrap();
+        assert!(!asked.declared);
+        asked
+            .entries
+            .iter()
+            .map(|e: &AskedPermission| {
+                assert_eq!(e.reason, None);
+                (
+                    e.key.to_string(),
+                    e.optional,
+                    e.steps().join(","),
+                    e.builds_dockerfile(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let entry = |key: &str, optional, steps: &str, dockerfile| {
+        (key.to_string(), optional, steps.to_string(), dockerfile)
+    };
+    assert_eq!(
+        read(BUILD_LIBRARY),
+        vec![
+            entry("build_sandbox", false, "build", true),
+            entry("registry_credential", true, "push", false),
+            // Its registry credential may be the forge's own.
+            entry("forge_credentials", true, "push", false),
+        ]
+    );
+    assert_eq!(
+        read(CLONE_LIBRARY),
+        vec![entry("forge_credentials", false, "git", false)]
+    );
+}
+
+/// What a Step gets: the chosen name and the variable, on every matrix leg;
+/// two entries with one identity ask for it once; an inner library uses the
+/// choice of its own source. Kills: an entry with no choice looked up by its
+/// own name, though the org has an identity called `registry` too.
+#[test]
+fn a_librarys_steps_get_the_identities_the_org_chose() {
+    let two = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: registry, reason: Pushes the image }
+    - { name: layer-cache, reason: Keeps layers, optional: true }
+steps:
+  - id: push
+    image: crane:1
+    identities: [registry, layer-cache]
+    matrix: { dimensions: { arch: [amd64, arm64] } }
+"#;
+    let ir = compile_lib(
+        "steps: [{ id: app, invoke: lib:two }]",
+        &[(
+            "two",
+            library(
+                "github.com/acme/two//two.yaml@1",
+                two,
+                &[("registry", "ecr-push"), ("layer-cache", "ecr-push")],
+            ),
+        )],
+    );
+    assert_eq!(ir.steps.len(), 2);
+    assert_eq!(ir.ir_version, IR_VERSION_LIBRARY_PERMISSIONS);
+    for leg in &ir.steps {
+        assert_eq!(leg.identity_names(), ["ecr-push"], "{}", leg.id);
+        assert_eq!(
+            library_env(leg),
+            [
+                ("SCARAB_LIBRARY_IDENTITY_REGISTRY", "ecr-push"),
+                ("SCARAB_LIBRARY_IDENTITY_LAYER_CACHE", "ecr-push"),
+            ]
+        );
+    }
+
+    // `outer` invokes the image library, whose source has no choice, and has
+    // an entry of the same name with one.
+    let outer = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: registry, reason: Signs the image }
+steps:
+  - { id: image, invoke: lib:image, with: { push: true } }
+  - { id: sign, image: cosign:1, identities: [registry] }
+"#;
+    let ir = compile_lib(
+        "environment: prod\nsteps: [{ id: app, invoke: lib:outer }]",
+        &[
+            (
+                "outer",
+                library(
+                    "github.com/acme/outer//outer.yaml@1",
+                    outer,
+                    &[("registry", "sign")],
+                ),
+            ),
+            ("image", library(SOURCE, IMAGE_LIB, &[])),
+        ],
+    );
+    assert_eq!(step_by_id(&ir, "app/sign").identity_names(), ["sign"]);
+    let push = step_by_id(&ir, "app/image/push");
+    assert!(push.identities.is_empty(), "{:?}", push.identities);
+    assert!(library_env(push).is_empty());
+    let request = &push.library_requests[0];
+    assert_eq!(
+        (request.name.as_deref(), request.given),
+        (Some("registry"), false)
+    );
+
+    // No list, no requests, and the version it had.
+    let ir = compile_lib(
+        "steps: [{ id: app, invoke: lib:plain }]",
+        &[(
+            "plain",
+            library(
+                "github.com/acme/p//p.yaml@1",
+                "kind: library\nsteps: [{ id: a, image: busybox }]\n",
+                &[("registry", "ecr-push")],
+            ),
+        )],
+    );
+    assert!(ir.steps[0].library_requests.is_empty());
+    assert!(ir.ir_version < IR_VERSION_LIBRARY_PERMISSIONS);
+}
+
+/// `if` is decided from the library's input when the Run is created: `false`
+/// leaves no trace of the entry, and a value nobody knows yet asks.
+#[test]
+fn run_creation_decides_an_identitys_if() {
+    for (push, params, asks) in [
+        ("true", json!({}), true),
+        ("false", json!({}), false),
+        ("\"${{ inputs.go }}\"", json!({ "go": false }), false),
+        ("\"${{ outputs.plan.go }}\"", json!({}), true),
+    ] {
+        let yaml = format!(
+            "environment: prod\ninterface: {{ inputs: [{{ name: go, type: boolean, required: \
+             false, default: true }}] }}\nsteps:\n  - {{ id: plan, image: busybox, results: [go] \
+             }}\n  - {{ id: app, needs: [plan], invoke: lib:image, with: {{ push: {push} }} }}\n"
+        );
+        let mut ir = compile_lib(
+            &yaml,
+            &[(
+                "image",
+                library(SOURCE, IMAGE_LIB, &[("registry", "ecr-push")]),
+            )],
+        );
+        let params: BTreeMap<String, serde_json::Value> = serde_json::from_value(params).unwrap();
+        decide_library_identities(&mut ir, &params);
+        let step = step_by_id(&ir, "app/push");
+        assert_eq!(step.identities.len(), usize::from(asks), "{push}");
+        assert_eq!(library_env(step).len(), usize::from(asks), "{push}");
+        let requests: Vec<_> = step
+            .library_requests
+            .iter()
+            .filter(|r| r.name.as_deref() == Some("registry"))
+            .collect();
+        assert_eq!(requests.len(), usize::from(asks), "{push}");
+        assert!(requests.iter().all(|r| r.only_if.is_none()));
+    }
+}
+
+/// What an upgrade shows. Kills: a renamed entry read as the old one, and a
+/// change of the Step behind an entry whose own text is the same.
+#[test]
+fn an_upgrade_shows_what_is_new_and_what_changed() {
+    let old = asked_permissions(IMAGE_LIB).unwrap();
+    let upgrade = |new: &str| {
+        let changes = permission_changes(&old, &asked_permissions(new).unwrap());
+        let entries: Vec<(String, String)> = changes
+            .entries
+            .into_iter()
+            .map(|(key, change)| {
+                let why = match change {
+                    PermissionChange::New => "new".to_string(),
+                    PermissionChange::Changed(why) => why.join(" "),
+                };
+                (key.to_string(), why)
+            })
+            .collect();
+        let gone: Vec<String> = changes.gone.iter().map(ToString::to_string).collect();
+        (entries, gone)
+    };
+    let one = |key: &str, why: &str| vec![(key.to_string(), why.to_string())];
+
+    assert_eq!(upgrade(IMAGE_LIB), (vec![], vec![]));
+    assert_eq!(
+        upgrade(&IMAGE_LIB.replace("name: registry", "name: ecr")),
+        (
+            one("cloud_identity:ecr", "new"),
+            vec!["cloud_identity:registry".to_string()]
+        )
+    );
+    assert_eq!(
+        upgrade(&with(
+            IMAGE_LIB,
+            "{ name: registry, reason: Pushes the image, optional: true }",
+            "{ name: registry, reason: Pushes the image }",
+        ))
+        .0,
+        one("cloud_identity:registry", "It is required now.")
+    );
+    assert_eq!(
+        upgrade(&with(IMAGE_LIB, "image: buildkit:1", "image: buildkit:2")).0,
+        vec![
+            (
+                "secret:npm_token".to_string(),
+                "The image of the step build is another one.".to_string()
+            ),
+            (
+                "build_sandbox".to_string(),
+                "The image of the step build is another one.".to_string()
+            ),
+        ]
+    );
+    // Asked for only with `push: true`, and then always.
+    assert_eq!(
+        upgrade(&with(
+            IMAGE_LIB,
+            r#"identities: [{ name: registry, if: "${{ inputs.push }}" }]"#,
+            "identities: [registry]",
+        ))
+        .0,
+        one(
+            "cloud_identity:registry",
+            "The step push always asks for it now."
+        )
+    );
+    assert_eq!(
+        upgrade(&with(
+            IMAGE_LIB,
+            "registry_auth: ${{ inputs.push }}",
+            "registry_auth: true",
+        ))
+        .0,
+        one(
+            "registry_credential",
+            "The step push always asks for it now."
+        )
+    );
+    assert_eq!(
+        upgrade(&with(
+            IMAGE_LIB,
+            "secrets: [npm_token]",
+            "secrets: [{ name: npm_token, env: true }]",
+        ))
+        .0,
+        one(
+            "secret:npm_token",
+            "The step build has it in an environment variable now."
+        )
+    );
+    // The same variable, another input: for each credential the Step holds.
+    let another = "The step push reads another value from outside in SCARAB_PUSH_TAG.";
+    assert_eq!(
+        upgrade(&with(
+            IMAGE_LIB,
+            r#"[[SCARAB_PUSH_TAG, "${{ inputs.tag }}"]]"#,
+            r#"[[SCARAB_PUSH_TAG, "${{ inputs.push }}"]]"#,
+        ))
+        .0,
+        [
+            one("cloud_identity:registry", another),
+            one("registry_credential", another),
+        ]
+        .concat()
+    );
+    let read_more = upgrade(&with(
+        IMAGE_LIB,
+        r#"env: [[SCARAB_PUSH_TAG, "${{ inputs.tag }}"]]"#,
+        r#"env: [[SCARAB_PUSH_TAG, "${{ inputs.tag }}"], [SCARAB_HOST, "${{ inputs.tag }}"]]"#,
+    ))
+    .0;
+    assert_eq!(read_more.len(), 2, "{read_more:?}");
+    assert!(read_more[0].1.contains("in SCARAB_HOST"), "{read_more:?}");
+    // The secret moves to the push Step, which now builds a Dockerfile too.
+    let moved = upgrade(&with(
+        &with(IMAGE_LIB, "    secrets: [npm_token]\n", ""),
+        "    image: crane:1\n",
+        "    image: crane:1\n    secrets: [npm_token]\n    security: { sandbox: \
+             rootless-buildkit }\n",
+    ))
+    .0;
+    let why: BTreeMap<String, String> = moved.into_iter().collect();
+    assert_eq!(why["secret:npm_token"], "The step push uses it now.");
+    assert_eq!(
+        why["cloud_identity:registry"],
+        "The step push builds a Dockerfile now."
+    );
+    // Dropping the list changes nothing by itself.
+    let start = IMAGE_LIB.find("permissions:").unwrap();
+    let end = IMAGE_LIB.find("interface:").unwrap();
+    let unlisted = format!("{}{}", &IMAGE_LIB[..start], &IMAGE_LIB[end..]).replace(
+        "    identities: [{ name: registry, if: \"${{ inputs.push }}\" }]\n",
+        "",
+    );
+    let (entries, gone) = upgrade(&unlisted);
+    // The built list names the forge credentials the registry can carry.
+    assert_eq!(entries, one("forge_credentials", "new"));
+    assert_eq!(gone, ["cloud_identity:registry"]);
+}

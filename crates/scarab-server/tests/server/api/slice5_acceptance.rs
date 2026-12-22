@@ -103,6 +103,7 @@ async fn secret_used_not_logged_and_build_produces_digest() {
                 scarab_pipeline::InstalledLibrary {
                     content: include_str!("../../../../scarab-testkit/fixtures/libraries/build.yaml").to_string(),
                     source: "github.com/scarab-ci/image//build.yaml@1".into(),
+                    cloud_identities: Default::default(),
                 },
             )]),
             ..Default::default()
@@ -149,8 +150,10 @@ async fn secret_used_not_logged_and_build_produces_digest() {
         service_take: None,
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
+        org: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
+        library: Default::default(),
         credential_server_token: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),

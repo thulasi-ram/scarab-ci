@@ -1027,6 +1027,7 @@ fn refused_pipeline_entry(
         | AdmissionRefusal::Sandbox { messages }
         | AdmissionRefusal::RegistryCredential { messages }
         | AdmissionRefusal::CloudIdentity { messages }
+        | AdmissionRefusal::LibraryPermission { messages }
         | AdmissionRefusal::ApprovalGate { messages }
         | AdmissionRefusal::FileInput { messages }
         | AdmissionRefusal::PluginConnection { messages } => {

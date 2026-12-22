@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use scarab_forge::project_name_key;
+use scarab_identity::GroupUse;
 use scarab_project::{
     DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
     EnvironmentGovernanceStore, EnvironmentId, EnvironmentNameClaim, EnvironmentProjectEligibility,
@@ -235,6 +236,32 @@ impl InMemoryEnvironmentGovernance {
         {
             env.id = id;
         }
+    }
+
+    /// Each approver list of `org`, and whose it is.
+    pub(crate) fn approver_lists(&self, org: &str) -> Vec<(GroupUse, Vec<String>)> {
+        let state = self.state.lock().unwrap();
+        let baselines = state
+            .environments
+            .values()
+            .filter(|e| e.org == org)
+            .map(|e| (&e.name, None, &e.protection));
+        let overlays = state
+            .overlays
+            .values()
+            .filter(|o| o.org == org)
+            .map(|o| (&o.environment, Some(o.project.clone()), &o.rules));
+        baselines
+            .chain(overlays)
+            .map(|(environment, project, rules)| {
+                let environment = environment.clone();
+                let usage = GroupUse {
+                    environment,
+                    project,
+                };
+                (usage, rules.approvers.clone())
+            })
+            .collect()
     }
 
     fn governance(state: &State, env: &OrgEnvironment, project: &str) -> DeployGovernance {

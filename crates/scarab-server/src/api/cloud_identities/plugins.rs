@@ -10,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use scarab_identity::Action;
+use scarab_plugin::InstallationState;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -54,6 +55,9 @@ pub enum CloudIdentityPluginStateDto {
     /// longer declares, since an upgrade: until an org admin binds it
     /// again, Steps get no credential from it.
     ConnectionHostChanged,
+    /// This server cannot read the installation (a newer Scarab stored it),
+    /// so neither its settings: Steps get no credential from it here.
+    Unreadable,
 }
 
 impl CloudIdentityPluginStateDto {
@@ -92,7 +96,12 @@ pub struct CloudIdentityPluginDto {
     /// The plugin's own name, from its manifest.
     pub plugin: String,
     pub state: CloudIdentityPluginStateDto,
-    /// The settings an identity that names it holds, by name.
+    /// Why this server cannot read it, naming the version it needs when its
+    /// manifest says one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The settings an identity that names it holds, by name. Empty for one
+    /// this server cannot read.
     pub settings: Vec<CloudIdentityPluginSettingDto>,
 }
 
@@ -100,7 +109,8 @@ pub struct CloudIdentityPluginDto {
 /// installations approved to provide step credentials, with whether it
 /// serves now and the settings its manifest declares. One that serves
 /// nothing now (killed, held, or its exchange connection not bound as
-/// passthrough or to be bound again) is listed: an identity may still name it. Needs what
+/// passthrough or to be bound again) is listed: an identity may still name
+/// it. So is one this server cannot read, with why and no settings. Needs what
 /// defining an identity at the scope given needs: Administer on the
 /// Project for Project scope, or on the Org for any other.
 #[utoipa::path(
@@ -138,23 +148,41 @@ pub(crate) async fn list_cloud_identity_plugins(
         .await
         .map_err(plugin_store_api_error)?;
     let mut out = Vec::new();
-    for installation in &installations {
+    // Whether it provides step credentials cannot be told: an identity may
+    // name it, so it is listed.
+    for unreadable in &installations.unreadable {
+        out.push(CloudIdentityPluginDto {
+            name: unreadable.name.clone(),
+            plugin: unreadable.plugin.clone(),
+            state: match unreadable.state {
+                Some(InstallationState::Killed) => CloudIdentityPluginStateDto::Killed,
+                _ => CloudIdentityPluginStateDto::Unreadable,
+            },
+            reason: Some(unreadable.reason()),
+            settings: Vec::new(),
+        });
+    }
+    for installation in &installations.readable {
         if !installation.manifest.provides_step_credentials() {
             continue;
         }
-        let why = withheld(plugins, installation)
-            .await
-            .map_err(plugin_store_api_error)?;
-        let (Some(state), Some(registration)) = (
-            CloudIdentityPluginStateDto::of(why.as_ref()),
-            installation.manifest.step_credential(),
-        ) else {
+        let (state, reason) = match withheld(plugins, installation).await {
+            Ok(why) => (CloudIdentityPluginStateDto::of(why.as_ref()), None),
+            // Its connection, not the installation: listed all the same.
+            Err(e) => match e.unreadable() {
+                Some(why) => (Some(CloudIdentityPluginStateDto::Unreadable), Some(why)),
+                None => return Err(plugin_store_api_error(e)),
+            },
+        };
+        let (Some(state), Some(registration)) = (state, installation.manifest.step_credential())
+        else {
             continue;
         };
         out.push(CloudIdentityPluginDto {
             name: installation.name.clone(),
             plugin: installation.plugin.clone(),
             state,
+            reason,
             settings: registration
                 .settings
                 .iter()
@@ -166,5 +194,6 @@ pub(crate) async fn list_cloud_identity_plugins(
                 .collect(),
         });
     }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(out))
 }

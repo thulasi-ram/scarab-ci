@@ -12,6 +12,8 @@
 //! manifest binds; it is withheld (`form_not_served`) while that plugin is
 //! not installed, is killed or held, was not approved to provide step
 //! credentials, or has no passthrough binding for its exchange connection.
+//! A plugin this server cannot read withholds nothing: the launch or the
+//! refresh fails and is tried again.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +30,7 @@ use scarab_plugin::PluginInstallation;
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
-use crate::exec::step_credential::{serving, ServingPlugin, StepCredentialExchanger};
+use crate::exec::step_credential::{serving, NotServing, ServingPlugin, StepCredentialExchanger};
 use crate::exec::withheld;
 use crate::logs::HeldIdentity;
 
@@ -44,67 +46,39 @@ const NOT_SET_UP: &str = "cloud identities are not set up on this server";
 /// Project and Environment (`tenant` and `environment`), and a `certificate`
 /// identity whose plugin does not serve it now ([`serving`]; `plugins`
 /// `None`: no plugin is installed). An identity defined at an
-/// Environment scope resolves to nothing in a Run with no Environment. A
-/// store failure is an `Err`.
+/// Environment scope resolves to nothing in a Run with no Environment. The
+/// identities a library's list gives a Step are not checked here:
+/// [`library_permissions::decide`](crate::launch::library_permissions::decide)
+/// did, with the same [`IdentityLookup`]. A store failure is an `Err`.
 pub(crate) async fn cloud_identity_refusals(
     store: Option<&dyn CloudIdentityStore>,
     signer: Option<&CloudIdentitySigner>,
     plugins: Option<&dyn scarab_plugin::PluginStore>,
-    (org, project): (&str, &str),
+    tenant: (&str, &str),
     environment: Option<&str>,
     ir: &scarab_pipeline::PipelineIr,
     guarded_off: &scarab_pipeline::GuardedOff,
 ) -> Result<Vec<String>, String> {
-    let asking = ir
-        .steps
-        .iter()
-        .filter(|s| !s.identities.is_empty() && !guarded_off.contains(&s.id));
-    let (Some(store), Some(_)) = (store, signer) else {
-        return Ok(asking
-            .map(|s| {
-                format!(
-                    "step `{}`: asks for cloud identities, and {NOT_SET_UP}",
-                    s.id
-                )
-            })
-            .collect());
-    };
-    let mut resolved: BTreeMap<&str, Result<Option<CloudIdentity>, String>> = BTreeMap::new();
+    let mut lookup = IdentityLookup::new(store, signer, plugins, tenant, environment);
     let mut refusals = Vec::new();
-    for step in asking {
-        for name in &step.identities {
-            if !resolved.contains_key(name.as_str()) {
-                let found = match CloudIdentityName::parse(name) {
-                    Ok(parsed) => Ok(store
-                        .resolve_cloud_identity(org, project, environment, &parsed)
-                        .await
-                        .map_err(|e| e.to_string())?),
-                    Err(e) => Err(e.to_string()),
-                };
-                resolved.insert(name, found);
-            }
-            let identity = match &resolved[name.as_str()] {
-                Ok(Some(identity)) => identity,
-                Ok(None) => {
-                    refusals.push(not_defined(&step.id, name, org, project, environment));
-                    continue;
-                }
-                Err(e) => {
-                    refusals.push(format!("step `{}`: {e}", step.id));
-                    continue;
-                }
-            };
-            if identity.form() == CloudIdentityForm::Certificate {
-                let plugin = identity.service.plugin().unwrap_or_default();
-                let served = match plugins {
-                    Some(p) => serving(p, org, plugin).await?.map(|_| ()),
-                    None => Err(format!("plugin `{plugin}` is not installed in the org")),
-                };
-                if let Err(why) = served {
+    for step in ir.steps.iter().filter(|s| {
+        !s.identities.is_empty() && !s.asks_library_identity() && !guarded_off.contains(&s.id)
+    }) {
+        for name in step.identities.iter().map(|i| &i.name) {
+            match lookup.missing(name).await? {
+                None => {}
+                Some(IdentityMissing::NotSetUp) => {
                     refusals.push(format!(
-                        "step `{}`: cloud identity `{name}` is served by plugin `{plugin}`, \
-                         and it cannot serve it in org `{org}`: {why}",
+                        "step `{}`: asks for cloud identities, and {NOT_SET_UP}",
                         step.id
+                    ));
+                    break;
+                }
+                Some(missing) => {
+                    refusals.push(format!(
+                        "step `{}`: {}",
+                        step.id,
+                        lookup.why(name, &missing)
                     ));
                 }
             }
@@ -113,24 +87,123 @@ pub(crate) async fn cloud_identity_refusals(
     Ok(refusals)
 }
 
-/// The refusal for a name that resolves to nothing.
-fn not_defined(
-    step: &str,
-    name: &str,
-    org: &str,
-    project: &str,
-    environment: Option<&str>,
-) -> String {
-    match environment {
-        Some(environment) => format!(
-            "step `{step}`: cloud identity `{name}` is not defined for Environment \
-             `{environment}`, Project `{project}` or org `{org}`"
-        ),
-        None => format!(
-            "step `{step}`: cloud identity `{name}` is not defined for Project `{project}` or \
-             org `{org}`; an identity defined at an Environment scope needs the Pipeline to \
-             name that Environment (`environment:`)"
-        ),
+/// Why a Run can never have a cloud identity of a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IdentityMissing {
+    /// The server has no cloud identity signer or store.
+    NotSetUp,
+    /// Not a name an identity can have.
+    NotAName(String),
+    /// It resolves to nothing for the Run's org, Project and Environment.
+    NotDefined,
+    /// A `certificate` identity whose plugin does not serve it now.
+    NotServed { plugin: String, why: String },
+}
+
+impl IdentityMissing {
+    /// What the Run page's withheld list says of it.
+    pub(crate) fn cause(&self) -> Cause {
+        match self {
+            IdentityMissing::NotSetUp => Cause::NotSetUp,
+            IdentityMissing::NotAName(_) | IdentityMissing::NotDefined => Cause::NotSet,
+            IdentityMissing::NotServed { .. } => Cause::FormNotServed,
+        }
+    }
+}
+
+/// The cloud identities one Run can have when it is created, each name looked
+/// up once.
+pub(crate) struct IdentityLookup<'a> {
+    store: Option<&'a dyn CloudIdentityStore>,
+    plugins: Option<&'a dyn scarab_plugin::PluginStore>,
+    org: &'a str,
+    project: &'a str,
+    environment: Option<&'a str>,
+    seen: BTreeMap<String, Option<IdentityMissing>>,
+}
+
+impl<'a> IdentityLookup<'a> {
+    pub(crate) fn new(
+        store: Option<&'a dyn CloudIdentityStore>,
+        signer: Option<&CloudIdentitySigner>,
+        plugins: Option<&'a dyn scarab_plugin::PluginStore>,
+        (org, project): (&'a str, &'a str),
+        environment: Option<&'a str>,
+    ) -> Self {
+        Self {
+            // Without a signer no identity is given, so none is looked up.
+            store: store.filter(|_| signer.is_some()),
+            plugins,
+            org,
+            project,
+            environment,
+            seen: BTreeMap::new(),
+        }
+    }
+
+    /// Why the Run cannot have the identity `name`; `None` when it can.
+    pub(crate) async fn missing(&mut self, name: &str) -> Result<Option<IdentityMissing>, String> {
+        if let Some(seen) = self.seen.get(name) {
+            return Ok(seen.clone());
+        }
+        let missing = self.look_up(name).await?;
+        self.seen.insert(name.to_string(), missing.clone());
+        Ok(missing)
+    }
+
+    async fn look_up(&self, name: &str) -> Result<Option<IdentityMissing>, String> {
+        let Some(store) = self.store else {
+            return Ok(Some(IdentityMissing::NotSetUp));
+        };
+        let parsed = match CloudIdentityName::parse(name) {
+            Ok(parsed) => parsed,
+            Err(e) => return Ok(Some(IdentityMissing::NotAName(e.to_string()))),
+        };
+        let Some(identity) = store
+            .resolve_cloud_identity(self.org, self.project, self.environment, &parsed)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(Some(IdentityMissing::NotDefined));
+        };
+        if identity.form() != CloudIdentityForm::Certificate {
+            return Ok(None);
+        }
+        let plugin = identity.service.plugin().unwrap_or_default().to_string();
+        let served = match self.plugins {
+            Some(p) => serving(p, self.org, &plugin)
+                .await?
+                .map(|_| ())
+                .map_err(|why| why.to_string()),
+            None => Err(format!("plugin `{plugin}` is not installed in the org")),
+        };
+        Ok(served
+            .err()
+            .map(|why| IdentityMissing::NotServed { plugin, why }))
+    }
+
+    /// `missing` as a sentence naming the identity `name`.
+    pub(crate) fn why(&self, name: &str, missing: &IdentityMissing) -> String {
+        let (org, project) = (self.org, self.project);
+        match missing {
+            IdentityMissing::NotSetUp => NOT_SET_UP.to_string(),
+            IdentityMissing::NotAName(why) => why.clone(),
+            IdentityMissing::NotDefined => match self.environment {
+                Some(environment) => format!(
+                    "cloud identity `{name}` is not defined for Environment `{environment}`, \
+                     Project `{project}` or org `{org}`"
+                ),
+                None => format!(
+                    "cloud identity `{name}` is not defined for Project `{project}` or org \
+                     `{org}`; an identity defined at an Environment scope needs the Pipeline to \
+                     name that Environment (`environment:`)"
+                ),
+            },
+            IdentityMissing::NotServed { plugin, why } => format!(
+                "cloud identity `{name}` is served by plugin `{plugin}`, and it cannot serve it \
+                 in org `{org}`: {why}"
+            ),
+        }
     }
 }
 
@@ -245,6 +318,11 @@ pub(crate) enum CloudIdentityDecision {
     },
     /// The Step gets none, and its withheld list says why.
     Withheld(Withheld),
+    /// This server cannot read the plugin that serves it, so it cannot tell:
+    /// the launch, or the refresh, fails with why and is tried again.
+    /// Withholding it would start the Step without its credential, or stop
+    /// one it holds, for a plugin nobody turned off.
+    Undecided(ExchangeGaveNone),
 }
 
 /// The decision for each cloud identity `occasion` names (the ones `step`
@@ -441,7 +519,9 @@ pub(crate) async fn decide_cloud_identities(
                         .serving(&org, &plugin)
                         .await
                         .map_err(ExecError::Other)?,
-                    None => Err("this server runs no plugins".to_string()),
+                    None => Err(NotServing::Withheld(
+                        "this server runs no plugins".to_string(),
+                    )),
                 };
                 match serving {
                     Ok(plugin) => CloudIdentityDecision::Admitted {
@@ -449,14 +529,22 @@ pub(crate) async fn decide_cloud_identities(
                         step: credential_step.clone(),
                         plugin: Some(plugin),
                     },
-                    Err(why) => CloudIdentityDecision::Withheld(withheld::cloud_identity(
-                        Cause::FormNotServed,
-                        format!(
-                            "cloud identity `{name}` is a `certificate` identity served by \
+                    Err(NotServing::Unreadable(why)) => {
+                        CloudIdentityDecision::Undecided(ExchangeGaveNone {
+                            identity: name.to_string(),
+                            seen: why,
+                        })
+                    }
+                    Err(NotServing::Withheld(why)) => {
+                        CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                            Cause::FormNotServed,
+                            format!(
+                                "cloud identity `{name}` is a `certificate` identity served by \
                              plugin `{plugin}`, which cannot serve it now ({why}), so this step \
                              gets no credential for it"
-                        ),
-                    )),
+                            ),
+                        ))
+                    }
                 }
             }
             Some(identity) => CloudIdentityDecision::Admitted {
@@ -501,7 +589,8 @@ impl std::fmt::Display for ExchangeGaveNone {
 /// Why [`admit_credentials`] admitted nothing.
 #[derive(Debug)]
 pub(crate) enum NotAdmitted {
-    /// A plugin's exchange gave no credential.
+    /// A plugin's exchange gave no credential, or this server cannot read the
+    /// plugin to start one.
     Exchange(ExchangeGaveNone),
     Exec(ExecError),
 }
@@ -607,6 +696,7 @@ pub(crate) async fn admit_credentials(
                 withheld.push(w);
                 continue;
             }
+            CloudIdentityDecision::Undecided(why) => return Err(NotAdmitted::Exchange(why)),
         };
         let (credential, expires_at) = match plugin {
             None => {

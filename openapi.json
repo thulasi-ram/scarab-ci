@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.25.0"
+    "version": "0.26.0"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -1206,7 +1206,7 @@
         "tags": [
           "Runs"
         ],
-        "summary": "The gates waiting on the caller's approval in the Runs the caller may\nread, newest wait first: `manual` gates, Environment approval gates and\nFork Run approval gates whose current wait the caller may approve, each\nwith the approvals so far. That takes write in the repository; an\nEnvironment approval gate of an Environment with approvers also takes\nbeing an approver whose approval it still needs. A gate the caller\nalready approved, or may only reject, is not listed. Paged by a cursor;\n`total` counts the whole list.",
+        "summary": "The gates waiting on the caller's approval in the Runs the caller may\nread, newest wait first: `manual` gates, Environment approval gates and\nFork Run approval gates whose current wait the caller may approve, each\nwith the approvals so far. That takes write in the repository; an\nEnvironment approval gate of an Environment with approvers also takes\nbeing an approver whose approval it still needs. A gate the caller\nalready approved, or may only reject, is not listed, with one exception:\na gate that has its approvals and was not released, because a forge team\ncould not be read when they were given, is listed for each of its\napprovers until one approves again. Paged by a cursor; `total` counts the\nwhole list.",
         "operationId": "list_waiting_gates",
         "parameters": [
           {
@@ -2207,7 +2207,7 @@
             }
           },
           "409": {
-            "description": "the org has no such project"
+            "description": "the org has no such project, or the change would leave the org without an owner"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -2241,6 +2241,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "they are the org's only owner"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -3660,7 +3663,7 @@
             }
           },
           "400": {
-            "description": "an approver who is not a Scarab user, an empty entry, or a malformed precondition"
+            "description": "an approver who is neither a Scarab user nor a group of the org, an empty entry, or a malformed precondition"
           },
           "403": {
             "description": "not an admin of the project or org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -4150,7 +4153,7 @@
             }
           },
           "400": {
-            "description": "an approver who is not a Scarab user, an empty entry, or a malformed precondition"
+            "description": "an approver who is neither a Scarab user nor a group of the org, an empty entry, or a malformed precondition"
           },
           "403": {
             "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -4173,6 +4176,189 @@
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/forge-groups": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "An org's forge groups",
+        "operationId": "list_forge_groups",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ForgeGroupDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "no Read on the org"
+          },
+          "404": {
+            "description": "groups cannot be stored on this server"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Let approvers name a forge team",
+        "operationId": "add_forge_group",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddForgeGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the team was added before",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgeGroupDto"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgeGroupDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such connection in the org, no such team in the account it serves, or groups cannot be stored on this server"
+          },
+          "409": {
+            "description": "the connection's teams cannot be named, or the team cannot be read or has more than 500 members; the message says why"
+          },
+          "429": {
+            "description": "you had Scarab ask the forge about teams too often"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/forge-teams": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "The teams on an org's forge",
+        "operationId": "list_forge_teams",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "connection",
+            "in": "query",
+            "description": "only the teams this connection of the org sees",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ForgeTeamDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such connection in the org, or groups cannot be stored on this server"
+          },
+          "409": {
+            "description": "the org has no connection whose teams can be named, or the forge did not list them; the message says why"
+          },
+          "429": {
+            "description": "you had Scarab ask the forge about teams too often"
           }
         },
         "security": [
@@ -4680,6 +4866,373 @@
         ]
       }
     },
+    "/v1/orgs/{org}/groups": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "An org's member groups",
+        "operationId": "list_groups",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MemberGroupDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "no Read on the org"
+          },
+          "404": {
+            "description": "groups cannot be stored on this server"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Create a member group",
+        "operationId": "create_group",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberGroupNameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberGroupDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a name that is empty, too long or has a character it may not have, or a reserved org"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "groups cannot be stored on this server"
+          },
+          "409": {
+            "description": "the org has a group of that name"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/groups/{id}": {
+      "put": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Rename a member group",
+        "operationId": "rename_group",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the group's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberGroupNameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberGroupDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a name that is empty, too long or has a character it may not have"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such group in the org"
+          },
+          "409": {
+            "description": "the org has another group of that name"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Delete a member group",
+        "operationId": "delete_group",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the group's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "deleted"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such group in the org"
+          },
+          "409": {
+            "description": "the group is an approver; the message names each Environment"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/groups/{id}/members": {
+      "post": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Add people to a member group (step-up)",
+        "operationId": "add_group_members",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the group's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddGroupMembersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberGroupDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "no one named, someone who is not a Scarab user, or more than 500 members"
+          },
+          "403": {
+            "description": "not an org admin, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such group in the org"
+          },
+          "409": {
+            "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/groups/{id}/members/{principal}": {
+      "delete": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "Remove a person from a member group",
+        "operationId": "remove_group_member",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the group's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "principal",
+            "in": "path",
+            "description": "the person's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "removed"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such group in the org, or the person is not in it"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/libraries": {
       "get": {
         "tags": [
@@ -4785,6 +5338,133 @@
         ]
       }
     },
+    "/v1/orgs/{org}/library-cloud-identities": {
+      "put": {
+        "tags": [
+          "Libraries"
+        ],
+        "summary": "Choose the cloud identity a library gets",
+        "operationId": "choose_library_identity",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseLibraryIdentityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryCloudIdentityDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "not a library source, not a cloud identity name, or no installed library from the source asks for the entry"
+          },
+          "403": {
+            "description": "not an org admin, or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "libraries not configured"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Libraries"
+        ],
+        "summary": "Take back the cloud identity a library gets",
+        "operationId": "clear_library_identity",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "The library's source, `<host>/<owner>/<repo>//<path>`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request",
+            "in": "query",
+            "description": "The entry's name in the library.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "no identity is chosen for the entry now"
+          },
+          "400": {
+            "description": "not a library source"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "none was chosen, or libraries not configured"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/library-installations": {
       "post": {
         "tags": [
@@ -4825,7 +5505,7 @@
             }
           },
           "400": {
-            "description": "a bad name or hash, a version not fetched into this org, one that no longer compiles here, or `carry_grants` that are not the grants the source holds"
+            "description": "a bad name or hash, a version not fetched into this org, one that no longer compiles here, `carry_grants` that are not the grants the source holds, or a permission the version asks for that the install does not name"
           },
           "403": {
             "description": "not an org admin, or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -4841,7 +5521,7 @@
             "description": "libraries not configured"
           },
           "409": {
-            "description": "`replaces` is not what is installed now, the version is installed already at the same ref and commit, or the version was fetched again at another ref or commit than `requested_ref` and `resolved_commit` name"
+            "description": "`replaces` is not what is installed now, the version is installed already at the same ref and commit, a grant in `allow` was given since, a cloud identity was chosen, changed or cleared since, or the version was fetched again at another ref or commit than `requested_ref` and `resolved_commit` name"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -6493,6 +7173,9 @@
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "503": {
+            "description": "this server cannot read the installation, so it cannot check it"
           }
         },
         "security": [
@@ -9984,7 +10667,7 @@
           "Auth & Identity"
         ],
         "summary": "Seed (and re-sync) bindings from forge collaborators",
-        "description": "Each collaborator is resolved by the forge's **immutable** user id through\nthe login provider that IS this forge (`forge_url` = the connection's\n`base_url`). Someone nobody has signed in as yet becomes an unclaimed\nPrincipal holding exactly that identity — so whoever later signs in with\nthat forge account claims these roles, and a stranger who takes over the\nlogin does not.\n\nWith no `subjects` filter this is a **re-sync**: an import row at this\nProject for someone the forge no longer lists is deleted. Only on a complete\nlisting — any failed page fails the call and writes nothing. Native grants\nand native revokes are never touched, and authorization keeps reading only\nnative storage: the forge is consulted here, not on the authz hot path.",
+        "description": "Each collaborator is resolved by the forge's **immutable** user id through\nthe login provider that IS this forge (`forge_url` = the connection's\n`base_url`). Someone nobody has signed in as yet becomes an unclaimed\nPrincipal holding exactly that identity — so whoever later signs in with\nthat forge account claims these roles, and a stranger who takes over the\nlogin does not.\n\nWith no `subjects` filter this is a **re-sync**: an import row at this\nProject for someone the forge no longer lists is deleted. Only on a complete\nlisting — any failed page fails the call and writes nothing. The highest\nrole it writes is Admin at the Project, which the caller must hold to call\nit, so it cannot give anyone more than the caller has. Native grants\nand native revokes are never touched, and authorization keeps reading only\nnative storage: the forge is consulted here, not on the authz hot path.",
         "operationId": "import_bindings",
         "responses": {
           "200": {
@@ -11241,7 +11924,7 @@
           "Runs"
         ],
         "summary": "Approve a `manual` gate. The authenticated principal's\napproval is recorded on the event log (append-only, idempotent).",
-        "description": "The body names the wait the approval is of (`attempt`). The step must be\na waiting `manual` gate (404 no such step, 409 otherwise) and the wait\nits open one (409 when a Rerun or a retry closed it): both are checked\nbefore a step-up is asked, and the approval and the release are fenced\non that wait, so a decision about one wait never moves the next.\n\nAn **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and the approvals a 202\nlists are the approvers' only. Approvals that complete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
+        "description": "The body names the wait the approval is of (`attempt`). The step must be\na waiting `manual` gate (404 no such step, 409 otherwise) and the wait\nits open one (409 when a Rerun or a retry closed it): both are checked\nbefore a step-up is asked, and the approval and the release are fenced\non that wait, so a decision about one wait never moves the next.\n\nAn **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and the approvals a 202\nlists are the approvers' only. When its approvers name a forge team, the\nforge is asked who is in it first, unless it was under a minute ago; while\nit does not say, nobody's approval counts through the team. Approvals that\ncomplete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
         "operationId": "approve_gate",
         "parameters": [
           {
@@ -11301,10 +11984,10 @@
             "description": "no such run or step"
           },
           "409": {
-            "description": "not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project"
+            "description": "not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project; or the caller could count only through a forge team whose members the forge did not say just now (`approver_group_unread`, JSON; asked before any step-up, nothing recorded)"
           },
           "429": {
-            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+            "description": "the caller had Scarab ask the forge about teams too often; `Retry-After` says when to try again"
           }
         },
         "security": [
@@ -11688,10 +12371,10 @@
             "description": "not signed in"
           },
           "403": {
-            "description": "not a browser session, or the viewer cannot read the Run"
+            "description": "not a browser session"
           },
           "404": {
-            "description": "no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"
+            "description": "no such Run or one the viewer cannot read, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"
           },
           "429": {
             "description": "the viewer's login session holds as many live frame sessions of this installation as it may (`plugin_frame_sessions_full`)"
@@ -13487,6 +14170,43 @@
           }
         }
       },
+      "AddForgeGroupRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/forge-groups` body.",
+        "required": [
+          "connection",
+          "team_id"
+        ],
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "The org's connection to the forge."
+          },
+          "team_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "AddGroupMembersRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/groups/{id}/members` body.",
+        "required": [
+          "members"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The handle or the id of each person to add: all are added, or none."
+          }
+        },
+        "additionalProperties": false
+      },
       "ApiTokenDto": {
         "type": "object",
         "description": "One issued token, as the API describes it — record only, never the secret.",
@@ -13680,6 +14400,79 @@
           }
         },
         "additionalProperties": false
+      },
+      "ApproverDto": {
+        "type": "object",
+        "description": "One entry of an Environment's approver list, as a page shows it.",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "size"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What a write of the list sends back for this entry: the person's or\nthe group's id."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ApproverKindDto"
+          },
+          "name": {
+            "type": "string",
+            "description": "The person's handle, or the group's name."
+          },
+          "not_signed_in": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The logins in a forge team that nobody has signed in to Scarab as, for\na caller who may read the org. Their approval counts once they sign in."
+          },
+          "people": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PersonDto"
+            },
+            "description": "Who is in the group, for a caller who may read the org. Absent for a\nperson, and for any other caller."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why nobody can approve through the entry now, when there is a reason\nbeside an empty group."
+          },
+          "read_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When Scarab last read who is in a forge team (unix ms)."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many people the entry stands for: 1 for a person. For a forge\nteam, those of its members who have signed in to Scarab. An approver\nwith none is met by nobody's approval.",
+            "minimum": 0
+          }
+        }
+      },
+      "ApproverKindDto": {
+        "type": "string",
+        "description": "What an approver is.",
+        "enum": [
+          "person",
+          "group",
+          "forge_group"
+        ]
       },
       "ArtifactDto": {
         "type": "object",
@@ -14186,6 +14979,29 @@
           }
         }
       },
+      "ChooseLibraryIdentityRequest": {
+        "type": "object",
+        "required": [
+          "source",
+          "request",
+          "identity"
+        ],
+        "properties": {
+          "identity": {
+            "type": "string",
+            "description": "The name of the cloud identity it gets."
+          },
+          "request": {
+            "type": "string",
+            "description": "The entry's name in the library's `permissions.cloud_identities`."
+          },
+          "source": {
+            "type": "string",
+            "description": "`<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped."
+          }
+        },
+        "additionalProperties": false
+      },
       "CloudIdentityDto": {
         "type": "object",
         "description": "A cloud identity.",
@@ -14290,12 +15106,19 @@
             "type": "string",
             "description": "The plugin's own name, from its manifest."
           },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why this server cannot read it, naming the version it needs when its\nmanifest says one."
+          },
           "settings": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CloudIdentityPluginSettingDto"
             },
-            "description": "The settings an identity that names it holds, by name."
+            "description": "The settings an identity that names it holds, by name. Empty for one\nthis server cannot read."
           },
           "state": {
             "$ref": "#/components/schemas/CloudIdentityPluginStateDto"
@@ -14331,7 +15154,8 @@
           "killed",
           "held",
           "connection_not_passthrough",
-          "connection_host_changed"
+          "connection_host_changed",
+          "unreadable"
         ]
       },
       "CloudIdentityTrustDto": {
@@ -14340,7 +15164,8 @@
         "required": [
           "issuer",
           "jwks",
-          "ca_bundle_pem"
+          "ca_bundle_pem",
+          "steps_lose_service_account"
         ],
         "properties": {
           "ca_bundle_pem": {
@@ -14354,6 +15179,10 @@
           "jwks": {
             "type": "object",
             "description": "Every token public key, as a JWKS document (`{\"keys\": [...]}`): what\na cloud that takes tokens (a GCP workload identity provider, Vault)\nis given."
+          },
+          "steps_lose_service_account": {
+            "type": "boolean",
+            "description": "Whether this install's placement config gives every Step a\nServiceAccount. A Step that asks for a cloud identity does not get\nit, and so loses that ServiceAccount's cloud role. Which one it is\nis on the Run page only."
           }
         }
       },
@@ -15661,9 +16490,17 @@
         "description": "One Project's standing in one Environment, for the Environment's admin.",
         "required": [
           "project",
-          "eligible"
+          "eligible",
+          "approver_details"
         ],
         "properties": {
+          "approver_details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApproverDto"
+            },
+            "description": "The overlay's `approvers`, one for one: whether each is a person or a\ngroup, its name, and how many people it stands for. Empty with no\noverlay."
+          },
           "eligible": {
             "type": "boolean",
             "description": "Whether the Environment's eligibility admits it now."
@@ -15967,7 +16804,8 @@
           "content",
           "diff",
           "content_unchanged",
-          "carried_grants"
+          "carried_grants",
+          "permissions"
         ],
         "properties": {
           "carried_grants": {
@@ -16004,6 +16842,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/LibraryPermissionsDto",
+            "description": "What this version asks the org for, compared with `current`: the\ninstall names in `accept` every entry with a `change`."
           },
           "requested_ref": {
             "type": [
@@ -16134,6 +16976,118 @@
           }
         }
       },
+      "ForgeGroupDto": {
+        "type": "object",
+        "description": "A forge team approvers may name, with Scarab's copy of who is in it.",
+        "required": [
+          "id",
+          "name",
+          "members",
+          "read_at",
+          "created_by",
+          "created_at",
+          "used_by"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The handle of the admin who added it."
+          },
+          "id": {
+            "type": "string",
+            "description": "What an Environment's `approvers` names it by."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForgeGroupMemberDto"
+            }
+          },
+          "name": {
+            "type": "string",
+            "description": "`acme/platform`, as the forge named it when it was last added."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last read failed, and what that means."
+          },
+          "read_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When Scarab last read the members (unix ms)."
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupUseDto"
+            },
+            "description": "Where it is an approver."
+          }
+        }
+      },
+      "ForgeGroupMemberDto": {
+        "type": "object",
+        "description": "One account in a team, as last read.",
+        "required": [
+          "login"
+        ],
+        "properties": {
+          "login": {
+            "type": "string"
+          },
+          "person": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PersonDto",
+                "description": "Who signed in to Scarab with the account. Absent for someone who never\ndid: their approval counts once they sign in."
+              }
+            ]
+          }
+        }
+      },
+      "ForgeTeamDto": {
+        "type": "object",
+        "description": "A team the org's connection can see on the forge.",
+        "required": [
+          "connection",
+          "team_id",
+          "name"
+        ],
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "The connection it was seen through."
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id approvers name it by, when it was named before."
+          },
+          "name": {
+            "type": "string",
+            "description": "`acme/platform`, as the forge names it now."
+          },
+          "team_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The forge's id of the team.",
+            "minimum": 0
+          }
+        }
+      },
       "ForkRunApprovalDto": {
         "type": "object",
         "description": "An org's Fork Run approval setting: `GET` and `PUT`\n`/v1/orgs/{org}/security/fork-run-approval`.",
@@ -16191,6 +17145,13 @@
               "type": "string"
             },
             "description": "The approvals recorded on the gate's current wait that count: on an\nEnvironment approval gate, its approvers' only. Absent when the gate\nhad already released."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why approvals given through a forge team were not counted: the forge\ndid not say who is in it. The approval is recorded; approving again\nasks the forge again. Absent otherwise."
           },
           "released": {
             "type": "boolean",
@@ -16841,6 +17802,33 @@
           }
         }
       },
+      "GonePermissionDto": {
+        "type": "object",
+        "description": "An entry only the installed version has.",
+        "required": [
+          "key",
+          "kind",
+          "held"
+        ],
+        "properties": {
+          "held": {
+            "type": "boolean",
+            "description": "The source keeps the grant or the choice after the install."
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PermissionKindDto"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "GrantedPermissionDto": {
         "type": "object",
         "description": "A permission the forge reports as granted.",
@@ -16854,6 +17842,53 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "GroupMemberDto": {
+        "type": "object",
+        "description": "One person in a group.",
+        "required": [
+          "person",
+          "added_by",
+          "added_at",
+          "left_org"
+        ],
+        "properties": {
+          "added_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "added_by": {
+            "type": "string",
+            "description": "The handle of the admin who added them."
+          },
+          "left_org": {
+            "type": "boolean",
+            "description": "They left the org after they were added, so their approval does not\ncount through this group until they are added again."
+          },
+          "person": {
+            "$ref": "#/components/schemas/PersonDto"
+          }
+        }
+      },
+      "GroupUseDto": {
+        "type": "object",
+        "description": "An Environment, or a Project's overlay in it, whose approvers name a group.",
+        "required": [
+          "environment"
+        ],
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Project whose overlay names it; absent for the Environment's own\nrules."
           }
         }
       },
@@ -16945,6 +17980,34 @@
         },
         "additionalProperties": false
       },
+      "InnerLibraryDto": {
+        "type": "object",
+        "description": "A library another one invokes.",
+        "required": [
+          "library",
+          "installed",
+          "declared",
+          "entries"
+        ],
+        "properties": {
+          "declared": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryPermissionDto"
+            }
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "library": {
+            "type": "string",
+            "description": "The library name, as `invoke: lib:<name>` writes it."
+          }
+        }
+      },
       "InstallLibraryRequest": {
         "type": "object",
         "required": [
@@ -16952,12 +18015,39 @@
           "content_hash"
         ],
         "properties": {
+          "accept": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The `key` of every entry of the fetch's `permissions` that has a\n`change`: what the version asks for that is new or changed since the\ninstalled one, and on a first install everything on its list. Refused\nwhen one is missing. A first install of a library with no\n`permissions:` list needs none."
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrustGrantDto"
+            },
+            "description": "Grants the version's `permissions:` list asks for and the source does\nnot hold, which this install gives it. A required one left out is\nrefused; an optional one may be left out."
+          },
           "carry_grants": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TrustGrantDto"
             },
             "description": "The grants the version's source holds, which the version\ngets once installed: exactly the fetch's `carried_grants`, in any\norder. Required when the source holds any; a list that differs from\nwhat the source holds now is refused with the grants named. Empty or\nomitted when the source holds none."
+          },
+          "cloud_identities": {
+            "type": "object",
+            "description": "For every entry of the version's `permissions.cloud_identities`, by\nits name in the library: the name of the cloud identity it gets, or\n`null` for none. An entry left out is refused. A Run that needs an\nentry with none is refused, unless the entry is optional.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "content_hash": {
             "type": "string",
@@ -16987,6 +18077,16 @@
               "null"
             ],
             "description": "The fetch answer's `resolved_commit`, as reviewed. When given, an\ninstall of a version fetched again since, under another ref or at\nanother commit, is refused with 409 naming both, and the\ninstallation records exactly these. Omitted: it records the ref and\ncommit of the version's most recent fetch."
+          },
+          "shown_cloud_identities": {
+            "type": "object",
+            "description": "The choices the fetch showed: for each entry of its `permissions`\nwith an `identity`, that name by the entry's name. An install is\nrefused with 409 when the choice for an entry in `cloud_identities`\nis another one now, or one was made since. Omitted: none was shown.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false
@@ -17053,7 +18153,8 @@
         "description": "Whether an installation's broker calls are accepted.",
         "enum": [
           "enabled",
-          "killed"
+          "killed",
+          "unknown"
         ]
       },
       "InstalledPluginManifestDto": {
@@ -17212,6 +18313,38 @@
         },
         "additionalProperties": false
       },
+      "LibraryCloudIdentityDto": {
+        "type": "object",
+        "description": "The cloud identity an org chose for one entry of a library's\n`permissions.cloud_identities`.",
+        "required": [
+          "source",
+          "request",
+          "identity",
+          "chosen_by",
+          "chosen_at"
+        ],
+        "properties": {
+          "chosen_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "chosen_by": {
+            "type": "string"
+          },
+          "identity": {
+            "type": "string",
+            "description": "The cloud identity's name, looked up for the Run's Environment, then\nits Project, then the org."
+          },
+          "request": {
+            "type": "string",
+            "description": "The entry's name in the library."
+          },
+          "source": {
+            "type": "string",
+            "description": "`<host>/<owner>/<repo>//<path>`, without a commit. Every installation\nof the file uses the choice."
+          }
+        }
+      },
       "LibraryInstallationDto": {
         "type": "object",
         "required": [
@@ -17242,6 +18375,17 @@
             "type": "string",
             "description": "The library name, as `invoke: lib:<name>` writes it."
           },
+          "permissions": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryPermissionsDto",
+                "description": "What the installed version asks the org for, and what its source\nholds. Only in the answer for one installation: the list of an org's\nlibraries leaves it out. Also left out when this server cannot read\nthe installed file."
+              }
+            ]
+          },
           "requested_ref": {
             "type": [
               "string",
@@ -17267,6 +18411,130 @@
                 "description": "The installed version is yanked in this org."
               }
             ]
+          }
+        }
+      },
+      "LibraryPermissionDto": {
+        "type": "object",
+        "description": "One entry of a library's list.",
+        "required": [
+          "key",
+          "kind",
+          "optional",
+          "steps",
+          "builds_dockerfile",
+          "changed_because",
+          "held"
+        ],
+        "properties": {
+          "builds_dockerfile": {
+            "type": "boolean",
+            "description": "One of them builds a Dockerfile, whose commands are not the library's."
+          },
+          "change": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PermissionChangeDto",
+                "description": "The install must name it in `accept`: it is new, or changed since the\ninstalled version. `null` when it needs no acceptance."
+              }
+            ]
+          },
+          "changed_because": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Why it changed, one sentence each."
+          },
+          "held": {
+            "type": "boolean",
+            "description": "The source holds the grant, or the org chose a cloud identity for the\nentry. Always `false` for a secret, which nobody gives."
+          },
+          "identity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the cloud identity the org chose for the entry."
+          },
+          "key": {
+            "type": "string",
+            "description": "What an install writes in `accept` for it: `secret:npm_token`,\n`cloud_identity:registry`, `build_sandbox`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PermissionKindDto"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The secret's name, or the entry's name in the library for a cloud\nidentity. `null` for a grant."
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "The library works without it."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, in the library author's words; `null` in a list Scarab built."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The library's Steps that use it."
+          }
+        }
+      },
+      "LibraryPermissionsDto": {
+        "type": "object",
+        "description": "What a library asks the org for.",
+        "required": [
+          "declared",
+          "entries",
+          "gone",
+          "inner",
+          "also_installed_as"
+        ],
+        "properties": {
+          "also_installed_as": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The other names this file is installed under in the org, at any\ncommit. They receive the same grants and cloud identities."
+          },
+          "declared": {
+            "type": "boolean",
+            "description": "The library file has a `permissions:` list. `false`: Scarab built\nthis one from the file's Steps, with no reasons."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryPermissionDto"
+            }
+          },
+          "gone": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GonePermissionDto"
+            },
+            "description": "What the installed version asks for and this one does not. Empty\nwhen nothing is compared."
+          },
+          "inner": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InnerLibraryDto"
+            },
+            "description": "The installed libraries this one invokes, directly or through another,\neach with its own list. Its grants and identities are its source's."
           }
         }
       },
@@ -17469,6 +18737,7 @@
           "config_keys",
           "gates",
           "image",
+          "minimum_scarab_version",
           "endpoint_operations",
           "ui",
           "links",
@@ -17530,6 +18799,10 @@
               "$ref": "#/components/schemas/LinkSlotChangeDto"
             },
             "description": "Link slots in both manifests whose description or\n`prefill_from_connection` changed, as each manifest has them; their\nbindings are kept."
+          },
+          "minimum_scarab_version": {
+            "$ref": "#/components/schemas/ManifestDiffGroupDto",
+            "description": "The oldest Scarab the manifest names. Another one asks for no\nstep-up."
           },
           "multiple": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
@@ -17831,6 +19104,63 @@
           }
         }
       },
+      "MemberGroupDto": {
+        "type": "object",
+        "description": "A member group of an org.",
+        "required": [
+          "id",
+          "name",
+          "created_by",
+          "created_at",
+          "members",
+          "used_by"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The handle of the admin who created it."
+          },
+          "id": {
+            "type": "string",
+            "description": "What an Environment's `approvers` names it by."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupMemberDto"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupUseDto"
+            },
+            "description": "Where it is an approver. While this is not empty the group cannot be\ndeleted."
+          }
+        }
+      },
+      "MemberGroupNameRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/groups` and `PUT …/groups/{id}` body.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters, unique in the org ignoring case, without `:`, `~`\nor a backtick."
+          }
+        },
+        "additionalProperties": false
+      },
       "MemberVia": {
         "type": "string",
         "description": "Why a person is listed as a member of an org.",
@@ -18090,12 +19420,20 @@
           "name",
           "description",
           "protection",
+          "approver_details",
           "eligibility",
           "created_at",
           "updated_at",
           "updated_by"
         ],
         "properties": {
+          "approver_details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApproverDto"
+            },
+            "description": "`protection.approvers`, one for one: whether each is a person or a\ngroup, its name, and how many people it stands for. Beside the rules,\nso `protection` can be sent back as it is."
+          },
           "created_at": {
             "type": "integer",
             "format": "int64",
@@ -18921,6 +20259,24 @@
           }
         }
       },
+      "PermissionChangeDto": {
+        "type": "string",
+        "enum": [
+          "new",
+          "changed"
+        ]
+      },
+      "PermissionKindDto": {
+        "type": "string",
+        "description": "What an entry is for.",
+        "enum": [
+          "cloud_identity",
+          "secret",
+          "build_sandbox",
+          "registry_credential",
+          "forge_credentials"
+        ]
+      },
       "PersonDto": {
         "type": "object",
         "description": "A person as an API response names them.",
@@ -19327,7 +20683,7 @@
               "string",
               "null"
             ],
-            "description": "`enabled` or `killed`; absent when the installation is gone."
+            "description": "`enabled`, `killed`, or `unreadable` when this server cannot read the\ninstallation (a newer Scarab stored it), so its answer is not taken\nhere; absent when the installation is gone."
           },
           "releaser": {
             "type": "string",
@@ -19353,7 +20709,6 @@
           "plugin",
           "principal",
           "image",
-          "manifest",
           "manifest_sha256",
           "config",
           "state",
@@ -19373,6 +20728,7 @@
           },
           "config": {
             "type": "object",
+            "description": "Empty when the installation is `unreadable`.",
             "additionalProperties": {
               "type": "string"
             },
@@ -19413,7 +20769,15 @@
             ]
           },
           "manifest": {
-            "$ref": "#/components/schemas/PluginManifestDto"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginManifestDto",
+                "description": "What it was approved with. Absent when this server cannot read it\n(`unreadable` says why)."
+              }
+            ]
           },
           "manifest_sha256": {
             "type": "string"
@@ -19471,7 +20835,18 @@
               },
               {
                 "$ref": "#/components/schemas/PluginStorageDto",
-                "description": "The PersistentVolumeClaim its Pod mounts; absent = none."
+                "description": "The PersistentVolumeClaim its Pod mounts; absent = none, or not read\nfor an `unreadable` installation."
+              }
+            ]
+          },
+          "unreadable": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UnreadablePluginDto",
+                "description": "Set when this server cannot read the stored installation, which a\nnewer Scarab stored: nothing acts for it here, and what was\ninstalled is left as it is. It can be killed and uninstalled."
               }
             ]
           }
@@ -19648,6 +21023,13 @@
             },
             "description": "The places its pages may link to, by slot name. An org admin binds\neach to a base URL; until then the page shows no link there. Empty\nwithout `contribute_ui`."
           },
+          "minimum_scarab_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The oldest Scarab the plugin says it works with, `X.Y.Z`; absent when\nit says none. A server below it refuses the manifest."
+          },
           "plugin": {
             "type": "string"
           },
@@ -19693,7 +21075,7 @@
         "properties": {
           "connections": {
             "type": "object",
-            "description": "The chosen connection of each slot the installation's manifest\ndeclares; `default` where the step named none.",
+            "description": "The chosen connection of each slot the installation's manifest\ndeclares; `default` where the step named none. Of an installation\nthis server cannot read, the choices stored with the wait.",
             "additionalProperties": {
               "type": "string"
             },
@@ -20856,9 +22238,17 @@
           "name",
           "eligible",
           "baseline",
-          "effective"
+          "effective",
+          "approver_details"
         ],
         "properties": {
+          "approver_details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApproverDto"
+            },
+            "description": "`effective.approvers`, one for one: whether each is a person or a\ngroup, its name, and how many people it stands for. Every approver of\nthe baseline and of the overlay is among them."
+          },
           "baseline": {
             "$ref": "#/components/schemas/EnvironmentProtectionRulesDto",
             "description": "The Environment's baseline, set by an org admin."
@@ -20955,7 +22345,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "How many of `approvers` must approve, 1 to their number; omitted =\nevery one.",
+            "description": "How many of `approvers` must approve, 1 to their number, or more when\none of them is a group; omitted = every one.",
             "minimum": 0
           }
         },
@@ -21026,7 +22416,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Principal handles or ids: each must name an\nexisting Principal; a merged one is stored as the Principal it now is.\nAll must approve."
+            "description": "Principal handles or ids, and ids of member groups. A person must be\nan existing Principal; a merged one is stored as the Principal it now\nis. A group must be one of this org. Every entry must be met, a group\nby any one of its members, unless `required_approvals` says how many\npeople must approve."
           },
           "require_reason": {
             "type": "boolean",
@@ -22192,7 +23582,8 @@
           "running",
           "probe_failed",
           "error",
-          "stopped"
+          "stopped",
+          "unknown"
         ]
       },
       "ScheduleDto": {
@@ -22626,7 +24017,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked`,\n`diagnosis.move_requested`, `repair.applied|refused`."
+            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,\n`member_group.created|renamed|deleted|member_removed`,\n`forge_group.added|members_changed`,\n`diagnosis.move_requested`, `repair.applied|refused`."
           },
           "op": {
             "type": [
@@ -23635,6 +25026,31 @@
           }
         }
       },
+      "UnreadablePluginDto": {
+        "type": "object",
+        "description": "Why this server cannot read an installation.",
+        "required": [
+          "reason",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "What could not be read, and the error."
+          },
+          "minimum_scarab_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The oldest Scarab its manifest says it needs; absent when it says\nnone."
+          },
+          "reason": {
+            "type": "string",
+            "description": "In one sentence, naming the version it needs when its manifest says\none."
+          }
+        }
+      },
       "UpdateCloudIdentityRequest": {
         "type": "object",
         "description": "`PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new\naudience, plugin and settings, under the rules of its form. Another key\n(`name`, `form`, `project`, `environment`) is 400, naming it.",
@@ -23848,15 +25264,15 @@
         "properties": {
           "cause": {
             "type": "string",
-            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large` | `not_set_up` | `not_repository_code` |\n`form_not_served` | `no_longer_admitted` | `changed` |\n`environment_replaced`. (`no_environment` is said\nonly of a Run created before Run creation refused such Steps.) Other\nvalues may follow."
+            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large` | `not_set_up` | `not_repository_code` |\n`form_not_served` | `no_longer_admitted` | `changed` |\n`environment_replaced` | `cloud_identity`. (`no_environment` is said\nonly of a Run created before Run creation refused such Steps.) Other\nvalues may follow."
           },
           "kind": {
             "type": "string",
-            "description": "What: `secrets` | `cloud_identity` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources`, or\n`oidc_token` on a Run from 0.17 or earlier. Other values may follow;\nshow one as it is."
+            "description": "What: `secrets` | `cloud_identity` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources` |\n`process_sandbox` | `service_account`, or\n`oidc_token` on a Run from 0.17 or earlier. Other values may follow;\nshow one as it is."
           },
           "reason": {
             "type": "string",
-            "description": "The sentence the Run page shows. It names only what the Pipeline\nfile names (secrets, steps, the Environment)."
+            "description": "The sentence the Run page shows. It names only what the Pipeline\nfile names (secrets, steps, the Environment), and for\n`service_account` the ServiceAccount the Step does not get."
           }
         }
       },
@@ -24057,7 +25473,7 @@
     },
     {
       "name": "Auth & Identity",
-      "description": "Login/session, issued API tokens, the current principal, and RBAC role bindings."
+      "description": "Login/session, issued API tokens, the current principal, RBAC role bindings, and the groups and forge teams an Environment's approvers may name."
     },
     {
       "name": "System",

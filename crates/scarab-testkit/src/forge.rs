@@ -174,6 +174,54 @@ pub struct FakeForge {
     /// waits for `release` before it answers
     /// ([`FakeForge::hold_next_dir_listing`]).
     dir_listing_gate: Mutex<Option<Arc<ForgeGate>>>,
+    /// The teams, and how a request about one is answered
+    /// ([`set_team`](FakeForge::set_team)).
+    teams: Mutex<FakeTeams>,
+}
+
+/// The teams a [`FakeForge`] has, for [`list_teams`](ForgePort::list_teams)
+/// and [`team_members`](ForgePort::team_members).
+#[derive(Default)]
+struct FakeTeams {
+    /// By team id: the account it belongs to, its path, and its members as
+    /// `(account id, login)`.
+    by_id: std::collections::BTreeMap<u64, (u64, String, Vec<(String, String)>)>,
+    answer: TeamAnswer,
+    /// How many times `team_members` was asked.
+    reads: usize,
+}
+
+/// How a [`FakeForge`] answers a request about a team
+/// ([`FakeForge::set_team_answer`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TeamAnswer {
+    /// Who is in it; an unknown team is [`NotFound`](ForgeError::NotFound).
+    #[default]
+    Members,
+    /// An [`Api`](ForgeError::Api) error, as for a `5xx`.
+    Unreachable,
+    /// [`Forbidden`](ForgeError::Forbidden).
+    Forbidden,
+    /// [`RateLimited`](ForgeError::RateLimited), with this wait.
+    RateLimited(Option<u64>),
+    /// No answer, ever.
+    Never,
+}
+
+impl FakeTeams {
+    fn refusal(answer: TeamAnswer) -> Option<ForgeError> {
+        match answer {
+            TeamAnswer::Members | TeamAnswer::Never => None,
+            TeamAnswer::Unreachable => Some(ForgeError::Api("503: injected".into())),
+            TeamAnswer::Forbidden => Some(ForgeError::Forbidden(
+                "the token needs the scope read:organization".into(),
+            )),
+            TeamAnswer::RateLimited(retry_after_secs) => Some(ForgeError::RateLimited {
+                retry_after_secs,
+                detail: "429: injected".into(),
+            }),
+        }
+    }
 }
 
 /// A point a [`FakeForge`] call stops at until the test lets it go: the call
@@ -494,6 +542,35 @@ impl FakeForge {
     /// Make the next listings fail part-way, as a rate-limited page would.
     pub fn fail_collaborators(&self, why: &str) {
         *self.collaborators.lock().unwrap() = Some(Err(why.into()));
+    }
+
+    /// Team `id` of the org account `account_id`, called `path`, with
+    /// `members` as `(account id, login)`: new, or as it is from now on.
+    pub fn set_team(&self, account_id: u64, id: u64, path: &str, members: &[(&str, &str)]) {
+        let members = members
+            .iter()
+            .map(|(id, login)| (id.to_string(), login.to_string()))
+            .collect();
+        self.teams
+            .lock()
+            .unwrap()
+            .by_id
+            .insert(id, (account_id, path.into(), members));
+    }
+
+    /// Delete team `id`.
+    pub fn delete_team(&self, id: u64) {
+        self.teams.lock().unwrap().by_id.remove(&id);
+    }
+
+    /// How requests about teams are answered from now on.
+    pub fn set_team_answer(&self, answer: TeamAnswer) {
+        self.teams.lock().unwrap().answer = answer;
+    }
+
+    /// How many times [`team_members`](ForgePort::team_members) was asked.
+    pub fn team_reads(&self) -> usize {
+        self.teams.lock().unwrap().reads
     }
 
     /// Seed the content the forge returns for `path` at any ref.
@@ -1182,6 +1259,57 @@ impl ForgePort for FakeForge {
             self.revoked.lock().unwrap().push(token.to_string());
         }
         Ok(())
+    }
+
+    async fn list_teams(
+        &self,
+        _org: &str,
+        account_id: u64,
+    ) -> Result<Vec<scarab_forge::ForgeTeam>, ForgeError> {
+        let teams = self.teams.lock().unwrap();
+        if let Some(e) = FakeTeams::refusal(teams.answer) {
+            return Err(e);
+        }
+        Ok(teams
+            .by_id
+            .iter()
+            .filter(|(_, (account, _, _))| *account == account_id)
+            .map(|(id, (_, path, _))| scarab_forge::ForgeTeam {
+                id: *id,
+                path: path.clone(),
+            })
+            .collect())
+    }
+
+    async fn team_members(
+        &self,
+        _account_id: u64,
+        team_id: u64,
+        _most: usize,
+    ) -> Result<Vec<scarab_forge::TeamMember>, ForgeError> {
+        let answer = {
+            let mut teams = self.teams.lock().unwrap();
+            teams.reads += 1;
+            teams.answer
+        };
+        if answer == TeamAnswer::Never {
+            std::future::pending::<()>().await;
+        }
+        if let Some(e) = FakeTeams::refusal(answer) {
+            return Err(e);
+        }
+        let teams = self.teams.lock().unwrap();
+        let (_, _, members) = teams
+            .by_id
+            .get(&team_id)
+            .ok_or_else(|| ForgeError::NotFound("no such team".into()))?;
+        Ok(members
+            .iter()
+            .map(|(id, login)| scarab_forge::TeamMember {
+                external_id: id.clone(),
+                login: login.clone(),
+            })
+            .collect())
     }
 
     async fn list_collaborators(

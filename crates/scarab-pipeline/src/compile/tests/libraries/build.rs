@@ -1,7 +1,7 @@
 //! The build library, the sandbox, placement profiles on invoked steps, and
 //! `registry_auth` taken from a library input.
 
-use super::{
+use crate::compile::tests::{
     compile_with, errors, errors_with, installed, library_errors, libs, parse_error, per_step_libs,
     step_by_id, with_build_library, BUILD_LIBRARY,
 };
@@ -62,6 +62,44 @@ fn the_sandbox_cannot_be_combined_with_a_grant_or_a_step_kind() {
         "steps: [{ id: b, image: x, command: [y], security: { sandbox: privileged } }]",
     );
     assert!(err.contains("rootless-buildkit"), "{err}");
+}
+
+/// A sandboxed library Step may read secrets as files. As environment
+/// variables, or beside the registry credential, it does not compile.
+#[test]
+fn a_sandboxed_step_reads_its_secrets_only_as_files() {
+    let compile = |extra: &str| {
+        let lib = SANDBOXED_LIB.replace(
+            "            security:",
+            &format!("            {extra}\n            security:"),
+        );
+        compile_with_libraries(
+            "{ environment: ci, steps: [{ id: b, invoke: lib:acme/b }] }",
+            &Libraries {
+                installed: installed(&[("acme/b", "github.com/acme/libs//b.yaml@0", lib.as_str())]),
+                ..Default::default()
+            },
+        )
+    };
+    let ir = compile("secrets: [NPM_TOKEN]").unwrap();
+    assert_eq!(ir.steps[0].secrets[0].name, "NPM_TOKEN");
+    for (extra, want) in [
+        (
+            "secrets: [{ name: NPM_TOKEN, env: true }]",
+            "reads its secrets only as files",
+        ),
+        (
+            "secrets: [NPM_TOKEN]\n            registry_auth: true",
+            "must not set both `secrets:` and `registry_auth`",
+        ),
+    ] {
+        match compile(extra) {
+            Err(PipelineError::Validation(d)) => {
+                assert!(d.iter().any(|e| e.contains(want)), "{extra}: {d:?}")
+            }
+            other => panic!("{extra}: {other:?}"),
+        }
+    }
 }
 
 /// Only a Step from an installed library may run in the sandbox: the

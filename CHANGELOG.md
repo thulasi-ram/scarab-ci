@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-23
+
 ### Breaking changes
 
 Scarab now reads YAML with serde-saphyr instead of serde_yaml (see Dependency). This applies to
@@ -26,6 +28,11 @@ Pipeline and library files, Policies, plugin manifests, and the server's YAML co
 files mean something different or are refused. Check yours with `scarab validate` before you
 upgrade:
 
+- `scarab validate` does not read the libraries installed in an Org (`lib:` targets), and a server
+  before 0.26.0 reads them with the old reader. One that the new reader refuses fails every
+  Pipeline that invokes it, before a Run starts. After the upgrade, run
+  `scarab validate <file> --server <url> --org <org> --project <project>` on a Pipeline that invokes
+  each library. Correct the ones it names and install them again.
 - An empty value, `~` or `null` where text is expected is refused. It used to be read as the
   text `""`, `"~"` or `"null"`. Quote the value you mean:
   `with: { tag: }` becomes `with: { tag: "" }`, and `command: [sh, ~]` becomes
@@ -98,8 +105,8 @@ upgrade:
   - During the roll, a Depot replica that still runs 0.25 stores content without its Org. Other
     Runs upload that content once more, and a Cache saved through that replica is a miss.
   - To roll back to 0.25.0, scale the servers and the Data Depot to zero, back up the database,
-    and run these scripts in `rollback/`, in this order: 0155, 0154, 0153 (`<n>_revert.sql`). Then
-    install 0.25.0, which shares stored content across Orgs again.
+    and run these scripts in `rollback/`, in this order: 0157, 0156, 0155, 0154, 0153
+    (`<n>_revert.sql`). Then install 0.25.0, which shares stored content across Orgs again.
 - **A Cache saved before the upgrade is a miss** until a Run saves it again, unless the Org also
   published all of it as Step outputs. A Run that only restores it, such as a pull request that
   reads `main`'s Cache, does not repair it (git-bug 0543d7c).
@@ -122,9 +129,91 @@ upgrade:
   - Runs in flight during the upgrade go on: their credentials stay valid, and a Step fetches only
     what its credential names. A Depot replica that still runs 0.25 serves such reads until it is
     replaced. A Cache restore that starts on an old replica and goes on at a new one can be a miss.
+- **With `scarab.build.processSandbox: "off"`, a build step that is given a forge token fails.** A
+  step with both `security.sandbox` and `forge_token` used to get the token. Now it fails before its
+  Pod is created and is not retried, because a Dockerfile `RUN` there shares a process namespace
+  with buildkitd, which can read the step's files. A build step's secrets (new in this release) and
+  cloud identity credentials follow the same rule. A registry credential (`registry_auth`) does not:
+  the step still gets it. Scarab's own build library holds none of these in its build step. If you
+  run a library that does, set the value to `"on"`, or drop `forge_token` from its build step
+  (git-bug 3cd6b6d).
+  - With `"on"`, the default, a new build starts as before. With either value, a build whose Pod was
+    made without the sandbox, which holds such a credential, can be stopped and fail when a server
+    of this version picks up its launch again: during the upgrade, or after you change the value to
+    `"on"`. Let such builds finish first, or run them again.
+- **A step that asks for cloud identities no longer gets the ServiceAccount every step shares**
+  (git-bug 5eeceea). This applies to installs where steps list `identities:` and
+  `scarab.placement` sets a `serviceAccountName` in the baseline or the default profile. The cluster
+  could give the step that ServiceAccount's cloud role, and the cloud's SDK could use it in place of
+  the identity. The step now runs with its identities alone.
+  - It loses that ServiceAccount's cloud role, its Kubernetes API rights and its `imagePullSecrets`.
+    On EKS it also loses the `AWS_REGION` that came with the role.
+  - A step that lists `identities:` and names a profile with a `serviceAccountName` is refused when
+    the Run is created.
+  - A step that lists `identities:` is refused at launch while the `default` ServiceAccount of the
+    step namespace has a cloud role.
+  - Before you upgrade, look for `serviceAccountName` in `scarab.placement` and for `identities:` in
+    your Pipelines. To find the steps from Scarab itself, save a Policy in audit mode at
+    `run.create` with the condition `has(step.identities) && size(step.identities) > 0`, and read its
+    decisions after a day of Runs. For each such step, give the identity's role everything the step
+    does in the cloud, set `AWS_REGION` in its `env:`, and move a call to the Kubernetes API to a step
+    of its own. Move pull secrets to the baseline's `spec.imagePullSecrets`. Take any cloud role off
+    the `default` ServiceAccount.
+  - The Run page names such a step before it starts, the identity pages say it where an identity is
+    edited, and the server says it at start. A step that is running during the upgrade keeps the Pod
+    it has. See
+    [Cloud identities](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#the-serviceaccount-a-step-does-not-get).
+- **Steps can no longer use the cloud role of the node they run on** (git-bug dc03e80). The chart
+  now writes a NetworkPolicy, `<release>-node-metadata`, in the namespace step Pods run in. It closes
+  the cloud's metadata addresses (`169.254.169.254` and four others) to the Pods of Runs and leaves
+  every other address open. It works only if the cluster's network enforces NetworkPolicy, which
+  Scarab does not check. Image pulls by the kubelet are not affected.
+  - What breaks: a step, a shared service or a debug shell that has no credential of its own and used
+    the node's role. Its cloud call times out, or the SDK says it has no credentials. So does a
+    placement profile that gets its role from EKS Pod Identity (`169.254.170.23`). Steps that run
+    during the upgrade are cut off too.
+  - Before you upgrade, find who uses the role. On AWS, CloudTrail lists the calls made as the node's
+    role: the session name is the instance id. Leave out the calls the node makes itself (image pulls
+    from ECR, the network plugin, the kubelet). Give each step that is left a cloud identity, or a
+    placement profile with a ServiceAccount of its own.
+  - To keep the old behaviour, set `scarab.nodeMetadata.block: false` for the whole install, or name
+    orgs in `scarab.nodeMetadata.allowedOrgs`. With EKS Pod Identity, take `169.254.170.23/32` and
+    `fd00:ec2::23/128` off `scarab.nodeMetadata.addresses`.
+  - **If you already have a NetworkPolicy that limits the egress of step Pods, set
+    `scarab.nodeMetadata.block: false`** and leave the metadata addresses out of what yours allows.
+    Kubernetes adds policies up, so the chart's would open every other address your policy closes,
+    and a policy of yours that allows the metadata addresses opens them again. `helm upgrade` stops
+    when it finds one; Argo CD and `helm template` cannot. In a namespace that had no egress policy,
+    steps reach what they reached before, except these addresses.
+  - On EKS also set the nodes' metadata hop limit to 1: a new Pod can start before the network
+    applies its policies. See
+    [The node metadata service](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-node-metadata-service).
+- **An upgrade of a library that asks for more must say so** (git-bug a970d55). When the new version
+  uses a secret, the build sandbox, a registry credential or a forge credential the installed one did
+  not, or uses one in another way (another step or image, for example), `POST
+  /v1/orgs/{org}/library-installations` answers 400 until the request names each such entry in the new
+  field `accept`. The fetch answer lists them under `permissions.entries`, and the refusal names them.
+  This holds for libraries with no `permissions:` list too. A first install of such a library, and an
+  upgrade that asks for nothing new, are as before. In the UI, tick the boxes on the review page.
+  Change scripts that upgrade libraries. For a library that lists cloud identities, a script also sends
+  the choices the fetch showed (`shown_cloud_identities`), and gets a 409 when one changed since. See
+  [Upgrading to a version that asks for more](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#upgrading-to-a-version-that-asks-for-more).
 
 ### Security
 
+- An org admin could make themselves an owner of the org, or change or revoke an owner's role, with
+  `PUT` or `DELETE /v1/orgs/{org}/bindings`. An API token with an admin ceiling could too, when its
+  owner is an org owner. Now nobody grants, changes or revokes a role above the one they hold there,
+  and a token goes up to its ceiling. An org's only owner can no longer be revoked, lowered, or
+  dropped by linking two accounts. The refusal is 403, or 409 for the only owner, and says why. The
+  UI offers only the roles you may grant. An owner nobody can sign in as (a name kept from an old
+  role, with no account) does not count as another owner. The rule holds once every server replica
+  runs this version: an older replica still accepts such a request. At start the server also warns
+  about each `scarab.oauth.owners` entry nobody has signed in as, since the first person to sign in
+  with that login becomes an owner of every org. Look at your org's owners under
+  Settings › Members after the upgrade: roles granted before it stay. See
+  [Settings](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#settings)
+  (git-bug 7637936).
 - `unsafe-libyaml` is no longer in the tree (RUSTSEC-2024-0449: archived, no maintained
   release). It parsed every Pipeline, library and Policy file, which repositories and org
   admins write. Its `deny.toml` exception is removed. The Policy reader's check for anchors,
@@ -169,17 +258,73 @@ upgrade:
   an upgrade that changes the host until the connection is bound again. The broker journal's
   `upstream_path` starts with the host on exchange requests, and exchange requests go out over
   HTTP/1.1. Install a plugin whose manifest declares `host` only after every server replica runs
-  this version, and uninstall it before you roll the server back: an older server cannot read its
-  manifest, so it lists none of that org's plugins and its plugin runtime reads no org's. See
+  this version, and uninstall it before you roll back to 0.25.0 or older: those cannot read its
+  manifest, so they list none of that org's plugins and their plugin runtime reads no org's. See
   [One installation for every region](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#one-installation-for-every-region).
 - **A certificate plugin can read the header a cloud names its error in.** An exchange rule may
   list up to 8 `response_headers` for the broker to pass back. The install review shows each one,
   and names that could carry a credential are refused. The broker now also sets
   `x-scarab-connection` on every exchange answer it forwards, so a plugin can tell the cloud's
   answer from the broker's own refusal. A manifest with `response_headers` or `error_type_header`
-  needs every server replica on this version, as one with `host` does; uninstall it before you roll
-  back. See
+  needs every server replica on this version, as one with `host` does. See
   [For plugin authors](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#for-plugin-authors-serving-certificate-identities).
+- **A plugin manifest can name the oldest Scarab it runs on**: `"minimum_scarab_version": "0.26.0"`.
+  A server older than that refuses the fetch, the install and the upgrade with
+  ``plugin `aws` needs Scarab 0.27.0 or later; this server is 0.26.0``, before it reads the fields
+  it does not know. The review shows the version. Approved manifests keep their SHA-256. 0.25.0 and
+  older do not know the field and refuse a manifest that has it as an unknown field. Install such a
+  plugin only after every server replica runs this version, and uninstall it before you roll back to
+  0.25.0 or older, as for one with `host`. See
+  [Say which Scarab a plugin needs](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#say-which-scarab-a-plugin-needs).
+- **A build library can pass secrets to a Dockerfile.** A library step with `security.sandbox` may
+  list `secrets:`, which the compiler refused, and hand the files to BuildKit for
+  `RUN --mount=type=secret`. They are files only: `env: true`, and `registry_auth` beside
+  `secrets:`, are still refused. A build step that is given a secret fails before its Pod is
+  created when `scarab.build.processSandbox` is `"off"`. A fork pull request's build gets none. No
+  new grant is needed: a source the org already trusts for the build sandbox can add `secrets:` in
+  an upgrade, and the review page shows each as new. Scarab's own build library reads no secret. Set
+  `requires: { scarab: ">=0.26.0" }` in a library that does, and install it only after every server
+  replica runs this version. See
+  [Secrets in a build step](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#secrets-in-a-build-step)
+  (git-bug 3cd6b6d).
+- **An Environment's approvers can name a group of people.** Org admins keep groups under
+  **Settings › Groups**; one member's approval counts for the group, and **Required approvals**
+  counts different people. A group gives nobody a role: a member still needs Write on the Project.
+  An empty group holds the gate; it never opens it to everyone. Taking someone out of a group, or
+  out of the org, also stops the approvals they gave from counting for Steps that have not started.
+  The Environment's page now shows everyone who can approve, and how they count, before you save. See
+  [Groups](https://thulasi-ram.github.io/scarab-ci/usage/groups/) (git-bug 7637936).
+  - Create groups after every server replica runs this version. Until then, and after a rollback,
+    an older replica does not check at a launch or a wait timer's release that the approver is
+    still in the group, does not take a person who leaves the org out of a group, and refuses to
+    save an Environment that names one. Look through the groups once the rollout is done.
+  - After a rollback, gates that need a group hold until an admin lists people.
+- **A GitHub or Forgejo team can be an approver too.** Find it on the Environment's page and add it.
+  The forge decides who is in the team: each approval asks it, unless Scarab read the team less than a
+  minute ago. While the forge does not answer, nobody can approve through the team, and the refusal
+  says why; people and Scarab groups on the list still can. A deploy that was approved starts as long
+  as Scarab read the team in the last hour. Teams need sign-in through that forge. On GitHub the App
+  needs the Organization permission **Members: read**. On Forgejo the connection's token needs the
+  scope `read:organization`, and its owner must be a site admin, an owner of the organization or a
+  member of the team. See
+  [Forge teams](https://thulasi-ram.github.io/scarab-ci/usage/groups/#forge-teams) (git-bug 7637936).
+- **A library can list the permissions it asks for, cloud identities among them.** `permissions:` in a
+  library file names its secrets, the build sandbox, the registry credential, the forge credentials
+  and its cloud identities, each with a reason. The review page shows the list, marks what is new or
+  changed on an upgrade, and gives all of it with one passkey. An org admin chooses the cloud identity
+  for each entry there or on the library's page; no Pipeline mentions it. So a build library can push
+  to ECR with a role of its own, looked up per Project and Environment. A Run that lacks a required
+  entry is refused when it is created, with the reason and who can fix it. See
+  [Permissions](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#permissions)
+  (git-bug a970d55).
+  - **Install a library with a `permissions:` list only once every server runs this version.** An
+    older server refuses each Pipeline that invokes one, and a step of it that an older server
+    launches fails at once.
+  - Take an identity choice back only when every server runs this version, or cancel the Runs that
+    hold it: an older server goes on renewing the identity of a step that runs.
+  - Before a rollback, put each library with a list back to an earlier version, then run
+    `0157_revert.sql`, which drops the identity choices. Grants given by an install stay.
+  - Scarab's own clone and build libraries have no list yet and work as before.
 
 ### Enhancement
 
@@ -195,6 +340,14 @@ upgrade:
   200), the server's log has its reason, cut to 300 characters. The reason is left out when the
   cloud had already answered the plugin with success, or when the text holds something that looks
   like a key.
+- A plugin installation this server cannot read, because a newer Scarab stored it, no longer empties
+  its org's plugin list or stops the plugin runtime for every org. It is listed as `unreadable` with
+  the version it needs or the parse error, and an org admin can kill or uninstall it. Nothing acts
+  for it: its Steps get no credential and their launch is tried again, and its gates keep waiting.
+  The plugin runtime leaves its Deployment, token and storage as they are. In
+  `GET /v1/orgs/{org}/plugins` such an installation has `manifest: null` and the reason in
+  `unreadable`. This holds for a rollback to 0.26.0 or later; 0.25.0 and older still stop. See
+  [A plugin the server cannot read](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-plugin-the-server-cannot-read).
 - A Step whose inputs hold more than 200,000 distinct files no longer makes the Data Depot walk
   them again for each file it fetches. The limit is now 2,097,152.
 - The credential refresher reads the spec of a running Step without cloud identities once per
@@ -202,6 +355,11 @@ upgrade:
 
 ### Bug Fixes
 
+- The page of a person who holds no role in the org (Settings › Members, **Manage**) said only that
+  they hold none. It now has **Grant role**.
+- An org typed in another case (`ACME` for `acme`) in `/v1/orgs/{org}/bindings`,
+  `/v1/orgs/{org}/members/{id}` or `/v1/repos/{org}/{repo}/bindings/import` now means the org Scarab
+  knows. A server admin who typed it so wrote the role to a second org that nobody could see.
 - A Step whose need's workspace snapshot was deleted mid-Run (by retention) no longer starts
   with an empty `/workspace`. It fails before launch as missing inputs. A Rerun or Retry of that
   Step now also runs the Step that made the deleted workspace again, and the rerun preview lists
@@ -5442,7 +5600,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.3...v0.24.0
 [0.23.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.2...v0.23.3

@@ -138,8 +138,9 @@ the ref and commit already installed shows nothing to do, and the API refuses th
 ([below](#trusting-a-library-with-forge-credentials)), so a new commit from a trusted source gets
 the same grants as the installed one. When the org trusts the source with forge credentials, the
 registry credential or the build sandbox, the review page lists them under **Trust**, one box
-each, and **Upgrade** stays off until you tick every box. The fetch answer names them in
-`carried_grants`, and the install must name the same grants in `carry_grants`:
+each, and **Upgrade** stays off until you tick every box. A grant on the library's `permissions:`
+list needs a tick only when it is new or changed ([Permissions](#permissions)). The fetch answer
+names them in `carried_grants`, and the install must name the same grants in `carry_grants`:
 
 ```sh
 curl -X POST "$SCARAB/v1/orgs/acme/library-installations" \
@@ -149,13 +150,184 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-installations" \
 
 Leaving one out, or naming one the source does not hold, fails with a 400 that names the grants
 the source holds. Trust given between your fetch and your install fails the same way: fetch again
-to see it. The same rule applies to a first install from a trusted source, so removing a library
+to see it. An upgrade that asks for more than the installed version also needs `accept`
+([below](#upgrading-to-a-version-that-asks-for-more)). The same rule applies to a first install from a trusted source, so removing a library
 and installing a new commit does not skip it. With step-up on, the confirmation your passkey
 signs and the org's security log name the grants carried.
 
 A Run keeps the version it was created with. Its inlined Steps record the version's hash in
 `origin`, and a Rerun or Retry uses the stored Steps, so upgrading changes only Runs created after
 it.
+
+## Permissions
+
+A library's steps can be given five things: the build sandbox, a registry credential, a forge
+credential, secrets and cloud identities. A library can list the ones it asks for, with a reason
+for each, and an org admin gives them on the review page, with the passkey the install asks for:
+
+```yaml
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: registry, reason: Pushes the image, optional: true }
+  secrets:
+    - { name: npm_token, reason: Installs private packages }
+  registry_credential: { reason: Pushes the image, optional: true }
+interface:
+  inputs:
+    - { name: push, type: boolean, required: false, default: false }
+steps:
+  - id: packages
+    image: node:22
+    secrets: [npm_token]
+    command: [sh, -c, "npm ci"]
+  - id: push
+    needs: [packages]
+    image: ghcr.io/acme/push:2.1.0
+    registry_auth: ${{ inputs.push }}
+    identities: [{ name: registry, if: "${{ inputs.push }}" }]
+    command: [/push.sh]
+```
+
+`build_sandbox` and `forge_credentials` are written like `registry_credential`. A `reason` is
+required, up to 200 characters. A cloud identity, the registry credential and the forge credentials
+may be `optional: true`; a secret and the build sandbox may not.
+
+The review page and the library's own page show the list, with the steps that use each entry. A
+library with no `permissions:` works as before: the pages show what its steps use, and its grants
+are given one by one ([forge credentials](#trusting-a-library-with-forge-credentials),
+[build sandbox](#trusting-a-library-for-the-build-sandbox),
+[registry credential](#trusting-a-library-with-the-registry-credential)).
+
+:::caution[Upgrade every server first]
+Install a library with a `permissions:` list only once every server runs 0.26.0. An older server
+refuses a Pipeline that invokes one, and a step of it that an older server launches fails at once.
+Before you roll the servers back, put each of these libraries back to a version with no list. Take an
+identity choice back only when every server runs 0.26.0, or cancel the Runs that hold it: an older
+server goes on renewing the identity of a step that runs.
+:::
+
+### What an install gives
+
+- **Secrets** are allowed by the install. They are looked up when the step starts, as for any step
+  with `secrets:`.
+- **The build sandbox, the registry credential and the forge credentials** are given to the
+  library's source, as the trust below is. Installing gives the required ones. An optional one has a
+  box you can leave off.
+- **Cloud identities** are chosen from the org's identities, one for each entry, or **None**. Runs
+  that need a required one are refused until someone chooses.
+
+Grants and choices are kept for the source, without its commit. Every library installed from the
+same file gets them, and a library that is removed and installed again still has them. An upgrade to
+a file in another repository starts with none.
+
+On the library's page an admin can later **Allow** or **Stop** a grant, and **Choose**, **Change** or
+**Clear** an identity. Allowing and choosing ask for a passkey; stopping and clearing do not.
+
+### Upgrading to a version that asks for more
+
+The review page marks the entries that are new, changed or gone since the installed version. Tick
+each new or changed one the version would get before you can upgrade. An entry has changed when:
+
+- another step uses it, or it became required;
+- a step that uses it now builds a Dockerfile, or runs another image;
+- a step that uses it reads a value from outside in a `SCARAB_*` variable it did not have, or another
+  value in one it had;
+- a step that asked for it only when an input is `true` always asks for it, or reads another input;
+- a step that read the secret as a file has it in an environment variable too.
+
+A required grant that you stopped since needs a tick too: the upgrade gives it back.
+
+This holds for a library with no list too.
+
+With the API, the install names these entries in `accept`, the grants it adds in `allow`, an
+identity or `null` for every entry of `cloud_identities`, and in `shown_cloud_identities` the
+identities the fetch showed as chosen:
+
+```sh
+curl -X POST "$SCARAB/v1/orgs/acme/library-installations" \
+  -d '{"name": "scarab-ci::image::build", "content_hash": "9b2a…", "replaces": "5d1e…",
+       "carry_grants": ["build_sandbox"],
+       "allow": ["registry_credential"],
+       "cloud_identities": {"registry": "ecr-push"},
+       "shown_cloud_identities": {},
+       "accept": ["registry_credential", "cloud_identity:registry", "secret:npm_token"]}'
+```
+
+The fetch answer has the entries under `permissions.entries`: `key` is the name `accept` takes, and
+`change` is `new` or `changed`. An install that leaves one out is refused with a 400 that names it.
+A first install needs `accept` only when the file has a `permissions:` list. When someone chose,
+changed or cleared an identity after your fetch, the install is refused with a 409 that names the
+entry: fetch again.
+
+After an upgrade, the library's page offers to yank the version it replaced. Reruns of older Runs
+still use that version, with the permissions the source holds now.
+
+### Cloud identities of a library
+
+The entry `registry` is a name the library author picked. The org chooses which of its
+[cloud identities](/scarab-ci/usage/cloud-identities/) it stands for:
+
+```sh
+curl -X PUT "$SCARAB/v1/orgs/acme/library-cloud-identities" \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $SCARAB_TOKEN" \
+  -d '{"source": "github.com/scarab-ci/image//build.yaml", "request": "registry", "identity": "ecr-push"}'
+```
+
+`DELETE …/library-cloud-identities?source=<source>&request=registry` clears it.
+
+The choice is a name, looked up for each Run as a secret's is: Environment and Project, then
+Environment, Project and org. So `web` and `api` can each define their own `ecr-push`, with a role
+that pushes to one repository, and neither Pipeline mentions it.
+
+A choice does not keep the identity to the library. Any Pipeline in a Project `ecr-push` is defined
+for can list it on a step of its own. Define it for the Projects or the Environment that need it, not
+for the org, and add a Policy such as
+[the one for `ecr-push`](/scarab-ci/usage/pushing-to-ecr/#a-cloud-identity-instead-of-the-profile).
+
+A Run keeps the identity it was created with. When the choice is changed or cleared after that, a
+step that requires it is refused at launch, and one that does not runs without it. A Retry or Rerun
+never takes the new choice: start a new Run.
+
+### When something is missing
+
+Scarab decides this when it creates the Run, for the steps that will run:
+
+| Missing | Required | Optional |
+|---|---|---|
+| no cloud identity chosen, or the chosen one is not defined for this Project | the Run is refused | the step runs without it, and the Run page says so |
+| the registry credential or the forge credentials not given to the source | the Run is refused | the step runs without it, and the Run page says so |
+| the build sandbox not given to the source | the Run is refused | cannot be optional |
+
+The refusal names the step, the library and the entry, and says that an org admin can fix it on the
+library's page. A fork pull request's Run is still created. As for any step, it gets no secret and no
+identity.
+
+### For library authors
+
+- The list and the steps must match. A step that uses something the list does not have fails the
+  library's check, and so does an entry no step uses.
+- In a library, `identities:` on a step names entries of the list. `if` takes one of the library's
+  `boolean` inputs, written `"${{ inputs.<name> }}"`. When it is `false`, the step does not ask for
+  the identity, so no approval gate comes from it. An input not known when the Run is created counts
+  as `true`.
+- Scarab sets `SCARAB_LIBRARY_IDENTITY_<ENTRY>` to the chosen identity's name: here
+  `SCARAB_LIBRARY_IDENTITY_REGISTRY=ecr-push`. The token file and settings are under that name
+  ([What a step gets](/scarab-ci/usage/cloud-identities/#what-a-step-gets)). When the variable is not
+  set, the step has no identity for the entry.
+- A step with an identity writes out its image and command in full, reads values from outside only
+  through `SCARAB_*` variables, and has no `cache:` and no `services:`. A `string` input it reads
+  needs a `validate:` rule, or the library is refused.
+- A step with `security.sandbox` may use an identity, but not beside `registry_auth`, and it fails
+  when BuildKit's process sandbox is off. A Dockerfile's author can use such an identity.
+- List `forge_credentials` for a step with `forge_token`. A step with `registry_auth` may list it too,
+  to push to the forge's own registry; there it must be optional.
+- A library that invokes another does not repeat the other's list. Each is reviewed when it is
+  installed.
+- An org chooses identities only for installed libraries. In a library file of the repository
+  (`invoke: file:`), an optional identity is left out and a required one refuses the Run.
 
 ## Remove
 
@@ -338,9 +510,11 @@ the old name.
 
 A step with `forge_token` receives a forge credential ([Pipeline syntax](/scarab-ci/usage/pipeline-syntax/#forge-credentials-forge_token)).
 On a Forgejo or GitHub token connection that credential is one long-lived token, so only a step
-from a library installed from a source your org trusts receives it. No source is trusted by
-default, Scarab's clone library included. An org admin trusts a source on the library's page under
-Settings › Libraries (**Trust source**), or with the API:
+from a library installed from a source your org trusts receives it. A step that also sets
+`security.sandbox` receives one only with BuildKit's process sandbox on, as for
+[secrets](#secrets-in-a-build-step). No source is trusted by default, Scarab's clone library
+included. An org admin trusts a source on the library's page under
+Settings › Libraries (**Permissions › Allow**), or with the API:
 
 ```sh
 curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
@@ -376,7 +550,7 @@ seccomp and AppArmor unconfined, which rootless BuildKit needs. Only a step from
 from a source your org trusts for the build sandbox gets it. A step written in a Pipeline file, or
 reached through `invoke: file:`, never does, and a library that a trusted library invokes needs its
 own trust. No source is trusted by default, Scarab's build library included. An org admin trusts
-a source on the library's page under Settings › Libraries (**Build sandbox › Trust source**), or
+a source on the library's page under Settings › Libraries (**Permissions › Allow**), or
 with the API:
 
 ```sh
@@ -392,6 +566,63 @@ again each time the step launches, so removing it
 (`DELETE …/library-trust?source=<source>&grant=build_sandbox`) stops retries and reruns too. A
 `DELETE` that names no `grant` removes every grant of the source. Trusting needs a step-up;
 removing trust does not.
+
+### Secrets in a build step
+
+For library authors. A step with `security.sandbox` may list `secrets:`, so your own build library
+can pass a private package token to a Dockerfile. Scarab's build library lists none. The step reads
+each secret as a file: `env: true` does not compile there, and neither does `registry_auth` beside
+`secrets:`. In a copy of `build.yaml`, name the secrets on the `build` step:
+
+```yaml
+requires:
+  scarab: ">=0.26.0"
+# …
+  - id: build
+    security: { sandbox: rootless-buildkit }
+    secrets: [NPM_TOKEN]
+```
+
+and in its script, before BuildKit starts, hand the file to BuildKit:
+
+```sh
+file=${SCARAB_SECRETS:-/scarab/secrets}/NPM_TOKEN
+[ ! -f "$file" ] || set -- "$@" --secret "id=npm_token,src=$file"
+```
+
+A Dockerfile then reads it with `RUN --mount=type=secret,id=npm_token`, at `/run/secrets/npm_token`.
+
+If the library also offers the S3 layer cache, a fork's build must not import it. Change the line that
+adds `--import-cache` so that it applies only when the build is not a fork's, as the
+`--export-cache` line below it does:
+
+```sh
+[ "$fork" = true ] || set -- "$@" --import-cache "$s3"
+[ "$fork" = true ] || set -- "$@" --export-cache "$s3,mode=max"
+```
+
+In `build.yaml`, `fork` is `true` unless `SCARAB_FORK_PR` is `false`.
+
+- The Pipeline that invokes the library must name an `environment:`, as for any step with
+  `secrets:`. A fork pull request's build runs with no secret, so the file is not there.
+- BuildKit's process sandbox must be on, which is the default. With
+  `scarab.build.processSandbox: "off"`, a build step that is given a secret fails before its Pod is
+  created and is not retried: a `RUN` would share a process namespace with buildkitd, which can read
+  every secret of the step.
+- Scarab makes the Pod for the process sandbox but cannot see how the library starts BuildKit. One
+  that keeps `--oci-worker-no-process-sandbox` runs without it, and the Run page says the library
+  did not confirm it.
+- A Dockerfile can copy a secret it mounts into a layer, or send it elsewhere. Whoever can edit the
+  Dockerfile can read the secrets the library passes to it.
+- BuildKit leaves a secret's value out of its cache key, so a new value does not rerun a cached
+  `RUN`. A build without the secret also reuses that `RUN`'s cached layer, with every file it
+  wrote: private packages, or a generated `.npmrc`. A fork pull request that keeps the Dockerfile up
+  to that `RUN` and adds a line after it could read them. So a library that passes secrets does not
+  import its layer cache in a fork's build, as above, and whoever can read the cache bucket can read
+  those layers.
+- The build sandbox trust covers these secrets; there is no separate grant. An upgrade that adds
+  `secrets:` to a step shows them as new on the review page, and needs a tick for each
+  ([Permissions](#permissions)).
 
 ## Trusting a library with the registry credential
 
@@ -420,13 +651,14 @@ credential: it needs no trust, the Run page shows no notice, and a placement pro
 expression, an input that is not a `boolean`, and this form in a step written in the Pipeline file.
 
 Scarab refuses a Run with a step written in the Pipeline file, or reached through `invoke: file:`,
-that sets `registry_auth: true`: it would never receive the credential. A step from an installed
-library that may not have the credential is not refused: it runs without one, the Run page says
-why, and a push from it fails at the registry. The build library's push step asks for the
+that sets `registry_auth: true`: it would never receive the credential. It also refuses a Run whose
+installed library lists the registry credential as required ([Permissions](#when-something-is-missing))
+when the source does not hold it. A step of a library that lists it as optional, or has no list, runs
+without one, the Run page says why, and a push from it fails at the registry. The build library's push step asks for the
 credential only with `push: true`, so a build with `push: false` needs no registry trust. Each launch checks the trust again: after an admin removes it, a
 retry or rerun runs without the credential. A fork pull request's push step gets no registry
 credential and pushes nothing. Settings › Libraries shows this trust on the library's page under
-**Registry credential**.
+**Permissions**.
 
 ## File inputs
 
@@ -505,7 +737,7 @@ steps:
   library that needs the matrix step is a compile error that names both steps; a caller that
   wants nothing to run puts a `when:` on its invoke.
 - **Guarded steps need `validate:`.** An input that feeds the matrix of a step with the build
-  sandbox, `registry_auth` or `forge_token` counts as a read by that step, so it needs a
+  sandbox, `registry_auth`, `identities` or `forge_token` counts as a read by that step, so it needs a
   `validate:` rule, like any string input such a step reads.
 - **Only in a library.** A Pipeline file's own matrix is a literal list.
 

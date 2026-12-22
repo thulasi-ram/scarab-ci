@@ -5,8 +5,9 @@ pub mod auth;
 /// Cloud identities (ADR-0090): the named cloud roles a Step may ask for.
 pub mod cloud_identities;
 pub mod forge;
-/// An org's Fork Run approval setting (ADR-0086 §9).
-pub mod fork_run_approval;
+/// The groups an Environment's approvers may name: an org's own and its
+/// forge's teams.
+pub mod groups;
 /// Org-installed libraries (ADR-0076): fetch, install, trust, yank.
 pub mod libraries;
 /// ADR-0071: the org-level Environment — its admin and read API.

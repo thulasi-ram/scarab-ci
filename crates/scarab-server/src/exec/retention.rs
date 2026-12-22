@@ -256,20 +256,15 @@ pub async fn sweep_orphaned_connection_secrets(
         .list_scoped(&scope)
         .await
         .map_err(|e| e.to_string())?;
-    let mut bound = std::collections::HashSet::new();
-    for installation in plugins
-        .all_installations()
+    // Whatever the installation: the credentials of one this server cannot
+    // read are bound too.
+    let bound: std::collections::HashSet<String> = plugins
+        .bound_credentials(None)
         .await
         .map_err(|e| e.to_string())?
-    {
-        for connection in plugins
-            .connections(&installation.id)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            bound.insert(connection.credential_ref);
-        }
-    }
+        .into_iter()
+        .map(|b| b.credential_ref)
+        .collect();
     let orphans: std::collections::HashSet<String> = keys
         .into_iter()
         .filter(|k| k.starts_with("pc-") && !bound.contains(k))

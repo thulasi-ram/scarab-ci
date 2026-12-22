@@ -71,10 +71,10 @@ pub use inputs::{
 pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StepChange};
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::{
-    ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows,
-    LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedIdentity,
-    MountedRepo, MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
-    PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
+    ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogChunkMeta, LogLease,
+    LogLedgerRows, LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter,
+    MountedIdentity, MountedRepo, MountedValue, MountedValueKind, NewLogRow, NotStoredReason,
+    PendingFinalRead, PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
     LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS,
     MAX_CREDENTIAL_DOCUMENT_LIFETIME_SECS, PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
@@ -1114,6 +1114,11 @@ pub struct StepSpec {
     /// withheld is not here; the Step's withheld list says why.
     #[serde(skip)]
     pub admitted_identities: Vec<AdmittedCloudIdentity>,
+    /// What Run creation decided about the permissions this Step's library
+    /// asks for (ADR 0099). Empty for a Step of no library, of one with no
+    /// `permissions:` list, and for a spec stored before it existed.
+    #[serde(default, skip_serializing_if = "LibraryStep::is_empty")]
+    pub library: LibraryStep,
     /// The token a process in the Step container presents to the
     /// credential server, drawn at LAUNCH when an admitted identity is read
     /// through it ([`StepSpec::served_identities`]) and **never
@@ -1166,6 +1171,13 @@ pub struct StepSpec {
     /// Step written in the Pipeline file; always empty for a Library Step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_file_roots: Vec<FileInputRoot>,
+    /// The Run's org, `None` for a Run of no repository. Not part of the
+    /// stored spec: the store fills it from the Run's row in the read that
+    /// returns the spec ([`StepStore::step_spec`](crate::stores::StepStore::step_spec)).
+    /// The k8s executor marks the Pods of the orgs the operator lets reach
+    /// the cloud's node metadata service.
+    #[serde(skip)]
+    pub org: Option<String>,
     /// The workspace-relative paths this step **publishes** downstream
     /// (ADR-0007), authored as `outputs:`. Empty = the whole workspace (the
     /// implicit default). Unlike [`workspace_inputs`](Self::workspace_inputs)
@@ -1271,6 +1283,45 @@ pub struct StepSpec {
     /// as compiled. `None` for a spec stored before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_failure: Option<scarab_pipeline::AllowFailure>,
+}
+
+/// The permissions of a Step from a library with a `permissions:` list, as
+/// Run creation decided them (ADR 0099).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryStep {
+    /// The entries of the library's `cloud_identities` the Step has an
+    /// identity for. Each launch and refresh checks that the org's choice is
+    /// still that identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<LibraryIdentity>,
+    /// What the Step runs without for the whole Run, each with why: an
+    /// optional entry that was missing, or what a fork's Run is not given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<withheld::Withheld>,
+}
+
+impl LibraryStep {
+    pub fn is_empty(&self) -> bool {
+        self.identities.is_empty() && self.withheld.is_empty()
+    }
+}
+
+/// One entry of a library's `cloud_identities` a Step has an identity for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryIdentity {
+    /// The org that chose it.
+    pub org: String,
+    /// The library's source, without its commit: what the choice is kept
+    /// against.
+    pub source: String,
+    /// The entry's name in the library.
+    pub request: String,
+    /// The identity the org had chosen when the Run was created.
+    pub identity: String,
+    /// The Step runs without it when the choice is taken back; a required
+    /// one refuses the launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 /// A step's secret values for one launch, `(name, value)` in declared order.
@@ -1805,43 +1856,6 @@ pub struct OutboxMessage {
     /// Unique key collapsing duplicate enqueues to a single effect.
     pub idempotency_key: String,
     pub at: Timestamp,
-}
-
-// ---------------------------------------------------------------------------
-// Log index
-// ---------------------------------------------------------------------------
-
-/// The Postgres-side **index** of one persisted log chunk (ADR-0013). Log
-/// *bodies* live only in the object store (chunked + compressed); Postgres keeps
-/// just this offset metadata so the store never bloats with log text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogChunkMeta {
-    /// 0-based position of this row within the step's log stream.
-    pub seq: u64,
-    /// Cumulative *uncompressed* byte offset where this row begins. Marker
-    /// rows take no bytes.
-    pub byte_offset: u64,
-    /// Uncompressed length of this row's body in bytes; 0 for a marker.
-    pub len: u64,
-    /// Object-store key holding the compressed body; `None` for a marker.
-    pub object_key: Option<String>,
-    /// Output, or a marker the server wrote.
-    #[serde(default)]
-    pub kind: LogRowKind,
-    /// Why a `not_stored` marker's log was not stored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<NotStoredReason>,
-    /// SHA-256 of the stored body. `None` for a marker and for rows stored
-    /// before 0.7.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest: Option<Vec<u8>>,
-}
-
-impl LogChunkMeta {
-    /// An output row (it has a body).
-    pub fn is_output(&self) -> bool {
-        self.kind == LogRowKind::Output
-    }
 }
 
 /// A deploy run's durable target: the repo it deploys, the environment it

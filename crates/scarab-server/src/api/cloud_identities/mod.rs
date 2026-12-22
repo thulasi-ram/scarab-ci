@@ -646,6 +646,11 @@ pub struct CloudIdentityTrustDto {
     /// that takes certificates (an AWS Roles Anywhere trust anchor) is
     /// given, through the plugin that serves it.
     pub ca_bundle_pem: String,
+    /// Whether this install's placement config gives every Step a
+    /// ServiceAccount. A Step that asks for a cloud identity does not get
+    /// it, and so loses that ServiceAccount's cloud role. Which one it is
+    /// is on the Run page only.
+    pub steps_lose_service_account: bool,
 }
 
 /// **This install's cloud identity trust material**: the token issuer, the
@@ -675,5 +680,9 @@ pub(crate) async fn cloud_identity_trust(
         issuer: trust.issuer,
         jwks: trust.jwks,
         ca_bundle_pem: trust.ca_bundle_pem,
+        steps_lose_service_account: st
+            .placement
+            .as_deref()
+            .is_some_and(|p| p.sets_shared_service_account()),
     }))
 }

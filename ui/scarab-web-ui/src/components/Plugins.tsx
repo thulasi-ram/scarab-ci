@@ -116,6 +116,7 @@ export default function Plugins(props: { org: string }) {
                           </td>
                           <td class="keep">
                             <Chips chips={pluginChips(p)} />
+                            <Show when={p.unreadable}>{(u) => <div class="plg-warn">{u().reason}</div>}</Show>
                           </td>
                           <td title={absTime(p.approved_at)}>
                             <span class="mono">{p.approved_by}</span>{" "}
@@ -453,6 +454,14 @@ function ManifestReviewView(props: { fetched: FetchedPluginManifest }) {
             {manifestImageFact(props.fetched.manifest).text}
           </Show>
         </dd>
+        <Show when={r().minimumScarabVersion}>
+          {(version) => (
+            <>
+              <dt>Minimum Scarab</dt>
+              <dd class="m">{version()}</dd>
+            </>
+          )}
+        </Show>
         <dt>Capabilities</dt>
         <dd>
           <Show when={r().capabilities.length > 0} fallback={<span class="subtle">none</span>}>

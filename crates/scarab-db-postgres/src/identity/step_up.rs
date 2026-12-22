@@ -118,6 +118,8 @@ impl PostgresDb {
             scarab_identity::Scope::Project { org, name } => (org.as_str(), name.as_str()),
         };
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        // It takes turns with the changes people make to the Org's roles.
+        super::lock_org_roles(&mut tx, org).await?;
         insert_security_event(&mut *tx, event)
             .await
             .map_err(identity_err)?;
@@ -1329,5 +1331,31 @@ impl OrgSecurityEventLog for PostgresDb {
         .await
         .map_err(identity_err)?;
         Ok(rows.iter().map(event_from_row).collect())
+    }
+
+    async fn last_left(
+        &self,
+        org: &str,
+        principals: &[String],
+    ) -> Result<std::collections::HashMap<String, i64>, IdentityError> {
+        if principals.is_empty() {
+            return Ok(Default::default());
+        }
+        // Few rows per person, found by `org_security_events_subject_idx`.
+        let rows = sqlx::query(
+            "SELECT subject, max(at) AS at FROM org_security_events
+             WHERE subject = ANY($1) AND org = $2 AND starts_with(kind, $3)
+             GROUP BY subject",
+        )
+        .bind(principals)
+        .bind(org)
+        .bind(scarab_identity::security_event_kind::LEFT_ORG_PREFIX)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("subject"), r.get("at")))
+            .collect())
     }
 }

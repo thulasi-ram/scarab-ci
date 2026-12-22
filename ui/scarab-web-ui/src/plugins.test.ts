@@ -284,6 +284,15 @@ describe("badges", () => {
     expect(runtimeBadge("stopped").tone).toBe("muted");
     expect(runtimeBadge("hibernating")).toMatchObject({ label: "hibernating", tone: "muted" });
   });
+
+  // Kills: an installation the server cannot read listed as running.
+  it("says unreadable in place of the runtime status, beside killed", () => {
+    const unreadable = { reason: "plugin `aws` needs Scarab 0.27.0 or later; this server is 0.26.0" };
+    const labels = (state: string) =>
+      pluginChips({ state, runtime_status: "running", unreadable }).map((c) => c.label);
+    expect(labels("enabled")).toEqual(["unreadable"]);
+    expect(labels("killed")).toEqual(["killed", "unreadable"]);
+  });
 });
 
 describe("shortDigest", () => {

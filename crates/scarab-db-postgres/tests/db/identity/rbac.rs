@@ -3,9 +3,12 @@
 //! revoke is a tombstone imports cannot resurrect, and role resolution
 //! applies Org→Project inheritance. Skips without `SCARAB_TEST_DATABASE_URL`.
 
-use crate::common::fresh_db;
+use crate::common::{blocked_count, fresh_db};
 use scarab_db_postgres::PostgresDb;
-use scarab_identity::{Binding, BindingOrigin, RbacStore, Role, Scope};
+use scarab_identity::{
+    Binding, BindingOrigin, RbacStore, Role, RoleChange, RoleChangeOutcome, RoleChanger, Scope,
+};
+use scarab_testkit::SeedRoles;
 
 fn project(org: &str, name: &str) -> Scope {
     Scope::Project {
@@ -169,10 +172,11 @@ async fn import_seeds_prune_only_what_this_provider_seeded_here() {
     // - `native`: a native grant; `tomb`: a native revoke;
     // - `okta-only`: seeded through ANOTHER provider;
     // - `elsewhere`: this provider, but another project.
-    db.grant(
-        &binding("legacy", app.clone(), Role::Member),
-        BindingOrigin::Import,
+    sqlx::query(
+        "INSERT INTO rbac_bindings (subject, org, project, role, origin)
+         VALUES ('legacy', 'acme', 'app', 'member', 'import')",
     )
+    .execute(&tdb.pool)
     .await
     .unwrap();
     db.grant(
@@ -275,5 +279,138 @@ async fn max_role_is_the_highest_live_role_in_any_scope() {
     assert_eq!(db.max_role("amy").await.unwrap(), Some(Role::Member));
     assert_eq!(db.max_role("bob").await.unwrap(), None);
 
+    tdb.cleanup().await;
+}
+
+/// `acme`'s two Owners are revoked at the same moment, by each other and then
+/// by the server's owner: one change goes through, and the other is decided
+/// on what the first one left. A held row lock keeps both waiting; without
+/// the Org's own lock each would have read both Owners by then, and both
+/// would go through.
+#[tokio::test]
+async fn two_owners_revoked_at_once_leave_one() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = std::sync::Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    db.migrate().await.unwrap();
+    for (org, global, refused) in [
+        ("acme", None, RoleChangeOutcome::NotAnAdmin),
+        ("globex", Some(Role::Owner), RoleChangeOutcome::LastOwner),
+    ] {
+        let scope = Scope::Org(org.into());
+        for owner in ["amy", "bob"] {
+            db.grant(
+                &binding(owner, scope.clone(), Role::Owner),
+                BindingOrigin::Native,
+            )
+            .await
+            .unwrap();
+        }
+
+        let mut holder = tdb.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM rbac_bindings WHERE org = $1 FOR UPDATE")
+            .bind(org)
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let revokes: Vec<_> = [("amy", "bob"), ("bob", "amy")]
+            .into_iter()
+            .map(|(by, subject)| {
+                let db = db.clone();
+                let change = RoleChange {
+                    subject: subject.into(),
+                    scope: scope.clone(),
+                    to: None,
+                    by: RoleChanger {
+                        subject: by.into(),
+                        global,
+                        ceiling: None,
+                    },
+                };
+                tokio::spawn(async move { db.change_role(&change).await.unwrap() })
+            })
+            .collect();
+        let mut waiting = 0;
+        for _ in 0..200 {
+            waiting = blocked_count(&tdb.pool, "%").await;
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(waiting, 2, "{org}: both revokes wait on a lock");
+        holder.commit().await.unwrap();
+
+        let mut outcomes = Vec::new();
+        for r in revokes {
+            outcomes.push(r.await.unwrap());
+        }
+        assert!(
+            outcomes.contains(&RoleChangeOutcome::Changed) && outcomes.contains(&refused),
+            "{org}: {outcomes:?}"
+        );
+        assert_eq!(db.bindings(org).await.unwrap().len(), 1);
+    }
+    tdb.cleanup().await;
+}
+
+/// Migration 0093 made a placeholder Principal for a binding that named
+/// nobody. One that is Owner of `acme` does not let its real Owner go: nobody
+/// can sign in as it. Someone imported from the forge can sign in, so they
+/// count before they have.
+#[tokio::test]
+async fn an_owner_nobody_can_sign_in_as_is_not_another_owner() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let acme = Scope::Org("acme".into());
+    let placeholder: String = sqlx::query_scalar(
+        "INSERT INTO principals (handle, created_at, legacy_placeholder)
+         VALUES ('gone', 1, TRUE) RETURNING id",
+    )
+    .fetch_one(&tdb.pool)
+    .await
+    .unwrap();
+    for owner in ["amy", placeholder.as_str()] {
+        db.grant(
+            &binding(owner, acme.clone(), Role::Owner),
+            BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+    }
+    let amy_leaves = RoleChange {
+        subject: "amy".into(),
+        scope: acme.clone(),
+        to: None,
+        by: RoleChanger {
+            subject: "amy".into(),
+            global: None,
+            ceiling: None,
+        },
+    };
+    assert_eq!(
+        db.change_role(&amy_leaves).await.unwrap(),
+        RoleChangeOutcome::LastOwner
+    );
+
+    sqlx::query(
+        "INSERT INTO principal_identities
+             (provider, external_id, principal_id, handle, email_verified, linked_at)
+         VALUES ('github', '7', $1, 'gone', FALSE, 1)",
+    )
+    .bind(&placeholder)
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        db.change_role(&amy_leaves).await.unwrap(),
+        RoleChangeOutcome::Changed
+    );
     tdb.cleanup().await;
 }

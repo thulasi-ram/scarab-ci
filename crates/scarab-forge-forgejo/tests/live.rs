@@ -541,6 +541,101 @@ async fn list_collaborators_reaches_owner_team_member_and_collaborator() {
     }
 }
 
+/// Who is in a team (ADR-0098), read with a token that has the scope
+/// `read:organization` and no other, minted here: the seeded one has every
+/// scope. Someone taken out of the team is gone from the next read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_with_read_organization_alone_reads_a_teams_members() {
+    require_forgejo!();
+    let base = env("SCARAB_TEST_FORGEJO_URL")
+        .trim_end_matches('/')
+        .to_string();
+    let (owner, org) = (
+        env("SCARAB_TEST_FORGEJO_OWNER"),
+        env("SCARAB_TEST_FORGEJO_TEAM_ORG"),
+    );
+    let member = env("SCARAB_TEST_FORGEJO_TEAM_MEMBER");
+    let name = format!("scarab-teams-{}", std::process::id());
+    let client = http();
+    let password = env("SCARAB_TEST_FORGEJO_ADMIN_PASSWORD");
+    let tokens = format!("{base}/api/v1/users/{owner}/tokens");
+    let minted: serde_json::Value = client
+        .post(&tokens)
+        .basic_auth(&owner, Some(&password))
+        .json(&serde_json::json!({ "name": name, "scopes": ["read:organization"] }))
+        .send()
+        .await
+        .expect("POST a token")
+        .json()
+        .await
+        .expect("token JSON");
+    let least = minted["sha1"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no token minted: {minted}"));
+
+    let admin = format!("token {}", env("SCARAB_TEST_FORGEJO_TOKEN"));
+    let call = |method: reqwest::Method, path: String| {
+        client
+            .request(method, format!("{base}/api/v1{path}"))
+            .header("authorization", &admin)
+    };
+    let team: serde_json::Value = call(reqwest::Method::POST, format!("/orgs/{org}/teams"))
+        .json(&serde_json::json!({
+            "name": name, "permission": "read", "units": ["repo.code"],
+        }))
+        .send()
+        .await
+        .expect("POST a team")
+        .json()
+        .await
+        .expect("team JSON");
+    let id = team["id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no team created: {team}"));
+    let in_team = format!("/teams/{id}/members/{member}");
+    let added = call(reqwest::Method::PUT, in_team.clone()).send().await;
+    assert!(added.unwrap().status().is_success());
+
+    let forge = ForgejoForge::new(&base, least);
+    let account = ForgejoForge::new(&base, env("SCARAB_TEST_FORGEJO_TOKEN"))
+        .account(&org)
+        .await
+        .expect("the org's id")
+        .id;
+    let teams = forge.list_teams(&org, account).await;
+    let members = forge.team_members(account, id, 500).await;
+    let removed = call(reqwest::Method::DELETE, in_team).send().await;
+    let after = forge.team_members(account, id, 500).await;
+    // Cleaned up before anything is asserted about the reads.
+    let _ = call(reqwest::Method::DELETE, format!("/teams/{id}"))
+        .send()
+        .await;
+    let _ = client
+        .delete(format!("{tokens}/{name}"))
+        .basic_auth(&owner, Some(&password))
+        .send()
+        .await;
+
+    let listed = teams.expect("the org's teams");
+    assert!(
+        listed
+            .iter()
+            .any(|t| t.id == id && t.path == format!("{org}/{name}")),
+        "{listed:?}"
+    );
+    let members = members.expect("the team's members");
+    let expected = user_id(&member).await;
+    assert_eq!(
+        members
+            .iter()
+            .map(|m| m.external_id.as_str())
+            .collect::<Vec<_>>(),
+        [expected]
+    );
+    assert!(removed.unwrap().status().is_success());
+    assert_eq!(after.expect("the team without its member"), []);
+}
+
 /// A USER-owned repo has no teams; its owner has access by ownership alone and
 /// must still be listed (as admin).
 #[tokio::test(flavor = "multi_thread")]

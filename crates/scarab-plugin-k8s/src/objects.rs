@@ -873,6 +873,7 @@ mod tests {
                 extensions: Vec::new(),
                 ui: Vec::new(),
                 links: Default::default(),
+                minimum_scarab_version: None,
             },
             manifest_sha256: "f".repeat(64),
             source: None,

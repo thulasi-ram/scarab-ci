@@ -46,6 +46,20 @@ describe("runWithheld", () => {
     expect(split.other.map((w) => w.kind)).toEqual(["oidc_token"]);
   });
 
+  // The Pipeline never declared it, so it is not in "less than declared".
+  it("gives the Steps that run without the operator's ServiceAccount a notice of their own", () => {
+    const split = runWithheld({
+      steps: [],
+      withheld: [
+        { kind: "service_account", cause: "cloud_identity", steps: ["deploy"] },
+        { kind: "resources", cause: "overridden", steps: ["deploy"] },
+      ],
+    });
+    expect(split.serviceAccountSteps).toEqual(["deploy"]);
+    expect(split.other.map((w) => w.kind)).toEqual(["resources"]);
+    expect(withheldLabel("service_account")).toBe("ServiceAccount");
+  });
+
   it("builds the secrets entry from the steps when the server sends only secrets_withheld", () => {
     const split = runWithheld({ secrets_withheld: true, steps: [step("build"), step("ship", true)] });
     expect(split.fork).toEqual([{ kind: "secrets", cause: "fork_code", steps: ["ship"] }]);
@@ -106,6 +120,8 @@ describe("wording", () => {
       "changed",
       "form_not_served",
       "environment_replaced",
+      "not_chosen",
+      "permission_removed",
     ];
     for (const cause of causes) {
       const text = withheldEntryText({ kind: "cloud_identity", cause });

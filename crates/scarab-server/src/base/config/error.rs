@@ -256,6 +256,13 @@ pub enum ConfigError {
     InvalidBuildkitProcessSandbox(String),
 
     #[error(
+        "SCARAB_NODE_METADATA is set but invalid (got {0:?}) — want blocked or open: whether \
+         the chart's NetworkPolicy closes the cloud's node metadata service to step Pods \
+         (scarab.nodeMetadata.block)."
+    )]
+    InvalidNodeMetadata(String),
+
+    #[error(
         "SCARAB_DRIVER_STALL_CUTOFF_SECS is set but invalid (got {0:?}) — want 30 to 3600: \
          the seconds a scheduler driver cycle may go without progress before it is cut off. \
          Under 30, one scheduler lease TTL, a working cycle could be cut."

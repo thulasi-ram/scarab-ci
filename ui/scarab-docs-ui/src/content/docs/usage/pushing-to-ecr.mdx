@@ -26,10 +26,11 @@ credential. The setup has four parts:
    registry credential.
 4. A Pipeline that routes `ecr-push` to the library's push step only.
 
-For AWS calls a step's own commands make, a cloud identity will give each step only the role it
-asks for once the AWS plugin exists (see [Cloud identities](/scarab-ci/usage/cloud-identities/)).
-The ECR login below runs in an init container, which a cloud identity never reaches, so it keeps a
-ServiceAccount of its own.
+For AWS calls a step's own commands make, a cloud identity gives each step only the role it asks
+for (see [Cloud identities](/scarab-ci/usage/cloud-identities/)). The ECR login below runs in an
+init container, which a cloud identity never reaches, so it keeps a ServiceAccount of its own. A
+build library that lists a cloud identity needs neither
+([below](#a-cloud-identity-instead-of-the-profile)).
 
 This page uses IAM Roles for Service Accounts (IRSA). EKS Pod Identity is covered at the end of
 part 1. The AWS details (IAM actions, trust policies, the IRSA webhook) are AWS's; we name them so
@@ -56,6 +57,10 @@ with it. Take it off before you go on:
 - a `serviceAccountName` in the chart's `scarab.placement.baseline`, if you set one;
 - an EKS Pod Identity association for that namespace and ServiceAccount
   (`aws eks list-pod-identity-associations --cluster-name <cluster> --namespace <namespace>`).
+
+A step that asks for a [cloud identity](/scarab-ci/usage/cloud-identities/#the-serviceaccount-a-step-does-not-get)
+does not get the baseline's ServiceAccount, and its launch is refused while the `default`
+ServiceAccount has an IAM role.
 
 The chart's own `serviceAccount.annotations` (the server's role for its S3 bucket) are on the
 server's ServiceAccount. Step Pods use it only if a baseline or profile names it.
@@ -447,6 +452,55 @@ rules:
 
 A step's `k8s_overlay` cannot set `serviceAccountName`, so it cannot reach `scarab-ecr-push`
 around the marker and the Policy.
+
+## A cloud identity instead of the profile
+
+A library can list a [cloud identity](/scarab-ci/usage/cloud-identities/) among its permissions,
+and an org admin chooses which one it gets
+([Permissions](/scarab-ci/usage/libraries/#permissions)). The push step then holds a push role that
+Scarab gives to that step alone, with no ServiceAccount and no placement profile. It needs Scarab
+0.26.0 on every server, the [AWS plugin](/scarab-ci/usage/cloud-identities/#aws), and a version of
+the build library whose permissions list asks for a cloud identity `registry`. The review page
+shows whether the version you fetched does. A version that does not list one needs the profile
+above.
+
+Move one Project at a time. A step with a cloud identity may not name a profile that sets a
+ServiceAccount: Scarab refuses such a Run. So the identity and the Pipeline change together, in each
+Project:
+
+1. Upgrade the library, and choose `ecr-push` for `registry`. No identity of that name is defined
+   yet, so every Project goes on pushing with the profile, and the Run page says that the step runs
+   without the identity. This holds because the library lists the entry as optional.
+2. In one Project, take `placement_profiles: { push: [ecr-push] }` out of the Pipelines, and create
+   the cloud identity `ecr-push` for that Project, with the same IAM policy as in part 1. Between the
+   two, pushes from that Project fail or are refused, so do both when nothing is being released.
+3. Do the same in the next Project.
+
+To keep the profile everywhere, choose **None** for `registry`.
+
+Choosing `ecr-push` for the library does not keep it from others: any Pipeline in the Projects it
+is defined for can list it on a step of its own. This Policy leaves it to the build library:
+
+```yaml
+kind: policy
+name: ecr-push-identity
+checkpoint: run.create
+mode: enforce
+rules:
+  - when: >-
+      steps.exists(s, has(s.identities) && 'ecr-push' in s.identities
+      && !(s.origin.exists(o, o.kind == 'library')
+      && s.origin.all(o, o.kind != 'library' || (has(o.source)
+      && o.source.matches('^(?i:github\\.com/scarab-ci/image)//build\\.yaml@')))))
+    effect: deny
+    message: "Only the build library's steps may use the ecr-push identity."
+```
+
+The rule matches the host, owner and repository ignoring ASCII case, as Scarab does when it looks
+up what the org gave a library. Every library a step came through must be the build library, so a
+step of another library that the build library invokes is refused. A library of your own that invokes
+the build library is refused too: add its source to the pattern, and the rule then also admits that
+library's own steps.
 
 ## Hardening the push role
 

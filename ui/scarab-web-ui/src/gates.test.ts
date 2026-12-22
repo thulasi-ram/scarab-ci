@@ -459,6 +459,9 @@ describe("Environment approval gates", () => {
       "approval recorded · the gate releases at t99, when the wait timer runs out",
     );
     expect(approvalNote({ released: false, approvals: ["a"] }, at)).toBe("1 approval recorded · awaiting more");
+    // A forge team that could not be read: the server's sentence, as sent.
+    const note = "The approval is recorded. GitHub did not answer, so Scarab cannot check who is in `acme/platform`.";
+    expect(approvalNote({ released: false, approvals: ["a"], note }, at)).toBe(note);
   });
 });
 

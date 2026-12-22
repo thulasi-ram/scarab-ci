@@ -6,11 +6,14 @@
 // their org role with Change role (a grant replaces the role) and Revoke,
 // which asks for the handle to be typed, and their repository roles,
 // read-only: each is changed on that repository's Settings › Access, next to
-// the forge re-sync that seeds them.
+// the forge re-sync that seeds them. Someone with no role gets the same page,
+// with Grant role. The roles offered go up to the viewer's own; a role above
+// it is shown and cannot be changed here.
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
 import { getMember, grantRole, revokeRole } from "../api/client";
-import { memberRepoRoles, memberRows, ORG_ROLES, repoAccessHref, type MemberRow } from "../identities";
+import { grantableRoles, memberRepoRoles, memberRows, repoAccessHref, type MemberRow } from "../identities";
+import { me } from "../session";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { Section } from "./LibraryManage";
@@ -53,7 +56,17 @@ function Manage(props: { org: string; id: string }) {
       }
     );
   };
-  const holdsRole = () => bindings().length > 0;
+  // The viewer's own roles in the org, which cap the ones they may give.
+  const [own, { refetch: refetchOwn }] = createResource(
+    () => me()?.id,
+    (id) => getMember(props.org, id),
+  );
+  const ownKnown = () => own.state === "ready" || own.state === "refreshing";
+  const grantable = () =>
+    grantableRoles([
+      ...(me()?.roles ?? []),
+      ...(own()?.bindings ?? []).filter((b) => !b.project).map((b) => b.role),
+    ]);
 
   return (
     <>
@@ -77,8 +90,15 @@ function Manage(props: { org: string; id: string }) {
           </>
         }
       />
-      <Show when={!member.error} fallback={<p class="error">Could not load this member.</p>}>
-        <Show when={!member.loading || member()} fallback={<p class="empty">loading…</p>}>
+      <Show
+        when={!member.error && !own.error}
+        fallback={
+          <p class="error">
+            {member.error ? "Could not load this member." : "Could not load your own roles in this org."}
+          </p>
+        }
+      >
+        <Show when={(!member.loading || member()) && ownKnown()} fallback={<p class="empty">loading…</p>}>
           <Show
             when={row()}
             fallback={
@@ -88,22 +108,13 @@ function Manage(props: { org: string; id: string }) {
             }
           >
             {(r) => (
-              <Show
-                when={holdsRole()}
-                fallback={
-                  <p class="empty">
-                    <b class="mono">{r().handle}</b> holds no role in {props.org}.{" "}
-                    <A href={back()}>All members</A>
-                  </p>
-                }
-              >
-                <Member
-                  org={props.org}
-                  row={r()}
-                  repos={memberRepoRoles(bindings(), props.id)}
-                  onChanged={() => refetch()}
-                />
-              </Show>
+              <Member
+                org={props.org}
+                row={r()}
+                repos={memberRepoRoles(bindings(), props.id)}
+                grantable={grantable()}
+                onChanged={() => Promise.all([refetch(), refetchOwn()])}
+              />
             )}
           </Show>
         </Show>
@@ -116,6 +127,8 @@ function Member(props: {
   org: string;
   row: MemberRow;
   repos: ReturnType<typeof memberRepoRoles>;
+  /** The roles the viewer may grant, change and revoke. */
+  grantable: string[];
   /** After a grant or revoke: reads the member again. */
   onChanged: () => unknown;
 }) {
@@ -139,6 +152,8 @@ function Member(props: {
     }
   });
   const busy = granting.busy;
+  // Their role is above the viewer's own.
+  const outranked = () => !!r().orgRole && !props.grantable.includes(r().orgRole!);
 
   return (
     <>
@@ -162,9 +177,12 @@ function Member(props: {
       <Section
         title="Org role"
         foot={
-          <>
+          <Show
+            when={!outranked()}
+            fallback={<span class="subtle">Only an {r().orgRole} can change or revoke this role.</span>}
+          >
             <Select aria-label="Org role" value={role()} onValue={setRole}>
-              <For each={ORG_ROLES}>{(x) => <option value={x}>{x}</option>}</For>
+              <For each={props.grantable}>{(x) => <option value={x}>{x}</option>}</For>
             </Select>
             <BusyButton
               class="btn btn-primary btn-sm"
@@ -180,7 +198,7 @@ function Member(props: {
                 Revoke
               </button>
             </Show>
-          </>
+          </Show>
         }
       >
         <dl class="kv">

@@ -442,11 +442,12 @@ async fn pipeline_input(
     // the policy test supplying no values of its own. So is each plugin
     // gate connection taken from an input (ADR 0097 §9).
     let params = scarab_pipeline::params::default_params(&ir.interface);
+    // And whether a library Step asks for a cloud identity (ADR 0099 §1).
     let ir = crate::launch::connections::connections_ir(
         crate::launch::admission::registry_auth_ir(&ir, Some(&params), st.placement.as_deref()).0,
         Some(&params),
-    )
-    .into_owned();
+    );
+    let ir = crate::launch::library_permissions::identity_if_ir(ir, Some(&params)).into_owned();
 
     let refused = |why: String| {
         ApiError::BadRequest(format!(
@@ -493,6 +494,28 @@ async fn pipeline_input(
         scarab_forge::TriggerKind::Comment | scarab_forge::TriggerKind::Upstream => {
             scarab_pipeline::GuardedOff::none()
         }
+    };
+    // What each library Step gets of its library's permissions, as Run
+    // creation decides it. Its refusal is answered as a deny, like the
+    // library and credential refusals below, for the Run as it was asked for.
+    let decided = match crate::launch::library_permissions::decide(
+        st.forge.as_deref(),
+        st.admission_ports(),
+        &event,
+        &repo,
+        std::borrow::Cow::Borrowed(&ir),
+        &gov,
+        &guarded_off,
+    )
+    .await
+    {
+        Ok(decided) => decided.map(|d| d.ir.into_owned()),
+        Err(crate::launch::origin::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
+        Err(e) => return Err(ApiError::Db(DbError::Other(e.to_string()))),
+    };
+    let (ir, library_refusal) = match decided {
+        Ok(ir) => (ir, None),
+        Err(refusal) => (ir, Some(refusal)),
     };
     // As admission does: the gate the Environment adds is part of the Run
     // its Policies see (ADR-0078 §2), and missing-gate mode `refuse` refuses.
@@ -573,7 +596,8 @@ async fn pipeline_input(
     // sets it. Images render against the event values and the launch
     // parameters as Run creation renders them: every Run has its inputs'
     // defaults, the policy test supplying no values of its own (RT-R2-5).
-    let refusal = admitted
+    let refusal = library_refusal
+        .map_or(admitted, Err)
         .and_then(|clone_url| {
             let facts = crate::exec::forge_token::event_facts(
                 &event,

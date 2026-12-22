@@ -30,6 +30,7 @@ use scarab_engine::{
     Scheduler, StepId, StepRun, StepStatus,
 };
 use scarab_forge::{Event, RepoRef};
+use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::SecretScope;
 use scarab_server::{
     router, trigger_run_from_event, AdmissionPorts, AppState, LogService, RedactionLedgerExecutor,
@@ -37,7 +38,8 @@ use scarab_server::{
 };
 use scarab_testkit::{
     environment_id_for, FakeClock, FakeExecutor, FakeForge, FakeSecrets, InMemoryDb,
-    InMemoryEnvironmentGovernance, InMemoryObjectStore,
+    InMemoryEnvironmentGovernance, InMemoryMemberGroups, InMemoryObjectStore,
+    InMemorySecurityEvents,
 };
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
@@ -140,9 +142,15 @@ struct Stack {
     clock: Arc<FakeClock>,
     pg: Arc<PostgresDb>,
     governance: Arc<InMemoryEnvironmentGovernance>,
+    /// The member groups an approver list may name, and the log their
+    /// events go to.
+    groups: Arc<InMemoryMemberGroups>,
+    log: Arc<InMemorySecurityEvents>,
     signer: Option<Arc<CloudIdentitySigner>>,
     backend: Arc<FakeExecutor>,
     logs: Arc<LogService>,
+    /// The operator's placement config Run creation and the Run page read.
+    placement: Option<scarab_executor_k8s::PlacementConfig>,
     _tdb: crate::common::TestDb,
 }
 
@@ -166,8 +174,17 @@ impl Stack {
         let mem = Arc::new(InMemoryDb::new());
         let db: Arc<dyn Db> = mem.clone();
         let clock = Arc::new(FakeClock::new(1_000));
+        let governance = Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
+            "acme",
+            "web",
+            "prod",
+            Default::default(),
+        ));
+        let log = Arc::new(InMemorySecurityEvents::new());
         Some(Self {
             mem,
+            groups: Arc::new(InMemoryMemberGroups::new(governance.clone(), log.clone())),
+            log,
             // The clock that signs the tokens judges their expiry.
             logs: Arc::new(
                 LogService::new(Arc::new(InMemoryObjectStore::new()), db.clone())
@@ -176,20 +193,23 @@ impl Stack {
             db,
             clock,
             pg,
-            governance: Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
-                "acme",
-                "web",
-                "prod",
-                Default::default(),
-            )),
+            governance,
             signer: signed.then(crate::common::cloud_identity::signer),
             backend: Arc::new(FakeExecutor::new()),
+            placement: None,
             _tdb: tdb,
         })
     }
 
     /// The Runs `event` creates from `yaml`.
     async fn trigger(&self, yaml: &str, event: &Event) -> Vec<RunId> {
+        self.try_trigger(yaml, event)
+            .await
+            .expect("admission answers")
+    }
+
+    /// [`trigger`](Self::trigger), or why Run creation failed.
+    async fn try_trigger(&self, yaml: &str, event: &Event) -> Result<Vec<RunId>, String> {
         let forge = FakeForge::new()
             .with_minted_tokens()
             .with_file(".scarab/ci.yaml", yaml)
@@ -198,9 +218,10 @@ impl Stack {
         let mut ports = AdmissionPorts::governance(Some(self.governance.as_ref()));
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = self.signer.as_deref();
+        ports.placement = self.placement.as_ref();
         trigger_run_from_event(&forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
             .await
-            .expect("admission answers")
+            .map_err(|e| e.to_string())
     }
 
     /// The message of the latest refused Run, which must be refused for a
@@ -233,6 +254,7 @@ impl Stack {
             )
             .with_clock(self.clock.clone())
             .with_environment_governance(self.governance.clone())
+            .with_member_groups(self.groups.clone(), self.log.clone())
             .with_cloud_identities(self.pg.clone(), self.signer.clone()),
         )
     }
@@ -248,6 +270,13 @@ impl Stack {
         );
         self.backend.script_outcome(state);
         sched.tick(run).await.unwrap();
+    }
+
+    async fn build_attempts(&self, run: &RunId) -> Vec<scarab_engine::Attempt> {
+        self.db
+            .attempts_of_step(run, &StepId("build".into()))
+            .await
+            .unwrap()
     }
 
     /// `build`'s Step, fenced to its newest Attempt, and its handle.
@@ -311,7 +340,11 @@ impl Stack {
             Arc::new(InMemoryObjectStore::new()),
             self.db.clone(),
         ));
-        let app = router(AppState::new(self.db.clone(), self.clock.clone(), logs));
+        let mut state = AppState::new(self.db.clone(), self.clock.clone(), logs);
+        if let Some(placement) = &self.placement {
+            state = state.with_placement(placement.clone());
+        }
+        let app = router(state);
         let resp = app
             .oneshot(
                 Request::builder()
@@ -387,6 +420,59 @@ async fn run_creation_refuses_an_identity_the_run_cannot_have() {
             .await
             .len(),
         1
+    );
+}
+
+/// git-bug 5eeceea: a Step with `identities:` runs without the ServiceAccount
+/// the operator's placement gives every Step, and the Run page says so from
+/// the Run's creation, before anything is launched, naming it and the layer.
+/// With no ServiceAccount in the placement it says nothing. A profile the
+/// Step names that sets one refuses the Run.
+#[tokio::test]
+async fn the_run_page_names_the_service_account_an_identity_step_does_not_get() {
+    let Some(mut s) = Stack::new(true).await else {
+        return;
+    };
+    let config = |spec: Value| -> scarab_executor_k8s::PlacementConfig {
+        serde_json::from_value(serde_json::json!({
+            "baseline": { "spec": spec },
+            "profiles": [
+                { "name": "tofu", "k8s": { "spec": { "serviceAccountName": "tofu-admin" } } }
+            ]
+        }))
+        .unwrap()
+    };
+    let yaml = pipeline("", "[sccache]");
+    s.placement = Some(config(
+        serde_json::json!({ "serviceAccountName": "ci-base" }),
+    ));
+    let run = s.trigger(&yaml, &push()).await.remove(0);
+    assert!(s.build_attempts(&run).await.is_empty(), "nothing launched");
+    let withheld = s.withheld(&run).await;
+    let [(kind, cause, why)] = withheld.as_slice() else {
+        panic!("one notice: {withheld:?}");
+    };
+    assert_eq!(
+        (kind.as_str(), cause.as_str()),
+        ("service_account", "cloud_identity")
+    );
+    assert!(
+        why.contains("`ci-base`") && why.contains("the placement baseline"),
+        "{why}"
+    );
+
+    s.placement = Some(config(
+        serde_json::json!({ "nodeSelector": { "pool": "ci" } }),
+    ));
+    assert_eq!(s.withheld(&run).await, []);
+
+    let named = yaml.replace(" }\n", ", placement_profiles: [tofu] }\n");
+    let refused = s.try_trigger(&named, &push()).await.expect_err("refused");
+    assert!(
+        refused.contains("step `build`")
+            && refused.contains("`tofu`")
+            && !refused.contains("tofu-admin"),
+        "{refused}"
     );
 }
 
@@ -732,6 +818,100 @@ async fn a_refresh_of_a_step_no_longer_admitted_says_why_and_when() {
             && reason.contains("the token of cloud identity `deploy-aws` is not renewed")
             && reason.ends_with(&format!("it expires at {expires} UTC")),
         "{reason}"
+    );
+}
+
+/// `prod` is approved by a member group. Whoever approved is taken out of
+/// the group while the deploy runs: its token is still renewed, since the
+/// Step was admitted when it launched and is told nothing new.
+/// Kills: a refresh that asks again whether the approver is in the group,
+/// which would end a deploy half way.
+#[tokio::test]
+async fn a_refresh_goes_on_after_the_approver_left_the_group() {
+    use scarab_identity::MemberGroupStore;
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let deployers = "~g_00000000000000000000000000000001";
+    // Whom an approval is recorded as with authentication off.
+    s.groups
+        .seed("acme", deployers, "deployers", &["anonymous"]);
+    s.governance
+        .change_environment_governance(
+            scarab_project::EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "prod",
+                rules: &scarab_project::EnvironmentProtectionRules {
+                    approvers: vec![deployers.into()],
+                    ..Default::default()
+                },
+                expected: None,
+            },
+            "seed",
+            0,
+        )
+        .await
+        .unwrap();
+    let yaml = "on:\n  push: {}\nenvironment: prod\nsteps:\n  - { id: approve, gate: manual }\n  \
+                - { id: build, image: busybox, command: [\"true\"], deploy: true, needs: \
+                [approve], identities: [deploy-aws] }\n";
+    let run = s.trigger(yaml, &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let app = router(
+        AppState::new(s.db.clone(), s.clock.clone(), s.logs.clone())
+            .with_environment_governance(s.governance.clone())
+            .with_member_groups(s.groups.clone()),
+    );
+    let body = crate::common::approve_body(s.db.as_ref(), &run, "approve").await;
+    let resp = app
+        .oneshot(
+            Request::post(format!("/v1/runs/{}/gates/approve/approve", run.0))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    for _ in 0..3 {
+        s.tick(&run, ExecState::Running).await;
+    }
+    let (_, handle) = s.build(&run).await;
+    assert_eq!(
+        s.backend
+            .launched_spec(&handle)
+            .expect("`build` was launched")
+            .admitted_identities
+            .len(),
+        1
+    );
+
+    let left = scarab_identity::SecurityEvent {
+        seq: 0,
+        id: "removed".into(),
+        org: Some("acme".into()),
+        at: 2_000,
+        kind: scarab_identity::security_event_kind::MEMBER_GROUP_MEMBER_REMOVED.into(),
+        subject: "anonymous".into(),
+        caller: "test".into(),
+        op: None,
+        target: None,
+        confirmation_id: None,
+        request_id: None,
+        passkey_id: None,
+        session_hash: None,
+        detail: Value::Null,
+    };
+    assert!(s
+        .groups
+        .remove_group_member("acme", deployers, "anonymous", &left)
+        .await
+        .unwrap());
+    s.clock.advance(300_000);
+    let refreshed = s.refresh(&run).await;
+    assert!(
+        matches!(refreshed, IdentityRefresh::Replaced { .. }),
+        "{refreshed:?}"
     );
 }
 

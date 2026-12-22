@@ -127,7 +127,9 @@ impl AllowedRefConstraint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveProtection {
     /// Every baseline approver, then every overlay approver not already
-    /// listed. Who must approve is [`EffectiveProtection::approval_violations`]'s.
+    /// listed: a person's id, or a member group's. Who must approve is
+    /// [`ApproverRules`](crate::ApproverRules)'s, which knows the groups'
+    /// members.
     pub approvers: Vec<String>,
     /// The baseline's approvers: the pool `required_approvals` counts from.
     pub baseline_approvers: Vec<String>,
@@ -193,15 +195,6 @@ pub fn effective_protection(
     }
 }
 
-/// How far an approval gate's approvals have come
-/// ([`EffectiveProtection::waiting_on`]): how many count, and how many
-/// release it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApprovalProgress {
-    pub counted: usize,
-    pub needed: usize,
-}
-
 impl EffectiveProtection {
     /// Whether `git_ref` (a **symbolic** ref — `refs/heads/main`,
     /// `refs/tags/v1` — never a commit) may deploy here.
@@ -237,26 +230,6 @@ impl EffectiveProtection {
             .map_err(RunRefusal::ReasonRequired)
     }
 
-    /// Whether an approval gate may release a deploy from `git_ref` carrying
-    /// `approvals`, its wait having begun at `wait_began_ms` (ADR-0078 §1,
-    /// §4): the ref is allowed and every required approver approved, or
-    /// every violation. Released, it says when the wait timer runs out and
-    /// the approver set the release is recorded with.
-    pub fn release(
-        &self,
-        git_ref: &str,
-        approvals: &[String],
-        wait_began_ms: i64,
-    ) -> Result<Release, Vec<String>> {
-        self.admits(git_ref, approvals)?;
-        let timer_s = self.effective_wait_timer_s();
-        Ok(Release {
-            release_at: wait_began_ms.saturating_add(i64::from(timer_s).saturating_mul(1000)),
-            timer_s,
-            approver_set: self.approver_set(),
-        })
-    }
-
     /// The allowed-refs check at Run creation (ADR-0037), given the event's
     /// symbolic ref if it has one (`Event::protection_ref`). An event with
     /// **no** symbolic ref (cron, comment, upstream) is admitted only where
@@ -268,149 +241,8 @@ impl EffectiveProtection {
         }
     }
 
-    /// Whether a deploy from `git_ref` carrying `approvals` may proceed: the
-    /// ref is allowed and every required approver approved. Returns every
-    /// violation (empty = admitted).
-    pub(crate) fn admits(&self, git_ref: &str, approvals: &[String]) -> Result<(), Vec<String>> {
-        let mut violations = Vec::new();
-        if !self.ref_allowed(git_ref) {
-            violations.push(format!("ref `{git_ref}` is not allowed to deploy here"));
-        }
-        violations.extend(self.approval_violations(approvals));
-        if violations.is_empty() {
-            Ok(())
-        } else {
-            Err(violations)
-        }
-    }
-
-    /// How far the release's approvals have come, given `approvals`, when
-    /// it still waits on `who`'s approval ([`awaits_approval_of`]); `None`
-    /// when it does not. The approvals counted are those the rules count
-    /// ([`approvals_counted`]), so an approval from anyone else counts for
-    /// nothing.
-    ///
-    /// [`awaits_approval_of`]: EffectiveProtection::awaits_approval_of
-    /// [`approvals_counted`]: EffectiveProtection::approvals_counted
-    pub fn waiting_on(&self, approvals: &[String], who: &str) -> Option<ApprovalProgress> {
-        self.awaits_approval_of(approvals, who)
-            .then(|| ApprovalProgress {
-                counted: self.approvals_counted(approvals),
-                needed: self.approvals_needed(),
-            })
-    }
-
-    /// Whether an approval from `who` can count toward these rules at all,
-    /// whoever else approved: adding it to a wait nobody has approved yet
-    /// meets one more of [`approval_violations`](Self::approval_violations).
-    /// False for someone who is not an approver.
-    pub fn counts_approval_of(&self, who: &str) -> bool {
-        self.awaits_approval_of(&[], who)
-    }
-
-    /// Whether the release still waits on `who`'s approval, given
-    /// `approvals`: adding it would meet one more of
-    /// [`approval_violations`](Self::approval_violations). False for someone
-    /// who is not an approver, who already approved, or whose approval the
-    /// rules no longer need (`n` of the baseline's are in).
-    fn awaits_approval_of(&self, approvals: &[String], who: &str) -> bool {
-        if approvals.iter().any(|a| a == who) {
-            return false;
-        }
-        let mut with = approvals.to_vec();
-        with.push(who.to_string());
-        self.approval_violations(&with) != self.approval_violations(approvals)
-    }
-
-    /// What `approvals` still lack (empty = enough). With no
-    /// `required_approvals`, every approver must approve. With `n`, `n` of
-    /// the baseline's approvers must, and every overlay approver as well.
-    pub fn approval_violations(&self, approvals: &[String]) -> Vec<String> {
-        let approved = |who: &String| approvals.iter().any(|a| a == who);
-        let missing = |who: &String| format!("missing required approval from `{who}`");
-        let Some(n) = self.approval_gate.required_approvals else {
-            return self
-                .approvers
-                .iter()
-                .filter(|a| !approved(a))
-                .map(missing)
-                .collect();
-        };
-        let mut violations: Vec<String> = self
-            .overlay_approvers
-            .iter()
-            .filter(|a| !approved(a))
-            .map(missing)
-            .collect();
-        let have = self
-            .baseline_approvers
-            .iter()
-            .filter(|a| approved(a))
-            .count();
-        let need = (n as usize).min(self.baseline_approvers.len());
-        if have < need {
-            violations.push(format!(
-                "needs {need} approval(s) from {}; has {have}",
-                self.baseline_approvers
-                    .iter()
-                    .map(|a| format!("`{a}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        violations
-    }
-
-    /// How many people must approve before [`approval_violations`] is
-    /// empty: every approver with no `required_approvals`; with `n`, every
-    /// overlay approver and `n` of the baseline's (an overlay approver who
-    /// is also a baseline one counts toward both). At least one: a gate
-    /// with no approvers releases on the first approval.
-    ///
-    /// [`approval_violations`]: EffectiveProtection::approval_violations
-    fn approvals_needed(&self) -> usize {
-        let needed = match self.approval_gate.required_approvals {
-            None => self.approvers.len(),
-            Some(n) => {
-                let need = (n as usize).min(self.baseline_approvers.len());
-                let shared = self
-                    .overlay_approvers
-                    .iter()
-                    .filter(|a| self.baseline_approvers.contains(a))
-                    .count();
-                self.overlay_approvers.len() - shared + need.max(shared)
-            }
-        };
-        needed.max(1)
-    }
-
-    /// How many of `approvals` count toward [`approvals_needed`]: every
-    /// approver's with no `required_approvals`; with `n`, each overlay
-    /// approver's, and the baseline's up to the `n` the rules need. Equals
-    /// [`approvals_needed`] exactly when
-    /// [`approval_violations`](Self::approval_violations) is empty (with at
-    /// least one approver).
-    ///
-    /// [`approvals_needed`]: EffectiveProtection::approvals_needed
-    fn approvals_counted(&self, approvals: &[String]) -> usize {
-        let approved = |who: &&String| approvals.iter().any(|a| a == *who);
-        let Some(n) = self.approval_gate.required_approvals else {
-            return self.approvers.iter().filter(approved).count();
-        };
-        let shared = |a: &&String| self.baseline_approvers.contains(a);
-        let need = (n as usize).min(self.baseline_approvers.len());
-        let shared_count = self.overlay_approvers.iter().filter(shared).count();
-        let overlay_approved = self.overlay_approvers.iter().filter(approved).count();
-        let baseline_only_approved = self
-            .baseline_approvers
-            .iter()
-            .filter(|a| approved(a) && !self.overlay_approvers.contains(a))
-            .count();
-        overlay_approved + baseline_only_approved.min(need.max(shared_count) - shared_count)
-    }
-
     /// The wait timer that applies: none without approvers (ADR-0078 §4).
-    fn effective_wait_timer_s(&self) -> u32 {
+    pub(crate) fn effective_wait_timer_s(&self) -> u32 {
         if self.approvers.is_empty() {
             0
         } else {
@@ -452,18 +284,6 @@ pub enum RunRefusal {
     RefNotAllowed,
     /// A human dispatch carried no reason; the violations say so.
     ReasonRequired(Vec<String>),
-}
-
-/// An approval gate's release, from [`EffectiveProtection::release`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Release {
-    /// When the wait timer runs out (unix ms): the gate releases from then.
-    pub release_at: i64,
-    /// The wait timer that applied, in seconds.
-    pub timer_s: u32,
-    /// The approver set the release is recorded with
-    /// ([`EffectiveProtection::approver_set`]).
-    pub approver_set: (Vec<String>, Option<u32>),
 }
 
 /// Everything admission needs to decide one Project's Deploy Run into one
@@ -829,6 +649,11 @@ mod tests {
         }
     }
 
+    /// Rules whose approvers are all people.
+    fn people_only(p: EffectiveProtection) -> crate::ApproverRules {
+        crate::ApproverRules::new(p, Default::default())
+    }
+
     fn overlay(rules: EnvironmentProtectionRules) -> EnvironmentProjectOverlay {
         EnvironmentProjectOverlay {
             org: "acme".into(),
@@ -966,7 +791,9 @@ mod tests {
         let e = effective_protection(&b, Some(&o));
         assert_eq!(e.approvers, strings(&["alice", "bob", "carol"]));
         let approvals = strings(&["alice", "bob"]);
-        let err = e.admits("refs/heads/main", &approvals).unwrap_err();
+        let err = people_only(e)
+            .admits("refs/heads/main", &approvals)
+            .unwrap_err();
         assert_eq!(
             err,
             vec!["missing required approval from `carol`".to_string()]
@@ -1200,11 +1027,14 @@ mod tests {
         ) {
             let with = effective_protection(&baseline, Some(&o));
             let without = effective_protection(&baseline, None);
+            let admits = |p: &EffectiveProtection, r: &str| {
+                people_only(p.clone()).admits(r, &approvals).is_ok()
+            };
 
             for &r in REFS {
                 prop_assert!(!with.ref_allowed(r) || without.ref_allowed(r), "{r}");
                 prop_assert!(
-                    !with.admits(r, &approvals).is_ok() || without.admits(r, &approvals).is_ok(),
+                    !admits(&with, r) || admits(&without, r),
                     "{r}"
                 );
                 // Exactly "matches both": the merge is the baseline's
@@ -1259,48 +1089,7 @@ mod tests {
             prop_assert!(!e.unrestricted_refs());
             prop_assert!(!e.admits_protection_ref(None));
             prop_assert!(!e.admits_protection_ref(Some(&r)));
-            prop_assert!(e.admits(&r, &approvals).is_err());
+            prop_assert!(people_only(e).admits(&r, &approvals).is_err());
         }
-    }
-
-    /// cd43bf3: with `required_approvals = Some(n)`, n of the baseline's
-    /// approvers must approve, and every overlay approver as well.
-    #[test]
-    fn n_of_the_baseline_approvers_and_every_overlay_approver() {
-        let mut baseline = rules(&["amy", "bob", "cid"], &[]);
-        baseline.approval_gate.required_approvals = Some(2);
-        let p = effective_protection(&baseline, Some(&overlay(rules(&["olga"], &[]))));
-        let approvals = |who: &[&str]| p.approval_violations(&strings(who));
-
-        assert_eq!(
-            approvals(&["amy", "bob"]),
-            vec!["missing required approval from `olga`".to_string()],
-            "two of the baseline without the overlay approver hold"
-        );
-        assert!(approvals(&["amy", "bob", "olga"]).is_empty());
-        assert!(approvals(&["bob", "cid", "olga"]).is_empty());
-        assert_eq!(
-            approvals(&["amy", "olga"]),
-            vec!["needs 2 approval(s) from `amy`, `bob`, `cid`; has 1".to_string()]
-        );
-        // The overlay approver does not count toward the baseline's two.
-        assert!(!approvals(&["amy", "olga", "zed"]).is_empty());
-
-        // Counted as the rules count them: three in, olga's missing.
-        let counted = |who: &[&str]| p.approvals_counted(&strings(who));
-        assert_eq!(p.approvals_needed(), 3);
-        assert_eq!(counted(&["amy", "bob", "cid"]), 2);
-        assert_eq!(counted(&["amy", "bob", "cid", "olga"]), 3);
-        assert_eq!(counted(&["amy", "olga", "zed"]), 2);
-        // Whose approval the release still waits on.
-        let awaits = |who: &[&str], next: &str| p.awaits_approval_of(&strings(who), next);
-        assert!(awaits(&["amy", "bob"], "olga"));
-        assert!(
-            !awaits(&["amy", "bob"], "cid"),
-            "two of the baseline are in"
-        );
-        assert!(awaits(&["amy"], "cid"));
-        assert!(!awaits(&["amy"], "amy"));
-        assert!(!awaits(&[], "zed"));
     }
 }

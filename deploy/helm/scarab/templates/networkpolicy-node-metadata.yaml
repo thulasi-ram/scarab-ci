@@ -1,0 +1,81 @@
+{{- if include "scarab.nodeMetadataBlocks" . -}}
+{{- $ns := include "scarab.execNamespace" . }}
+{{- $name := printf "%s-node-metadata" (include "scarab.fullname" .) }}
+{{- $v4 := list }}{{- $v6 := list }}
+{{- range .Values.scarab.nodeMetadata.addresses }}{{- if contains ":" . }}{{- $v6 = append $v6 . }}{{- else }}{{- $v4 = append $v4 . }}{{- end }}{{- end }}
+{{- /*
+  Keeps the Pods of Runs off the cloud's node metadata service (git-bug
+  dc03e80), which gives the cloud role of the node to any Pod that asks. It
+  selects the Pods the server makes for Runs (Steps, shared services, debug
+  shells) and nothing else in the namespace: the server's own Pods, when they
+  share it, keep their access.
+
+  A NetworkPolicy lists what is allowed, so this one allows everything but
+  scarab.nodeMetadata.addresses. `namespaceSelector: {}` is there for the
+  networks that do not match a Pod's address with an `ipBlock`. The policies
+  the server makes for shared services limit ingress only, so the two neither
+  open nor close anything of each other's.
+
+  It needs a network that enforces NetworkPolicy. Where none does, the API
+  server stores it and nothing changes.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: scarab
+    matchExpressions:
+      - key: scarab.io/run
+        operator: Exists
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with $v4 }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        - ipBlock:
+            cidr: "::/0"
+            {{- with $v6 }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        - namespaceSelector: {}
+{{- if .Values.scarab.nodeMetadata.allowedOrgs }}
+---
+{{- /*
+  Policies add up, so this one opens every address to the Pods it selects:
+  those of the orgs in scarab.nodeMetadata.allowedOrgs. The server sets the
+  label (crates/scarab-executor-k8s/src/placement/node_metadata.rs); no
+  placement profile and no k8s_overlay can.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-allowed-orgs
+  namespace: {{ $ns }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: scarab
+      scarab.io/node-metadata: allowed
+    matchExpressions:
+      - key: scarab.io/run
+        operator: Exists
+  policyTypes:
+    - Egress
+  egress:
+    - {}
+{{- end }}
+{{- end }}

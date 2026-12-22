@@ -147,8 +147,8 @@ async fn scoped_app() -> Option<(crate::common::TestDb, axum::Router, String)> {
         CloudIdentityStore,
     };
     use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
-    use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
-    use scarab_testkit::{FakeAuthenticator, InMemoryRbac, InMemorySessions};
+    use scarab_identity::{Binding, BindingOrigin, Principal, Role, Scope};
+    use scarab_testkit::{FakeAuthenticator, InMemoryRbac, InMemorySessions, SeedRoles};
     use std::sync::Arc;
 
     let (tdb, pg) = fresh_pg().await?;

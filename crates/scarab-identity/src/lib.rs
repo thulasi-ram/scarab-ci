@@ -24,6 +24,21 @@ pub use leak_checks::{
     DEFAULT_LEAK_CHECKS_PER_HOUR, MAX_LEAK_CHECKS_PER_DAY, MAX_LEAK_CHECKS_PER_HOUR,
 };
 
+/// Teams on an org's forge that approvers may name, with Scarab's copy of
+/// their members (ADR-0098 §4).
+mod forge_groups;
+pub use forge_groups::{
+    FailedRead, ForgeGroup, ForgeGroupMember, ForgeGroupStore, ForgeLogin, MembersChange,
+    MembersEvent, CLAIM_MS, COPY_FRESH_MS, COPY_MAX_AGE_MS, READ_EVERY_MS,
+};
+
+/// Named sets of people an Environment's approvers may list (ADR-0098).
+mod member_groups;
+pub use member_groups::{
+    group_name, names_a_group, GroupMember, GroupUse, MemberGroup, MemberGroupError, MemberGroupId,
+    MemberGroupKind, MemberGroupStore, MAX_GROUP_MEMBERS, MAX_GROUP_NAME_CHARS,
+};
+
 /// Step-up confirmation ports (ADR-0073): passkeys, challenges,
 /// confirmations, requests and the OrgSecurityEventLog.
 mod oauth;
@@ -196,6 +211,95 @@ pub enum BindingOrigin {
     Import,
 }
 
+/// One person's change to another's role, or to their own, as
+/// [`RbacStore::change_role`] writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleChange {
+    pub subject: String,
+    pub scope: Scope,
+    /// The role to hold at `scope` from now on; `None` revokes.
+    pub to: Option<Role>,
+    pub by: RoleChanger,
+}
+
+/// Whoever asks for a [`RoleChange`]: what the role they act with is made of,
+/// besides their bindings, which the store reads as it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleChanger {
+    pub subject: String,
+    /// The role they hold in every Org, as a configured owner does.
+    pub global: Option<Role>,
+    /// The most their credential allows: an API token's own role.
+    pub ceiling: Option<Role>,
+}
+
+impl RoleChanger {
+    /// The role they act with where their bindings give them `bound`.
+    pub fn acts_as(&self, bound: Option<Role>) -> Option<Role> {
+        let live = self.global.max(bound);
+        match self.ceiling {
+            Some(ceiling) => live.map(|role| role.min(ceiling)),
+            None => live,
+        }
+    }
+}
+
+/// What [`RbacStore::change_role`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleChangeOutcome {
+    Changed,
+    /// Nothing written: whoever asks does not administer the scope (any
+    /// more).
+    NotAnAdmin,
+    /// Nothing written: the role asked for is above `own`, the one whoever
+    /// asks acts with.
+    GrantsHigherRole {
+        own: Role,
+    },
+    /// Nothing written: `subject` holds `held` at the scope, and it is above
+    /// `own`, the one whoever asks acts with.
+    HoldsHigherRole {
+        own: Role,
+        held: Role,
+    },
+    /// Nothing written: `subject` is the Org's only Owner, and the change
+    /// would leave it none.
+    LastOwner,
+}
+
+impl RoleChange {
+    /// Whether the change may be made: `changers` is the highest role
+    /// whoever asks is bound to in the scope, the Org's inherited; `current`
+    /// the one `subject` holds at exactly this scope; and `another_owner`
+    /// whether someone else is an Owner of the Org. All three must be read
+    /// under the lock the write is made under.
+    /// [`RoleChangeOutcome::Changed`] = write it.
+    pub fn decide(
+        &self,
+        changers: Option<Role>,
+        current: Option<Role>,
+        another_owner: bool,
+    ) -> RoleChangeOutcome {
+        let acts_as = self.by.acts_as(changers);
+        let Some(own) = acts_as.filter(|role| role.allows(Action::Administer)) else {
+            return RoleChangeOutcome::NotAnAdmin;
+        };
+        if self.to > Some(own) {
+            return RoleChangeOutcome::GrantsHigherRole { own };
+        }
+        if let Some(held) = current.filter(|held| *held > own) {
+            return RoleChangeOutcome::HoldsHigherRole { own, held };
+        }
+        let ends_an_owner = matches!(self.scope, Scope::Org(_))
+            && current == Some(Role::Owner)
+            && self.to != Some(Role::Owner);
+        if ends_an_owner && !another_owner {
+            return RoleChangeOutcome::LastOwner;
+        }
+        RoleChangeOutcome::Changed
+    }
+}
+
 /// Scarab-native RBAC: subject→role grants scoped to orgs/projects.
 /// Authoritative in Scarab (ADR-0010/0049), even when seeded from a forge.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,13 +340,14 @@ impl Rbac {
 /// inheritance, exactly like [`Rbac::role_of`].
 #[async_trait]
 pub trait RbacStore: Send + Sync {
-    /// Upsert a binding. `Native` grants always win; an `Import` grant seeds
-    /// or refreshes only rows that are still import-owned — it never clobbers
-    /// a native grant or a native revoke.
-    async fn grant(&self, binding: &Binding, origin: BindingOrigin) -> Result<(), IdentityError>;
-    /// Natively revoke `subject`'s binding at `scope`: a durable tombstone —
-    /// later imports cannot resurrect the grant.
-    async fn revoke(&self, subject: &str, scope: &Scope) -> Result<(), IdentityError>;
+    /// Natively grant, change or revoke a role on a person's behalf, unless
+    /// [`RoleChange::decide`] refuses it. The rows it is decided on, those of
+    /// whoever asks included, are read in the transaction that writes, and
+    /// two changes in one Org take turns: two Owners revoking each other
+    /// cannot both succeed, and an Owner demoted a moment ago changes nothing
+    /// as one. A native row always wins over an import; a revoke is a durable
+    /// tombstone, which later imports cannot resurrect.
+    async fn change_role(&self, change: &RoleChange) -> Result<RoleChangeOutcome, IdentityError>;
     /// The highest role `subject` holds in `scope`, Org inheritance applied.
     async fn role_of(&self, subject: &str, scope: &Scope) -> Result<Option<Role>, IdentityError>;
     /// The highest role `subject` holds **anywhere** — any Org, any Project
@@ -912,8 +1017,9 @@ fn is_clean_handle(s: &str) -> bool {
 /// `unqualified_ids` provider would always have produced (`sub` → `login` →
 /// `id`); it is kept bare so pre-upgrade bindings, tokens and approver
 /// entries keep resolving — unless it carries a `:` or `~`, which would let
-/// it sit in another provider's namespace or squat a suffix, or has the shape
-/// of a Principal id (ADR-0080), in which case it is qualified like any other.
+/// it sit in another provider's namespace, squat a suffix or read as a member
+/// group's id ([`MemberGroupId`]), or has the shape of a Principal id
+/// (ADR-0080), in which case it is qualified like any other.
 pub fn base_handle(identity: &ProviderIdentity, unqualified: Option<&str>) -> String {
     if let Some(legacy) =
         unqualified.filter(|l| !l.is_empty() && !l.contains([':', '~']) && !is_principal_id(l))

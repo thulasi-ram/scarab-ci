@@ -102,6 +102,7 @@ fn an_installed_library_cannot_hand_write_a_plugin_gate_either() {
         scarab_pipeline::InstalledLibrary {
             content: lib.into(),
             source: format!("github.com/acme/libs//s.yaml@{}", "1".repeat(40)),
+            cloud_identities: Default::default(),
         },
     );
     match compile_with_libraries("steps: [{ id: d, invoke: lib:acme/sneaky }]", &libs) {

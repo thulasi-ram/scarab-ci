@@ -28,7 +28,7 @@ import {
 import { absTime, relTime } from "../fmt";
 import { me } from "../session";
 import { administers } from "../settings-nav";
-import CloudIdentityDialog from "./CloudIdentityDialog";
+import CloudIdentityDialog, { ServiceAccountNote } from "./CloudIdentityDialog";
 import ConfirmDestructive from "./ConfirmDestructive";
 import Icon from "./Icon";
 import Pill from "./Pill";
@@ -96,6 +96,10 @@ export default function CloudIdentities(props: {
   const rows = () => identities.latest ?? [];
   const noStore = () => !identities.loading && !identities.error && identities.latest === null;
   const off = () => trust() === null || noStore();
+  // The install gives every Step a ServiceAccount, which one that asks for an
+  // identity runs without: said here and in the dialog, before anyone writes
+  // the `identities:` that loses it.
+  const losesAccount = () => trust()?.steps_lose_service_account === true;
 
   const [creating, setCreating] = createSignal(false);
   const [editing, setEditing] = createSignal<CloudIdentity | null>(null);
@@ -124,6 +128,11 @@ export default function CloudIdentities(props: {
         </Show>
         <Show when={off()}>
           <OffNote />
+        </Show>
+        <Show when={losesAccount()}>
+          <p class="plg-warn" role="status">
+            <Icon icon="alert-triangle" size={12} /> <ServiceAccountNote />
+          </p>
         </Show>
         <Show when={identities.latest !== undefined || identities.error} fallback={<p class="empty">loading…</p>}>
           <Show when={!noStore()}>
@@ -167,6 +176,7 @@ export default function CloudIdentities(props: {
           project={props.project}
           environments={orgAdmin() ? (environments() ?? []) : []}
           environmentsWithheld={!orgAdmin() && (environments() ?? []).length > 0}
+          losesServiceAccount={losesAccount()}
           onClose={() => setCreating(false)}
           onSaved={() => void refetch()}
         />
@@ -177,6 +187,7 @@ export default function CloudIdentities(props: {
             org={props.org}
             project={props.project}
             environments={environments() ?? []}
+            losesServiceAccount={losesAccount()}
             identity={identity()}
             onClose={() => setEditing(null)}
             onSaved={() => void refetch()}

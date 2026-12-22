@@ -260,12 +260,25 @@ pub(crate) async fn authorize_scoped_caller<S: AuthState + ?Sized>(
     scope: Option<&scarab_identity::Scope>,
 ) -> Result<Caller, ApiError> {
     let caller = authenticate(st, headers, action).await?;
+    authorize_caller(st, &caller, action, scope).await?;
+    Ok(caller)
+}
+
+/// The decision of [`authorize_scoped`], for a caller already authenticated:
+/// what a handler that reads something to know the scope asks, so that a
+/// request with no credential reads nothing.
+pub(crate) async fn authorize_caller<S: AuthState + ?Sized>(
+    st: &S,
+    caller: &Caller,
+    action: Action,
+    scope: Option<&scarab_identity::Scope>,
+) -> Result<(), ApiError> {
     if caller.may_globally(action) {
-        return Ok(caller);
+        return Ok(());
     }
     if let Some(scope) = scope {
         if caller.may(st, action, scope).await? {
-            return Ok(caller);
+            return Ok(());
         }
     }
     Err(ApiError::Forbidden)

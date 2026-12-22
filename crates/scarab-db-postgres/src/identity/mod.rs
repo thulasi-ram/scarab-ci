@@ -2,10 +2,15 @@
 //! sessions, role bindings, Principals and their identities, and issued API
 //! tokens. The rest are its submodules.
 
+/// `ForgeGroupStore` (ADR-0098 §4): forge teams and the copies of their
+/// members.
+mod forge_groups;
 /// `ForkRunApprovalStore`: each org's Fork Run approval setting.
 mod fork_run_approval;
 /// `LeakCheckLimitsStore`: each org's limits on leak checks.
 mod leak_checks;
+/// `MemberGroupStore` (ADR-0098): the groups an org's admins manage.
+mod member_groups;
 /// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
 mod oauth;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
@@ -117,74 +122,135 @@ impl scarab_identity::SessionStore for PostgresDb {
 // org-scoped binding; role NULL is a native revoke tombstone.
 // ---------------------------------------------------------------------------
 
-#[async_trait]
-impl scarab_identity::RbacStore for PostgresDb {
-    async fn grant(
-        &self,
-        binding: &scarab_identity::Binding,
-        origin: scarab_identity::BindingOrigin,
-    ) -> Result<(), scarab_identity::IdentityError> {
-        let (org, project) = scope_cols(&binding.scope);
-        match origin {
-            // Native is authoritative: unconditional upsert (also clears a
-            // tombstone by writing a real role over it).
-            scarab_identity::BindingOrigin::Native => {
-                sqlx::query(
-                    "INSERT INTO rbac_bindings (subject, org, project, role, origin)
-                     VALUES ($1, $2, $3, $4, 'native')
-                     ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
-                     DO UPDATE SET role = EXCLUDED.role, origin = 'native',
-                                   project = EXCLUDED.project",
-                )
-                .bind(&binding.subject)
-                .bind(org)
-                .bind(project)
-                .bind(role_str(binding.role))
-                .execute(self.pool())
-                .await
-                .map_err(identity_err)?;
-            }
-            // An import only seeds/refreshes rows it owns — a native grant or
-            // a native revoke tombstone is NEVER clobbered by a re-sync.
-            scarab_identity::BindingOrigin::Import => {
-                sqlx::query(
-                    "INSERT INTO rbac_bindings (subject, org, project, role, origin)
-                     VALUES ($1, $2, $3, $4, 'import')
-                     ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
-                     DO UPDATE SET role = EXCLUDED.role, project = EXCLUDED.project
-                     WHERE rbac_bindings.origin = 'import'",
-                )
-                .bind(&binding.subject)
-                .bind(org)
-                .bind(project)
-                .bind(role_str(binding.role))
-                .execute(self.pool())
-                .await
-                .map_err(identity_err)?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn revoke(
-        &self,
-        subject: &str,
-        scope: &scarab_identity::Scope,
-    ) -> Result<(), scarab_identity::IdentityError> {
-        let (org, project) = scope_cols(scope);
-        sqlx::query(
-            "INSERT INTO rbac_bindings (subject, org, project, role, origin)
-             VALUES ($1, $2, $3, NULL, 'native')
-             ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
-             DO UPDATE SET role = NULL, origin = 'native', project = EXCLUDED.project",
-        )
-        .bind(subject)
-        .bind(org)
-        .bind(project)
-        .execute(self.pool())
+/// Holds the transaction's lock on `org`'s native role changes until it
+/// ends, so whether a change leaves the Org an Owner is decided on rows no
+/// other change is writing. An advisory lock, because a first grant is a new
+/// row that no row lock covers. Imports do not take it: they write only
+/// `import` rows, which never hold Owner.
+async fn lock_org_roles(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+) -> Result<(), scarab_identity::IdentityError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("scarab org roles\n{org}"))
+        .execute(&mut **tx)
         .await
         .map_err(identity_err)?;
-        Ok(())
+    Ok(())
+}
+
+/// The highest role `subject` is bound to in `scope`: the scope, its
+/// Project's name ignoring ASCII case (flow audit 0.14.0 M7; migration 0129
+/// keeps one row per spelling), and the enclosing Org, whose role inherits
+/// down (ADR-0049). A tombstone (role NULL) grants nothing.
+async fn bound_role<'e, E>(
+    exec: E,
+    subject: &str,
+    scope: &scarab_identity::Scope,
+) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let (org, project) = scope_cols(scope);
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT role FROM rbac_bindings
+         WHERE subject = $1 AND org = $2
+           AND (lower(project COLLATE \"C\") = lower($3 COLLATE \"C\") OR project = '')
+           AND role IS NOT NULL",
+    )
+    .bind(subject)
+    .bind(org)
+    .bind(project)
+    .fetch_all(exec)
+    .await
+    .map_err(identity_err)?;
+    Ok(roles.iter().filter_map(|r| role_from_str(r)).max())
+}
+
+/// Whether someone other than `subject` is an Owner of `org`. A Principal
+/// that nobody has signed in as and that has no account to sign in with (a
+/// placeholder migration 0093 made for a binding that named nobody) is not
+/// one: it cannot administer the Org.
+async fn has_another_owner(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    subject: &str,
+) -> Result<bool, scarab_identity::IdentityError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM rbac_bindings b
+             WHERE b.org = $1 AND b.project = '' AND b.role = $3 AND b.subject <> $2
+               AND NOT EXISTS (
+                   SELECT 1 FROM principals p
+                   WHERE p.id = b.subject AND p.claimed_at IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM principal_identities i
+                                     WHERE i.principal_id = p.id)))",
+    )
+    .bind(org)
+    .bind(subject)
+    .bind(role_str(scarab_identity::Role::Owner))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(identity_err)
+}
+
+/// Write `subject`'s native row at `scope`, over whatever is there; `None`
+/// is the revoke tombstone.
+async fn write_native_role(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    subject: &str,
+    scope: &scarab_identity::Scope,
+    role: Option<scarab_identity::Role>,
+) -> Result<(), scarab_identity::IdentityError> {
+    let (org, project) = scope_cols(scope);
+    sqlx::query(
+        "INSERT INTO rbac_bindings (subject, org, project, role, origin)
+         VALUES ($1, $2, $3, $4, 'native')
+         ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
+         DO UPDATE SET role = EXCLUDED.role, origin = 'native',
+                       project = EXCLUDED.project",
+    )
+    .bind(subject)
+    .bind(org)
+    .bind(project)
+    .bind(role.map(role_str))
+    .execute(&mut **tx)
+    .await
+    .map_err(identity_err)?;
+    Ok(())
+}
+
+#[async_trait]
+impl scarab_identity::RbacStore for PostgresDb {
+    async fn change_role(
+        &self,
+        change: &scarab_identity::RoleChange,
+    ) -> Result<scarab_identity::RoleChangeOutcome, scarab_identity::IdentityError> {
+        let (org, project) = scope_cols(&change.scope);
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        lock_org_roles(&mut tx, org).await?;
+        // Statements of their own after the lock, so they see what the change
+        // before it committed.
+        let changers = bound_role(&mut *tx, &change.by.subject, &change.scope).await?;
+        let current: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT role FROM rbac_bindings
+             WHERE subject = $1 AND org = $2
+               AND lower(project COLLATE \"C\") = lower($3 COLLATE \"C\")",
+        )
+        .bind(&change.subject)
+        .bind(org)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        let current = current.flatten().as_deref().and_then(role_from_str);
+        let another_owner = has_another_owner(&mut tx, org, &change.subject).await?;
+        let outcome = change.decide(changers, current, another_owner);
+        if outcome == scarab_identity::RoleChangeOutcome::Changed {
+            write_native_role(&mut tx, &change.subject, &change.scope, change.to).await?;
+            tx.commit().await.map_err(identity_err)?;
+        }
+        Ok(outcome)
     }
 
     async fn role_of(
@@ -192,27 +258,7 @@ impl scarab_identity::RbacStore for PostgresDb {
         subject: &str,
         scope: &scarab_identity::Scope,
     ) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError> {
-        let (org, project) = scope_cols(scope);
-        // The scope, its Project's name ignoring ASCII case (flow audit
-        // 0.14.0 M7; migration 0129 keeps one row per spelling), + the
-        // enclosing org (Org role inherits down, ADR-0049); tombstones (role
-        // NULL) grant nothing.
-        let rows = sqlx::query(
-            "SELECT role FROM rbac_bindings
-             WHERE subject = $1 AND org = $2
-               AND (lower(project COLLATE \"C\") = lower($3 COLLATE \"C\") OR project = '')
-               AND role IS NOT NULL",
-        )
-        .bind(subject)
-        .bind(org)
-        .bind(project)
-        .fetch_all(self.pool())
-        .await
-        .map_err(identity_err)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| role_from_str(&r.get::<String, _>("role")))
-            .max())
+        bound_role(self.pool(), subject, scope).await
     }
 
     async fn max_role(
@@ -337,7 +383,7 @@ impl scarab_identity::RbacStore for PostgresDb {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         for (subject, role) in seeds {
             // `origin = 'import'` guard: a native grant or tombstone is never
-            // touched, exactly as `grant(.., Import)`.
+            // touched.
             sqlx::query(
                 "INSERT INTO rbac_bindings (subject, org, project, role, origin, imported_via)
                  VALUES ($1, $2, $3, $4, 'import', $5)
@@ -479,7 +525,8 @@ fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRe
 /// - **bindings**, scope by scope: `into`'s own native row (grant or revoke)
 ///   stays; else `from`'s native row moves, tombstones included; between two
 ///   import rows the higher role wins. Native always beats import, whatever
-///   the rank — a deliberate native downgrade is never undone by a merge;
+///   the rank — a deliberate native downgrade is never undone by a merge.
+///   Refused when that would leave an Org whose only Owner is `from` none;
 /// - **approver entries** in every environment of every org;
 /// - **API tokens** (`owner_subject`), so they stay capped by `into`'s roles;
 /// - **passkeys** of `from` are deleted, not moved (ADR-0079 §3): a passkey
@@ -494,6 +541,17 @@ async fn merge_principal(
     from: &str,
     into: &str,
 ) -> Result<Vec<String>, scarab_identity::IdentityError> {
+    // The locks a role change takes, before any row's, in one order.
+    let orgs: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT org FROM rbac_bindings WHERE subject = $1 ORDER BY org",
+    )
+    .bind(from)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(identity_err)?;
+    for org in &orgs {
+        lock_org_roles(tx, org).await?;
+    }
     let rows = sqlx::query(
         "SELECT org, project, role, origin, imported_via FROM rbac_bindings
          WHERE subject = $1 FOR UPDATE",
@@ -520,6 +578,12 @@ async fn merge_principal(
         .fetch_optional(&mut **tx)
         .await
         .map_err(identity_err)?;
+        let owner = |r: &Option<String>| {
+            r.as_deref().and_then(role_from_str) == Some(scarab_identity::Role::Owner)
+        };
+        let theirs_owns = theirs
+            .as_ref()
+            .is_some_and(|t| owner(&t.get::<Option<String>, _>("role")));
         let keep_from = match theirs {
             None => true,
             Some(t) => {
@@ -536,6 +600,19 @@ async fn merge_principal(
                 }
             }
         };
+        // `from`'s Owner role ends with it when `into` keeps its own row.
+        if project.is_empty()
+            && owner(&role)
+            && !keep_from
+            && !theirs_owns
+            && !has_another_owner(tx, &org, from).await?
+        {
+            return Err(scarab_identity::IdentityError::Conflict(format!(
+                "linking would leave `{org}` without an owner: the account you are linking is \
+                 its only owner, and your own role there, granted or revoked in Scarab, is the \
+                 one a link keeps. Make this account, or someone else, an owner of `{org}` first"
+            )));
+        }
         if keep_from {
             sqlx::query(
                 "DELETE FROM rbac_bindings WHERE subject = $1 AND org = $2
@@ -645,6 +722,7 @@ async fn merge_principal(
     .execute(&mut **tx)
     .await
     .map_err(identity_err)?;
+    member_groups::merge_group_members(tx, from, into).await?;
     sqlx::query("DELETE FROM org_visits WHERE principal_id = $1")
         .bind(from)
         .execute(&mut **tx)

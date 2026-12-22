@@ -410,6 +410,12 @@ export default function PluginSpace(props: {
             settings.
           </p>
         </Match>
+        <Match when={down() === "unreadable"}>
+          <p class="pspace-msg">
+            This server cannot read this plugin's installation. An org admin can see which version of Scarab it
+            needs in the org's plugin settings.
+          </p>
+        </Match>
         <Match when={down() === "signin"}>
           <p class="pspace-msg">Sign in to see this panel.</p>
         </Match>

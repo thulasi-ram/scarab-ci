@@ -505,7 +505,7 @@ pub static BINDING_PUT: Op = op(
     Class::CrownJewel(W),
     "§3 role changes",
     ADMIN,
-    OrgOf::Path("org"),
+    OrgOf::KnownPath("org"),
     &[],
     &["path:org", "body:/project", "body:/subject"],
 );
@@ -516,7 +516,7 @@ pub static BINDING_DELETE: Op = op(
     Class::CrownJewel(W),
     "§3 role changes (AMBIG: a revoke is a lock-out vector)",
     ADMIN,
-    OrgOf::Path("org"),
+    OrgOf::KnownPath("org"),
     &[],
     &["path:org", "query:project", "query:subject"],
 );
@@ -527,7 +527,7 @@ pub static BINDINGS_IMPORT: Op = op(
     Class::CrownJewel(W),
     "§3 role changes",
     ADMIN,
-    OrgOf::Path("org"),
+    OrgOf::KnownPath("org"),
     &[],
     &["path:org", "path:repo"],
 )
@@ -645,6 +645,77 @@ pub static LEAK_CHECK_LIMITS_PUT: Op = op(
     &["path:org"],
 )
 .browser_only();
+
+pub static MEMBER_GROUP_CREATE: Op = op(
+    "member_group.create",
+    "Create a member group",
+    Class::NotGoverned("a new group has no members"),
+    "ADR-0098: a group is an Environment approver only",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "body:/name"],
+);
+
+pub static MEMBER_GROUP_RENAME: Op = op(
+    "member_group.rename",
+    "Rename a member group",
+    Class::NotGoverned("a group's name is shown and never compared"),
+    "ADR-0098: an Environment names a group by id",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
+pub static MEMBER_GROUP_DELETE: Op = op(
+    "member_group.delete",
+    "Delete a member group",
+    Class::Exempt("refused while an Environment names the group"),
+    "ADR-0098",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
+pub static MEMBER_GROUP_MEMBER_ADD: Op = op(
+    "member_group.member.add",
+    "Add people to a member group",
+    // Conditional only so the handler can name the group and the people in
+    // the confirmation: the request has the group's id.
+    Class::Conditional {
+        mode: W,
+        rule: "always, once the request is checked",
+    },
+    "ADR-0098: whoever is in a group may approve for each Environment that names it",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:id"],
+);
+
+pub static MEMBER_GROUP_MEMBER_REMOVE: Op = op(
+    "member_group.member.remove",
+    "Remove a person from a member group",
+    Class::Exempt("takes an approver away"),
+    "ADR-0098",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:id", "path:principal"],
+);
+
+pub static FORGE_GROUP_ADD: Op = op(
+    "forge_group.add",
+    "Let approvers name a forge team",
+    Class::NotGoverned("no Environment names the team yet"),
+    "ADR-0098: naming it on an Environment is judged there",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "body:/connection", "body:/team_id"],
+);
 
 pub static FORK_RUN_APPROVAL_PUT: Op = op(
     "fork_run_approval.put",
@@ -1282,7 +1353,8 @@ pub static PLUGIN_UPGRADE: Op = op(
         mode: A,
         rule: "the image is not the installed one (a new digest is new code), or the new \
                manifest asks for a capability, connection slot, auth scheme, read rule, gate, \
-               endpoint operation, UI contribution or link slot the installed one did not, or \
+               endpoint operation, UI contribution, step credential setting, request or variable, \
+               or link slot the installed one did not, or \
                stops naming its image or names another, or (the image and manifest installed) \
                records another manifest source or connection than the installed one; a \
                same-or-narrower manifest on the installed image is exempt",
@@ -1647,11 +1719,33 @@ pub static LIBRARY_UNTRUST: Op = op(
     &["path:org"],
 );
 
+pub static LIBRARY_IDENTITY_CHOOSE: Op = op(
+    "library.identity.choose",
+    "Choose the cloud identity a library gets",
+    Class::CrownJewel(W),
+    "ADR-0099 §4: giving a library an identity loosens",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "body:/source", "body:/request"],
+);
+
+pub static LIBRARY_IDENTITY_CLEAR: Op = op(
+    "library.identity.clear",
+    "Take back the cloud identity a library gets",
+    Class::Exempt("taking an identity back tightens"),
+    "ADR-0099 §4",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "query:source", "query:request"],
+);
+
 /// Every operation declared here, in declaration order. `crate::serve::routes`
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 127] = [
+pub static ALL: [&Op; 135] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1707,6 +1801,12 @@ pub static ALL: [&Op; 127] = [
     &SECRET_MATCH,
     &LEAK_CHECK_LIMITS_PUT,
     &FORK_RUN_APPROVAL_PUT,
+    &MEMBER_GROUP_CREATE,
+    &MEMBER_GROUP_RENAME,
+    &MEMBER_GROUP_DELETE,
+    &MEMBER_GROUP_MEMBER_ADD,
+    &MEMBER_GROUP_MEMBER_REMOVE,
+    &FORGE_GROUP_ADD,
     &DIAGNOSIS_REPAIR,
     &DIAGNOSIS_MOVE_CHECK,
     &ENVIRONMENT_DELETE,
@@ -1779,4 +1879,6 @@ pub static ALL: [&Op; 127] = [
     &LIBRARY_UNYANK,
     &LIBRARY_TRUST,
     &LIBRARY_UNTRUST,
+    &LIBRARY_IDENTITY_CHOOSE,
+    &LIBRARY_IDENTITY_CLEAR,
 ];

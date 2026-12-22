@@ -232,6 +232,12 @@ export default function RunGateBar(props: {
                           {pg().installation} is killed: this gate waits for its expiry or a reject
                         </span>
                       </Show>
+                      <Show when={pg().plugin_state === "unreadable"}>
+                        <span class="gate-note" style={{ color: "var(--danger)" }}>
+                          this server cannot read {pg().installation}: this gate waits until it can, its expiry or a
+                          reject
+                        </span>
+                      </Show>
                     </>
                   )}
                 </Show>

@@ -80,6 +80,9 @@ pub struct ManifestDiff {
     pub gates: SetDiff<String>,
     /// The image repository the manifest names, when it names one.
     pub image: SetDiff<String>,
+    /// The oldest Scarab the manifest names, when it names one. Another one
+    /// asks for nothing: it lets the plugin do no more.
+    pub minimum_scarab_version: SetDiff<String>,
     /// Endpoint operations by `<path>/<operation>`, each compared as its
     /// whole definition in canonical JSON (`may` sorted): one whose match,
     /// `may` or writes changed is in both `removed` and `added`.
@@ -309,6 +312,10 @@ impl ManifestDiff {
                 unchanged: names(gates.unchanged),
             },
             image: SetDiff::of(&image(old), &image(new)),
+            minimum_scarab_version: SetDiff::of(
+                old.minimum_scarab_version.as_slice(),
+                new.minimum_scarab_version.as_slice(),
+            ),
             endpoint_operations: SetDiff {
                 added: keys(operations.added),
                 removed: keys(operations.removed),
@@ -774,6 +781,7 @@ mod tests {
             extensions: Vec::new(),
             ui: Vec::new(),
             links: Default::default(),
+            minimum_scarab_version: None,
         }
     }
 

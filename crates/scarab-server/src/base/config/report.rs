@@ -1,7 +1,7 @@
 //! What the server says about its configuration at boot: the dev-mode
 //! warnings, the step-up line and the startup report.
 
-use crate::base::config::cli::Role;
+use crate::base::config::cli::{ExecutorKind, Role};
 use crate::base::config::connections::redact_url;
 use crate::base::config::stores::StoreConfig;
 use crate::base::config::{Config, StepUpMode};
@@ -177,6 +177,12 @@ impl Config {
                 "build sandbox: off, BuildKit runs without its process sandbox \
                  (SCARAB_BUILDKIT_PROCESS_SANDBOX=off)"
                     .to_string()
+            },
+            match self.executor {
+                ExecutorKind::K8s => self.node_metadata.report(),
+                ExecutorKind::Local => "node metadata: steps are processes of this host and \
+                                        reach what it reaches"
+                    .to_string(),
             },
             format!(
                 "driver limits: a cycle with no progress for {}s is cut off; /livez fails \

@@ -9,6 +9,8 @@
 //! as a loosening, because a false positive costs one passkey tap and a
 //! false negative is the hole step-up exists to close.
 
+use scarab_identity::names_a_group;
+
 use crate::{
     glob_match, EnvironmentGovernanceChange, EnvironmentProjectEligibility,
     EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ReplaceWaitingRuns,
@@ -27,38 +29,96 @@ impl Loosening {
     }
 }
 
+/// An approver entry as a change is judged and described.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedApprover {
+    /// The person's or the group's id: what the judgement compares.
+    pub id: String,
+    /// What a person reads: a handle, or a group's name. Two entries may
+    /// share one.
+    pub shown: String,
+}
+
+/// Protection rules whose approvers are ids, and what each id is called.
+struct Judged {
+    rules: EnvironmentProtectionRules,
+    names: Vec<NamedApprover>,
+}
+
+impl Judged {
+    fn new(rules: &EnvironmentProtectionRules, named: impl Fn(&str) -> NamedApprover) -> Self {
+        let names: Vec<_> = rules.approvers.iter().map(|a| named(a)).collect();
+        Self {
+            rules: EnvironmentProtectionRules {
+                approvers: names.iter().map(|n| n.id.clone()).collect(),
+                ..rules.clone()
+            },
+            names,
+        }
+    }
+
+    /// The entries of this list that `other` lacks, by what they are called.
+    fn not_in<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a str> {
+        self.names
+            .iter()
+            .filter(|n| !other.rules.approvers.contains(&n.id))
+            .map(|n| n.shown.as_str())
+    }
+
+    fn names_a_group(&self) -> bool {
+        self.rules.approvers.iter().any(|a| names_a_group(a))
+    }
+
+    /// The least number of different people whose approvals can release a
+    /// gate under this list alone, whoever is in its groups: the count when
+    /// one is set. With none, each person listed; any of them may also be in
+    /// every group listed, so a group adds nobody, and groups alone need one.
+    fn fewest_people(&self) -> usize {
+        match self.rules.approval_gate.required_approvals {
+            Some(n) => n as usize,
+            None if self.rules.approvers.is_empty() => 0,
+            None => self
+                .rules
+                .approvers
+                .iter()
+                .filter(|a| !names_a_group(a))
+                .count()
+                .max(1),
+        }
+    }
+}
+
 impl EnvironmentGovernanceChange<'_> {
     /// How the change loosens what it expects to replace, naming each
-    /// approver by its stored id. See
+    /// approver by its stored entry. See
     /// [`loosenings_naming_approvers`](Self::loosenings_naming_approvers).
     pub fn loosenings(&self) -> Vec<Loosening> {
-        self.loosenings_naming_approvers(<[String]>::to_vec)
+        self.loosenings_naming_approvers(|a| NamedApprover {
+            id: a.to_string(),
+            shown: a.to_string(),
+        })
     }
 
     /// How the change loosens what it expects to replace: one [`Loosening`]
     /// per way, empty when it tightens or changes nothing that matters.
     ///
-    /// `shown` turns a list of approvers into what a person reads for each
-    /// (their handles), in the same order, so the words name people as they
-    /// are typed. It must keep distinct approvers distinct, or the judgement
-    /// differs from the one over ids.
+    /// `named` turns a stored approver entry into the id that is compared and
+    /// what a person reads for it, so the words name people as they are typed
+    /// and two entries that read alike stay two.
     ///
     /// A change that expects nothing was judged against nothing, so it
     /// counts as a loosening.
     pub fn loosenings_naming_approvers(
         &self,
-        shown: impl Fn(&[String]) -> Vec<String>,
+        named: impl Fn(&str) -> NamedApprover,
     ) -> Vec<Loosening> {
-        let readable = |rules: &EnvironmentProtectionRules| EnvironmentProtectionRules {
-            approvers: shown(&rules.approvers),
-            ..rules.clone()
-        };
+        let judged = |rules: &EnvironmentProtectionRules| Judged::new(rules, &named);
         let unread = || vec![Loosening::new("replaces what is stored without reading it")];
         match *self {
             Self::Baseline {
                 rules, expected, ..
             } => match expected {
-                Some(old) => protection_loosenings(&readable(old), &readable(rules)),
+                Some(old) => protection_loosenings(&judged(old), &judged(rules)),
                 None => unread(),
             },
             Self::Eligibility {
@@ -70,10 +130,9 @@ impl EnvironmentGovernanceChange<'_> {
                 None => unread(),
             },
             Self::ProjectOverlay { overlay, expected } => match expected {
-                Some(old) => overlay_loosenings(
-                    old.map(|o| readable(&o.rules)).as_ref(),
-                    &readable(&overlay.rules),
-                ),
+                Some(old) => {
+                    overlay_loosenings(old.map(|o| judged(&o.rules)), &judged(&overlay.rules))
+                }
                 None => unread(),
             },
             Self::ProjectPrivilegeGrant { grant, expected } => match expected {
@@ -113,20 +172,17 @@ fn covered(old: &[String], pattern: &str) -> bool {
 /// - `require_reason` switched off;
 /// - the approval gate's settings (ADR-0078 §3): fewer required approvals,
 ///   a longer maximum approval age, or a longer or removed expiry on the
-///   gate the Environment adds. Switching between adding a gate and
+///   gate the Environment adds. Where the list names a member group, also a
+///   count set where there was none. Switching between adding a gate and
 ///   refusing the Run is never one: both keep the authority behind an
 ///   approval. Letting a newer Run replace waiting Runs (ADR-0092 §3) is
 ///   one.
-fn protection_loosenings(
-    old: &EnvironmentProtectionRules,
-    new: &EnvironmentProtectionRules,
-) -> Vec<Loosening> {
-    let mut out = Vec::new();
-    for a in &old.approvers {
-        if !new.approvers.contains(a) {
-            out.push(Loosening::new(format!("removes approver `{a}`")));
-        }
-    }
+fn protection_loosenings(old_list: &Judged, new_list: &Judged) -> Vec<Loosening> {
+    let (old, new) = (&old_list.rules, &new_list.rules);
+    let mut out: Vec<Loosening> = old_list
+        .not_in(new_list)
+        .map(|a| Loosening::new(format!("removes approver `{a}`")))
+        .collect();
     if !old.allowed_refs.is_empty() {
         if new.allowed_refs.is_empty() {
             out.push(Loosening::new("allows any ref"));
@@ -147,39 +203,24 @@ fn protection_loosenings(
     if old.require_reason && !new.require_reason {
         out.push(Loosening::new("no longer requires a reason"));
     }
-    out.extend(approval_gate_loosenings(old, new));
+    out.extend(approval_gate_loosenings(old_list, new_list));
     out
 }
 
 /// The approval-gate part of [`protection_loosenings`].
-fn approval_gate_loosenings(
-    old: &EnvironmentProtectionRules,
-    new: &EnvironmentProtectionRules,
-) -> Vec<Loosening> {
-    let (o, n) = (&old.approval_gate, &new.approval_gate);
+fn approval_gate_loosenings(old: &Judged, new: &Judged) -> Vec<Loosening> {
+    let (o, n) = (&old.rules.approval_gate, &new.rules.approval_gate);
     let mut out = Vec::new();
-    // `None` requires every approver of its own list.
-    let required = |r: &EnvironmentProtectionRules| {
-        r.approval_gate
-            .required_approvals
-            .map_or(r.approvers.len(), |n| n as usize)
-    };
-    if o.required_approvals != n.required_approvals && required(new) < required(old) {
-        out.push(Loosening::new(format!(
-            "lowers the approvals an approval gate needs from {} to {}",
-            required(old),
-            required(new)
-        )));
+    if o.required_approvals != n.required_approvals {
+        out.extend(count_loosening(old, new));
     }
     // With a count, an added approver is one more principal who can make up
     // that count, not one more who must approve.
     if let Some(count) = n.required_approvals {
-        for a in &new.approvers {
-            if !old.approvers.contains(a) {
-                out.push(Loosening::new(format!(
-                    "adds approver `{a}`, and only {count} of the approvers must approve"
-                )));
-            }
+        for a in new.not_in(old) {
+            out.push(Loosening::new(format!(
+                "adds approver `{a}`, and only {count} of the approvers must approve"
+            )));
         }
     }
     if n.max_approval_age_s > o.max_approval_age_s {
@@ -205,14 +246,54 @@ fn approval_gate_loosenings(
     out
 }
 
+/// How a required count set, changed or cleared loosens the list: fewer
+/// people must approve. With a member group in either list the number of
+/// entries says nothing about people, so what is compared is the least number
+/// of different people who can release the gate. A count set where every
+/// entry had to be met is then always a loosening: two people of one group
+/// make up a count of 2, where before each group had to agree.
+fn count_loosening(old: &Judged, new: &Judged) -> Option<Loosening> {
+    if !old.names_a_group() && !new.names_a_group() {
+        // `None` requires every approver of its own list.
+        let required = |l: &Judged| {
+            l.rules
+                .approval_gate
+                .required_approvals
+                .map_or(l.rules.approvers.len(), |n| n as usize)
+        };
+        return (required(new) < required(old)).then(|| {
+            Loosening::new(format!(
+                "lowers the approvals an approval gate needs from {} to {}",
+                required(old),
+                required(new)
+            ))
+        });
+    }
+    let (before, after) = (old.fewest_people(), new.fewest_people());
+    if after < before {
+        return Some(Loosening::new(format!(
+            "lowers how many people must approve from {before} to {after}"
+        )));
+    }
+    let every_entry = old.rules.approval_gate.required_approvals.is_none();
+    (every_entry && !old.names.is_empty()).then(|| {
+        let names: Vec<String> = old.names.iter().map(|n| format!("`{}`", n.shown)).collect();
+        Loosening::new(format!(
+            "no longer needs an approval for each of {}: any {after} of the approvers' people \
+             are enough",
+            names.join(", ")
+        ))
+    })
+}
+
 /// E1 for one Project's overlay: the protection rules as above (no overlay
 /// yet reads as the permissive default, so creating one never loosens).
-fn overlay_loosenings(
-    old: Option<&EnvironmentProtectionRules>,
-    new: &EnvironmentProtectionRules,
-) -> Vec<Loosening> {
-    let default_rules = EnvironmentProtectionRules::default();
-    protection_loosenings(old.unwrap_or(&default_rules), new)
+fn overlay_loosenings(old: Option<Judged>, new: &Judged) -> Vec<Loosening> {
+    let old = old.unwrap_or(Judged {
+        rules: EnvironmentProtectionRules::default(),
+        names: Vec::new(),
+    });
+    protection_loosenings(&old, new)
 }
 
 /// E2 — how replacing eligibility `old` with `new` loosens it: opening it to
@@ -308,12 +389,7 @@ mod tests {
     /// count, so it loosens. With every approver required it tightens.
     #[test]
     fn adding_an_approver_loosens_only_where_a_count_is_set() {
-        let added = |old, new| {
-            protection_loosenings(&old, &new)
-                .into_iter()
-                .map(|l| l.what)
-                .collect::<Vec<_>>()
-        };
+        let added = |old, new| judged(&old, &new, str::to_string);
         assert_eq!(
             added(
                 rules(&["a", "b"], Some(1)),
@@ -329,5 +405,73 @@ mod tests {
         );
         assert!(added(rules(&["a"], None), rules(&["a", "b"], None)).is_empty());
         assert!(added(rules(&["a", "b"], Some(1)), rules(&["a", "b"], Some(2))).is_empty());
+    }
+
+    /// How replacing `old` with `new` loosens, with `shown` naming an entry.
+    fn judged(
+        old: &EnvironmentProtectionRules,
+        new: &EnvironmentProtectionRules,
+        shown: impl Fn(&str) -> String,
+    ) -> Vec<String> {
+        let list = |r| {
+            Judged::new(r, |a| NamedApprover {
+                id: a.to_string(),
+                shown: shown(a),
+            })
+        };
+        protection_loosenings(&list(old), &list(new))
+            .into_iter()
+            .map(|l| l.what)
+            .collect()
+    }
+
+    /// ADR-0098 §6: with a group in the list, a count is judged by the least
+    /// number of different people who can release the gate, and setting one
+    /// always asks. Judged on ids: a group that reads like a person, or like
+    /// another group, is not that person or group.
+    #[test]
+    fn a_count_beside_a_group_is_judged_by_people() {
+        let shown = |a: &str| match a {
+            "~g1" | "~g2" => "platform".to_string(),
+            a => a.to_string(),
+        };
+        let check = |old: (&[&str], _), new: (&[&str], _)| {
+            judged(&rules(old.0, old.1), &rules(new.0, new.1), shown)
+        };
+        let (a_g, g_g) = (&["a", "~g1"][..], &["~g1", "~g2"][..]);
+        // `a` alone meets both entries when they are in the group.
+        for list in [a_g, g_g] {
+            assert_eq!(
+                check((list, Some(2)), (list, None)),
+                vec!["lowers how many people must approve from 2 to 1"]
+            );
+        }
+        // Two people of one group make up a count of 2.
+        assert_eq!(
+            check((g_g, None), (g_g, Some(2))),
+            vec![
+                "no longer needs an approval for each of `platform`, `platform`: any 2 of the \
+                 approvers' people are enough"
+            ]
+        );
+        assert_eq!(
+            check((&["a", "b", "~g1"], None), (&["a", "b", "~g1"], Some(1))),
+            vec!["lowers how many people must approve from 2 to 1"]
+        );
+        assert!(check((a_g, Some(1)), (a_g, Some(3))).is_empty());
+        assert!(check((&["a"], None), (a_g, None)).is_empty());
+        assert_eq!(
+            check((&["a", "b"], None), (&["~g1"], None)),
+            vec!["removes approver `a`", "removes approver `b`"]
+        );
+        // Two groups with one name: swapping one for the other is a change.
+        assert_eq!(
+            check((&["~g1"], None), (&["~g2"], None)),
+            vec!["removes approver `platform`"]
+        );
+        assert_eq!(
+            check((&["~g1"], Some(1)), (g_g, Some(1))),
+            vec!["adds approver `platform`, and only 1 of the approvers must approve"]
+        );
     }
 }

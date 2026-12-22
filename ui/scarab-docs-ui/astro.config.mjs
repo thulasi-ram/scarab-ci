@@ -122,6 +122,7 @@ export default defineConfig({
             { label: 'File parameters', slug: 'usage/file-parameters' },
             { label: 'Run logs', slug: 'usage/run-logs' },
             { label: 'Environments', slug: 'usage/environments' },
+            { label: 'Groups', slug: 'usage/groups' },
             { label: 'Cloud identities', slug: 'usage/cloud-identities' },
             { label: 'Policies', slug: 'usage/policies' },
             { label: 'Fork Run approval', slug: 'usage/fork-run-approval' },

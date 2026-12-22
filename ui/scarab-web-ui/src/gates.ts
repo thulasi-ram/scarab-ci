@@ -537,7 +537,13 @@ export function pluginGateLeft(s: { plugin_gate?: { expires_at?: number | null }
 
 /** What `POST …/gates/{step}/approve` answered (202). `releases_at` is set
  *  when the approvals are in and the wait timer still runs. */
-export type GateApprovalLike = { released: boolean; approvals?: string[] | null; releases_at?: number | null };
+export type GateApprovalLike = {
+  released: boolean;
+  approvals?: string[] | null;
+  releases_at?: number | null;
+  /** Approvals given through a forge team were not counted, and why. */
+  note?: string | null;
+};
 
 /** The note an approval leaves on the gate's card. A 202 that did not
  *  release the gate is not a failure: the approval is recorded, and either
@@ -547,6 +553,7 @@ export function approvalNote(res: GateApprovalLike, time: (ms: number) => string
   if (res.releases_at != null) {
     return `approval recorded · the gate releases at ${time(res.releases_at)}, when the wait timer runs out`;
   }
+  if (res.note) return res.note;
   const n = res.approvals?.length ?? 0;
   return `${n} approval${n === 1 ? "" : "s"} recorded · awaiting more`;
 }

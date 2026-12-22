@@ -12,6 +12,7 @@ use scarab_identity::{
 use scarab_server::step_up::admin::{
     grant_role, reset_passkeys, OperatorGrant, OperatorInfo, NO_PRINCIPAL,
 };
+use scarab_testkit::SeedRoles;
 
 use crate::step_up_harness::*;
 
@@ -367,7 +368,7 @@ async fn the_if_absent_grant_leaves_existing_bindings_alone() {
     assert_eq!(operator_grants(&pg).await, 1);
 
     // The Owner promotes alice in the UI; the seed runs again.
-    RbacStore::grant(
+    SeedRoles::grant(
         pg.as_ref(),
         &Binding {
             subject: alice.clone(),
@@ -395,7 +396,7 @@ async fn the_if_absent_grant_leaves_existing_bindings_alone() {
     );
 
     // The Owner removed bob: a revoked row. The seed does not restore him.
-    RbacStore::revoke(pg.as_ref(), &bob, &acme).await.unwrap();
+    SeedRoles::revoke(pg.as_ref(), &bob, &acme).await.unwrap();
     let revoked = grant_role(&pg, "acme", &bob, "member", true, None, &op, T0)
         .await
         .unwrap();
@@ -410,7 +411,7 @@ async fn the_if_absent_grant_leaves_existing_bindings_alone() {
     );
 
     // carol holds a role in one Project only: that is a binding in the Org.
-    RbacStore::grant(
+    SeedRoles::grant(
         pg.as_ref(),
         &Binding {
             subject: carol.clone(),
@@ -459,7 +460,7 @@ async fn a_grant_over_an_imported_role_makes_it_native() {
     };
     let op = operator();
     let dave = signed_in(&pg, "dave", "10").await;
-    RbacStore::grant(
+    SeedRoles::grant(
         pg.as_ref(),
         &Binding {
             subject: dave.clone(),

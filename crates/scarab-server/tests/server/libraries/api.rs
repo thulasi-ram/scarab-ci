@@ -15,8 +15,8 @@ use tower::ServiceExt;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    content_hash, trust_key, LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion,
-    LibraryYank, NewInstallation, Replaces, TrustGrant, TrustedSource,
+    content_hash, trust_key, InstallGives, LibraryInstallation, LibraryStore, LibraryStoreError,
+    LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant, TrustedSource,
 };
 use scarab_server::test_support::{StaticFetcher, CLONE_LIBRARY, CLONE_LIBRARY_SOURCE};
 use scarab_server::{router, AppState, LogService};
@@ -1818,11 +1818,12 @@ impl LibraryStore for GrantMidInstall {
     ) -> Result<LibraryInstallation, LibraryStoreError> {
         self.0.install(n, r).await
     }
-    async fn install_carrying(
+    async fn install_giving(
         &self,
         n: &NewInstallation,
         r: &Replaces,
         carry: &BTreeSet<TrustGrant>,
+        gives: &InstallGives,
     ) -> Result<LibraryInstallation, LibraryStoreError> {
         self.0
             .trust_source(&TrustedSource {
@@ -1834,7 +1835,7 @@ impl LibraryStore for GrantMidInstall {
                 step_up_ref: None,
             })
             .await?;
-        self.0.install_carrying(n, r, carry).await
+        self.0.install_giving(n, r, carry, gives).await
     }
     async fn installation(
         &self,

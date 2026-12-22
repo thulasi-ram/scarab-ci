@@ -589,6 +589,12 @@ impl BrokerProxy {
                     "cut: the installation was killed or uninstalled",
                 ))
             }
+            // Read, and not one this server can act on.
+            Err(e) if e.unreadable().is_some() => {
+                return Err(Recheck::Decided(
+                    "cut: this server cannot read the installation",
+                ))
+            }
             Err(_) => {
                 return Err(Recheck::Unreadable(
                     "cut: the kill switch could not be read",
@@ -611,6 +617,9 @@ impl BrokerProxy {
                     "cut: the connection was re-bound or unbound",
                 ))
             }
+            Err(e) if e.unreadable().is_some() => Err(Recheck::Decided(
+                "cut: this server cannot read the connection",
+            )),
             Err(_) => Err(Recheck::Unreadable("cut: the connection could not be read")),
         }
     }

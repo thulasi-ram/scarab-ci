@@ -15,13 +15,14 @@ use serde_json::{json, Value};
 
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{
-    Binding, BindingOrigin, LoginKind, Principal, RbacStore, Role, Scope, Session, SessionStore,
+    Binding, BindingOrigin, LoginKind, Principal, Role, Scope, Session, SessionStore,
 };
 use scarab_server::step_up::StepUpService;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeSecrets, InMemoryChallenges, InMemoryDb, InMemoryObjectStore,
     InMemoryPasskeys, InMemoryRbac, InMemorySecurityEvents, InMemorySessions, InMemoryStepUp,
+    SeedRoles,
 };
 use scarab_webauthn::soft::{SoftAlg, SoftPasskey};
 use scarab_webauthn::RelyingParty;

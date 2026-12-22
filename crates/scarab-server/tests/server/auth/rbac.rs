@@ -14,14 +14,15 @@ use scarab_engine::stores::*;
 use scarab_engine::RunId;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{
-    Binding, BindingOrigin, IdentityStore, Principal, ProviderIdentity, RbacStore, Role, Scope,
+    Binding, BindingOrigin, IdentityStore, Placeholder, Principal, ProviderIdentity, RbacStore,
+    Role, Scope,
 };
 use scarab_server::config::OAuthConfig;
 use scarab_server::oauth::OAuthAuthenticator;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, FakeForge, InMemoryApiTokens, InMemoryDb, InMemoryIdentities,
-    InMemoryObjectStore, InMemoryRbac, InMemorySessions,
+    InMemoryObjectStore, InMemoryRbac, InMemorySessions, SeedRoles,
 };
 
 /// A principal with NO global roles — only scoped bindings decide.
@@ -812,4 +813,177 @@ async fn identity_requests_contract() {
             token = minted["record"]["id"].as_str().unwrap().to_string();
         }
     }
+}
+
+/// One role change over HTTP: `role: None` revokes. The status and the text
+/// of the answer.
+async fn change_role(
+    h: &Harness,
+    session: &str,
+    org: &str,
+    subject: &str,
+    role: Option<&str>,
+    project: Option<&str>,
+) -> (StatusCode, String) {
+    let uri = format!("/v1/orgs/{org}/bindings");
+    let req = Request::builder().header("authorization", format!("Bearer {session}"));
+    let req = match role {
+        Some(role) => req
+            .method("PUT")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "subject": subject, "role": role, "project": project })
+                    .to_string(),
+            )),
+        None => req
+            .method("DELETE")
+            .uri(format!("{uri}?subject={subject}"))
+            .body(Body::empty()),
+    };
+    let resp = h.app.clone().oneshot(req.unwrap()).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn org_role(h: &Harness, subject: &str) -> Option<Role> {
+    h.rbac
+        .role_of(subject, &Scope::Org("acme".into()))
+        .await
+        .unwrap()
+}
+
+/// An org Admin made herself an Owner, or took the Owner's role away, with
+/// one request (git-bug 7637936). An Owner can still do all of it.
+#[tokio::test]
+async fn nobody_grants_changes_or_revokes_a_role_above_their_own() {
+    let h = harness();
+    for (subject, role) in [("eve", Role::Owner), ("amy", Role::Admin)] {
+        h.rbac
+            .grant(
+                &Binding {
+                    subject: subject.into(),
+                    scope: Scope::Org("acme".into()),
+                    role,
+                },
+                BindingOrigin::Native,
+            )
+            .await
+            .unwrap();
+    }
+    let amy = login(&h.app, "amy-code").await;
+    for (what, subject, role, project) in [
+        ("herself Owner", "amy", Some("owner"), None),
+        ("Owner of a project", "amy", Some("owner"), Some("app")),
+        ("an Owner lowered", "eve", Some("viewer"), None),
+        ("an Owner revoked", "eve", None, None),
+    ] {
+        let (status, why) = change_role(&h, &amy, "acme", subject, role, project).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {why}");
+        assert!(why.contains("you act as `admin`"), "{what}: {why}");
+    }
+    assert_eq!(org_role(&h, "amy").await, Some(Role::Admin));
+    assert_eq!(org_role(&h, "eve").await, Some(Role::Owner));
+
+    let eve = login(&h.app, "eve-code").await;
+    let (status, why) = change_role(&h, &eve, "acme", "amy", Some("owner"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    let amy_as_owner = change_role(&h, &amy, "acme", "eve", None, None).await;
+    assert_eq!(amy_as_owner.0, StatusCode::NO_CONTENT, "{}", amy_as_owner.1);
+    assert_eq!(org_role(&h, "eve").await, None);
+}
+
+/// The server's own admin, who holds no role in the org, cannot take its last
+/// Owner away either; once there is another Owner the change goes through.
+#[tokio::test]
+async fn an_org_keeps_its_last_owner() {
+    let h = harness();
+    let root = login(&h.app, "root-code").await;
+    let (status, why) = change_role(&h, &root, "acme", "eve", Some("owner"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    for role in [None, Some("admin")] {
+        let (status, why) = change_role(&h, &root, "acme", "eve", role, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{role:?}: {why}");
+        assert!(why.contains("only owner"), "{role:?}: {why}");
+        assert_eq!(org_role(&h, "eve").await, Some(Role::Owner));
+    }
+
+    change_role(&h, &root, "acme", "amy", Some("owner"), None).await;
+    let (status, why) = change_role(&h, &root, "acme", "eve", Some("admin"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+}
+
+/// The web UI names a person by id. A refusal names them by handle.
+#[tokio::test]
+async fn a_refused_role_change_names_the_person_by_handle() {
+    let h = harness();
+    // Signed in, so her id is a minted one and not her handle.
+    let olga = h
+        .identities
+        .sign_in(&account("3", "olga"), "olga", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let root = login(&h.app, "root-code").await;
+    for (subject, role) in [(olga.as_str(), "owner"), ("amy", "admin")] {
+        let (status, why) = change_role(&h, &root, "acme", subject, Some(role), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    }
+    let amy = login(&h.app, "amy-code").await;
+    for (session, refused) in [(&root, StatusCode::CONFLICT), (&amy, StatusCode::FORBIDDEN)] {
+        let (status, why) = change_role(&h, session, "acme", &olga, None, None).await;
+        assert_eq!(status, refused, "{why}");
+        assert!(why.contains("`olga` is") && !why.contains(&olga), "{why}");
+    }
+}
+
+/// `ACME` is `acme` typed in another case: the role is written there, and no
+/// second org appears. The caller's authority is read there too.
+#[tokio::test]
+async fn an_org_typed_in_another_case_is_the_known_org() {
+    let h = harness();
+    h.rbac
+        .grant(
+            &Binding {
+                subject: "amy".into(),
+                scope: Scope::Org("acme".into()),
+                role: Role::Admin,
+            },
+            BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+    let amy = login(&h.app, "amy-code").await;
+    let (status, why) = change_role(&h, &amy, "ACME", "eve", Some("member"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    assert_eq!(org_role(&h, "eve").await, Some(Role::Member));
+    assert!(h.rbac.bindings("ACME").await.unwrap().is_empty());
+    assert_eq!(h.db.list_orgs().await.unwrap(), vec!["acme".to_string()]);
+
+    for uri in ["/v1/orgs/ACME/bindings", "/v1/orgs/ACME/members/eve"] {
+        let resp = h.app.clone().oneshot(get(uri, &amy)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    }
+    h.forge.set_collaborators(&[("3003", "carol", "write")]);
+    let import = Request::builder()
+        .method("POST")
+        .uri("/v1/repos/ACME/app/bindings/import")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {amy}"))
+        .body(Body::from("{}"))
+        .unwrap();
+    let resp = h.app.clone().oneshot(import).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let imported = body_json(resp).await;
+    assert_eq!(imported[0]["project"], "app", "{imported}");
+    let carol = imported[0]["id"].as_str().unwrap();
+    let held = h.rbac.bindings_of(carol).await.unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].scope.org(), "acme");
+    let (status, why) = change_role(&h, &amy, "ACME", "eve", None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    assert_eq!(org_role(&h, "eve").await, None);
 }

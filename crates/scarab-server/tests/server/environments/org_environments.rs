@@ -14,10 +14,11 @@ use tower::ServiceExt;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
+use scarab_identity::{Binding, BindingOrigin, Principal, Role, Scope};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeAuthenticator, FakeClock, InMemoryDb, InMemoryObjectStore, InMemoryRbac, InMemorySessions,
+    SeedRoles,
 };
 
 const CLOCK_START_MS: i64 = 1_000_000;
@@ -121,6 +122,7 @@ async fn create_read_replace_and_delete_round_trip() {
                     "replace_waiting_runs": "allow"
                 }
             },
+            "approver_details": [],
             "eligibility": { "all_projects": false, "projects": [] },
             "created_at": CLOCK_START_MS,
             "updated_at": CLOCK_START_MS,

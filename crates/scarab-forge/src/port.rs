@@ -2,7 +2,9 @@
 
 use async_trait::async_trait;
 
-use crate::access::{CheckoutCredential, Collaborator, Permissions, RegistryCredential};
+use crate::access::{
+    CheckoutCredential, Collaborator, ForgeTeam, Permissions, RegistryCredential, TeamMember,
+};
 use crate::changed_paths::{ChangedPaths, PathsUnknown};
 use crate::error::ForgeError;
 use crate::event::{Event, WebhookDelivery};
@@ -374,6 +376,41 @@ pub trait ForgePort: Send + Sync {
     /// such an org's members itself.
     fn lists_org_members(&self) -> bool {
         false
+    }
+
+    /// Every team of the org account `org`, asked with this connection's own
+    /// credential. `account_id` is the forge's immutable id of the account
+    /// the connection serves: the adapter lists only when the account it asks
+    /// about has that id, so each team it answers is that account's, under
+    /// whatever name the account has now. A team the credential cannot see is
+    /// not in the list.
+    ///
+    /// Defaults to [`Unsupported`](ForgeError::Unsupported), as an account
+    /// with no teams (a user's) is.
+    async fn list_teams(&self, _org: &str, _account_id: u64) -> Result<Vec<ForgeTeam>, ForgeError> {
+        Err(ForgeError::Unsupported("listing teams".into()))
+    }
+
+    /// Who is in team `team_id` of the org account `account_id`, asked with
+    /// this connection's own credential. On GitHub that includes the members
+    /// of its child teams.
+    ///
+    /// A failed page is an `Err`, never a shorter list: an approval is judged
+    /// on the answer. The adapter reads no further once it has more than
+    /// `most` people, so a list longer than `most` is not whole and the caller
+    /// refuses it. [`NotFound`](ForgeError::NotFound): the forge knows no such
+    /// team, or hides it from this credential.
+    /// [`Forbidden`](ForgeError::Forbidden): the credential may not read it.
+    /// The call is made once: a rate limit is
+    /// [`RateLimited`](ForgeError::RateLimited) at once, with no back-off
+    /// here, because someone is waiting for the answer.
+    async fn team_members(
+        &self,
+        _account_id: u64,
+        _team_id: u64,
+        _most: usize,
+    ) -> Result<Vec<TeamMember>, ForgeError> {
+        Err(ForgeError::Unsupported("reading a team's members".into()))
     }
 
     /// What this connection's credential is **actually** granted and subscribed

@@ -221,6 +221,7 @@ steps:
             files: [("l.yaml".to_string(), lib.to_string())].into(),
             installed: Default::default(),
             plugin_gates: Default::default(),
+            unusable_plugins: Default::default(),
         },
     )
     .unwrap();

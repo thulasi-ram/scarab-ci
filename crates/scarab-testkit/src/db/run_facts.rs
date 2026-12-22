@@ -148,6 +148,14 @@ impl InMemoryState {
         Ok(self.run_ir.get(run).cloned())
     }
 
+    fn run_ir_and_org(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<(serde_json::Value, Option<String>)>, DbError> {
+        let org = self.run_tenant.get(run).map(|(org, _)| org.clone());
+        Ok(self.run_ir.get(run).cloned().map(|ir| (ir, org)))
+    }
+
     fn set_run_event_facts(
         &mut self,
         run: &RunId,
@@ -320,6 +328,13 @@ impl RunFactStore for InMemoryDb {
 
     async fn run_ir(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
         self.state().run_ir(run)
+    }
+
+    async fn run_ir_and_org(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<(serde_json::Value, Option<String>)>, DbError> {
+        self.state().run_ir_and_org(run)
     }
 
     async fn set_run_event_facts(

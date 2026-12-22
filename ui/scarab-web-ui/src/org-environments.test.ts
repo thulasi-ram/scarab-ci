@@ -421,10 +421,15 @@ describe("toBaselineBody", () => {
 
 describe("requiredApprovalsError", () => {
   it("accepts blank and 1 to the number of approvers", () => {
-    expect(requiredApprovalsError("", 0)).toBeNull();
-    expect(requiredApprovalsError("2", 2)).toBeNull();
-    expect(requiredApprovalsError("0", 2)).toMatch(/from 1 to 2/);
-    expect(requiredApprovalsError("1", 0)).toMatch(/Add approvers first/);
+    expect(requiredApprovalsError("", [])).toBeNull();
+    expect(requiredApprovalsError("2", ["a.kim", "j.lee"])).toBeNull();
+    expect(requiredApprovalsError("0", ["a.kim", "j.lee"])).toMatch(/from 1 to 2/);
+    expect(requiredApprovalsError("3", ["a.kim", "j.lee"])).toMatch(/from 1 to 2/);
+    expect(requiredApprovalsError("1", [])).toMatch(/Add approvers first/);
+    // One entry that is a group can stand for many people.
+    const group = `~g_${"0".repeat(32)}`;
+    expect(requiredApprovalsError("3", [group])).toBeNull();
+    expect(requiredApprovalsError("501", [group])).toMatch(/from 1 to 500/);
   });
 });
 

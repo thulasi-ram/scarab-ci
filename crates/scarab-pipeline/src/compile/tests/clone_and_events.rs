@@ -164,6 +164,7 @@ fn a_free_string_input_may_not_reach_a_forge_token_step() {
         files: BTreeMap::new(),
         installed: installed(&[("acme/git", "github.com/acme/l//git.yaml@1", lib)]),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     };
     let errs = library_errors(
         "steps: [{ id: c, invoke: lib:acme/git, with: { url: x, depth: '1' } }]",

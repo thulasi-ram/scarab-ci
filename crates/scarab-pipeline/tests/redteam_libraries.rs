@@ -39,6 +39,7 @@ fn files(entries: &[(&str, &str)]) -> Libraries {
             .collect(),
         installed: BTreeMap::new(),
         plugin_gates: Default::default(),
+        unusable_plugins: Default::default(),
     }
 }
 
@@ -49,6 +50,7 @@ fn with_installed(mut l: Libraries, entries: &[(&str, &str, &str)]) -> Libraries
             InstalledLibrary {
                 content: content.to_string(),
                 source: source.to_string(),
+                cloud_identities: Default::default(),
             },
         );
     }
@@ -525,6 +527,7 @@ fn survived_closed_libraries_cycles_and_depth() {
             InstalledLibrary {
                 content: v.clone(),
                 source: "s".into(),
+                cloud_identities: Default::default(),
             },
         );
     }
@@ -863,6 +866,7 @@ fn invoke_fan_out_and_matrices_stop_at_the_step_cap() {
             InstalledLibrary {
                 content: format!("kind: library\nsteps:\n{calls}"),
                 source: "s".into(),
+                cloud_identities: Default::default(),
             },
         );
     }
@@ -871,6 +875,7 @@ fn invoke_fan_out_and_matrices_stop_at_the_step_cap() {
         InstalledLibrary {
             content: "kind: library\nsteps: [{ id: s, image: busybox }]".into(),
             source: "s".into(),
+            cloud_identities: Default::default(),
         },
     );
     let cap = scarab_pipeline::MAX_COMPILED_STEPS;

@@ -331,6 +331,7 @@ impl Executor for RedactionLedgerExecutor {
         take: i64,
         name: &str,
         spec: &scarab_pipeline::ServiceSpec,
+        org: Option<&str>,
     ) -> Result<ExecHandle, ExecError> {
         // A shared service is launched with literal `env` only: an empty
         // generation, so its log is ledger-complete.
@@ -341,7 +342,10 @@ impl Executor for RedactionLedgerExecutor {
             .record_launch_values(&unit, None, Vec::new(), now)
             .await
             .map_err(ledger_launch_error)?;
-        let handle = self.inner.launch_service(run, take, name, spec).await?;
+        let handle = self
+            .inner
+            .launch_service(run, take, name, spec, org)
+            .await?;
         self.logs
             .record_unit_handle(&unit, &handle.0, now)
             .await

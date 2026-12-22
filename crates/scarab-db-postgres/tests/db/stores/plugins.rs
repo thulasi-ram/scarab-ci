@@ -18,7 +18,7 @@ use scarab_plugin::{
     DelegatedCallerHandle, InstallationState, LinkSlotState, PluginCapability, PluginConnection,
     PluginConnectionAuthScheme, PluginInstallation, PluginLinkBinding, PluginManifest,
     PluginStorage, PluginStorageState, PluginStore, PluginStoreError, PluginUpgrade, RequestRule,
-    RuntimeStatus, UpgradeBase,
+    RuntimeStatus, StoredInstallation, UpgradeBase,
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
@@ -51,6 +51,14 @@ fn manifest() -> PluginManifest {
         extensions: Vec::new(),
         ui: Vec::new(),
         links: Default::default(),
+        minimum_scarab_version: None,
+    }
+}
+
+fn readable(stored: Option<StoredInstallation>) -> PluginInstallation {
+    match stored.expect("installed") {
+        StoredInstallation::Readable(i) => *i,
+        StoredInstallation::Unreadable(u) => panic!("{}", u.detail),
     }
 }
 
@@ -108,7 +116,7 @@ async fn install_round_trips_and_names_are_unique_per_org() {
     db.install(&installation("initech", "argocd", "0000000003"))
         .await
         .unwrap();
-    assert_eq!(db.installations("acme").await.unwrap(), vec![argo]);
+    assert_eq!(db.installations("acme").await.unwrap().readable, vec![argo]);
     tdb.cleanup().await;
 }
 
@@ -138,11 +146,11 @@ async fn a_kill_records_who_and_when_and_an_enable_clears_it() {
     db.install(&installation("acme", "argocd", "0000000001"))
         .await
         .unwrap();
-    let killed = db
-        .set_installation_state("acme", "argocd", InstallationState::Killed, "amy", 2_000)
-        .await
-        .unwrap()
-        .unwrap();
+    let killed = readable(
+        db.set_installation_state("acme", "argocd", InstallationState::Killed, "amy", 2_000)
+            .await
+            .unwrap(),
+    );
     assert_eq!(killed.state, InstallationState::Killed);
     assert_eq!(
         (killed.killed_by.as_deref(), killed.killed_at),
@@ -157,11 +165,11 @@ async fn a_kill_records_who_and_when_and_an_enable_clears_it() {
         InstallationState::Killed,
         "the broker's per-request read sees the kill"
     );
-    let enabled = db
-        .set_installation_state("acme", "argocd", InstallationState::Enabled, "bob", 4_000)
-        .await
-        .unwrap()
-        .unwrap();
+    let enabled = readable(
+        db.set_installation_state("acme", "argocd", InstallationState::Enabled, "bob", 4_000)
+            .await
+            .unwrap(),
+    );
     assert_eq!((enabled.killed_by, enabled.killed_at), (None, None));
     assert_eq!(
         db.set_installation_state("acme", "nope", InstallationState::Killed, "amy", 5_000)
@@ -191,6 +199,7 @@ async fn runtime_status_is_written_only_in_the_state_it_was_decided_in() {
         .all_installations()
         .await
         .unwrap()
+        .readable
         .into_iter()
         .map(|i| i.id)
         .collect();
@@ -241,11 +250,11 @@ async fn runtime_status_is_written_only_in_the_state_it_was_decided_in() {
         .await
         .unwrap());
 
-    let enabled = db
-        .set_installation_state("acme", "argocd", InstallationState::Enabled, "bob", 4_000)
-        .await
-        .unwrap()
-        .unwrap();
+    let enabled = readable(
+        db.set_installation_state("acme", "argocd", InstallationState::Enabled, "bob", 4_000)
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         (
             enabled.runtime_status,
@@ -286,11 +295,11 @@ async fn runtime_status_is_written_only_in_the_state_it_was_decided_in() {
     )
     .await
     .unwrap();
-    let again = db
-        .set_installation_state("globex", "argocd", InstallationState::Enabled, "bob", 6_000)
-        .await
-        .unwrap()
-        .unwrap();
+    let again = readable(
+        db.set_installation_state("globex", "argocd", InstallationState::Enabled, "bob", 6_000)
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         (again.runtime_status, again.probe_passed_at),
         (RuntimeStatus::Running, Some(5_000))

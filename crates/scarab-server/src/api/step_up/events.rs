@@ -91,7 +91,9 @@ pub struct SecurityEventDto {
     /// `guard.not_consulted`, `binding.operator_grant`,
     /// `secret.match_checked`, `secret.match_limits_changed`,
     /// `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
-    /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked`,
+    /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,
+    /// `member_group.created|renamed|deleted|member_removed`,
+    /// `forge_group.added|members_changed`,
     /// `diagnosis.move_requested`, `repair.applied|refused`.
     pub kind: String,
     /// The handle of the human/principal it is about.

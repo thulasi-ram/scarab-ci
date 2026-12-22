@@ -57,8 +57,9 @@ fn short_hash(h: &str) -> String {
 /// `lib:acme::scarab-libs::deploy-helm in acme`, and the version change first
 /// (`version = 5d1e0c7a9b3f → 0c4e7b2a91f5`), then the grants the new version
 /// gets from its source's trust when `carry_grants` names any
-/// (`grants carried to this version = forge_credentials`), then
-/// the full hashes. The handler puts a `fetched at = main → 1a2b3c4` line
+/// (`grants carried to this version = forge_credentials`), what the install
+/// gives (`grants given = registry_credential`, `cloud identity for registry
+/// = ecr-push`), then the full hashes and the entries it accepts. The handler puts a `fetched at = main → 1a2b3c4` line
 /// (for an upgrade, `fetched at = v1.1.0 → 9f8e7d6 to v1.2.0 → 1a2b3c4`)
 /// right after the version change, read from the stored version
 /// (`GuardCtx::require_noting`).
@@ -88,6 +89,23 @@ pub fn describe_library_install(op: &Op, input: &OpInput) -> OpSummary {
                 names.join(", ")
             )));
         }
+    }
+    if let Some(Value::Array(grants)) = input.body.pointer("/allow") {
+        if !grants.is_empty() {
+            let names: Vec<&str> = grants.iter().filter_map(Value::as_str).collect();
+            changes.push(escape_invisible(&format!(
+                "grants given = {}",
+                names.join(", ")
+            )));
+        }
+    }
+    if let Some(Value::Object(chosen)) = input.body.pointer("/cloud_identities") {
+        changes.extend(chosen.iter().map(|(entry, identity)| {
+            escape_invisible(&format!(
+                "cloud identity for {entry} = {}",
+                identity.as_str().unwrap_or("none")
+            ))
+        }));
     }
     changes.extend(generic.changes);
     OpSummary {

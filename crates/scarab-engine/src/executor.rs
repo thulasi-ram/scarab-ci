@@ -645,12 +645,17 @@ pub trait Executor: Send + Sync {
     /// service may not have): the scheduler fails the service at once with
     /// the reason. Any other error is retried until the service's readiness
     /// deadline.
+    ///
+    /// `org` is the Run's, `None` for a Run of no repository: a backend may
+    /// give the units of some orgs a network permission of their own, as a
+    /// step's [`StepSpec::org`](crate::StepSpec::org) does.
     async fn launch_service(
         &self,
         _run: &RunId,
         _take: i64,
         _name: &str,
         _spec: &scarab_pipeline::ServiceSpec,
+        _org: Option<&str>,
     ) -> Result<ExecHandle, ExecError> {
         Err(ExecError::Launch(
             "this executor does not support shared services (container images need the k8s backend)"

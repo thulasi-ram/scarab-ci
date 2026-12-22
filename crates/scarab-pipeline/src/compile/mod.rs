@@ -7,6 +7,7 @@ pub(crate) mod inline;
 pub(crate) mod library;
 pub(crate) mod limits;
 pub(crate) mod matrix;
+pub(crate) mod permissions;
 #[cfg(test)]
 mod tests;
 
@@ -23,8 +24,8 @@ use crate::diagnostic::PipelineError;
 use crate::ir::{
     requires_refusal, upstream_follows, PipelineIr, PipelineKind, Triggers,
     IR_VERSION_APPROVE_WHEN_OUTPUTS, IR_VERSION_FILE_PARAMS, IR_VERSION_INSTANCES,
-    IR_VERSION_MATRIX_LISTS, IR_VERSION_PLUGIN_CONNECTIONS, IR_VERSION_SCOPED,
-    IR_VERSION_SKIP_WHEN,
+    IR_VERSION_LIBRARY_PERMISSIONS, IR_VERSION_MATRIX_LISTS, IR_VERSION_PLUGIN_CONNECTIONS,
+    IR_VERSION_SCOPED, IR_VERSION_SKIP_WHEN,
 };
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{condition_exprs, InstanceSource, OutputSource, Scope, ScopeInputs};
@@ -93,6 +94,10 @@ pub struct InstalledLibrary {
     /// `github.com/acme/scarab-libs//deploy-helm.yaml@<commit>`. Recorded in
     /// each inlined Step's [`origin`](StepSpec::origin).
     pub source: String,
+    /// The cloud identity the org chose for each entry of the library's
+    /// `permissions.cloud_identities` (ADR 0099 §4): entry name to identity
+    /// name. An entry the org chose none for is absent.
+    pub cloud_identities: BTreeMap<String, String>,
 }
 
 /// Everything an `invoke:` may name, pre-fetched by the caller (ADR-0038,
@@ -110,6 +115,10 @@ pub struct Libraries {
     /// resolve gates (ADR-0076 §7). A name missing here is "not a gate of a
     /// plugin installed in this org".
     pub plugin_gates: BTreeMap<String, PluginGateDef>,
+    /// The plugin installations of the caller's org whose gates cannot be
+    /// told: `<installation>` → why. A `plugin:` target of one is refused
+    /// with that.
+    pub unusable_plugins: BTreeMap<String, String>,
 }
 
 /// Compile authored YAML into a validated [`PipelineIr`], resolving `invoke:
@@ -126,6 +135,7 @@ pub fn compile_yaml_with_libs(
             files: libs,
             installed: &BTreeMap::new(),
             plugin_gates: &BTreeMap::new(),
+            unusable_plugins: &BTreeMap::new(),
             work: &Default::default(),
         },
     )
@@ -158,6 +168,7 @@ pub fn compile_with_libraries(
             files: &libraries.files,
             installed: &libraries.installed,
             plugin_gates: &libraries.plugin_gates,
+            unusable_plugins: &libraries.unusable_plugins,
             work: &Default::default(),
         },
     )
@@ -170,6 +181,7 @@ struct LibsRef<'a> {
     files: &'a BTreeMap<String, String>,
     installed: &'a BTreeMap<String, InstalledLibrary>,
     plugin_gates: &'a BTreeMap<String, PluginGateDef>,
+    unusable_plugins: &'a BTreeMap<String, String>,
     work: &'a std::cell::RefCell<Work>,
 }
 
@@ -310,6 +322,13 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         return Err(PipelineError::Validation(vec![
             "only a library sets `requires` (the Scarab versions it works with); remove it \
              from this Pipeline"
+                .to_string(),
+        ]));
+    }
+    if authored.permissions.is_some() {
+        return Err(PipelineError::Validation(vec![
+            "only a library sets `permissions` (what it asks the org for); remove it from this \
+             Pipeline: a Step here names its secrets and cloud identities itself"
                 .to_string(),
         ]));
     }
@@ -480,6 +499,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         ir_version,
         kind: None,
         requires: None,
+        permissions: None,
         name: authored.name,
         triggers: authored.triggers,
         concurrency: authored.concurrency,
@@ -535,6 +555,11 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
             .is_some_and(|g| !g.connections.is_empty())
     }) {
         ir.ir_version = ir.ir_version.max(IR_VERSION_PLUGIN_CONNECTIONS);
+    }
+    // Nor may a server that does not check the org's choices for a library
+    // when its Steps launch (ADR 0099 §7).
+    if ir.steps.iter().any(|s| !s.library_requests.is_empty()) {
+        ir.ir_version = ir.ir_version.max(IR_VERSION_LIBRARY_PERMISSIONS);
     }
     validate_with(&ir, &written_build_needs).map_err(PipelineError::Validation)?;
     Ok(ir)
@@ -886,6 +911,7 @@ pub fn unresolved_library_stubs<'a>(
                 InstalledLibrary {
                     content,
                     source: String::new(),
+                    cloud_identities: BTreeMap::new(),
                 },
             )
         })
@@ -1022,6 +1048,7 @@ pub fn check_installed_library(
         InstalledLibrary {
             content: content.to_string(),
             source: String::new(),
+            cloud_identities: BTreeMap::new(),
         },
     );
     match compile_with_libraries(
@@ -1030,6 +1057,7 @@ pub fn check_installed_library(
             files: BTreeMap::new(),
             installed: all,
             plugin_gates: Default::default(),
+            unusable_plugins: Default::default(),
         },
     ) {
         Ok(_) => Ok(()),

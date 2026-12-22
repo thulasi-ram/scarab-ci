@@ -1050,6 +1050,14 @@ pub(crate) fn uninterpolated_input_reads(step: &StepSpec) -> Vec<String> {
         "guards",
         "origin",
     ];
+    /// Whether `path` is the `if` of an entry of `identities`, decided at Run
+    /// creation. `compile/permissions.rs` checks its form; the entry's `name`
+    /// is a plain name.
+    fn is_identity_if(path: &str) -> bool {
+        path.strip_prefix("identities[")
+            .and_then(|rest| rest.strip_suffix("].if"))
+            .is_some_and(|i| i.bytes().all(|b| b.is_ascii_digit()))
+    }
     fn walk(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
         match value {
             serde_json::Value::String(text) => {
@@ -1064,10 +1072,12 @@ pub(crate) fn uninterpolated_input_reads(step: &StepSpec) -> Vec<String> {
                     let top = path.split(['.', '[']).next().unwrap_or(path);
                     match cel::reads(expr) {
                         Ok(reads) if !reads.iter().any(|r| r.var == "inputs") => {}
+                        Ok(_) if is_identity_if(path) => {}
                         Ok(_) => out.push(format!(
                             "`{path}` reads `inputs`, but `{top}` is not interpolated when the \
                              Step launches; a library can read its inputs only in image, \
-                             command, env, when, registry_auth and a nested invoke's with:"
+                             command, env, when, registry_auth, identities[].if and a \
+                             nested invoke's with:"
                         )),
                         Err(e) => out.push(format!(
                             "`{path}` mentions `inputs` and does not parse, so its reads cannot \

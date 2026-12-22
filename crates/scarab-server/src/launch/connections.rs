@@ -84,19 +84,20 @@ pub(crate) async fn gate_connections(
             Err(refusals)
         });
     };
-    let mut installed: BTreeMap<&str, Option<InstalledConnections>> = BTreeMap::new();
+    let mut installed: BTreeMap<&str, Result<InstalledConnections, String>> = BTreeMap::new();
     for (step, gate) in gates {
         let name = gate.installation.as_str();
         if !installed.contains_key(name) {
-            let read = InstalledConnections::read(store, org, name).await?;
+            let read = match InstalledConnections::read(store, org, name).await {
+                Ok(Some(read)) => Ok(read),
+                Ok(None) => Err(format!("plugin `{name}` is not installed in org `{org}`")),
+                Err(e) => Err(e.unreadable().ok_or_else(|| format!("plugin store: {e}"))?),
+            };
             installed.insert(name, read);
         }
-        let decided = match installed.get(name).and_then(Option::as_ref) {
-            Some(i) => choose(&step.id, i, &gate.connections),
-            None => Err(vec![format!(
-                "step `{}`: plugin `{name}` is not installed in org `{org}`",
-                step.id
-            )]),
+        let decided = match &installed[name] {
+            Ok(i) => choose(&step.id, i, &gate.connections),
+            Err(why) => Err(vec![format!("step `{}`: {why}", step.id)]),
         };
         match decided {
             Ok(map) => {

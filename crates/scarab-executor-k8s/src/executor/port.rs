@@ -12,6 +12,7 @@ use crate::names::{
     ANNOTATION_CACHE_KEY, ANNOTATION_CACHE_ROOTS, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_ROOT,
     SERVICE_POD_CONTAINER, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
 };
+use crate::overlay::cluster_role::cluster_token_refusal;
 use crate::overlay::{
     apply_placement, apply_service_placement, host_network_refusal, PlacementError,
 };
@@ -20,7 +21,8 @@ use crate::pod::credential_server::{
     credential_server_restarted, identity_placement_refusal, with_credential_server,
 };
 use crate::pod::process_sandbox::{
-    api_refusal, process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck,
+    api_refusal, made_without_process_sandbox, process_sandbox_refusal,
+    with_buildkit_process_sandbox, SandboxCheck,
 };
 use crate::pod::services::{
     build_network_policy, build_service, build_service_pod, consumers_of_service_selector,
@@ -278,6 +280,12 @@ impl Executor for K8sExecutor {
         // Before the placement overlay, and before the copy kept for the
         // overlay's dry run below.
         pod = with_buildkit_process_sandbox(pod, spec, self.buildkit_process_sandbox);
+        // A build step that holds credentials needs it (git-bug 3cd6b6d). The
+        // placement below may not change what was added here, and
+        // `process_sandbox_refusal` checks the rest.
+        if let Some(why) = self.sandbox_credential_refusal(&pod, spec, SandboxCheck::Placed) {
+            return Err(ExecError::Refused(why));
+        }
         // The Run's shared services by their declared names (git-bug 4f065ab),
         // set before the overlay so the Pod tried without it keeps them.
         let entries = self
@@ -322,18 +330,33 @@ impl Executor for K8sExecutor {
         let pod = with_credential_server(pod, spec, &self.credential_server_image);
         // An operator layer that sets the step container's resources
         // replaces the ones the Step declares (git-bug 869e9e3, P3).
-        let replacing = self.placement.layers_replacing_resources(spec);
+        let taken = self.placement.taken_from(spec);
         let first_attempt = step
             .current_attempt()
             .and_then(|a| a.id.number())
             .is_none_or(|n| n == 1);
-        if !replacing.is_empty() && first_attempt {
+        if !taken.resources_replaced_by.is_empty() && first_attempt {
             tracing::warn!(
                 run = %step.run.0,
                 step = %step.step.0,
-                layers = %replacing.join(", "),
+                layers = %taken.resources_replaced_by.join(", "),
                 "the step's declared `resources:` are replaced by the operator's placement config"
             );
+        }
+        // A Step with cloud identities runs without the ServiceAccount the
+        // placement gives every Step (git-bug 5eeceea). The Run page says so
+        // from the Run's creation on.
+        if let Some(account) = taken.service_account {
+            if first_attempt {
+                tracing::info!(
+                    run = %step.run.0,
+                    step = %step.step.0,
+                    service_account = %account.name,
+                    layer = %account.layer,
+                    "a step with cloud identities does not get the ServiceAccount of the \
+                     operator's placement"
+                );
+            }
         }
         // A profile that carries a registry credential, named by a Step the
         // launch found not eligible for one, was left out: the Step runs
@@ -387,11 +410,16 @@ impl Executor for K8sExecutor {
         // `hostUsers: false` or `procMount: Unmasked`, and would run from
         // the create until the check after it deletes it. A dry run first
         // shows what it would store, and such a Pod is refused with none
-        // stored. A dry run that fails or is denied leaves the answer to
+        // stored. The same dry run shows a cloud role an admission webhook
+        // would give the Pod of a Step with cloud identities (git-bug
+        // 5eeceea). A dry run that fails or is denied leaves the answer to
         // the create below, whose errors are read as for any Pod.
-        if made_for_process_sandbox(&pod) {
+        if made_for_process_sandbox(&pod) || !spec.identities.is_empty() {
             if let Ok(would) = dry_run_stored(&pods, &pod).await {
-                if let Some(why) = process_sandbox_refusal(&would, SandboxCheck::DryRun) {
+                let at = SandboxCheck::DryRun;
+                if let Some(why) = process_sandbox_refusal(&would, at)
+                    .or_else(|| cluster_token_refusal(&would, spec, &self.placement, at))
+                {
                     return Err(ExecError::Refused(why));
                 }
             }
@@ -400,11 +428,11 @@ impl Executor for K8sExecutor {
             Ok(created) => {
                 // The backstop for the dry run: an API server (or a webhook)
                 // that answered it with the fields and stored the Pod
-                // without them. Checked first, so no Secret is written for
-                // it.
-                if let Some(why) = process_sandbox_refusal(&created, SandboxCheck::Stored) {
+                // without them, or changed the Pod in another way a launch
+                // refuses. Checked first, so no Secret is written for it.
+                if let Some(why) = self.stored_pod_refusal(&created, spec) {
                     return self
-                        .refuse_stored_sandbox_pod(&pods, created, why, step, spec)
+                        .refuse_stored_pod(&pods, created, why, step, spec)
                         .await;
                 }
                 // The Services were read before the Pod existed: a teardown
@@ -856,13 +884,37 @@ impl Executor for K8sExecutor {
     }
 
     /// Replace the data of the step Pod's identity Secret with the tokens
-    /// in `spec`; a Secret that is gone stays gone.
+    /// in `spec`; a Secret that is gone stays gone. A build step's Pod made
+    /// without BuildKit's process sandbox (an earlier version made it, and
+    /// gave it its credentials) gets no further one: its identity files are
+    /// emptied, as for an identity the step is no longer admitted to. Only a
+    /// build step's refresh reads the Pod for that.
     async fn refresh_identity_tokens(
         &self,
         step: &scarab_engine::StepRun,
         spec: &scarab_engine::StepSpec,
     ) -> Result<scarab_engine::IdentityRefresh, ExecError> {
-        self.replace_identity_tokens(&pod_name(step), spec).await
+        let name = pod_name(step);
+        if spec.sandbox.is_some() && !spec.admitted_identities.is_empty() {
+            let pod = self
+                .pods()?
+                .get_opt(&name)
+                .await
+                .map_err(|e| ExecError::Other(e.to_string()))?;
+            if pod.is_some_and(|pod| made_without_process_sandbox(&pod, spec)) {
+                tracing::warn!(
+                    pod = %name,
+                    run = %step.run.0,
+                    step = %step.step.0,
+                    "cloud identities not renewed: the build step's Pod was made without \
+                     BuildKit's process sandbox"
+                );
+                let mut none = spec.clone();
+                none.admitted_identities.clear();
+                return self.replace_identity_tokens(&name, &none).await;
+            }
+        }
+        self.replace_identity_tokens(&name, spec).await
     }
 
     async fn log_source_state(&self, src: &LogSourceRef) -> Result<LogSourceState, ExecError> {
@@ -1141,6 +1193,7 @@ impl Executor for K8sExecutor {
         take: i64,
         name: &str,
         spec: &scarab_pipeline::ServiceSpec,
+        org: Option<&str>,
     ) -> Result<ExecHandle, ExecError> {
         // Take-scope the Pod, Service and NetworkPolicy so a Rerun's fresh Take
         // never collides with the prior (still-terminating) Take in this
@@ -1155,6 +1208,7 @@ impl Executor for K8sExecutor {
         let pod = apply_service_placement(
             build_service_pod(&run.0, name, take, &self.namespace, spec),
             &self.placement,
+            org,
         )
         .map_err(|e| ExecError::Refused(e.to_string()))?;
         let handle = pod.metadata.name.clone().unwrap_or_default();
@@ -1556,7 +1610,7 @@ mod tests {
             ..Default::default()
         };
         match executor
-            .launch_service(&RunId("run-1".into()), 1, "db", &service)
+            .launch_service(&RunId("run-1".into()), 1, "db", &service, None)
             .await
         {
             Err(ExecError::Refused(m)) => assert!(m.contains("`scarab.io/run`"), "{m}"),

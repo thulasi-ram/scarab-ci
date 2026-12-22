@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use crate::scope::{
     BoundValue, InputSources, InstanceSource, OutputSource, Scope, ScopeInputs, Shape, Source,
 };
-use crate::step::RegistryAuth;
+use crate::step::{exact_input_name, PermissionKind, RegistryAuth};
 use crate::{cel, params, ParamSpec};
 
 /// The results of a launching Step's `needs`, by Step id, then result name.
@@ -532,10 +532,46 @@ pub fn decide_registry_auth(
         let asks = value.unwrap_or(true);
         if !asks {
             off.push(step.id.clone());
+            // Nor does it ask its library's list for the credential.
+            step.library_requests
+                .retain(|r| r.kind != PermissionKind::RegistryCredential);
         }
         step.registry_auth = RegistryAuth::Fixed(asks);
     }
     off
+}
+
+/// Decide, at Run creation, the `if` of each cloud identity a library Step
+/// asks for (ADR 0099 §1), by the rules of [`decide_registry_auth`]: a value
+/// not known yet counts as `true`. On `false` the Step does not ask: the
+/// entry leaves [`StepSpec::library_requests`](crate::StepSpec::library_requests),
+/// and its identity leaves the Step unless another entry names it too.
+pub fn decide_library_identities(ir: &mut crate::PipelineIr, params: &BTreeMap<String, Value>) {
+    for step in &mut ir.steps {
+        if !step.library_requests.iter().any(|r| r.only_if.is_some()) {
+            continue;
+        }
+        let bound = step.scope.as_ref().and_then(|scope| {
+            bind(
+                Some(scope),
+                &BTreeMap::new(),
+                params,
+                &Map::new(),
+                None,
+                Mode::Decide,
+            )
+            .ok()
+        });
+        step.library_requests.retain_mut(|r| {
+            let Some(text) = r.only_if.take() else {
+                return true;
+            };
+            exact_input_name(&text)
+                .and_then(|name| bound.as_ref()?.inputs.get(&name)?.as_bool())
+                .unwrap_or(true)
+        });
+        step.sync_library_identities();
+    }
 }
 
 /// How [`bind`] treats a value that is not known.

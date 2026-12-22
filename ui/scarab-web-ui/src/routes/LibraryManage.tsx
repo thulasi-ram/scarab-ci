@@ -5,21 +5,25 @@
 // It holds everything done to the installation: its version, the ref and
 // commit it was fetched at, and its source,
 // Upgrade (the install dialog with the source filled in, then the review
-// page), trust in its source with forge credentials and with the build
-// sandbox (each given on its own), yanking the installed
-// version, the yanked versions of this library with Lift yank on each, and
-// Remove, which asks for the name to be typed. Trusting and lifting a yank
-// ask for a step-up; stopping trust, yanking and removing tighten and ask
-// for nothing.
+// page), what it asks the org for with Allow or Stop on each credential, its
+// cloud identities with Change and Clear, yanking the installed version, the
+// yanked versions of this library with Lift yank on each, and Remove, which
+// asks for the name to be typed. Allowing, choosing an identity and lifting a
+// yank ask for a step-up; stopping, clearing, yanking and removing tighten
+// and ask for nothing. After an upgrade the review page sends the version it
+// replaced along, and this page offers to yank it.
 //
 // The server keeps one version per installation and no history of earlier
 // ones. A yank keeps its version, so the yanked versions table lists earlier
 // versions too: every yank of this library's name, read from the org's
 // yanks, the installed version's marked.
 import { createMemo, createResource, createSignal, For, Match, Show, Switch, type JSX } from "solid-js";
-import { A, useNavigate, useParams } from "@solidjs/router";
+import { A, useLocation, useNavigate, useParams } from "@solidjs/router";
 import {
+  chooseLibraryIdentity,
+  clearLibraryIdentity,
   getLibraryInstallation,
+  identitiesToPick,
   listLibraries,
   removeLibrary,
   trustLibrarySource,
@@ -28,6 +32,7 @@ import {
   yankImpact,
   yankLibrary,
   type LibraryInstallation,
+  type LibraryPermission,
   type OrgLibraries,
   type TrustGrant,
 } from "../api/client";
@@ -36,6 +41,7 @@ import {
   impactRunLabel,
   libraryChips,
   libraryId,
+  libraryManageHref,
   shortHash,
   grantLabel,
   untrustEffect,
@@ -47,6 +53,8 @@ import {
   yankReasonError,
   yanksOfLibrary,
 } from "../libraries";
+import { nameError } from "../cloud-identities";
+import { grantOf } from "../library-permissions";
 import { absTime, relTime } from "../fmt";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
@@ -55,6 +63,12 @@ import FetchedAt from "../components/FetchedAt";
 import BusyButton, { useAction, useBusy } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import InstallLibraryDialog from "../components/LibraryInstall";
+import {
+  IdentitiesPanel,
+  IdentityPicker,
+  InnerLibraries,
+  PermissionsPanel,
+} from "../components/LibraryPermissions";
 import Modal, { ModalMessage } from "../components/Modal";
 import ConfirmDestructive, { ConfirmAction } from "../components/ConfirmDestructive";
 import { Checkbox, Field, Textarea } from "../components/Field";
@@ -157,13 +171,25 @@ function Installation(props: {
   const l = () => props.lib;
   const trustOf = (grant: TrustGrant) =>
     props.libs.trusted_sources.find((t) => trustCovers(t, l().source) && t.grant === grant);
-  const trust = () => trustOf("forge_credentials");
-  const sandboxTrust = () => trustOf("build_sandbox");
-  const registryTrust = () => trustOf("registry_credential");
+  /** What the source holds that this version does not ask for. */
+  const unasked = () =>
+    props.libs.trusted_sources.filter(
+      (t) => trustCovers(t, l().source) && !l().permissions?.entries.some((e) => e.kind === t.grant),
+    );
+  /** The grant's entry in the library's list, when it has one. */
+  const listed = (grant: TrustGrant) =>
+    l().permissions?.declared ? l().permissions?.entries.find((e) => e.kind === grant) : undefined;
   const [upgrading, setUpgrading] = createSignal(false);
   const [trusting, setTrusting] = createSignal<TrustGrant | null>(null);
   const [untrusting, setUntrusting] = createSignal<TrustGrant | null>(null);
-  const [yanking, setYanking] = createSignal(false);
+  const [choosing, setChoosing] = createSignal<LibraryPermission | null>(null);
+  const [clearing, setClearing] = createSignal<LibraryPermission | null>(null);
+  const [yanking, setYanking] = createSignal<string | null>(null);
+  // The version an upgrade just replaced, until it is yanked or left.
+  const location = useLocation<{ replaced?: string }>();
+  const [replaced, setReplaced] = createSignal(
+    location.state?.replaced !== l().content_hash ? location.state?.replaced : undefined,
+  );
   const [removing, setRemoving] = createSignal(false);
 
   const yanks = () => yanksOfLibrary(props.libs.yanks, l());
@@ -210,112 +236,116 @@ function Installation(props: {
         </dl>
       </Section>
 
-      <Section
-        title="Forge credentials"
-        foot={
-          <Show
-            when={trust()}
-            fallback={
-              <button class="btn btn-ghost btn-sm" onClick={() => setTrusting("forge_credentials")}>
-                <Icon icon="key-round" size={14} /> Trust source
-              </button>
+      <Show when={props.libs.yanks.some((y) => y.content_hash === replaced()) ? undefined : replaced()}>
+        {(hash) => (
+          <Section
+            title="The version it replaced"
+            foot={
+              <>
+                <button class="btn btn-danger btn-sm" onClick={() => setYanking(hash())}>
+                  <Icon icon="ban" size={14} /> Yank the replaced version
+                </button>
+                <button class="btn btn-ghost btn-sm" onClick={() => setReplaced(undefined)}>
+                  Leave it
+                </button>
+              </>
             }
           >
-            <button class="btn btn-ghost btn-sm" onClick={() => setUntrusting("forge_credentials")}>
-              Stop trusting
-            </button>
-          </Show>
-        }
-      >
-        <dl class="kv">
-          <dt>Source</dt>
-          <dd class="m">{trustKey(l().source)}</dd>
-          <dt>Trust</dt>
-          <dd>
-            <Show
-              when={trust()}
-              fallback="Not trusted. A Step from this library that asks for forge_token does not receive a long-lived token."
-            >
-              {(t) => (
-                <span title={absTime(t().trusted_at)}>
-                  Trusted by <span class="mono">{t().trusted_by}</span> · {relTime(t().trusted_at)}. It holds
-                  across upgrades from the same file.
-                </span>
-              )}
-            </Show>
-          </dd>
-        </dl>
-      </Section>
+            <p class="kv-note kv-lead">
+              Yank <span class="lib-hash">{shortHash(hash())}</span>? Reruns of older Runs still use it, with the
+              permissions this source holds.
+            </p>
+          </Section>
+        )}
+      </Show>
 
-      <Section
-        title="Build sandbox"
-        foot={
-          <Show
-            when={sandboxTrust()}
-            fallback={
-              <button class="btn btn-ghost btn-sm" onClick={() => setTrusting("build_sandbox")}>
-                <Icon icon="key-round" size={14} /> Trust source
-              </button>
-            }
-          >
-            <button class="btn btn-ghost btn-sm" onClick={() => setUntrusting("build_sandbox")}>
-              Stop trusting
-            </button>
-          </Show>
+      <Show
+        when={l().permissions}
+        fallback={
+          <Section title="Permissions">
+            <p class="kv-note kv-lead">
+              This server cannot read the installed file, so what it asks for is not shown.
+            </p>
+            <Unasked grants={unasked()} unread onStop={setUntrusting} />
+          </Section>
         }
       >
-        <dl class="kv">
-          <dt>Trust</dt>
-          <dd>
-            <Show
-              when={sandboxTrust()}
-              fallback="Not trusted. A Run with a Step from this library that asks for security.sandbox is refused."
-            >
-              {(t) => (
-                <span title={absTime(t().trusted_at)}>
-                  Trusted by <span class="mono">{t().trusted_by}</span> · {relTime(t().trusted_at)}. It holds
-                  across upgrades from the same file.
-                </span>
+        {(p) => (
+          <>
+            <PermissionsPanel
+              p={p()}
+              control={(e) => (
+                <Show when={grantOf(e)} fallback={<span class="subtle">Read when the step starts</span>}>
+                  {(grant) => (
+                    <Show
+                      when={trustOf(grant())}
+                      fallback={
+                        <button
+                          class="btn btn-ghost btn-sm"
+                          aria-label={`Allow ${grantLabel(grant())}`}
+                          onClick={() => setTrusting(grant())}
+                        >
+                          <Icon icon="key-round" size={14} /> Allow
+                        </button>
+                      }
+                    >
+                      {(t) => (
+                        <>
+                          <span title={absTime(t().trusted_at)}>
+                            Allowed by <span class="mono">{t().trusted_by}</span> · {relTime(t().trusted_at)}
+                          </span>{" "}
+                          <button
+                            class="btn btn-ghost btn-sm"
+                            aria-label={`Stop ${grantLabel(grant())}`}
+                            onClick={() => setUntrusting(grant())}
+                          >
+                            Stop
+                          </button>
+                        </>
+                      )}
+                    </Show>
+                  )}
+                </Show>
               )}
-            </Show>
-          </dd>
-        </dl>
-      </Section>
-
-      <Section
-        title="Registry credential"
-        foot={
-          <Show
-            when={registryTrust()}
-            fallback={
-              <button class="btn btn-ghost btn-sm" onClick={() => setTrusting("registry_credential")}>
-                <Icon icon="key-round" size={14} /> Trust source
-              </button>
-            }
-          >
-            <button class="btn btn-ghost btn-sm" onClick={() => setUntrusting("registry_credential")}>
-              Stop trusting
-            </button>
-          </Show>
-        }
-      >
-        <dl class="kv">
-          <dt>Trust</dt>
-          <dd>
-            <Show
-              when={registryTrust()}
-              fallback="Not trusted. A Step from this library with registry_auth runs with no registry credential."
             >
-              {(t) => (
-                <span title={absTime(t().trusted_at)}>
-                  Trusted by <span class="mono">{t().trusted_by}</span> · {relTime(t().trusted_at)}. It holds
-                  across upgrades from the same file.
-                </span>
+              <Unasked grants={unasked()} onStop={setUntrusting} />
+            </PermissionsPanel>
+            <IdentitiesPanel
+              p={p()}
+              control={(e) => (
+                <div class="chips">
+                  <Show when={e.identity} fallback={<span>None chosen</span>}>
+                    <span class="mono">{e.identity}</span>
+                  </Show>
+                  <button
+                    class="btn btn-ghost btn-sm"
+                    aria-label={`${e.identity ? "Change" : "Choose"} the identity for ${e.name}`}
+                    onClick={() => setChoosing(e)}
+                  >
+                    {e.identity ? "Change" : "Choose"}
+                  </button>
+                  <Show when={e.identity}>
+                    <button
+                      class="btn btn-ghost btn-sm"
+                      aria-label={`Clear the identity for ${e.name}`}
+                      onClick={() => setClearing(e)}
+                    >
+                      Clear
+                    </button>
+                  </Show>
+                </div>
               )}
-            </Show>
-          </dd>
-        </dl>
-      </Section>
+            />
+            <InnerLibraries
+              p={p()}
+              href={(name) => {
+                const inner = props.libs.installations.find((x) => x.name === name);
+                return inner ? libraryManageHref(props.org, inner) : null;
+              }}
+            />
+          </>
+        )}
+      </Show>
 
       <Section
         title="Yanked versions"
@@ -326,7 +356,7 @@ function Installation(props: {
         }
         foot={
           <Show when={!l().yanked}>
-            <button class="btn btn-danger btn-sm" onClick={() => setYanking(true)}>
+            <button class="btn btn-danger btn-sm" onClick={() => setYanking(l().content_hash)}>
               <Icon icon="ban" size={14} /> Yank this version
             </button>
           </Show>
@@ -411,15 +441,54 @@ function Installation(props: {
         />
       </Show>
       <Show when={yanking()}>
-        <YankDialog
-          org={props.org}
-          library={l()}
-          onClose={() => setYanking(false)}
-          onYanked={(msg) => {
-            setYanking(false);
-            props.onDone(msg);
-          }}
-        />
+        {(hash) => (
+          <YankDialog
+            org={props.org}
+            library={l()}
+            hash={hash()}
+            onClose={() => setYanking(null)}
+            onYanked={(msg) => {
+              if (hash() === replaced()) setReplaced(undefined);
+              setYanking(null);
+              props.onDone(msg);
+            }}
+          />
+        )}
+      </Show>
+      <Show when={choosing()}>
+        {(entry) => (
+          <ChooseIdentityDialog
+            org={props.org}
+            library={l()}
+            entry={entry()}
+            onClose={() => setChoosing(null)}
+            onChosen={props.onDone}
+          />
+        )}
+      </Show>
+      <Show when={clearing()}>
+        {(entry) => (
+          <ConfirmAction
+            eyebrow={`${props.org} · libraries`}
+            title={`Clear the cloud identity for ${entry().name}?`}
+            purpose={<span class="mono">{trustKey(l().source)}</span>}
+            confirmLabel="Clear"
+            busyLabel="Clearing…"
+            danger
+            onConfirm={async () => {
+              await clearLibraryIdentity(props.org, trustKey(l().source), entry().name ?? "");
+              props.onDone(`${libraryId(l())} has no cloud identity for ${entry().name}.`);
+            }}
+            onClose={() => setClearing(null)}
+          >
+            <p>
+              {entry().optional
+                ? "Its Steps run without a cloud identity from now on, in new Runs and at each launch of a Run created before."
+                : "Runs that use this library are refused until you choose one, and so is each launch of a Run created before."}{" "}
+              A credential a running Step holds already ends with its own time.
+            </p>
+          </ConfirmAction>
+        )}
       </Show>
       <Show when={removing()}>
         <ConfirmDestructive
@@ -442,13 +511,13 @@ function Installation(props: {
         {(grant) => (
           <ConfirmAction
             eyebrow={`${props.org} · libraries`}
-            title={`Trust this source with ${grantLabel(grant())}?`}
+            title={`Allow this source ${grantLabel(grant())}?`}
             purpose={<span class="mono">{trustKey(l().source)}</span>}
-            confirmLabel="Trust source"
-            busyLabel="Trusting source…"
+            confirmLabel="Allow"
+            busyLabel="Allowing…"
             onConfirm={async () => {
               await trustLibrarySource(props.org, trustKey(l().source), grant());
-              props.onDone(`${trustKey(l().source)} is trusted with ${grantLabel(grant())}.`);
+              props.onDone(`${trustKey(l().source)} is allowed ${grantLabel(grant())}.`);
             }}
             onClose={() => setTrusting(null)}
           >
@@ -457,8 +526,8 @@ function Installation(props: {
                 <p>
                   A Step from any version installed from this file may run with{" "}
                   <span class="mono">security.sandbox</span>: seccomp and AppArmor off, as rootless
-                  BuildKit needs. It does not trust the source with anything else. Trust holds across
-                  upgrades from the same file; review each upgrade's diff. This asks you to confirm
+                  BuildKit needs. It allows the source nothing else. It holds across upgrades from the
+                  same file; review each upgrade's diff. This asks you to confirm
                   with your passkey.
                 </p>
               </Match>
@@ -467,8 +536,8 @@ function Installation(props: {
                   A Step from any version installed from this file with{" "}
                   <span class="mono">registry_auth</span> may receive the org's or repository's{" "}
                   <span class="mono">REGISTRY_AUTH</span> secret, and the forge's registry credential
-                  if the source is also trusted with forge credentials. Trust holds across upgrades
-                  from the same file; review each upgrade's diff. This asks you to confirm with your
+                  if the source is also allowed forge credentials. It holds across upgrades from the
+                  same file; review each upgrade's diff. This asks you to confirm with your
                   passkey.
                 </p>
               </Match>
@@ -476,9 +545,9 @@ function Installation(props: {
                 <p>
                   A Step from any version installed from this file that asks for{" "}
                   <span class="mono">forge_token</span> may receive a long-lived token of a Forgejo or
-                  GitHub PAT connection, and, if the source is also trusted with the registry
+                  GitHub PAT connection, and, if the source is also allowed the registry
                   credential, a Step with <span class="mono">registry_auth</span> the forge's registry
-                  credential. Trust holds across upgrades from the same file; review each upgrade's
+                  credential. It holds across upgrades from the same file; review each upgrade's
                   diff. This asks you to confirm with your passkey.
                 </p>
               </Match>
@@ -490,22 +559,113 @@ function Installation(props: {
         {(grant) => (
           <ConfirmAction
             eyebrow={`${props.org} · libraries`}
-            title="Stop trusting this source?"
+            title={`Stop allowing this source ${grantLabel(grant())}?`}
             purpose={<span class="mono">{trustKey(l().source)}</span>}
-            confirmLabel="Stop trusting"
-            busyLabel="Stopping trust…"
+            confirmLabel="Stop"
+            busyLabel="Stopping…"
             danger
             onConfirm={async () => {
               await untrustLibrarySource(props.org, trustKey(l().source), grant());
-              props.onDone(`${trustKey(l().source)} is no longer trusted with ${grantLabel(grant())}.`);
+              props.onDone(`${trustKey(l().source)} is no longer allowed ${grantLabel(grant())}.`);
             }}
             onClose={() => setUntrusting(null)}
           >
-            <p>{untrustEffect(grant())}</p>
+            <p>{untrustEffect(grant(), listed(grant()))}</p>
           </ConfirmAction>
         )}
       </Show>
     </>
+  );
+}
+
+/** The credentials the source keeps that the version does not ask for, or all
+ *  of them when what it asks for could not be read. */
+function Unasked(props: {
+  grants: readonly { grant: TrustGrant }[];
+  /** What the version asks for is not known. */
+  unread?: boolean;
+  onStop: (g: TrustGrant) => void;
+}) {
+  return (
+    <For each={props.grants}>
+      {(t) => (
+        <p class="kv-note kv-lead">
+          The source keeps {grantLabel(t.grant)}
+          {props.unread ? "." : ", which this version does not ask for."}{" "}
+          <button
+            class="btn btn-ghost btn-sm"
+            aria-label={`Stop ${grantLabel(t.grant)}`}
+            onClick={() => props.onStop(t.grant)}
+          >
+            Stop
+          </button>
+        </p>
+      )}
+    </For>
+  );
+}
+
+/** Choose the cloud identity one entry of the library gets. */
+function ChooseIdentityDialog(props: {
+  org: string;
+  library: LibraryInstallation;
+  entry: LibraryPermission;
+  onClose: () => void;
+  onChosen: (msg: string) => void;
+}) {
+  const [identities] = createResource(() => identitiesToPick(props.org));
+  const [name, setName] = createSignal(props.entry.identity ?? "");
+  const chosen = () => name().trim();
+  const source = () => trustKey(props.library.source);
+  const saving = useAction(async () => {
+    await chooseLibraryIdentity(props.org, source(), props.entry.name ?? "", chosen());
+    props.onChosen(`${libraryId(props.library)} gets ${chosen()} for ${props.entry.name}.`);
+    props.onClose();
+  });
+  return (
+    <Modal
+      size="narrow"
+      eyebrow={`${props.org} · libraries`}
+      title={`Cloud identity for ${props.entry.name}`}
+      purpose={<span class="mono">{source()}</span>}
+      busy={saving.busy()}
+      onClose={props.onClose}
+      footer={
+        <>
+          <Show when={saving.failure()}>
+            <ModalMessage>{saving.failure()}</ModalMessage>
+          </Show>
+          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving.busy()}>
+            Cancel
+          </button>
+          <BusyButton
+            class="btn btn-primary"
+            type="button"
+            busy={saving.busy()}
+            busyLabel="Choosing…"
+            disabled={chosen() === "" || chosen() === props.entry.identity || nameError(chosen()) !== null}
+            onClick={() => void saving.run()}
+          >
+            Choose
+          </BusyButton>
+        </>
+      }
+    >
+      <IdentityPicker
+        org={props.org}
+        entry={props.entry}
+        value={name()}
+        onValue={setName}
+        identities={identities()?.list}
+        failure={identities()?.failure}
+      />
+      <div class="dlg-text">
+        <p>
+          Every library installed from this file gets it, for Runs created from now on. A Run created with another
+          identity does not take this one. This asks you to confirm with your passkey.
+        </p>
+      </div>
+    </Modal>
   );
 }
 
@@ -538,11 +698,13 @@ export function Section(props: {
 function YankDialog(props: {
   org: string;
   library: LibraryInstallation;
+  /** The version to yank: the installed one, or one it replaced. */
+  hash: string;
   onClose: () => void;
   onYanked: (msg: string) => void;
 }) {
   const l = () => props.library;
-  const [impact] = createResource(() => yankImpact(props.org, l().content_hash));
+  const [impact] = createResource(() => yankImpact(props.org, props.hash));
   const [reason, setReason] = createSignal("");
   const [cancel, setCancel] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -555,10 +717,10 @@ function YankDialog(props: {
     if (problem) return;
     setError(null);
     try {
-      const y = await yankLibrary(props.org, l().content_hash, reason().trim(), cancel() && runs().length > 0);
+      const y = await yankLibrary(props.org, props.hash, reason().trim(), cancel() && runs().length > 0);
       const cancelled = y.cancelled_runs?.length ?? 0;
       props.onYanked(
-        `Version ${shortHash(l().content_hash)} is yanked in ${props.org}.` +
+        `Version ${shortHash(props.hash)} is yanked in ${props.org}.` +
           (cancelled ? ` ${cancelled} ${cancelled === 1 ? "Run was" : "Runs were"} cancelled.` : ""),
       );
     } catch (e) {
@@ -574,7 +736,7 @@ function YankDialog(props: {
       eyebrow={`${props.org} · libraries`}
       title={
         <>
-          Yank {libraryId(l())} <span class="mono">{shortHash(l().content_hash)}</span>
+          Yank {libraryId(l())} <span class="mono">{shortHash(props.hash)}</span>
         </>
       }
       purpose="Stop this version from running in this org."
