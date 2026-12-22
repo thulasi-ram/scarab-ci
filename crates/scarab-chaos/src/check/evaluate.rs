@@ -1003,11 +1003,31 @@ pub fn evaluate(f: &Facts) -> Verdict {
         }
     }
 
+    // B1: no Step's blob read fell outside its token's roots
+    // (`crate::probes::depot_authz`).
+    let mut b1_why = Vec::new();
+    if let Some(authz) = &f.depot_authz {
+        let walks = authz.walks();
+        checked.insert("B1".into(), walks as usize);
+        findings.extend(authz.findings().into_iter().map(|d| fail("B1", d)));
+        b1_why = authz.unproven(|pod, uid| f.faults.iter().any(|x| x.stops_depot(pod, uid)));
+        if walks == 0 {
+            b1_why.push(
+                "no Depot replica worked out what a token covers, so no read is known to have been \
+                 checked (is `workspace.blobAuthz` off?)"
+                    .into(),
+            );
+        }
+    } else if f.kind.is_some() {
+        checked.insert("B1".into(), 0);
+        b1_why.push("depot-authz.json was not written, so no Depot counter was read".into());
+    }
+
     // C1: the Cache probe. Not exercised is not inconclusive: the probe is
     // beside the scenario, not what it names.
     if let Some(probe) = &f.cache {
-        match crate::cache::c1(probe, &f.faults) {
-            crate::cache::C1::Checked(r) => {
+        match crate::probes::cache::c1(probe, &f.faults) {
+            crate::probes::cache::C1::Checked(r) => {
                 checked.insert("C1".into(), 1);
                 if let Err(detail) = r {
                     findings.push(Finding {
@@ -1017,7 +1037,7 @@ pub fn evaluate(f: &Facts) -> Verdict {
                     });
                 }
             }
-            crate::cache::C1::NotExercised(why) => {
+            crate::probes::cache::C1::NotExercised(why) => {
                 checked.insert("C1".into(), 0);
                 findings.push(Finding {
                     invariant: "C1".into(),
@@ -1032,7 +1052,7 @@ pub fn evaluate(f: &Facts) -> Verdict {
     let mut logs_why = Vec::new();
     if let Some(l) = &f.logs {
         let (found, counts, why) =
-            crate::logs::evaluate(&f.attempts, &f.faults, f.expected_runs, l);
+            crate::probes::logs::evaluate(&f.attempts, &f.faults, f.expected_runs, l);
         findings.extend(found);
         checked.extend(counts);
         logs_why = why;
@@ -1056,6 +1076,7 @@ pub fn evaluate(f: &Facts) -> Verdict {
                 }
             }
             why.extend(d1_unread);
+            why.extend(b1_why.into_iter().map(|w| format!("B1: {w}")));
             if kind == Kind::TwoReplicas && f.launch_claimers.len() < 2 {
                 why.push(format!(
                     "{} replica(s) drove the scenario's steps ({:?}); two replicas did not share the work",

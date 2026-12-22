@@ -3,6 +3,7 @@
 //!   scarab-chaos run --kind mid-drain --seed 7 --out-root DIR   run, then check
 //!   scarab-chaos replay DIR/scenario.json --out-root DIR         same plan, new run, then check
 //!   scarab-chaos check DIR/scenario.json                         check a finished run again
+//!   scarab-chaos depot-authz-control                             read a blob on every Depot replica that the token does not cover; each must count it
 //!   scarab-chaos cancel-leftovers                                cancel every non-terminal Run in the chaos database
 //!
 //! `run` and `replay` refuse while the chaos database holds a non-terminal
@@ -36,6 +37,7 @@
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
+use scarab_chaos::probes::depot_authz::{self, control, pods::Depots};
 use scarab_chaos::{check, env, nemesis, pods, scenario};
 
 #[derive(Parser)]
@@ -72,6 +74,10 @@ enum Cmd {
     },
     /// Check a finished scenario (its directory holds pods.jsonl).
     Check { file: PathBuf },
+    /// The positive control of B1: a Step's token reads a blob it does not
+    /// cover, on every Depot replica, and each replica must count and log it.
+    /// Run it after the last scenario: it leaves the counters at one.
+    DepotAuthzControl,
     /// Cancel every non-terminal Run in the chaos database through the API
     /// and wait (up to 120 s) until each is terminal.
     CancelLeftovers,
@@ -163,12 +169,13 @@ async fn check_dir(conn: &Conn, file: &Path) -> Result<check::Outcome, String> {
     };
     let mut facts = check::gather(&src, &s, records).await?;
     facts.release_log = std::fs::read_to_string(dir.join(nemesis::RELEASE_LOG)).ok();
+    facts.depot_authz = depot_authz::Record::read(&dir.join(depot_authz::FILE))?;
     let mut v = check::evaluate(&facts);
     let fault_pods: Vec<String> = s.faults.iter().map(|f| f.pod.clone()).collect();
     v.cache = s
         .cache
         .as_ref()
-        .map(|c| scarab_chaos::cache::summary_lines(c, &fault_pods))
+        .map(|c| scarab_chaos::probes::cache::summary_lines(c, &fault_pods))
         .unwrap_or_default();
     let out = dir.join("verdict.json");
     std::fs::write(
@@ -321,6 +328,27 @@ async fn main_inner() -> Result<check::Outcome, String> {
         Cmd::Check { file } => {
             let conn = connect().await?;
             check_dir(&conn, &file).await
+        }
+        Cmd::DepotAuthzControl => {
+            let stack = connect().await?.stack;
+            let depots = Depots::new(stack.kube.clone(), &stack.namespace, &stack.release);
+            let step = control::start(
+                &stack.api,
+                stack.kube.clone(),
+                &stack.step_namespace,
+                &scenario::workload_image(),
+            )
+            .await?;
+            let mut read = Vec::new();
+            for r in depots.read().await? {
+                read.push(step.read_foreign(&depots, &r.pod, &step.token).await);
+            }
+            let stopped = step.stop(&stack.api).await;
+            for r in read {
+                println!("depot authz control: {}", r?);
+            }
+            stopped?;
+            Ok(check::Outcome::Pass)
         }
         Cmd::CancelLeftovers => {
             let conn = connect().await?;

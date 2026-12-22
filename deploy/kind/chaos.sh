@@ -45,13 +45,21 @@
 #      scenario.json (the replayable file), pods.jsonl, verdict.json,
 #      release-log.txt, cache-log.txt and, for mid-feed, fetcher-log.txt. The
 #      kind node's memory samples go to $SCARAB_CHAOS_DIR/memory-<time>.log.
-#      Each scenario also runs the Cache probe (crates/scarab-chaos/src/cache.rs):
+#      Each scenario also runs the Cache probe (crates/scarab-chaos/src/probes/cache.rs):
 #      a cached Step whose second Run restores the first Run's Cache from its
 #      home Depot replica. A Cache needs a Project, so the probe's pipeline
 #      lives in the in-cluster Forgejo repo scarab-admin/chaos-cache, bound
 #      (no webhook) through a connection in the chaos database and dispatched
 #      through the API. Its hits, misses and restores from a home replica are
 #      printed with the verdict; a miss never fails it.
+#      Each scenario reads the blob authorization counters and the log of
+#      every Depot Pod, one by one, from before its first Run to its end
+#      (B1, crates/scarab-chaos/src/probes/depot_authz; depot-authz.json): a Step
+#      that read a blob its token does not cover fails the verdict, with the
+#      Run, the Step and the blob. After the last scenario, and before the
+#      switch back restarts the Depot, `scarab-chaos depot-authz-control`
+#      makes one such read on each Depot Pod; one that does not count it is
+#      exit 2, because its zeros proved nothing.
 #   3. unpauses the kind node if it is paused (an interrupted pause-node run
 #      must not leave it paused; the harness unpauses on its own paths too),
 #      sends SIGCONT to every server container on the node (an interrupted
@@ -247,6 +255,7 @@ bin="$(cargo_target_dir)/debug/scarab-chaos"
 bash "$here/up.sh" chaos
 switched=1
 scarab_addr
+fresh_depot_counts
 
 # The checker reads Postgres and MinIO directly, not through toxiproxy: it is
 # not under test.
@@ -318,6 +327,8 @@ else
       --server-replicas "$server_replicas" --depot-replicas "$depot_replicas"
   done
 fi
+echo "==> scarab-chaos depot-authz-control"
+run_one depot-authz-control
 
 kill "$stats_pid" 2>/dev/null || true; stats_pid=""
 peak="$(awk '{v=$2+0; if ($2 ~ /GiB$/) v*=1024; if (v>m) m=v} END {printf "%.0f MiB", m}' "$mem_log")"

@@ -20,6 +20,7 @@ use crate::env::{fence_pack_rows, log, Stack, TERMINAL_RUN_STATUSES};
 use crate::fault::{Fault, NodePause, Trigger};
 use crate::node::Node;
 use crate::pods::{self, PodView, Views};
+use crate::probes::depot_authz::pods::Depots;
 use crate::scenario::{classify, Kind, Scenario};
 use crate::time::now_ms;
 
@@ -29,8 +30,8 @@ const TRIGGER_TIMEOUT: Duration = Duration::from_secs(600);
 /// teardown (sidecar release, deletes) lands in `pods.jsonl` before I8 runs.
 const SETTLE: Duration = Duration::from_secs(45);
 
-/// Run `scenario` (fresh or a replay) and write `<dir>/scenario.json` and
-/// `<dir>/pods.jsonl`. Returns the filled scenario.
+/// Run `scenario` (fresh or a replay) and write `<dir>/scenario.json`,
+/// `<dir>/pods.jsonl` and `<dir>/depot-authz.json`. Returns the filled scenario.
 pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Scenario, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = dir.join("scenario.json");
@@ -83,23 +84,26 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
         depots,
         scenario.plan
     ));
+    // Before the first Run: B1 judges every read the scenario causes.
+    let depots = Depots::new(stack.kube.clone(), &stack.namespace, &stack.release);
+    let authz = depots.watch(depots.start().await?);
 
     // kill-tailer's pipeline goes into the Forgejo repo before the Cache
     // probe's seed, which commits to the same repo.
     if let Some(lp) = scenario.logs.as_ref() {
-        let fj = crate::cache::Forgejo::from_env()
+        let fj = crate::probes::cache::Forgejo::from_env()
             .map_err(|e| format!("kill-tailer needs the in-cluster Forgejo: {e}"))?;
-        crate::logs::write_pipeline(&fj, lp).await?;
+        crate::probes::logs::write_pipeline(&fj, lp).await?;
     }
 
-    // The Cache probe's seed Run (`crate::cache`), before the workload and
+    // The Cache probe's seed Run (`crate::probes::cache`), before the workload and
     // waited for, so the probe Run below has a Cache to restore. A probe that
     // cannot run is a note, never a harness failure: C1 is then reported as
     // not exercised.
     if let Some(probe) = scenario.cache.as_mut() {
         let salt = format!("{}-{}-{}", scenario.kind.as_str(), scenario.seed, now_ms());
-        let seeded = match crate::cache::Forgejo::from_env() {
-            Ok(fj) => crate::cache::seed(&stack.api, &fj, probe, salt).await,
+        let seeded = match crate::probes::cache::Forgejo::from_env() {
+            Ok(fj) => crate::probes::cache::seed(&stack.api, &fj, probe, salt).await,
             Err(e) => Err(e),
         };
         match seeded {
@@ -119,17 +123,17 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     // holds the planted secret; the others are inline Runs.
     let log_project = match scenario.logs.as_mut() {
         Some(lp) => {
-            let fj = crate::cache::Forgejo::from_env()
+            let fj = crate::probes::cache::Forgejo::from_env()
                 .map_err(|e| format!("kill-tailer needs the in-cluster Forgejo: {e}"))?;
             let cache_project = scenario.cache.as_ref().and_then(|c| c.project.clone());
             let project =
-                crate::logs::prepare(&stack.api, &fj, lp, cache_project.as_deref()).await?;
+                crate::probes::logs::prepare(&stack.api, &fj, lp, cache_project.as_deref()).await?;
             log(&format!(
                 "kill-tailer: Project {}/{} in Environment {} with secret {}",
                 project.0,
                 project.1,
-                crate::logs::ENVIRONMENT,
-                crate::logs::SECRET_NAME
+                crate::probes::logs::ENVIRONMENT,
+                crate::probes::logs::SECRET_NAME
             ));
             Some(project)
         }
@@ -139,7 +143,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     let body = scenario.workload.pipeline();
     for _ in 0..scenario.workload.runs {
         let id = match &log_project {
-            Some((org, project)) => crate::logs::dispatch(&stack.api, org, project).await?,
+            Some((org, project)) => crate::probes::logs::dispatch(&stack.api, org, project).await?,
             None => stack.api.create_run(&body).await?,
         };
         log(&format!("created run {id}"));
@@ -148,7 +152,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     // The probe Run goes in with the workload, so its restore runs under the
     // fault.
     if let Some(probe) = scenario.cache.as_mut() {
-        if let Err(e) = crate::cache::dispatch_probe(&stack.api, probe).await {
+        if let Err(e) = crate::probes::cache::dispatch_probe(&stack.api, probe).await {
             log(&format!("cache probe not dispatched: {e}"));
             probe.skipped = Some(format!("the probe run was not dispatched: {e}"));
         } else if let Some(run) = &probe.probe_run {
@@ -179,7 +183,8 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
             if let Some(t) = trigger.take() {
                 let lines = scenario.logs.as_ref().map_or(0, |l| l.lines);
                 trigger =
-                    crate::logs::wait_output_rows(&stack.pg, &views, t, &holds, lines).await?;
+                    crate::probes::logs::wait_output_rows(&stack.pg, &views, t, &holds, lines)
+                        .await?;
             }
         }
         match trigger {
@@ -270,7 +275,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     // happens after its unit settles), under the same bound.
     if scenario.logs.is_some() {
         loop {
-            match crate::logs::open_streams(&stack.pg, &scenario.runs).await {
+            match crate::probes::logs::open_streams(&stack.pg, &scenario.runs).await {
                 Ok(0) => break,
                 Ok(n) if now_ms() > deadline_ms => {
                     scenario.notes.push(format!(
@@ -297,6 +302,12 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
             .map_err(|e| format!("watcher task: {e}"))?
             .map_err(|e| format!("watcher: {e}"))?;
     }
+
+    // Now, and not after the recipe has switched the release back: that
+    // restarts the Depot, and its counters start again from zero.
+    let mut authz = authz.stop();
+    depots.close(&mut authz).await?;
+    authz.write(&dir.join(crate::probes::depot_authz::FILE))?;
 
     // The release's own log lines about the scenario's step Pods and the
     // fault's target: what the drains, feeds and the fault did, for whoever
@@ -351,7 +362,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
 
     // The Cache probe: each cached Step's fetcher log, while the Pods exist.
     if let Some(probe) = scenario.cache.as_mut() {
-        crate::cache::observe(&stack.api, &step_pods, &stack.pg, probe).await;
+        crate::probes::cache::observe(&stack.api, &step_pods, &stack.pg, probe).await;
         let text: String = probe
             .restores
             .iter()

@@ -55,7 +55,7 @@ pub async fn gather(
         ..Default::default()
     };
     if let Some(p) = &scenario.logs {
-        f.logs = Some(crate::logs::gather(src.pg, src.bucket, src.api, runs, p).await?);
+        f.logs = Some(crate::probes::logs::gather(src.pg, src.bucket, src.api, runs, p).await?);
     }
 
     for (id, status, creating) in sqlx::query_as::<_, (String, String, bool)>(
