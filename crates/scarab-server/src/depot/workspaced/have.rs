@@ -59,6 +59,12 @@ pub struct HaveResponse {
 /// (OQ4). Cache-only content (build scratch) keys on it: scratch is an
 /// evictable warm convenience, so warm presence is the whole question.
 ///
+/// **A fenced caller is answered for its own Org only** (git-bug 0543d7c):
+/// a blob counts as durable when the caller's fence, its Run or its Org
+/// stored it ([`DurableFor`]), and every tree is reported not durable. A
+/// drain PUTs all its trees and asks about none, so any other answer about a
+/// tree would only tell a token's holder what other Orgs have stored.
+///
 /// A pack-index query failure is a **500, never a verdict**: answering
 /// "missing" off a blinked database would re-upload a workspace (waste, and
 /// the drain's own index transaction would fail anyway), and answering
@@ -68,9 +74,15 @@ pub(super) async fn have(
     Authenticated(claims): Authenticated,
     Json(req): Json<HaveRequest>,
 ) -> Result<Json<HaveResponse>, WsError> {
-    // A fenced caller (the drain helper) may count its own staged packs as
-    // durable; everyone else sees committed rows only (git-bug afb13c2).
-    let caller_fence = fence_claim(&claims).map(fence_key);
+    let fence = fence_claim(&claims);
+    let caller_key = fence.map(fence_key);
+    let asker = match (fence, &caller_key) {
+        (Some(fence), Some(key)) => DurableFor::Fence {
+            key,
+            run: &fence.run,
+        },
+        _ => DurableFor::Anyone,
+    };
     let total = req.blobs.len() + req.trees.len();
     if total > HAVE_MAX_HASHES {
         return Err(WsError::BadRequest(format!(
@@ -96,16 +108,20 @@ pub(super) async fn have(
         &state.db,
         PackMemberKind::Blob,
         blobs.iter().map(|(_, bare)| bare.as_str()),
-        caller_fence.as_deref(),
+        asker,
     )
     .await?;
-    let durable_trees = durable_present_of(
-        &state.db,
-        PackMemberKind::Tree,
-        trees.iter().map(|(_, bare)| bare.as_str()),
-        caller_fence.as_deref(),
-    )
-    .await?;
+    let durable_trees = if fence.is_some() {
+        HashSet::new()
+    } else {
+        durable_present_of(
+            &state.db,
+            PackMemberKind::Tree,
+            trees.iter().map(|(_, bare)| bare.as_str()),
+            asker,
+        )
+        .await?
+    };
 
     // `warm_has`, not `metadata(..).is_err()`: a broken volume must not report
     // every object as missing. That direction is not merely wasteful — the client
@@ -137,6 +153,27 @@ pub(super) async fn have(
     }))
 }
 
+/// Who asks what is durable, which decides whose packs count.
+#[derive(Clone, Copy)]
+pub(super) enum DurableFor<'a> {
+    /// The control plane and the Depot's own warm sweep: every committed pack.
+    Anyone,
+    /// A drain: its own packs, committed or not, and committed packs as far
+    /// as [`durable_present_of`] says.
+    Fence { key: &'a str, run: &'a str },
+}
+
+/// The packs `p` whose blobs the fence `$2` of Run `$3` may stand on: its
+/// own, and the committed ones of its Run or its Org (git-bug 0543d7c).
+///
+/// The scopes are one uncorrelated subquery, so Postgres reads the Run once
+/// per statement. A Run without an Org puts a NULL in the array, which
+/// matches nothing. `run:` stays in it for a Run that has an Org: its Run
+/// files may be stored before the Org is on its row.
+const BLOB_PACK_IN_SCOPE: &str = "(p.fence_key = $2 OR (p.committed AND p.dedup_scope = \
+     ANY((SELECT ARRAY['run:' || $3::text, \
+       (SELECT 'org:' || r.tenant_org FROM runs r WHERE r.id = $3)])::text[])))";
+
 /// Which of these bare-hex addresses the durable pack index already holds —
 /// one query per kind, tagged on the way in, bare on the way out. A query
 /// failure is the caller's 500 ([`pack_rows_error`]): presence here licenses
@@ -155,36 +192,55 @@ pub(super) async fn have(
 ///
 /// **The committed predicate** (git-bug afb13c2): a row counts only when its
 /// pack is `committed` — sealed AND owned by a drain record transaction that
-/// finished — or when it belongs to `caller_fence`'s own staging. Body packs
+/// finished — or when it belongs to the asking fence's own staging. Body packs
 /// are indexed at seal time now, before any commit pack exists, so an
 /// unfiltered read would let another fence dedup against never-committed
 /// staging the future reclaimer deletes (the ec294b7 class widened). The one
 /// caller allowed to trust staged rows is the fence that staged them: its
 /// retried drain must not re-upload what it already sealed, and its own
 /// record transaction is the only thing that can commit those rows.
+///
+/// **A fence's blobs are scoped to its Org, its trees are not** (git-bug
+/// 0543d7c). A blob a fence never uploaded is one it may not have, so
+/// another Org's copy must not count. A tree reaches this question only
+/// after `validate_drain_closure` found it in the fence's write ledger, and
+/// a ledger line is written over the tree's hashed bytes: the fence has it.
+/// Scoping trees would add nothing and be slow, because a tree many drains
+/// share has a row per drain, and an Org that owns none of them reads them
+/// all.
 pub(super) async fn durable_present_of<'a, 'c>(
     db: impl sqlx::PgExecutor<'c>,
     kind: PackMemberKind,
     bares: impl Iterator<Item = &'a str>,
-    caller_fence: Option<&str>,
+    asker: DurableFor<'_>,
 ) -> Result<HashSet<String>, WsError> {
     let tagged: Vec<String> = bares.map(|h| tagged_address(HashAlgo::Sha256, h)).collect();
     if tagged.is_empty() {
         return Ok(HashSet::new());
     }
-    let rows: Vec<String> = sqlx::query_scalar(
+    let in_scope = match (asker, kind) {
+        (DurableFor::Anyone, _) => "p.committed",
+        (DurableFor::Fence { .. }, PackMemberKind::Tree) => "(p.committed OR p.fence_key = $2)",
+        (DurableFor::Fence { .. }, PackMemberKind::Blob) => BLOB_PACK_IN_SCOPE,
+    };
+    let sql = format!(
         "SELECT a.address FROM unnest($1::text[]) AS a(address) \
          WHERE EXISTS (SELECT 1 FROM depot_pack_members m \
            JOIN depot_packs p ON p.pack_key = m.pack_key \
-           WHERE m.address = a.address AND m.kind = $2 \
-             AND (p.committed OR p.fence_key = $3))",
-    )
-    .bind(&tagged)
-    .bind(kind.as_str())
-    .bind(caller_fence)
-    .fetch_all(db)
-    .await
-    .map_err(|e| pack_rows_error("durable presence", e))?;
+           WHERE m.address = a.address AND m.kind = '{}' AND {in_scope})",
+        kind.as_str()
+    );
+    let mut query = sqlx::query_scalar(&sql).bind(&tagged);
+    if let DurableFor::Fence { key, run } = asker {
+        query = query.bind(key);
+        if matches!(kind, PackMemberKind::Blob) {
+            query = query.bind(run);
+        }
+    }
+    let rows: Vec<String> = query
+        .fetch_all(db)
+        .await
+        .map_err(|e| pack_rows_error("durable presence", e))?;
     Ok(rows
         .into_iter()
         .filter_map(|t| {
@@ -197,7 +253,8 @@ pub(super) async fn durable_present_of<'a, 'c>(
 
 /// The in-transaction re-check's presence query (git-bug ad79c90 slice 0,
 /// re-shaped by ec294b7): which of these TAGGED closure addresses the pack
-/// index holds under the committed-OR-own-fence predicate, on the record
+/// index holds under the gate's own predicates ([`durable_present_of`]:
+/// blobs in the fence's scope, trees in any committed pack), on the record
 /// transaction's own connection. Takes the caller's ONE tagged closure Vec
 /// (audit A4) — the same bind the borrow-edge INSERT uses — and answers bare
 /// hex for the caller's per-kind missing-member report.
@@ -217,19 +274,21 @@ pub(super) async fn recheck_closure_present(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     closure_tagged: &[String],
     caller_fence: &str,
+    run: &str,
 ) -> Result<HashSet<String>, WsError> {
     if closure_tagged.is_empty() {
         return Ok(HashSet::new());
     }
-    let rows: Vec<String> = sqlx::query_scalar(
+    let rows: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT m.address FROM depot_pack_members m \
          JOIN depot_packs p ON p.pack_key = m.pack_key \
          WHERE m.address = ANY($1) \
-           AND (p.committed OR p.fence_key = $2) \
+           AND ((m.kind = 'tree' AND p.committed) OR {BLOB_PACK_IN_SCOPE}) \
          FOR SHARE OF p",
-    )
+    ))
     .bind(closure_tagged)
     .bind(caller_fence)
+    .bind(run)
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| pack_rows_error("re-check durable presence", e))?;

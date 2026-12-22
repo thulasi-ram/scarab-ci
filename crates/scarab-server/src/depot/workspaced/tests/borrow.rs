@@ -43,6 +43,7 @@ async fn a_drain_that_dedups_against_a_foreign_committed_pack_records_a_borrow_e
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["ra", "rb"]).await;
 
     // Fence A: the owner — a full success drain, packs committed.
     let ta = h.step_token("ra", "build", "a1");
@@ -256,6 +257,7 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["ra", "rb"]).await;
 
     // Fence A: the owner — a full success drain, packs committed.
     let ta = h.step_token("ra", "build", "a1");
@@ -399,6 +401,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["ra", "rb", "rc"]).await;
     let db = &h.state.db;
 
     // Fence A: the committed owner every closure below stands on.
@@ -433,7 +436,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
 
     // --- Order 1: record-first -----------------------------------------
     let mut record_tx = db.begin().await.expect("begin the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb)
+    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb, "rb")
         .await
         .expect("the re-check under share locks");
     assert!(
@@ -521,7 +524,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
         .execute(&mut *record_tx)
         .await
         .expect("set lock_timeout");
-    let blocked = recheck_closure_present(&mut record_tx, &closure_tagged, &fc).await;
+    let blocked = recheck_closure_present(&mut record_tx, &closure_tagged, &fc, "rc").await;
     assert!(
         blocked.is_err(),
         "the re-check must BLOCK while expiry holds FOR UPDATE on the owner's \
@@ -548,7 +551,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
     // The re-driven re-check unblocks into the aftermath: absence — the
     // caller's 422 verdict, never a record over deleted bytes.
     let mut record_tx = db.begin().await.expect("re-drive the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fc)
+    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fc, "rc")
         .await
         .expect("the re-check after the expiry committed");
     assert!(

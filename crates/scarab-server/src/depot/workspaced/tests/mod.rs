@@ -289,6 +289,23 @@ impl DepotHarness {
         )
     }
 
+    /// `runs` rows for these Runs, all of one Org: what a drain needs to
+    /// stand on blobs another of these Runs stored (git-bug 0543d7c).
+    async fn runs_of_one_org(&self, runs: &[&str]) {
+        for run in runs {
+            sqlx::query(
+                "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, \
+                                   updated_at, tenant_org) \
+                 VALUES ($1, 'running', 2, 1, $2, $2, 'acme')",
+            )
+            .bind(run)
+            .bind(now_secs() * 1000)
+            .execute(&self.state.db)
+            .await
+            .expect("seed a Run of the Org");
+        }
+    }
+
     /// One request against a freshly-built router over the same state. A fresh
     /// router per call because `oneshot` consumes the service; the state — and
     /// therefore the pack sessions — is shared.

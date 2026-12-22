@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::StatusCode;
 
 use scarab_executor_k8s::workspace_token::{self, Fence, WORKSPACE_TOKEN_HEADER};
-use scarab_storage::{tagged_address, BlobHash, HashAlgo, TreeEntry, TreeHash, TreeTarget};
+use scarab_storage::{BlobHash, TreeEntry, TreeHash, TreeTarget};
 
 use crate::depot::workspaced::auth::read_ledger;
 use crate::depot::workspaced::drain::{
@@ -491,9 +491,9 @@ async fn a_drain_record_naming_an_unledgered_root_is_refused_naming_it() {
 /// A drain record whose blob closure is incomplete in warm is refused: the
 /// tree is PUT (and ledgered) but the blob it names never arrived.
 ///
-/// Mutation killed: validate trees only — drop the blob-presence loop in
-/// `validate_drain_closure` — and this answers 200 over a snapshot the
-/// Depot cannot serve.
+/// Mutation killed: gate on trees only — skip the blobs in `post_drain`'s
+/// durable-presence gate — and this answers 200 over a snapshot the Depot
+/// cannot serve.
 #[tokio::test]
 async fn a_drain_record_with_an_incomplete_blob_closure_is_refused() {
     let Some(h) = DepotHarness::start().await else {
@@ -556,10 +556,8 @@ pub(super) async fn seed_fenced_snapshot(h: &DepotHarness, token: &str) -> Strin
 /// deliberately env-gated (`SCARAB_TEST_DRAIN_TIMING=1`) so the regular
 /// suite never pays for a ~20k-file fixture. It measures exactly the
 /// phase the ticket names: [`validate_drain_closure`] over a snapshot of
-/// 20 × 10 × 100 = 20,000 blobs under 221 nested trees, everything in
-/// warm (the fresh-drain shape: the drain PUT every blob to this
-/// replica's warm; only earlier fences' dedup hits sit in the pack
-/// index). Seeded directly onto the warm volume + an in-memory ledger
+/// 20 × 10 × 100 = 20,000 blobs under 221 nested trees, every tree in warm
+/// (the fresh-drain shape). Seeded directly onto the warm volume + an in-memory ledger
 /// set — the same state the PUT routes leave behind — because posting a
 /// real 20k-file drain through the router would time the uploads, not
 /// the validation.
@@ -615,11 +613,10 @@ async fn timing_validate_drain_closure_over_a_20k_file_snapshot() {
     }
     let root = seed_tree(dirs);
     let trees_seeded = ledger.len();
-    let caller = scarab_workspace_client::drain_fence_key("r-timing", "build", "a1");
 
     for round in 0..5 {
         let started = std::time::Instant::now();
-        let verdict = validate_drain_closure(&h.state, &ledger, &root.0, &caller)
+        let verdict = validate_drain_closure(&h.state, &ledger, &root.0)
             .await
             .expect("validation must not error");
         let elapsed = started.elapsed();
@@ -633,110 +630,6 @@ async fn timing_validate_drain_closure_over_a_20k_file_snapshot() {
                  {trees_seeded} trees -> {:.1} ms",
             elapsed.as_secs_f64() * 1000.0
         );
-    }
-}
-
-/// Ticket `1d4b3ce`: the closure validation's ANSWER must not move when
-/// its probe order does. One closure whose blobs are split across the
-/// three presence classes — warm-only (on this replica's disk, no index
-/// row), durable-only (a committed pack row, nothing in warm: the dedup
-/// shape ADR-0067 part 4 makes legitimate), and absent everywhere — must
-/// validate Complete without the absent blob and Missing (naming the
-/// absent blob) with it, whichever of warm and the index is consulted
-/// first.
-///
-/// Mutations killed: drop the durable fallback and the durable-only blob
-/// 422s every retried drain forever; drop the warm probe and the
-/// warm-only blob (this drain's own fresh upload, not yet sealed) is
-/// refused; answer the missing blob present from either leg and a drain
-/// record commits over durable evidence that does not exist.
-#[tokio::test]
-async fn closure_validation_verdict_is_identical_across_warm_durable_and_missing_blobs() {
-    let Some(h) = DepotHarness::start().await else {
-        return;
-    };
-    let warm = h.tmp.path().join("warm");
-    std::fs::create_dir_all(warm.join("blobs")).expect("mkdir blobs");
-    std::fs::create_dir_all(warm.join("trees")).expect("mkdir trees");
-
-    // Warm-only: bytes on the volume, no pack row anywhere.
-    let warm_only = hash_hex(b"warm-only blob");
-    std::fs::write(warm.join("blobs").join(&warm_only), b"warm-only blob")
-        .expect("write warm blob");
-
-    // Durable-only: a COMMITTED foreign pack's member row, nothing in warm.
-    let durable_only = hash_hex(b"durable-only blob");
-    sqlx::query(
-        "INSERT INTO depot_packs (pack_key, fence_key, kind, created_at, bytes, committed) \
-             VALUES ('pk-1d4b3ce', 'some-foreign-fence', 'body', 0, 17, TRUE)",
-    )
-    .execute(&h.state.db)
-    .await
-    .expect("insert pack row");
-    sqlx::query(
-        "INSERT INTO depot_pack_members (address, kind, pack_key, byte_offset, byte_len) \
-             VALUES ($1, 'blob', 'pk-1d4b3ce', 0, 17)",
-    )
-    .bind(tagged_address(HashAlgo::Sha256, &durable_only))
-    .execute(&h.state.db)
-    .await
-    .expect("insert member row");
-
-    // Missing: a real hash with no bytes and no row.
-    let missing = hash_hex(b"missing blob");
-
-    let mut ledger: HashSet<String> = HashSet::new();
-    let mut seed_tree = |entries: Vec<TreeEntry>| -> TreeHash {
-        let (hash, bytes) = scarab_storage::canonical_tree(entries).expect("canonical tree");
-        std::fs::write(warm.join("trees").join(&hash.0), &bytes).expect("write tree");
-        ledger.insert(hash.0.clone());
-        hash
-    };
-    let complete_root = seed_tree(vec![
-        TreeEntry::new("warm.txt", TreeTarget::Blob(BlobHash(warm_only.clone()))),
-        TreeEntry::new(
-            "durable.txt",
-            TreeTarget::Blob(BlobHash(durable_only.clone())),
-        ),
-    ]);
-    let broken_root = seed_tree(vec![
-        TreeEntry::new("warm.txt", TreeTarget::Blob(BlobHash(warm_only.clone()))),
-        TreeEntry::new(
-            "durable.txt",
-            TreeTarget::Blob(BlobHash(durable_only.clone())),
-        ),
-        TreeEntry::new("gone.txt", TreeTarget::Blob(BlobHash(missing.clone()))),
-    ]);
-    let caller = scarab_workspace_client::drain_fence_key("r-verdict", "build", "a1");
-
-    match validate_drain_closure(&h.state, &ledger, &complete_root.0, &caller)
-        .await
-        .expect("validation must not error")
-    {
-        ClosureVerdict::Complete { trees, blobs } => {
-            assert_eq!(
-                blobs,
-                HashSet::from([warm_only.clone(), durable_only.clone()]),
-                "the closure's blob set is exactly the two present blobs"
-            );
-            assert!(trees.contains(&complete_root.0));
-        }
-        ClosureVerdict::Missing(detail) => {
-            panic!("warm-only + durable-only must validate Complete: {detail}")
-        }
-    }
-
-    match validate_drain_closure(&h.state, &ledger, &broken_root.0, &caller)
-        .await
-        .expect("validation must not error")
-    {
-        ClosureVerdict::Missing(detail) => assert!(
-            detail.contains(&missing),
-            "the refusal must name the absent blob: {detail}"
-        ),
-        ClosureVerdict::Complete { .. } => {
-            panic!("a closure with an absent blob must be Missing")
-        }
     }
 }
 

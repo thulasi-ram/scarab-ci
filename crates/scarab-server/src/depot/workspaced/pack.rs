@@ -780,7 +780,10 @@ async fn insert_one_body_pack(
 /// fence — inserted here, or staged earlier at seal time, on this replica or
 /// another — turns `committed = TRUE` inside the same transaction, atomically
 /// with the record that makes the drain real. Until this runs, staged rows
-/// are visible only to their own fence (see [`durable_present_of`]).
+/// are visible only to their own fence (see [`durable_present_of`]). The flip
+/// also stamps `dedup_scope`, which says whose drains may stand on the packs
+/// once they are committed: those of the Run's Org, or of the Run itself
+/// while it has none (git-bug 0543d7c).
 ///
 /// Takes the fence's commit lock first ([`lock_fence_commit`]), so a pack
 /// staged concurrently is either flipped here or refused by its staging
@@ -788,6 +791,7 @@ async fn insert_one_body_pack(
 pub(super) async fn insert_pack_rows(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     fence_key: &str,
+    run: &str,
     sealed: &[FinishedPack],
     commit: &Option<(String, u64)>,
 ) -> Result<(), WsError> {
@@ -814,11 +818,16 @@ pub(super) async fn insert_pack_rows(
         .await
         .map_err(|e| pack_rows_error("insert commit pack row", e))?;
     }
-    sqlx::query("UPDATE depot_packs SET committed = TRUE WHERE fence_key = $1 AND NOT committed")
-        .bind(fence_key)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| pack_rows_error("commit the fence's pack rows", e))?;
+    sqlx::query(
+        "UPDATE depot_packs SET committed = TRUE, dedup_scope = COALESCE( \
+             (SELECT 'org:' || r.tenant_org FROM runs r WHERE r.id = $2), 'run:' || $2::text) \
+         WHERE fence_key = $1 AND NOT committed",
+    )
+    .bind(fence_key)
+    .bind(run)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| pack_rows_error("commit the fence's pack rows", e))?;
     Ok(())
 }
 

@@ -25,8 +25,9 @@
 --   1. scale every Scarab server to zero (no server that ran 0146 may run
 --      against the database while this runs, or after it);
 --   2. back up the database;
---   3. run 0152_revert.sql, 0151_revert.sql, 0150_revert.sql,
---      0148_revert.sql and 0147_revert.sql first, in that order.
+--   3. run 0153_revert.sql, 0152_revert.sql, 0151_revert.sql,
+--      0150_revert.sql, 0148_revert.sql and 0147_revert.sql first, in
+--      that order.
 -- Then run it, e.g. `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0146_revert.sql`
 -- (so psql exits non-zero when a statement fails).
 --

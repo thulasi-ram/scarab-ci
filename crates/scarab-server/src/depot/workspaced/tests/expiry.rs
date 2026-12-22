@@ -54,13 +54,16 @@ async fn expire_now(
 
 /// Insert one `runs` row the candidate query can join — status and
 /// `updated_at` (MILLIS, `age_secs` ago), optionally pinned, `created_at`
-/// defaulting to `updated_at` (post-epoch unless backdated separately).
+/// defaulting to `updated_at` (post-epoch unless backdated separately). A
+/// row `runs_of_one_org` already put there keeps its Org.
 async fn seed_run(db: &sqlx::PgPool, id: &str, status: &str, age_secs: i64, pinned: bool) {
     let updated_ms = (now_secs() - age_secs) * 1000;
     sqlx::query(
         "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, \
                                updated_at, snapshots_pinned_at) \
-             VALUES ($1, $2, 2, 1, $3, $3, $4)",
+             VALUES ($1, $2, 2, 1, $3, $3, $4) \
+             ON CONFLICT (id) DO UPDATE SET status = $2, created_at = $3, updated_at = $3, \
+                 snapshots_pinned_at = $4",
     )
     .bind(id)
     .bind(status)
@@ -216,6 +219,7 @@ async fn a_borrowed_victim_survives_until_its_borrower_expires() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["ba", "bb"]).await;
     let db = &h.state.db;
 
     // A owns; B publishes the same root having PUT only the tree — its
@@ -502,6 +506,7 @@ async fn the_expiry_pass_blocks_on_a_committing_record_and_honours_its_edge() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["iva", "ivb"]).await;
     let db = &h.state.db;
 
     // The victim: committed owner, terminal old run — fully eligible.
@@ -530,7 +535,7 @@ async fn the_expiry_pass_blocks_on_a_committing_record_and_honours_its_edge() {
         attempt: "a1".into(),
     });
     let mut record_tx = db.begin().await.expect("begin the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb)
+    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb, "ivb")
         .await
         .expect("the re-check under share locks");
     assert!(
@@ -673,6 +678,7 @@ async fn a_short_ttl_owner_pinned_by_a_long_ttl_borrower_stays() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["ka", "kb"]).await;
     let db = &h.state.db;
 
     // Owner A (short TTL, past it) and deduping borrower B (default 30d
