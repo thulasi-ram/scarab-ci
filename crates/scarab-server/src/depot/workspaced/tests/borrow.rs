@@ -43,6 +43,7 @@ async fn a_drain_that_dedups_against_a_foreign_committed_pack_records_a_borrow_e
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["ra", "rb"]).await;
 
     // Fence A: the owner — a full success drain, packs committed.
     let ta = h.step_token("ra", "build", "a1");
@@ -248,7 +249,8 @@ async fn the_record_sweep_spares_exactly_the_post_epoch_success_records() {
 /// Mutations killed: scope the re-check to the fence's own rows and this
 /// POST answers 200 — a committed record whose only durable blob was
 /// deleted before the record existed, plus a borrow edge naming a pack
-/// that is already gone.
+/// that is already gone. Scope the gate to the Org but not the re-check
+/// (git-bug 0543d7c), and the other Org's copy satisfies it: 200 again.
 #[tokio::test]
 async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge() {
     use tower::ServiceExt;
@@ -256,14 +258,19 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["ra", "rb"]).await;
+    h.run_of("rz", Some("globex")).await;
 
-    // Fence A: the owner — a full success drain, packs committed.
-    let ta = h.step_token("ra", "build", "a1");
-    let root = seed_fenced_snapshot(&h, &ta).await;
-    let (status, body) = h
-        .call_as(&ta, "POST", "/v1/drains", Some(drain_record_body(&root)))
-        .await;
-    assert_eq!(status, StatusCode::OK, "A's drain must succeed: {body}");
+    // Fence A: the owner — a full success drain, packs committed. Fence Z of
+    // another Org drains the same content, and its packs stay.
+    for run in ["ra", "rz"] {
+        let token = h.step_token(run, "build", "a1");
+        let root = seed_fenced_snapshot(&h, &token).await;
+        let (status, body) = h
+            .call_as(&token, "POST", "/v1/drains", Some(drain_record_body(&root)))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{run}'s drain must succeed: {body}");
+    }
     let fa = fence_key(&Fence {
         run: "ra".into(),
         step: "build".into(),
@@ -279,6 +286,7 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
         TreeTarget::Blob(BlobHash(blob_hash.clone())),
     )])
     .expect("canonical tree");
+    let root = tree_hash.0.clone();
     let (status, body) = h
         .put_raw_as(&tb, &format!("/v1/cas/trees/{}", tree_hash.0), tree_bytes)
         .await;
@@ -399,6 +407,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
+    h.runs_of_one_org(&["ra", "rb", "rc"]).await;
     let db = &h.state.db;
 
     // Fence A: the committed owner every closure below stands on.
@@ -433,7 +442,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
 
     // --- Order 1: record-first -----------------------------------------
     let mut record_tx = db.begin().await.expect("begin the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb)
+    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb, "rb")
         .await
         .expect("the re-check under share locks");
     assert!(
@@ -521,7 +530,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
         .execute(&mut *record_tx)
         .await
         .expect("set lock_timeout");
-    let blocked = recheck_closure_present(&mut record_tx, &closure_tagged, &fc).await;
+    let blocked = recheck_closure_present(&mut record_tx, &closure_tagged, &fc, "rc").await;
     assert!(
         blocked.is_err(),
         "the re-check must BLOCK while expiry holds FOR UPDATE on the owner's \
@@ -548,7 +557,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
     // The re-driven re-check unblocks into the aftermath: absence — the
     // caller's 422 verdict, never a record over deleted bytes.
     let mut record_tx = db.begin().await.expect("re-drive the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fc)
+    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fc, "rc")
         .await
         .expect("the re-check after the expiry committed");
     assert!(

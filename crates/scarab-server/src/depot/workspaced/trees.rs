@@ -1,6 +1,8 @@
 //! The tree routes: a tree's canonical bytes, the fenced tree write, and the
 //! flat manifest of a snapshot.
 
+use std::sync::Arc;
+
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -16,15 +18,16 @@ use crate::base::config::BlobAuthzMode;
 use crate::depot::workspaced::auth::{
     authorize_tree, fence_claim, ledger_append, valid_address, Authenticated, TreeRead,
 };
-use crate::depot::workspaced::blob_authz::{blob_authz_key, hex32};
+use crate::depot::workspaced::blob_authz::{blob_authz_key, cache_root_in_scope, hex32};
+use crate::depot::workspaced::marks::seed_warm;
 use crate::depot::workspaced::pack::{
     blob_size_via_pack_then_loose, durability_of, pack_append, tree_bytes_via_pack_then_loose,
     tree_entries_anywhere, Durability,
 };
 use crate::depot::workspaced::{
-    touch_warm_read, warm_blob_path, warm_has, warm_tree_path, warm_volume_error,
+    touch_warm_read, warm_blob_path, warm_tree_path, warm_volume_error,
 };
-use crate::depot::workspaced::{warm_put, WorkspaceState, WsError};
+use crate::depot::workspaced::{WorkspaceState, WsError};
 
 // ---------------------------------------------------------------------------
 // Trees
@@ -146,8 +149,14 @@ pub(super) async fn put_tree(
     // the durable record points at and cannot produce, and the drain record's
     // commit — packs sealed, index rows landed — is the one statement that
     // this is no longer so.
-    let already = warm_has(&warm_tree_path(&state, &hash)).await?;
-    warm_put(&state, &format!("trees/{hash}"), body.to_vec()).await?;
+    let already = seed_warm(
+        &state,
+        PackMemberKind::Tree,
+        &hash,
+        body.to_vec(),
+        fence_claim(&claims),
+    )
+    .await?;
 
     // The write ledger (git-bug `212bb13`): a fence-claimed PUT is that fence
     // *owning* this tree — it is what authorises the fence's own read-back of a
@@ -196,6 +205,15 @@ pub(super) async fn get_flat(
     // Normalized before authorization, as in `get_tree`.
     let hash = valid_address(&hash)?;
     let claims = authorize_tree(&state, claims, &hash, TreeRead::Flat).await?;
+    // A root only the `cache_roots` claim names is a Cache restore. 404, not
+    // 403: the restoring Step did nothing wrong, and the helper reads any
+    // failure as a miss.
+    if matches!(claims.scope, Scope::Read)
+        && !claims.roots.contains(&hash)
+        && !cache_root_in_scope(&state, &claims.fence, &hash).await
+    {
+        return Err(WsError::NotFound);
+    }
     let manifest = flatten(&state, &TreeHash(hash.clone())).await?;
 
     // The blob-authz piggyback (ticket 52ef3aa): an authorized Read-scope
@@ -216,10 +234,15 @@ pub(super) async fn get_flat(
             // the seed instead; the fallback walk stays the safety net.
             let blobs: Option<Vec<[u8; 32]>> =
                 manifest.entries.iter().map(|e| hex32(&e.blob.0)).collect();
-            if let Some(blobs) = blobs {
-                state
-                    .blob_allow
-                    .grant(key, claims.exp, std::slice::from_ref(&hash), blobs);
+            if let Some(mut blobs) = blobs {
+                blobs.sort_unstable();
+                blobs.dedup();
+                state.blob_allow.grant(
+                    key,
+                    claims.exp,
+                    std::slice::from_ref(&hash),
+                    Arc::new(blobs),
+                );
             }
         }
     }

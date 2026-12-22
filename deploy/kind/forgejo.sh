@@ -270,7 +270,7 @@ api -o /dev/null -X PUT -d '{"permission":"read"}' \
 ensure_repo "$private_repo" true true
 ensure_repo "$sub_repo" true true
 total=$((total + 2))
-# The Cache probe of `just test chaos` (crates/scarab-chaos/src/cache.rs)
+# The Cache probe of `just test chaos` (crates/scarab-chaos/src/probes/cache.rs)
 # writes its pipeline here. Created in every mode for the same reason: a repo
 # only the chaos run created would change the count the pagination case expects.
 ensure_repo chaos-cache true

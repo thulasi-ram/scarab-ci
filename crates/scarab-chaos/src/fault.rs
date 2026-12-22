@@ -154,6 +154,20 @@ pub struct Fault {
     pub tail: Option<TailObservation>,
 }
 
+impl Fault {
+    /// Whether this fault stopped the Depot Pod `pod` (`uid`).
+    pub fn stops_depot(&self, pod: &str, uid: &str) -> bool {
+        match self.action.as_str() {
+            "delete-pod" => match &self.pod_uid {
+                Some(victim) => victim == uid,
+                None => self.pod == pod,
+            },
+            "scale-depot-to-zero" => true,
+            _ => false,
+        }
+    }
+}
+
 /// `kill-tailer`: the target stream's tail lease as read just before the
 /// kill, and the owner's writes after it (as [`ClaimObservation`]'s).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

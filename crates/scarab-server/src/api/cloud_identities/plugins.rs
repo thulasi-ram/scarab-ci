@@ -50,6 +50,10 @@ pub enum CloudIdentityPluginStateDto {
     /// credential: until an org admin binds it as passthrough, Steps get no
     /// credential from it.
     ConnectionNotPassthrough,
+    /// The connection its exchange uses is bound to a host its manifest no
+    /// longer declares, since an upgrade: until an org admin binds it
+    /// again, Steps get no credential from it.
+    ConnectionHostChanged,
 }
 
 impl CloudIdentityPluginStateDto {
@@ -64,6 +68,7 @@ impl CloudIdentityPluginStateDto {
             Some(Withheld::ConnectionHasCredential { .. } | Withheld::ConnectionUnbound { .. }) => {
                 Some(Self::ConnectionNotPassthrough)
             }
+            Some(Withheld::ConnectionHostChanged { .. }) => Some(Self::ConnectionHostChanged),
             Some(Withheld::NotApproved) => None,
         }
     }
@@ -95,7 +100,7 @@ pub struct CloudIdentityPluginDto {
 /// installations approved to provide step credentials, with whether it
 /// serves now and the settings its manifest declares. One that serves
 /// nothing now (killed, held, or its exchange connection not bound as
-/// passthrough) is listed: an identity may still name it. Needs what
+/// passthrough or to be bound again) is listed: an identity may still name it. Needs what
 /// defining an identity at the scope given needs: Administer on the
 /// Project for Project scope, or on the Org for any other.
 #[utoipa::path(

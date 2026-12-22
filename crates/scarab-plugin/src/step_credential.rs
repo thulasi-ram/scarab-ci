@@ -21,6 +21,8 @@
 //!   pattern ([`match_exchange_request`]). The destination host alone does
 //!   not pin the cloud account, so the bindings are what stop a Plugin
 //!   sending a credential to another account;
+//! - optionally the **host template** those requests go to, with one label
+//!   an identity setting fills in ([`ExchangeDeclaration::host`]);
 //! - the **environment variables** the Step gets, each bound to an identity
 //!   setting or a value core supplies ([`EnvBinding`]). The Plugin never
 //!   chooses a value, and a name that would let it run code in, or redirect,
@@ -36,6 +38,11 @@ use serde_json::{Map, Value};
 
 use crate::{ConnectionSlot, PluginError};
 
+mod host;
+
+use host::host_label_refusal;
+pub use host::ExchangeDestinationRefusal;
+
 /// The most settings a registration may declare.
 pub const MAX_STEP_CREDENTIAL_SETTINGS: usize = 16;
 /// The longest setting name, body field name and header name, in
@@ -50,6 +57,9 @@ pub const MAX_EXCHANGE_REQUESTS: usize = 4;
 /// The most headers, and the most body fields, one exchange request may
 /// declare.
 pub const MAX_EXCHANGE_HEADERS: usize = 16;
+/// The most response headers an exchange rule may ask the broker to pass
+/// back.
+pub const MAX_EXCHANGE_RESPONSE_HEADERS: usize = 8;
 pub const MAX_EXCHANGE_BODY_FIELDS: usize = 16;
 /// The longest exchange request path and constant, in characters.
 pub const MAX_EXCHANGE_PATH_CHARS: usize = 256;
@@ -91,6 +101,44 @@ pub const EXCHANGE_TRANSPORT_HEADERS: [&str; 9] = [
     "proxy-connection",
 ];
 
+/// Response headers a rule may not ask for, besides
+/// [`EXCHANGE_TRANSPORT_HEADERS`]: they set a cookie, send the caller
+/// elsewhere, carry a challenge or a credential, or tell an HTTP client
+/// where to connect or how to decode a body.
+const REFUSED_RESPONSE_HEADERS: [&str; 12] = [
+    "set-cookie",
+    "set-cookie2",
+    "location",
+    "refresh",
+    "www-authenticate",
+    "proxy-authenticate",
+    "authorization",
+    "proxy-authorization",
+    "authentication-info",
+    "proxy-authentication-info",
+    "alt-svc",
+    "content-encoding",
+];
+
+/// Words a response header's name may not hold, anywhere in it: `x-api-key`,
+/// `x-apikey` and a gateway's renamed `authorization` are all refused, and so
+/// is a rare harmless name such as `x-author`. A declared header is for the
+/// name of an error. A credential belongs in the JSON body, whose strings
+/// core records, so that a Plugin cannot hand a Step another identity's.
+const CREDENTIAL_HEADER_WORDS: [&str; 11] = [
+    "token",
+    "secret",
+    "credential",
+    "cookie",
+    "password",
+    "session",
+    "auth",
+    "key",
+    "jwt",
+    "bearer",
+    "signature",
+];
+
 /// What a `step_credential` registration declares (ADR-0090). See the
 /// module docs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +174,15 @@ pub struct SettingRule {
 pub struct ExchangeDeclaration {
     /// A connection slot of the manifest whose auth scheme is `none`.
     pub connection: String,
+    /// The **host template** the requests go to, over https:
+    /// `sessions.{region}.example.com`, whose `{region}` is the identity's
+    /// setting of that name, checked to be one DNS label
+    /// ([`StepCredentialRegistration::exchange_base_url`]). An org admin
+    /// binds the connection to it, or to a fixed host instead. `None`: to a
+    /// fixed host only. Left out of the JSON when absent, so the hash of a
+    /// manifest approved before it existed is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// The requests, by name: an **exchange rule** each.
     pub requests: BTreeMap<String, ExchangeRequestRule>,
 }
@@ -148,6 +205,18 @@ pub struct ExchangeRequestRule {
     /// Each top-level field of the JSON object body. Empty: no body.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub body: BTreeMap<String, ValueBinding>,
+    /// Response headers the broker passes back to the Plugin, by lowercase
+    /// name, besides the ones it always passes: where a cloud names its
+    /// error. Left out of the JSON when empty, so the hash of a manifest
+    /// approved before it existed is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<String>,
+    /// The one of `response_headers` that holds the cloud's name for an
+    /// error (`AccessDenied`). When the cloud refuses the request, the Run
+    /// page shows it beside the status. Left out of the JSON when absent, as
+    /// `response_headers` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_type_header: Option<String>,
 }
 
 /// What one header or body field of an exchange request must hold.
@@ -195,6 +264,13 @@ pub struct StepCredentialRequest {
     pub identity: StepCredentialIdentity,
     /// The identity's settings, as checked against the registration.
     pub settings: Map<String, Value>,
+    /// The host (`host` or `host:port`) the broker sends this exchange's
+    /// requests to, for a signature that covers it. Sent only when the
+    /// manifest declares `exchange.host`, whether the connection is bound to
+    /// the template or to a fixed host: a Plugin built before the field
+    /// existed refuses a request that carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
 }
 
 /// The identity a [`StepCredentialRequest`] is for.
@@ -213,6 +289,56 @@ pub struct StepCredentialAnswer {
     pub credential_document: String,
     /// When the credential in it expires, unix seconds.
     pub expires_at: i64,
+}
+
+/// What a Plugin answers core's `POST /step-credential`, with any status but
+/// 200, when it has no credential to give. Other fields are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepCredentialRefusal {
+    /// Why, for a person: what the cloud answered, say. Core cuts and cleans
+    /// it, and drops it when the cloud answered any request of the exchange
+    /// with success.
+    pub error: String,
+}
+
+/// Why a registration does not admit an identity's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsRefusal {
+    reason: String,
+    /// The pattern it is about, or the regular expression error that quotes
+    /// it.
+    pattern: Option<String>,
+}
+
+impl SettingsRefusal {
+    /// The refusal without the pattern: it names settings, requests and
+    /// headers, whose names a manifest may write in a few characters only. A
+    /// pattern is any text the Plugin's author wrote, so what everyone who
+    /// can view a Run reads leaves it out.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
+/// A refusal with no pattern to show.
+impl From<String> for SettingsRefusal {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            pattern: None,
+        }
+    }
+}
+
+/// The whole refusal, pattern included: for whoever defines the identity.
+impl std::fmt::Display for SettingsRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)?;
+        match &self.pattern {
+            Some(pattern) => write!(f, ": {pattern}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Why core refuses a name for a Step container's environment variable that
@@ -429,6 +555,7 @@ impl StepCredentialRegistration {
                 other.name
             ));
         }
+        self.validate_host()?;
         if self.exchange.requests.is_empty() || self.exchange.requests.len() > MAX_EXCHANGE_REQUESTS
         {
             return invalid(format!(
@@ -481,8 +608,30 @@ impl StepCredentialRegistration {
     /// Check a `certificate` identity's `settings` against the declared
     /// ones: every key declared, every required one present, every value a
     /// string of at most [`MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS`] that
-    /// its pattern matches. The message names the key, never the value.
-    pub fn check_identity_settings(&self, settings: &Map<String, Value>) -> Result<(), String> {
+    /// its pattern matches, and the one the host template names one DNS
+    /// label. The message names the key, never the value.
+    ///
+    /// A manifest approved by an older server may hold a pattern core
+    /// refuses now. One of a setting the identity holds, or of any exchange
+    /// header, is an error here too, so the identity is withheld with that
+    /// reason instead of failing in the exchange.
+    pub fn check_identity_settings(
+        &self,
+        settings: &Map<String, Value>,
+    ) -> Result<(), SettingsRefusal> {
+        for (request, rule) in &self.exchange.requests {
+            for (header, binding) in &rule.headers {
+                if let ValueBinding::Pattern(p) = binding {
+                    compile_pattern(p).map_err(|e| SettingsRefusal {
+                        reason: format!(
+                            "exchange request `{request}` header `{header}` has a pattern core \
+                             cannot use"
+                        ),
+                        pattern: Some(e),
+                    })?;
+                }
+            }
+        }
         for key in settings.keys() {
             if !self.settings.contains_key(key) {
                 let known: Vec<&str> = self.settings.keys().map(String::as_str).collect();
@@ -494,34 +643,23 @@ impl StepCredentialRegistration {
                     } else {
                         known.join(", ")
                     }
-                ));
+                )
+                .into());
             }
         }
+        let host_setting = self.exchange.host_setting();
         for (name, rule) in &self.settings {
             let Some(value) = settings.get(name) else {
                 if rule.optional {
                     continue;
                 }
-                return Err(format!("setting `{name}` is required"));
+                return Err(format!("setting `{name}` is required").into());
             };
-            let Some(value) = value.as_str() else {
-                return Err(format!("setting `{name}` must be a string"));
-            };
-            if value.chars().count() > MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS
-                || value.chars().any(char::is_control)
-            {
-                return Err(format!(
-                    "setting `{name}` must be one line of at most \
-                     {MAX_STEP_CREDENTIAL_SETTING_VALUE_CHARS} characters"
-                ));
-            }
-            let pattern =
-                compile_pattern(&rule.pattern).map_err(|e| format!("setting `{name}`: {e}"))?;
-            if !pattern.is_match(value) {
-                return Err(format!(
-                    "setting `{name}` does not match the plugin's pattern `{}`",
-                    rule.pattern
-                ));
+            let value = rule.check(name, value)?;
+            if host_setting == Some(name) {
+                if let Some(why) = host_label_refusal(value) {
+                    return Err(format!("setting `{name}` {why}").into());
+                }
             }
         }
         Ok(())
@@ -587,7 +725,7 @@ impl StepCredentialRegistration {
     }
 
     /// The registration as the approval screen shows it, one line per
-    /// setting, exchange request and environment variable. Two
+    /// setting, host template, exchange request and environment variable. Two
     /// registrations with the same lines are the same approval.
     pub fn describe(&self) -> Vec<String> {
         let quoted = |s: &str| serde_json::to_string(s).unwrap_or_default();
@@ -597,6 +735,14 @@ impl StepCredentialRegistration {
             lines.push(format!(
                 "setting {name}{optional} matches {}",
                 quoted(&rule.pattern)
+            ));
+        }
+        if let (Some(url), Some(setting)) = (
+            self.exchange.base_url_template(),
+            self.exchange.host_setting(),
+        ) {
+            lines.push(format!(
+                "exchange host = {url}, {{{setting}}} = setting {setting} (one DNS label)"
             ));
         }
         for (name, rule) in &self.exchange.requests {
@@ -612,6 +758,14 @@ impl StepCredentialRegistration {
                     "; body {} = {}",
                     quoted(field),
                     binding.describe()
+                ));
+            }
+            for header in &rule.response_headers {
+                line.push_str(&format!("; returns header {header}"));
+            }
+            if let Some(header) = &rule.error_type_header {
+                line.push_str(&format!(
+                    "; the Run page shows the error type in header {header}"
                 ));
             }
             lines.push(line);
@@ -761,12 +915,7 @@ impl ExchangeRequestRule {
             ));
         }
         for (header, binding) in &self.headers {
-            let token = !header.is_empty()
-                && header.len() <= MAX_STEP_CREDENTIAL_NAME_CHARS
-                && header
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !token {
+            if !is_header_name(header) {
                 return invalid(format!(
                     "{at}: header `{}` must be 1-{MAX_STEP_CREDENTIAL_NAME_CHARS} of `a-z`, \
                      `0-9` and `-`",
@@ -795,6 +944,32 @@ impl ExchangeRequestRule {
             }
             binding.validate(&format!("{at} body field `{field}`"), false, settings)?;
         }
+        if self.response_headers.len() > MAX_EXCHANGE_RESPONSE_HEADERS {
+            return invalid(format!(
+                "{at}: at most {MAX_EXCHANGE_RESPONSE_HEADERS} response headers"
+            ));
+        }
+        for (i, header) in self.response_headers.iter().enumerate() {
+            if let Some(why) = response_header_refusal(header) {
+                return invalid(format!(
+                    "{at}: response header `{}` {why}",
+                    header.escape_debug()
+                ));
+            }
+            if self.response_headers[..i].contains(header) {
+                return invalid(format!(
+                    "{at}: response header `{header}` is declared twice"
+                ));
+            }
+        }
+        if let Some(header) = &self.error_type_header {
+            if !self.response_headers.contains(header) {
+                return invalid(format!(
+                    "{at}: error_type_header `{}` is not one of its response_headers",
+                    header.escape_debug()
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -802,6 +977,48 @@ impl ExchangeRequestRule {
     pub fn label(&self) -> String {
         format!("{} {}", self.method, self.path)
     }
+}
+
+/// A header name a rule may declare: 1 to
+/// [`MAX_STEP_CREDENTIAL_NAME_CHARS`] of `a-z`, `0-9` and `-`.
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_STEP_CREDENTIAL_NAME_CHARS
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Why a rule may not ask the broker to pass response header `name` back,
+/// `None` when it may.
+fn response_header_refusal(name: &str) -> Option<String> {
+    if !is_header_name(name) {
+        return Some(format!(
+            "must be 1-{MAX_STEP_CREDENTIAL_NAME_CHARS} of `a-z`, `0-9` and `-`"
+        ));
+    }
+    if EXCHANGE_TRANSPORT_HEADERS.contains(&name) {
+        return Some("describes one HTTP hop; the broker never passes it back".into());
+    }
+    if name.starts_with("x-scarab-") {
+        return Some("is the broker's to set; a rule may not declare it".into());
+    }
+    if REFUSED_RESPONSE_HEADERS.contains(&name) {
+        return Some(
+            "sets a cookie, redirects or authenticates, or steers an HTTP client; a rule may not \
+             declare it"
+                .into(),
+        );
+    }
+    CREDENTIAL_HEADER_WORDS
+        .iter()
+        .find(|word| name.contains(*word))
+        .map(|word| {
+            format!(
+                "holds the word `{word}`; a response header is for an error's name, and a \
+                 credential belongs in the JSON body"
+            )
+        })
 }
 
 /// What an exchange rule's bindings resolve to for one exchange.
@@ -983,17 +1200,32 @@ impl<'de> Deserialize<'de> for UniqueObject {
     }
 }
 
-/// `pattern` anchored (`^(?:…)$`) and compiled within a size limit.
+/// `pattern` anchored (`^(?:…)$`), so it matches only a whole value, and
+/// compiled within a size limit.
+///
+/// The pattern must also compile on its own. Its parentheses then balance,
+/// so it cannot close core's group and leave a part of itself without an
+/// anchor: `a)|(?:b` would match any value that starts with `a`. Nothing
+/// else in a pattern reaches the anchors. A flag it sets (`(?m)`, `(?x)`)
+/// ends with core's group; a `(?x)` comment that swallows the `)$`, like a
+/// trailing `\`, leaves an expression that does not compile; and `$` without
+/// `(?m)` is the end of the value, never before a final newline.
 fn compile_pattern(pattern: &str) -> Result<regex::Regex, String> {
     if pattern.is_empty() || pattern.chars().count() > MAX_STEP_CREDENTIAL_PATTERN_CHARS {
         return Err(format!(
             "a pattern is 1-{MAX_STEP_CREDENTIAL_PATTERN_CHARS} characters"
         ));
     }
-    regex::RegexBuilder::new(&format!("^(?:{pattern})$"))
-        .size_limit(PATTERN_SIZE_LIMIT)
-        .build()
-        .map_err(|e| format!("pattern `{pattern}` is not a regular expression core can use: {e}"))
+    let compile = |expression: &str| {
+        regex::RegexBuilder::new(expression)
+            .size_limit(PATTERN_SIZE_LIMIT)
+            .build()
+            .map_err(|e| {
+                format!("pattern `{pattern}` is not a regular expression core can use: {e}")
+            })
+    };
+    compile(pattern)?;
+    compile(&format!("^(?:{pattern})$"))
 }
 
 /// Why an exchange header's `pattern` is refused, or `None`: it does not

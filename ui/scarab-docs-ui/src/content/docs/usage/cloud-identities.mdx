@@ -271,12 +271,17 @@ values against those declarations; it does not know what they mean.
 To use one:
 
 1. Install the plugin. Its manifest asks for `provide_step_credentials`; the install review lists
-   each setting, request and variable on its own line.
-2. Bind the plugin's passthrough connection to the cloud's address. It holds no credential. Give
+   each setting, request and variable on its own line, and the host the requests go to when the
+   manifest declares one.
+2. Bind the plugin's passthrough connection to the cloud's address. It holds no credential. When
+   the manifest declares a host such as `sessions.{region}.example.com`, the form is filled in with
+   `https://sessions.{region}.example.com`: bind it as it is, and one installation serves every
+   region ([One installation for every region](#one-installation-for-every-region)). Otherwise give
    an `https://` base URL with no path (`https://sessions.example.com`, not
    `https://sessions.example.com/v1`): the plugin signs each request with the path its exchange
    rule names, and a path prefix in the connection would make the cloud see a different path than
-   the one signed. Scarab refuses an `http://` URL or one with a path.
+   the one signed. Scarab refuses an `http://` URL or one with a path. Binding asks for your
+   passkey.
 3. Create the identity with `"form": "certificate"`, `"plugin"` (the installation's name) and
    `"settings"`, an object of strings. Scarab refuses a key the plugin does not declare, a missing
    required one, and a value that does not match the plugin's pattern for it.
@@ -294,6 +299,36 @@ it), is recorded in the step's value ledger before it is written, so a step that
 reports. A document counts toward the 256 KiB of values a log is redacted with until the next
 replacement, or until the plugin's expiry if that comes first, so a step that runs for hours keeps
 its log.
+
+### One installation for every region
+
+A cloud that has a host per region, such as `sessions.eu-west-1.example.com`, needs no plugin per
+region. The plugin's manifest declares the host with one placeholder, `sessions.{region}.example.com`,
+and the placeholder names an identity setting:
+
+- An org admin approves the host with the manifest (it has its own line in the install review) and
+  binds the connection to it with a passkey. A plugin upgrade that changes the host shows it as a
+  changed line and asks for a passkey, and the connection has to be bound again: until then the
+  broker refuses its requests, and the identity form and Run creation say so.
+- The value is the identity's `region` setting. It must match the pattern the manifest gives the
+  setting, and be one DNS label: `a-z`, `0-9` and `-`, at most 63 characters, no dot. So it cannot
+  name a host outside `.example.com`. Scarab checks it when the identity is saved, at each launch,
+  and again when the broker sends the request.
+- The plugin does not choose the host. The broker takes the setting from the exchange Scarab
+  started, not from the plugin's request.
+- The pattern is part of what the org admin approves. A wide one, such as `[a-z0-9-]+`, lets a
+  Project admin who creates an identity name any other host of that form under the same domain.
+  The pattern is on the setting's line of the install review and the host on its own: read both.
+
+Scarab knows no region names: a value the pattern admits and the cloud does not have fails when
+the host is looked up, and the launch fails as an infrastructure failure. A suffix where anyone can register a
+name, such as a shared hosting domain, would let a setting pick someone else's host, so read the
+host before you approve it.
+
+To send every identity's requests to one host instead, bind a fixed `https://host[:port]`. The
+placeholder's setting then does not affect where requests go. A cloud whose hosts do not all fit
+one template (another domain for some regions, say) needs a second installation bound to a fixed
+host.
 
 ### The credential server
 
@@ -333,18 +368,54 @@ identity files through `/proc`; with `hostPID`, so can processes on the node.
 
 Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERVER_IMAGE`).
 
+### When an exchange gives no credential
+
 The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
-infrastructure failure and is retried. A step gets no credential, and the Run page says why, while
-the plugin is not installed, is killed or held by the plugin runtime, was not approved to
-provide step credentials, or the connection its exchange uses is not bound as passthrough; Run
-creation refuses a Run whose step asks for such an identity, with the reason. A
-variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
+infrastructure failure and is retried. The Run's activity log says why at the first failure of
+each Attempt, and so does the Run's dead-letter reason when no try succeeds. When a later exchange
+fails, the step keeps the credential it has until that expires, and the activity log says when that
+is and why the new one is missing.
+
+The Run page says what Scarab saw: the status of the cloud's last answer, and the cloud's name for
+the error when the plugin's manifest says which header holds it. For example:
+
+> step `deploy`: cloud identity `prod-aws`: the cloud answered 403 (AccessDeniedException). Scarab
+> tries again
+
+Everyone who can view the Run reads this, so the plugin's own explanation is not on the page. It is
+in the server's log, on the line `the step credential exchange failed`.
+
+| The Run page says | What to check |
+|---|---|
+| the cloud answered 403 (…) | The cloud's trust rule: the CA bundle is uploaded and enabled, and the rule pins this identity's id and this Environment's id |
+| the cloud answered 400 (…) or 404 (…) | The identity's settings: each names something that exists in that account and region |
+| the cloud answered 429, or 500 and above | Nothing yet: the cloud is limiting requests or failing, and Scarab tries again |
+| the cloud answered with success, and plugin `…` gave no usable credential | The plugin: Scarab refused its document. The server's log says for what |
+| plugin `…` gave no usable credential, and Scarab saw no answer from the cloud | The region or host the settings name, and the network from the server to it. The server's log and the broker journal have what stopped the request |
+| plugin `…` did not answer, or did not answer in time | The plugin's page in the org settings: is it running? A cloud that is slow to answer it has the same effect |
+| the identity's settings give the exchange no destination the plugin's manifest admits | The setting that fills in the host, such as `region` |
+| Scarab could not run the exchange with plugin `…` | The server's log; Postgres may have been unavailable |
+
+AWS is an example. Its page for the call the AWS plugin makes (IAM Roles Anywhere `CreateSession`)
+lists no error names. These are the ones its reference lists for the service's other calls, and we
+have not tried each of them against AWS:
+
+| AWS answers | What to check |
+|---|---|
+| 403 `AccessDeniedException` | The trust anchor is enabled and has the CA from `scarab identity export --ca`; the role's trust policy trusts `rolesanywhere.amazonaws.com` and names this identity id and Environment id; the profile is enabled and lists the role |
+| 400 `ValidationException` | The ARNs in the identity's settings are complete and of the right kind |
+| 404 `ResourceNotFoundException` | The trust anchor and the profile exist, in the identity's region |
+
+A step gets no credential, and the Run page says why, while the plugin is not installed, is killed or held by the plugin runtime, was not approved to
+provide step credentials, or the connection its exchange uses is not bound as passthrough or was
+bound to a host its manifest no longer declares; Run creation refuses a Run whose step asks for
+such an identity, with the reason. A variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
 another of its identities also sets refuses the launch.
 
 The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
 header and body field the manifest pins. It can return to a step only strings it received in the
 same exchange: Scarab refuses a credential document holding a string of 16 bytes or more (an
-object key or a value) that none of the exchange's passthrough responses carried, so a plugin
+object key or a value) that no successful passthrough response of the exchange carried, so a plugin
 cannot hand one step a credential it got for another identity.
 
 ## AWS
@@ -373,6 +444,7 @@ extensions:
       region: { pattern: "[a-z]{2}-[a-z]+-[0-9]" }
     exchange:
       connection: sessions
+      host: "sessions.{region}.example.com"   # optional
       requests:
         create_session:
           method: POST
@@ -385,6 +457,8 @@ extensions:
           body:
             roleArn: { setting: role }
             durationSeconds: { constant: 900 }
+          response_headers: [x-error-type]    # optional
+          error_type_header: x-error-type     # optional
     env:
       CLOUD_CREDENTIALS_URI: credential_server_url
       CLOUD_TOKEN_FILE: credential_server_token_file
@@ -392,7 +466,8 @@ extensions:
 ```
 
 - **`settings`**: each identity setting, with a pattern its whole value must match. `optional:
-  true` lets an identity leave it out.
+  true` lets an identity leave it out. A pattern, here or on a header, must be a valid regular
+  expression by itself: Scarab refuses one with an unbalanced parenthesis, such as `a)|(?:b`.
 - **`exchange`**: the passthrough connection and every request the plugin may send there, by
   name. Each is an **exchange rule**: a method (`POST`, `PUT` or `GET`), a literal path, and every
   header and top-level JSON body field, each bound to `setting: <name>`, `issued_certificate`
@@ -403,8 +478,29 @@ extensions:
   string or a random string (`.*`, `.+` and the like). The broker refuses a request with any
   other header or field, a field twice, a value its binding does not admit, or a query. One
   exchange token takes five calls to the broker (the signing and four requests); later ones are
-  refused. `host`, `content-length` and the other hop headers are set by the
-  broker and may not be declared.
+  refused. The `host`, `content-length` and other hop headers are set by the
+  broker and may not be declared. The broker sends the request over HTTP/1.1.
+- **`exchange.host`** (optional): the host those requests go to, over https, when it differs
+  between identities. Lowercase DNS labels, one of which is `{<setting>}` as a whole label, with
+  at least two literal labels after it; no scheme, port or path. The setting it names is not
+  `optional`, and its pattern does not match a random string. Without `host`, an org admin binds
+  one fixed host.
+- **`response_headers`** (optional, per request): up to 8 response headers the broker passes back
+  to the plugin, by lowercase name, besides the ones it always passes, such as `content-type` and
+  `date`. It is for the header a cloud names its error in. Scarab refuses a hop header,
+  `x-scarab-*`, one that redirects, sets a cookie, asks for a login or steers an HTTP client
+  (`location`, `alt-svc`, `content-encoding`), and any name that contains `token`, `secret`,
+  `credential`, `cookie`, `password`, `session`, `auth`, `key`, `jwt`, `bearer` or `signature`: a
+  credential belongs in the JSON body. The broker passes the first value of each, and drops one
+  that is empty, longer than 256 bytes or not printable ASCII.
+- **`error_type_header`** (optional, per request): the one of `response_headers` that holds the
+  cloud's name for an error. When the cloud refuses the request, the Run page shows the name beside
+  the status, and everyone who can view the Run reads it. Scarab takes what stands before the first
+  `:`, `;` or `#`, and shows it only when it is 1 to 64 letters, digits, `.` and `_`, starts with a
+  letter and has no run of 32 letters and digits. Otherwise the page has the status alone.
+- **Upgrade the servers first.** Install a plugin that declares `host`, `response_headers` or
+  `error_type_header` only once every server replica runs a version that knows the field: an older one cannot read the
+  manifest. Uninstall it before you roll the servers back.
 - **`env`**: each variable of the step container, bound to `setting: <name>`,
   `credential_server_url` (`http://127.0.0.1:29090/<identity name>`) or
   `credential_server_token_file` (`/scarab/identity/.server-token`). A plugin never chooses a
@@ -426,7 +522,9 @@ For each step and each refresh:
 
 1. Scarab sends `POST /step-credential` to the plugin's port 8080 with
    `{"exchange_token", "identity": {"id", "name"}, "settings"}`. The token is single use and
-   lasts a minute.
+   lasts a minute. When the manifest declares `exchange.host`, the request also has
+   `"destination"`, the `host` or `host:port` the broker will send this exchange's requests to,
+   whether an org admin bound the declared host or a fixed one. Sign for that host.
 2. The plugin makes a key and sends `POST /_scarab/plugin/v1/step-credential/sign` to the broker,
    with its broker token and `{"exchange_token", "csr"}` (the CSR's DER, base64). Scarab answers
    `{"certificate", "chain", "expires_at"}`. The certificate's subject is Scarab's, never the
@@ -435,10 +533,21 @@ For each step and each refresh:
    `/_scarab/plugin/v1/step-credential/connections/<slot>/<path>` on the broker, with its broker
    token in `x-scarab-broker-token` (its `Authorization` header is the cloud's) and the exchange
    token in `x-scarab-exchange-token`. The broker forwards the request unchanged to the bound
-   address when an exchange rule admits it, returns the response, and journals the call.
+   address, its placeholder filled in from the identity's setting, when an exchange rule admits it,
+   returns the response, and journals the call with the host it went to. An answer with the
+   `x-scarab-connection` header is the cloud's, whatever its status; one without it is the
+   broker's own refusal or error.
 4. The plugin answers step 1 with `{"credential_document", "expires_at"}`: the document, base64,
    at most 16 KiB, and when it expires (unix seconds, no more than 12 hours ahead).
    The document is a JSON object, and every string in it of 16 bytes or more, keys included,
-   must appear as a string in a JSON response the broker returned in this exchange (at most 256
-   such strings per exchange are recorded). Copy the cloud's values as they came; reformatting one, such as a
-   timestamp, gets the document refused.
+   must appear as a string in a successful (2xx) JSON response the broker returned in this
+   exchange (at most 256 such strings per exchange are recorded). The strings of a refusal, and
+   the values of `response_headers`, do not count. Copy the cloud's values as they came;
+   reformatting one, such as a timestamp, gets the document refused.
+
+   With no credential to give, answer any status but 200 with `{"error": "…"}`: one short sentence
+   that says why, such as the name of the cloud's error. Leave out credentials, signatures and
+   certificates. Scarab writes it to the server's log, cut to 300 characters, and never to the Run
+   page, which shows the cloud's status and error type instead. It drops the text when the cloud
+   answered any request of the exchange with success, and when the text holds the exchange token or
+   a run of characters that looks like a key.

@@ -24,7 +24,7 @@ pub mod oauth;
 pub mod orgs;
 pub mod people;
 pub(crate) mod policy_checkpoints;
-pub(crate) mod redact;
 /// Facts read back from a stored Run: what triggered it, whether that was
 /// fork code, and the wire names of its statuses.
 pub mod run_facts;
+pub mod text;

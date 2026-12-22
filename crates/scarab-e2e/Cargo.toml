@@ -28,5 +28,9 @@ scarab-project = { workspace = true }
 # The in-test fake Forgejo the dispatch scenario points a connection at.
 axum = { workspace = true }
 # crash_resume signals the server from the kind node the way the fault tier
-# does (scarab_chaos::node).
+# does (scarab_chaos::node), and depot_authz shares its gate on the Depot's
+# counters (scarab_chaos::depot_authz).
 scarab-chaos = { workspace = true }
+# The depot-authz gate mints a Step's token again with the claims the server
+# gave it.
+scarab-executor-k8s = { workspace = true }

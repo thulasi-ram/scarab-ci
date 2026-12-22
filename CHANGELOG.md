@@ -85,6 +85,43 @@ upgrade:
   still runs an older wsfetch fails its drain, so upgrade from 0.25.x, or let the Runs in flight
   finish before you upgrade from an older release. If you pin `workspace.fetcherImage`, pin
   0.25.0 or later (git-bug 2edc898).
+- **Upgrade the servers first, then the Data Depot** (git-bug 0543d7c). Migrations 0153 and 0154
+  record which Org stored each pack, and only a server runs them. Until one has, a new Depot
+  answers 500 to a Step's save (its drain) and restores no Cache; Steps still fetch their inputs.
+  The chart gives both the same image, so one `helm upgrade` starts both. A refused drain is
+  repeated, and fails its Attempt only after 5 minutes of failures.
+  - While 0153 runs, everything that asks the Depot's pack table waits: drains, Cache restores
+    and expiry. It adds one column, so the wait is short. While 0154 fills the column in, a drain
+    that reuses content stored earlier can wait, and so can expiry. 0154 writes one row per pack:
+    about 2 seconds for 90,000 packs on a laptop. Each gives up after 5 seconds without its lock;
+    the server then stops, and the migration runs again when Kubernetes restarts it.
+  - During the roll, a Depot replica that still runs 0.25 stores content without its Org. Other
+    Runs upload that content once more, and a Cache saved through that replica is a miss.
+  - To roll back to 0.25.0, scale the servers and the Data Depot to zero, back up the database,
+    and run these scripts in `rollback/`, in this order: 0155, 0154, 0153 (`<n>_revert.sql`). Then
+    install 0.25.0, which shares stored content across Orgs again.
+- **A Cache saved before the upgrade is a miss** until a Run saves it again, unless the Org also
+  published all of it as Step outputs. A Run that only restores it, such as a pull request that
+  reads `main`'s Cache, does not repair it (git-bug 0543d7c).
+- **The Data Depot's volume must keep extended attributes (`user.*`).** The Depot records in them
+  which Org stored a file. Block and local volumes formatted ext4 or xfs usually keep them; NFS
+  and EFS usually do not. Without them, a Cache restore is a miss unless the Org also published
+  all of that Cache, and every drain uploads its cache directories again. The Depot checks when it
+  starts and logs `the warm volume does not keep extended attributes`. See
+  [The Data Depot's volume](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-data-depots-volume)
+  (git-bug 0543d7c).
+- **The Data Depot refuses a Step's read of a stored file outside the Step's own inputs and
+  Caches** (git-bug 0543d7c). `workspace.blobAuthz` (`SCARAB_DEPOT_BLOB_AUTHZ`) now defaults to
+  `enforce`; it was `log`, which counted such a read and served it. A value you set is kept. To go
+  back, set `workspace.blobAuthz: log`, or `off` for no check, and upgrade the release.
+  - A refused read is a 403 that names the blob, the Run, the Step and the Attempt, and it is
+    counted in `scarab_depot_blob_authz_would_deny_total{mode="enforce"}`. The Depot logs
+    `blob read outside the token's roots closure` with the Run and the Step, for the first such
+    read after it starts and then for one in 100. If the Step's own input fetch is refused, the
+    Attempt fails before the Step's commands start. A refused Cache restore is a miss.
+  - Runs in flight during the upgrade go on: their credentials stay valid, and a Step fetches only
+    what its credential names. A Depot replica that still runs 0.25 serves such reads until it is
+    replaced. A Cache restore that starts on an old replica and goes on at a new one can be a miss.
 
 ### Security
 
@@ -99,6 +136,69 @@ upgrade:
 - The docs site moves to astro 7.4.14 and sharp 0.35.6, which fix GHSA-26w7-cxv4-gfx2 (astro),
   CVE-2026-140097 (vite) and the high-severity advisories Trivy reported in its lockfile.
 - The web UI moves to solid-js 1.9.20, which takes seroval 1.6.12 and fixes CVE-2026-104846.
+- A pattern in a plugin's step credential registration must be a valid regular expression by
+  itself. One with an unbalanced parenthesis, such as `a)|(?:b`, escaped the anchors Scarab adds
+  and matched a part of a value, so an identity setting such as a role could hold more than the
+  pattern shown at approval. Such a manifest is refused at install. If one is already installed,
+  its identities give no credential and the Run page says why, and the plugin's page shows the
+  error; other plugins are not affected. Upgrade the plugin to a manifest with a valid pattern.
+- The Data Depot shares stored content within an Org only (git-bug 0543d7c). A Step's Depot
+  credential could learn from a content hash that another Org had stored that content, and could
+  publish it by hash without ever having held it. Now a drain skips an upload only for content its
+  own Org stored, a Cache restores only what its own Org stored, and the Depot answers "do you
+  have this?" about the Org's own content only. Content that several Orgs use is uploaded once per
+  Org, and a Run with no Org shares with no other Run.
+  - A Step credential could also read any stored file whose content hash it knew, whichever Org
+    stored it. `workspace.blobAuthz` now defaults to `enforce`, which refuses a read outside the
+    Step's own inputs and Caches (see Breaking changes). With `log` or `off` such a read is still
+    served.
+  - The limit holds once every Depot replica runs this version. Until then a 0.25 replica still
+    accepts another Org's content by hash, and what a Step publishes that way stays readable to
+    the Steps that take its output, with `enforce` too. Keep the roll short.
+
+### Features
+
+- **One installation of a certificate plugin can serve every region of a cloud.** A plugin
+  manifest's step credential exchange can declare the `host` its requests go to, such as
+  `sessions.{region}.example.com`. The placeholder names an identity setting: Scarab fills it in
+  with the identity's own value, which must match the plugin's pattern and be one DNS label, and
+  the plugin does not choose it. An org admin approves the host with the manifest and binds the
+  connection to it with a passkey; the form is filled in, and a fixed `https://host[:port]` still
+  works. The plugin gets the host in `destination`, to sign for it. `GET …/connections` adds
+  `base_url_template`, and an identity's plugin has a new state, `connection_host_changed`, after
+  an upgrade that changes the host until the connection is bound again. The broker journal's
+  `upstream_path` starts with the host on exchange requests, and exchange requests go out over
+  HTTP/1.1. Install a plugin whose manifest declares `host` only after every server replica runs
+  this version, and uninstall it before you roll the server back: an older server cannot read its
+  manifest, so it lists none of that org's plugins and its plugin runtime reads no org's. See
+  [One installation for every region](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#one-installation-for-every-region).
+- **A certificate plugin can read the header a cloud names its error in.** An exchange rule may
+  list up to 8 `response_headers` for the broker to pass back. The install review shows each one,
+  and names that could carry a credential are refused. The broker now also sets
+  `x-scarab-connection` on every exchange answer it forwards, so a plugin can tell the cloud's
+  answer from the broker's own refusal. A manifest with `response_headers` or `error_type_header`
+  needs every server replica on this version, as one with `host` does; uninstall it before you roll
+  back. See
+  [For plugin authors](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#for-plugin-authors-serving-certificate-identities).
+
+### Enhancement
+
+- When a `certificate` identity gets no credential, the Run page says what the cloud answered:
+  ``cloud identity `prod-aws`: the cloud answered 403 (AccessDeniedException)``. It is in the
+  activity log, in the dead-letter reason, and in the entry for a credential that could not be
+  renewed. The error's name is there when the plugin's manifest names the header that holds it
+  (`error_type_header`, new). When the cloud gave no answer, the page says how far the exchange
+  came. It used to say only that the plugin answered with 502, or show an address inside the
+  cluster. Migration 0155 adds two columns to a table whose rows live a minute. See
+  [When an exchange gives no credential](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#when-an-exchange-gives-no-credential).
+- When a certificate plugin gives no credential and says why (`{"error": "…"}` with any status but
+  200), the server's log has its reason, cut to 300 characters. The reason is left out when the
+  cloud had already answered the plugin with success, or when the text holds something that looks
+  like a key.
+- A Step whose inputs hold more than 200,000 distinct files no longer makes the Data Depot walk
+  them again for each file it fetches. The limit is now 2,097,152.
+- The credential refresher reads the spec of a running Step without cloud identities once per
+  server replica. It read it every 15 seconds.
 
 ### Bug Fixes
 
@@ -139,6 +239,9 @@ upgrade:
 - A GitHub delivery that names an App the server neither runs nor has registered now logs that
   App's id, instead of the log line for a bad signature. The answer is still a bare 401
   (git-bug 1a98a32).
+- When two answers for one drain arrived at the Data Depot at once, the one that lost could
+  overwrite the stored receipt of the one that won. Each now writes its own object
+  (git-bug 79c7855).
 - A workspace drain that ran again after its first run had posted its record no longer leaves
   an uncommitted pack in the Data Depot's index. The Depot deletes such a pack right away
   (git-bug 10502a1).

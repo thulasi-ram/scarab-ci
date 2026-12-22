@@ -134,6 +134,7 @@ fn swap_db(url: &str, dbname: &str) -> String {
 }
 
 /// Seeding org-level Environment governance (ADR-0071) on real Postgres.
+pub mod cloud_identity;
 pub mod governance;
 
 /// The open wait of gate `step` of `run`: the id of its latest Attempt while

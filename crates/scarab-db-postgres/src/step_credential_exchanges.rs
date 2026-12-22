@@ -1,11 +1,12 @@
-//! [`StepCredentialExchangeStore`] on Postgres (migration 0138): one row per
-//! open exchange, keyed by the SHA-256 of its token.
+//! [`StepCredentialExchangeStore`] on Postgres (migrations 0138 and 0155): one
+//! row per open exchange, keyed by the SHA-256 of its token.
 
 use async_trait::async_trait;
 use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
-    CarriedStrings, CloudIdentityError, CloudIdentityId, CloudIdentityName, StepCredentialExchange,
-    StepCredentialExchangeStore, MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS,
+    CloudIdentityError, CloudIdentityId, CloudIdentityName, CloudRefusal, ExchangeAnswers,
+    StepCredentialExchange, StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
+    MAX_EXCHANGE_RESPONSE_STRINGS,
 };
 use scarab_project::EnvironmentId;
 use sqlx::Row;
@@ -159,23 +160,46 @@ impl StepCredentialExchangeStore for PostgresDb {
         &self,
         token_sha256: &str,
         installation_id: &str,
-        sha256s: &[String],
+        strings: &[String],
         now: i64,
-    ) -> Result<(), CloudIdentityError> {
+    ) -> Result<bool, CloudIdentityError> {
         // Appended, each once in the order first seen, the first
         // MAX_EXCHANGE_RESPONSE_STRINGS kept. The row lock orders two
         // responses recorded at once.
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE step_credential_exchanges SET response_strings = ARRAY(
                  SELECT s FROM unnest(response_strings || $4::text[]) WITH ORDINALITY AS t(s, n)
-                 GROUP BY s ORDER BY min(n) LIMIT $5)
+                 GROUP BY s ORDER BY min(n) LIMIT $5),
+                 refused_status = NULL, refused_error_type = NULL
              WHERE token_sha256 = $1 AND installation_id = $2 AND expires_at > $3",
         )
         .bind(token_sha256)
         .bind(installation_id)
         .bind(now)
-        .bind(sha256s)
+        .bind(strings)
         .bind(MAX_EXCHANGE_RESPONSE_STRINGS as i64)
+        .execute(self.pool())
+        .await
+        .map_err(store_err)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn record_exchange_refusal(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        refusal: &CloudRefusal,
+        now: i64,
+    ) -> Result<(), CloudIdentityError> {
+        sqlx::query(
+            "UPDATE step_credential_exchanges SET refused_status = $4, refused_error_type = $5
+             WHERE token_sha256 = $1 AND installation_id = $2 AND expires_at > $3",
+        )
+        .bind(token_sha256)
+        .bind(installation_id)
+        .bind(now)
+        .bind(i32::from(refusal.status))
+        .bind(&refusal.error_type)
         .execute(self.pool())
         .await
         .map_err(store_err)?;
@@ -185,15 +209,20 @@ impl StepCredentialExchangeStore for PostgresDb {
     async fn end_exchange(
         &self,
         token_sha256: &str,
-    ) -> Result<Option<CarriedStrings>, CloudIdentityError> {
-        let strings: Option<Vec<String>> = sqlx::query_scalar(
+    ) -> Result<Option<ExchangeAnswers>, CloudIdentityError> {
+        let ended: Option<(Vec<String>, Option<i32>, Option<String>)> = sqlx::query_as(
             "DELETE FROM step_credential_exchanges WHERE token_sha256 = $1
-             RETURNING response_strings",
+             RETURNING response_strings, refused_status, refused_error_type",
         )
         .bind(token_sha256)
         .fetch_optional(self.pool())
         .await
         .map_err(store_err)?;
-        Ok(strings.map(|s| s.into_iter().collect()))
+        Ok(ended.map(|(strings, status, error_type)| ExchangeAnswers {
+            carried: strings.into_iter().collect(),
+            refusal: status
+                .and_then(|status| u16::try_from(status).ok())
+                .map(|status| CloudRefusal { status, error_type }),
+        }))
     }
 }

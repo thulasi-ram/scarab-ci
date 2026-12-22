@@ -151,6 +151,22 @@ impl Harness {
         WorkspaceClient::new(&self.base, workspace_token::mint(SECRET, &claims))
     }
 
+    /// `runs` rows for these Runs, all of one Org: a Run restores only a
+    /// Cache its own Org saved (git-bug 0543d7c).
+    pub(crate) async fn runs_of_one_org(&self, runs: &[&str]) {
+        for run in runs {
+            sqlx::query(
+                "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, \
+                                   updated_at, tenant_org) \
+                 VALUES ($1, 'running', 2, 1, 0, 0, 'acme')",
+            )
+            .bind(run)
+            .execute(&self.pool)
+            .await
+            .expect("seed a Run of the Org");
+        }
+    }
+
     /// The control plane's `Scope::Browse` client.
     pub(crate) fn browse_client(&self) -> WorkspaceClient {
         let claims = workspace_token::browse_claims(far_future());
@@ -188,6 +204,22 @@ pub(crate) async fn member_rows_for(pool: &sqlx::PgPool, hex: &str) -> i64 {
         .fetch_one(pool)
         .await
         .expect("count member rows")
+}
+
+/// The key of the fence's commit pack, off the one row that names it. Each
+/// record POST writes at a key of its own, so the row is the only way to it.
+pub(crate) async fn commit_pack_key(pool: &sqlx::PgPool, fence_key: &str) -> String {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT pack_key FROM depot_packs WHERE fence_key = $1 AND kind = 'commit'",
+    )
+    .bind(fence_key)
+    .fetch_all(pool)
+    .await
+    .expect("commit pack rows");
+    let [key] = keys.as_slice() else {
+        panic!("a recorded fence has exactly one commit pack row: {keys:?}");
+    };
+    key.clone()
 }
 
 /// A cached workspace: durable source beside a cache dir the drain must treat

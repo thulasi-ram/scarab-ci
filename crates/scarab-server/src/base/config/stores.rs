@@ -110,8 +110,8 @@ pub struct WorkspaceServiceConfig {
     /// limit (git-bug e8b5967, set high for the single-large-file case above).
     pub helper_memory_mib: Option<u32>,
     /// Blob-read authorization mode (`SCARAB_DEPOT_BLOB_AUTHZ`, ticket
-    /// 52ef3aa). Default [`BlobAuthzMode::Log`] — see the enum docs for the
-    /// flip-to-enforce criterion. Only meaningful for `--role workspace`.
+    /// 52ef3aa). Unset = [`BlobAuthzMode::default`]. Only meaningful for
+    /// `--role workspace`.
     pub blob_authz: BlobAuthzMode,
     /// Each Cache's home Depot replica (git-bug 12e2f6b), from
     /// `SCARAB_WORKSPACE_REPLICAS` and `SCARAB_WORKSPACE_HOME_URL_TEMPLATE`.
@@ -121,17 +121,18 @@ pub struct WorkspaceServiceConfig {
 }
 
 /// Blob-read authorization mode on the Depot (`SCARAB_DEPOT_BLOB_AUTHZ`,
-/// ticket 52ef3aa) — the rollout knob for moving blob GET/HEAD/Range from
-/// fence-*authenticated* to fence-*authorized* (a per-token allowlist of the
-/// blob closure of the token's `roots` claim).
+/// ticket 52ef3aa): whether a blob GET/HEAD/Range needs only a valid token, or
+/// one whose roots reach the blob (a per-token allowlist of the blob closure
+/// of the token's `roots` claim).
 ///
-/// `Log` is the shipped default: it computes the IDENTICAL allowlist —
-/// same `/flat` piggyback population, same fallback closure walk — and only
-/// the deny site differs (a counter and a sampled warn instead of a 403), so
-/// an operator flips to `Enforce` on evidence
-/// (`scarab_depot_blob_authz_would_deny_total` flat at zero over a
-/// representative window), not on faith.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `Enforce` is the shipped default since git-bug 0543d7c: without it a Step
+/// that knows a content hash reads another Org's file. `Log` computes the
+/// IDENTICAL allowlist — same `/flat` piggyback population, same fallback
+/// closure walk — and only the deny site differs (a counter and a sampled warn
+/// instead of a 403), so an operator who meets a refusal can switch to it and
+/// see which reads are affected
+/// (`scarab_depot_blob_authz_would_deny_total`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BlobAuthzMode {
     /// Authenticated-only blob reads — the pre-ticket behavior. No allowlist
     /// work at all (no population, no walks, no counters).
@@ -139,6 +140,7 @@ pub enum BlobAuthzMode {
     /// Compute the allowlist and count/log would-denies; never refuse.
     Log,
     /// Refuse (403) a blob read outside the token's roots closure.
+    #[default]
     Enforce,
 }
 

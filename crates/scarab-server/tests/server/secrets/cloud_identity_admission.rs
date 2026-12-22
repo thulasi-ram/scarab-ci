@@ -24,9 +24,10 @@ use scarab_cloud_identity::{
     CloudIdentityStore,
 };
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::ports::{ExecHandle, ExecState, IdentityRefresh};
+use scarab_engine::ports::{ExecHandle, ExecState, FailureClass, IdentityRefresh};
 use scarab_engine::{
-    AdmittedCloudIdentity, AttemptId, Clock, Db, Executor, RunId, Scheduler, StepRun,
+    AdmittedCloudIdentity, AttemptId, AttemptOutcome, Clock, Db, EventPayload, Executor, RunId,
+    Scheduler, StepId, StepRun, StepStatus,
 };
 use scarab_forge::{Event, RepoRef};
 use scarab_secrets::SecretScope;
@@ -108,19 +109,6 @@ fn token_identity(seed: u8, name: &str, scope: SecretScope) -> CloudIdentity {
     }
 }
 
-/// A signer over keys `identity keygen` writes.
-fn signer() -> Arc<CloudIdentitySigner> {
-    let dir = tempfile::tempdir().unwrap();
-    let files = scarab_server::config::generate_cloud_identity_keys(dir.path(), "test").unwrap();
-    let config = scarab_server::config::CloudIdentityConfig {
-        issuer: "https://scarab.example".into(),
-        token_key_file: files.token_key.display().to_string(),
-        ca_file: files.ca.display().to_string(),
-        ca_key_file: files.ca_key.display().to_string(),
-    };
-    Arc::new(config.load_signer().unwrap())
-}
-
 /// A certificate identity named `name` at `scope`, served by plugin `aws`.
 fn certificate_identity(seed: u8, name: &str, scope: SecretScope) -> CloudIdentity {
     CloudIdentity {
@@ -147,6 +135,8 @@ fn claims(jwt: &str) -> Value {
 
 struct Stack {
     db: Arc<dyn Db>,
+    /// The same store as `db`, for what only the fake answers.
+    mem: Arc<InMemoryDb>,
     clock: Arc<FakeClock>,
     pg: Arc<PostgresDb>,
     governance: Arc<InMemoryEnvironmentGovernance>,
@@ -173,9 +163,11 @@ impl Stack {
         ] {
             assert!(pg.insert_cloud_identity(&identity).await.unwrap());
         }
-        let db: Arc<dyn Db> = Arc::new(InMemoryDb::new());
+        let mem = Arc::new(InMemoryDb::new());
+        let db: Arc<dyn Db> = mem.clone();
         let clock = Arc::new(FakeClock::new(1_000));
         Some(Self {
+            mem,
             // The clock that signs the tokens judges their expiry.
             logs: Arc::new(
                 LogService::new(Arc::new(InMemoryObjectStore::new()), db.clone())
@@ -190,7 +182,7 @@ impl Stack {
                 "prod",
                 Default::default(),
             )),
-            signer: signed.then(signer),
+            signer: signed.then(crate::common::cloud_identity::signer),
             backend: Arc::new(FakeExecutor::new()),
             _tdb: tdb,
         })
@@ -860,6 +852,83 @@ async fn the_refresher_renews_a_running_attempt_once_per_half_life_on_one_replic
     assert_eq!(s.backend.identity_refreshes(&handle).len(), 2);
 }
 
+/// An Attempt whose spec asks for no identity costs one read of its spec, not
+/// one per pass. Its retry is another Attempt and is read once too. One that no
+/// longer runs is forgotten, which shows when the same Attempt is seen running
+/// again: it is read again. The identity of the Step beside it is renewed at
+/// its half life, so the passes did their work.
+///
+/// Kills: a read per Step per pass (every pass reads the spec of every running
+/// Step of the installation); an Attempt remembered by its Step, so that its
+/// retry is never read; a set of Attempts that only grows.
+#[tokio::test]
+async fn the_refresher_reads_the_spec_of_a_step_without_identities_once() {
+    use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS};
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let with = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&with, ExecState::Running).await;
+    let plain = s.trigger(&pipeline("", "[]"), &push()).await[0].clone();
+    // Each tick polls the Step again, not only after a claim's 30 s.
+    let tick_plain = async |state| {
+        let exec = s.executor();
+        s.backend.script_outcome(state);
+        Scheduler::new(s.db.as_ref(), s.clock.as_ref(), exec.as_ref(), "sched")
+            .with_outbox_visibility_ms(0)
+            .tick(&plain)
+            .await
+            .unwrap();
+    };
+    tick_plain(ExecState::Running).await;
+    let build = StepId("build".into());
+    let refresher = Arc::new(IdentityRefresher::new(
+        s.executor(),
+        s.db.clone(),
+        s.logs.clone(),
+        s.clock.clone(),
+        "one".into(),
+    ));
+    // The scheduler reads specs too: count those of the passes only.
+    let reads_of_two_passes = async || {
+        let before = s.mem.step_spec_reads(&plain, &build);
+        refresher.pass().await.unwrap();
+        refresher.pass().await.unwrap();
+        s.mem.step_spec_reads(&plain, &build) - before
+    };
+
+    assert_eq!(reads_of_two_passes().await, 1, "the first Attempt");
+    s.clock.advance(REFRESH_EVERY_MS);
+    assert_eq!(reads_of_two_passes().await, 0, "it is known");
+    let (_, handle) = s.build(&with).await;
+    assert_eq!(s.backend.identity_refreshes(&handle).len(), 1);
+
+    let (first, _) = s.build(&plain).await;
+    let lost = ExecState::Failed {
+        exit_code: None,
+        class: FailureClass::Infra {
+            never_started: true,
+        },
+        cause: None,
+    };
+    tick_plain(lost).await;
+    tick_plain(ExecState::Running).await;
+    let (second, _) = s.build(&plain).await;
+    assert_ne!(first.attempts[0].id, second.attempts[0].id, "retried");
+    assert_eq!(second.attempts[0].outcome, AttemptOutcome::Running);
+    assert_eq!(second.status, StepStatus::Running);
+    assert_eq!(reads_of_two_passes().await, 1, "the retry");
+
+    let now_is = async |from, to| {
+        let moved = s.db.record_step_transition(&plain, &build, from, to).await;
+        moved.unwrap();
+    };
+    now_is(StepStatus::Running, StepStatus::Succeeded).await;
+    assert_eq!(reads_of_two_passes().await, 0, "it does not run");
+    now_is(StepStatus::Succeeded, StepStatus::Running).await;
+    assert_eq!(reads_of_two_passes().await, 1, "it was forgotten");
+}
+
 /// The launch stack, with `refresh_identity_tokens` going through `during`
 /// first: what a slow or hung plugin exchange looks like to the refresher.
 struct DuringRefresh {
@@ -994,7 +1063,8 @@ async fn the_refresher_renews_attempts_side_by_side() {
 
 /// Kills: a retry counted from before a refresh that took long, so an
 /// Attempt whose plugin hangs is due again the moment its refresh fails,
-/// and takes a slot every pass.
+/// and takes a slot every pass; an activity log that shows the error meant
+/// for the server's log, or leaves out why.
 #[tokio::test]
 async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
     use scarab_server::identity_refresh::{IdentityRefresher, REFRESH_EVERY_MS, RETRY_AFTER_MS};
@@ -1011,7 +1081,8 @@ async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
             clock.advance(2 * RETRY_AFTER_MS);
             Box::pin(async {
                 Some(IdentityRefresh::Failed {
-                    error: "the plugin did not answer".into(),
+                    error: "the plugin at http://plugin.internal did not answer".into(),
+                    reason: Some("cloud identity `sccache`: the cloud answered 403".into()),
                     expires_at: None,
                 })
             })
@@ -1034,6 +1105,27 @@ async fn a_failed_refresh_is_retried_a_minute_after_it_ended() {
     s.clock.advance(RETRY_AFTER_MS);
     refresher.pass().await.unwrap();
     assert_eq!(calls(), 2);
+
+    let notes: Vec<String> =
+        s.db.events(&run)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventPayload::Raw(v) if v["event"] == "CloudIdentityRefreshFailed" => {
+                    Some(v.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+    let [note] = notes.as_slice() else {
+        panic!("one entry for a run of failures: {notes:?}");
+    };
+    assert!(
+        note.contains(". Reason: cloud identity `sccache`: the cloud answered 403\""),
+        "{note}"
+    );
+    assert!(!note.contains("plugin.internal"), "{note}");
 }
 
 /// Kills: the next refresh after a slow success counted from when the call

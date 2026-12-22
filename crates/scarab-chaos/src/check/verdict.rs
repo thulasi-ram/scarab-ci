@@ -43,7 +43,7 @@ pub struct Verdict {
     /// What I4 read back: per green Attempt, the objects in its snapshot
     /// closure and the bytes read from the bucket and hashed.
     pub snapshots: Vec<SnapshotSummary>,
-    /// The Cache probe's lines (`crate::cache::summary_lines`), set by the
+    /// The Cache probe's lines (`crate::probes::cache::summary_lines`), set by the
     /// caller from the scenario file. No outcome reads them; C1 is judged
     /// in `evaluate`.
     #[serde(default)]

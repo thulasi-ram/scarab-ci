@@ -575,7 +575,9 @@ fn classify_fetch_exit(
         // a fresh fence token (each auto-attempt's token is re-minted with
         // exp = launch + step timeout + 600s grace, capped at 24h), so an
         // expired token heals on the next attempt, while persistent
-        // secret-skew exhausts the 3 attempts and dead-letters naming auth.
+        // secret-skew exhausts the 3 attempts and dead-letters naming auth. So
+        // does a read outside the token's roots, which the Depot refuses under
+        // `workspace.blobAuthz: enforce`.
         code if code == scarab_workspace_client::EXIT_FETCH_DENIED => (
             FailureClass::Infra {
                 never_started: true,
@@ -583,8 +585,10 @@ fn classify_fetch_exit(
             "the workspace service refused this Pod's token (fetch exit 3, 401/403). \
              A fresh attempt mints a fresh fence token (exp = launch + step timeout \
              + 600s grace, capped at 24h), which heals an expired one; if all \
-             attempts fail THIS way, the workspace token secret is skewed between \
-             the control plane and the Depot"
+             attempts fail THIS way, either the workspace token secret is skewed \
+             between the control plane and the Depot, or the Step read content \
+             outside its own inputs and Caches: the Depot log then names the Run \
+             and the Step"
                 .to_string(),
         ),
         // Env/skew permanents (previously lumped into exit 2): the fetch

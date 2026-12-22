@@ -907,7 +907,9 @@ async fn seed_trigger(
     }
 }
 
-/// A signer over keys `identity keygen` writes.
+/// A signer over keys `identity keygen` writes. The one test that runs the
+/// keygen, which takes seconds in a debug build: the others share
+/// [`crate::common::cloud_identity::signer`].
 fn identity_signer() -> Arc<scarab_cloud_identity::signing::CloudIdentitySigner> {
     let dir = tempfile::tempdir().unwrap();
     let files = scarab_server::config::generate_cloud_identity_keys(dir.path(), "test").unwrap();

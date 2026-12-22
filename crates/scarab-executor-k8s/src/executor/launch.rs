@@ -484,6 +484,7 @@ impl K8sExecutor {
             Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(IdentityRefresh::Gone),
             Err(kube::Error::Api(ae)) if ae.code == 409 => Ok(IdentityRefresh::Failed {
                 error: "the identity Secret changed while it was replaced".to_string(),
+                reason: None,
                 expires_at: None,
             }),
             Err(e) => Err(ExecError::Other(format!("identity secret: {e}"))),

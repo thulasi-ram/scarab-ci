@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use scarab_storage_s3::pack::PackMemberKind;
 
-use crate::depot::workspaced::have::durable_present_of;
+use crate::depot::workspaced::have::{durable_present_of, DurableFor};
 use crate::depot::workspaced::health::{dir_size, on_disk_bytes};
 use crate::depot::workspaced::{
     rate_limited, WsError, HAVE_MAX_HASHES, WARM_EVICTED_BYTES_CACHE, WARM_EVICTED_BYTES_DURABLE,
@@ -45,7 +45,7 @@ impl WarmObject {
 
 /// Which warm objects the committed pack index backs: the sweep's class
 /// question, one chunk at a time. Production asks Postgres
-/// ([`durable_present_of`] with no caller fence); tests count the questions.
+/// ([`durable_present_of`] for [`DurableFor::Anyone`]); tests count the questions.
 pub(super) trait DurableIndex {
     async fn durable_of(
         &self,
@@ -60,7 +60,7 @@ impl DurableIndex for sqlx::PgPool {
         kind: PackMemberKind,
         hexes: &[&str],
     ) -> Result<HashSet<String>, WsError> {
-        durable_present_of(self, kind, hexes.iter().copied(), None).await
+        durable_present_of(self, kind, hexes.iter().copied(), DurableFor::Anyone).await
     }
 }
 

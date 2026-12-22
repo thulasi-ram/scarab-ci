@@ -334,18 +334,30 @@ async fn a_green_attempt_is_backed_by_a_durable_snapshot_at_the_instant_it_goes_
     use scarab_storage::ObjectStore as _;
     let fence_key =
         scarab_workspace_client::drain_fence_key(&step.run.0, &step.step.0, &step.attempts[0].id.0);
-    let commit_key = format!("packs/{fence_key}/commit.pack");
-    let commit: serde_json::Value = serde_json::from_slice(&ws.cold.get(&commit_key).await.expect(
+    let listed = ws.cold.list_objects("packs/").await.expect("list packs");
+    // Each record POST writes at a key of its own, and a retried POST can
+    // leave a second object, so every one of this fence's is checked.
+    let receipts: Vec<&str> = listed
+        .iter()
+        .map(|o| o.key.as_str())
+        .filter(|key| key.starts_with(&format!("packs/{fence_key}/commit-")))
+        .collect();
+    assert!(
+        !receipts.is_empty(),
         "a green Attempt's commit pack must be in the BUCKET at the instant \
-             Succeeded is first observed (ADR-0061 part 4 / ADR-0067 parts 4+8)",
-    ))
-    .expect("the commit pack parses");
-    let tagged_root = format!("sha256:{root}");
-    assert_eq!(
-        commit["published_root"].as_str(),
-        Some(tagged_root.as_str()),
-        "the receipt must name the root the verdict carries: {commit}"
+         Succeeded is first observed (ADR-0061 part 4 / ADR-0067 parts 4+8)"
     );
+    let tagged_root = format!("sha256:{root}");
+    for key in receipts {
+        let commit: serde_json::Value =
+            serde_json::from_slice(&ws.cold.get(key).await.expect("read the commit pack"))
+                .expect("the commit pack parses");
+        assert_eq!(
+            commit["published_root"].as_str(),
+            Some(tagged_root.as_str()),
+            "the receipt must name the root the verdict carries: {commit}"
+        );
+    }
 
     // 3. Every member of the published closure is IN the bucket. Resolve
     //    addresses through every committed pack's FOOTER (read off the bucket
@@ -354,8 +366,11 @@ async fn a_green_attempt_is_backed_by_a_durable_snapshot_at_the_instant_it_goes_
     //    packed is legitimately deduped (`/have`), never re-uploaded.
     let mut where_is: std::collections::HashMap<String, (String, u64, u64)> =
         std::collections::HashMap::new();
-    let listed = ws.cold.list_objects("packs/").await.expect("list packs");
-    for obj in listed.iter().filter(|o| o.key.ends_with("/commit.pack")) {
+    // `commit.pack` is the name older servers wrote.
+    for obj in listed.iter().filter(|o| {
+        let name = o.key.rsplit('/').next().unwrap_or_default();
+        name == "commit.pack" || name.starts_with("commit-")
+    }) {
         let doc: serde_json::Value =
             serde_json::from_slice(&ws.cold.get(&obj.key).await.expect("read commit pack"))
                 .expect("a commit pack parses");

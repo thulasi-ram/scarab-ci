@@ -4,19 +4,24 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
 use sha2::{Digest, Sha256};
 
-use scarab_executor_k8s::workspace_token::{Scope, WorkspaceClaims, WORKSPACE_TOKEN_HEADER};
-use scarab_storage::{TreeHash, TreeTarget};
+use scarab_executor_k8s::workspace_token::{Fence, Scope, WorkspaceClaims, WORKSPACE_TOKEN_HEADER};
+use scarab_storage::{TreeEntry, TreeHash, TreeTarget};
+use scarab_storage_s3::pack::PackMemberKind;
 
 use crate::base::config::BlobAuthzMode;
 
-use crate::depot::workspaced::pack::tree_entries_anywhere;
+use crate::depot::workspaced::fence_key;
+use crate::depot::workspaced::have::{durable_present_of, DurableFor};
+use crate::depot::workspaced::marks::{org_mark, OrgMark};
+use crate::depot::workspaced::pack::{pack_rows_error, tree_entries_anywhere};
 use crate::depot::workspaced::{
     now_secs, WorkspaceState, WsError, BLOB_AUTHZ_LRU_CAP_BYTES, BLOB_AUTHZ_MAX_ENTRY_BLOBS,
-    BLOB_AUTHZ_WARN_SAMPLE,
+    BLOB_AUTHZ_WARN_SAMPLE, HAVE_MAX_HASHES,
 };
 
 // ---------------------------------------------------------------------------
@@ -59,13 +64,14 @@ type BlobWalkShared =
 /// What one fallback walk proved.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct BlobClosure {
-    /// Sorted, deduped: the blobs reachable from `roots`.
-    pub(super) blobs: Vec<[u8; 32]>,
+    /// Sorted, deduped: the blobs reachable from `roots`. Shared, not copied,
+    /// with the entry and every waiter.
+    pub(super) blobs: Arc<Vec<[u8; 32]>>,
     /// The claimed roots this closure is complete for — every required root,
     /// and only the cache roots that walked (git-bug 2a79b73). A cache root
     /// that did not walk is in `unwalkable` instead: it grants no blob.
     roots: Vec<String>,
-    /// The cache roots this replica tried to walk and could not: they grant
+    /// The cache roots this replica could not walk, or would not: they grant
     /// nothing here (a Cache restore goes to the Cache's home replica), so
     /// they count toward completeness without contributing a blob. Without
     /// this, an entry for a token naming another replica's Cache is never
@@ -101,6 +107,8 @@ pub(super) struct BlobAllowInner {
     /// [`BLOB_AUTHZ_LRU_CAP_BYTES`], a field so the eviction test can shrink
     /// it without fixturing gigabytes.
     pub(super) cap_bytes: usize,
+    /// [`BLOB_AUTHZ_MAX_ENTRY_BLOBS`], a field for the same reason.
+    pub(super) max_entry_blobs: usize,
 }
 
 /// What one allowlist lookup concluded.
@@ -150,6 +158,7 @@ impl BlobAllowlist {
                 bytes: 0,
                 tick: 0,
                 cap_bytes: BLOB_AUTHZ_LRU_CAP_BYTES,
+                max_entry_blobs: BLOB_AUTHZ_MAX_ENTRY_BLOBS,
             }),
             inflight: Mutex::new(HashMap::new()),
             next_walk_id: AtomicU64::new(0),
@@ -257,8 +266,8 @@ impl BlobAllowlist {
         }
     }
 
-    /// Merge `blobs` — the complete closure of `granted_roots` — into the
-    /// token's entry. Over [`BLOB_AUTHZ_MAX_ENTRY_BLOBS`] the entry is
+    /// Merge `blobs` — the complete closure of `granted_roots`, sorted and
+    /// deduplicated by whoever built it — into the token's entry. Over [`BlobAllowInner::max_entry_blobs`] the entry is
     /// dropped instead of cached (F4); over [`BlobAllowInner::cap_bytes`]
     /// least-recent OTHER entries are evicted.
     pub(super) fn grant(
@@ -266,7 +275,7 @@ impl BlobAllowlist {
         key: [u8; 32],
         exp: i64,
         granted_roots: &[String],
-        blobs: Vec<[u8; 32]>,
+        blobs: Arc<Vec<[u8; 32]>>,
     ) {
         self.grant_with_unwalkable(key, exp, granted_roots, &[], blobs);
     }
@@ -279,17 +288,43 @@ impl BlobAllowlist {
         exp: i64,
         granted_roots: &[String],
         unwalkable: &[String],
-        mut blobs: Vec<[u8; 32]>,
+        blobs: Arc<Vec<[u8; 32]>>,
     ) {
-        blobs.sort_unstable();
-        blobs.dedup();
+        debug_assert!(blobs.windows(2).all(|w| w[0] < w[1]), "sorted, deduped");
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.tick += 1;
         let tick = inner.tick;
 
-        let merged = match inner.entries.remove(&key) {
+        // Every waiter of one shared walk grants the same result. A root's
+        // closure never changes, so an entry that has seen these roots gains
+        // nothing, and merging millions of hashes once per waiter would hold
+        // this lock, and every other blob read, for seconds.
+        if let Some(entry) = inner.entries.get_mut(&key) {
+            if granted_roots.iter().all(|r| entry.roots_seen.contains(r))
+                && unwalkable
+                    .iter()
+                    .all(|r| entry.roots_seen.contains(r) || entry.unwalkable.contains(r))
+            {
+                entry.tick = tick;
+                return;
+            }
+        }
+
+        let existing = inner.entries.remove(&key);
+        if let Some(existing) = &existing {
+            inner.bytes = inner.bytes.saturating_sub(existing.blobs.len() * 32);
+        }
+        // Before the union is built: a side over the cap makes it so.
+        let largest = existing
+            .as_ref()
+            .map_or(0, |e| e.blobs.len())
+            .max(blobs.len());
+        if largest > inner.max_entry_blobs {
+            warn_closure_over_cap(largest, inner.max_entry_blobs);
+            return;
+        }
+        let merged = match existing {
             Some(existing) => {
-                inner.bytes = inner.bytes.saturating_sub(existing.blobs.len() * 32);
                 let mut union: Vec<[u8; 32]> = existing
                     .blobs
                     .iter()
@@ -298,6 +333,8 @@ impl BlobAllowlist {
                     .collect();
                 union.sort_unstable();
                 union.dedup();
+                // The LRU counts 32 bytes per hash held, not the capacity.
+                union.shrink_to_fit();
                 let mut roots_seen = existing.roots_seen;
                 roots_seen.extend(granted_roots.iter().cloned());
                 let mut unwalkable_seen = existing.unwalkable;
@@ -314,7 +351,7 @@ impl BlobAllowlist {
                 }
             }
             None => BlobAllowEntry {
-                blobs: Arc::new(blobs),
+                blobs,
                 roots_seen: granted_roots.iter().cloned().collect(),
                 unwalkable: unwalkable
                     .iter()
@@ -326,10 +363,11 @@ impl BlobAllowlist {
             },
         };
 
-        // F4: a pathological closure is never cached — walking per-request
-        // (behind the singleflight) is the bounded cost; thrashing every
-        // other token out of the LRU is not.
-        if merged.blobs.len() > BLOB_AUTHZ_MAX_ENTRY_BLOBS {
+        // F4: a closure over half the LRU is never cached — walking
+        // per-request (behind the singleflight) is slow for its own token;
+        // thrashing every other token out of the LRU is slow for all.
+        if merged.blobs.len() > inner.max_entry_blobs {
+            warn_closure_over_cap(merged.blobs.len(), inner.max_entry_blobs);
             return;
         }
 
@@ -351,6 +389,18 @@ impl BlobAllowlist {
             }
         }
     }
+}
+
+/// Said once per process: such a token stays slow, it is not a fault.
+fn warn_closure_over_cap(blobs: usize, cap: usize) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::warn!(
+            blobs,
+            cap,
+            "blob authz: a token's roots reach more blobs than the allowlist keeps for one              token, so each blob read with it walks its trees again (said once per process)"
+        );
+    });
 }
 
 /// SHA-256 of the presented token string — the allowlist key. Binds the
@@ -454,10 +504,283 @@ async fn walk_blob_closure(
     Ok(blobs)
 }
 
+/// How long the check of one Cache restore may take, pack reads included. A
+/// Step waits for the restore, so a miss is the better answer after this.
+const RESTORE_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How many trees a restore check reads from packs at one time.
+const RESTORE_CHECK_READS: usize = 16;
+
+/// May `fence` restore the Cache rooted at `root`: did its own Org store
+/// everything under it?
+///
+/// The drain that saved the Cache proved only that it wrote the root. Every
+/// tree and blob under it must be here with the Org's mark, or be durable in
+/// the fence's scope. The save PUT the trees to the replica that serves it,
+/// except those the published workspace holds too: they went to any replica,
+/// and are in a pack.
+///
+/// Any failure is a no: a restore that cannot be checked is a Cache miss.
+pub(super) async fn cache_root_in_scope(state: &WorkspaceState, fence: &Fence, root: &str) -> bool {
+    let deadline = Instant::now() + RESTORE_CHECK_TIMEOUT;
+    let checked = tokio::time::timeout_at(deadline.into(), async {
+        let mark = org_mark(state, &fence.run).await;
+        let mut check = RestoreCheck {
+            state,
+            fence,
+            mark,
+            deadline,
+            chunk: HAVE_MAX_HASHES,
+            #[cfg(test)]
+            asked: 0,
+        };
+        check.all_in_scope(root).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(out_of_time()));
+    match checked {
+        Ok(true) => true,
+        Ok(false) => {
+            tracing::info!(
+                run = %fence.run,
+                step = %fence.step,
+                cache_root = %root,
+                "cache restore: not all of it was stored by the Run's Org; a miss"
+            );
+            false
+        }
+        Err(e) => {
+            tracing::warn!(
+                run = %fence.run,
+                step = %fence.step,
+                cache_root = %root,
+                error = ?e,
+                "cache restore: could not check whose content it is; a miss"
+            );
+            false
+        }
+    }
+}
+
+fn out_of_time() -> WsError {
+    WsError::Backend(format!(
+        "the check took longer than {} s",
+        RESTORE_CHECK_TIMEOUT.as_secs()
+    ))
+}
+
+/// One Cache restore's check ([`cache_root_in_scope`]).
+struct RestoreCheck<'a> {
+    state: &'a WorkspaceState,
+    fence: &'a Fence,
+    mark: OrgMark,
+    deadline: Instant,
+    /// The most addresses one index question holds.
+    chunk: usize,
+    /// How many index questions were asked.
+    #[cfg(test)]
+    asked: usize,
+}
+
+/// Tests only: the check with `chunk` addresses to a question, instead of the
+/// [`HAVE_MAX_HASHES`] that no fixture can afford. The answer, how many
+/// questions it took, and how many permits were free before the check ended.
+#[cfg(test)]
+pub(super) async fn restore_check_in_chunks(
+    state: &WorkspaceState,
+    fence: &Fence,
+    root: &str,
+    chunk: usize,
+) -> Result<(bool, usize, usize), WsError> {
+    let mut check = RestoreCheck {
+        state,
+        fence,
+        mark: org_mark(state, &fence.run).await,
+        deadline: Instant::now() + RESTORE_CHECK_TIMEOUT,
+        chunk,
+        asked: 0,
+    };
+    let hit = check.all_in_scope(root).await?;
+    let free = state.restore_checks.available_permits();
+    Ok((hit, check.asked, free))
+}
+
+impl RestoreCheck<'_> {
+    /// Walk the snapshot level by level. Whose a tree is gets decided before
+    /// it is read, so another Org's tree never reaches the pack reader.
+    async fn all_in_scope(&mut self, root: &str) -> Result<bool, WsError> {
+        use futures::{StreamExt, TryStreamExt};
+
+        let mut level = vec![root.to_string()];
+        let mut seen_trees: HashSet<String> = HashSet::from([root.to_string()]);
+        let mut seen_blobs: HashSet<String> = HashSet::new();
+        let mut pending: Vec<String> = Vec::new();
+        while !level.is_empty() {
+            let foreign = self.not_ours("trees", level.clone()).await?;
+            if !self.in_scope(PackMemberKind::Tree, &foreign).await? {
+                return Ok(false);
+            }
+            let foreign: HashSet<String> = foreign.into_iter().collect();
+            let (packed, ours): (Vec<String>, Vec<String>) =
+                level.drain(..).partition(|tree| foreign.contains(tree));
+            let mut entries = self.warm_entries(ours).await?;
+            let state = self.state;
+            let read: Vec<Vec<TreeEntry>> =
+                futures::stream::iter(packed.into_iter().map(|tree| async move {
+                    tree_entries_anywhere(state, &TreeHash(tree)).await
+                }))
+                .buffer_unordered(RESTORE_CHECK_READS)
+                .try_collect()
+                .await?;
+            entries.extend(read.into_iter().flatten());
+
+            let mut blobs = Vec::new();
+            for entry in entries {
+                match entry.target {
+                    TreeTarget::Tree(sub) => {
+                        if seen_trees.insert(sub.0.clone()) {
+                            level.push(sub.0);
+                        }
+                    }
+                    TreeTarget::Blob(blob) => {
+                        if seen_blobs.insert(blob.0.clone()) {
+                            blobs.push(blob.0);
+                        }
+                    }
+                }
+            }
+            pending.extend(self.not_ours("blobs", blobs).await?);
+            while pending.len() >= self.chunk {
+                let chunk = pending.split_off(pending.len() - self.chunk);
+                if !self.in_scope(PackMemberKind::Blob, &chunk).await? {
+                    return Ok(false);
+                }
+            }
+        }
+        self.in_scope(PackMemberKind::Blob, &pending).await
+    }
+
+    /// Which of these are not here with the Org's mark, sorted.
+    async fn not_ours(
+        &self,
+        dir: &'static str,
+        hashes: Vec<String>,
+    ) -> Result<Vec<String>, WsError> {
+        let (dir, mark, deadline) = (
+            self.state.warm_dir.join(dir),
+            self.mark.clone(),
+            self.deadline,
+        );
+        blocking(move || {
+            let mut marks = mark.reader();
+            let mut foreign = Vec::new();
+            for hash in hashes {
+                in_time(deadline)?;
+                if marks.stored_by_us(&dir.join(&hash))? != Some(true) {
+                    foreign.push(hash);
+                }
+            }
+            foreign.sort_unstable();
+            Ok(foreign)
+        })
+        .await
+    }
+
+    /// The entries of trees that are here with the Org's mark.
+    async fn warm_entries(&self, trees: Vec<String>) -> Result<Vec<TreeEntry>, WsError> {
+        let (dir, deadline) = (self.state.warm_dir.join("trees"), self.deadline);
+        blocking(move || {
+            let mut entries: Vec<TreeEntry> = Vec::new();
+            for tree in trees {
+                in_time(deadline)?;
+                let read = std::fs::read(dir.join(&tree))
+                    .and_then(|bytes| Ok(serde_json::from_slice::<Vec<TreeEntry>>(&bytes)?))
+                    .map_err(|e| WsError::Backend(format!("reading the warm tree {tree}: {e}")))?;
+                entries.extend(read);
+            }
+            Ok(entries)
+        })
+        .await
+    }
+
+    /// Does the pack index hold all of `hashes` in the fence's scope? Stops at
+    /// the first chunk with a gap, so a root over any number of made-up hashes
+    /// costs one statement.
+    async fn in_scope(&mut self, kind: PackMemberKind, hashes: &[String]) -> Result<bool, WsError> {
+        let dir = match kind {
+            PackMemberKind::Blob => "blobs",
+            PackMemberKind::Tree => "trees",
+        };
+        let key = fence_key(self.fence);
+        for chunk in hashes.chunks(self.chunk) {
+            // For this question only. Held to the end of the check, a root
+            // over millions of made-up blobs would keep it while it reads the
+            // warm volume, and every other restore would wait for nothing.
+            let permit = self.state.restore_checks.acquire().await;
+            let permit = permit.map_err(|e| WsError::Backend(e.to_string()))?;
+            #[cfg(test)]
+            {
+                self.asked += 1;
+            }
+            let failed = |e| pack_rows_error("check a cache restore", e);
+            let mut tx = self.state.db.begin().await.map_err(failed)?;
+            // Dropping this future at the deadline does not stop the statement.
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                .bind(left.as_millis().max(1).to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+            let durable = durable_present_of(
+                &mut *tx,
+                kind,
+                chunk.iter().map(String::as_str),
+                DurableFor::Scoped {
+                    key: &key,
+                    run: &self.fence.run,
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(failed)?;
+            drop(permit);
+            // A second look: another Org's PUT replaces the file, and puts
+            // the marks back a moment later.
+            let unknown = chunk
+                .iter()
+                .filter(|hash| !durable.contains(*hash))
+                .cloned()
+                .collect();
+            if !self.not_ours(dir, unknown).await?.is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Blocking work outlives the future that waits for it, so it looks at the
+/// deadline itself.
+fn in_time(deadline: Instant) -> Result<(), WsError> {
+    if Instant::now() < deadline {
+        Ok(())
+    } else {
+        Err(out_of_time())
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, WsError> + Send + 'static,
+) -> Result<T, WsError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| WsError::Backend(format!("reading warm files: {e}")))?
+}
+
 /// The whole token's closure (git-bug 2a79b73): the required `roots` must
 /// walk (an `Err` is the caller's 500, exactly as before), then each
 /// `cache_roots` member is walked on its own and is LEFT OUT when it cannot
-/// be — a Cache is warm-only and lives on one replica, so a replica that does
+/// be, or when the token's Org did not store all of it (git-bug 0543d7c) — a
+/// Cache is warm-only and lives on one replica, so a replica that does
 /// not hold it would otherwise fail every required read of a Step that merely
 /// declared a cache. Leaving it out only narrows the grant: that root's blobs
 /// are not allowed here. It is returned in [`BlobClosure::unwalkable`] so the
@@ -470,6 +793,7 @@ async fn walk_blob_closure(
 /// must not mark trees seen that a later cache root still needs.
 async fn walk_token_closure(
     state: &WorkspaceState,
+    fence: &Fence,
     roots: Vec<String>,
     cache_roots: Vec<String>,
 ) -> Result<BlobClosure, String> {
@@ -477,6 +801,12 @@ async fn walk_token_closure(
     let mut granted = roots;
     let mut unwalkable = Vec::new();
     for cache_root in cache_roots {
+        // It logged why. Only the root itself was checked when the Cache was
+        // saved, so its closure may name another Org's content.
+        if !cache_root_in_scope(state, fence, &cache_root).await {
+            unwalkable.push(cache_root);
+            continue;
+        }
         match walk_blob_closure(state, std::slice::from_ref(&cache_root)).await {
             Ok(more) => {
                 blobs.extend(more);
@@ -497,7 +827,7 @@ async fn walk_token_closure(
     blobs.sort_unstable();
     blobs.dedup();
     Ok(BlobClosure {
-        blobs,
+        blobs: Arc::new(blobs),
         roots: granted,
         unwalkable,
     })
@@ -517,8 +847,7 @@ pub(super) async fn singleflight_walk(
         let owned_state = state.clone();
         let roots = claims.roots.clone();
         let cache_roots = claims.cache_roots.clone();
-        #[cfg_attr(not(test), allow(unused_variables))]
-        let gate_key = claims.fence.run.clone();
+        let fence = claims.fence.clone();
         async move {
             #[cfg(test)]
             {
@@ -527,7 +856,7 @@ pub(super) async fn singleflight_walk(
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     match slot.take() {
-                        Some((k, arrived, proceed)) if k == gate_key => Some((arrived, proceed)),
+                        Some((k, arrived, proceed)) if k == fence.run => Some((arrived, proceed)),
                         other => {
                             *slot = other;
                             None
@@ -540,7 +869,7 @@ pub(super) async fn singleflight_walk(
                 }
             }
             owned_state.blob_allow.count_walk();
-            walk_token_closure(&owned_state, roots, cache_roots)
+            walk_token_closure(&owned_state, &fence, roots, cache_roots)
                 .await
                 .map(Arc::new)
         }
@@ -613,7 +942,7 @@ pub(super) async fn authorize_blob(
         claims.exp,
         &closure.roots,
         &closure.unwalkable,
-        closure.blobs.clone(),
+        Arc::clone(&closure.blobs),
     );
     if closure.blobs.binary_search(&blob).is_ok() {
         Ok(())

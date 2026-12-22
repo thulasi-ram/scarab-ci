@@ -768,6 +768,21 @@ export function connectionBaseUrlError(url: string): string | null {
   return null;
 }
 
+/** Why `url` cannot be a passthrough slot's destination, or `null`: it is
+ *  the slot's `template` exactly (the host the manifest declares, with one
+ *  `{setting}`), or a fixed URL {@link connectionBaseUrlError} admits. The
+ *  template is compared as typed: browsers disagree on braces in a host. */
+export function passthroughBaseUrlError(url: string, template: string | null): string | null {
+  const raw = url.trim().replace(/\/+$/, "");
+  if (template !== null && raw === template) return null;
+  if (/[{}]/.test(raw)) {
+    return template !== null
+      ? `Not the host the plugin's manifest declares. Give ${template} exactly, or a fixed https://host[:port].`
+      : "The plugin's manifest declares no host with a placeholder. Give a fixed https://host[:port].";
+  }
+  return connectionBaseUrlError(url);
+}
+
 /** Plain http: the credential would cross the network in the clear. Allowed
  *  (an in-cluster Service, say), never silently. */
 export function isInsecureHttp(url: string): boolean {
@@ -785,14 +800,16 @@ export function credentialError(credential: string): string | null {
   return null;
 }
 
-/** The body for `form`, or the first reason it cannot be sent. */
+/** The body for `form`, or the first reason it cannot be sent. `template` is
+ *  a passthrough slot's `base_url_template`. */
 export function toConnectionBody(
   form: ConnectionForm,
   passthrough = false,
+  template: string | null = null,
 ): { body: ConnectionBody; error?: undefined } | { body?: undefined; error: string } {
   const base_url = form.base_url.trim();
   if (!base_url) return { error: "Enter the destination's base URL." };
-  const urlProblem = connectionBaseUrlError(base_url);
+  const urlProblem = passthrough ? passthroughBaseUrlError(base_url, template) : connectionBaseUrlError(base_url);
   if (urlProblem) return { error: urlProblem };
   const credProblem = passthrough ? null : credentialError(form.credential);
   if (credProblem) return { error: credProblem };

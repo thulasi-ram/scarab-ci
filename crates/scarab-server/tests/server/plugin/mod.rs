@@ -4,6 +4,7 @@ mod broker_proxy;
 mod connection_waits;
 mod connections;
 mod endpoint_oauth;
+mod exchange_host;
 mod frame;
 mod gate_connections;
 mod gates;

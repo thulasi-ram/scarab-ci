@@ -153,7 +153,12 @@ pub struct PluginConnection {
     /// one a request or step that names none uses.
     pub name: String,
     /// `http(s)://host[:port][/prefix]`, no trailing `/`, no userinfo, query
-    /// or fragment. Every proxied request goes here and nowhere else.
+    /// or fragment. Every proxied request goes here and nowhere else. A
+    /// passthrough connection may hold the manifest's host template instead
+    /// (`https://sessions.{region}.example.com`), exactly as declared: an
+    /// identity's setting fills the one label in for each exchange, and the
+    /// Plugin chooses none of it
+    /// ([`crate::StepCredentialRegistration::exchange_base_url`]).
     pub base_url: String,
     pub auth_scheme: PluginConnectionAuthScheme,
     /// The SecretProvider key the credential is stored under. A passthrough
@@ -234,6 +239,9 @@ pub struct BrokerJournalEntry {
     /// The request path after the slot, as sent (bounded).
     pub path: String,
     /// The path forwarded upstream: the matched path re-encoded canonically.
+    /// On a step credential exchange, with the host it went to in front
+    /// (`sessions.eu-west-1.example.com/sessions`), once that is known: a
+    /// host template's host differs between exchanges.
     /// `None` when it was refused before a rule matched.
     pub upstream_path: Option<String>,
     /// The query (bounded): as forwarded (canonical) once a rule matched it,

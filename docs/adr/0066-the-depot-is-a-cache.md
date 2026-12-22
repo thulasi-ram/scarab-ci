@@ -417,6 +417,10 @@ it lists the **Snapshot Farm / Workspace Export machinery** as its dependency, w
 true: two Runs with an unchanged lockfile share every blob of the cached tree, at file grain, with no
 key negotiation at all.
 
+> **Amended 2026-12-22 (git-bug `0543d7c`).** Two Runs share those blobs only when they belong to the
+> same Org. A Run of another Org uploads its own copy, and a Run without an Org shares with no other
+> Run. Within an Org, the dedup is at file grain, as above.
+
 ### 9. Split the clocks — the **provisioning deadline** is separate from the **execution timeout**.
 
 **This is a live bug, independent of everything else in this ADR.** The engine backstop is anchored at

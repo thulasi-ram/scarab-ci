@@ -75,8 +75,9 @@ pub use link::{
 
 pub use step_credential::{
     match_exchange_request, step_env_name_refusal, EnvBinding, ExchangeBindings,
-    ExchangeDeclaration, ExchangeMatch, ExchangeRefusal, ExchangeRequestRule, SettingRule,
-    StepCredentialAnswer, StepCredentialIdentity, StepCredentialRegistration,
+    ExchangeDeclaration, ExchangeDestinationRefusal, ExchangeMatch, ExchangeRefusal,
+    ExchangeRequestRule, SettingRule, SettingsRefusal, StepCredentialAnswer,
+    StepCredentialIdentity, StepCredentialRefusal, StepCredentialRegistration,
     StepCredentialRequest, ValueBinding, EXCHANGE_TRANSPORT_HEADERS, MAX_EXCHANGE_BODY_BYTES,
     PLUGIN_BROKER_TOKEN_HEADER, PLUGIN_EXCHANGE_TOKEN_HEADER, STEP_CREDENTIAL_PATH,
 };

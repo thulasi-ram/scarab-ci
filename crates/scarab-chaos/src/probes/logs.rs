@@ -5,7 +5,7 @@
 //!
 //! **The workload.** A step can be given a secret only in an Environment, and
 //! an Environment needs a Project, so the pipeline is a repo pipeline, as the
-//! Cache probe's is (`crate::cache`): [`LogProbe::pipeline_yaml`] is written
+//! Cache probe's is (`crate::probes::cache`): [`LogProbe::pipeline_yaml`] is written
 //! beside the probe's in the in-cluster Forgejo repo, the harness creates
 //! Environment [`ENVIRONMENT`] (no approvers, every Project admitted) and
 //! stores the secret [`SECRET_NAME`] there, and each Run is dispatched through
@@ -53,7 +53,7 @@ pub const LOG_STEP: &str = "produce";
 pub const LINES: u32 = 150;
 /// Every this-many-th line carries the secret.
 pub const SECRET_EVERY: u32 = 10;
-/// The pipeline (`.scarab/<name>.yaml` in `crate::cache::REPO`).
+/// The pipeline (`.scarab/<name>.yaml` in `crate::probes::cache::REPO`).
 pub const PIPELINE: &str = "chaos-logs";
 /// The org Environment the step runs in.
 pub const ENVIRONMENT: &str = "chaos-logs";
@@ -114,7 +114,7 @@ pub fn secret_for_seed(seed: u64) -> String {
 /// the workspace; `consume` checks it.
 pub fn pipeline_yaml(image: &str, lines: u32, every: u32) -> String {
     format!(
-        r#"# Written by scarab-chaos (crates/scarab-chaos/src/logs.rs): the workload
+        r#"# Written by scarab-chaos (crates/scarab-chaos/src/probes/logs.rs): the workload
 # of `just test chaos kill-tailer`. Dispatched through the API; no push trigger.
 on:
   api: {{}}
@@ -155,8 +155,11 @@ steps:
 // --- the live half -------------------------------------------------------------------
 
 /// Before the Cache probe's seed: write the pipeline beside the probe's.
-pub async fn write_pipeline(fj: &crate::cache::Forgejo, p: &LogProbe) -> Result<(), String> {
-    crate::cache::write_repo_pipeline(
+pub async fn write_pipeline(
+    fj: &crate::probes::cache::Forgejo,
+    p: &LogProbe,
+) -> Result<(), String> {
+    crate::probes::cache::write_repo_pipeline(
         fj,
         PIPELINE,
         &p.pipeline_yaml,
@@ -171,7 +174,7 @@ pub async fn write_pipeline(fj: &crate::cache::Forgejo, p: &LogProbe) -> Result<
 /// connection (as the probe does). Returns (org, project).
 pub async fn prepare(
     api: &Api,
-    fj: &crate::cache::Forgejo,
+    fj: &crate::probes::cache::Forgejo,
     p: &mut LogProbe,
     cache_project: Option<&str>,
 ) -> Result<(String, String), String> {
@@ -185,7 +188,8 @@ pub async fn prepare(
                         .await?
                 }
             };
-            api.bind_repo(&conn, &fj.owner, crate::cache::REPO).await?
+            api.bind_repo(&conn, &fj.owner, crate::probes::cache::REPO)
+                .await?
         }
     };
     api.put_open_environment(

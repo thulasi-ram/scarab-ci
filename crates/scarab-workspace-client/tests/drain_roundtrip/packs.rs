@@ -4,7 +4,9 @@ use scarab_executor_k8s::workspace_token::{self, Fence};
 use scarab_storage::TreeHash;
 use scarab_workspace_client::{DrainRecord, MemoCas};
 
-use crate::harness::{build_workspace, far_future, member_rows_for, tagged, Harness, SECRET};
+use crate::harness::{
+    build_workspace, commit_pack_key, far_future, member_rows_for, tagged, Harness, SECRET,
+};
 
 /// The whole slice in one arc: a drain trimmed by `outputs:` streams exactly
 /// its pruned closure into packs; the drain record commits the index; and a
@@ -73,17 +75,11 @@ async fn a_pruned_drain_packs_its_closure_and_a_cold_replica_serves_every_addres
         packs.iter().any(|(_, kind)| kind == "body"),
         "at least one body pack row: {packs:?}"
     );
-    assert!(
-        packs
-            .iter()
-            .any(|(key, kind)| kind == "commit" && key.ends_with("/commit.pack")),
-        "the commit pack row: {packs:?}"
-    );
     // …and the commit pack is a real object in the bucket, written before the
     // rows that name it.
     use scarab_storage::ObjectStore as _;
     a.cold_store
-        .get(&format!("packs/{fence_key}/commit.pack"))
+        .get(&commit_pack_key(&a.pool, &fence_key).await)
         .await
         .expect("the commit pack object exists in the bucket");
 
@@ -281,7 +277,7 @@ async fn have_answers_the_durable_index_identically_across_replicas() {
 /// `committed` anywhere but the record transaction.
 #[tokio::test(flavor = "multi_thread")]
 async fn pack_bytes_land_strictly_before_any_index_row() {
-    use scarab_storage::{ObjectStore as _, StorageError};
+    use scarab_storage::ObjectStore as _;
 
     let Some(h) = Harness::start_with_linger(None).await else {
         return;
@@ -339,13 +335,20 @@ async fn pack_bytes_land_strictly_before_any_index_row() {
         "an OPEN pack's members must have no rows — its multipart upload has not completed \
          (trees are PUT last, so the root tree is always in the open tail)"
     );
+    let commit_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM depot_packs WHERE fence_key = $1 AND kind = 'commit'",
+    )
+    .bind(&fence_key)
+    .fetch_one(&h.pool)
+    .await
+    .expect("count commit rows");
+    let listed = h
+        .cold_store
+        .list_objects(&format!("packs/{fence_key}/"))
+        .await
+        .expect("list the fence's packs");
     assert!(
-        matches!(
-            h.cold_store
-                .get(&format!("packs/{fence_key}/commit.pack"))
-                .await,
-            Err(StorageError::NotFound)
-        ),
+        commit_rows == 0 && !listed.iter().any(|o| o.key.contains("/commit")),
         "no commit pack before the record POST — reachability begins at the commit pack"
     );
 
@@ -452,7 +455,7 @@ async fn pack_bytes_land_strictly_before_any_index_row() {
         "footer and index rows must agree on membership"
     );
     h.cold_store
-        .get(&format!("packs/{fence_key}/commit.pack"))
+        .get(&commit_pack_key(&h.pool, &fence_key).await)
         .await
         .expect("the commit pack exists once the drain is recorded");
     // And now — only now — the staged blob is durable to everyone.
@@ -505,7 +508,9 @@ async fn an_unknown_durability_label_is_refused_at_the_door() {
     };
     assert_eq!(put("bogus").await, 400, "an unknown label must fail closed");
     assert_eq!(put("cache-only").await, 201);
-    assert_eq!(put("durable").await, 200, "idempotent re-PUT, now packed");
+    // 201 again, not 200: this Run has no Org, so the Depot does not say that
+    // it already had the bytes.
+    assert_eq!(put("durable").await, 201, "idempotent re-PUT, now packed");
 }
 
 /// git-bug afb13c2's whole point, at this suite's grain: a drain whose PUTs
@@ -643,7 +648,7 @@ async fn a_scattered_drain_commits_through_one_replica() {
     use scarab_storage::ObjectStore as _;
     let commit_doc: serde_json::Value = serde_json::from_slice(
         &a.cold_store
-            .get(&format!("packs/{fence_key}/commit.pack"))
+            .get(&commit_pack_key(&a.pool, &fence_key).await)
             .await
             .expect("the commit pack object"),
     )
@@ -772,7 +777,7 @@ async fn a_drain_whose_puts_all_landed_elsewhere_commits_through_a_cold_replica(
         "the record transaction must flip the whole fence"
     );
     a.cold_store
-        .get(&format!("packs/{fence_key}/commit.pack"))
+        .get(&commit_pack_key(&a.pool, &fence_key).await)
         .await
         .expect("replica A wrote the commit pack from rows alone");
     let entries = a

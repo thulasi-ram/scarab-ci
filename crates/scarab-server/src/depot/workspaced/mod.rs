@@ -22,8 +22,8 @@
 //!   (see [`Role::needs_durable_core`](crate::base::config::Role::needs_durable_core)),
 //!   so a Depot rolled ahead of it cannot half-migrate anything. The pool is
 //!   built **lazily**: a database outage must not stop a Step from reading its
-//!   inputs — content reads never touch Postgres; the fence-keyed routes fail
-//!   per-request instead;
+//!   inputs — a warm read never needs Postgres; the fence-keyed routes fail
+//!   per-request instead, and a Cache restore is a miss;
 //! - **decrypts nothing** — no `SecretProvider`, no KEK;
 //! - **serves its own router**, not the control-plane one. In particular it has
 //!   its own [`readyz`], because readiness here means *warm writable + cold
@@ -79,8 +79,17 @@
 //!   unguessable bits — was a secrecy claim about addresses this system
 //!   itself reprints (drain records, ledgers, logs, `/have` echoes); the
 //!   allowlist makes confidentiality a reachability check at the door
-//!   instead. Rollout-gated by `SCARAB_DEPOT_BLOB_AUTHZ` (`off|log|enforce`,
-//!   default `log` — identical computation, deny site differs);
+//!   instead. `SCARAB_DEPOT_BLOB_AUTHZ` picks the mode: `enforce`, the
+//!   default, answers 403; `log` does the same work, counts the read and
+//!   serves it; `off` does no work;
+//! - **a Cache restore** (`.../flat` of a root that only the `cache_roots`
+//!   claim names) is a 404, so a miss, unless the Run's own Org stored
+//!   everything under the root ([`marks`], git-bug 0543d7c). Nothing checked a
+//!   Cache's children when it was saved, so a saved root could name another
+//!   Org's trees and blobs. The 404 is in force whatever
+//!   `SCARAB_DEPOT_BLOB_AUTHZ` says; such a root also grants no blob read,
+//!   which `log` and `off` do not refuse;
+//! - **`/have`** answers a fenced token about its own Org's content only;
 //! - **writes** accept any valid token. Safe by construction: a
 //!   content-addressed write whose hash this service verified cannot overwrite
 //!   or corrupt anything. The worst case is disk consumption, which is the warm
@@ -119,6 +128,7 @@ mod blobs;
 mod drain;
 mod have;
 mod health;
+mod marks;
 mod pack;
 mod reclaim;
 mod trees;
@@ -154,6 +164,7 @@ use crate::depot::workspaced::blobs::{get_blob, head_blob, put_blob};
 use crate::depot::workspaced::drain::{get_drain, post_drain};
 use crate::depot::workspaced::have::have;
 use crate::depot::workspaced::health::{healthz, metrics, readyz};
+use crate::depot::workspaced::marks::{probe_marks, RunOrgs};
 use crate::depot::workspaced::pack::PackSession;
 use crate::depot::workspaced::reclaim::{pack_reclaim_pass, sweep_residue_once};
 use crate::depot::workspaced::trees::{get_flat, get_tree, put_tree};
@@ -162,12 +173,15 @@ use crate::depot::workspaced::warm::{reap_farm_residue, resolve_warm_budget, War
 /// How many hashes one `POST /v1/cas/have` may ask about. The client chunks;
 /// an uncapped batch is a trivially-mounted amplification.
 ///
-/// Booked honestly (ticket 52ef3aa F6): `/have` is an any-valid-token
-/// **existence oracle** — up to this many bits of "is this hash here" per
-/// request. Accepted, because knowing the 64-hex address is still required
-/// and no bytes move; fence-scoping `/have` (its only production caller is
-/// the drain) is a filed follow-up, not this build.
+/// `/have` says whether a known hash is stored, up to this many per request:
+/// to a Step's token for its own Org's content only (git-bug 0543d7c), to
+/// the control plane's browse token for everything.
 const HAVE_MAX_HASHES: usize = 10_000;
+
+/// How many questions Cache restore checks may ask the pack index at one
+/// time, per replica. The pool has sqlx's default of 10 connections, and `/have` and
+/// the drain records need the others.
+const RESTORE_CHECKS_ASKING: usize = 4;
 
 /// Global byte cap on the blob-authz allowlist ([`BlobAllowlist`], ticket
 /// 52ef3aa): ~32 B per authorized blob, so 128 MiB holds ~80 concurrent
@@ -175,13 +189,12 @@ const HAVE_MAX_HASHES: usize = 10_000;
 /// eviction only costs the next miss a rebuild walk, never a wrong answer.
 const BLOB_AUTHZ_LRU_CAP_BYTES: usize = 128 * 1024 * 1024;
 
-/// Per-entry blob cap (ticket 52ef3aa F4): a token whose roots closure is
-/// larger than this is NOT cached — each of its blob reads walks behind the
-/// per-token singleflight instead — so one pathological monorepo token
-/// cannot thrash every other token's entry out of the LRU. Knob-less on
-/// purpose; the constant is sized ~4x the 50k-file workspace ADR-0061
-/// measured against.
-const BLOB_AUTHZ_MAX_ENTRY_BLOBS: usize = 200_000;
+/// Per-entry blob cap (ticket 52ef3aa F4): half the LRU's bytes, about two
+/// million blobs, so one token's entry never takes the whole LRU from every
+/// other token. A closure over it is NOT cached, and then each of its blob
+/// reads walks every tree again; a fixed cap of 200,000 made a large but
+/// ordinary workspace pay that on every GET. Knob-less on purpose.
+const BLOB_AUTHZ_MAX_ENTRY_BLOBS: usize = BLOB_AUTHZ_LRU_CAP_BYTES / 2 / 32;
 
 /// Sample rate for the would-deny warn (ticket 52ef3aa amendment 8): the
 /// 1st, 101st, 201st… would-denied read logs; the counter
@@ -498,6 +511,12 @@ struct WorkspaceState {
     /// ([`BLOB_PUT_BUDGET_BYTES`], [`blob_body::read_blob_body`]). Replica-local,
     /// like the memory it bounds.
     blob_put_budget: Arc<tokio::sync::Semaphore>,
+    /// The Orgs of the Runs heard from lately ([`marks`]). Replica-local: a
+    /// lost entry costs one read of the Run's row.
+    run_orgs: Arc<RunOrgs>,
+    /// One permit per question a Cache restore check asks the pack index
+    /// ([`RESTORE_CHECKS_ASKING`]).
+    restore_checks: Arc<tokio::sync::Semaphore>,
 }
 
 /// Serve the workspace service. Called from the composition root **before** it
@@ -675,9 +694,9 @@ pub fn router_with_pack_linger(
     db: sqlx::PgPool,
     pack_linger: Option<std::time::Duration>,
 ) -> Result<Router, StorageError> {
-    // The acceptance tests get the production DEFAULT mode (`log`, ticket
-    // 52ef3aa) — the in-file tests that exercise `enforce`/`off` flip the
-    // live state's knob instead of a second constructor.
+    // The acceptance tests get the production DEFAULT mode (`enforce`, ticket
+    // 52ef3aa) — the in-file tests that exercise `log`/`off` flip the live
+    // state's knob instead of a second constructor.
     router_and_state(
         warm_dir,
         cold,
@@ -688,7 +707,7 @@ pub fn router_with_pack_linger(
             budget_bytes: None,
             min_free_inodes_percent: DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
         },
-        BlobAuthzMode::Log,
+        BlobAuthzMode::default(),
     )
     .map(|(router, _)| router)
 }
@@ -843,6 +862,7 @@ fn open_state(
     // carry (cba7165 A4). Here rather than in the loops, because this is the
     // one constructor — the binary and the tests boot the same way.
     reap_farm_residue(warm_dir);
+    probe_marks(warm_dir);
 
     let warm_cas: Arc<dyn Cas> = warm_store.clone();
     let cold_cas: Arc<dyn Cas> = cold.clone();
@@ -865,11 +885,13 @@ fn open_state(
         warm_used_bytes: Arc::new(AtomicU64::new(0)),
         db,
         packs: Arc::new(Mutex::new(BTreeMap::new())),
-        // The rollout default (ticket 52ef3aa). `serve` overrides it from
+        // The shipped default (ticket 52ef3aa). `serve` overrides it from
         // `SCARAB_DEPOT_BLOB_AUTHZ` via `router_and_state`; tests flip it
         // through `set_mode`.
-        blob_allow: Arc::new(BlobAllowlist::new(BlobAuthzMode::Log)),
+        blob_allow: Arc::new(BlobAllowlist::new(BlobAuthzMode::default())),
         blob_put_budget: Arc::new(tokio::sync::Semaphore::new(BLOB_PUT_BUDGET_BYTES as usize)),
+        run_orgs: Arc::new(RunOrgs::default()),
+        restore_checks: Arc::new(tokio::sync::Semaphore::new(RESTORE_CHECKS_ASKING)),
     })
 }
 

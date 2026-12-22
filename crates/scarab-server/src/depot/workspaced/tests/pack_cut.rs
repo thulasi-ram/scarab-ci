@@ -3,10 +3,12 @@
 //! closes; the client times out and retries the PUT under the same fence.
 
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use object_store::path::Path;
 use object_store::{
@@ -24,15 +26,52 @@ use super::TestPg;
 use crate::depot::workspaced::pack::{pack_append, pack_session};
 use crate::depot::workspaced::{fence_key, hash_hex, open_state, WorkspaceState};
 
-/// The local backend, except that once armed, the next part handed to a
-/// multipart upload takes its slot (S3 numbers parts as they are handed
-/// over) and its upload never finishes: the object store is slow and the
-/// client gives up first.
+/// The local backend, slow where a test arms it.
+///
+/// - `stall_next_part`: the next part handed to a multipart upload takes its
+///   slot (S3 numbers parts as they are handed over) and its upload never
+///   finishes: the object store is slow and the client gives up first.
+/// - `before_commit`: the next commit pack is stored only after this work is
+///   done.
 #[derive(Debug)]
-struct StallingStore {
+pub(super) struct StallingStore {
     inner: Arc<dyn OsObjectStore>,
     stall_next_part: Arc<AtomicBool>,
     stalled: Arc<Notify>,
+    pub(super) before_commit: Arc<BeforeCommit>,
+}
+
+impl StallingStore {
+    pub(super) fn over(dir: &std::path::Path) -> Self {
+        Self {
+            inner: Arc::new(
+                object_store::local::LocalFileSystem::new_with_prefix(dir).expect("local backend"),
+            ),
+            stall_next_part: Arc::default(),
+            stalled: Arc::default(),
+            before_commit: Arc::default(),
+        }
+    }
+}
+
+/// One-shot work for [`StallingStore::before_commit`].
+#[derive(Default)]
+pub(super) struct BeforeCommit(Mutex<Option<BoxFuture<'static, ()>>>);
+
+impl BeforeCommit {
+    pub(super) fn run(&self, work: impl Future<Output = ()> + Send + 'static) {
+        *self.0.lock().expect("before_commit") = Some(Box::pin(work));
+    }
+
+    fn take(&self) -> Option<BoxFuture<'static, ()>> {
+        self.0.lock().expect("before_commit").take()
+    }
+}
+
+impl fmt::Debug for BeforeCommit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BeforeCommit")
+    }
 }
 
 impl fmt::Display for StallingStore {
@@ -49,6 +88,11 @@ impl OsObjectStore for StallingStore {
         payload: PutPayload,
         opts: PutOptions,
     ) -> object_store::Result<PutResult> {
+        if location.as_ref().contains("/commit") {
+            if let Some(work) = self.before_commit.take() {
+                work.await;
+            }
+        }
         self.inner.put_opts(location, payload, opts).await
     }
 
@@ -144,16 +188,9 @@ impl Cut {
         let cold_dir = tmp.path().join("cold");
         std::fs::create_dir_all(&warm_dir).expect("mkdir warm");
         std::fs::create_dir_all(&cold_dir).expect("mkdir cold");
-        let stall_next_part = Arc::new(AtomicBool::new(false));
-        let stalled = Arc::new(Notify::new());
-        let store = StallingStore {
-            inner: Arc::new(
-                object_store::local::LocalFileSystem::new_with_prefix(&cold_dir)
-                    .expect("local backend"),
-            ),
-            stall_next_part: stall_next_part.clone(),
-            stalled: stalled.clone(),
-        };
+        let store = StallingStore::over(&cold_dir);
+        let stall_next_part = store.stall_next_part.clone();
+        let stalled = store.stalled.clone();
         let cold = Arc::new(S3Storage::with_backend("stalling", Arc::new(store)));
         let state = open_state(
             &warm_dir,
@@ -192,7 +229,7 @@ impl Cut {
 
     /// Run `work` until the next part handed to the store stalls, then drop
     /// it, as hyper drops a handler whose connection closed.
-    async fn cut_off<F: std::future::Future>(&self, work: F) {
+    async fn cut_off<F: Future>(&self, work: F) {
         self.stall_next_part.store(true, Ordering::SeqCst);
         tokio::pin!(work);
         tokio::select! {

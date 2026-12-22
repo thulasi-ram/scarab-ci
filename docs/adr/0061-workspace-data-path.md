@@ -715,6 +715,9 @@ from *clone*" — per [0027](0027-restart-semantics.md)'s rule that smart never 
      so a re-drain of unchanged content uploads nothing at all, and only new blobs pay. Neither
      `ObjectStore` nor the wire protocol has an **existence** check, so neither side can
      skip; adding `exists` to the port is the fix and is filed.
+     > **Amended 2026-12-22 (git-bug `0543d7c`).** `POST /v1/cas/have` answers a Step in the scope of
+     > its own Run and Org. Content that only another Org stored is reported missing, so it is
+     > uploaded once per Org, and every tree is reported missing.
   3. **GC deletes from cold and leaves warm.** ADR-0050's sweep runs against the control plane's
      own object store, and the service exposes no delete verb, so a collected blob can survive
      in the warm tier as a phantom hit. Bounded and not a correctness bug — a phantom hit

@@ -418,8 +418,8 @@ pub async fn kill_tailer(
         .attempt
         .as_deref()
         .ok_or("the target Pod has no attempt label")?;
-    let resource = crate::logs::tail_resource(&t.run, &t.step, attempt);
-    let lease = crate::logs::tail_lease(&stack.pg, &resource).await?;
+    let resource = crate::probes::logs::tail_resource(&t.run, &t.step, attempt);
+    let lease = crate::probes::logs::tail_lease(&stack.pg, &resource).await?;
     let mapped = match &lease {
         Some((owner, _)) => owner_pod(&pods, owner, &servers).await,
         None => None,
@@ -441,10 +441,10 @@ pub async fn kill_tailer(
         )
     })?;
     let pid = node.container_pid(&container_id).await?;
-    let rows = crate::logs::output_rows(&stack.pg, &t.run, &t.step, attempt)
+    let rows = crate::probes::logs::output_rows(&stack.pg, &t.run, &t.step, attempt)
         .await
         .ok();
-    let lease = crate::logs::tail_lease(&stack.pg, &resource).await?;
+    let lease = crate::probes::logs::tail_lease(&stack.pg, &resource).await?;
     let held = views
         .lock()
         .expect("views lock")

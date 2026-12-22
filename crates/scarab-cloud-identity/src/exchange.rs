@@ -15,7 +15,8 @@
 //! responses carried ([`CarriedStrings`]), as hashes. The plugin's
 //! credential document may hold no other long string, so a plugin cannot
 //! hand a Step a credential it obtained in another exchange, for another
-//! identity.
+//! identity. Only a successful response counts: the strings of an error's
+//! message are not credentials.
 
 use std::collections::HashSet;
 
@@ -41,10 +42,18 @@ pub const MAX_EXCHANGE_CALLS: i32 = 5;
 /// is refused.
 pub const MAX_EXCHANGE_RESPONSE_STRINGS: usize = 256;
 
-/// The long strings one exchange's passthrough responses carried, kept as
-/// SHA-256 hashes (lowercase hex). The broker records those of each JSON
-/// response ([`CarriedStrings::of_response`]), and core refuses a
-/// credential document holding a long string not among them
+/// What the broker records of every successful response of an exchange,
+/// before the hashes of its strings and also when it has none: the cloud
+/// answered, so the plugin may hold a credential
+/// ([`CarriedStrings::any_success`]). Not a SHA-256, so no string of a
+/// document matches it.
+pub const ANSWERED_WITH_SUCCESS: &str = "success";
+
+/// The long strings one exchange's successful passthrough responses carried,
+/// kept as SHA-256 hashes (lowercase hex), and whether there was such a
+/// response. The broker records those of each JSON response
+/// ([`CarriedStrings::of_response`]) after [`ANSWERED_WITH_SUCCESS`], and
+/// core refuses a credential document holding a long string not among them
 /// ([`CarriedStrings::unseen_in`]). A string is long at
 /// [`MIN_DOCUMENT_STRING_BYTES`] bytes or more, decoded: a credential (a
 /// secret key, a session token) is longer, a region or a version shorter.
@@ -68,6 +77,12 @@ impl CarriedStrings {
             }
         });
         out
+    }
+
+    /// Did the cloud answer a request of the exchange with success? The
+    /// plugin may then hold a live credential, whatever it answers core.
+    pub fn any_success(&self) -> bool {
+        self.0.contains(ANSWERED_WITH_SUCCESS)
     }
 
     /// How many long strings of `document` are not among these, each
@@ -112,6 +127,31 @@ fn sha256_hex(s: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// A cloud's answer to an exchange request that was no success: what the
+/// broker saw, never what the plugin says of it. Everyone who can view the
+/// Run may read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudRefusal {
+    /// The HTTP status.
+    pub status: u16,
+    /// The cloud's name for the error, such as `AccessDenied`, from the
+    /// response header the plugin's manifest names for it. The broker keeps
+    /// one of [`MAX_CLOUD_ERROR_TYPE_CHARS`] plain characters at most.
+    pub error_type: Option<String>,
+}
+
+/// The longest [`CloudRefusal::error_type`].
+pub const MAX_CLOUD_ERROR_TYPE_CHARS: usize = 64;
+
+/// What the broker recorded of an exchange's answers, once it is over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExchangeAnswers {
+    pub carried: CarriedStrings,
+    /// The cloud's last answer, when that was no success. `None` too when
+    /// the cloud gave no answer.
+    pub refusal: Option<CloudRefusal>,
 }
 
 /// An open exchange.
@@ -180,26 +220,40 @@ pub trait StepCredentialExchangeStore: Send + Sync {
         now: i64,
     ) -> Result<bool, CloudIdentityError>;
 
-    /// Add `sha256s` ([`CarriedStrings::of_response`] of one passthrough
-    /// response) to the strings that exchange's responses carried, each
-    /// once, keeping the first [`MAX_EXCHANGE_RESPONSE_STRINGS`]. Nothing
-    /// changes when it was started with another installation, is gone or
-    /// has expired at `now`.
+    /// Add `strings` ([`ANSWERED_WITH_SUCCESS`], then
+    /// [`CarriedStrings::of_response`] of one successful passthrough
+    /// response) to the ones recorded for that exchange, each once, keeping
+    /// the first [`MAX_EXCHANGE_RESPONSE_STRINGS`]. The marker comes first
+    /// in the first response recorded, so it is always kept. The refusal
+    /// recorded before it, if any, is forgotten: it is no longer the cloud's
+    /// last answer. `Ok(false)`
+    /// when the exchange was started with another installation, is gone or
+    /// has expired at `now`: nothing changes.
     async fn record_exchange_response_strings(
         &self,
         token_sha256: &str,
         installation_id: &str,
-        sha256s: &[String],
+        strings: &[String],
+        now: i64,
+    ) -> Result<bool, CloudIdentityError>;
+
+    /// Record `refusal` as that exchange's last answer from the cloud.
+    /// Nothing changes when the exchange was started with another
+    /// installation, is gone or has expired at `now`.
+    async fn record_exchange_refusal(
+        &self,
+        token_sha256: &str,
+        installation_id: &str,
+        refusal: &CloudRefusal,
         now: i64,
     ) -> Result<(), CloudIdentityError>;
 
-    /// Delete the exchange: core has the plugin's answer, or gave up. The
-    /// strings its passthrough responses carried, or `None` when it was
-    /// gone.
+    /// Delete the exchange: core has the plugin's answer, or gave up. What
+    /// the broker recorded of its answers, or `None` when it was gone.
     async fn end_exchange(
         &self,
         token_sha256: &str,
-    ) -> Result<Option<CarriedStrings>, CloudIdentityError>;
+    ) -> Result<Option<ExchangeAnswers>, CloudIdentityError>;
 }
 
 #[cfg(test)]

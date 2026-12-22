@@ -521,3 +521,364 @@ fn the_registration_describes_every_binding() {
         ]
     );
 }
+
+// --- the host template, setting values, patterns and response headers ------
+
+const HOST: &str = "sessions.{region}.vendor.example";
+const TEMPLATE: &str = "https://sessions.{region}.vendor.example";
+
+/// The fixture, with `host` declared.
+fn with_host(host: &str) -> StepCredentialRegistration {
+    let mut reg = registration();
+    reg.exchange.host = Some(host.into());
+    reg
+}
+
+/// The fixture's one exchange request.
+fn rule(reg: &mut StepCredentialRegistration) -> &mut ExchangeRequestRule {
+    reg.exchange.requests.get_mut("create_session").unwrap()
+}
+
+/// Why `reg` is refused.
+fn refusal(reg: &StepCredentialRegistration) -> String {
+    match reg.validate(&[passthrough("sessions")]) {
+        Ok(()) => panic!("accepted: {reg:?}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Each row changes one thing in the accepted host `sessions.{region}.vendor
+/// .example`, and the message names the rule it breaks.
+///
+/// Kills: a template that can name a host outside the vendor's domain (two
+/// blanks, a blank that is a part of a label, one literal label after it), an
+/// IP address, or a destination with a scheme, port or path of its own.
+#[test]
+fn a_host_is_one_blank_label_under_a_fixed_domain() {
+    let long = "a".repeat(63);
+    let no_label = "neither a DNS label";
+    for (host, why) in [
+        (
+            "sessions.{region}.{role}.vendor.example",
+            "exactly one `{setting}`",
+        ),
+        ("sessions.eu.vendor.example", "exactly one `{setting}`"),
+        ("sessions-{region}.vendor.example", no_label),
+        ("sessions.{}.vendor.example", no_label),
+        ("sessions.{region}.vendor.example:8443", no_label),
+        ("https://sessions.{region}.vendor.example", no_label),
+        ("sessions.{region}.vendor.example/x", no_label),
+        ("Sessions.{region}.vendor.example", no_label),
+        (
+            "sessions.{zone}.vendor.example",
+            "setting `zone`, which is not declared",
+        ),
+        (
+            "sessions.{profile}.vendor.example",
+            "`profile`, which is optional",
+        ),
+        ("sessions.{region}.example", "at least two literal labels"),
+        (
+            "sessions.{region}.vendor.1",
+            "last label starts with a letter",
+        ),
+        (
+            &format!("{long}.{long}.{long}.{{region}}.vendor.example"),
+            "longer than 253 characters",
+        ),
+    ] {
+        let refused = refusal(&with_host(host));
+        assert!(
+            refused.contains("the exchange's host") && refused.contains(why),
+            "{host}: {refused}"
+        );
+    }
+    let mut any = with_host(HOST);
+    any.settings.get_mut("region").unwrap().pattern = ".*".into();
+    let refused = refusal(&any);
+    assert!(
+        refused.contains("the exchange's host") && refused.contains("admits any value"),
+        "{refused}"
+    );
+
+    // 253 characters with a 63-character label in the blank, the most DNS has.
+    let longest = format!("{long}.{{region}}.{long}.{}.example", "a".repeat(53));
+    for host in [HOST, "{region}.vendor.example", &longest] {
+        with_host(host)
+            .validate(&[passthrough("sessions")])
+            .unwrap_or_else(|e| panic!("{host}: {e}"));
+    }
+    let too_long = longest.replace("example", "examples");
+    assert!(refusal(&with_host(&too_long)).contains("longer than 253"));
+
+    let with = with_host(HOST).describe();
+    let added: Vec<_> = with
+        .iter()
+        .filter(|line| !registration().describe().contains(line))
+        .collect();
+    assert_eq!(
+        added,
+        [
+            "exchange host = https://sessions.{region}.vendor.example, {region} = setting region \
+          (one DNS label)"
+        ]
+    );
+}
+
+/// The two places that read a setting for the host refuse the same values:
+/// the check of an identity, when it is defined and at each launch, and the
+/// host itself, for each request. Neither message holds the value.
+///
+/// Kills: one of them checking less than the other; a value that leaves the
+/// approved domain; an identity's setting in an error more people read.
+#[test]
+fn a_setting_fills_the_host_only_as_one_label_its_pattern_admits() {
+    const REGION: &str = "[a-z]{2}-[a-z]+-[0-9]";
+    // Admits all below, so that the refusal is the label rule's.
+    const LOOSE: &str = "[^/]{0,80}";
+    const LABEL: &str = "must be one DNS label";
+    let sixty_four = "a".repeat(64);
+    for (pattern, value, why) in [
+        (LOOSE, json!("acct.two"), LABEL),
+        (LOOSE, json!("ACCT"), LABEL),
+        (LOOSE, json!(sixty_four), LABEL),
+        (LOOSE, json!("-acct"), LABEL),
+        (LOOSE, json!("acct-"), LABEL),
+        (LOOSE, json!(""), LABEL),
+        (LOOSE, json!("acct@two"), LABEL),
+        (LOOSE, json!("acct\u{ff0e}two"), LABEL),
+        (LOOSE, json!("acct%2etwo"), LABEL),
+        (LOOSE, json!(7), "must be a string"),
+        (LOOSE, Value::Null, "must be a string"),
+        (REGION, json!("eu-west-1x"), "does not match"),
+        (REGION, json!("xeu-west-1"), "does not match"),
+        (REGION, json!("acct"), "does not match"),
+    ] {
+        let mut reg = with_host(HOST);
+        reg.settings.get_mut("region").unwrap().pattern = pattern.into();
+        let mut identity = settings();
+        identity.insert("region".into(), value.clone());
+        let checked = reg.check_identity_settings(&identity).unwrap_err();
+        let filled = reg.exchange_base_url(TEMPLATE, &identity).unwrap_err();
+        for refused in [checked.to_string(), filled.to_string()] {
+            assert!(
+                refused.contains("setting `region`") && refused.contains(why),
+                "{value}: {refused}"
+            );
+            let shown = value
+                .as_str()
+                .is_some_and(|v| !v.is_empty() && refused.contains(v));
+            assert!(!shown, "the value is in the message: {refused}");
+        }
+    }
+
+    let reg = with_host(HOST);
+    let mut absent = settings();
+    absent.remove("region");
+    assert!(reg.check_identity_settings(&absent).is_err());
+    assert!(reg.exchange_base_url(TEMPLATE, &absent).is_err());
+
+    assert!(reg.check_identity_settings(&settings()).is_ok());
+    assert_eq!(
+        reg.exchange_base_url(TEMPLATE, &settings()).unwrap(),
+        "https://sessions.eu-west-1.vendor.example"
+    );
+}
+
+/// A connection keeps what an admin bound: a fixed destination as it is, and
+/// a template only while it is the one the manifest declares.
+///
+/// Kills: an upgrade that sends the exchange to a host nobody bound.
+#[test]
+fn a_binding_is_a_fixed_host_or_the_template_declared_now() {
+    let fixed = "https://proxy.example:8443";
+    let other = "https://other.{region}.vendor.example";
+    for (reg, bound, expected) in [
+        (with_host(HOST), fixed, Ok(fixed.to_string())),
+        (registration(), fixed, Ok(fixed.to_string())),
+        (
+            with_host(HOST),
+            other,
+            Err(ExchangeDestinationRefusal::TemplateChanged),
+        ),
+        (
+            registration(),
+            TEMPLATE,
+            Err(ExchangeDestinationRefusal::TemplateChanged),
+        ),
+    ] {
+        assert_eq!(
+            reg.exchange.admits_base_url(bound),
+            expected.is_ok(),
+            "{bound}"
+        );
+        assert_eq!(
+            reg.exchange_base_url(bound, &settings()),
+            expected,
+            "{bound}"
+        );
+    }
+}
+
+/// A pattern stands on its own inside core's anchors, for a setting and for
+/// a header alike. An alternation inside it is anchored whole. A pattern an
+/// older server approved is an error when the identity is checked, and the
+/// part of the message that everyone who can view a Run reads does not quote
+/// it.
+///
+/// Kills: `^(?:` + `a)|(?:b` + `)$` (5abb965b7), which admits any role that
+/// ends in `b`, and any header.
+#[test]
+fn a_pattern_cannot_close_the_anchors() {
+    let refused_at = "is not a regular expression core can use";
+    for escape in ["a)|(?:b", "role/x)|(?:.*", "a\\", "(?x)a #"] {
+        let mut setting = registration();
+        setting.settings.get_mut("role").unwrap().pattern = escape.into();
+        let mut header = registration();
+        rule(&mut header)
+            .headers
+            .insert("x-date".into(), ValueBinding::Pattern(escape.into()));
+        for (at, reg) in [("setting `role`", setting), ("header `x-date`", header)] {
+            let refused = refusal(&reg);
+            assert!(
+                refused.contains(at) && refused.contains(refused_at),
+                "{escape} in {at}: {refused}"
+            );
+            let stored = reg.check_identity_settings(&settings()).unwrap_err();
+            assert!(
+                stored.reason().contains(at) && !stored.reason().contains(escape),
+                "{}",
+                stored.reason()
+            );
+            assert!(stored.to_string().contains(escape), "{stored}");
+        }
+    }
+
+    let mut reg = registration();
+    reg.settings.get_mut("role").unwrap().pattern = "a|b".into();
+    rule(&mut reg)
+        .headers
+        .insert("x-date".into(), ValueBinding::Pattern("a|b".into()));
+    reg.validate(&[passthrough("sessions")]).unwrap();
+    for (value, admitted) in [("a", true), ("b", true), ("ab", false), ("xb", false)] {
+        let mut identity = settings();
+        identity.insert("role".into(), json!(value));
+        assert_eq!(
+            reg.check_identity_settings(&identity).is_ok(),
+            admitted,
+            "{value}"
+        );
+
+        let bindings = ExchangeBindings {
+            settings: &identity,
+            issued_certificate: Some("CERT"),
+        };
+        let mut sent = headers("CERT");
+        sent.retain(|(name, _)| name != "x-date");
+        sent.push(("x-date".into(), value.into()));
+        let body = json!({"roleArn": value, "durationSeconds": 900}).to_string();
+        let matched = match_exchange_request(
+            &reg,
+            &bindings,
+            "POST",
+            "/sessions",
+            None,
+            &sent,
+            body.as_bytes(),
+        );
+        assert_eq!(matched.is_ok(), admitted, "{value}: {matched:?}");
+    }
+}
+
+/// Which response headers a manifest may ask for. Each row adds what it
+/// says to an accepted rule, and the message names the header and the rule.
+///
+/// Kills: a credential, a cookie or a challenge handed to the plugin outside
+/// the JSON body, whose strings core records; a declared `x-scarab-connection`,
+/// with which a cloud could mark its own answer.
+#[test]
+fn a_response_header_names_an_error_and_never_carries_a_credential() {
+    let with = |names: &[&str]| {
+        let mut reg = registration();
+        rule(&mut reg).response_headers = names.iter().map(|n| n.to_string()).collect();
+        reg
+    };
+    let sixty_five = "x".repeat(65);
+    let authenticates = "sets a cookie, redirects or authenticates";
+    for (name, why) in [
+        ("X-Vendor-Error", "must be 1-64 of"),
+        ("x_vendor", "must be 1-64 of"),
+        ("", "must be 1-64 of"),
+        (&sixty_five, "must be 1-64 of"),
+        ("content-length", "describes one HTTP hop"),
+        ("connection", "describes one HTTP hop"),
+        ("x-scarab-connection", "is the broker's to set"),
+        ("set-cookie", authenticates),
+        ("www-authenticate", authenticates),
+        ("location", authenticates),
+        ("alt-svc", authenticates),
+        ("content-encoding", authenticates),
+        ("x-vendor-security-token", "holds the word `token`"),
+        ("x-vendor-secret", "holds the word `secret`"),
+        ("x-vendor-credentials", "holds the word `credential`"),
+        ("x-vendor-cookie", "holds the word `cookie`"),
+        ("x-vendor-password", "holds the word `password`"),
+        ("x-vendor-session-id", "holds the word `session`"),
+        ("x-auth", "holds the word `auth`"),
+        ("x-amzn-remapped-authorization", "holds the word `auth`"),
+        ("x-api-key", "holds the word `key`"),
+        ("x-jwt-assertion", "holds the word `jwt`"),
+        ("x-vendor-bearer", "holds the word `bearer`"),
+        ("x-vendor-signature", "holds the word `signature`"),
+    ] {
+        let refused = refusal(&with(&["x-vendor-errortype", name]));
+        assert!(
+            refused.contains(&format!("response header `{name}` ")) && refused.contains(why),
+            "{name}: {refused}"
+        );
+    }
+    let twice = refusal(&with(&["x-vendor-errortype", "x-vendor-errortype"]));
+    assert!(
+        twice.contains("`x-vendor-errortype` is declared twice"),
+        "{twice}"
+    );
+    let names: Vec<String> = (0..9).map(|n| format!("x-vendor-{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert!(refusal(&with(&names)).contains("at most 8 response headers"));
+
+    with(&names[..8])
+        .validate(&[passthrough("sessions")])
+        .unwrap();
+    with(&["x".repeat(64).as_str()])
+        .validate(&[passthrough("sessions")])
+        .unwrap();
+    // The headers clouds name an error in pass.
+    with(&[
+        "x-amzn-errortype",
+        "x-ms-error-code",
+        "x-vendor-error-message",
+        "x-request-id",
+    ])
+    .validate(&[passthrough("sessions")])
+    .unwrap();
+    let mut reg = with(&["x-vendor-errortype", "x-vendor-reason"]);
+    rule(&mut reg).error_type_header = Some("x-vendor-errortype".into());
+    reg.validate(&[passthrough("sessions")]).unwrap();
+    let line = reg.describe().join("\n");
+    assert!(
+        line.contains("; the Run page shows the error type in header x-vendor-errortype"),
+        "{line}"
+    );
+    rule(&mut reg).error_type_header = Some("x-vendor-other".into());
+    assert!(refusal(&reg)
+        .contains("error_type_header `x-vendor-other` is not one of its response_headers"));
+    let asks = with(&["x-vendor-errortype", "x-vendor-reason"]).describe();
+    let line = asks
+        .iter()
+        .find(|l| l.starts_with("exchange create_session: "))
+        .unwrap();
+    assert!(
+        line.ends_with("; returns header x-vendor-errortype; returns header x-vendor-reason"),
+        "{line}"
+    );
+}

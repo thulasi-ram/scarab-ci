@@ -101,8 +101,8 @@ pub(super) struct PackSession {
     /// complete multipart uploads at the SAME key: the last completer
     /// overwrites the pack while the other's `(offset, len)` member rows
     /// survive and range into the wrong bytes. A session-unique component
-    /// makes every body-pack key write-once. `commit.pack` deliberately stays
-    /// un-suffixed: it is a whole self-describing document, last-full-doc-wins.
+    /// makes every body-pack key write-once. The commit pack's key is unique
+    /// too, per POST (see [`write_commit_pack`]).
     session: String,
     next_seq: u32,
     pub(super) open: Option<PackWriter>,
@@ -440,11 +440,10 @@ pub(super) async fn pack_append(
 
 /// The commit pack's body (ADR-0067 part 8): the fence, the published root,
 /// the sibling list, and every sibling's index — written LAST, as one atomic
-/// PUT at `packs/<fence_key>/commit.pack`. It is both the receipt ("did this
-/// drain finish" = does this object exist) and the ledger's durable half
-/// ("what did this fence write durable" = the indexes in here) — properties
-/// of the object store, answerable by any replica, rebuildable by nothing
-/// but a GET.
+/// PUT at `packs/<fence_key>/commit-<uuid>.pack`. It is both the receipt and
+/// the ledger's durable half ("what did this fence write durable" = the
+/// indexes in here). The fence's `kind = 'commit'` row names the one that
+/// counts; an object without a row belongs to a POST that recorded nothing.
 #[derive(Serialize)]
 struct CommitPackDoc<'a> {
     version: u32,
@@ -466,57 +465,74 @@ struct CommitPackEntry {
     members: Vec<PackMember>,
 }
 
-/// Seal this fence's packs and write its commit pack, in the only safe order:
-/// body packs complete (atomic, each), then the commit pack (one PUT, atomic,
-/// LAST — reachability begins here, ADR-0067 parts 4 and 8). Returns this
-/// session's sealed body packs and the commit pack's `(key, bytes)` for the
-/// index transaction that follows; `(empty, None)` when NOTHING durable exists
-/// for the fence anywhere (a cache-only-everything drain, or a client that
-/// never labelled).
+/// Seal the pack this replica's session has open for `fence`, and return every
+/// body pack the session sealed: the first half of a drain's bytes, before the
+/// durable-presence gate and [`write_commit_pack`].
 ///
-/// The commit pack's sibling list is built from **the fence's staged index
-/// rows ∪ this session's seals** (git-bug afb13c2) — the union across
-/// replicas: a scattered drain seals packs on several replicas, each staging
-/// its rows at seal time, and the one replica that receives the POST must
-/// write a receipt naming all of them. Rows, deliberately NOT a bucket
-/// prefix list: the prefix also holds sealed-but-abandoned orphans whose
-/// members were re-PUT into later packs, and the receipt must not claim
-/// those (bucket listing stays additive part-11 rebuild material only).
-///
-/// `root`/`published_root` are the receipt's coordinates: the drain's record
-/// roots on the drain path.
+/// Empty when this replica has no session for the fence, which does not mean
+/// nothing is durable: another replica (or this one before a restart) may have
+/// staged rows already.
 ///
 /// On failure the session survives with what it managed to seal, minus the
 /// members of any pack that failed mid-flight (see [`PackSession::seal_open`])
 /// — the re-driven drain re-PUTs those and this seals again, idempotently.
-pub(super) async fn seal_fence_packs(
+pub(super) async fn seal_fence_bodies(
     state: &WorkspaceState,
     fence: &Fence,
-    root: &str,
-    published_root: &str,
-) -> Result<(Vec<FinishedPack>, Option<(String, u64)>), WsError> {
+) -> Result<Vec<FinishedPack>, WsError> {
     let key = fence_key(fence);
     let session = {
         let map = state.packs.lock().unwrap_or_else(PoisonError::into_inner);
         map.get(&key).cloned()
     };
-    let sealed = match session {
-        Some(session) => {
-            let mut session = session.lock().await;
-            session.seal_open().await.map_err(|e| {
-                WsError::Backend(format!("sealing the open pack for fence {key} failed: {e}"))
-            })?;
-            session.sealed.clone()
-        }
-        // No session here does not mean nothing durable: another replica (or
-        // this one before a restart) may have staged rows already.
-        None => Vec::new(),
+    let Some(session) = session else {
+        return Ok(Vec::new());
     };
+    let mut session = session.lock().await;
+    session.seal_open().await.map_err(|e| {
+        WsError::Backend(format!("sealing the open pack for fence {key} failed: {e}"))
+    })?;
+    Ok(session.sealed.clone())
+}
 
+/// Write one POST's commit pack: one atomic PUT, after every body pack is
+/// complete and before the index transaction that names it (ADR-0067 parts 4
+/// and 8). Returns its `(key, bytes)` for that transaction, or `None` when
+/// NOTHING durable exists for the fence anywhere (a cache-only-everything
+/// drain, or a client that never labelled).
+///
+/// **The key is new for each POST** (git-bug 79c7855). Two POSTs of one fence
+/// can run at once, and only the record transaction decides which one counts,
+/// after both have written. At a shared key the loser, or a late write,
+/// replaced the winner's receipt. Here each writes its own object, the
+/// winner's row names the winner's, and a loser that knows it lost deletes its
+/// own ([`discard_commit_pack`]). The unique part is random, not a hash of the
+/// document: two POSTs with equal documents would share the object, and the
+/// loser's delete would take the winner's.
+///
+/// The sibling list is built from **the fence's staged index rows ∪ this
+/// session's seals** (git-bug afb13c2) — the union across replicas: a
+/// scattered drain seals packs on several replicas, each staging its rows at
+/// seal time, and the one replica that receives the POST must write a receipt
+/// naming all of them. Rows, deliberately NOT a bucket prefix list: the prefix
+/// also holds sealed-but-abandoned orphans whose members were re-PUT into
+/// later packs, and the receipt must not claim those (bucket listing stays
+/// additive part-11 rebuild material only).
+///
+/// `root`/`published_root` are the receipt's coordinates: the drain's record
+/// roots.
+pub(super) async fn write_commit_pack(
+    state: &WorkspaceState,
+    fence: &Fence,
+    root: &str,
+    published_root: &str,
+    sealed: &[FinishedPack],
+) -> Result<Option<(String, u64)>, WsError> {
+    let key = fence_key(fence);
     // The union, keyed by pack key: staged rows first, then this session's
     // seals — the backstop for a seal whose row staging failed.
     let mut packs: BTreeMap<String, CommitPackEntry> = staged_body_packs(&state.db, &key).await?;
-    for p in &sealed {
+    for p in sealed {
         packs
             .entry(p.key.clone())
             .or_insert_with(|| CommitPackEntry {
@@ -526,7 +542,7 @@ pub(super) async fn seal_fence_packs(
             });
     }
     if packs.is_empty() {
-        return Ok((sealed, None));
+        return Ok(None);
     }
 
     let doc = CommitPackDoc {
@@ -541,12 +557,25 @@ pub(super) async fn seal_fence_packs(
     };
     let bytes = serde_json::to_vec(&doc)
         .map_err(|e| WsError::Backend(format!("serialising the commit pack: {e}")))?;
-    let commit_key = format!("packs/{key}/commit.pack");
+    let commit_key = format!("packs/{key}/commit-{}.pack", uuid::Uuid::new_v4().simple());
     let commit_bytes = bytes.len() as u64;
     state.cold.put(&commit_key, bytes).await.map_err(|e| {
         WsError::Backend(format!("writing the commit pack {commit_key} failed: {e}"))
     })?;
-    Ok((sealed, Some((commit_key, commit_bytes))))
+    Ok(Some((commit_key, commit_bytes)))
+}
+
+/// Delete the commit pack of a POST whose transaction was rolled back, so no
+/// row names it. Best effort: one that stays is removed by the orphan scan
+/// once the fence is quiet, or expired if it has a success record. Call it
+/// only after the rollback: the fence's commit lock must not be held across
+/// object store I/O. Never call it when COMMIT returned an error: the
+/// transaction may have committed, and its row then names this object.
+pub(super) async fn discard_commit_pack(state: &WorkspaceState, commit: &Option<(String, u64)>) {
+    let Some((key, _)) = commit else { return };
+    if let Err(e) = state.cold.delete(key).await {
+        tracing::warn!(pack_key = %key, error = %e, "deleting an unrecorded commit pack failed");
+    }
 }
 
 /// The commit pack's format version. Distinct constant from
@@ -555,7 +584,7 @@ const PACK_RECORD_VERSION: u32 = 1;
 
 /// Every body pack the index holds for one fence — staged or committed, any
 /// replica — grouped back into commit-pack entries. The read behind
-/// [`seal_fence_packs`]'s union; a query failure is the usual retryable 500
+/// [`write_commit_pack`]'s union; a query failure is the usual retryable 500
 /// ([`pack_rows_error`]), never an empty answer (an empty answer would write
 /// a receipt that disowns sealed bytes).
 async fn staged_body_packs(
@@ -751,7 +780,10 @@ async fn insert_one_body_pack(
 /// fence — inserted here, or staged earlier at seal time, on this replica or
 /// another — turns `committed = TRUE` inside the same transaction, atomically
 /// with the record that makes the drain real. Until this runs, staged rows
-/// are visible only to their own fence (see [`durable_present_of`]).
+/// are visible only to their own fence (see [`durable_present_of`]). The flip
+/// also stamps `dedup_scope`, which says whose drains may stand on the packs
+/// once they are committed: those of the Run's Org, or of the Run itself
+/// while it has none (git-bug 0543d7c).
 ///
 /// Takes the fence's commit lock first ([`lock_fence_commit`]), so a pack
 /// staged concurrently is either flipped here or refused by its staging
@@ -759,6 +791,7 @@ async fn insert_one_body_pack(
 pub(super) async fn insert_pack_rows(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     fence_key: &str,
+    run: &str,
     sealed: &[FinishedPack],
     commit: &Option<(String, u64)>,
 ) -> Result<(), WsError> {
@@ -785,11 +818,16 @@ pub(super) async fn insert_pack_rows(
         .await
         .map_err(|e| pack_rows_error("insert commit pack row", e))?;
     }
-    sqlx::query("UPDATE depot_packs SET committed = TRUE WHERE fence_key = $1 AND NOT committed")
-        .bind(fence_key)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| pack_rows_error("commit the fence's pack rows", e))?;
+    sqlx::query(
+        "UPDATE depot_packs SET committed = TRUE, dedup_scope = COALESCE( \
+             (SELECT 'org:' || r.tenant_org FROM runs r WHERE r.id = $2), 'run:' || $2::text) \
+         WHERE fence_key = $1 AND NOT committed",
+    )
+    .bind(fence_key)
+    .bind(run)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| pack_rows_error("commit the fence's pack rows", e))?;
     Ok(())
 }
 

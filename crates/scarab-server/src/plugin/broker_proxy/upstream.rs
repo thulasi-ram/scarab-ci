@@ -2,9 +2,11 @@
 //! the upstream URL built from the binding and the matched path, and the
 //! header allowlists both ways.
 
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 
-use axum::http::header::{self, HeaderMap};
+use axum::http::header::{self, HeaderMap, HeaderName};
 use axum::http::StatusCode;
 
 use scarab_plugin::PluginConnection;
@@ -21,21 +23,71 @@ use crate::plugin::broker_proxy::{
 /// — with a CA — that CA as the ONLY trust anchor. There is no skip-verify.
 /// Also what the admin API uses to check a CA before binding it.
 pub(crate) fn upstream_client(ca_pem: Option<&str>) -> Result<reqwest::Client, String> {
-    upstream_client_with(ca_pem, false)
+    upstream_client_with(
+        ca_pem,
+        LoopbackUpstreams::default(),
+        UpstreamHttp::Negotiated,
+    )
+}
+
+/// Which upstreams on loopback the broker connects to: none, but in a test
+/// whose fake upstream listens there. A host name can stand for a port of
+/// 127.0.0.1 and for no other address, and only while loopback is allowed
+/// at all.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LoopbackUpstreams {
+    allowed: bool,
+    ports: Arc<BTreeMap<String, u16>>,
+}
+
+impl LoopbackUpstreams {
+    pub(crate) fn new(allowed: bool, ports: BTreeMap<String, u16>) -> Self {
+        Self {
+            allowed,
+            ports: Arc::new(ports),
+        }
+    }
+
+    /// May the broker connect to `ip` ([`upstream_address_allowed`])?
+    pub(super) fn admits(&self, ip: IpAddr) -> bool {
+        upstream_address_allowed(ip, self.allowed)
+    }
+
+    /// Where the test's upstream for `host` listens. `None` whenever
+    /// loopback is not allowed.
+    fn stand_in(&self, host: &str) -> Option<SocketAddr> {
+        let port = self.ports.get(host).filter(|_| self.allowed)?;
+        Some(SocketAddr::from((Ipv4Addr::LOCALHOST, *port)))
+    }
+}
+
+/// Which HTTP versions an upstream client speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UpstreamHttp {
+    /// What TLS negotiates: the read proxy's.
+    Negotiated,
+    /// HTTP/1.1 only: a step credential exchange's. The plugin signs the
+    /// request, its `host` header included, and HTTP/2 sends no such header
+    /// (the host travels as `:authority`).
+    Http1Only,
 }
 
 /// [`upstream_client`], resolving through [`UpstreamResolver`]: it connects
 /// only to the addresses it resolved, and never to a link-local address
-/// (or to loopback, unless `loopback_allowed`).
+/// (or to loopback, unless `loopback` allows it).
 pub(super) fn upstream_client_with(
     ca_pem: Option<&str>,
-    loopback_allowed: bool,
+    loopback: LoopbackUpstreams,
+    http: UpstreamHttp,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
-        .dns_resolver(UpstreamResolver { loopback_allowed });
+        .dns_resolver(UpstreamResolver { loopback });
+    if http == UpstreamHttp::Http1Only {
+        builder = builder.http1_only();
+    }
     if let Some(pem) = ca_pem {
         let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
             .map_err(|e| format!("the CA is not PEM certificates: {e}"))?;
@@ -62,7 +114,7 @@ const AWS_METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0
 /// NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, the IPv4 address in
 /// the last 32 bits) is judged as that IPv4 address; the deprecated
 /// IPv4-compatible `::/96` is refused outright.
-pub(super) fn upstream_address_allowed(ip: IpAddr, loopback_allowed: bool) -> bool {
+fn upstream_address_allowed(ip: IpAddr, loopback_allowed: bool) -> bool {
     let ip = match ip {
         IpAddr::V6(v6) => {
             let s = v6.segments();
@@ -118,19 +170,22 @@ impl std::error::Error for DeniedDestination {}
 /// connector only the addresses [`upstream_address_allowed`] accepts, so
 /// the address checked is the address connected to: no second lookup a
 /// DNS answer could change in between.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct UpstreamResolver {
-    loopback_allowed: bool,
+    loopback: LoopbackUpstreams,
 }
 
 impl reqwest::dns::Resolve for UpstreamResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let loopback_allowed = self.loopback_allowed;
+        if let Some(addr) = self.loopback.stand_in(name.as_str()) {
+            return Box::pin(async move { Ok(Box::new(std::iter::once(addr)) as _) });
+        }
+        let loopback = self.loopback.clone();
         let host = name.as_str().to_string();
         Box::pin(async move {
             let kept: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await?
-                .filter(|a| upstream_address_allowed(a.ip(), loopback_allowed))
+                .filter(|a| loopback.admits(a.ip()))
                 .collect();
             if kept.is_empty() {
                 return Err(Box::new(DeniedDestination(host)) as _);
@@ -259,6 +314,50 @@ pub(super) fn forwardable_response_headers(headers: &HeaderMap, credential: &[u8
     out
 }
 
+/// The longest value of a declared response header that travels back, in
+/// bytes.
+const MAX_DECLARED_HEADER_BYTES: usize = 256;
+
+/// Add to `out` the upstream's `declared` headers, the ones the matched
+/// exchange rule asks for, that [`forwardable_response_headers`] did not
+/// pass: the first value of each, when it is 1 to
+/// [`MAX_DECLARED_HEADER_BYTES`] bytes of printable ASCII and no
+/// `Connection` header lists its name.
+///
+/// A value is not recorded as a string the exchange carried: a document
+/// that holds one of 16 bytes or more is refused, so a header is never a
+/// source of a credential.
+pub(super) fn declared_response_headers(
+    headers: &HeaderMap,
+    declared: &[String],
+    out: &mut HeaderMap,
+) {
+    let listed = connection_listed(headers);
+    for name in declared {
+        let Some((name, value)) = HeaderName::from_bytes(name.as_bytes())
+            .ok()
+            .and_then(|n| headers.get(&n).map(|v| (n, v)))
+        else {
+            continue;
+        };
+        if out.contains_key(&name) {
+            continue;
+        }
+        let bytes = value.as_bytes();
+        let plain = (1..=MAX_DECLARED_HEADER_BYTES).contains(&bytes.len())
+            && bytes.iter().all(|b| (0x20..=0x7e).contains(b));
+        if !plain || listed.iter().any(|l| l == name.as_str()) {
+            tracing::debug!(
+                header = name.as_str(),
+                "broker: a declared response header was not passed back: it is hop-by-hop, \
+                 empty, too long or not printable ASCII"
+            );
+            continue;
+        }
+        out.insert(name, value.clone());
+    }
+}
+
 pub(super) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
@@ -305,7 +404,6 @@ mod tests {
     use crate::plugin::caller::BROKER_PREFIX;
 
     use super::*;
-    use axum::http::header::HeaderName;
     use scarab_plugin::PluginConnectionAuthScheme;
 
     /// git-bug 4711823 (4): which addresses the broker connects to.
@@ -347,6 +445,40 @@ mod tests {
             "169.254.169.254".parse().unwrap(),
             true
         ));
+    }
+
+    /// A test's stand-in ports cannot open loopback on a server: they are
+    /// read only while loopback is allowed, a new [`AppState`] has neither,
+    /// and a stand-in is a port of 127.0.0.1. `localhost` resolves without a
+    /// DNS server, to loopback alone.
+    ///
+    /// Kills: a resolver that reads the ports first.
+    ///
+    /// [`AppState`]: crate::AppState
+    #[tokio::test]
+    async fn stand_in_ports_do_nothing_unless_loopback_is_allowed() {
+        use reqwest::dns::Resolve;
+        let ports = BTreeMap::from([("localhost".to_string(), 4443)]);
+        let resolve = |allowed| {
+            let loopback = LoopbackUpstreams::new(allowed, ports.clone());
+            UpstreamResolver { loopback }.resolve("localhost".parse().unwrap())
+        };
+        let Err(refused) = resolve(false).await else {
+            panic!("loopback was resolved on a server that does not allow it");
+        };
+        assert!(refused.is::<DeniedDestination>(), "{refused}");
+        let allowed: Vec<SocketAddr> = resolve(true).await.unwrap().collect();
+        assert_eq!(allowed, ["127.0.0.1:4443".parse().unwrap()]);
+
+        let db = Arc::new(scarab_testkit::InMemoryDb::new());
+        let objects = Arc::new(scarab_testkit::InMemoryObjectStore::new());
+        let state = crate::AppState::new(
+            db.clone(),
+            Arc::new(scarab_testkit::FakeClock::new(0)),
+            Arc::new(crate::LogService::new(objects, db)),
+        );
+        assert!(!state.broker_upstream_loopback_allowed);
+        assert!(state.broker_upstream_loopback_ports.is_empty());
     }
 
     fn bound(base_url: &str) -> PluginConnection {

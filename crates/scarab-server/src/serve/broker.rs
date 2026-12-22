@@ -106,7 +106,10 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
                 state.secrets.clone(),
                 state.step_credential_exchanges.clone(),
                 state.broker_journal_queue,
-                state.broker_upstream_loopback_allowed,
+                broker_proxy::LoopbackUpstreams::new(
+                    state.broker_upstream_loopback_allowed,
+                    state.broker_upstream_loopback_ports.clone(),
+                ),
                 state.broker_recheck_interval,
             );
             drain = journal;

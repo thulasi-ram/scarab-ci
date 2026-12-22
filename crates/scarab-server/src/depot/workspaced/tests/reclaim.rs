@@ -301,8 +301,8 @@ async fn cold_has(h: &DepotHarness, key: &str) -> bool {
 ///
 /// - old + rowless             → kept on the FIRST look (first-seen-rowless
 ///   map), deleted on the SECOND
-/// - old + rowless commit.pack → same lifecycle (a succeeded drain always
-///   has a `kind='commit'` row, so rowless-old = pre-record crash)
+/// - old + a commit pack without a row → same lifecycle (a succeeded drain
+///   always has a `kind='commit'` row, so rowless-old = pre-record crash)
 /// - young + rowless           → kept, both looks
 /// - old + ROWED               → kept forever (the stop line: any row,
 ///   committed or staged, makes bytes untouchable here)
@@ -321,7 +321,10 @@ async fn the_byte_scan_deletes_old_rowless_objects_only_on_the_second_look() {
     let db = &h.state.db;
 
     let orphan = format!("packs/{}/dead-000001.pack", "1".repeat(64));
-    let orphan_commit = format!("packs/{}/commit.pack", "2".repeat(64));
+    let orphan_commit = format!(
+        "packs/{}/commit-00000000000040008000000000000002.pack",
+        "2".repeat(64)
+    );
     let young = format!("packs/{}/young-000001.pack", "3".repeat(64));
     let rowed = format!("packs/{}/rowed-000001.pack", "4".repeat(64));
     plant_pack_object(&h, &orphan, true).await;
@@ -372,7 +375,7 @@ async fn the_byte_scan_deletes_old_rowless_objects_only_on_the_second_look() {
     assert!(!cold_has(&h, &orphan).await, "the orphan body pack is gone");
     assert!(
         !cold_has(&h, &orphan_commit).await,
-        "the orphan commit.pack is gone"
+        "the commit pack without a row is gone"
     );
     assert!(cold_has(&h, &young).await, "young rowless bytes stay");
     assert!(

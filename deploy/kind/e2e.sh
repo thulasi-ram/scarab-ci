@@ -28,6 +28,15 @@
 #      kills the server every case talks to, and restarts the kubelet and
 #      containerd on the node
 #
+# Around them, the depot-authz gate (crates/scarab-e2e/tests/depot_authz.rs):
+# no Step may read a blob its workspace token does not cover, which the
+# Depot counts in both modes of `workspace.blobAuthz` and refuses in
+# `enforce`. It reads the Depot's counters before pass 1, after pass 7 and
+# after pass 8, and then makes one such read itself, which must be counted.
+# A failure names the Run, the Step and the blob. It runs when there is no
+# filter or the filter is part of its name: `just test e2e depot-authz` runs
+# it alone, over its own Run.
+#
 # All passes run; the exit code is non-zero when any failed. Zero
 # auto-retries: a red run is a real bug, not flake to mask. The release stays
 # in e2e mode afterwards (`just stack up` switches back); the tunnel is
@@ -78,6 +87,8 @@ EOF
 # Only this recipe asks up.sh for the public Forgejo tunnel.
 SCARAB_E2E_TUNNEL=1 SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
 scarab_addr
+# Before the port-forwards below, which a restart would break.
+fresh_depot_counts
 
 cargo build -p scarab-cli
 target="$(cargo_target_dir)"
@@ -204,7 +215,23 @@ pass() { # $1 name, rest: cargo nextest run args
   echo "==> pass: $name"
   cargo nextest run --no-fail-fast --no-tests=pass "$@" ${filter:+"$filter"} || { rc=$?; echo "==> pass FAILED: $name"; }
 }
-pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_tunnel))'
+# One test of the depot-authz gate, by its exact name. --no-tests=fail: a gate
+# test that was renamed must not vanish.
+case depot-authz in
+  *"$filter"*) depot_authz=1 ;;
+  *) depot_authz=0
+     echo "==> pass: depot-authz skipped (the filter '$filter' is not part of its name)" ;;
+esac
+export SCARAB_E2E_DEPOT_AUTHZ="$here/.state/e2e-depot-authz.json"
+rm -f "$SCARAB_E2E_DEPOT_AUTHZ"
+gate() { # $1 the test's name
+  [ "$depot_authz" = 1 ] || return 0
+  echo "==> pass: depot-authz ($1)"
+  cargo nextest run --no-capture --no-tests=fail -p scarab-e2e --test depot_authz \
+    --run-ignored all -E "test(=$1)" || { rc=$?; echo "==> pass FAILED: depot-authz ($1)"; }
+}
+gate the_counters_before_the_suite
+pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(depot_authz) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_tunnel))'
 # --test-threads 1: the cases are one person, who may hold one file slot on
 # the server at a time (the upload endpoint's per-person limit).
 pass file-inputs -p scarab-e2e --test file_inputs --test-threads 1
@@ -222,5 +249,7 @@ case plugin-argocd in
       || { rc=$?; echo "==> pass FAILED: plugin-argocd"; } ;;
   *) echo "==> pass: plugin-argocd skipped (the filter '$filter' is not part of its name)" ;;
 esac
+gate no_read_fell_outside_its_token
 pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1
+gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted
 exit "$rc"

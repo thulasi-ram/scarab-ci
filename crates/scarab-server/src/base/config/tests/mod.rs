@@ -392,12 +392,11 @@ fn wsfetch_helper_resources_are_unset_in_config_by_default() {
     );
 }
 
-/// The blob-authz rollout knob (ticket 52ef3aa): unset defaults to `log`
-/// (compute-but-never-refuse, the safe rollout mode), each spelled mode
-/// parses, and garbage refuses the boot — a typo must not silently run a
-/// LESS enforcing mode than the operator asked for.
+/// The blob-authz mode (ticket 52ef3aa): unset or blank is `enforce`, a mode
+/// the operator spelled is kept, and garbage refuses the boot — a typo must
+/// not run a mode the operator did not name.
 #[test]
-fn blob_authz_defaults_to_log_and_garbage_refuses() {
+fn blob_authz_defaults_to_enforce_and_garbage_refuses() {
     let ws = |extra: &'static [(&'static str, &'static str)]| {
         let mut base = vec![("SCARAB_WORKSPACE_TOKEN_SECRET", "s3cret")];
         base.extend_from_slice(extra);
@@ -409,8 +408,16 @@ fn blob_authz_defaults_to_log_and_garbage_refuses() {
     };
     assert_eq!(
         ws(&[]).blob_authz,
-        BlobAuthzMode::Log,
-        "the rollout default"
+        BlobAuthzMode::Enforce,
+        "the shipped default"
+    );
+    assert_eq!(
+        ws(&[("SCARAB_DEPOT_BLOB_AUTHZ", " ")]).blob_authz,
+        BlobAuthzMode::Enforce
+    );
+    assert_eq!(
+        ws(&[("SCARAB_DEPOT_BLOB_AUTHZ", "log")]).blob_authz,
+        BlobAuthzMode::Log
     );
     assert_eq!(
         ws(&[("SCARAB_DEPOT_BLOB_AUTHZ", "off")]).blob_authz,

@@ -325,6 +325,14 @@ run on the host. `test-env.sh` gives them what the host cannot reach directly:
 namespace (`crictl inspect` gives the container's PID on the node), so the
 kubelet restarts the container in the same Pod.
 
+Around the passes, the `depot-authz` gate reads the Depot's count of blob reads
+outside the reading Step's token (`crates/scarab-e2e/tests/depot_authz.rs`). It
+fails and names the Run, the Step and the blob when the suite added one, and
+then makes one such read itself, which the Depot must count. A filter skips the
+gate, except one that is part of its name (`just test e2e depot-authz` runs it
+alone); `just test chaos` makes the same check after each scenario, over every
+Depot Pod.
+
 ## `just test chaos`
 
 `just test chaos` (`chaos.sh`) runs ADR-0077's fault scenarios on this release,

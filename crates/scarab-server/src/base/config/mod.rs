@@ -31,7 +31,7 @@
 //! | `SCARAB_WORKSPACE_DATA_DIR` | env | the workspace service's **warm tier** directory (its persistent volume); default `./.scarab/workspace-cas`. Only read under `--role workspace` |
 //! | `SCARAB_WORKSPACE_WARM_BUDGET_BYTES` | env | warm-tier space bound (git-bug cba7165): over it the Depot's LRU sweep evicts. Unset = 90% of the warm volume's `statvfs` capacity — right on a dedicated PVC, **effectively unbounded on a shared disk** (a dev machine), which is why `deploy/kind/values.yaml` sets one explicitly. Only meaningful under `--role workspace` |
 //! | `SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT` | env | the share of the warm filesystem's inodes the Depot's sweep keeps free (git-bug 6daae1d), 0-99: under it the sweep evicts even with bytes under budget. Unset = 10; `0` = no inode floor; a filesystem with no inode table (`f_files == 0`) has none either. Only meaningful under `--role workspace` |
-//! | `SCARAB_DEPOT_BLOB_AUTHZ` | env | blob-read authorization mode on the Depot (ticket 52ef3aa): `off` (authenticated-only, the pre-ticket behavior), `log` (compute the roots-closure allowlist, count and sample-log would-denies, never refuse), `enforce` (403 outside the token's roots closure). Default `log` for one release; flip to `enforce` after `scarab_depot_blob_authz_would_deny_total` stays zero over a representative window. Only meaningful under `--role workspace` |
+//! | `SCARAB_DEPOT_BLOB_AUTHZ` | env | blob-read authorization mode on the Depot (ticket 52ef3aa): `enforce` (403 outside the token's roots closure; the default), `log` (the same check, but count and sample-log such a read and serve it), `off` (any valid token reads any blob, no check). Only meaningful under `--role workspace` |
 //! | `SCARAB_WORKSPACE_REPLICAS` | env | the Depot StatefulSet's replica count (git-bug 12e2f6b); default 1. Above 1, with the template below, the executor gives each Step Pod its Cache's home replica |
 //! | `SCARAB_WORKSPACE_HOME_URL_TEMPLATE` | env | one Depot replica's URL with `{ordinal}` for its StatefulSet ordinal, e.g. `http://scarab-workspace-{ordinal}.scarab.svc` (git-bug 12e2f6b). Cache saves and restores go to the replica chosen from the cache key; everything else keeps `SCARAB_WORKSPACE_URL`. Unset = caches use `SCARAB_WORKSPACE_URL` |
 //! | `SCARAB_WSFETCH_IMAGE` | env | the workspace **helper** image every workspace Step Pod carries (ADR-0061): the fetch init container (s3-feed) AND the egress hold/drain sidecar (`scarab-wsfetch hold` / the in-Pod `drain` the control plane execs); default `ghcr.io/thulasi-ram/scarab-wsfetch:edge`. ADR-0062 stage 2 replaces only the **eager-fetch** role; the egress role survives it — the old "dies with the node driver" note (git-bug 0628369) applied to the fetch role alone and is closed as superseded |
@@ -861,13 +861,13 @@ impl Config {
                     |raw| ConfigError::InvalidWsfetchResource("SCARAB_WSFETCH_MEMORY_MIB", raw),
                 )?,
                 // Blob-read authorization (ticket 52ef3aa). Unset/blank = the
-                // rollout default (`log`); garbage refuses the boot rather
-                // than silently running a *less* enforcing mode than asked.
+                // shipped default (`enforce`); garbage refuses the boot, so a
+                // typo never picks a mode the operator did not name.
                 blob_authz: match env("SCARAB_DEPOT_BLOB_AUTHZ")
                     .map(|v| v.trim().to_string())
                     .filter(|v| !v.is_empty())
                 {
-                    None => BlobAuthzMode::Log,
+                    None => BlobAuthzMode::default(),
                     Some(raw) => {
                         BlobAuthzMode::parse(&raw).ok_or(ConfigError::InvalidBlobAuthzMode(raw))?
                     }

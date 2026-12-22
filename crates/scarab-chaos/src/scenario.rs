@@ -102,7 +102,7 @@ pub enum Kind {
     /// so it reads the step's log and appends it) while the step prints
     /// numbered lines and a secret value. The peer, or the restarted
     /// container, takes the lease over and goes on storing the log. See
-    /// `crate::logs`.
+    /// `crate::probes::logs`.
     KillTailer,
     /// Rank 4: SIGSTOP the scheduler leader while a producer runs, keep it
     /// stopped until a peer takes the lease over (past the 30 s TTL), then
@@ -338,15 +338,15 @@ pub struct Scenario {
     /// When every Run was terminal, or the bound ran out.
     pub quiesced_at_ms: Option<i64>,
     pub notes: Vec<String>,
-    /// The Cache probe (`crate::cache`, invariant C1): its Runs are not in
+    /// The Cache probe (`crate::probes::cache`, invariant C1): its Runs are not in
     /// `runs`. `None` in a file written before it existed; a replay of such a
     /// file runs no probe.
     #[serde(default)]
-    pub cache: Option<crate::cache::CacheProbe>,
+    pub cache: Option<crate::probes::cache::CacheProbe>,
     /// `kill-tailer`'s log workload: the step's line count and the planted
-    /// secret (`crate::logs`). `None` for every other scenario.
+    /// secret (`crate::probes::logs`). `None` for every other scenario.
     #[serde(default)]
-    pub logs: Option<crate::logs::LogProbe>,
+    pub logs: Option<crate::probes::logs::LogProbe>,
 }
 
 impl Scenario {
@@ -370,9 +370,9 @@ impl Scenario {
         depot_replicas: u32,
     ) -> Self {
         let quiesce_bound_secs = quiesce_bound_secs(&workload);
-        let cache = Some(crate::cache::CacheProbe::new(&workload.image));
-        let logs =
-            (kind == Kind::KillTailer).then(|| crate::logs::LogProbe::new(seed, &workload.image));
+        let cache = Some(crate::probes::cache::CacheProbe::new(&workload.image));
+        let logs = (kind == Kind::KillTailer)
+            .then(|| crate::probes::logs::LogProbe::new(seed, &workload.image));
         Self {
             format: FORMAT,
             kind,
@@ -406,9 +406,15 @@ impl Scenario {
         s.replay_of = Some(path.to_string());
         // The recorded pipeline, not this build's: the replay writes what the
         // original wrote.
-        s.cache = self.cache.as_ref().map(crate::cache::CacheProbe::replay);
+        s.cache = self
+            .cache
+            .as_ref()
+            .map(crate::probes::cache::CacheProbe::replay);
         // The recorded log pipeline and secret, nothing observed.
-        s.logs = self.logs.as_ref().map(crate::logs::LogProbe::replay);
+        s.logs = self
+            .logs
+            .as_ref()
+            .map(crate::probes::logs::LogProbe::replay);
         s
     }
 
@@ -660,10 +666,13 @@ mod tests {
         use clap::ValueEnum as _;
         assert_eq!(Kind::from_str("kill-tailer", false), Ok(Kind::KillTailer));
         assert!(Kind::KillTailer.targets_servers() && Kind::KillTailer.window().is_none());
-        assert_eq!(Kind::KillTailer.target_step(), crate::logs::LOG_STEP);
+        assert_eq!(
+            Kind::KillTailer.target_step(),
+            crate::probes::logs::LOG_STEP
+        );
         let s = Scenario::new(Kind::KillTailer, 5, Workload::default(), 2, 2);
         let logs = s.logs.clone().expect("kill-tailer has a log workload");
-        assert_eq!(logs.secret, crate::logs::secret_for_seed(5));
+        assert_eq!(logs.secret, crate::probes::logs::secret_for_seed(5));
         assert!(
             Scenario::new(Kind::KillServer, 5, Workload::default(), 2, 2)
                 .logs

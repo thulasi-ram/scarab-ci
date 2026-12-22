@@ -439,6 +439,9 @@ pub struct InMemoryDb {
     /// The Postgres store writes it in the reach's transaction; with none
     /// set it is dropped.
     policy_log: Mutex<Option<Arc<dyn scarab_policy::store::PolicyStore>>>,
+    /// How often each Step's launch spec was read
+    /// ([`step_spec_reads`](Self::step_spec_reads)).
+    spec_reads: Mutex<HashMap<(RunId, StepId), usize>>,
 }
 
 /// Work a test runs at a chosen point inside a sequence of [`Db`] calls.
@@ -456,7 +459,18 @@ impl InMemoryDb {
             interleave: Mutex::new(None),
             clock: Mutex::new(None),
             policy_log: Mutex::new(None),
+            spec_reads: Mutex::default(),
         }
+    }
+
+    /// How many times `step_spec` was asked for this Step: a query each on
+    /// Postgres, for a caller that asks on every pass.
+    pub fn step_spec_reads(&self, run: &RunId, step: &StepId) -> usize {
+        let reads = self.spec_reads.lock().unwrap();
+        reads
+            .get(&(run.clone(), step.clone()))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Record the `gate.resolve` decisions a gate's condition is decided

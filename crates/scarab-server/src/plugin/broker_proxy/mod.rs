@@ -35,6 +35,10 @@
 //! else a Plugin sends — so a Plugin cannot aim the credential at a host of
 //! its choosing. That is the core property of brokered mode (ADR-0072 §6).
 //!
+//! A step credential exchange's binding may hold the manifest's host
+//! template instead of one host: the identity's setting fills one label in,
+//! never the Plugin ([`forward_exchange`]).
+//!
 //! The rest follows from the Plugin being an untrusted caller:
 //!
 //! - **headers are allowlisted both ways**: a Plugin cannot steer the
@@ -64,15 +68,17 @@
 //!   not when it happens to end — and a cut stream always ends in an error,
 //!   never a clean end the Plugin could take for the whole response.
 
+mod destination;
 mod exchange;
 mod journal;
 mod limits;
 mod stream;
 mod upstream;
 
+pub(crate) use destination::resolve_exchange_destination;
 pub(crate) use exchange::{exchange_route_path, forward_exchange, split_exchange_path};
 pub use journal::BrokerJournalDrain;
-pub(crate) use upstream::upstream_client;
+pub(crate) use upstream::{upstream_client, LoopbackUpstreams};
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -106,8 +112,8 @@ use crate::plugin::broker_proxy::limits::{BrokerPermits, ConnectionKey, Door, Id
 use crate::plugin::broker_proxy::stream::{body_stream, response_is_encoded, Pump};
 use crate::plugin::broker_proxy::upstream::{
     denied_destination, denied_destination_refusal, forwardable_request_headers,
-    forwardable_response_headers, has_body, split_broker_path, upstream_address_allowed,
-    upstream_client_with, upstream_url, BrokerTarget,
+    forwardable_response_headers, has_body, split_broker_path, upstream_client_with, upstream_url,
+    BrokerTarget, UpstreamHttp,
 };
 
 /// How often an open response stream re-reads the kill switch and its
@@ -221,6 +227,11 @@ pub const RESPONSE_HEADERS: [&str; 10] = [
 /// through (ADR 0097 §4, §6), so a plugin can key its caches on it. Set by
 /// the broker from the stored binding after the [`RESPONSE_HEADERS`]
 /// allowlist, which drops an upstream's own: an upstream cannot forge it.
+///
+/// Its presence says whose answer it is: present, the upstream's, whatever
+/// the status; absent, the broker's own refusal or error. An exchange rule
+/// cannot declare it as a response header
+/// ([`scarab_plugin::ExchangeRequestRule::response_headers`]).
 pub const CONNECTION_HEADER: &str = "x-scarab-connection";
 
 /// The short route's path, as `broker::router` registers it: the slot's
@@ -288,7 +299,8 @@ impl ProxyPermit {
 
 /// What the proxy route shares across requests: the registry on the
 /// broker's pool, the journal queue, the per-connection and
-/// per-installation permits and the upstream clients (one per distinct CA).
+/// per-installation permits and the upstream clients (one per distinct CA
+/// and [`UpstreamHttp`]).
 pub struct BrokerProxy {
     store: Arc<dyn PluginStore>,
     journal: Option<mpsc::Sender<BrokerJournalEntry>>,
@@ -302,8 +314,8 @@ pub struct BrokerProxy {
     /// the secret store each time; each is read again once it is
     /// [`CREDENTIAL_MAX_AGE`] old.
     credentials: Mutex<IdleCache<Arc<Vec<u8>>>>,
-    /// Whether upstream connections may go to loopback (tests only).
-    loopback_allowed: bool,
+    /// Which upstream connections may go to loopback (tests only).
+    loopback: LoopbackUpstreams,
     /// How often an open stream re-checks the kill switch and its binding
     /// ([`KILL_RECHECK_INTERVAL`] but in tests).
     recheck_interval: Duration,
@@ -322,7 +334,7 @@ impl BrokerProxy {
     /// its writer spawned on the current Tokio runtime, and the handle that
     /// writes the queued journal at shutdown. Without a runtime there is no
     /// writer (and no handle), and the proxy refuses every request (503): it
-    /// never forwards what it cannot journal. `loopback_allowed` lets
+    /// never forwards what it cannot journal. `loopback` lets
     /// upstream connections go to loopback, for a test's fake upstream;
     /// `recheck_interval` is how often an open stream re-checks.
     pub(crate) fn spawn_with_drain(
@@ -331,7 +343,7 @@ impl BrokerProxy {
         secrets: Option<Arc<dyn SecretProvider>>,
         exchanges: Option<Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>>,
         journal_queue: usize,
-        loopback_allowed: bool,
+        loopback: LoopbackUpstreams,
         recheck_interval: Duration,
     ) -> (Arc<Self>, Option<BrokerJournalDrain>) {
         let mut drain = None;
@@ -355,7 +367,7 @@ impl BrokerProxy {
             total: Arc::new(Semaphore::new(PROXY_CONCURRENCY_TOTAL)),
             clients: Mutex::new(IdleCache::new(CLIENT_IDLE)),
             credentials: Mutex::new(IdleCache::aged(CREDENTIAL_MAX_AGE)),
-            loopback_allowed,
+            loopback,
             recheck_interval,
             clock,
             secrets,
@@ -504,9 +516,10 @@ impl BrokerProxy {
         }
     }
 
-    /// The upstream client for a connection's CA (one per distinct CA).
-    fn client(&self, ca_pem: Option<&str>) -> Result<reqwest::Client, String> {
-        let key = ca_pem.map_or_else(
+    /// The upstream client for a connection's CA that speaks `http` (one per
+    /// distinct pair).
+    fn client(&self, ca_pem: Option<&str>, http: UpstreamHttp) -> Result<reqwest::Client, String> {
+        let ca = ca_pem.map_or_else(
             || "-".to_string(),
             |pem| {
                 Sha256::digest(pem.as_bytes())
@@ -515,6 +528,7 @@ impl BrokerProxy {
                     .collect()
             },
         );
+        let key = format!("{http:?}/{ca}");
         let now = Instant::now();
         let mut clients = self
             .clients
@@ -523,9 +537,34 @@ impl BrokerProxy {
         if let Some(client) = clients.get(&key, now) {
             return Ok(client);
         }
-        let client = upstream_client_with(ca_pem, self.loopback_allowed)?;
+        let client = upstream_client_with(ca_pem, self.loopback.clone(), http)?;
         clients.insert(key, client.clone(), now);
         Ok(client)
+    }
+
+    /// Refuse `url`, the destination bound in `slot`, when its host is an IP
+    /// address the broker does not connect to. An address never reaches the
+    /// client's resolver, which checks what a host name resolves to.
+    fn check_ip_destination(
+        &self,
+        installation_id: &str,
+        slot: &str,
+        url: &reqwest::Url,
+    ) -> Result<(), Refusal> {
+        let ip = url.host_str().and_then(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .ok()
+        });
+        match ip.filter(|ip| !self.loopback.admits(*ip)) {
+            None => Ok(()),
+            Some(ip) => {
+                tracing::warn!(installation = %installation_id, slot, %ip,
+                    "broker: the bound destination is an address the broker does not connect to");
+                Err(denied_destination_refusal(slot))
+            }
+        }
     }
 
     /// Is the stream still allowed to run: the installation enabled, and
@@ -983,29 +1022,19 @@ async fn send_upstream(
             format!("broker: {e}"),
         )
     })?;
-    // An IP literal never reaches the resolver: check it here.
-    if let Some(ip) = url.host_str().and_then(|h| {
-        h.trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<IpAddr>()
-            .ok()
-    }) {
-        if !upstream_address_allowed(ip, proxy.loopback_allowed) {
-            tracing::warn!(installation = %installation_id, slot = %slot.name, %ip,
-                "broker: the bound destination is an address the broker does not connect to");
-            return Err(denied_destination_refusal(&slot.name));
-        }
-    }
-    let client = proxy.client(connection.ca_pem.as_deref()).map_err(|e| {
-        Refusal::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "client",
-            format!(
-                "broker: upstream client for connection `{}`: {e}",
-                slot.name
-            ),
-        )
-    })?;
+    proxy.check_ip_destination(installation_id, &slot.name, &url)?;
+    let client = proxy
+        .client(connection.ca_pem.as_deref(), UpstreamHttp::Negotiated)
+        .map_err(|e| {
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "client",
+                format!(
+                    "broker: upstream client for connection `{}`: {e}",
+                    slot.name
+                ),
+            )
+        })?;
     headers.insert(header::AUTHORIZATION, bearer);
 
     match tokio::time::timeout(

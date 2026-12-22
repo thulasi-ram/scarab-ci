@@ -21,6 +21,11 @@
 #                      SCARAB_NAMESPACE, the chart's `<release ns>-steps` by
 #                      default); sets step_ns. Never guessed: a harness that
 #                      looks for step Pods in the wrong namespace finds none.
+#   fresh_depot_counts restart the Depot when it has already counted a read
+#                      outside its token's roots (the control of an earlier
+#                      `depot-authz` gate leaves one). The Depot logs only the
+#                      1st, 101st, ... of a process, so without this the gate
+#                      could count such a read and not say whose it was.
 # shellcheck shell=bash
 
 fwd_pids=""
@@ -81,6 +86,19 @@ forward_http() { # $1 Service name, $2 its port, $3 path, $4 seconds (default 60
 read_step_ns() {
   step_ns="$(kc get configmap "$release" -n "$ns" -o jsonpath='{.data.SCARAB_NAMESPACE}')"
   [ -n "$step_ns" ] || die "configmap $release in $ns has no SCARAB_NAMESPACE: the step namespace is unknown"
+}
+
+fresh_depot_counts() {
+  local pod n
+  for pod in $(kc get pods -n "$ns" -l "app.kubernetes.io/component=workspace,app.kubernetes.io/instance=$release" -o name); do
+    n="$(kc get --raw "/api/v1/namespaces/$ns/pods/${pod#pod/}:8080/proxy/metrics" \
+      | awk '/^scarab_depot_blob_authz_would_deny_total[{]/ { n += $2 } END { print n + 0 }')"
+    [ "$n" = 0 ] && continue
+    echo "==> ${pod#pod/} has already counted $n read(s) outside their token's roots; restarting the Depot"
+    kc rollout restart statefulset/"$release-workspace" -n "$ns" >/dev/null
+    kc rollout status statefulset/"$release-workspace" -n "$ns" --timeout=180s
+    return 0
+  done
 }
 
 stop_forwards() {

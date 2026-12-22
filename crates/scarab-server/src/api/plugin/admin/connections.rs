@@ -24,9 +24,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use scarab_plugin::{
     connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, validate_connection_name,
-    ConnectionSlot, ConnectionSuspension, PluginConnection, PluginConnectionAuthScheme,
-    PluginInstallation, PluginManifest, DEFAULT_CONNECTION, MAX_CONNECTION_BASE_URL_CHARS,
-    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
+    ConnectionSlot, ConnectionSuspension, ExchangeDeclaration, PluginConnection,
+    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, DEFAULT_CONNECTION,
+    MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
 };
 
 use crate::base::error::{ApiError, StrictJson};
@@ -97,6 +97,45 @@ fn check_passthrough_base_url(base_url: &str) -> Result<(), ApiError> {
         )));
     }
     Ok(())
+}
+
+/// The `base_url` a passthrough connection is stored with: `template`, the
+/// manifest's host template, when the request gives exactly that (a trailing
+/// `/` aside), else a fixed destination ([`check_passthrough_base_url`]). Any
+/// other URL whose host holds a brace is refused, so an admin cannot aim the
+/// plugin with a template it did not declare. The template is compared as
+/// typed, before a URL parser reads it.
+fn passthrough_base_url(raw: &str, template: Option<&str>) -> Result<String, ApiError> {
+    if let Some(template) = template {
+        if raw.trim().trim_end_matches('/') == template {
+            return Ok(template.to_string());
+        }
+    }
+    let base_url = normalize_connection_base_url(raw)?;
+    // After parsing: the parser decodes `%7B` in a host.
+    if base_url.contains(['{', '}']) {
+        return Err(ApiError::BadRequest(match template {
+            Some(template) => format!(
+                "base_url holds a placeholder but is not the host the plugin's manifest \
+                 declares; give `{template}` exactly, or a fixed `https://host[:port]`"
+            ),
+            None => "base_url holds a placeholder, and the plugin's manifest declares no host \
+                     with one; give a fixed `https://host[:port]`"
+                .into(),
+        }));
+    }
+    check_passthrough_base_url(&base_url)?;
+    Ok(base_url)
+}
+
+/// The host template `manifest` declares for its exchange, as a base URL,
+/// when `slot` is the exchange's connection.
+fn base_url_template(manifest: &PluginManifest, slot: &ConnectionSlot) -> Option<String> {
+    manifest
+        .step_credential()
+        .map(|r| &r.exchange)
+        .filter(|e| e.connection == slot.name)
+        .and_then(ExchangeDeclaration::base_url_template)
 }
 
 /// The credential as the broker will send it: a bearer token, so visible
@@ -224,7 +263,10 @@ async fn connection_views(
         .manifest
         .connections
         .iter()
-        .map(|slot| connection_dto(slot, &bound, &keys, &last_calls))
+        .map(|slot| {
+            let template = base_url_template(&installation.manifest, slot);
+            connection_dto(slot, template, &bound, &keys, &last_calls)
+        })
         .collect())
 }
 
@@ -343,10 +385,12 @@ async fn bind_connection(
             slot.name
         )));
     };
-    let base_url = normalize_connection_base_url(&body.base_url)?;
-    if auth_scheme == PluginConnectionAuthScheme::None {
-        check_passthrough_base_url(&base_url)?;
-    }
+    let base_url = if auth_scheme == PluginConnectionAuthScheme::None {
+        let template = base_url_template(&installation.manifest, &slot);
+        passthrough_base_url(&body.base_url, template.as_deref())?
+    } else {
+        normalize_connection_base_url(&body.base_url)?
+    };
     let ca_pem = check_connection_ca(body.ca_pem.as_deref(), &base_url)?;
 
     // Secret first, row second: a failure in between leaves an orphan

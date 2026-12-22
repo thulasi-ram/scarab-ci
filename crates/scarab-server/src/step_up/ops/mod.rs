@@ -25,8 +25,10 @@ mod describe;
 pub use catalog::*;
 pub use describe::{
     describe_generic, describe_library_install, describe_library_unyank, describe_secret_match,
-    escape_invisible, is_invisible, redact, url_lines, HIDDEN,
+    escape_invisible, redact, url_lines, HIDDEN,
 };
+
+pub use crate::base::text::is_invisible;
 
 use scarab_identity::Role;
 use serde::{Deserialize, Deserializer, Serialize};

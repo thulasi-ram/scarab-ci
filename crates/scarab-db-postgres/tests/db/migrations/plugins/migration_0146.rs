@@ -20,7 +20,10 @@ const REVERT: &str = include_str!("../../../../rollback/0146_revert.sql");
 const REVERT_JOURNAL_COLUMN: &str = include_str!("../../../../rollback/0147_revert.sql");
 const REVERT_JOURNAL_INDEX: &str = include_str!("../../../../rollback/0148_revert.sql");
 /// The migrations after 0146's own, newest first: their reverts run first.
-const REVERT_LATER: [&str; 3] = [
+const REVERT_LATER: [&str; 6] = [
+    include_str!("../../../../rollback/0155_revert.sql"),
+    include_str!("../../../../rollback/0154_revert.sql"),
+    include_str!("../../../../rollback/0153_revert.sql"),
     include_str!("../../../../rollback/0152_revert.sql"),
     include_str!("../../../../rollback/0151_revert.sql"),
     include_str!("../../../../rollback/0150_revert.sql"),
@@ -434,7 +437,11 @@ async fn the_0146_revert_refuses_before_the_0150_revert_and_changes_nothing() {
     .await
     .unwrap()
     .unwrap();
-    let [revert_0152, revert_0151, revert_0150] = REVERT_LATER;
+    let [revert_0155, revert_0154, revert_0153, revert_0152, revert_0151, revert_0150] =
+        REVERT_LATER;
+    sqlx::raw_sql(revert_0155).execute(&pool).await.unwrap();
+    sqlx::raw_sql(revert_0154).execute(&pool).await.unwrap();
+    sqlx::raw_sql(revert_0153).execute(&pool).await.unwrap();
     sqlx::raw_sql(revert_0152).execute(&pool).await.unwrap();
     sqlx::raw_sql(revert_0151).execute(&pool).await.unwrap();
 

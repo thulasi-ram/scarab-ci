@@ -16,7 +16,9 @@
 //! server resumes: every Running Attempt of a Running Step whose stored
 //! spec asks for identities and whose launch landed (it has a handle).
 //! Which identities the unit holds a token for is read from its value
-//! ledger by the launch decorator.
+//! ledger by the launch decorator. A stored spec never changes, so an Attempt
+//! whose spec asks for no identity is remembered while it runs and its spec is
+//! read once per replica, not on every pass.
 //!
 //! # The first refresh
 //!
@@ -56,9 +58,10 @@
 //! ends, so one that took long is not due again at once. The
 //! first failure of a run of them is recorded on the Run's event log with
 //! the time the tokens the Step holds expire, as a `Raw` entry with a
-//! `note` (the activity log shows it as a warning on the Step); the error
-//! itself is only logged, as a store's error may say more than a Run's
-//! viewers may read.
+//! `note` (the activity log shows it as a warning on the Step), and with what
+//! the broker saw of the cloud's answer when a plugin's exchange gave no
+//! credential; the error itself is only logged, as a store's error may say
+//! more than a Run's viewers may read.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -144,8 +147,8 @@ struct Known {
     /// The refreshes since the last one that wrote have all failed, and the
     /// first is recorded.
     failing: bool,
-    /// Nothing more is refreshed for this Attempt: its identities are all
-    /// withheld, or its Secret is gone.
+    /// Nothing more is refreshed for this Attempt: its spec asks for no
+    /// identity, its identities are all withheld, or its Secret is gone.
     stopped: bool,
 }
 
@@ -199,18 +202,34 @@ impl IdentityRefresher {
             else {
                 continue;
             };
-            let Some(spec) = self.db.step_spec(&step.run, &step.step).await? else {
-                continue;
-            };
-            if spec.identities.is_empty() {
-                continue;
-            }
             let fence = (
                 step.run.0.clone(),
                 step.step.0.clone(),
                 attempt.id.0.clone(),
             );
             live.insert(fence.clone());
+            let stopped = self
+                .known
+                .lock()
+                .unwrap()
+                .get(&fence)
+                .is_some_and(|k| k.stopped);
+            if stopped {
+                continue;
+            }
+            let Some(spec) = self.db.step_spec(&step.run, &step.step).await? else {
+                continue;
+            };
+            if spec.identities.is_empty() {
+                self.known.lock().unwrap().insert(
+                    fence,
+                    Known {
+                        stopped: true,
+                        ..Known::default()
+                    },
+                );
+                continue;
+            }
             let this = self.clone();
             let slots = slots.clone();
             tasks.spawn(async move {
@@ -296,12 +315,17 @@ impl IdentityRefresher {
             Ok(IdentityRefresh::Stopped) | Ok(IdentityRefresh::Gone) => {
                 known.stopped = true;
             }
-            Ok(IdentityRefresh::Failed { error, expires_at }) => {
+            Ok(IdentityRefresh::Failed {
+                error,
+                reason,
+                expires_at,
+            }) => {
                 // What this replica wrote is exact; the ledger's expiry may
                 // name a token an earlier failed refresh recorded and never
                 // wrote.
                 let expires_at = known.expires_at.or(expires_at);
-                self.failed(&fenced, &attempt, &mut known, &error, expires_at, ended)
+                let why = (error.as_str(), reason.as_deref());
+                self.failed(&fenced, &attempt, &mut known, why, expires_at, ended)
                     .await?;
             }
             Err(e) => {
@@ -310,7 +334,7 @@ impl IdentityRefresher {
                     &fenced,
                     &attempt,
                     &mut known,
-                    &e.to_string(),
+                    (&e.to_string(), None),
                     expires_at,
                     ended,
                 )
@@ -360,13 +384,14 @@ impl IdentityRefresher {
     /// Note a refresh of `step`'s `attempt` that wrote nothing: logged, and
     /// recorded on the Run's event log at the first of a run of failures,
     /// with `expires_at`, when the tokens the Step holds expire (unix
-    /// seconds) if known. The next try is after [`RETRY_AFTER_MS`].
+    /// seconds) if known, and `reason`, what the Run's viewers may read of
+    /// why. `error` is logged only. The next try is after [`RETRY_AFTER_MS`].
     async fn failed(
         &self,
         step: &StepRun,
         attempt: &Attempt,
         known: &mut Known,
-        error: &str,
+        (error, reason): (&str, Option<&str>),
         expires_at: Option<i64>,
         now: i64,
     ) -> Result<(), DbError> {
@@ -382,6 +407,7 @@ impl IdentityRefresher {
         let when = expires_at
             .and_then(crate::exec::cloud_identity::expiry_words)
             .unwrap_or_else(|| "within 10 minutes of the last renewal".to_string());
+        let reason = reason.map(|r| format!(". Reason: {r}")).unwrap_or_default();
         self.db
             .append_event(&EventKind {
                 version: EVENT_VERSION,
@@ -394,7 +420,7 @@ impl IdentityRefresher {
                     "note": format!(
                         "the tokens of this step's cloud identities could not be renewed; \
                          Scarab tries again every minute, and the ones the step holds expire \
-                         {when}"
+                         {when}{reason}"
                     ),
                 })),
                 at: Timestamp(now),

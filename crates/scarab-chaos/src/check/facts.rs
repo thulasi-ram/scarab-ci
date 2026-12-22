@@ -43,12 +43,16 @@ pub struct Facts {
     /// lines that name a scenario Pod, each prefixed with its Pod. `None`
     /// when the file was not written. D1 reads it.
     pub release_log: Option<String>,
+    /// `depot-authz.json`: the Depot's blob authorization counters over the
+    /// scenario (`crate::probes::depot_authz`). B1 reads it; `None` when the file was
+    /// not written.
+    pub depot_authz: Option<crate::probes::depot_authz::Record>,
     /// The Cache probe as recorded (scenario.json). C1 reads it; `None`
     /// skips C1.
-    pub cache: Option<crate::cache::CacheProbe>,
+    pub cache: Option<crate::probes::cache::CacheProbe>,
     /// `kill-tailer`: the stored logs of the scenario's Runs
-    /// (`crate::logs`). LG1 to LG3 read it; `None` skips them.
-    pub logs: Option<crate::logs::LogFacts>,
+    /// (`crate::probes::logs`). LG1 to LG3 read it; `None` skips them.
+    pub logs: Option<crate::probes::logs::LogFacts>,
 }
 
 /// One `run_file_inputs` row: the tree root a Run's creation drained a file

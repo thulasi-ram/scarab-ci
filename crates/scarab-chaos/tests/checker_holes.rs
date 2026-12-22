@@ -6,6 +6,7 @@ use scarab_chaos::check::*;
 use scarab_chaos::fault::{Fault, Landing, LeaseObservation, NodeSignal, Trigger};
 use scarab_chaos::finding::{Finding, Severity};
 use scarab_chaos::pods::{ContainerView, PodRecord, PodView, STEP_CONTAINER};
+use scarab_chaos::probes::depot_authz::{Counters, Reading, Record};
 use scarab_chaos::rows::{AttemptRow, EventRow, RunRow, SnapshotCheck, StepRow};
 use scarab_chaos::scenario::Kind;
 
@@ -109,8 +110,32 @@ fn fault(class: &str, held: bool) -> Fault {
 /// One mid-drain scenario Run that did what the workload asks: produce and
 /// consume green with snapshots that read back, the Run succeeded, and the
 /// fault landed mid-drain with its condition holding.
+/// Depot `uid` with `denied` reads outside their token counted in enforce
+/// mode, after working out what a token covers `walks` times.
+fn depot(uid: &str, denied: u64, walks: u64) -> Reading {
+    Reading {
+        pod: "scarab-workspace-0".into(),
+        uid: uid.into(),
+        restarts: 0,
+        counters: Counters::parse(&format!(
+            "scarab_depot_blob_authz_would_deny_total{{mode=\"log\"}} 0\n\
+             scarab_depot_blob_authz_would_deny_total{{mode=\"enforce\"}} {denied}\n\
+             scarab_depot_blob_authz_walks_total {walks}\n"
+        ))
+        .unwrap(),
+    }
+}
+
+/// A scenario's record over one Depot, from `d0` at zero to `end`.
+fn authz(end: Reading) -> Record {
+    let mut r = Record::start(0, vec![depot("d0", 0, 0)]);
+    r.close(vec![end]);
+    r
+}
+
 fn clean() -> Facts {
     Facts {
+        depot_authz: Some(authz(depot("d0", 0, 3))),
         runs: vec![RunRow {
             id: "r".into(),
             status: "succeeded".into(),
@@ -213,6 +238,68 @@ fn a_finding_is_fail_even_when_nothing_was_exercised() {
     f.runs[0].status = "running".into();
     f.events.pop();
     assert_eq!(evaluate(&f).outcome, Outcome::Fail);
+}
+
+// --- B1: blob authorization ------------------------------------------------------
+
+/// Every Run succeeds in log mode although `enforce` would have failed one.
+#[test]
+fn a_read_outside_its_token_fails_b1_although_every_run_succeeded() {
+    let mut f = clean();
+    f.depot_authz = Some(authz(depot("d0", 1, 3)));
+    let v = evaluate(&f);
+    assert_eq!(v.outcome, Outcome::Fail);
+    assert_eq!(fails_of(&v, "B1").len(), 1, "{:?}", v.findings);
+}
+
+/// Both `/flat` and the blobs of every token went to one replica: none worked
+/// out what a token covers, and each still checked and counted.
+#[test]
+fn a_scenario_whose_reads_stayed_on_one_replica_passes_b1() {
+    let mut f = clean();
+    f.depot_authz = Some(authz(depot("d0", 0, 0)));
+    let v = evaluate(&f);
+    assert_eq!(v.outcome, Outcome::Pass, "{:?}", v.inconclusive);
+}
+
+/// A zero proves nothing when no replica was read, when nobody wrote the
+/// record, or when a Depot took its counters with it.
+#[test]
+fn a_zero_that_proves_nothing_is_inconclusive() {
+    let unread = Some(Record::start(0, Vec::new()));
+    let restarted = Some(authz(depot("d1", 0, 3)));
+    for (record, why) in [
+        (unread, "no Depot replica's counters were read"),
+        (None, "was not written"),
+        (restarted, "nothing here stops it"),
+    ] {
+        let mut f = clean();
+        // A server fault: it does not stop the Depot.
+        f.kind = Some(Kind::StopLeader);
+        f.faults = vec![stop("leader", 31_000, (Some(4), Some(5), Some(5)))];
+        f.depot_authz = record;
+        let v = evaluate(&f);
+        assert_eq!(v.outcome, Outcome::Inconclusive, "{why}");
+        assert!(
+            v.inconclusive.iter().any(|w| w.contains(why)),
+            "{why}: {:?}",
+            v.inconclusive
+        );
+    }
+}
+
+/// The fault deleted the Depot Pod: its end is no surprise, and its log says
+/// what its lost counters would have.
+#[test]
+fn a_depot_the_fault_deleted_is_judged_by_its_log() {
+    let mut f = clean();
+    f.depot_authz = Some(authz(depot("d1", 0, 3)));
+    assert_eq!(evaluate(&f).outcome, Outcome::Inconclusive);
+    let mut read = authz(depot("d1", 0, 3));
+    read.log_ended("d0", 0);
+    f.depot_authz = Some(read);
+    let v = evaluate(&f);
+    assert_eq!(v.outcome, Outcome::Pass, "{:?}", v.inconclusive);
 }
 
 // --- W1: the workload's outcome --------------------------------------------------
@@ -629,7 +716,7 @@ fn two_replicas_needs_both_replicas_to_have_claimed_launches() {
 
 // --- kill-tailer: LG1-LG3 (git-bug dbb1d7c) ----------------------------------------
 
-use scarab_chaos::logs::{digest_hex, LogFacts, LogObject, LogRow, LogStream};
+use scarab_chaos::probes::logs::{digest_hex, LogFacts, LogObject, LogRow, LogStream};
 
 const SECRET: &str = "chaoslog00112233445566778899aabbccddeeff";
 const LINES: u32 = 20;

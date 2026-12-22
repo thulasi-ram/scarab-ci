@@ -29,11 +29,13 @@ pub enum IdentityRefresh {
     Stopped,
     /// The unit's identity Secret is gone, with its Pod: nothing was written.
     Gone,
-    /// Nothing was written: `error` says why, and a later refresh tries
-    /// again. The tokens the unit holds expire at `expires_at` (unix
-    /// seconds), when it is known.
+    /// Nothing was written: `error` says why, for the server's log, and a
+    /// later refresh tries again. `reason` is what everyone who can view the
+    /// Run may read of it, when there is something. The tokens the unit
+    /// holds expire at `expires_at` (unix seconds), when it is known.
     Failed {
         error: String,
+        reason: Option<String>,
         expires_at: Option<i64>,
     },
 }

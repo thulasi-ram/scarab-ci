@@ -6,7 +6,7 @@
 use crate::common::fresh_db;
 use scarab_cloud_identity::signing::CredentialStep;
 use scarab_cloud_identity::{
-    exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName,
+    exchange_token_sha256, CarriedStrings, CloudIdentityId, CloudIdentityName, CloudRefusal,
     StepCredentialExchange, StepCredentialExchangeStore, MAX_EXCHANGE_CALLS,
     MAX_EXCHANGE_RESPONSE_STRINGS,
 };
@@ -53,28 +53,88 @@ async fn an_exchange_keeps_the_strings_its_responses_carried() {
     let token = exchange_token_sha256("token");
     start(&db, &token).await;
     let hash = |i: usize| exchange_token_sha256(&format!("s{i}"));
-    db.record_exchange_response_strings(&token, "pi-aws", &[hash(0), hash(1)], 2_000)
+    assert!(db
+        .record_exchange_response_strings(&token, "pi-aws", &[hash(0), hash(1)], 2_000)
         .await
-        .unwrap();
-    db.record_exchange_response_strings(&token, "pi-other", &[hash(10_000)], 2_000)
-        .await
-        .unwrap();
-    db.record_exchange_response_strings(&token, "pi-aws", &[hash(10_001)], 61_000)
-        .await
-        .unwrap();
+        .unwrap());
+    assert!(
+        !db.record_exchange_response_strings(&token, "pi-other", &[hash(10_000)], 2_000)
+            .await
+            .unwrap(),
+        "another installation: nothing recorded, and it says so"
+    );
+    assert!(
+        !db.record_exchange_response_strings(&token, "pi-aws", &[hash(10_001)], 61_000)
+            .await
+            .unwrap(),
+        "expired: nothing recorded, and it says so"
+    );
     // A repeat is kept once, and nothing past the cap is kept.
     let many: Vec<String> = (1..MAX_EXCHANGE_RESPONSE_STRINGS + 10).map(hash).collect();
-    db.record_exchange_response_strings(&token, "pi-aws", &many, 2_000)
+    assert!(db
+        .record_exchange_response_strings(&token, "pi-aws", &many, 2_000)
         .await
-        .unwrap();
+        .unwrap());
     let kept = db.end_exchange(&token).await.unwrap().expect("open");
     let all: Vec<String> = (0..MAX_EXCHANGE_RESPONSE_STRINGS).map(hash).collect();
     assert_eq!(
-        kept,
+        kept.carried,
         all.into_iter().collect::<CarriedStrings>(),
         "the first 256, each once"
     );
     assert!(db.end_exchange(&token).await.unwrap().is_none(), "gone");
+    tdb.cleanup().await;
+}
+
+/// The cloud's last answer, when it was no success: a later refusal replaces
+/// it and a success takes it away.
+///
+/// Kills: a launch that succeeds at the second request and then reads as
+/// refused; a refusal recorded for another installation or past expiry.
+#[tokio::test]
+async fn an_exchange_keeps_the_clouds_last_answer_when_it_was_a_refusal() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let refusal = |status: u16, error_type: Option<&str>| CloudRefusal {
+        status,
+        error_type: error_type.map(String::from),
+    };
+    let denied = refusal(403, Some("AccessDenied"));
+    let throttled = refusal(429, None);
+    let token = exchange_token_sha256("token");
+    // Each: the answers in order, `None` for a success, and what is kept.
+    for (answers, kept) in [
+        (vec![], None),
+        (vec![Some(&denied)], Some(&denied)),
+        (vec![Some(&denied), Some(&throttled)], Some(&throttled)),
+        (vec![Some(&denied), None], None),
+        (vec![None, Some(&denied)], Some(&denied)),
+    ] {
+        start(&db, &token).await;
+        for answer in &answers {
+            match answer {
+                Some(refusal) => db
+                    .record_exchange_refusal(&token, "pi-aws", refusal, 2_000)
+                    .await
+                    .unwrap(),
+                None => assert!(db
+                    .record_exchange_response_strings(&token, "pi-aws", &[], 2_000)
+                    .await
+                    .unwrap()),
+            }
+        }
+        for (installation, now) in [("pi-other", 2_000), ("pi-aws", 61_000)] {
+            db.record_exchange_refusal(&token, installation, &refusal(500, None), now)
+                .await
+                .unwrap();
+        }
+        let ended = db.end_exchange(&token).await.unwrap().expect("open");
+        assert_eq!(ended.refusal.as_ref(), kept, "{answers:?}");
+    }
     tdb.cleanup().await;
 }
 

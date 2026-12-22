@@ -198,7 +198,7 @@ impl CacheProbe {
 /// real blob.
 pub fn pipeline_yaml(image: &str) -> String {
     format!(
-        r#"# Written by scarab-chaos (crates/scarab-chaos/src/cache.rs): the Cache
+        r#"# Written by scarab-chaos (crates/scarab-chaos/src/probes/cache.rs): the Cache
 # probe of `just test chaos`. Dispatched through the API; no push trigger.
 on:
   api: {{}}

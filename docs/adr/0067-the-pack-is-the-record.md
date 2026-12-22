@@ -190,10 +190,20 @@ carries every hash it holds and its length. Therefore:
 - *"did this Attempt's drain finish?"* is **does its commit pack exist** — no `record.json`;
 - *"may this fence read this tree?"* is **is it in this fence's own pack index** — no ledger file.
 
+> **Amended 2026-12-22 (git-bug `79c7855`).** The fence's `kind = 'commit'` row in `depot_packs`
+> decides that a drain finished, not whether a commit pack exists. Each `POST /v1/drains` writes its
+> own `packs/<fence>/commit-<uuid>.pack` before the record transaction, so two answers for one drain
+> cannot overwrite each other's receipt. The row names the object of the one that won.
+
 Both answers are properties of the object store, so any replica can give them, and the
 cross-fence exfiltration protection from `e58ce1f` is not weakened: a fence still cannot
 publish a snapshot naming trees it did not write, because the pack it wrote is the record of what it
 wrote.
+
+> **Amended 2026-12-22 (git-bug `79c7855`).** The first answer is no longer a property of the object
+> store. The bucket can hold more than one commit pack for a fence for a while, and only the `kind = 'commit'`
+> row in Postgres says which one counts. Any replica can still give the answer, because every replica
+> reads the same rows.
 
 ### 9. The pack index triples as presence index and size index
 
@@ -356,6 +366,12 @@ is still unbuilt. None of these reverse a decision; two refine one.
   and part 11's rebuild-from-footers job is **not yet written**. Until it exists, "Postgres is a
   derived copy" is a design property nothing exercises yet; treat a lost row as a re-drive, not a
   rebuild.
+
+  > **Amended 2026-12-22 (git-bug `79c7855`).** The bucket is not the authority on which receipt a
+  > drain ended with: the fence's `kind = 'commit'` row is. The Depot deletes a commit pack that lost,
+  > but one can stay for a while when the delete or the record's COMMIT fails, and it looks like the
+  > one that won. A rebuild-from-footers job could not tell them apart from the bucket alone.
+
 - **Replica safety now covers the drain write path too** (git-bug afb13c2). A body pack's index
   rows are **staged** (`depot_packs.committed = FALSE`) the moment its multipart upload completes
   — per-pack bytes-before-pointers — and an idle tail pack is sealed by a 2 s linger, so the one
@@ -366,6 +382,12 @@ is still unbuilt. None of these reverse a decision; two refine one.
   validation reads trees warm-or-index for the same reason. Affinity stays refused as a
   correctness mechanism (a possible warmth optimisation only); the chart's `replicaCount` note
   says the same.
+
+  > **Amended 2026-12-22 (git-bug `0543d7c`).** For a blob, `committed` is no longer enough for
+  > another fence: the pack must also have been committed by the caller's Run or its Org. A fence's
+  > own packs still count, committed or not. A tree in the fence's write ledger may still stand on any
+  > committed pack, because the fence sent its bytes.
+
 - **Reclaim of never-finished drains is built; retention proper is not** (updated 2026-08-25,
   git-bug ad79c90 — see the 0065 pointer). Stale STAGED rows (`NOT committed`, fence quiet past
   2x the token TTL) and the rowless orphan bytes behind them are collected by the pack reclaimer

@@ -155,7 +155,7 @@ scarab_workspace_warm_evicted_objects_total{{class=\"cache_only\"}} {}
 # HELP scarab_workspace_warm_evict_pass_skipped_total Sweep passes that degraded to pure LRU (classification failed) or could not run at all.
 # TYPE scarab_workspace_warm_evict_pass_skipped_total counter
 scarab_workspace_warm_evict_pass_skipped_total {}
-# HELP scarab_depot_blob_authz_would_deny_total Blob reads outside the presenting token's roots closure (ticket 52ef3aa): refused under enforce, observed under log. Flip log->enforce after this stays zero over a representative window.
+# HELP scarab_depot_blob_authz_would_deny_total Blob reads outside the presenting token's roots closure (ticket 52ef3aa): refused with a 403 under enforce, the default; served under log. The Depot log names the run and the step of one read in 100, the first included.
 # TYPE scarab_depot_blob_authz_would_deny_total counter
 scarab_depot_blob_authz_would_deny_total{{mode=\"log\"}} {}
 scarab_depot_blob_authz_would_deny_total{{mode=\"enforce\"}} {}

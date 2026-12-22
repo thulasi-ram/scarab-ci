@@ -532,6 +532,12 @@ impl StepStore for InMemoryDb {
     }
 
     async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError> {
+        *self
+            .spec_reads
+            .lock()
+            .unwrap()
+            .entry((run.clone(), step.clone()))
+            .or_default() += 1;
         self.state().step_spec(run, step)
     }
 

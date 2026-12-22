@@ -66,6 +66,9 @@ ui: _vitest
 # is a real bug, not flake to mask. Every pass runs; the exit code is non-zero
 # when any failed. The release stays in e2e mode afterwards; `just stack up`
 # switches it back.
+# The depot-authz gate runs around the passes: no Step may read a blob its
+# workspace token does not cover (`workspace.blobAuthz`), and one read made on
+# purpose must be counted. `just test e2e depot-authz` runs it alone.
 # Usage: `just test e2e` | `just test e2e crash_resume` (a nextest filter,
 # applied to every nextest pass; the Argo CD pass runs only when the filter is
 # part of its name, `plugin-argocd`).
@@ -85,6 +88,9 @@ e2e filter="":
 # node mid-drain for longer than the lease but shorter than the Pod's grace;
 # `depot-down` scales the Depot StatefulSet to zero for 240 s while a consumer
 # fetches, then back, and every Run must still succeed (GH 298).
+# Every scenario also checks that no Step read a blob its workspace token does
+# not cover, on any Depot replica (B1, `workspace.blobAuthz`), and the recipe
+# ends with one such read made on purpose, which each replica must count.
 # `all` runs those eight, in that order (about 75 minutes); `rank1`, `rank2` and
 # `rank4` run one rank. Switches back to the mode that was active before (dev or dogfood; else dev)
 # and runs `just stack demo` there. Scenario files land in deploy/kind/.chaos

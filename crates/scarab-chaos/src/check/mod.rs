@@ -25,8 +25,9 @@
 //! | W1   | the workload's own outcome: every scenario Run that ended, ended `succeeded`, and every green Attempt has an output snapshot |
 //! | N1   | `pause-node` (a freeze shorter than the Pod's grace): no Attempt of a scenario Run finished with a lost-node verdict ("workspace snapshot lost", "egress sidecar died"); the node was paused, not lost. A snapshot lost to a full Data Depot warm tier fails too, named as such. Any other failed Attempt is a warning |
 //! | D1   | `two-replicas` (git-bug 068cc0b): no two different server replicas ran a drain of the same scenario Pod over overlapping time. Each drain's interval comes from the replica's `ws-timing` line with `leg: drain` (end = the line's timestamp, start = end − `total_ms`). A re-drive by another replica after the first drain ended is allowed |
-//! | LG1-3 | `kill-tailer` (git-bug dbb1d7c): a step's log stays whole or marked, its rows contiguous, and its secret in no stored object nor the API's log; see `crate::logs` |
-//! | C1   | the Cache probe (`crate::cache::c1`, git-bug 12e2f6b): when the seed Run succeeded and no fault hit the Cache's home replica, every restore of the probe Run is a hit from that home. Otherwise not exercised, with the reason as an info finding; it has no minimum |
+//! | LG1-3 | `kill-tailer` (git-bug dbb1d7c): a step's log stays whole or marked, its rows contiguous, and its secret in no stored object nor the API's log; see `crate::probes::logs` |
+//! | B1   | no Step's blob read fell outside what its workspace token covers, on any Depot replica: `enforce` would refuse it (`crate::probes::depot_authz`, ticket 52ef3aa). Counted = the Depot processes whose counters were read; at zero, or when one ended that no fault stopped, the scenario is INCONCLUSIVE. The session's `depot-authz-control` proves that each replica counts |
+//! | C1   | the Cache probe (`crate::probes::cache::c1`, git-bug 12e2f6b): when the seed Run succeeded and no fault hit the Cache's home replica, every restore of the probe Run is a hit from that home. Otherwise not exercised, with the reason as an info finding; it has no minimum |
 //!
 //! W1 is not one of ADR-0077 §2's invariants. As written there, I3 accepts a
 //! dead-lettered Run and I4 passes a green Attempt whose snapshot is NULL, so

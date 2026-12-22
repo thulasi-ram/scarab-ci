@@ -78,7 +78,11 @@ export type SettingRule = CloudIdentityPlugin["settings"][number];
  *  (`current`) whatever its state, so an edit shows it. */
 export function pickablePlugins(installs: readonly CloudIdentityPlugin[], current: string): CloudIdentityPlugin[] {
   return installs.filter(
-    (p) => p.state === "serving" || p.state === "connection_not_passthrough" || p.name === current,
+    (p) =>
+      p.state === "serving" ||
+      p.state === "connection_not_passthrough" ||
+      p.state === "connection_host_changed" ||
+      p.name === current,
   );
 }
 
@@ -107,7 +111,9 @@ export function pickedPlugin(
         ? `The plugin runtime holds plugin ${name}: Steps get no credential from it until it runs again.`
         : plugin.state === "connection_not_passthrough"
           ? `Plugin ${name}'s exchange connection is not bound as passthrough: Steps get no credential from it until an org admin binds it on the plugin's page.`
-          : null;
+          : plugin.state === "connection_host_changed"
+            ? `The host plugin ${name} declares changed since its exchange connection was bound: Steps get no credential from it until an org admin binds it again on the plugin's page.`
+            : null;
   return { known: true, plugin, warning };
 }
 
@@ -123,6 +129,8 @@ export function pluginStateLabel(state: CloudIdentityPlugin["state"]): string {
       return "held";
     case "connection_not_passthrough":
       return "connection not bound as passthrough";
+    case "connection_host_changed":
+      return "connection must be bound again";
   }
 }
 
