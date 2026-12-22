@@ -13,6 +13,7 @@ import {
   imageError,
   ruleLabel,
   isInsecureHttp,
+  passthroughBaseUrlError,
   toConnectionBody,
   installNameError,
   gateFieldLabel,
@@ -328,6 +329,29 @@ describe("connection binding", () => {
     expect(credentialBadge({ configured: true, credential_set: false, auth_scheme: "none" }).label).toBe(
       "passthrough",
     );
+  });
+
+  // Kills: a template bound that the manifest does not declare, or one the
+  // form rewrote: the server compares it with the manifest's as typed.
+  it("binds a passthrough slot to its template as declared, or to a fixed host", () => {
+    const template = "https://sessions.{region}.vendor.example";
+    const body = (base_url: string, declared: string | null) =>
+      toConnectionBody({ ...form, base_url }, true, declared);
+    for (const base_url of [template, `${template}/`, "https://proxy.example:8443"]) {
+      expect(body(base_url, template)).toEqual({ body: { base_url } });
+    }
+    for (const base_url of [
+      "https://other.{region}.vendor.example",
+      `${template}/sessions`,
+      "http://sessions.{region}.vendor.example",
+      "https://sessions.{zone}.vendor.example",
+    ]) {
+      const refused = `Not the host the plugin's manifest declares. Give ${template} exactly, or a fixed https://host[:port].`;
+      expect(passthroughBaseUrlError(base_url, template)).toBe(refused);
+      expect(body(base_url, template)).toEqual({ error: refused });
+    }
+    expect(body(template, null).error).toMatch(/declares no host with a placeholder/);
+    expect(passthroughBaseUrlError("https://proxy.example/?x=1", template)).toMatch(/query/);
   });
 
   it("flags plain http and refuses a CA on it", () => {

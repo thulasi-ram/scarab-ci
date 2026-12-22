@@ -82,6 +82,16 @@ describe("the plugin a certificate identity names", () => {
     expect(pluginStateLabel("connection_not_passthrough")).toBe("connection not bound as passthrough");
     expect(pluginStateLabel("serving")).toBe("");
   });
+
+  // Kills: a plugin shown as serving after an upgrade that names another
+  // host, while every Run that names it is refused.
+  it("warns about a plugin whose connection must be bound again", () => {
+    const moved = [...installs, plugin("aws-moved", "connection_host_changed")];
+    const picked = pickedPlugin(moved, "aws-moved");
+    expect(picked.known && picked.warning).toMatch(/changed since its exchange connection was bound.*binds it again/);
+    expect(pluginStateLabel("connection_host_changed")).toBe("connection must be bound again");
+    expect(pickablePlugins(moved, "").map((p) => p.name)).toEqual(["aws", "aws-new", "aws-moved"]);
+  });
 });
 
 describe("names and scopes", () => {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   connectionNameError,
+  hostChanged,
+  initialBaseUrl,
   journalConnectionHref,
   linkCell,
   MAX_CONNECTIONS_PER_SLOT,
@@ -8,6 +10,7 @@ import {
   perConnectionLinks,
   removeRefusedLine,
   slotView,
+  templateSetting,
   waitsChoosing,
 } from "./plugin-connections";
 import { journalEmptyText, journalParams } from "./plugins";
@@ -115,5 +118,36 @@ describe("per-connection links", () => {
     });
     expect(linkCell(links[0]!, "qa")).toEqual({ url: null, host: null, last: "https://argocd-qa.old.example" });
     expect(linkCell(links[0]!, "staging")).toEqual({ url: null, host: null, last: null });
+  });
+});
+
+// Kills: a form that sends the template bound before an upgrade, which the
+// server refuses; a fixed host replaced by the template; a slot shown as
+// bound while the broker refuses its requests.
+describe("a passthrough slot's host", () => {
+  const TEMPLATE = "https://sessions.{region}.vendor.example";
+  const OLD = "https://old.{region}.vendor.example";
+  const FIXED = "https://proxy.example";
+  const declares = (template: string | null, scheme = "none") => ({
+    auth_schemes: [scheme],
+    base_url_template: template,
+  });
+
+  it.each([
+    ["the template declared now", declares(TEMPLATE), TEMPLATE, false, TEMPLATE],
+    ["a fixed host", declares(TEMPLATE), FIXED, false, FIXED],
+    ["a template no longer declared", declares(TEMPLATE), OLD, true, TEMPLATE],
+    ["a template, and none declared", declares(null), OLD, true, ""],
+    ["nothing", declares(TEMPLATE), undefined, false, TEMPLATE],
+    ["nothing, and none declared", declares(null), undefined, false, ""],
+    ["a brace in a bearer slot's path", declares(null, "bearer"), `${FIXED}/{x}`, false, `${FIXED}/{x}`],
+  ])("bound to %s", (_, slot, bound, changed, starts) => {
+    expect(bound !== undefined && hostChanged(slot, bound)).toBe(changed);
+    expect(initialBaseUrl(slot, bound)).toBe(starts);
+  });
+
+  it("names the setting that fills in the template", () => {
+    expect(templateSetting(TEMPLATE)).toBe("region");
+    expect(templateSetting(FIXED)).toBe("");
   });
 });
