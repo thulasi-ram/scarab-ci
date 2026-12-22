@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1797979846,"nonce":"SP44wO0Ca5pURekH3WRTA6q4h0o=","message":"Shipped in 0.26.0 (PR 350). A Step in the build sandbox may read secrets as files; with the process sandbox off, a build Step that would hold a credential fails before its Pod is created. ADR 0018 is amended.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1797979847,"nonce":"969Ld8LfBK1mnHTKcWUg83ZgR68=","status":2}]}
