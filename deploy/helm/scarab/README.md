@@ -714,6 +714,31 @@ cache). The warm tier exists so that reads and writes are local syscalls, so
 prefer local disk. An NFS-backed class adds a network round trip to every blob,
 which is the cost the warm tier is there to remove.
 
+**The volume must keep extended attributes (`user.*`).** The Depot records in
+them which Org stored a file, because stored content is shared within an Org
+only. Block and local volumes formatted ext4 or xfs usually keep them; NFS and
+EFS usually do not. On a volume without them, a Cache restore is a miss unless
+the Org also published all of that Cache as Step outputs, and every drain
+uploads its cache directories again. The Depot checks when it starts; a line
+from this command means the volume keeps none, or could not be written to:
+
+```sh
+kubectl logs -n <namespace> --tail=-1 \
+  -l app.kubernetes.io/name=scarab-workspace,app.kubernetes.io/instance=<release> \
+  | grep 'extended attributes'
+```
+
+A file keeps the marks of 32 Orgs. When one more Org stores the same file, the
+oldest mark goes, and that Org's Caches that hold the file are a miss until a
+Run saves them again, unless the Org also published the file. The Depot logs
+`cache restore: not all of it was stored by the Run's Org; a miss` for such a
+restore, and for a Cache saved before the upgrade described below.
+
+**Reads by content hash are a separate limit.** In `workspace.blobAuthz: log`,
+the default, a Step credential can read any stored file whose hash it knows,
+whichever Org stored it; the Depot only counts reads outside the Step's own
+inputs. `enforce` refuses them.
+
 **More than one replica.** Drains and input fetches can land on any replica.
 Two replicas pass the ADR-0077 rank 1 fault runs (`just test chaos`). A Cache is the
 exception: it lives only in one replica's warm tier. Above one replica the
@@ -755,6 +780,50 @@ move rarer or shorter:
   budget or the Pod is deleted.
 
 > **Unverified in this chart version:** per-availability-zone placement.
+
+### Upgrading from 0.25.0: stored content per organization
+
+Migration 0153 adds `depot_packs.dedup_scope`, which Org stored a pack, and
+0154 fills it in for the packs already stored.
+
+- **Order: servers first, then the Data Depot.** Only a server migrates. A new
+  Depot on the old schema answers 500 to drains and to their "do you have
+  this?" question, and every Cache restore is a miss. Steps still fetch their
+  inputs. One `helm upgrade` starts both, because the chart gives them the same
+  image; a refused drain is repeated, and its Attempt fails only after 5
+  minutes of failures. If you deploy the two apart, wait until a new server is
+  ready before you upgrade the Depot.
+- **What waits.** While 0153 runs, every question to `depot_packs` waits:
+  drains, Cache restores and expiry. It adds one column with no default, so
+  that is short. While 0154 runs, a drain that reuses content stored earlier
+  can wait, and so can expiry. It writes one row per pack: about 2 seconds for
+  90,000 packs on a laptop, more on a slow disk. Fetching inputs waits for
+  neither. Each migration gives up after 5 seconds without its lock; the server
+  then exits, and Kubernetes starts it again.
+- **Mixed replicas.** Old servers and old Depots work on the new schema. An old
+  Depot replica stores content without its Org, so other Runs upload it once
+  more, and a Cache saved through that replica is a miss. It also still accepts
+  another Org's content by hash. The limit to one Org holds once the last old
+  replica is gone, so keep the roll short.
+- **Caches saved before the upgrade are a miss** until a Run saves them again,
+  unless the Org also published all of the Cache as Step outputs. A Run that
+  only restores a Cache does not repair it.
+- **Plugins.** Upgrade every server replica before you install a plugin whose
+  manifest declares `exchange.host` or `response_headers`: an older server
+  cannot read that manifest, and lists none of the org's plugins. When a plugin
+  upgrade changes the host, an org admin binds the connection again; until then
+  its identities give no credential.
+
+To roll back: uninstall any plugin whose manifest declares one of those fields,
+scale the server and the Data Depot to zero, back up the database, run, in this
+order,
+[`rollback/0154_revert.sql`](../../../crates/scarab-db-postgres/rollback/0154_revert.sql)
+and
+[`rollback/0153_revert.sql`](../../../crates/scarab-db-postgres/rollback/0153_revert.sql)
+(`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f <file>`; a second run changes
+nothing), then install the 0.25.0 chart. The Depot must be at zero too: one that
+knows the column fails every drain without it. 0.25.0 shares stored content
+across Orgs again.
 
 ### Upgrading from 0.15.0: an organization's own GitHub App
 
@@ -1283,7 +1352,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `scarab.build.processSandbox` | `"on"` | `"on"`: the build library's build steps run in a Pod with its own user namespace (`hostUsers: false`, `procMount: Unmasked`), so BuildKit runs each Dockerfile `RUN` in its own PID namespace. Needs user namespaces for Pods: Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on), containerd 2.0 or later with runc 1.2 or later, Linux 6.3 or later. On a cluster without them every build step fails with a message naming this value, at once when the server can read the node's events, otherwise after the step's start deadline. Build Pods are made for the sandbox; Scarab's build library from scarab-ci/image@610919b fails rather than build without it there and confirms it in a `process_sandbox` result, and a build step whose library does not confirm it (an older one, or another publisher's) is named on its Run. At start the server checks with a dry-run create and warns in its log and to org admins; the check changes nothing. A placement that sets `hostNetwork`, `hostPID`, `hostIPC` or `volumeDevices` (none of which Kubernetes allows with `hostUsers: false`) fails build steps before their Pod is created. Ids inside BuildKit run 0 to 65534, so a layer with files owned by 65535 is expected to fail. An org's build library from before scarab-ci/image@dd717b8 keeps BuildKit's no-sandbox flag in this Pod; move each org's to 610919b or later. `"off"`: the build Pod of 0.11.1. Quote both: YAML reads a bare `on`/`off` as `true`/`false`, which mean the same (`SCARAB_BUILDKIT_PROCESS_SANDBOX`). See the docs page *Build steps and user namespaces* |
 | `workspace.enabled` | `true` | the ADR-0061 workspace service; renders only when a workspace token secret exists (above) |
 | `workspace.dataDir` | `/var/lib/scarab/cas` | where the warm tier's PVC is mounted (`SCARAB_WORKSPACE_DATA_DIR`) |
-| `workspace.persistence.size` / `.storageClass` | `20Gi` / cluster default | the warm tier's volume — bounded by SPACE via the LRU sweep (git-bug cba7165); prefer local disk (above); needs extended attributes (ext4 and xfs have them), without which every Cache restore is a miss |
+| `workspace.persistence.size` / `.storageClass` | `20Gi` / cluster default | the warm tier's volume — bounded by SPACE via the LRU sweep (git-bug cba7165); prefer local disk (above); must keep `user.*` extended attributes (ext4 and xfs usually do, NFS and EFS usually do not), without which a Cache restore is a miss unless the Org also published all of that Cache (above) |
 | `workspace.warmBudgetBytes` | `""` = 90% of the volume | warm space bound in plain bytes on disk (`SCARAB_WORKSPACE_WARM_BUDGET_BYTES`); the sweep evicts to 80% of it, committed-durable content first |
 | `workspace.warmMinFreeInodesPercent` | `""` = 10 | share of the warm volume's inodes the sweep keeps free (`SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT`, 0 to 99); under it the sweep evicts even with bytes under budget. Dedicated volume only (it counts the whole filesystem); `0` turns it off, as on a shared disk; a filesystem with no fixed inode table has no floor |
 | `workspace.fetcherImage` | `""` (`ghcr.io/thulasi-ram/scarab-wsfetch:<image.tag or appVersion>`) | the fetch init container and drain helper in every workspace Step Pod (`SCARAB_WSFETCH_IMAGE`); a whole image reference to use another |

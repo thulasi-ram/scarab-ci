@@ -606,6 +606,24 @@ naming the Depot. An attempt that gets past the fetch, or fails for another reas
 | `workspace.podAnnotations` | `{}` | annotations on the Depot Pods only, for example `karpenter.sh/do-not-disrupt: "true"` to keep a node autoscaler from moving the Depot by choice. `podAnnotations` reach the server Pods too |
 | `workspace.podDisruptionBudget.enabled` | `false` | a PodDisruptionBudget for the Depot StatefulSet (`minAvailable: 1`, or `maxUnavailable` when set). At one replica it blocks `kubectl drain` of the Depot's node until the budget or the Pod is deleted |
 
+### The Data Depot's volume
+
+Set `workspace.persistence.storageClass` to a block or local volume. The volume must keep extended
+attributes (`user.*`): the Depot records in them which org stored a file, because stored content is
+shared within an org only. ext4 and xfs usually keep them; NFS and EFS usually do not. Without them,
+a Cache restore is a miss unless the org also published all of that Cache as step outputs, and every
+step that saves a Cache uploads it again. The Depot checks when it starts, and logs
+`the warm volume does not keep extended attributes` when it finds none.
+
+That limit covers what a step may publish without uploading it, and what a Cache restores. Reads by
+content hash have their own setting, `workspace.blobAuthz`. With `log`, the default, a step's Depot
+credential can read any stored file whose hash it knows, whichever org stored it, and
+`scarab_depot_blob_authz_would_deny_total` counts the reads outside the step's own inputs. With
+`enforce` those are refused.
+
+Upgrading from 0.25 has an order (servers first, then the Depot), and saved Caches are a miss until
+a Run saves them again: see "Upgrading from 0.25.0" in `deploy/helm/scarab/README.md`.
+
 ### Where step Pods run
 
 Step Pods run pipeline code, so by default they run in a namespace of their own,

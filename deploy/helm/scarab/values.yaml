@@ -811,8 +811,10 @@ workspace:
     # class puts a network round trip back under every blob, which is exactly
     # the cost the warm tier exists to remove. It must also keep extended
     # attributes (`user.*`), as ext4 and xfs do: the Depot records in them
-    # which Org stored a file, and a Cache restore needs that. On a volume
-    # without them every Cache restore is a miss; the Depot warns at start.
+    # which Org stored a file, and a Cache restore needs that. NFS and EFS
+    # usually keep none. On a volume without them a Cache restore is a miss
+    # unless the Org also published all of that Cache, and every drain
+    # uploads its cache directories again; the Depot warns at start.
     storageClass: ""       # "" = the cluster default
   resources:
     requests:
