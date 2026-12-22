@@ -3,9 +3,11 @@
 //! revoke is a tombstone imports cannot resurrect, and role resolution
 //! applies Org→Project inheritance. Skips without `SCARAB_TEST_DATABASE_URL`.
 
-use crate::common::fresh_db;
+use crate::common::{blocked_count, fresh_db};
 use scarab_db_postgres::PostgresDb;
-use scarab_identity::{Binding, BindingOrigin, RbacStore, Role, Scope};
+use scarab_identity::{
+    Binding, BindingOrigin, RbacStore, Role, RoleChange, RoleChangeOutcome, Scope,
+};
 
 fn project(org: &str, name: &str) -> Scope {
     Scope::Project {
@@ -275,5 +277,69 @@ async fn max_role_is_the_highest_live_role_in_any_scope() {
     assert_eq!(db.max_role("amy").await.unwrap(), Some(Role::Member));
     assert_eq!(db.max_role("bob").await.unwrap(), None);
 
+    tdb.cleanup().await;
+}
+
+/// Two Owners revoke each other at the same moment. A held row lock parks
+/// both, so each has read what it decides on before either may write: only
+/// one goes through.
+#[tokio::test]
+async fn two_owners_revoking_each_other_leave_one() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let acme = Scope::Org("acme".into());
+    for owner in ["amy", "bob"] {
+        db.grant(
+            &binding(owner, acme.clone(), Role::Owner),
+            BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+    }
+
+    let mut holder = tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM rbac_bindings WHERE org = 'acme' FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let db = std::sync::Arc::new(db);
+    let revokes: Vec<_> = ["amy", "bob"]
+        .into_iter()
+        .map(|subject| {
+            let db = db.clone();
+            let change = RoleChange {
+                subject: subject.into(),
+                scope: acme.clone(),
+                to: None,
+                asked_by: Role::Owner,
+            };
+            tokio::spawn(async move { db.change_role(&change).await.unwrap() })
+        })
+        .collect();
+    let mut waiting = 0;
+    for _ in 0..200 {
+        waiting = blocked_count(&tdb.pool, "%").await;
+        if waiting == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(waiting, 2, "both revokes wait on a lock");
+    holder.commit().await.unwrap();
+
+    let mut outcomes = Vec::new();
+    for r in revokes {
+        outcomes.push(r.await.unwrap());
+    }
+    assert!(
+        outcomes.contains(&RoleChangeOutcome::Changed)
+            && outcomes.contains(&RoleChangeOutcome::LastOwner),
+        "{outcomes:?}"
+    );
+    assert_eq!(db.bindings("acme").await.unwrap().len(), 1);
     tdb.cleanup().await;
 }

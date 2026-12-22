@@ -1866,3 +1866,32 @@ async fn a_project_token_may_ask_to_change_its_project_s_cloud_identity() {
     }
     tdb.cleanup().await;
 }
+
+/// A role change that names the org in another case is in the log of the org
+/// it changed, where that org's admins read it.
+#[tokio::test]
+async fn a_role_change_is_logged_under_the_org_it_changed() {
+    use scarab_forge::ForgeConnectionStore;
+    let registry = Arc::new(scarab_testkit::InMemoryDb::new());
+    registry.record_org("acme").await.unwrap();
+    let h = harness_on(Backend::Memory, move |st| {
+        st.with_forge_connections(registry)
+    });
+    let (amy, mut soft) = amy_in_browser(&h).await;
+    h.open_window(&amy, &mut soft).await;
+    let (st, b) = h
+        .cookie(
+            "PUT",
+            "/v1/orgs/ACME/bindings",
+            Some(json!({ "subject": "bob", "role": "member" })),
+            &amy,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    let logged = h.events("op.completed").await;
+    let change = logged
+        .iter()
+        .find(|e| e.op.as_deref() == Some("binding.put"))
+        .expect("the change is logged");
+    assert_eq!(change.org.as_deref(), Some("acme"));
+}

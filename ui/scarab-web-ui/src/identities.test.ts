@@ -22,12 +22,26 @@ import {
   resyncDiff,
   withoutForgeAccount,
   hasForgeAccounts,
+  grantableRoles,
 } from "./identities";
 
 const github = { id: "default", name: "GitHub", default: true };
 const okta = { id: "okta", name: "Okta", default: false };
 // Link-only: accounts on it are linked, nobody signs in with it.
 const forgejo = { id: "forgejo", name: "Forgejo", default: false, login: false };
+
+describe("grantableRoles", () => {
+  it("goes up to the highest role held, on the whole server or in the org", () => {
+    expect(grantableRoles(["admin"])).toEqual(["viewer", "member", "admin"]);
+    expect(grantableRoles(["admin", "owner"])).toEqual(["viewer", "member", "admin", "owner"]);
+    // `/v1/me` spells the roles held on the whole server with a capital.
+    expect(grantableRoles(["Owner", null])).toContain("owner");
+  });
+
+  it("leaves out owner while the viewer's own role is not known", () => {
+    expect(grantableRoles([undefined])).toEqual(["viewer", "member", "admin"]);
+  });
+});
 
 describe("loginChoices", () => {
   it("keeps the single provider-agnostic button for one provider or none", () => {

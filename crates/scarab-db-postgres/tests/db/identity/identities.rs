@@ -798,3 +798,60 @@ async fn an_org_listing_never_moves_seen_at_back() {
     assert_eq!(rows, want);
     tdb.cleanup().await;
 }
+
+/// A merge keeps the role set natively on the account it merges into, so the
+/// other account's Owner role ends with it. An org's only Owner is not lost
+/// that way: the link is refused, and nothing has moved.
+#[tokio::test]
+async fn a_merge_that_would_leave_an_org_without_an_owner_is_refused() {
+    use scarab_identity::{
+        Binding, BindingOrigin, FoldedPasskey, IdentityError, LinkOutcome, RbacStore, Role, Scope,
+    };
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let okta = ProviderIdentity {
+        provider: "okta".into(),
+        ..ident("00u-ada", "ada@example.com")
+    };
+    let gh = ident("1001", "ada-gh");
+    let ada = db
+        .sign_in(&okta, "okta:ada@example.com", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let ada_gh = db
+        .sign_in(&gh, "github:ada-gh", Placeholder::Never, 2)
+        .await
+        .unwrap()
+        .id;
+    let acme = Scope::Org("acme".into());
+    let hold = |subject: &str, role: Role| Binding {
+        subject: subject.into(),
+        scope: acme.clone(),
+        role,
+    };
+    for b in [hold(&ada, Role::Member), hold(&ada_gh, Role::Owner)] {
+        db.grant(&b, BindingOrigin::Native).await.unwrap();
+    }
+
+    let refused = db.link(&ada, &gh, 3, &FoldedPasskey::Unproven).await;
+    assert!(
+        matches!(&refused, Err(IdentityError::Conflict(why)) if why.contains("acme")),
+        "{refused:?}"
+    );
+    assert_eq!(db.role_of(&ada_gh, &acme).await.unwrap(), Some(Role::Owner));
+
+    db.grant(&hold("someone-else", Role::Owner), BindingOrigin::Native)
+        .await
+        .unwrap();
+    let merged = db.link(&ada, &gh, 4, &FoldedPasskey::Unproven).await;
+    assert!(
+        matches!(merged, Ok(LinkOutcome::Merged { .. })),
+        "{merged:?}"
+    );
+    tdb.cleanup().await;
+}

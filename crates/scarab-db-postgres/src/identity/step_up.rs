@@ -118,6 +118,8 @@ impl PostgresDb {
             scarab_identity::Scope::Project { org, name } => (org.as_str(), name.as_str()),
         };
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        // It takes turns with the changes people make to the Org's roles.
+        super::lock_org_roles(&mut tx, org).await?;
         insert_security_event(&mut *tx, event)
             .await
             .map_err(identity_err)?;

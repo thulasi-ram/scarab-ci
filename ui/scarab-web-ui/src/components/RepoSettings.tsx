@@ -52,7 +52,7 @@ import { moveCandidates } from "../repairs";
 import { RepairReview } from "./Repairs";
 import { me } from "../session";
 import { administers } from "../settings-nav";
-import { repoAccessRows, resyncDiff, type ResyncChange, type RoleSource } from "../identities";
+import { grantableRoles, repoAccessRows, resyncDiff, type ResyncChange, type RoleSource } from "../identities";
 import { forgeName } from "../connections";
 import { absTime, relTime } from "../fmt";
 import { UNREACHABLE_NOTE, orgPageHref } from "../org-page";
@@ -67,8 +67,6 @@ import { PersonCell } from "./Members";
 import PolicyLists from "./PolicyLists";
 import { LIBRARY_KINDS, LIBRARY_POLICIES_ANCHOR, PLUGIN_KINDS, PLUGIN_POLICIES_ANCHOR } from "../policies";
 import Pill from "./Pill";
-
-const ROLES = ["viewer", "member", "admin", "owner"];
 
 export default function RepoSettings(props: {
   org: string;
@@ -367,6 +365,14 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
   );
   // A resource read in its error state throws, so an error lists nobody.
   const rows = () => repoAccessRows(bindings.error ? [] : (bindings() ?? []), props.repo);
+  // The viewer's own roles that reach this repository.
+  const mine = () =>
+    grantableRoles([
+      ...(me()?.roles ?? []),
+      ...(bindings.error ? [] : (bindings() ?? []))
+        .filter((b) => b.id === me()?.id && (!b.project || b.project === props.repo))
+        .map((b) => b.role),
+    ]);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [granting, setGranting] = createSignal(false);
   /** The person being revoked: their id (what the request names) and their
@@ -449,7 +455,14 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                           </td>
                           <td>{source(r.source)}</td>
                           <td class="acts keep">
-                            <button class="btn btn-danger btn-sm" onClick={() => setRevoking({ id: r.id, handle: r.handle })}>
+                            <button
+                              class="btn btn-danger btn-sm"
+                              disabled={!mine().includes(r.role)}
+                              title={
+                                mine().includes(r.role) ? undefined : `Only an ${r.role} can revoke this role`
+                              }
+                              onClick={() => setRevoking({ id: r.id, handle: r.handle })}
+                            >
                               Revoke
                             </button>
                           </td>
@@ -495,6 +508,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
         <GrantAccessDialog
           org={props.org}
           repo={props.repo}
+          roles={mine()}
           onClose={() => setGranting(false)}
           onGranted={(subject, role) => {
             setGranting(false);
@@ -534,6 +548,8 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
 function GrantAccessDialog(props: {
   org: string;
   repo: string;
+  /** The roles offered: the ones the viewer may grant. */
+  roles: string[];
   onClose: () => void;
   onGranted: (subject: string, role: string) => void;
 }) {
@@ -590,7 +606,7 @@ function GrantAccessDialog(props: {
       </Field>
       <Field label="Role" help={`Held on ${props.repo}. A grant to someone with a role here replaces it.`}>
         <Select value={role()} onValue={setRole}>
-          <For each={ROLES}>{(r) => <option value={r}>{r}</option>}</For>
+          <For each={props.roles}>{(r) => <option value={r}>{r}</option>}</For>
         </Select>
       </Field>
     </Modal>

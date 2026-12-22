@@ -813,3 +813,136 @@ async fn identity_requests_contract() {
         }
     }
 }
+
+/// One role change over HTTP: `role: None` revokes. The status and the text
+/// of the answer.
+async fn change_role(
+    h: &Harness,
+    session: &str,
+    org: &str,
+    subject: &str,
+    role: Option<&str>,
+    project: Option<&str>,
+) -> (StatusCode, String) {
+    let uri = format!("/v1/orgs/{org}/bindings");
+    let req = Request::builder().header("authorization", format!("Bearer {session}"));
+    let req = match role {
+        Some(role) => req
+            .method("PUT")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "subject": subject, "role": role, "project": project })
+                    .to_string(),
+            )),
+        None => req
+            .method("DELETE")
+            .uri(format!("{uri}?subject={subject}"))
+            .body(Body::empty()),
+    };
+    let resp = h.app.clone().oneshot(req.unwrap()).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn org_role(h: &Harness, subject: &str) -> Option<Role> {
+    h.rbac
+        .role_of(subject, &Scope::Org("acme".into()))
+        .await
+        .unwrap()
+}
+
+/// An org Admin made herself an Owner, or took the Owner's role away, with
+/// one request (git-bug 7637936). An Owner can still do all of it.
+#[tokio::test]
+async fn nobody_grants_changes_or_revokes_a_role_above_their_own() {
+    let h = harness();
+    for (subject, role) in [("eve", Role::Owner), ("amy", Role::Admin)] {
+        h.rbac
+            .grant(
+                &Binding {
+                    subject: subject.into(),
+                    scope: Scope::Org("acme".into()),
+                    role,
+                },
+                BindingOrigin::Native,
+            )
+            .await
+            .unwrap();
+    }
+    let amy = login(&h.app, "amy-code").await;
+    for (what, subject, role, project) in [
+        ("herself Owner", "amy", Some("owner"), None),
+        ("Owner of a project", "amy", Some("owner"), Some("app")),
+        ("an Owner lowered", "eve", Some("viewer"), None),
+        ("an Owner revoked", "eve", None, None),
+    ] {
+        let (status, why) = change_role(&h, &amy, "acme", subject, role, project).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {why}");
+        assert!(why.contains("you act as `admin`"), "{what}: {why}");
+    }
+    assert_eq!(org_role(&h, "amy").await, Some(Role::Admin));
+    assert_eq!(org_role(&h, "eve").await, Some(Role::Owner));
+
+    let eve = login(&h.app, "eve-code").await;
+    let (status, why) = change_role(&h, &eve, "acme", "amy", Some("owner"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    let amy_as_owner = change_role(&h, &amy, "acme", "eve", None, None).await;
+    assert_eq!(amy_as_owner.0, StatusCode::NO_CONTENT, "{}", amy_as_owner.1);
+    assert_eq!(org_role(&h, "eve").await, None);
+}
+
+/// The server's own admin, who holds no role in the org, cannot take its last
+/// Owner away either; once there is another Owner the change goes through.
+#[tokio::test]
+async fn an_org_keeps_its_last_owner() {
+    let h = harness();
+    let root = login(&h.app, "root-code").await;
+    let (status, why) = change_role(&h, &root, "acme", "eve", Some("owner"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    for role in [None, Some("admin")] {
+        let (status, why) = change_role(&h, &root, "acme", "eve", role, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{role:?}: {why}");
+        assert!(why.contains("only owner"), "{role:?}: {why}");
+        assert_eq!(org_role(&h, "eve").await, Some(Role::Owner));
+    }
+
+    change_role(&h, &root, "acme", "amy", Some("owner"), None).await;
+    let (status, why) = change_role(&h, &root, "acme", "eve", Some("admin"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+}
+
+/// `ACME` is `acme` typed in another case: the role is written there, and no
+/// second org appears. The caller's authority is read there too.
+#[tokio::test]
+async fn an_org_typed_in_another_case_is_the_known_org() {
+    let h = harness();
+    h.rbac
+        .grant(
+            &Binding {
+                subject: "amy".into(),
+                scope: Scope::Org("acme".into()),
+                role: Role::Admin,
+            },
+            BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+    let amy = login(&h.app, "amy-code").await;
+    let (status, why) = change_role(&h, &amy, "ACME", "eve", Some("member"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    assert_eq!(org_role(&h, "eve").await, Some(Role::Member));
+    assert!(h.rbac.bindings("ACME").await.unwrap().is_empty());
+    assert_eq!(h.db.list_orgs().await.unwrap(), vec!["acme".to_string()]);
+
+    for uri in ["/v1/orgs/ACME/bindings", "/v1/orgs/ACME/members/eve"] {
+        let resp = h.app.clone().oneshot(get(uri, &amy)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    }
+    let (status, why) = change_role(&h, &amy, "ACME", "eve", None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
+    assert_eq!(org_role(&h, "eve").await, None);
+}

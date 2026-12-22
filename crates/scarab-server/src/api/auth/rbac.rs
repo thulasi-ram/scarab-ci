@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::auth::org_people::OrgPeople;
-use crate::auth::authorize_scoped;
+use crate::auth::{authorize_scoped, authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::{
     canonical_org_of, note_org, refuse_reserved_org, resolve_typed_subject, stored_project_name,
@@ -85,6 +85,9 @@ pub(crate) async fn list_bindings(
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<BindingDto>>, ApiError> {
+    // The org the server knows by this spelling, before the authority is
+    // checked on it.
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
@@ -153,6 +156,8 @@ pub(crate) async fn get_member(
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<Json<MemberDto>, ApiError> {
+    // As `list_bindings`.
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
@@ -190,22 +195,80 @@ pub(crate) async fn get_member(
     }))
 }
 
+/// Write one role change `caller` asked for, or say why it is refused. Nobody
+/// grants, changes or revokes a role above the one they hold in `scope`
+/// themselves (an API token: above its ceiling), and an org never loses its
+/// only Owner. `typed` is the person as the request named them.
+async fn change_role(
+    st: &AppState,
+    caller: &Caller,
+    typed: &str,
+    subject: String,
+    scope: scarab_identity::Scope,
+    to: Option<scarab_identity::Role>,
+) -> Result<StatusCode, ApiError> {
+    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    let asked_by = caller
+        .role_in(st, &scope)
+        .await?
+        .ok_or(ApiError::Forbidden)?;
+    let change = scarab_identity::RoleChange {
+        subject,
+        scope,
+        to,
+        asked_by,
+    };
+    let place = match &change.scope {
+        scarab_identity::Scope::Org(org) => org.clone(),
+        scarab_identity::Scope::Project { org, name } => format!("{org}/{name}"),
+    };
+    let own = asked_by.as_str();
+    match rbac
+        .change_role(&change)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+    {
+        scarab_identity::RoleChangeOutcome::Changed => Ok(StatusCode::NO_CONTENT),
+        scarab_identity::RoleChangeOutcome::GrantsHigherRole => Err(ApiError::Denied(format!(
+            "you act as `{own}` in `{place}`, so the highest role you can grant there is `{own}`"
+        ))),
+        scarab_identity::RoleChangeOutcome::HoldsHigherRole(held) => {
+            Err(ApiError::Denied(format!(
+                "`{typed}` is `{}` in `{place}` and you act as `{own}` there: you cannot change \
+                 or revoke a role above your own",
+                held.as_str()
+            )))
+        }
+        scarab_identity::RoleChangeOutcome::LastOwner => Err(ApiError::Conflict(format!(
+            "`{typed}` is the only owner of `{place}`: make someone else an owner first"
+        ))),
+    }
+}
+
 /// Natively grant `subject` a role in the org (or one of its projects; the
-/// project named ignoring ASCII case, 409 when the org has none of the name).
+/// project named ignoring ASCII case, 409 when the org has none of the name),
+/// replacing the one they hold there. [`change_role`] says who may.
 /// Native bindings are authoritative — no import ever overwrites them.
-#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", responses((status = 204, description = "granted"), (status = 400, description = "a reserved org name"), (status = 409, description = "the org has no such project")))]
+#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", responses((status = 204, description = "granted"), (status = 400, description = "a reserved org name"), (status = 409, description = "the org has no such project, or the change would leave the org without an owner")))]
 pub(crate) async fn put_binding(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     StrictJson(req): StrictJson<BindingRequest>,
 ) -> Result<StatusCode, ApiError> {
+    // The org the server knows by this spelling, before the authority is
+    // checked on it: a role is never written to, or read from, an org that
+    // is only another spelling of a known one.
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let org_scope = scarab_identity::Scope::Org(org.clone());
-    authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
+    let caller =
+        authorize_scoped_caller(&st, &headers, Action::Administer, Some(&org_scope)).await?;
     // `_forge` and the other `_` names hold Scarab's own records, not
     // people (flow audit 0.14.0 L32).
     refuse_reserved_org(&org, "hold a role binding")?;
-    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    if st.rbac.is_none() {
+        return Err(ApiError::NotFound);
+    }
     if req.subject.is_empty() {
         return Err(ApiError::BadRequest("subject is required".into()));
     }
@@ -226,16 +289,10 @@ pub(crate) async fn put_binding(
         }
         None => org_scope,
     };
-    let binding = scarab_identity::Binding {
-        subject: resolve_typed_subject(st.identities.as_deref(), &req.subject).await?,
-        scope,
-        role: crate::api::auth::parse_role_name(&req.role)?,
-    };
-    note_org(st.connections.as_deref(), binding.scope.org()).await?;
-    rbac.grant(&binding, scarab_identity::BindingOrigin::Native)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(StatusCode::NO_CONTENT)
+    let subject = resolve_typed_subject(st.identities.as_deref(), &req.subject).await?;
+    let role = crate::api::auth::parse_role_name(&req.role)?;
+    note_org(st.connections.as_deref(), scope.org()).await?;
+    change_role(&st, &caller, &req.subject, subject, scope, Some(role)).await
 }
 
 /// `GET /v1/orgs/{org}/principals?q=` query.
@@ -366,17 +423,22 @@ pub(crate) async fn search_principals(
 const PRINCIPAL_SEARCH_LIMIT: usize = 20;
 
 /// Natively revoke `subject`'s binding at the scope — a durable tombstone a
-/// later forge import cannot resurrect.
-#[utoipa::path(delete, path = "/v1/orgs/{org}/bindings", summary = "Natively revoke a role - a durable tombstone", responses((status = 204, description = "revoked")))]
+/// later forge import cannot resurrect. [`change_role`] says who may.
+#[utoipa::path(delete, path = "/v1/orgs/{org}/bindings", summary = "Natively revoke a role - a durable tombstone", responses((status = 204, description = "revoked"), (status = 409, description = "they are the org's only owner")))]
 pub(crate) async fn delete_binding(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     axum::extract::Query(q): axum::extract::Query<BindingQuery>,
 ) -> Result<StatusCode, ApiError> {
+    // As `put_binding`.
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let org_scope = scarab_identity::Scope::Org(org.clone());
-    authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
-    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    let caller =
+        authorize_scoped_caller(&st, &headers, Action::Administer, Some(&org_scope)).await?;
+    if st.rbac.is_none() {
+        return Err(ApiError::NotFound);
+    }
     // The Project as stored when the org has it, else as typed, so a
     // binding left by a Project since removed can still be revoked. The
     // store matches the name ignoring ASCII case either way.
@@ -391,10 +453,7 @@ pub(crate) async fn delete_binding(
     };
     // A handle or an id (ADR-0080 §2); the row is keyed by the id.
     let subject = resolve_typed_subject(st.identities.as_deref(), &q.subject).await?;
-    rbac.revoke(&subject, &scope)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(StatusCode::NO_CONTENT)
+    change_role(&st, &caller, &q.subject, subject, scope, None).await
 }
 
 /// Import the repo's forge collaborators as **seed** bindings (ADR-0049,
@@ -410,7 +469,9 @@ pub(crate) async fn delete_binding(
 ///
 /// With no `subjects` filter this is a **re-sync**: an import row at this
 /// Project for someone the forge no longer lists is deleted. Only on a complete
-/// listing — any failed page fails the call and writes nothing. Native grants
+/// listing — any failed page fails the call and writes nothing. The highest
+/// role it writes is Admin at the Project, which the caller must hold to call
+/// it, so it cannot give anyone more than the caller has. Native grants
 /// and native revokes are never touched, and authorization keeps reading only
 /// native storage: the forge is consulted here, not on the authz hot path.
 #[utoipa::path(post, path = "/v1/repos/{org}/{repo}/bindings/import", summary = "Seed (and re-sync) bindings from forge collaborators", responses((status = 200, body = [BindingDto]), (status = 409, description = "no login provider is associated with this repo's forge"), (status = 501, description = "the forge adapter cannot list collaborators")))]
@@ -420,6 +481,8 @@ pub(crate) async fn import_bindings(
     Path((org, repo)): Path<(String, String)>,
     StrictJson(req): StrictJson<ImportBindingsRequest>,
 ) -> Result<Json<Vec<BindingDto>>, ApiError> {
+    // As `put_binding`.
+    let org = canonical_org_of(st.connections.as_deref(), &org).await?;
     let scope = scarab_identity::Scope::Project {
         org: org.clone(),
         name: repo.clone(),

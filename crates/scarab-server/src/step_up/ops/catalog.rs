@@ -505,7 +505,7 @@ pub static BINDING_PUT: Op = op(
     Class::CrownJewel(W),
     "§3 role changes",
     ADMIN,
-    OrgOf::Path("org"),
+    OrgOf::KnownPath("org"),
     &[],
     &["path:org", "body:/project", "body:/subject"],
 );
@@ -516,7 +516,7 @@ pub static BINDING_DELETE: Op = op(
     Class::CrownJewel(W),
     "§3 role changes (AMBIG: a revoke is a lock-out vector)",
     ADMIN,
-    OrgOf::Path("org"),
+    OrgOf::KnownPath("org"),
     &[],
     &["path:org", "query:project", "query:subject"],
 );
@@ -527,7 +527,7 @@ pub static BINDINGS_IMPORT: Op = op(
     Class::CrownJewel(W),
     "§3 role changes",
     ADMIN,
-    OrgOf::Path("org"),
+    OrgOf::KnownPath("org"),
     &[],
     &["path:org", "path:repo"],
 )

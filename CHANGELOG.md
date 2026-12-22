@@ -129,9 +129,27 @@ upgrade:
   - Runs in flight during the upgrade go on: their credentials stay valid, and a Step fetches only
     what its credential names. A Depot replica that still runs 0.25 serves such reads until it is
     replaced. A Cache restore that starts on an old replica and goes on at a new one can be a miss.
+- **With `scarab.build.processSandbox: "off"`, a build step that is given a forge token fails.** A
+  step with both `security.sandbox` and `forge_token` used to get the token. Now it fails before its
+  Pod is created and is not retried, because a Dockerfile `RUN` there shares a process namespace
+  with buildkitd, which can read the step's files. A build step's secrets (new in this release) and
+  cloud identity credentials follow the same rule. With `"on"`, the default, nothing changes.
+  Scarab's own build library holds none of these. If you run a library that does, set the value to
+  `"on"`, or drop `forge_token` from its build step (git-bug 3cd6b6d).
+  - A build step with a forge token that is running during the upgrade can be stopped and fail, if
+    the new server picks its launch up again. Let such builds finish first, or run them again.
 
 ### Security
 
+- An org admin could make themselves an owner of the org, or change or revoke an owner's role, with
+  `PUT` or `DELETE /v1/orgs/{org}/bindings`. An API token with an admin ceiling could too, when its
+  owner is an org owner. Now nobody grants, changes or revokes a role above the one they hold there,
+  and a token goes up to its ceiling. An org's only owner can no longer be revoked, lowered, or
+  dropped by linking two accounts. The refusal is 403, or 409 for the only owner, and says why. The
+  UI offers only the roles you may grant. Look at your org's owners under Settings › Members after
+  the upgrade: roles granted before it stay. See
+  [Settings](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#settings)
+  (git-bug 7637936).
 - `unsafe-libyaml` is no longer in the tree (RUSTSEC-2024-0449: archived, no maintained
   release). It parsed every Pipeline, library and Policy file, which repositories and org
   admins write. Its `deny.toml` exception is removed. The Policy reader's check for anchors,
@@ -235,6 +253,11 @@ upgrade:
 
 ### Bug Fixes
 
+- The page of a person who holds no role in the org (Settings › Members, **Manage**) said only that
+  they hold none. It now has **Grant role**.
+- An org typed in another case (`ACME` for `acme`) in `/v1/orgs/{org}/bindings`,
+  `/v1/orgs/{org}/members/{id}` or `/v1/repos/{org}/{repo}/bindings/import` now means the org Scarab
+  knows. A server admin who typed it so wrote the role to a second org that nobody could see.
 - A Step whose need's workspace snapshot was deleted mid-Run (by retention) no longer starts
   with an empty `/workspace`. It fails before launch as missing inputs. A Rerun or Retry of that
   Step now also runs the Step that made the deleted workspace again, and the rerun preview lists

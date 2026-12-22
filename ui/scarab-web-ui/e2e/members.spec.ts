@@ -146,6 +146,22 @@ test("Members lists a signed-in person with no role, granted a role from their r
   expect(errors).toEqual([]);
 });
 
+test("a person with no role is granted one on their own page", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/members");
+  const dana = page.getByRole("table", { name: "Members" }).getByRole("row").filter({ hasText: "Dana Okoye" });
+  await dana.getByRole("link", { name: "Manage" }).click();
+  await expect(page.locator(".kv").getByText("no org role")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
+
+  await choose(page, page.getByRole("combobox", { name: "Org role" }), "viewer");
+  await page.getByRole("button", { name: "Grant role" }).click();
+  await expect(page.getByText("Dana Okoye is viewer on all of acme.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Change role" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Revoke" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("Members › Signed in, no role lists who opened the org, and a grant takes the person off", async ({
   page,
 }) => {

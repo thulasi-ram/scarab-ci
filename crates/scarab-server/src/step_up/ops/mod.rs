@@ -107,6 +107,10 @@ impl Class {
 pub enum OrgOf {
     /// A path parameter.
     Path(&'static str),
+    /// A path parameter whose handler acts on the org the server knows by it
+    /// when it is typed in another case: the guard records and scopes that
+    /// same Org, so the event is in the log of the Org that changed.
+    KnownPath(&'static str),
     /// A JSON pointer into the request body.
     Body(&'static str),
     /// A JSON pointer into the request body, trimmed: for a handler that

@@ -381,6 +381,18 @@ export function pickerHits(
 /** The roles an org role can be, lowest first. */
 export const ORG_ROLES = ["viewer", "member", "admin", "owner"] as const;
 
+/** The roles a person may grant, change and revoke, lowest first: up to the
+ *  highest they hold in that place, given `held`, their roles there (the ones
+ *  they hold on the whole server too, in any case). Everyone these controls are
+ *  shown to is at least an admin, so with none known it is up to admin. The
+ *  server refuses the rest. */
+export function grantableRoles(held: (string | null | undefined)[]): string[] {
+  const rank = (r: string | null | undefined) =>
+    ORG_ROLES.findIndex((x) => x === (r ?? "").toLowerCase());
+  const highest = Math.max(ORG_ROLES.indexOf("admin"), ...held.map(rank));
+  return ORG_ROLES.slice(0, highest + 1);
+}
+
 /** A member's page in org settings, `/orgs/<org>/settings/members/<id>/manage`.
  *  The segment is the Principal's id (`p_` and 32 hex characters), never the
  *  handle: a handle can be an email, and a URL is not where personal data

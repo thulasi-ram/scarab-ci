@@ -2207,7 +2207,7 @@
             }
           },
           "409": {
-            "description": "the org has no such project"
+            "description": "the org has no such project, or the change would leave the org without an owner"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -2241,6 +2241,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "they are the org's only owner"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"

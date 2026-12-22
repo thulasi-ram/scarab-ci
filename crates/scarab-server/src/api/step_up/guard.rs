@@ -39,6 +39,7 @@ use scarab_identity::{security_event_kind as kind, Action, Scope};
 use crate::auth::preset::{with_route_operation, RouteOperation};
 use crate::auth::tokens::count_token_use_once;
 use crate::auth::{authenticate, Caller};
+use crate::base::orgs::canonical_org_of;
 use crate::base::run_facts::run_scope;
 use crate::state::AppState;
 use crate::step_up::guard::{
@@ -247,6 +248,15 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
             _ => None,
         },
         OrgOf::Path(name) => param(name).map(Scope::Org),
+        // A failed read names no Org; the handler reads the same list and
+        // fails too.
+        OrgOf::KnownPath(name) => match param(name) {
+            Some(typed) => canonical_org_of(st.connections.as_deref(), &typed)
+                .await
+                .ok()
+                .map(Scope::Org),
+            None => None,
+        },
         OrgOf::Query(name) => query_param(name).map(Scope::Org),
         OrgOf::Body(ptr) => body_str(ptr).map(Scope::Org),
         OrgOf::BodyTrimmed(ptr) => body_str(ptr).map(|o| Scope::Org(o.trim().to_string())),

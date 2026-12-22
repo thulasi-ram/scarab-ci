@@ -11566,7 +11566,7 @@ export interface operations {
                     "application/json": components["schemas"]["StepUpRefusal"];
                 };
             };
-            /** @description the org has no such project */
+            /** @description the org has no such project, or the change would leave the org without an owner */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11606,6 +11606,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["StepUpRefusal"];
                 };
+            };
+            /** @description they are the org's only owner */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {

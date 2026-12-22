@@ -987,6 +987,31 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         Ok(())
     }
 
+    async fn change_role(
+        &self,
+        change: &scarab_identity::RoleChange,
+    ) -> Result<scarab_identity::RoleChangeOutcome, IdentityError> {
+        let key = rbac_key(&change.subject, &change.scope);
+        // One lock from the read to the write, as Postgres holds its own.
+        let mut rows = self.rows.lock().unwrap();
+        let current = rows.get(&key).and_then(|(role, _)| *role);
+        let another_owner = rows.iter().any(|((subject, org, project), (role, _))| {
+            subject != &change.subject
+                && org == change.scope.org()
+                && project.is_empty()
+                && *role == Some(scarab_identity::Role::Owner)
+        });
+        let outcome = change.decide(current, another_owner);
+        if outcome == scarab_identity::RoleChangeOutcome::Changed {
+            rows.insert(
+                key.clone(),
+                (change.to, scarab_identity::BindingOrigin::Native),
+            );
+            self.spell(&key, &change.scope);
+        }
+        Ok(outcome)
+    }
+
     async fn revoke(
         &self,
         subject: &str,
