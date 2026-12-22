@@ -2,6 +2,8 @@ mod api;
 mod cloud_identities;
 mod cloud_identity_admission;
 mod cloud_identity_certificate;
+mod cloud_identity_exchange;
+pub(crate) mod exchange_stack;
 mod inherited_keys;
 mod injection;
 mod matrix_editor;

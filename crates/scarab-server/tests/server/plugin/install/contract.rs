@@ -217,3 +217,56 @@ async fn the_plugin_pages_requests_do_what_the_fixture_says() {
     }
     tdb.cleanup().await;
 }
+
+/// The Argo CD fixture's hash and a step credential manifest's, as
+/// da90f4660 computed them, before an exchange could declare a `host` or
+/// `response_headers`. An installation records its manifest's hash, and an
+/// upgrade is reviewed against it. The constants were computed without the
+/// new code: the fields in the order da90f4660's structs declare them, by a
+/// script that also gives both hashes of the pages' fixture above; then
+/// `printf '%s' "$FILE" | shasum -a 256`.
+///
+/// Kills: a new field written as `null` or `[]` when it is absent, so every
+/// installed manifest looks changed.
+#[test]
+fn a_manifest_without_the_new_fields_keeps_its_hash_and_its_review() {
+    const FILE: &str = concat!(
+        r#"{"plugin":"cloud-sessions","#,
+        r#""capabilities":["use_connection","provide_step_credentials"],"#,
+        r#""connections":[{"name":"sessions","auth_schemes":["none"],"read_rules":[]}],"#,
+        r#""config_keys":[],"extensions":[{"point":"step_credential","#,
+        r#""settings":{"profile":{"pattern":"[a-z]+","optional":true},"#,
+        r#""role":{"pattern":"role/[a-z0-9-]+"}},"#,
+        r#""exchange":{"connection":"sessions","requests":{"create_session":"#,
+        r#"{"method":"POST","path":"/sessions","headers":{"x-cert":"issued_certificate","#,
+        r#""x-date":{"pattern":"[0-9]{8}T[0-9]{6}Z"}},"#,
+        r#""body":{"durationSeconds":{"constant":900},"roleArn":{"setting":"role"}}}}},"#,
+        r#""env":{"CLOUD_CREDENTIALS_URI":"credential_server_url","#,
+        r#""CLOUD_ROLE":{"setting":"role"}}}]}"#,
+    );
+    let manifest: scarab_plugin::PluginManifest = serde_json::from_str(FILE).unwrap();
+    assert_eq!(serde_json::to_string(&manifest).unwrap(), FILE);
+    assert_eq!(
+        manifest_sha256(FILE),
+        "c922777c01dd0304f191ce6bf9094da6a7601e706028d05d51eda310dfed9b72"
+    );
+    assert_eq!(
+        manifest_sha256(scarab_server::test_support::ARGOCD_MANIFEST),
+        "c2104f997f081b1aa22df59ba433ec89dafc3dfb7c0be2a9bdd1a6061bb2b6ad"
+    );
+    assert_eq!(
+        manifest.step_credential().unwrap().describe(),
+        [
+            r#"setting profile (optional) matches "[a-z]+""#,
+            r#"setting role matches "role/[a-z0-9-]+""#,
+            concat!(
+                "exchange create_session: POST /sessions on connection sessions",
+                "; header x-cert = the issued certificate",
+                r#"; header x-date = pattern "[0-9]{8}T[0-9]{6}Z""#,
+                r#"; body "durationSeconds" = 900; body "roleArn" = setting role"#,
+            ),
+            "env CLOUD_CREDENTIALS_URI = the credential server's address",
+            "env CLOUD_ROLE = setting role",
+        ]
+    );
+}

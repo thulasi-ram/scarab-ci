@@ -691,4 +691,67 @@ mod tests {
         };
         assert!(check_answer(&not_base64, now, &none()).is_err());
     }
+
+    /// A plugin's words as core keeps them, or none. Each row is one thing a
+    /// plugin may write.
+    ///
+    /// Kills: a key or a token kept, whole or split by an invisible
+    /// character; text that closes core's quotation marks, adds a line or
+    /// hides; text with no bound; a request id or a path dropped with the
+    /// keys.
+    #[test]
+    fn a_plugins_words_are_one_bounded_line_without_a_key() {
+        const TOKEN: &str = "exchange-token";
+        let row = |raw: &str, kept: Option<&str>| {
+            let words = PluginWords::of(raw, TOKEN).map(|w| w.0);
+            assert_eq!(words.as_deref(), kept, "{raw:?}");
+        };
+        let keeps = |raw: &str| row(raw, Some(raw));
+
+        keeps("the role does not trust this anchor (request 7f3a-11)");
+        row(
+            "  refused:\n\tno such\r\n role  ",
+            Some("refused: no such role"),
+        );
+        row("say \"no\" to `role`", Some("say 'no' to 'role'"));
+        row("no\u{202e} su\u{200b}ch role", Some("no such role"));
+        row("", None);
+        row(" \u{200b}\n\u{feff} ", None);
+
+        // 300 characters are kept, one more is cut.
+        let three_hundred = "word ".repeat(59) + "words";
+        keeps(&three_hundred);
+        row(
+            &format!("{three_hundred}x"),
+            Some(&format!("{three_hundred}…")),
+        );
+        // 600 bytes, cut between characters: 85 times 7 bytes, then 3 of 6.
+        row(
+            &"語語 ".repeat(100),
+            Some(&format!("{}語…", "語語 ".repeat(85))),
+        );
+
+        // A run that could be a key: 32 of a base64 alphabet without `/`.
+        let run = |n: usize| "a".repeat(n);
+        keeps(&format!("request {}", run(31)));
+        row(&format!("request {}", run(32)), None);
+        row(&format!("{}\u{200b}{}", run(20), run(20)), None);
+        // Past the cut: the whole of it is checked, not the kept part.
+        row(&format!("{three_hundred} {}", run(32)), None);
+        row(&format!("sent {TOKEN}, refused"), None);
+        row("sent exchange-\u{200b}token, refused", None);
+
+        // Base64 with `/` and base64url: no part between `/`, `-` or `_` is
+        // long, and all three kinds of character are there.
+        for key in [
+            "Kx7pQ2mZ/aV9tR4wL/bN6cY1sHdG3fJ8uE5o",
+            "Kx7pQ2mZ-aV9tR4wL_bN6cY1sHdG3fJ8uE5o",
+        ] {
+            assert!(key.split(['/', '-', '_']).all(|part| part.len() < 32));
+            row(&format!("key {key} refused"), None);
+        }
+        // A path or a name as long has no digit, or one case.
+        keeps("no role/engineering/Production/deployments-of-web");
+        keeps("no role/engineering/production/deployments-of-web2");
+    }
 }

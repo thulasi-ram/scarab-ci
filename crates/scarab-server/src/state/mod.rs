@@ -146,6 +146,11 @@ pub struct AppState {
     /// bound destination that is or resolves to loopback is refused. Only a
     /// test whose fake upstream listens on 127.0.0.1 turns it on.
     pub broker_upstream_loopback_allowed: bool,
+    /// The 127.0.0.1 port a test's upstream for each host name listens on:
+    /// an exchange's host template is https on the default port, which no
+    /// test can bind. Empty, and read only while
+    /// `broker_upstream_loopback_allowed` is on.
+    pub broker_upstream_loopback_ports: std::collections::BTreeMap<String, u16>,
     /// How often an open read-proxy stream re-reads the kill switch and its
     /// binding (default [`plugin::broker_proxy::KILL_RECHECK_INTERVAL`]).
     pub broker_recheck_interval: std::time::Duration,
@@ -401,6 +406,7 @@ impl AppState {
             delegated_calls: None,
             broker_journal_queue: plugin::broker_proxy::JOURNAL_QUEUE,
             broker_upstream_loopback_allowed: false,
+            broker_upstream_loopback_ports: Default::default(),
             broker_recheck_interval: plugin::broker_proxy::KILL_RECHECK_INTERVAL,
             plugin_endpoint_limits: Arc::default(),
             frame_sessions: None,
@@ -920,6 +926,18 @@ impl AppState {
     /// configuration.
     pub fn with_broker_upstream_loopback_allowed(mut self, allowed: bool) -> Self {
         self.broker_upstream_loopback_allowed = allowed;
+        self
+    }
+
+    /// Resolve each host name of `ports` to that port on 127.0.0.1, when
+    /// loopback is allowed ([`Self::with_broker_upstream_loopback_allowed`]);
+    /// ignored otherwise. For a test whose fake upstreams stand in for named
+    /// hosts; never set by configuration.
+    pub fn with_broker_upstream_loopback_ports(
+        mut self,
+        ports: std::collections::BTreeMap<String, u16>,
+    ) -> Self {
+        self.broker_upstream_loopback_ports = ports;
         self
     }
 

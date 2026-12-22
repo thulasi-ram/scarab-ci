@@ -490,7 +490,7 @@ impl BrokerProxy {
                 .parse::<IpAddr>()
                 .ok()
         }) {
-            if !upstream_address_allowed(ip, self.loopback_allowed) {
+            if !upstream_address_allowed(ip, self.loopback.allowed()) {
                 return Err(denied_destination_refusal(slot));
             }
         }

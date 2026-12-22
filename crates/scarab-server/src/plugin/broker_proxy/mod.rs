@@ -78,7 +78,7 @@ mod upstream;
 pub(crate) use destination::resolve_exchange_destination;
 pub(crate) use exchange::{exchange_route_path, forward_exchange, split_exchange_path};
 pub use journal::BrokerJournalDrain;
-pub(crate) use upstream::upstream_client;
+pub(crate) use upstream::{upstream_client, LoopbackUpstreams};
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -314,8 +314,8 @@ pub struct BrokerProxy {
     /// the secret store each time; each is read again once it is
     /// [`CREDENTIAL_MAX_AGE`] old.
     credentials: Mutex<IdleCache<Arc<Vec<u8>>>>,
-    /// Whether upstream connections may go to loopback (tests only).
-    loopback_allowed: bool,
+    /// Which upstream connections may go to loopback (tests only).
+    loopback: LoopbackUpstreams,
     /// How often an open stream re-checks the kill switch and its binding
     /// ([`KILL_RECHECK_INTERVAL`] but in tests).
     recheck_interval: Duration,
@@ -334,7 +334,7 @@ impl BrokerProxy {
     /// its writer spawned on the current Tokio runtime, and the handle that
     /// writes the queued journal at shutdown. Without a runtime there is no
     /// writer (and no handle), and the proxy refuses every request (503): it
-    /// never forwards what it cannot journal. `loopback_allowed` lets
+    /// never forwards what it cannot journal. `loopback` lets
     /// upstream connections go to loopback, for a test's fake upstream;
     /// `recheck_interval` is how often an open stream re-checks.
     pub(crate) fn spawn_with_drain(
@@ -343,7 +343,7 @@ impl BrokerProxy {
         secrets: Option<Arc<dyn SecretProvider>>,
         exchanges: Option<Arc<dyn scarab_cloud_identity::StepCredentialExchangeStore>>,
         journal_queue: usize,
-        loopback_allowed: bool,
+        loopback: LoopbackUpstreams,
         recheck_interval: Duration,
     ) -> (Arc<Self>, Option<BrokerJournalDrain>) {
         let mut drain = None;
@@ -367,7 +367,7 @@ impl BrokerProxy {
             total: Arc::new(Semaphore::new(PROXY_CONCURRENCY_TOTAL)),
             clients: Mutex::new(IdleCache::new(CLIENT_IDLE)),
             credentials: Mutex::new(IdleCache::aged(CREDENTIAL_MAX_AGE)),
-            loopback_allowed,
+            loopback,
             recheck_interval,
             clock,
             secrets,
@@ -537,7 +537,7 @@ impl BrokerProxy {
         if let Some(client) = clients.get(&key, now) {
             return Ok(client);
         }
-        let client = upstream_client_with(ca_pem, self.loopback_allowed, http)?;
+        let client = upstream_client_with(ca_pem, self.loopback.clone(), http)?;
         clients.insert(key, client.clone(), now);
         Ok(client)
     }
@@ -1004,7 +1004,7 @@ async fn send_upstream(
             .parse::<IpAddr>()
             .ok()
     }) {
-        if !upstream_address_allowed(ip, proxy.loopback_allowed) {
+        if !upstream_address_allowed(ip, proxy.loopback.allowed()) {
             tracing::warn!(installation = %installation_id, slot = %slot.name, %ip,
                 "broker: the bound destination is an address the broker does not connect to");
             return Err(denied_destination_refusal(&slot.name));

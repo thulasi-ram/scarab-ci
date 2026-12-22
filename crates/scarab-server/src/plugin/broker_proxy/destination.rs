@@ -49,3 +49,67 @@ pub(crate) fn resolve_exchange_destination(
         authority,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// The base URL requests go to and the `Host` a plugin signs, for a
+    /// template, a fixed host and a fixed host with a port. A label that is
+    /// one to DNS and to the manifest, and that the URL parser cannot read
+    /// back (`xn--` and no punycode), has no destination; the message does
+    /// not hold it.
+    ///
+    /// Kills: a port left out of the signed host; a filled-in host that is
+    /// not read back, so the client asks for another one than was signed.
+    #[test]
+    fn the_signed_host_is_the_one_requests_go_to() {
+        let registration: StepCredentialRegistration = serde_json::from_value(json!({
+            "settings": {"region": {"pattern": "[a-z0-9-]+"}},
+            "exchange": {
+                "connection": "sessions",
+                "host": "sessions.{region}.vendor.example",
+                "requests": {"create_session": {"method": "POST", "path": "/sessions"}}
+            }
+        }))
+        .unwrap();
+        let template = "https://sessions.{region}.vendor.example";
+        for (bound, region, expected) in [
+            (
+                template,
+                "eu-west-1",
+                Some((
+                    "https://sessions.eu-west-1.vendor.example",
+                    "sessions.eu-west-1.vendor.example",
+                )),
+            ),
+            (
+                "https://proxy.example",
+                "eu-west-1",
+                Some(("https://proxy.example", "proxy.example")),
+            ),
+            (
+                "https://proxy.example:8443",
+                "eu-west-1",
+                Some(("https://proxy.example:8443", "proxy.example:8443")),
+            ),
+            (template, "xn--99999999", None),
+        ] {
+            let settings = json!({ "region": region });
+            let resolved =
+                resolve_exchange_destination(&registration, bound, settings.as_object().unwrap());
+            match (resolved, expected) {
+                (Ok(d), Some((base_url, authority))) => {
+                    assert_eq!(
+                        (d.base_url.as_str(), d.authority.as_str()),
+                        (base_url, authority)
+                    );
+                }
+                (Err(why), None) => assert!(!why.contains(region), "{why}"),
+                (got, want) => panic!("{bound} for {region}: {got:?}, not {want:?}"),
+            }
+        }
+    }
+}

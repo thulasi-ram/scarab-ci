@@ -1,0 +1,603 @@
+//! Where a step credential exchange goes, what the plugin sees of the
+//! cloud's answer, and what a person sees when there is no credential
+//! (ADR-0090, git-bug b4f62b0).
+//!
+//! Real servers and fakes: [`super::exchange_stack`]. The clouds behind a
+//! host template are listeners that read a TLS client's first message and
+//! hang up: a request's host is proved by the name the broker asks for, and
+//! no request is answered there.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::IntoResponse;
+use serde_json::{json, Value};
+
+use scarab_cloud_identity::CloudIdentityStore;
+use scarab_engine::ports::ExecState;
+use scarab_engine::{RunStatus, MAX_DELIVERY_ATTEMPTS};
+use scarab_plugin::PluginStore;
+use scarab_server::plugin::broker_proxy::CONNECTION_HEADER;
+
+use super::exchange_stack::*;
+use super::withheld::Captured;
+
+const TEMPLATE: &str = "https://sessions.{region}.vendor.example";
+const EU: &str = "sessions.eu-west-1.vendor.example";
+const US: &str = "sessions.us-east-1.vendor.example";
+/// A second installation, beside [`PLUGIN_ID`].
+const OTHER_ID: &str = "00000000c6";
+const WORDS: &str = "the role does not trust this anchor";
+
+/// Kills: a `destination` sent, null or not, to a plugin whose manifest
+/// declares no host: one built before the field refuses the request. The
+/// other row is a fixed destination that differs from the one the broker
+/// sends to.
+#[tokio::test]
+async fn only_a_plugin_that_declares_a_host_is_told_the_destination() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    let url = stack.cloud.url.clone();
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack
+        .install(OTHER_ID, "regional", regional_manifest())
+        .await;
+    for id in [PLUGIN_ID, OTHER_ID] {
+        stack.bind(&passthrough(id, &url)).await;
+    }
+    let plain = identity(1, "deploy", "cloud", settings());
+    let regional = identity(2, "deploy-eu", "regional", settings_in("eu-west-1"));
+    stack.plugin_does(|_| async { refuses(WORDS) });
+    for identity in [&plain, &regional] {
+        stack.define(identity).await;
+        let run = stack.push(identity.name.as_str()).await;
+        stack.launch(&run).await;
+    }
+
+    let asked = stack.asked();
+    let fields =
+        |request: &Value| -> Vec<String> { request.as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        fields(&asked[0]),
+        ["exchange_token", "identity", "settings"]
+    );
+    assert_eq!(
+        asked[1]["destination"],
+        json!(url.strip_prefix("http://").unwrap())
+    );
+    stack.cleanup().await;
+}
+
+/// One installation, one binding, two regions: each identity's request goes
+/// to the host its own region names, the one the plugin was told to sign
+/// for, over HTTP/1.1 (the only protocol whose `Host` the broker sets), and
+/// the journal says which.
+///
+/// Kills: both identities' requests in one region; a signed host that
+/// differs from the one connected to; a journal that cannot tell them apart.
+#[tokio::test]
+async fn each_identity_goes_to_its_own_region() {
+    let (eu_port, eu) = tls_listener().await;
+    let (us_port, us) = tls_listener().await;
+    let ports = BTreeMap::from([(EU.to_string(), eu_port), (US.to_string(), us_port)]);
+    let Some(stack) = Stack::new(ports).await else {
+        return;
+    };
+    stack.install(PLUGIN_ID, "cloud", regional_manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, TEMPLATE)).await;
+    stack.plugin_does(|core| async move {
+        let (leaf, _) = core.sign().await;
+        core.send(&leaf, &core.declared_body(), &[]).await;
+        refuses(WORDS)
+    });
+    for (seed, name, region) in [(1, "eu", "eu-west-1"), (2, "us", "us-east-1")] {
+        let identity = identity(seed, name, "cloud", settings_in(region));
+        stack.define(&identity).await;
+        let run = stack.push(name).await;
+        stack.launch(&run).await;
+    }
+
+    let told: Vec<Value> = stack
+        .asked()
+        .iter()
+        .map(|request| request["destination"].clone())
+        .collect();
+    assert_eq!(told, [json!(EU), json!(US)]);
+    let http1_to = |host: &str| ClientHello {
+        host: host.into(),
+        alpn: vec!["http/1.1".into()],
+    };
+    assert_eq!(*eu.lock().unwrap(), [http1_to(EU)]);
+    assert_eq!(*us.lock().unwrap(), [http1_to(US)]);
+    let journaled = |host: &str| (format!("{host}/sessions"), "upstream unreachable".into());
+    assert_eq!(
+        stack.refused_requests().await,
+        [journaled(EU), journaled(US)]
+    );
+}
+
+/// The host is the one of the settings the exchange started with. During an
+/// exchange that started for the EU: the plugin asks for another `Host`; the
+/// identity moves to another region; the connection is bound to a template
+/// the manifest does not declare. The first two still go to the EU, and the
+/// third goes nowhere.
+///
+/// Kills: a plugin, or an edit while a plugin signs, that picks the host.
+#[tokio::test]
+async fn nothing_during_an_exchange_moves_its_host() {
+    let (eu_port, eu) = tls_listener().await;
+    let (us_port, us) = tls_listener().await;
+    let ports = BTreeMap::from([(EU.to_string(), eu_port), (US.to_string(), us_port)]);
+    let Some(stack) = Stack::new(ports).await else {
+        return;
+    };
+    stack.install(PLUGIN_ID, "cloud", regional_manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, TEMPLATE)).await;
+    let deploy = identity(1, "deploy", "cloud", settings_in("eu-west-1"));
+    stack.define(&deploy).await;
+    let statuses = Arc::new(Mutex::new(Vec::new()));
+
+    let seen = statuses.clone();
+    stack.plugin_does(move |core| {
+        let seen = seen.clone();
+        async move {
+            let (leaf, _) = core.sign().await;
+            let sent = core
+                .send(&leaf, &core.declared_body(), &[("host", US)])
+                .await;
+            seen.lock().unwrap().push(sent.status());
+            refuses(WORDS)
+        }
+    });
+    let run = stack.push("deploy").await;
+    stack.launch(&run).await;
+    assert_eq!(eu.lock().unwrap().len(), 1, "the plugin's `Host`");
+
+    let (seen, pg, id) = (statuses.clone(), stack.pg.clone(), deploy.id.clone());
+    stack.plugin_does(move |core| {
+        let (seen, pg, id) = (seen.clone(), pg.clone(), id.clone());
+        async move {
+            let (leaf, _) = core.sign().await;
+            let moved = service("cloud", settings_in("us-east-1"));
+            assert!(pg
+                .update_cloud_identity("acme", &id, &moved, 2)
+                .await
+                .unwrap());
+            let sent = core.send(&leaf, &core.declared_body(), &[]).await;
+            seen.lock().unwrap().push(sent.status());
+            refuses(WORDS)
+        }
+    });
+    let run = stack.push("deploy").await;
+    stack.launch(&run).await;
+    assert_eq!(eu.lock().unwrap().len(), 2, "the identity's new region");
+    let back = service("cloud", settings_in("eu-west-1"));
+    assert!(stack
+        .pg
+        .update_cloud_identity("acme", &deploy.id, &back, 3)
+        .await
+        .unwrap());
+
+    let (seen, pg) = (statuses.clone(), stack.pg.clone());
+    stack.plugin_does(move |core| {
+        let (seen, pg) = (seen.clone(), pg.clone());
+        async move {
+            let (leaf, _) = core.sign().await;
+            let undeclared = passthrough(PLUGIN_ID, "https://old.{region}.vendor.example");
+            pg.put_connection(&undeclared).await.unwrap();
+            let sent = core.send(&leaf, &core.declared_body(), &[]).await;
+            seen.lock().unwrap().push(sent.status());
+            refuses(WORDS)
+        }
+    });
+    let run = stack.push("deploy").await;
+    stack.launch(&run).await;
+
+    assert_eq!(
+        *statuses.lock().unwrap(),
+        [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::CONFLICT
+        ]
+    );
+    let hosts: Vec<String> = eu.lock().unwrap().iter().map(|h| h.host.clone()).collect();
+    assert_eq!(hosts, [EU, EU]);
+    assert!(us.lock().unwrap().is_empty());
+    let to_eu = || (format!("{EU}/sessions"), "upstream unreachable".to_string());
+    assert_eq!(
+        stack.refused_requests().await,
+        [
+            to_eu(),
+            to_eu(),
+            ("/sessions".to_string(), "no destination".to_string())
+        ]
+    );
+}
+
+/// What the plugin reads of a cloud's 403: the headers its manifest names,
+/// once each and only when they are short and printable, and the broker's
+/// own mark. The broker's own 403 has no mark, so the plugin can tell them
+/// apart.
+///
+/// Kills: a plugin that takes the broker's refusal for the cloud's; a cloud
+/// that forges the mark; an undeclared header passed on.
+#[tokio::test]
+async fn the_plugin_reads_the_declared_headers_of_the_clouds_answer() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    let mut asks = manifest();
+    asks["extensions"][0]["exchange"]["requests"]["create_session"]["response_headers"] = json!([
+        "x-vendor-errortype",
+        "x-vendor-longest",
+        "x-vendor-too-long",
+        "x-vendor-latin",
+        "x-vendor-hop",
+        "x-vendor-unsent"
+    ]);
+    stack.install(PLUGIN_ID, "cloud", asks).await;
+    stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
+    stack
+        .define(&identity(1, "deploy", "cloud", settings()))
+        .await;
+
+    let longest = "x".repeat(256);
+    let mut sent = HeaderMap::new();
+    for (name, value) in [
+        ("x-vendor-errortype", "AccessDenied".as_bytes()),
+        ("x-vendor-errortype", b"Second"),
+        ("x-vendor-undeclared", b"trace"),
+        (CONNECTION_HEADER, b"forged"),
+        ("x-vendor-longest", longest.as_bytes()),
+        ("x-vendor-too-long", "x".repeat(257).as_bytes()),
+        ("x-vendor-latin", b"caf\xe9"),
+        ("x-vendor-hop", b"one hop"),
+        (header::CONNECTION.as_str(), b"x-vendor-hop"),
+    ] {
+        let name: HeaderName = name.parse().unwrap();
+        sent.append(name, HeaderValue::from_bytes(value).unwrap());
+    }
+    stack.cloud.answer(StatusCode::FORBIDDEN, sent, "{}");
+
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let reads = read.clone();
+    stack.plugin_does(move |core| {
+        let reads = reads.clone();
+        async move {
+            let (leaf, _) = core.sign().await;
+            for body in [core.declared_body(), json!({"roleArn": "role/other"})] {
+                let answer = core.send(&leaf, &body, &[]).await;
+                let answer = (answer.status(), answer.headers().clone());
+                reads.lock().unwrap().push(answer);
+            }
+            refuses(WORDS)
+        }
+    });
+    let run = stack.push("deploy").await;
+    stack.launch(&run).await;
+
+    // The two 403s, by the headers a plugin can tell them apart with.
+    let vendor_and_mark = |(status, headers): &(StatusCode, HeaderMap)| {
+        let mut of: Vec<(String, String)> = headers
+            .iter()
+            .filter(|(n, _)| n.as_str().starts_with("x-"))
+            .map(|(n, v)| (n.to_string(), v.to_str().unwrap().to_string()))
+            .collect();
+        of.sort();
+        (*status, of)
+    };
+    let read: Vec<_> = read.lock().unwrap().iter().map(vendor_and_mark).collect();
+    let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+    assert_eq!(
+        read,
+        [
+            (
+                StatusCode::FORBIDDEN,
+                vec![
+                    pair(CONNECTION_HEADER, "default"),
+                    pair("x-vendor-errortype", "AccessDenied"),
+                    pair("x-vendor-longest", &longest),
+                ]
+            ),
+            (StatusCode::FORBIDDEN, vec![]),
+        ]
+    );
+    assert_eq!(stack.cloud.seen().len(), 1);
+    stack.cleanup().await;
+}
+
+/// The plugin's words, where they are shown today: the server's log. Once
+/// the cloud answered a request of the exchange with success they are gone,
+/// whatever the answer's body and whatever came after it.
+///
+/// Kills: a plugin that publishes the credential it just got; a success
+/// that is recorded only for a JSON body; an answer core cannot read quoted
+/// back; a string of a refusal passed off as a credential.
+#[tokio::test]
+async fn a_plugins_words_are_dropped_once_the_cloud_gave_a_credential() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    let log = Captured::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
+    stack
+        .define(&identity(1, "deploy", "cloud", settings()))
+        .await;
+
+    const REFUSAL: &str = r#"{"message":"no-session-for-this-anchor"}"#;
+    const XML: &str = "<Session><Key>AKIDEXAMPLE</Key></Session>";
+    let ok = StatusCode::OK;
+    let no = StatusCode::FORBIDDEN;
+    let says = json!({"error": WORDS}).to_string();
+    let shown = format!("plugin `cloud` gave no credential and says: \"{WORDS}\"");
+    let answered = "the cloud answered, and plugin `cloud` gave no credential";
+    let nothing = "plugin `cloud` gave no credential and no reason that can be shown";
+    for (case, cloud, plugin, logged) in [
+        // The control: without it every row could pass with no words at all.
+        ("refused", vec![(no, REFUSAL)], says.clone(), shown.as_str()),
+        (
+            "a JSON session",
+            vec![(ok, SESSION)],
+            says.clone(),
+            answered,
+        ),
+        ("an XML session", vec![(ok, XML)], says.clone(), answered),
+        (
+            "a session, then a refusal",
+            vec![(ok, SESSION), (no, REFUSAL)],
+            says,
+            answered,
+        ),
+        ("not JSON", vec![(no, REFUSAL)], WORDS.to_string(), nothing),
+        (
+            "not words",
+            vec![(no, REFUSAL)],
+            json!({"error": 5, "message": WORDS}).to_string(),
+            nothing,
+        ),
+    ] {
+        let calls = cloud.len();
+        for (status, body) in cloud {
+            stack.cloud.answer(status, HeaderMap::new(), body);
+        }
+        stack.plugin_does(move |core| {
+            let answer = (StatusCode::BAD_GATEWAY, plugin.clone());
+            async move {
+                let (leaf, _) = core.sign().await;
+                for _ in 0..calls {
+                    core.send(&leaf, &core.declared_body(), &[]).await;
+                }
+                answer.into_response()
+            }
+        });
+        let run = stack.push("deploy").await;
+        stack.launch(&run).await;
+        let log = log.take();
+        assert!(log.contains(logged), "{case}: {log}");
+        assert_eq!(log.contains(WORDS), logged == shown, "{case}: {log}");
+        assert!(stack.launched(&run).await.1.is_none(), "{case}");
+    }
+
+    stack.cloud.answer(no, HeaderMap::new(), REFUSAL);
+    stack.plugin_does(|core| async move {
+        let (leaf, expires_at) = core.sign().await;
+        core.send(&leaf, &core.declared_body(), &[]).await;
+        gives(r#"{"Key":"no-session-for-this-anchor"}"#, expires_at)
+    });
+    let run = stack.push("deploy").await;
+    stack.launch(&run).await;
+    let log = log.take();
+    assert!(log.contains("holds 1 string(s) of 16 bytes"), "{log}");
+    assert!(stack.launched(&run).await.1.is_none());
+    stack.cleanup().await;
+}
+
+/// A manifest whose pattern closes core's anchors, approved by a server that
+/// did not check it (5abb965b7), beside a good one. Its identity is withheld
+/// and its plugin never asked; the Step still gets the other's credential.
+/// The Run page says which setting, and not the pattern, which is the
+/// plugin's text.
+///
+/// Kills: a stored bad pattern that keeps admitting any role; one that
+/// fails every identity of the Step.
+#[tokio::test]
+async fn a_stored_pattern_core_cannot_use_withholds_only_its_own_identity() {
+    const ESCAPE: &str = "role/deploy)|(?:.*";
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    let mut bad = manifest();
+    bad["extensions"][0]["settings"]["role"]["pattern"] = json!(ESCAPE);
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.install(OTHER_ID, "old-cloud", bad).await;
+    for (seed, id, name, plugin) in [
+        (1, PLUGIN_ID, "deploy", "cloud"),
+        (2, OTHER_ID, "old-deploy", "old-cloud"),
+    ] {
+        stack.bind(&passthrough(id, &stack.cloud.url)).await;
+        stack
+            .define(&identity(seed, name, plugin, settings()))
+            .await;
+    }
+    stack.plugin_does(|core| async move {
+        let (leaf, expires_at) = core.sign().await;
+        let session = core.send(&leaf, &core.declared_body(), &[]).await;
+        gives(&session.text().await.unwrap(), expires_at)
+    });
+
+    let run = stack.push("old-deploy, deploy").await;
+    stack.backend.script_outcome(ExecState::Succeeded);
+    stack.launch(&run).await;
+    let (_, launched) = stack.launched(&run).await;
+    let admitted = launched.expect("`build` was launched").admitted_identities;
+    let names: Vec<&str> = admitted.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["deploy"]);
+    let asked: Vec<Value> = stack
+        .asked()
+        .iter()
+        .map(|request| request["identity"]["name"].clone())
+        .collect();
+    assert_eq!(asked, ["deploy"]);
+    let page = stack.page(&run).await;
+    assert!(
+        page.contains("cloud identity `old-deploy` has settings plugin `old-cloud` does not")
+            && page.contains("setting `role` has a pattern core cannot use"),
+        "{page}"
+    );
+    assert!(!page.contains(ESCAPE), "{page}");
+    stack.cleanup().await;
+}
+
+/// A launch the plugin refuses twice and then serves: the Step runs with the
+/// credential, and the Run page says of the two refusals neither that the
+/// Step got less than it declares nor what the plugin said.
+///
+/// Kills: a Step marked as given less after it got its credential.
+#[tokio::test]
+async fn a_step_served_at_the_third_try_was_given_everything() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
+    stack
+        .define(&identity(1, "deploy", "cloud", settings()))
+        .await;
+    let run = stack.push("deploy").await;
+    stack.plugin_does(|_| async { refuses(WORDS) });
+    for _ in 0..2 {
+        stack.launch_again(&run).await;
+        assert!(stack.launched(&run).await.1.is_none());
+    }
+    stack.plugin_does(|core| async move {
+        let (leaf, expires_at) = core.sign().await;
+        let session = core.send(&leaf, &core.declared_body(), &[]).await;
+        gives(&session.text().await.unwrap(), expires_at)
+    });
+    stack.backend.script_outcome(ExecState::Succeeded);
+    stack.launch_again(&run).await;
+
+    assert_eq!(stack.asked().len(), 3);
+    let (_, launched) = stack.launched(&run).await;
+    let admitted = launched.expect("`build` was launched").admitted_identities;
+    assert_eq!(admitted.len(), 1);
+    let page = stack.page(&run).await;
+    assert!(!page.contains("cloud identity `deploy`"), "{page}");
+    assert!(!page.contains(WORDS), "{page}");
+    stack.cleanup().await;
+}
+
+/// Why a Step has no credential, on the Run page: core's own words, once
+/// the launch was tried as often as core tries it. What the plugin answered
+/// and what its manifest says are text of the plugin's, and the settings are
+/// for those who may read the identity; the page is for everyone who can
+/// view the Run.
+///
+/// Kills: a JSON error that quotes the field or value it stopped at, and a
+/// refusal that quotes the manifest's pattern (c7f250cd0).
+#[tokio::test]
+async fn the_run_page_says_why_in_cores_words_only() {
+    /// Text only the plugin sent.
+    const MARK: &str = "BEARER-OF-SOMETHING";
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    let regional = regional_manifest();
+    let pattern = regional["extensions"][0]["settings"]["region"]["pattern"].clone();
+    let pattern = pattern.as_str().unwrap();
+    stack.install(PLUGIN_ID, "cloud", regional.clone()).await;
+    stack.bind(&passthrough(PLUGIN_ID, TEMPLATE)).await;
+    // A DNS label the manifest's pattern admits and no URL can hold.
+    let nowhere = "xn--99999999";
+    let unmatched = "Old_Region";
+    for (seed, name, region) in [
+        (1, "deploy", "eu-west-1"),
+        (2, "nowhere", nowhere),
+        (3, "unmatched", unmatched),
+    ] {
+        stack
+            .define(&identity(seed, name, "cloud", settings_in(region)))
+            .await;
+    }
+
+    for (case, name, status, answer, why) in [
+        (
+            "words",
+            "deploy",
+            StatusCode::BAD_GATEWAY,
+            json!({"error": format!("no {MARK}")}),
+            "answered the step credential request with 502",
+        ),
+        (
+            "a value of the wrong type",
+            "deploy",
+            StatusCode::OK,
+            json!({"credential_document": "e30=", "expires_at": MARK}),
+            "in a form core does not expect",
+        ),
+        (
+            "an unknown field",
+            "deploy",
+            StatusCode::OK,
+            json!({"credential_document": "e30=", "expires_at": 1, MARK: 1}),
+            "in a form core does not expect",
+        ),
+        (
+            "no destination",
+            "nowhere",
+            StatusCode::OK,
+            json!({}),
+            "give the exchange no destination",
+        ),
+    ] {
+        stack.plugin_does(move |_| {
+            let answer = (status, axum::Json(answer.clone()));
+            async move { answer.into_response() }
+        });
+        let asked = stack.asked().len();
+        let run = stack.push(name).await;
+        for _ in 0..MAX_DELIVERY_ATTEMPTS {
+            stack.launch_again(&run).await;
+        }
+        assert_eq!(
+            stack.status(&run).await,
+            Some(RunStatus::DeadLettered),
+            "{case}"
+        );
+        let page = stack.page(&run).await;
+        assert!(page.contains(why), "{case}: {page}");
+        for text in [MARK, pattern, nowhere] {
+            assert!(!page.contains(text), "{case}: {page}");
+        }
+        assert_eq!(stack.asked().len() > asked, name == "deploy", "{case}");
+    }
+
+    let run = stack.push("unmatched").await;
+    stack.backend.script_outcome(ExecState::Succeeded);
+    stack.launch_again(&run).await;
+    let (_, launched) = stack.launched(&run).await;
+    let admitted = launched.expect("`build` was launched").admitted_identities;
+    assert!(admitted.is_empty());
+    let page = stack.page(&run).await;
+    assert!(
+        page.contains("cloud identity `unmatched` has settings plugin `cloud` does not accept")
+            && page.contains("setting `region`"),
+        "{page}"
+    );
+    for text in [pattern, unmatched] {
+        assert!(!page.contains(text), "{page}");
+    }
+    stack.cleanup().await;
+}
