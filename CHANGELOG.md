@@ -87,6 +87,8 @@ release.yml uses that version's section as the GitHub Release text. See
   Depot takes its region from `SCARAB_S3_REGION` (git-bug ef5a57e).
 - **Depot expiry no longer takes seconds to find nothing** while many old records are still borrowed.
 - **The cloud identity dialog fits a laptop screen**, and its note no longer touches the edges.
+- **A Copy button says "copied" only when it copied.** A browser gives no clipboard to a page on plain HTTP. The
+  JWKS and the CA bundle are then shown, to select.
 
 ### Documentation
 
