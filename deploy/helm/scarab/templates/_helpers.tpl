@@ -229,6 +229,17 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- printf "%s/%s" (include "scarab.githubAppPemDir" .) .Values.secrets.githubAppPemSecret.key -}}
 {{- end -}}
 
+{{/* SCARAB_DEPOT_EXPIRY: retention.depotExpiry as written. YAML reads an
+     unquoted `on` or `off` as a boolean; both mean the word. */}}
+{{- define "scarab.depotExpiry" -}}
+{{- $mode := .Values.retention.depotExpiry -}}
+{{- if kindIs "bool" $mode -}}
+{{- ternary "on" "off" $mode -}}
+{{- else if not (kindIs "invalid" $mode) -}}
+{{- $mode -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Directory the declarative `connections:` block is projected into
      (ADR-0060 part D). */}}
 {{- define "scarab.connectionsDir" -}}

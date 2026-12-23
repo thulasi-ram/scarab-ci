@@ -1,0 +1,171 @@
+//! What `SCARAB_DEPOT_EXPIRY` makes of rows that are past their retention.
+
+use std::time::Duration;
+
+use crate::base::config::DepotExpiry;
+use crate::base::metrics;
+use crate::depot::depot_expiry::{report_pass, spawn_expiry, ExpiryReport};
+use crate::depot::workspaced::tests::expiry::{
+    expire_now, expiry_drain, expiry_rows_of, expiry_ttls, seed_run,
+};
+use crate::depot::workspaced::tests::DepotHarness;
+
+/// Every row of every table that expiry writes, as one digest.
+async fn digest(db: &sqlx::PgPool) -> Vec<String> {
+    let mut digests = Vec::new();
+    for table in [
+        "depot_packs",
+        "depot_pack_members",
+        "depot_drain_records",
+        "depot_fence_borrows",
+        "depot_fence_writes",
+        "step_runs",
+        "attempts",
+    ] {
+        let sql = format!(
+            "SELECT md5(COALESCE(string_agg(t::text, '|' ORDER BY t::text), '')) FROM {table} t"
+        );
+        digests.push(
+            sqlx::query_scalar(&sql)
+                .fetch_one(db)
+                .await
+                .expect("digest a table"),
+        );
+    }
+    digests
+}
+
+/// Wait for something a spawned loop does.
+async fn eventually<F: std::future::Future<Output = bool>>(what: &str, done: impl Fn() -> F) {
+    for _ in 0..1_000 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+/// Past their retention: a record nothing holds, a pack from before borrow
+/// tracking without a record, and a record that a living one borrows from.
+/// `report` counts all three, says that two could go, and changes no row. `on`
+/// then deletes exactly those two.
+///
+/// Mutations killed: `report` runs the deleting pass; `report` leaves out the
+/// recordless arm, the held records or the floor; `report` deletes in either arm.
+#[tokio::test]
+async fn report_mode_counts_and_deletes_nothing() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let free = expiry_drain(&h, "free", "free").await;
+    let bare = expiry_drain(&h, "bare", "bare").await;
+    let held = expiry_drain(&h, "held", "held").await;
+    let young = expiry_drain(&h, "young", "young").await;
+    for run in ["free", "bare", "held"] {
+        seed_run(db, run, "succeeded", 3600, false).await;
+    }
+    for (sql, fence) in [
+        (
+            "DELETE FROM depot_drain_records WHERE fence_key = $1",
+            &bare,
+        ),
+        (
+            "UPDATE depot_packs SET created_at = 5 WHERE fence_key = $1",
+            &bare,
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(fence)
+            .execute(db)
+            .await
+            .expect("lose the record");
+    }
+    sqlx::query(
+        "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
+         VALUES ($1, $2, 'young', 0)",
+    )
+    .bind(&young)
+    .bind(&held)
+    .execute(db)
+    .await
+    .expect("an edge");
+    let (packs, bytes): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), sum(bytes)::bigint FROM depot_packs WHERE fence_key IN ($1, $2)",
+    )
+    .bind(&free)
+    .bind(&bare)
+    .fetch_one(db)
+    .await
+    .expect("measure what can go");
+    let before = digest(db).await;
+
+    let report = report_pass(db, &expiry_ttls()).await.expect("a report");
+    let want = ExpiryReport {
+        past_ttl: 3,
+        ready: 2,
+        ready_packs: packs,
+        ready_bytes: bytes,
+        borrowed: 1,
+    };
+    assert_eq!(report, want);
+    assert_eq!(
+        report.to_string(),
+        format!(
+            "depot expiry (report): 3 records are past their retention; 2 could go now \
+             ({packs} packs, {bytes} bytes); 1 are held, 1 of them by a newer record. \
+             Nothing was deleted. More can go after these: what only they needed."
+        )
+    );
+
+    // A Run from before borrow tracking that is still open holds the pack
+    // without a record, as it does in mode `on`.
+    seed_run(db, "open", "running", 3600, false).await;
+    let floor = report_pass(db, &expiry_ttls()).await.expect("a report");
+    assert_eq!((floor.past_ttl, floor.ready, floor.borrowed), (3, 1, 1));
+    seed_run(db, "open", "succeeded", 3600, false).await;
+
+    // As the server starts it.
+    let every = Duration::from_millis(1);
+    let task = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::Report, every);
+    eventually("the report", || async {
+        metrics::depot_expiry_report() == Some((3, 2))
+    })
+    .await;
+    task.expect("report runs a task").abort();
+    assert_eq!(digest(db).await, before, "report changed a row");
+
+    assert_eq!(expire_now(db, &expiry_ttls()).await, 2);
+    for (fence, gone) in [
+        (&free, true),
+        (&bare, true),
+        (&held, false),
+        (&young, false),
+    ] {
+        assert_eq!(expiry_rows_of(db, fence).await.0 == 0, gone, "{fence}");
+    }
+}
+
+/// `off` starts nothing; `on` deletes the same record.
+///
+/// Mutation killed: `off` runs a pass.
+#[tokio::test]
+async fn off_runs_no_pass() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let fence = expiry_drain(&h, "free", "free").await;
+    seed_run(db, "free", "succeeded", 3600, false).await;
+
+    let every = Duration::from_millis(1);
+    let off = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::Off, every);
+    assert!(off.is_none());
+    let on = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::On, every);
+    eventually("the deletion", || async {
+        expiry_rows_of(db, &fence).await == (0, 0, 0, 0)
+    })
+    .await;
+    on.expect("on runs a task").abort();
+}

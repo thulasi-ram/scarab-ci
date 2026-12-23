@@ -93,7 +93,7 @@ pub(super) async fn seed_run(
 /// deduping against each other's committed packs — a shared blob would
 /// record a borrow edge and change what a test is testing). Answers the
 /// fence key.
-async fn expiry_drain(h: &DepotHarness, run: &str, salt: &str) -> String {
+pub(super) async fn expiry_drain(h: &DepotHarness, run: &str, salt: &str) -> String {
     let token = h.step_token(run, "build", "a1");
     let blob = format!("expiry content {salt}").into_bytes();
     let blob_hash = hash_hex(&blob);
@@ -131,7 +131,7 @@ async fn expiry_drain(h: &DepotHarness, run: &str, salt: &str) -> String {
 }
 
 /// How many rows each of the four families holds for one fence.
-async fn expiry_rows_of(db: &sqlx::PgPool, fence: &str) -> (i64, i64, i64, i64) {
+pub(super) async fn expiry_rows_of(db: &sqlx::PgPool, fence: &str) -> (i64, i64, i64, i64) {
     let (packs, members) = pack_rows_of(db, fence).await;
     let records: i64 =
         sqlx::query_scalar("SELECT count(*) FROM depot_drain_records WHERE fence_key = $1")

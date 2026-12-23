@@ -152,10 +152,16 @@ pub async fn spawn_retention(
         }
         None => crate::depot_expiry::RetentionRegistry::flat(flat_ttls),
     };
-    crate::depot_expiry::spawn_expiry(expiry_pool, retention_registry, Duration::from_secs(300));
+    crate::depot_expiry::spawn_expiry(
+        expiry_pool,
+        retention_registry,
+        config.depot_expiry,
+        Duration::from_secs(300),
+    );
     tracing::info!(
-        "depot committed-fence expiry on (packs {}d default, per-run RetentionProfile \
-         honoured; pin wins, borrow edges gate, pre-epoch floor — git-bug 6499fb1)",
+        "depot expiry: {} (packs are kept {}d unless the Run's retention profile says \
+         otherwise; SCARAB_DEPOT_EXPIRY)",
+        config.depot_expiry.as_str(),
         config.retention_pack_days,
     );
     Ok(())

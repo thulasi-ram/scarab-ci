@@ -652,6 +652,50 @@ Upgrading from 0.25 has an order (servers first, then the Depot), saved Caches a
 a Run saves them again, and `workspace.blobAuthz` changes its default from `log` to `enforce`: see
 "Upgrading from 0.25.0" in `deploy/helm/scarab/README.md`.
 
+### What the Data Depot keeps
+
+The Depot stores the output of every step in packs in the bucket, with a record in Postgres. Both
+stay for `SCARAB_RETENTION_PACK_DAYS` after the Run ends (14 days by default, or what the Run's
+retention profile says). `retention.depotExpiry` says what the server does after that:
+
+| Value | What it does |
+|-------|--------------|
+| `on` (default) | looks every 5 minutes and deletes what is past its retention, except the content a newer record still needs, and the Runs with pinned snapshots |
+| `report` | deletes nothing, and logs what `on` could delete when the server starts and then once an hour |
+| `off` | deletes nothing and logs nothing |
+
+The server refuses to start on any other word. With `report` and `off` the database and the bucket
+keep growing.
+
+`on` deletes rows in Postgres. The Depot deletes a pack from the bucket once two of its scans have
+found no row for it. After that the output is gone: a Rerun that needs it runs the step that made it
+again.
+
+`report` logs one line per server replica:
+
+```
+depot expiry (report): 906 records are past their retention; 12 could go now (31 packs, 48211034 bytes); 894 are held, 890 of them by a newer record. Nothing was deleted. More can go after these: what only they needed.
+```
+
+- **past their retention**: the records of steps whose Run ended longer ago than its retention.
+- **could go now**: those that nothing holds. This is what `on` deletes first. More follow: a held
+  record can go once the records that need it are gone.
+- **held**: a newer step published the same file without storing it again, so its record needs the
+  older one. The rest are held by a Run from before Scarab recorded this, until that Run is past its
+  retention.
+
+The same numbers are the metrics `scarab_depot_expiry_past_ttl_records` and
+`scarab_depot_expiry_ready_records`; `scarab_depot_expiry_mode` names the mode in its `mode` label.
+
+To look before the server deletes anything:
+
+1. Set `retention.depotExpiry: report` and upgrade. During the rollout a server of the old version,
+   or with the old value, still works as it did.
+2. Read the line in the server's log. Runs you want to keep longer than their retention can be
+   pinned, one by one, before the next step; a pinned Run is not in the counts.
+3. Set `retention.depotExpiry: on` and upgrade. The server deletes at most 100 records every 5
+   minutes, so a long backlog takes hours. `scarab_depot_expired_fences_total` counts them.
+
 ### Where step Pods run
 
 Step Pods run pipeline code, so by default they run in a namespace of their own,

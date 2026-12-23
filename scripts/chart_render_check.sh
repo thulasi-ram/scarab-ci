@@ -35,6 +35,9 @@
 #   7. retention.webhookDeliveryDays reaches the ConfigMap, 30 by default,
 #      and 0 renders as "0" (not dropped for the default), so the server's
 #      start check refuses it.
+#      retention.depotExpiry reaches it as written, an unquoted on or off
+#      (a boolean in YAML 1.1) as that word, and an empty one renders nothing,
+#      so the server's default counts.
 #   8. plugins.tolerations / plugins.nodeSelector reach the ConfigMap as one
 #      SCARAB_PLUGIN_PLACEMENT JSON value (git-bug 1b8202c), a number kept a
 #      number, and nothing renders when both are empty.
@@ -295,6 +298,14 @@ got=$(delivery_days)
 [ "$got" = "30" ] || fail "SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS is '$got' by default, want 30"
 got=$(delivery_days --set retention.webhookDeliveryDays=0)
 [ "$got" = "0" ] || fail "retention.webhookDeliveryDays=0 renders '$got', want 0 (the server refuses it)"
+depot_expiry() { # <the YAML value of retention.depotExpiry>
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_EXPIRY' \
+    <<<"$(printf 'retention: {depotExpiry: %s}\n' "$1" | helm template t "$chart" -f -)"
+}
+for pair in '""=null' 'null=null' 'report=report' 'on=on' 'off=off' '"off"=off' 'of=of'; do
+  got=$(depot_expiry "${pair%=*}")
+  [ "$got" = "${pair#*=}" ] || fail "retention.depotExpiry: ${pair%=*} renders '$got', want ${pair#*=}"
+done
 
 # 8. The plugin placement: one JSON value, absent when empty.
 plugin_placement() {
@@ -687,4 +698,4 @@ if yq 'select(.metadata.annotations["helm.sh/hook"])' <<<"$out" | grep -q not-fo
   fail "a value of the server reached the check"
 fi
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings and the check before an upgrade render as expected"
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings and the check before an upgrade render as expected"

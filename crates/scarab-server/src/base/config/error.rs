@@ -172,6 +172,13 @@ pub enum ConfigError {
     InvalidPackRetention(u32),
 
     #[error(
+        "SCARAB_DEPOT_EXPIRY is {0:?}, which is not a mode: want `on` (delete packs past \
+         their retention that no record needs), `report` (delete nothing, log what could \
+         go) or `off`. It decides what is deleted, so a typo refuses the start."
+    )]
+    InvalidDepotExpiry(String),
+
+    #[error(
         "SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS is set but invalid — want an integer number \
          of days, at least {MIN_WEBHOOK_DELIVERY_RETENTION_DAYS}. GitHub redelivers a \
          delivery up to 3 days after it was sent, and a redelivery of a delivery already \

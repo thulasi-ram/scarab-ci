@@ -163,6 +163,42 @@ impl BlobAuthzMode {
     }
 }
 
+/// What the server does with the Depot's packs once they are past their
+/// retention (`SCARAB_DEPOT_EXPIRY`, chart `retention.depotExpiry`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DepotExpiry {
+    /// Delete what no record needs any more.
+    #[default]
+    On,
+    /// Delete nothing, and log once an hour what [`Self::On`] could delete.
+    Report,
+    /// Delete nothing and count nothing.
+    Off,
+}
+
+impl DepotExpiry {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Report => "report",
+            Self::Off => "off",
+        }
+    }
+
+    /// Unset or blank is the default. Any other unknown word is refused: a
+    /// typo in `off` must not delete.
+    pub(super) fn from_env(env: &impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let raw = env("SCARAB_DEPOT_EXPIRY").unwrap_or_default();
+        match raw.trim() {
+            "" => Ok(Self::default()),
+            "on" => Ok(Self::On),
+            "report" => Ok(Self::Report),
+            "off" => Ok(Self::Off),
+            other => Err(ConfigError::InvalidDepotExpiry(other.to_string())),
+        }
+    }
+}
+
 /// The Depot cache home (git-bug 12e2f6b): the replica count and the
 /// per-replica URL template the chart renders. Unset count = 1. A template
 /// without `{ordinal}` refuses the boot: it would send every Cache to one

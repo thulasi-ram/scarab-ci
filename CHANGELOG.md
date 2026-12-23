@@ -18,6 +18,14 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **See what the Data Depot would delete before it does.** `retention.depotExpiry` (`SCARAB_DEPOT_EXPIRY`)
+  is `on`, `report` or `off`. `on` is the default and what earlier versions did. `report` deletes nothing and
+  logs once an hour how many records of finished Steps are past their retention and how many of them could go
+  now, with their packs and bytes. The server refuses to start on another word.
+  See [What the Data Depot keeps](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-the-data-depot-keeps).
+
 ### Bug Fixes
 
 - **The table `depot_fence_borrows` no longer grows with the square of the number of Steps.** Each Step's

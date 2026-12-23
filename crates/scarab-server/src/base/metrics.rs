@@ -15,6 +15,7 @@
 //! over them is the alertable signal ("Scarab can't post statuses").
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// Commit-status posts the forge rejected (any `ForgePort::set_status` error).
 static FORGE_STATUS_FAILURES: AtomicU64 = AtomicU64::new(0);
@@ -132,6 +133,35 @@ static DEPOT_EXPIRY_SKIPPED_CANDIDATES: AtomicU64 = AtomicU64::new(0);
 /// (0). Gauge-like, set per pass; time heals it to 0 and it stays there.
 static DEPOT_EXPIRY_FLOOR_HELD: AtomicU64 = AtomicU64::new(0);
 
+/// What `SCARAB_DEPOT_EXPIRY` says, as the `mode` label; empty before the
+/// server has read it, and always in the Depot.
+static DEPOT_EXPIRY_MODE: Mutex<&'static str> = Mutex::new("");
+
+/// What the last `report` pass counted: Step records past their retention, and
+/// those of them that could go now. `None` in the other modes.
+static DEPOT_EXPIRY_REPORT: Mutex<Option<(i64, i64)>> = Mutex::new(None);
+
+/// Record the mode of depot expiry.
+pub fn set_depot_expiry_mode(mode: &'static str) {
+    *DEPOT_EXPIRY_MODE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = mode;
+}
+
+/// Record what a `report` pass counted.
+pub fn set_depot_expiry_report(past_ttl: i64, ready: i64) {
+    *DEPOT_EXPIRY_REPORT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some((past_ttl, ready));
+}
+
+/// What the last `report` pass counted: `(past_ttl, ready)`.
+pub fn depot_expiry_report() -> Option<(i64, i64)> {
+    *DEPOT_EXPIRY_REPORT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Count one expired committed fence.
 pub fn record_depot_fence_expired() {
     DEPOT_EXPIRED_FENCES.fetch_add(1, Ordering::Relaxed);
@@ -243,6 +273,28 @@ scarab_depot_expiry_floor_held {}
         depot_expiry_skipped_candidates(),
         depot_expiry_floor_held()
     ));
+    let mode = *DEPOT_EXPIRY_MODE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !mode.is_empty() {
+        out.push_str(&format!(
+            "# HELP scarab_depot_expiry_mode What SCARAB_DEPOT_EXPIRY is set to, as the mode label.
+# TYPE scarab_depot_expiry_mode gauge
+scarab_depot_expiry_mode{{mode=\"{mode}\"}} 1
+"
+        ));
+    }
+    if let Some((past_ttl, ready)) = depot_expiry_report() {
+        out.push_str(&format!(
+            "# HELP scarab_depot_expiry_past_ttl_records Step records past their retention, as of the last hourly count (report mode only).
+# TYPE scarab_depot_expiry_past_ttl_records gauge
+scarab_depot_expiry_past_ttl_records {past_ttl}
+# HELP scarab_depot_expiry_ready_records Step records past their retention that no other record needs: the ones mode on would delete first (report mode only).
+# TYPE scarab_depot_expiry_ready_records gauge
+scarab_depot_expiry_ready_records {ready}
+"
+        ));
+    }
     out.push_str(&format!(
         "# HELP scarab_secrets_rows_under_nonactive_key Secrets rows and log value-ledger generations still sealed under a non-active master key as of this replica's boot (0 = rotation drained, old key safe to drop).
 # TYPE scarab_secrets_rows_under_nonactive_key gauge

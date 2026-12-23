@@ -4,6 +4,7 @@ mod borrow;
 mod claim;
 mod drain;
 mod expiry;
+mod expiry_modes;
 mod org_scope;
 mod pack_cut;
 mod reclaim;
@@ -595,6 +596,7 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
         retention_artifact_days: 90,
         retention_workspace_days: 14,
         retention_pack_days: 14,
+        depot_expiry: Default::default(),
         retention_step_pod_minutes: 60,
         retention_webhook_delivery_days: 30,
         retention_config_file: None,
