@@ -710,7 +710,7 @@ kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-verify --tail=-1 -
 
 ```
 The Depot has 4800 records and 9600 packs with 12.0 GB.
-Without --limit this check looks at 4800 records and reads about 12.0 GB: 4 minutes at 50 MB/s.
+Without --limit this check looks at 4800 records and reads about 12.0 GB: 4 min at 50 MB/s.
 ```
 
 Then run all of it with `--set depotVerify.limit=""`. The servers do not restart for it, and an upgrade

@@ -493,7 +493,7 @@ impl Size {
             _ => "This check",
         };
         lines.push(format!(
-            "{what} looks at {wanted} records and reads about {}: {:.0} minutes at {} MB/s.",
+            "{what} looks at {wanted} records and reads about {}: {:.0} min at {} MB/s.",
             bytes_text(bytes),
             minutes.ceil(),
             options.max_mbps
