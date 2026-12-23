@@ -505,3 +505,86 @@ async fn rerunning_unknown_step_errors() {
 
     tdb.cleanup().await;
 }
+
+/// `clone → build → test`, each making the same content on every run, and
+/// retention has forgotten all their roots. A Rerun from `clone` runs all
+/// three: `build`'s inputs are unchanged, but there is no output of it left to
+/// carry forward, and `test` could not start without it. The same when `test`
+/// was green the first time: a Rerun that ends green has its outputs again.
+///
+/// Mutation killed: a step is unchanged by its content identity alone, which
+/// retention keeps (`build` is skipped, and `test` fails at its inputs or is
+/// skipped as well).
+#[tokio::test]
+async fn a_rerun_runs_an_unchanged_step_whose_output_is_gone() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+
+    for (id, test_was_green) in [("gone-red", false), ("gone-green", true)] {
+        let run = RunId(id.into());
+        db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+        for (name, needs) in [
+            ("clone", vec![]),
+            ("build", vec![dep("clone")]),
+            ("test", vec![dep("build")]),
+        ] {
+            db.create_step_run(&run, &dep(name), Some(&spec()), &needs, Timestamp(0))
+                .await
+                .unwrap();
+        }
+        let clock = FakeClock::new(1_000);
+        let exec = FakeExecutor::new();
+        for name in ["clone", "build", "test"] {
+            exec.set_output_identical_content(name, &format!("content-{name}"));
+        }
+        exec.script_outcome(ExecState::Succeeded);
+        exec.script_outcome(ExecState::Succeeded);
+        exec.script_outcome(if test_was_green {
+            ExecState::Succeeded
+        } else {
+            ExecState::Failed {
+                exit_code: Some(1),
+                class: scarab_engine::ports::FailureClass::Step,
+                cause: None,
+            }
+        });
+        for _ in 0..10 {
+            exec.script_outcome(ExecState::Succeeded);
+        }
+        let sched = Scheduler::new(&db, &clock, &exec, "scheduler-1");
+        drive_to_terminal(&sched, &db, &run).await;
+        let first = if test_was_green {
+            RunStatus::Succeeded
+        } else {
+            RunStatus::Failed
+        };
+        assert_eq!(db.run_status(&run).await.unwrap(), Some(first), "{id}");
+        for name in ["clone", "build", "test"] {
+            if let Some(root) = db.step_output(&run, &dep(name)).await.unwrap() {
+                db.forget_workspace_root(&root).await.unwrap();
+            }
+        }
+
+        rerun_step(&db, &clock, &run, &dep("clone"), None)
+            .await
+            .expect("rerun");
+        drive_to_terminal(&sched, &db, &run).await;
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::Succeeded),
+            "{id}"
+        );
+        let steps = db.steps_of_run(&run).await.unwrap();
+        for name in ["clone", "build", "test"] {
+            assert_eq!(attempts_of(&steps, name), 2, "{id}: {name} ran again");
+            let root = db.step_output(&run, &dep(name)).await.unwrap();
+            assert!(root.is_some(), "{id}: {name} has an output again");
+        }
+    }
+
+    tdb.cleanup().await;
+}
