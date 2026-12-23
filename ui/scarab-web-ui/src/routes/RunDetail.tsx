@@ -827,7 +827,12 @@ export default function RunDetail() {
 
   // The debug shell: first the passkey question and the connection, with the
   // button busy, then the terminal. A refusal shows on the page.
-  const [shell, setShell] = createSignal<{ step: string; mode: "attach" | "debug-pod"; socket: WebSocket } | null>(null);
+  const [shell, setShell] = createSignal<{
+    step: string;
+    mode: "attach" | "debug-pod";
+    socket: WebSocket;
+    from: Element | null;
+  } | null>(null);
   let left = false;
   onCleanup(() => (left = true));
   const shellAct = useAction(async () => {
@@ -835,11 +840,12 @@ export default function RunDetail() {
     const step = sel();
     if (!step || shell()) return;
     const mode = shellMode();
+    const from = document.activeElement;
     const opening = await openShellSocket(forRun, step, mode);
     const here = !left && id() === forRun;
     if (opening.kind === "refused" && here) showToast(opening.reason);
     if (opening.kind !== "open") return;
-    if (here) setShell({ step, mode, socket: opening.socket });
+    if (here) setShell({ step, mode, socket: opening.socket, from });
     else opening.socket.close();
   });
 
@@ -1846,7 +1852,15 @@ export default function RunDetail() {
               )}
             </Show>
             <Show when={shell()} keyed>
-              {(s) => <DebugShell step={s.step} mode={s.mode} socket={s.socket} onClose={() => setShell(null)} />}
+              {(s) => (
+                <DebugShell
+                  step={s.step}
+                  mode={s.mode}
+                  socket={s.socket}
+                  openedFrom={s.from}
+                  onClose={() => setShell(null)}
+                />
+              )}
             </Show>
           </>
         )}

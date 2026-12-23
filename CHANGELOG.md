@@ -39,6 +39,11 @@ release.yml uses that version's section as the GitHub Release text. See
   themselves an approver, so add only people you trust with the Environment.
   See [Maintainers](https://thulasi-ram.github.io/scarab-ci/usage/environments/#maintainers).
 
+### Bug Fixes
+
+- **The debug terminal takes your typing as soon as it opens.** Before, you had to click it first. Closing it puts
+  the focus back on the button that opened it.
+
 ### Tests
 
 - **`just test chaos` and `just test e2e` clean up in 30 seconds.** A step Pod that was cancelled just after it
