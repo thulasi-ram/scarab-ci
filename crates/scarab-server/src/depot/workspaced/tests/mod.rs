@@ -522,40 +522,21 @@ async fn readyz_reports_unready_when_the_cold_tier_is_unreachable() {
     );
 }
 
-/// [`serve`] itself fails closed: a cold store that cannot take a write never
-/// serves (ADR-0067 part 1 — replacing the old behaviour where any
-/// configured store, writable or not, was taken on faith and the first
-/// drain discovered the truth).
-#[cfg(unix)]
-#[tokio::test]
-async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let warm = tempfile::tempdir().expect("warm dir");
-    let cold = tempfile::tempdir().expect("cold dir");
-    std::fs::set_permissions(cold.path(), std::fs::Permissions::from_mode(0o500))
-        .expect("make cold dir read-only");
-    // Running as root ignores the mode bits and the probe would pass — and
-    // run() would then bind and serve forever. Detect and skip instead.
-    if std::fs::write(cold.path().join("writable-check"), b"x").is_ok() {
-        eprintln!("SKIPPED: read-only dir is still writable here (running as root?)");
-        return;
-    }
-
-    let config = Config {
+/// A Depot's configuration over two directories. Its database URL can be parsed
+/// and is never dialed.
+fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
+    Config {
         role: Role::Workspace,
         addr: "127.0.0.1:0".into(),
-        // Parseable, never dialed: the probe refuses before the lazy pool
-        // would ever connect.
         database_url: "postgres://scarab:scarab@127.0.0.1:1/never_dialed".into(),
         namespace: "scarab".into(),
         executor: crate::base::config::ExecutorKind::K8s,
-        store: StoreConfig::LocalDir(cold.path().to_string_lossy().into_owned()),
+        store: StoreConfig::LocalDir(cold.to_string_lossy().into_owned()),
         results_egress: None,
         workspace: Some(crate::base::config::WorkspaceServiceConfig {
             token_secret: b"test-secret".to_vec(),
             url: "http://127.0.0.1:0".into(),
-            data_dir: warm.path().to_string_lossy().into_owned(),
+            data_dir: warm.to_string_lossy().into_owned(),
             fetcher_image: "ghcr.io/example/wsfetch:test".into(),
             warm_budget_bytes: None,
             warm_min_free_inodes_percent: 10,
@@ -608,7 +589,30 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
         plugins: crate::base::config::PluginsConfig::off(),
         step_up: crate::base::config::StepUpMode::Off,
         oauth_server: None,
-    };
+    }
+}
+
+/// [`serve`] itself fails closed: a cold store that cannot take a write never
+/// serves (ADR-0067 part 1 — replacing the old behaviour where any
+/// configured store, writable or not, was taken on faith and the first
+/// drain discovered the truth).
+#[cfg(unix)]
+#[tokio::test]
+async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let warm = tempfile::tempdir().expect("warm dir");
+    let cold = tempfile::tempdir().expect("cold dir");
+    std::fs::set_permissions(cold.path(), std::fs::Permissions::from_mode(0o500))
+        .expect("make cold dir read-only");
+    // Running as root ignores the mode bits and the probe would pass — and
+    // run() would then bind and serve forever. Detect and skip instead.
+    if std::fs::write(cold.path().join("writable-check"), b"x").is_ok() {
+        eprintln!("SKIPPED: read-only dir is still writable here (running as root?)");
+        return;
+    }
+
+    let config = depot_config(cold.path(), warm.path());
 
     let err = serve(&config)
         .await

@@ -103,6 +103,47 @@ async fn expiry_marks_the_steps_snapshot_gone() {
     assert_eq!(of_step(again, "build").await, Some("later".into()));
 }
 
+/// A later Attempt that made no output moves the Step's evidence to itself with
+/// its results, and the Step still shows the first Attempt's root. That root
+/// goes with the first Attempt's packs. A Step whose later Attempt made the same
+/// root keeps it: that Attempt's packs are there.
+///
+/// Mutations killed: the Step is matched by its evidence (the first Step keeps a
+/// root that is gone); by the root alone (the second loses one that is not).
+#[tokio::test]
+async fn the_steps_root_goes_with_the_attempt_that_made_it() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = PostgresDb::with_pool(h.state.db.clone());
+    let build = step("build");
+    old_run(&h, &db, "results", Some("id")).await;
+    let results = RunId("results".into());
+    sqlx::query(
+        "INSERT INTO attempts (run_id, step_id, attempt_id, started_at) \
+         VALUES ('results', 'build', 'a2', 0)",
+    )
+    .execute(&h.state.db)
+    .await
+    .expect("a second attempt");
+    db.set_step_results(
+        &results,
+        &build,
+        &AttemptId("a2".into()),
+        &Default::default(),
+    )
+    .await
+    .expect("its results");
+    let root = old_run(&h, &db, "same", Some("id")).await;
+    let same = RunId("same".into());
+    evidence(&h, &db, &same, "build", "a2", &root, Some("id")).await;
+
+    assert_eq!(expire_now(&h.state.db, &expiry_ttls()).await, 2);
+    assert_eq!(db.step_output(&results, &build).await.expect("read"), None);
+    let kept = db.step_output(&same, &build).await.expect("read");
+    assert_eq!(kept, Some(root));
+}
+
 /// A row from before identities keeps its root. Without a root and without an
 /// identity it would read as "made no workspace", and a Step that needs it
 /// would start on an empty directory.

@@ -114,10 +114,13 @@ pub fn cas_gc_depot_probe_failed() -> u64 {
 /// transaction (the bytes go to the Depot's rowless reclaimer).
 static DEPOT_EXPIRED_FENCES: AtomicU64 = AtomicU64::new(0);
 
-/// Expiry passes that stopped early — a Postgres error, or a deadlock
-/// (40P01) in a victim transaction. Fail-closed either way: nothing further
-/// was deleted, the next cadence retries.
+/// Expiry passes that met a Postgres error. Fail-closed: a victim with an
+/// error keeps its rows, and a deadlock (40P01) or a lost connection ends the
+/// pass. The next cadence retries.
 static DEPOT_EXPIRY_PASS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Expiry passes that did nothing because another session held the pass lock.
+static DEPOT_EXPIRY_LOCK_BUSY: AtomicU64 = AtomicU64::new(0);
 
 /// Expiry candidates a pass NOMINATED but declined without expiring — the
 /// victim transaction's re-read said no (a live borrower, a rerun flip, a
@@ -137,7 +140,7 @@ static DEPOT_EXPIRY_FLOOR_HELD: AtomicU64 = AtomicU64::new(0);
 /// server has read it, and always in the Depot.
 static DEPOT_EXPIRY_MODE: Mutex<&'static str> = Mutex::new("");
 
-/// What the last `report` pass counted: Step records past their retention, and
+/// What the last `report` pass counted: stored outputs past their retention, and
 /// those of them that could go now. `None` in the other modes.
 static DEPOT_EXPIRY_REPORT: Mutex<Option<(i64, i64)>> = Mutex::new(None);
 
@@ -165,6 +168,16 @@ pub fn depot_expiry_report() -> Option<(i64, i64)> {
 /// Count one expired committed fence.
 pub fn record_depot_fence_expired() {
     DEPOT_EXPIRED_FENCES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Count one expiry pass that found the pass lock held.
+pub fn record_depot_expiry_lock_busy() {
+    DEPOT_EXPIRY_LOCK_BUSY.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Expiry passes that found the pass lock held, since process start.
+pub fn depot_expiry_lock_busy() -> u64 {
+    DEPOT_EXPIRY_LOCK_BUSY.load(Ordering::Relaxed)
 }
 
 /// Count one aborted/skipped expiry pass.
@@ -258,9 +271,12 @@ scarab_cas_gc_depot_probe_failed {}
         "# HELP scarab_depot_expired_fences_total Committed fences expired by the retention pass (pointers deleted; bytes left rowless for the Depot reclaimer).
 # TYPE scarab_depot_expired_fences_total counter
 scarab_depot_expired_fences_total {}
-# HELP scarab_depot_expiry_pass_skipped_total Expiry passes aborted early (Postgres error or a 40P01 deadlock in a victim transaction); nothing further deleted, the next cadence retries.
+# HELP scarab_depot_expiry_pass_skipped_total Expiry passes that met a Postgres error or a deadlock; what a pass could not expire keeps its rows, the next cadence retries.
 # TYPE scarab_depot_expiry_pass_skipped_total counter
 scarab_depot_expiry_pass_skipped_total {}
+# HELP scarab_depot_expiry_lock_busy_total Expiry passes that did nothing because another session (a server or the Depot) held the pass lock.
+# TYPE scarab_depot_expiry_lock_busy_total counter
+scarab_depot_expiry_lock_busy_total {}
 # HELP scarab_depot_expiry_skipped_candidates_total Expiry candidates nominated but declined by the victim transaction (live borrower, rerun flip, record gone); climbing while expired_fences stays flat means the nomination window is full of undeletable candidates.
 # TYPE scarab_depot_expiry_skipped_candidates_total counter
 scarab_depot_expiry_skipped_candidates_total {}
@@ -270,6 +286,7 @@ scarab_depot_expiry_floor_held {}
 ",
         depot_expired_fences(),
         depot_expiry_pass_skipped(),
+        depot_expiry_lock_busy(),
         depot_expiry_skipped_candidates(),
         depot_expiry_floor_held()
     ));
@@ -286,10 +303,10 @@ scarab_depot_expiry_mode{{mode=\"{mode}\"}} 1
     }
     if let Some((past_ttl, ready)) = depot_expiry_report() {
         out.push_str(&format!(
-            "# HELP scarab_depot_expiry_past_ttl_records Step records past their retention, as of the last hourly count (report mode only).
+            "# HELP scarab_depot_expiry_past_ttl_records Stored outputs past their retention, as of the last hourly count (report mode only).
 # TYPE scarab_depot_expiry_past_ttl_records gauge
 scarab_depot_expiry_past_ttl_records {past_ttl}
-# HELP scarab_depot_expiry_ready_records Step records past their retention that no other record needs: the ones mode on would delete first (report mode only).
+# HELP scarab_depot_expiry_ready_records Stored outputs past their retention that nothing holds: the ones mode on would delete first (report mode only).
 # TYPE scarab_depot_expiry_ready_records gauge
 scarab_depot_expiry_ready_records {ready}
 "

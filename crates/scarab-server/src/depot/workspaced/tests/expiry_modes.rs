@@ -2,13 +2,15 @@
 
 use std::time::Duration;
 
-use crate::base::config::DepotExpiry;
+use crate::base::config::{Config, DepotExpiry};
 use crate::base::metrics;
 use crate::depot::depot_expiry::{report_pass, spawn_expiry, ExpiryReport};
 use crate::depot::workspaced::tests::expiry::{
     expire_now, expiry_drain, expiry_rows_of, expiry_ttls, seed_run,
 };
-use crate::depot::workspaced::tests::DepotHarness;
+use crate::depot::workspaced::tests::{depot_config, swap_db, DepotHarness};
+use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
+use crate::serve::boot::spawn_depot_expiry;
 
 /// Every row of every table that expiry writes, as one digest.
 async fn digest(db: &sqlx::PgPool) -> Vec<String> {
@@ -113,8 +115,8 @@ async fn report_mode_counts_and_deletes_nothing() {
     assert_eq!(
         report.to_string(),
         format!(
-            "depot expiry (report): 3 records are past their retention; 2 could go now \
-             ({packs} packs, {bytes} bytes); 1 are held, 1 of them by a newer record. \
+            "depot expiry (report): 3 stored outputs are past their retention; 2 could go now \
+             ({packs} packs, {bytes} bytes); 1 are held, 1 of them by a newer output. \
              Nothing was deleted. More can go after these: what only they needed."
         )
     );
@@ -134,6 +136,15 @@ async fn report_mode_counts_and_deletes_nothing() {
     })
     .await;
     task.expect("report runs a task").abort();
+    let mut text = String::new();
+    metrics::render(&mut text);
+    for line in [
+        "scarab_depot_expiry_mode{mode=\"report\"} 1",
+        "scarab_depot_expiry_past_ttl_records 3",
+        "scarab_depot_expiry_ready_records 2",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
     assert_eq!(digest(db).await, before, "report changed a row");
 
     assert_eq!(expire_now(db, &expiry_ttls()).await, 2);
@@ -163,6 +174,116 @@ async fn off_runs_no_pass() {
     let off = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::Off, every);
     assert!(off.is_none());
     let on = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::On, every);
+    eventually("the deletion", || async {
+        expiry_rows_of(db, &fence).await == (0, 0, 0, 0)
+    })
+    .await;
+    on.expect("on runs a task").abort();
+}
+
+/// The server starts expiry in the mode its configuration names. With `report`
+/// the rows are counted and stay, with `off` nothing starts, and with `on` the
+/// same rows go.
+///
+/// Mutation killed: the server's start passes a mode of its own.
+#[tokio::test]
+async fn the_configured_mode_reaches_the_loop() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let fence = expiry_drain(&h, "free", "free").await;
+    // Past the 14 days the configuration keeps packs for.
+    seed_run(db, "free", "succeeded", 15 * 24 * 3600, false).await;
+    let before = digest(db).await;
+    let url = swap_db(&h.pg.admin_url, &h.pg.dbname);
+    let start = |depot_expiry| {
+        let config = Config {
+            depot_expiry,
+            ..depot_config(h.tmp.path(), h.tmp.path())
+        };
+        spawn_depot_expiry(&config, &url).expect("start expiry")
+    };
+
+    let report = start(DepotExpiry::Report).expect("report runs a task");
+    eventually("the report", || async {
+        metrics::depot_expiry_report() == Some((1, 1))
+    })
+    .await;
+    report.abort();
+    assert!(start(DepotExpiry::Off).is_none());
+    assert_eq!(digest(db).await, before, "nothing may go yet");
+
+    let on = start(DepotExpiry::On).expect("on runs a task");
+    eventually("the deletion", || async {
+        expiry_rows_of(db, &fence).await == (0, 0, 0, 0)
+    })
+    .await;
+    on.abort();
+}
+
+/// A fence without a record that has a staged pack beside its committed one is
+/// refused by the victim transaction. Neither `report` nor the nomination
+/// counts it. Without the staged pack both do.
+///
+/// Mutation killed: the recordless arm looks at committed packs alone.
+#[tokio::test]
+async fn a_recordless_fence_with_a_staged_pack_is_not_counted() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    sqlx::query(
+        "INSERT INTO depot_packs (pack_key, fence_key, kind, bytes, committed, created_at) \
+         VALUES ('done', 'f', 'body', 7, TRUE, 5), ('staged', 'f', 'body', 7, FALSE, 5)",
+    )
+    .execute(db)
+    .await
+    .expect("two packs of one fence");
+    let report = report_pass(db, &expiry_ttls()).await.expect("a report");
+    assert_eq!((report.past_ttl, report.ready), (0, 0));
+    assert_eq!(expire_now(db, &expiry_ttls()).await, 0);
+
+    sqlx::query("DELETE FROM depot_packs WHERE pack_key = 'staged'")
+        .execute(db)
+        .await
+        .expect("the reclaimer takes the staged pack");
+    let report = report_pass(db, &expiry_ttls()).await.expect("a report");
+    assert_eq!(
+        (report.past_ttl, report.ready, report.ready_bytes),
+        (1, 1, 7)
+    );
+    assert_eq!(expire_now(db, &expiry_ttls()).await, 1);
+}
+
+/// While another session holds the pass lock, the loop deletes nothing and
+/// counts each pass it left out. It goes on when the lock is free.
+///
+/// Mutation killed: a held lock that no number shows.
+#[tokio::test]
+async fn a_held_pass_lock_is_counted() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let fence = expiry_drain(&h, "free", "free").await;
+    seed_run(db, "free", "succeeded", 3600, false).await;
+    let mut holder = db.acquire().await.expect("a session").detach();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(PACK_RECLAIM_ADVISORY_LOCK)
+        .execute(&mut holder)
+        .await
+        .expect("hold the lock");
+
+    let before = metrics::depot_expiry_lock_busy();
+    let every = Duration::from_millis(1);
+    let on = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::On, every);
+    eventually("two passes that found the lock held", || async {
+        metrics::depot_expiry_lock_busy() >= before + 2
+    })
+    .await;
+    assert!(expiry_rows_of(db, &fence).await.0 > 0, "nothing went");
+    sqlx::Connection::close(holder).await.expect("let go");
     eventually("the deletion", || async {
         expiry_rows_of(db, &fence).await == (0, 0, 0, 0)
     })

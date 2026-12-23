@@ -509,6 +509,80 @@ async fn a_deadlock_aborts_the_whole_pass_and_deletes_nothing() {
     }
 }
 
+/// Postgres refuses the first victim's transaction with an error that is that
+/// victim's own. It keeps its rows, the fence behind it goes, and the pass
+/// still answers with the error.
+///
+/// Mutation killed: the pass ends at the first error. The next one nominates
+/// the same fence first, so nothing behind it would ever go.
+#[tokio::test]
+async fn a_victim_that_fails_does_not_hold_up_those_behind_it() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let first = expiry_drain(&h, "vf1", "fails").await;
+    let second = expiry_drain(&h, "vf2", "goes").await;
+    seed_run(db, "vf1", "succeeded", 3600, false).await;
+    seed_run(db, "vf2", "succeeded", 3600, false).await;
+    sqlx::query("UPDATE depot_drain_records SET posted_at = posted_at - 10 WHERE fence_key = $1")
+        .bind(&first)
+        .execute(db)
+        .await
+        .expect("order the candidates");
+
+    *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        .lock()
+        .unwrap() = Some((
+        first.clone(),
+        "DO $$ BEGIN RAISE EXCEPTION 'this victim only'; END $$".to_string(),
+    ));
+    let pass = crate::depot::depot_expiry::expire_committed_fences_once(
+        db,
+        &expiry_ttls(),
+        crate::depot::depot_expiry::EXPIRY_BATCH,
+    )
+    .await;
+    *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        .lock()
+        .unwrap() = None;
+    let error = pass.expect_err("the pass reports the failure").to_string();
+    assert!(error.contains("this victim only"), "{error}");
+    let (packs, _, records, _) = expiry_rows_of(db, &first).await;
+    assert!(packs > 0 && records > 0, "the failed victim keeps its rows");
+    assert_eq!(expiry_rows_of(db, &second).await, (0, 0, 0, 0));
+}
+
+/// A person pins the Run while the pass runs. The pass does not wait for that
+/// transaction, and does not delete: the pin that then commits is kept. Had it
+/// rolled back, a later pass would take the fence.
+///
+/// Mutations killed: the Run read without a lock (the fence goes, and the pin
+/// answers for a snapshot that is gone); a lock that waits (the pass never
+/// returns here).
+#[tokio::test]
+async fn a_run_that_is_being_pinned_is_left_for_a_later_pass() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let f = expiry_drain(&h, "pin", "pinning").await;
+    seed_run(db, "pin", "succeeded", 3600, false).await;
+    let pin = "UPDATE runs SET snapshots_pinned_at = 1 WHERE id = 'pin'";
+
+    let mut tx = db.begin().await.expect("begin the pin");
+    sqlx::query(pin).execute(&mut *tx).await.expect("pin");
+    let ttls = expiry_ttls();
+    let pass = expire_now(db, &ttls);
+    let expired = tokio::time::timeout(std::time::Duration::from_secs(20), pass).await;
+    assert_eq!(expired.expect("the pass waited for the pin"), 0);
+    tx.rollback().await.expect("roll back the pin");
+    let (packs, _, records, _) = expiry_rows_of(db, &f).await;
+    assert!(packs > 0 && records > 0, "every row is there");
+
+    assert_eq!(expire_now(db, &expiry_ttls()).await, 1);
+}
+
 /// The expiry side of the ec294b7 lock protocol, against the REAL pass
 /// (the mirror of `the_share_lock_serializes_record_and_expiry_in_both_
 /// orders`, which pinned the hand-rolled SQL shape): while a record
