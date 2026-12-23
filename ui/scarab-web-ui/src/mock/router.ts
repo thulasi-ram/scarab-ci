@@ -95,6 +95,7 @@ import {
   confirmApprover,
   environmentProjects,
   grants,
+  maintainersRoute,
   orgEnvironments,
   overlays,
   projectEnvironments,
@@ -485,6 +486,9 @@ export function route(pathname: string, search: string, method: string, body = "
     const { name } = JSON.parse(body || "{}") as { name?: string };
     if (!env || !confirmApprover(env, name ?? "")) return new Response("not found", { status: 404 });
     return json(servedEnvironment(env));
+  }
+  if ((m = p.match(/^\/v1\/orgs\/[^/]+\/environments\/([^/]+)\/maintainers(?:\/([^/]+))?$/))) {
+    return maintainersRoute(decodeURIComponent(m[1]!), m[2] && decodeURIComponent(m[2]), method, body);
   }
   // Governance: baseline, eligibility, projects, overlays,
   // grants. Bodies are not visible here, so writes echo what is stored.

@@ -1221,6 +1221,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/environments/{env}/maintainers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who may change an Environment's protection rules */
+        get: operations["list_environment_maintainers"];
+        put?: never;
+        /** Make a person a maintainer of an Environment (step-up) */
+        post: operations["grant_environment_maintainer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/environments/{env}/maintainers/{principal}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a maintainer of an Environment */
+        delete: operations["revoke_environment_maintainer"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/environments/{env}/projects": {
         parameters: {
             query?: never;
@@ -5366,6 +5401,17 @@ export interface components {
              */
             projects?: string[];
         };
+        /** @description A person who may change an Environment's protection rules. */
+        EnvironmentMaintainerDto: {
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            granted_at: number;
+            /** @description The handle of the admin who made them a maintainer. */
+            granted_by: string;
+            person: components["schemas"]["PersonDto"];
+        };
         /** @description One Project's standing in one Environment, for the Environment's admin. */
         EnvironmentProjectDto: {
             /**
@@ -6099,6 +6145,14 @@ export interface components {
             kind: components["schemas"]["PermissionKindDto"];
             name?: string | null;
         };
+        /** @description `POST /v1/orgs/{org}/environments/{env}/maintainers` body. */
+        GrantEnvironmentMaintainerRequest: {
+            /**
+             * @description The person's handle or id. They need a role on the org itself; one in
+             *     a project alone is not enough.
+             */
+            person: string;
+        };
         /** @description A permission the forge reports as granted. */
         GrantedPermissionDto: {
             level: string;
@@ -6615,6 +6669,11 @@ export interface components {
              */
             allowed: boolean;
         };
+        /** @description An Environment the caller maintains. */
+        MaintainedEnvironmentDto: {
+            environment: string;
+            org: string;
+        };
         /** @description Set on an item the Helm chart owns: nobody changes it here. */
         ManagedByChartDto: {
             /**
@@ -6773,6 +6832,12 @@ export interface components {
              *     Empty when no identity store is wired (dev).
              */
             identities: components["schemas"]["PrincipalIdentityDto"][];
+            /**
+             * @description The Environments whose protection rules this principal may change
+             *     without being an org admin, sorted. Always empty for an API token and
+             *     for a CLI session: a maintainer acts from a browser.
+             */
+            maintained_environments: components["schemas"]["MaintainedEnvironmentDto"][];
             /** @description The principal's Scarab-native roles (e.g. `["Owner"]`). */
             roles: string[];
             /** @description The Principal's id: stable, random, never shown as a name. */
@@ -9555,8 +9620,9 @@ export interface components {
             /**
              * @description `session:cookie`, `session:bearer`, `api_token:<id>`,
              *     `operator:break-glass`, `operator:grant`,
-             *     `server:forge_membership` (the forge said the person left the org) or
-             *     `server:chart` (the Helm chart's values, at a server's start).
+             *     `server:forge_membership` (the forge said the person left the org),
+             *     `server:identity_link` (two accounts became one) or `server:chart` (the
+             *     Helm chart's values, at a server's start).
              */
             caller: string;
             /** @description The StepUpConfirmation it was authorised by / that it records. */
@@ -9570,8 +9636,9 @@ export interface components {
              *     `guard.not_consulted`, `binding.operator_grant`,
              *     `secret.match_checked`, `secret.match_limits_changed`,
              *     `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
-             *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,
+             *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,
              *     `member_group.created|renamed|deleted|member_removed`,
+             *     `environment_maintainer.granted|moved|revoked|rules_changed`,
              *     `forge_group.added|members_changed`,
              *     `chart_item.applied|taken_over|released|approver_confirmed`,
              *     `plugin_address.set|stopped`,
@@ -13401,6 +13468,148 @@ export interface operations {
             };
         };
     };
+    list_environment_maintainers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description environment name */
+                env: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentMaintainerDto"][];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such Environment, or not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    grant_environment_maintainer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description environment name */
+                env: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantEnvironmentMaintainerRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentMaintainerDto"];
+                };
+            };
+            /** @description a group, or someone who is not a Scarab user */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such Environment, or not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the person has no role on the org itself, or the Helm chart owns the Environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revoke_environment_maintainer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description environment name */
+                env: string;
+                /** @description the person's id */
+                principal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the person does not maintain it, or not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_environment_projects: {
         parameters: {
             query?: never;
@@ -13831,7 +14040,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description replace only if the Environment's `ETag` is this one */
+                /** @description replace only if the Environment's `ETag` is this one; a maintainer must send it */
                 "If-Match"?: string | null;
             };
             path: {
@@ -13865,7 +14074,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            /** @description neither an org admin nor a maintainer of the Environment, or `step_up_required` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13890,6 +14099,13 @@ export interface operations {
             };
             /** @description `If-Match` did not hold: the Environment changed since it was read; reload */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a maintainer sent no `If-Match` with the `ETag` they read */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };

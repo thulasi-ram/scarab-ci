@@ -27,7 +27,7 @@ import {
   sharedEndpoint,
   webhookNote,
 } from "../org-page";
-import { FIRST_ORG_SECTION, decodeParam, orgHref } from "../settings-nav";
+import { decodeParam, groupHome, maintainedIn, orgHref } from "../settings-nav";
 import { me } from "../session";
 import { absTime } from "../fmt";
 import BusyButton, { useBusy } from "../components/BusyButton";
@@ -121,8 +121,8 @@ export default function OrgPage() {
         </h1>
       </div>
       <div class="page-toolbar">
-        <Show when={administers()}>
-          <A href={orgHref(org(), FIRST_ORG_SECTION)} class="btn btn-ghost">
+        <Show when={administers() || maintainedIn(me(), org()).length > 0}>
+          <A href={administers() ? groupHome("org", org()) : groupHome("org", org(), me())} class="btn btn-ghost">
             <Icon icon="settings" size={14} /> Organization settings
           </A>
         </Show>

@@ -8,9 +8,11 @@ import {
   activeSectionHref,
   addConnectionHref,
   contextOrg,
+  environmentAccess,
   groupHome,
   legacyRedirect,
   libraryReviewHref,
+  maintains,
   navGroup,
   newOrgEntryLabel,
   decodeParam,
@@ -18,6 +20,7 @@ import {
   orgHref,
   orgPickHref,
   orgSwitchHref,
+  opensOrgSection,
   paletteEntries,
   resolveSection,
   settingsHome,
@@ -25,7 +28,12 @@ import {
   settingsMenu,
 } from "./settings-nav";
 
-type Who = { can_administer: boolean; admin_orgs: string[]; global_admin?: boolean };
+type Who = {
+  can_administer: boolean;
+  admin_orgs: string[];
+  global_admin?: boolean;
+  maintained_environments?: { org: string; environment: string }[];
+};
 const member: Who = { can_administer: false, admin_orgs: [] };
 const admin: Who = { can_administer: true, admin_orgs: ["acme"] };
 const twoOrgs: Who = { can_administer: true, admin_orgs: ["acme", "globex"] };
@@ -112,15 +120,15 @@ describe("one settings page, one group", () => {
 
 describe("the org dropdown", () => {
   it("is there with one org, so it is always in the same place", () => {
-    expect(orgChoices(admin, "acme")).toEqual([{ org: "acme", administered: true }]);
-    expect(navGroup(admin, "org", "acme").orgs).toEqual([{ org: "acme", administered: true }]);
+    expect(orgChoices(admin, "acme")).toEqual([{ org: "acme", pickable: true }]);
+    expect(navGroup(admin, "org", "acme").orgs).toEqual([{ org: "acme", pickable: true }]);
   });
 
   it("lists every org the caller administers, sorted, whichever is in view", () => {
     const unsorted: Who = { can_administer: true, admin_orgs: ["globex", "acme"] };
     const want = [
-      { org: "acme", administered: true },
-      { org: "globex", administered: true },
+      { org: "acme", pickable: true },
+      { org: "globex", pickable: true },
     ];
     expect(orgChoices(unsorted, "acme")).toEqual(want);
     expect(orgChoices(unsorted, "globex")).toEqual(want);
@@ -128,9 +136,9 @@ describe("the org dropdown", () => {
 
   it("shows the org in view, not pickable, when the caller does not administer it", () => {
     expect(orgChoices(twoOrgs, "initech")).toEqual([
-      { org: "initech", administered: false },
-      { org: "acme", administered: true },
-      { org: "globex", administered: true },
+      { org: "initech", pickable: false },
+      { org: "acme", pickable: true },
+      { org: "globex", pickable: true },
     ]);
   });
 
@@ -191,13 +199,13 @@ describe("New organization", () => {
     expect(g.org).toBeUndefined();
     expect(g.items).toEqual([]);
     expect(g.orgs).toEqual([
-      { org: "acme", administered: true },
-      { org: "globex", administered: true },
+      { org: "acme", pickable: true },
+      { org: "globex", pickable: true },
     ]);
   });
 
   it("shows the org in view, not pickable, to a global admin who does not administer it", () => {
-    expect(orgChoices(freshGlobal, "acme")).toEqual([{ org: "acme", administered: false }]);
+    expect(orgChoices(freshGlobal, "acme")).toEqual([{ org: "acme", pickable: false }]);
   });
 
   it("is in the palette for a global admin only", () => {
@@ -459,5 +467,48 @@ describe("command palette", () => {
     const labels = paletteEntries(twoOrgs).map((e) => e.label);
     expect(labels).toContain("Members · acme");
     expect(labels).toContain("Members · globex");
+  });
+});
+
+describe("someone who only maintains an environment", () => {
+  const prod = { org: "acme", environment: "prod" };
+  const maintainer: Who = { ...member, maintained_environments: [prod] };
+  const environments = "/orgs/acme/settings/environments";
+
+  it("is led to Environments from every place that opens an org's settings", () => {
+    expect(settingsHome(maintainer)).toBe(environments);
+    expect(groupHome("org", "acme", maintainer)).toBe(environments);
+    expect(settingsMenu(maintainer, "/").map((e) => e.href)).toEqual(["/settings/profile", environments]);
+    expect(paletteEntries(maintainer).map((e) => e.href)).toEqual([
+      ...ACCOUNT_SECTIONS.map((s) => accountHref(s.id)),
+      environments,
+    ]);
+    expect(navGroup(maintainer, "org", "acme").items.map((i) => i.id)).toEqual(["environments"]);
+  });
+
+  it("opens the environments they maintain and nothing else of the org", () => {
+    expect(maintains(maintainer, "acme", "prod")).toBe(true);
+    expect(opensOrgSection(maintainer, "acme", "environments")).toBe(true);
+    expect(opensOrgSection(maintainer, "acme", "environments", "prod")).toBe(true);
+    expect(opensOrgSection(maintainer, "acme", "environments", "staging")).toBe(false);
+    expect(opensOrgSection(maintainer, "acme", "members")).toBe(false);
+    expect(opensOrgSection(maintainer, "globex", "environments")).toBe(false);
+  });
+
+  it("changes the rules there, and an admin changes everything", () => {
+    expect(environmentAccess(maintainer, "acme", "prod", false)).toBe("rules");
+    expect(environmentAccess(maintainer, "acme", "staging", false)).toBe("none");
+    expect(environmentAccess(admin, "acme", "prod", false)).toBe("all");
+    expect(environmentAccess({ ...admin, maintained_environments: [prod] }, "acme", "prod", false)).toBe("all");
+    expect(environmentAccess(admin, "acme", "prod", true)).toBe("none");
+    expect(environmentAccess(maintainer, "acme", "prod", true)).toBe("none");
+  });
+
+  it("picks an org without landing on a section they cannot open there", () => {
+    const both: Who = { ...admin, maintained_environments: [{ org: "globex", environment: "prod" }] };
+    expect(orgChoices(both, "acme").map((c) => c.org)).toEqual(["acme", "globex"]);
+    expect(orgPickHref("globex", "members", both)).toBe("/orgs/globex/settings/environments");
+    expect(orgPickHref("acme", "members", both)).toBe("/orgs/acme/settings/members");
+    expect(settingsHome(both)).toBe("/orgs/acme/settings/connections");
   });
 });

@@ -56,6 +56,9 @@ export function ApproverEntries(props: {
   groups: ApproverGroups;
   /** Shown, not edited: no entry can be added or removed. */
   readOnly?: boolean;
+  /** The caller may not list the org's people or its forge's teams: they add
+   *  a person by handle, or a group or team somebody named before. */
+  byHandle?: boolean;
   /** Said in place of the list when it is empty. */
   none: string;
   /** Called with the entries as a Save sends them. */
@@ -143,7 +146,10 @@ export function ApproverEntries(props: {
       <Show when={!props.readOnly}>
         <PrincipalSearch
           org={props.org}
-          placeholder="Add a person, a group or a forge team"
+          placeholder={
+            props.byHandle ? "Add a group, or a person by full handle" : "Add a person, a group or a forge team"
+          }
+          byHandle={props.byHandle}
           groups={offered()}
           onPickGroup={pickGroup}
           onPick={add}

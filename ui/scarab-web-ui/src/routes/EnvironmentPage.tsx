@@ -20,9 +20,13 @@
 // off and nothing to save, grant or delete: its first panel says where to
 // change it and lists the approvers that were not found. Duplicate stays.
 //
+// Someone who maintains the Environment without administering the org changes
+// its approvers and the other rules here. The rest is off or left out for
+// them, and they add a person by handle, not from a search.
+//
 // It renders inside the settings frame, with Environments marked in the
-// sidebar. The frame shows it only to an admin of the org; the server
-// enforces Administer on every request.
+// sidebar. The frame shows it only to an admin of the org and to the
+// Environment's maintainers; the server decides on every request.
 import { createEffect, createMemo, createResource, createSignal, For, on, Show, type JSX } from "solid-js";
 import { Navigate, useLocation, useNavigate, useParams, A } from "@solidjs/router";
 import {
@@ -69,7 +73,8 @@ import {
   toEditForm,
 } from "../org-environments";
 import { cannotBeMet, knownApprovers, resolveEntries } from "../approvers";
-import { decodeParam, orgHref } from "../settings-nav";
+import { me } from "../session";
+import { administers, decodeParam, environmentAccess, orgHref, type EnvironmentAccess } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { absTime, relTime } from "../fmt";
 import { actorName } from "../security";
@@ -83,6 +88,7 @@ import { Checkbox, Field, Input, Select } from "../components/Field";
 import { listedGrantTag, sameProjectName, splitList } from "../environment-overlays";
 import Pill from "../components/Pill";
 import { ManagedPanel, WaitingApprovers } from "../components/ManagedByChart";
+import EnvironmentMaintainers from "../components/EnvironmentMaintainers";
 
 /**
  * The settings frame around one Environment's page, with the org and name
@@ -95,7 +101,7 @@ function EnvironmentFrame(props: { children: (org: string, name: string) => JSX.
   const name = () => decodeParam(params.env);
   const key = createMemo(() => JSON.stringify([org(), name()]));
   return (
-    <SettingsFrame kind="org" org={org()} section="environments">
+    <SettingsFrame kind="org" org={org()} section="environments" env={name()}>
       {/* The child keeps its parameter: Show calls a child function only
           when it takes one. */}
       <Show when={key()} keyed>
@@ -200,6 +206,7 @@ function Manage(props: { org: string; name: string }) {
   const [notice, setNotice] = createSignal<string | null>(null);
   const [duplicating, setDuplicating] = createSignal(false);
   const [grantsEpoch, setGrantsEpoch] = createSignal(0);
+  const admin = () => administers(me(), props.org);
   return (
     <>
       <Head org={props.org} name={props.name} env={env()} />
@@ -209,11 +216,22 @@ function Manage(props: { org: string; name: string }) {
       <Guard org={props.org} name={props.name} env={env()} loading={env.loading} error={env.error}>
         {(e) => (
           <div class="env-edit">
-            <div class="run-toolbar">
-              <button class="btn btn-ghost btn-sm" onClick={() => setDuplicating(true)}>
-                <Icon icon="copy" size={14} /> Duplicate
-              </button>
-            </div>
+            <Show
+              when={admin()}
+              fallback={
+                <p class="subtle">
+                  You maintain this environment: you change who approves and the other rules. An org admin
+                  changes the rest. An approver also needs Write on the project a run belongs to, so naming
+                  yourself is not enough where you only read.
+                </p>
+              }
+            >
+              <div class="run-toolbar">
+                <button class="btn btn-ghost btn-sm" onClick={() => setDuplicating(true)}>
+                  <Icon icon="copy" size={14} /> Duplicate
+                </button>
+              </div>
+            </Show>
             <Show when={duplicating()}>
               <DuplicateDialog org={props.org} env={e} onClose={() => setDuplicating(false)} />
             </Show>
@@ -239,6 +257,7 @@ function Manage(props: { org: string; name: string }) {
             <EditForm
               org={props.org}
               env={e}
+              access={environmentAccess(me(), props.org, e.name, !!e.managed_by_chart)}
               onEdited={() => setNotice(null)}
               // Read again, so the form and its tag are what is stored now:
               // a part of a Save, or another admin, may have changed it since
@@ -251,14 +270,17 @@ function Manage(props: { org: string; name: string }) {
                 void refetch();
               }}
             />
-            <GrantsSection
-              org={props.org}
-              env={e.name}
-              readOnly={!!e.managed_by_chart}
-              epoch={grantsEpoch()}
-              onChanged={() => setGrantsEpoch((n) => n + 1)}
-            />
-            <Show when={!e.managed_by_chart}>
+            <Show when={admin()}>
+              <GrantsSection
+                org={props.org}
+                env={e.name}
+                readOnly={!!e.managed_by_chart}
+                epoch={grantsEpoch()}
+                onChanged={() => setGrantsEpoch((n) => n + 1)}
+              />
+            </Show>
+            <Show when={admin() && !e.managed_by_chart}>
+              <EnvironmentMaintainers org={props.org} env={e.name} />
               <DeleteSection org={props.org} name={e.name} />
             </Show>
           </div>
@@ -346,6 +368,8 @@ function ProjectsPanel(props: {
 function EditForm(props: {
   org: string;
   env: Tagged<OrgEnvironment>;
+  /** `rules`: the approvers and the other rules alone; the rest is shown. */
+  access: EnvironmentAccess;
   onSaved: () => void;
   onDiscard: () => Promise<void>;
   /** Any change to the form: a "saved" notice no longer describes it. */
@@ -415,7 +439,8 @@ function EditForm(props: {
     if (writes && writes.length > 0) void saveAction.run(writes);
   };
 
-  const readOnly = !!props.env.managed_by_chart;
+  const readOnly = props.access === "none";
+  const rulesOnly = props.access === "rules";
   return (
     <fieldset class="as-is" disabled={readOnly}>
       <div class="panel">
@@ -448,7 +473,7 @@ function EditForm(props: {
               help="What lists and headings show, with the name beside it. Blank shows the name."
               error={displayNameError(displayName())}
             >
-              <Input placeholder={props.env.name} value={displayName()} onValue={setDisplayName} />
+              <Input placeholder={props.env.name} disabled={rulesOnly} value={displayName()} onValue={setDisplayName} />
             </Field>
           </FormSection>
 
@@ -456,7 +481,8 @@ function EditForm(props: {
             <Input
               id="env-description"
               aria-label="description"
-              placeholder={readOnly ? "" : "what lands here, who runs it"}
+              disabled={rulesOnly}
+              placeholder={readOnly || rulesOnly ? "" : "what lands here, who runs it"}
               value={description()}
               onValue={setDescription}
             />
@@ -499,6 +525,7 @@ function EditForm(props: {
               groups={groups}
               none="No approvers yet."
               readOnly={readOnly}
+              byHandle={rulesOnly}
               onRefs={(refs) => setRule({ approvers: refs.join(", ") })}
             />
           </div>
@@ -659,6 +686,7 @@ function EditForm(props: {
             <Checkbox
               checked={allProjects()}
               onChecked={setAllProjects}
+              disabled={rulesOnly}
               label={`Every project in ${props.org}`}
             />
             <Show when={!allProjects()}>
@@ -673,7 +701,7 @@ function EditForm(props: {
                   </>
                 }
               >
-                <Input mono placeholder="payments, team-a-*" value={patterns()} onValue={setPatterns} />
+                <Input mono disabled={rulesOnly} placeholder="payments, team-a-*" value={patterns()} onValue={setPatterns} />
               </Field>
             </Show>
             <p class="f-help">

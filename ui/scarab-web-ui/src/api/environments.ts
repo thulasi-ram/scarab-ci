@@ -308,6 +308,29 @@ export async function deletePrivilegeGrant(org: string, env: string, project: st
   await send(`${projectPath(org, env, project)}/privilege-grant`, "DELETE");
 }
 
+// --- An Environment's maintainers: people who change its protection rules
+// without being an org admin. Org admins read and change the list. ---
+
+/** A person who maintains an Environment, who added them and when. */
+export type EnvironmentMaintainer = components["schemas"]["EnvironmentMaintainerDto"];
+
+/** An Environment's maintainers, longest first. */
+export async function listEnvironmentMaintainers(org: string, env: string): Promise<EnvironmentMaintainer[]> {
+  const res = await send(`${envPath(org, env)}/maintainers`, "GET");
+  return (await res.json()) as EnvironmentMaintainer[];
+}
+
+/** Make `person` (a handle) a maintainer. Asks for a passkey. The server's
+ *  409 (no role on the org) is shown verbatim. */
+export async function addEnvironmentMaintainer(org: string, env: string, person: string): Promise<void> {
+  await send(`${envPath(org, env)}/maintainers`, "POST", { person });
+}
+
+/** Take a maintainer (by id) off the list. */
+export async function removeEnvironmentMaintainer(org: string, env: string, id: string): Promise<void> {
+  await send(`${envPath(org, env)}/maintainers/${encodeURIComponent(id)}`, "DELETE");
+}
+
 // --- What an Environment's approvers can name besides people: the org's
 // member groups, and teams on its forge. Whoever may read the org reads them;
 // its admins change the groups and add the teams. Adding a person to a group

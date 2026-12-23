@@ -12,6 +12,10 @@
 // typing, the server's matches come first (a suggested one tagged), then the
 // suggested people that match only here. Every row shows the linked accounts.
 //
+// Given `byHandle`, no one is searched for: what is typed is offered as a
+// handle, which the server checks when it is saved. For someone who may name
+// a person and may not list the org's people.
+//
 // Given `groups` (an approver list can name one), the groups whose name
 // matches come before the people.
 import { For, Show, createSignal, onCleanup } from "solid-js";
@@ -31,6 +35,8 @@ export default function PrincipalSearch(props: {
   /** Groups to offer while typing, matched by name. `note` says what each
    *  is. */
   groups?: { id: string; name: string; note: string }[];
+  /** Offer what is typed as a person's handle; search for no one. */
+  byHandle?: boolean;
   /** Called with the picked group's id. */
   onPickGroup?: (id: string) => void;
   /** Called when something is typed. */
@@ -49,6 +55,7 @@ export default function PrincipalSearch(props: {
 
   const onInput = (value: string) => {
     setQ(value);
+    if (props.byHandle) return;
     props.onTyping?.();
     clearTimeout(timer);
     // Debounced, and only the latest answer lands: a slow early response must
@@ -75,7 +82,8 @@ export default function PrincipalSearch(props: {
     const typed = q().trim().toLowerCase();
     return typed ? (props.groups ?? []).filter((g) => g.name.toLowerCase().includes(typed)) : [];
   };
-  const any = () => listed().length + groupHits().length > 0;
+  const typedHandle = () => (props.byHandle && q().trim()) || null;
+  const any = () => typedHandle() !== null || listed().length + groupHits().length > 0;
 
   const clear = () => {
     setQ("");
@@ -131,6 +139,17 @@ export default function PrincipalSearch(props: {
               </li>
             )}
           </For>
+          <Show when={typedHandle()}>
+            {(handle) => (
+              <li>
+                <button type="button" class="ps-hit" onClick={() => pick(handle())}>
+                  <Icon icon="user" size={13} />
+                  <span class="ps-id mono">{handle()}</span>
+                  <span class="subtle">a person's full handle</span>
+                </button>
+              </li>
+            )}
+          </Show>
           <For each={listed()}>
             {(h) => (
               <li>

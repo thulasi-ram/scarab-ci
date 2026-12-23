@@ -1,5 +1,6 @@
 // Environments in the mock: the org Environments, their project overlays and
 // privilege grants, and the merge that resolves them.
+import type { components } from "../api/schema";
 import { detailsOf, personOf } from "./groups";
 import {
   type EffectiveDto,
@@ -10,12 +11,35 @@ import {
   type ProjectEnvironmentDto,
   type RulesDto,
   ago,
+  json,
   min,
 } from "./base";
 
 // ── environments / secrets ───────────────────────────────────────────────────
 // A repository's Environments are org Environments: see `orgEnvironments`,
 // `overlays` and `projectEnvironments` below.
+
+// Who maintains each Environment; adding and removing last for the page load.
+type Maintainer = components["schemas"]["EnvironmentMaintainerDto"];
+const maintainers: Record<string, Maintainer[]> = {
+  production: [{ person: personOf("j.lee"), granted_by: "a.kim", granted_at: ago(9 * 24 * 60 * min) }],
+};
+
+/** `…/environments/{env}/maintainers` and one of them. */
+export function maintainersRoute(env: string, id: string | undefined, method: string, body: string): Response {
+  const rows = maintainers[env] ?? [];
+  if (method === "POST") {
+    const { person } = JSON.parse(body || "{}") as { person?: string };
+    const added = { person: personOf(person ?? ""), granted_by: "a.kim", granted_at: Date.now() };
+    maintainers[env] = [...rows.filter((m) => m.person.id !== added.person.id), added];
+    return json(added);
+  }
+  if (method === "DELETE") {
+    maintainers[env] = rows.filter((m) => m.person.id !== id);
+    return new Response(null, { status: 204 });
+  }
+  return json(rows);
+}
 
 // ── Org-level Environments — Settings › Environments. production
 // has a baseline and a display name; qa still has the permissive one and shows
