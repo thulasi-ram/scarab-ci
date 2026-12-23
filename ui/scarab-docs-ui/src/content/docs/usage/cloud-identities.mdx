@@ -94,7 +94,8 @@ Every write also needs a passkey confirmation. With an API token, the call is
 refused with `403 step_up_required` and a link to a confirmation request, and the identity is
 created once you confirm it with your passkey. Then `GET /v1/orgs/acme/cloud-identities` lists
 it with its `id`. The id is the token's subject (`sub`): it reveals no repository or ref and cannot
-be guessed. The cloud's trust rule pins it.
+be guessed. It exists only once the identity is created. The cloud's trust rule pins it
+([What the trust rule pins](#what-the-trust-rule-pins)).
 
 ### Limit an identity to one library
 
@@ -272,6 +273,63 @@ The token names the Environment as `none`. No Environment can be named `none`, s
 that pins an Environment id never matches it. A step with no identity still launches, and the Run
 page says why; a step that needs cloud access then fails at the call it makes.
 
+## What the trust rule pins
+
+Which ids the rule needs depends on the identity's scope:
+
+| The identity's scope | The rule pins |
+|---|---|
+| Environment, or Environment and Project | The identity id. The Environment id is an optional second lock |
+| Org or Project | The identity id **and** the Environment id. Both are required |
+
+The identity id is the certificate's CN, or the token's `sub`. The Environment id is the
+certificate's OU, or the token's `scarab.environment` claim.
+
+An identity whose scope names an Environment is given only in Runs that Environment admits, so
+the identity id is enough. Pinning the Environment id too still refuses the credential after a
+fault in Scarab or a restored database gives it out elsewhere.
+
+An identity at Org or Project scope is also given in [Runs with no
+Environment](#runs-with-no-environment). Without the Environment id in the rule, anyone who can
+push a branch could get the role. For a role that such Runs are meant to use, pin `none` in place
+of an id, and let that role only read.
+
+The cloud cannot see the scope. Check it on the identity's page before you leave the Environment
+id out.
+
+For AWS, these are the `StringEquals` entries of the role's trust policy. Keep the
+`aws:SourceArn` condition that the [AWS plugin](https://github.com/scarab-ci/plugin-aws)'s README
+puts beside them. At Environment scope:
+
+```json
+"StringEquals": {
+  "aws:PrincipalTag/x509Subject/CN": "<identity id>"
+}
+```
+
+At Org or Project scope:
+
+```json
+"StringEquals": {
+  "aws:PrincipalTag/x509Subject/CN": "<identity id>",
+  "aws:PrincipalTag/x509Subject/OU": "<Environment id>"
+}
+```
+
+For a token, the cloud pins `sub` in the binding that gives the role, and the Environment id in a
+condition on the claim. At Environment scope on GCP, the binding is enough:
+
+```sh
+--member='principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/scarab/subject/<identity id>'
+```
+
+At Org or Project scope, keep that member and put the condition on the provider too. It applies
+to every identity that uses the provider:
+
+```sh
+--attribute-condition="assertion.scarab.environment == '<Environment id>'"
+```
+
 ## GCP: Workload Identity Federation
 
 GCP takes an uploaded JWKS for an OIDC provider in a workload identity pool. These steps use the
@@ -292,7 +350,9 @@ GCP takes an uploaded JWKS for an OIDC provider in a workload identity pool. The
    ```
 
    `google.subject` is the identity's id. The condition pins the Environment by its id (not its
-   name), so only steps the Environment admits can use the provider. With no `--allowed-audiences`,
+   name), so only steps the Environment admits can use the provider. For an identity whose scope
+   names an Environment the condition is optional ([What the trust rule
+   pins](#what-the-trust-rule-pins)). With no `--allowed-audiences`,
    GCP accepts the provider's own name as the audience:
    `//iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/scarab/providers/prod`.
    Use that as the identity's `audience`.
@@ -357,9 +417,10 @@ To use one:
 3. Create the identity with `"form": "certificate"`, `"plugin"` (the installation's name) and
    `"settings"`, an object of strings. Scarab refuses a key the plugin does not declare, a missing
    required one, and a value that does not match the plugin's pattern for it.
-4. Upload the CA bundle from `scarab identity export --ca` to the cloud, and pin the identity id
-   (the certificate's CN) and the Environment id (its OU, `none` in a Run with no Environment) in
-   the cloud's trust rule. The plugin's docs give the exact rule.
+4. Upload the CA bundle from `scarab identity export --ca` to the cloud, and write the cloud's
+   trust rule: the identity id (the certificate's CN), and for an identity at Org or Project scope
+   the Environment id too (its OU, `none` in a Run with no Environment). See [What the trust rule
+   pins](#what-the-trust-rule-pins). The plugin's docs give the exact rule.
 
 The step container has the credential document at `/scarab/identity/<name>/credentials.json`,
 and the variables the plugin's manifest binds. Scarab replaces the document at half its remaining
@@ -459,7 +520,7 @@ in the server's log, on the line `the step credential exchange failed`.
 
 | The Run page says | What to check |
 |---|---|
-| the cloud answered 403 (…) | The cloud's trust rule: the CA bundle is uploaded and enabled, and the rule pins this identity's id and this Environment's id |
+| the cloud answered 403 (…) | The cloud's trust rule: the CA bundle is uploaded and enabled, and the rule pins this identity's id. An Environment id, where the rule pins one, is this Run's |
 | the cloud answered 400 (…) or 404 (…) | The identity's settings: each names something that exists in that account and region |
 | the cloud answered 429, or 500 and above | Nothing yet: the cloud is limiting requests or failing, and Scarab tries again |
 | the cloud answered with success, and plugin `…` gave no usable credential | The plugin: Scarab refused its document. The server's log says for what |
@@ -474,7 +535,7 @@ have not tried each of them against AWS:
 
 | AWS answers | What to check |
 |---|---|
-| 403 `AccessDeniedException` | The trust anchor is enabled and has the CA from `scarab identity export --ca`; the role's trust policy trusts `rolesanywhere.amazonaws.com` and names this identity id and Environment id; the profile is enabled and lists the role |
+| 403 `AccessDeniedException` | The trust anchor is enabled and has the CA from `scarab identity export --ca`; the role's trust policy trusts `rolesanywhere.amazonaws.com` and names this identity id, and this Run's Environment id (or `none`) where it pins one; the profile is enabled and lists the role |
 | 400 `ValidationException` | The ARNs in the identity's settings are complete and of the right kind |
 | 404 `ResourceNotFoundException` | The trust anchor and the profile exist, in the identity's region |
 

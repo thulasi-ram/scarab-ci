@@ -87,6 +87,12 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Depot expiry no longer takes seconds to find nothing** while many old records are still borrowed.
 - **The cloud identity dialog fits a laptop screen**, and its note no longer touches the edges.
 
+### Documentation
+
+- **A cloud's trust rule needs only the identity id for an identity at an Environment's scope.** At Org or
+  Project scope it must pin the Environment id too. See
+  [What the trust rule pins](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#what-the-trust-rule-pins).
+
 ## [0.27.0] - 2026-12-23
 
 ### Breaking changes
