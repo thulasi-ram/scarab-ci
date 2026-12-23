@@ -44,16 +44,17 @@ test("a branch that moved since the form was read is refused, and the form can b
 // "New run with these inputs" on a run of `main`: the form is read at main's
 // latest commit, and the dispatch names main.
 test("a new run with a run's inputs sends the run's branch", async ({ page }) => {
-  await page.goto("/acme/scarab/runs/0190f8a2000071fb8c0099887766ccdd");
+  await page.goto("/acme/scarab/runs/0190f8a2000071fb8c00e7a9b0c1d2e3");
   await page.getByRole("button", { name: "More run actions" }).click();
   await page.getByRole("menu", { name: "More run actions" }).getByRole("menuitem", { name: /New run with these inputs/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Run release" });
+  const dialog = page.getByRole("dialog", { name: "Run deploy" });
   await expect(dialog).toContainText("at the latest commit on main");
-  await dialog.getByRole("radio", { name: "beta" }).click();
+  await dialog.getByRole("radio", { name: "staging" }).click();
+  await dialog.getByRole("textbox", { name: "image_tag" }).fill("sha-7c1e2d4");
   await dialog.getByRole("button", { name: "Run" }).click();
   await expect(dialog).toHaveCount(0);
   const [body] = (await dispatches(page)) as { ref: string; sha: string; pipeline: string }[];
-  expect(body).toMatchObject({ ref: "refs/heads/main", sha: MOCK_PIPELINE_SHA, pipeline: "release" });
+  expect(body).toMatchObject({ ref: "refs/heads/main", sha: MOCK_PIPELINE_SHA, pipeline: "deploy" });
 });
 
 // A run treated as code from a fork starts the steps that declare secrets

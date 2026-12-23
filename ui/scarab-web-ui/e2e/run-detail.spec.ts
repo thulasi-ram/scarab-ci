@@ -96,6 +96,8 @@ test("run-detail walkthrough: DAG, versions, activity, gate, tries, artifacts", 
   await expect(page.getByText(/build reran by a\.kim — new version/)).toBeVisible();
   // The trigger reads as a sentence.
   await expect(page.getByText(/^Triggered by PR #131/)).toBeVisible();
+  // The author, which the server records beside the trigger.
+  await expect(page.locator(".rh-fact", { hasText: "Author" })).toContainText("a.kim");
   await page.getByRole("tab", { name: /^Pipeline/ }).click();
 
   // ── (d) the gate step surfaces its pending-approval affordance ───────────
@@ -413,12 +415,13 @@ test("a run's inputs: the Inputs tab and a new run filled in with them", async (
   await page.getByRole("button", { name: "More run actions" }).click();
   await page.getByRole("menu", { name: "More run actions" }).getByRole("menuitem", { name: /New run with these inputs/ }).click();
   const dialog = page.getByRole("dialog", { name: "Run release" });
-  await expect(dialog).toContainText("at the latest commit on main");
+  // A pull request's run records its commit and no branch.
+  await expect(dialog).toContainText("This run starts at a commit, not at a branch or tag");
   await expect(dialog.getByLabel("version")).toHaveValue("0.8.1");
   await expect(dialog.getByLabel("parallelism")).toHaveValue("8");
   // The run's `channel: edge` is no longer an option: it starts empty, and
   // the dialog says so.
-  await expect(dialog.locator(".rpd-notice")).toContainText("channel");
+  await expect(dialog.locator(".rpd-notice").last()).toContainText("channel");
   await expect(dialog.getByRole("radio", { name: "beta" })).toHaveAttribute("aria-checked", "false");
   await dialog.getByRole("radio", { name: "beta" }).click();
 
@@ -464,8 +467,8 @@ test("Results says which try later steps read, and old Outputs links open it", a
   await expect(page.locator(".res-head")).toContainText("later steps read these");
 });
 
-// The RETRIES run's branch, fix/flaky-checkout, was deleted when its pull
-// request merged (the `/refs` route in src/mock/router.ts lists no such branch). A new run reads the
+// The RETRIES run's branch, fix/flaky-checkout, was deleted after its
+// push (the `/refs` route in src/mock/router.ts lists no such branch). A new run reads the
 // pipeline at the default branch and says why, instead of the forge's 422.
 test("a new run from a Run whose branch was deleted reads the default branch", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${RETRIES_RUN_ID_FOR_NEW_RUN}`);
@@ -508,7 +511,7 @@ test("run tabs: the Activity filter hides cleared Pod conditions, Artifacts show
   await expect(page.locator(".tl-active")).toHaveCount(2);
   await expect(page.locator(".tl-cleared")).toHaveCount(0);
   await expect(page.getByText("6 cleared Pod condition events hidden")).toBeVisible();
-  await expect(page.getByText(/^Triggered by PR #162/)).toBeVisible();
+  await expect(page.getByText(/^Triggered by push · fix\/flaky-checkout/)).toBeVisible();
   // Show switches to the Infrastructure filter, where they appear.
   await page.locator(".rt-hidden").getByRole("button", { name: "Show" }).click();
   await expect(filter.getByRole("button", { name: /^Infrastructure 8/ })).toHaveAttribute("aria-pressed", "true");

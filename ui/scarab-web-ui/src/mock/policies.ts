@@ -332,13 +332,13 @@ const policyRunEvents = [
       trigger: {
         event: {
           kind: "push",
-          actor: "a.kim",
           branch: "release-2",
           ref: "refs/heads/release-2",
           sha: "4e1d2c3b5a69788796a5b4c3d2e1f0a9",
           repo: { owner: "acme", name: "orders-api" },
         },
       },
+      actor: "a.kim",
     },
   }),
   sse(ago(39 * min), { AttemptStarted: { step: "build", attempt: "a1" } }),

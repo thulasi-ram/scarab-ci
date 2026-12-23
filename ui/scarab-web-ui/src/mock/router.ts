@@ -321,7 +321,7 @@ export function route(pathname: string, search: string, method: string, body = "
   }
   // /v1/repos/{org}/{repo}/refs  (ref picker — not on the shot screens).
   // `q` filters by name, as the server does. The RETRIES run's branch
-  // `fix/flaky-checkout` is not here: it was deleted when its PR merged.
+  // `fix/flaky-checkout` is not here: it was deleted after its Run.
   if (/^\/v1\/repos\/[^/]+\/[^/]+\/refs$/.test(p)) {
     const q = (new URLSearchParams(search).get("q") ?? "").toLowerCase();
     return json({

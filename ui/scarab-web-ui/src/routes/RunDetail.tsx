@@ -114,7 +114,7 @@ import {
   waitApprovers,
   type WaitResolution,
 } from "../run-tabs";
-import { triggerText } from "../trigger";
+import { runTrigger, triggerText } from "../trigger";
 import RunFacts from "../components/RunFacts";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
@@ -943,41 +943,8 @@ export default function RunDetail() {
     if (r && isTerminal(r.status)) setConfirmingCancel(false);
   });
 
-  // Run provenance lives in the event log's trigger event (a `Raw` payload).
-  const triggerInfo = (): {
-    kind?: string;
-    actor?: string;
-    branch?: string;
-    ref?: string;
-    sha?: string;
-    /** The tag a tag push or a release recorded. */
-    tag?: string;
-    owner?: string;
-    name?: string;
-    /** PR number, when the trigger was a pull request. */
-    pr?: number;
-  } | null => {
-    for (const e of events()) {
-      const k = e.kind as unknown;
-      if (k && typeof k === "object" && "Raw" in (k as Record<string, unknown>)) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const t = (k as any).Raw?.trigger?.event;
-        if (!t) continue;
-        return {
-          kind: t.kind,
-          actor: t.actor,
-          branch: t.branch,
-          ref: t.ref,
-          sha: t.sha,
-          tag: t.tag,
-          owner: t.repo?.owner,
-          name: t.repo?.name,
-          pr: t.pr ?? t.pr_number ?? t.number ?? undefined,
-        };
-      }
-    }
-    return null;
-  };
+  // What started the run, from the event log.
+  const triggerInfo = createMemo(() => runTrigger(events()));
   // The trigger in words: "PR #131", "push", "manual".
   const triggerWords = (): string | null => {
     const t = triggerInfo();

@@ -12,10 +12,8 @@ import ClockTime from "./ClockTime";
 import { forgeCommitUrl, forgePrUrl } from "../forge";
 import { kindFirst } from "../run-row";
 import Icon from "./Icon";
+import type { RunTrigger } from "../trigger";
 import { TriggerFrom } from "./RunRow";
-
-/** The trigger event the Run's first event recorded. */
-export type RunTrigger = { kind?: string; actor?: string; branch?: string; ref?: string; sha?: string; pr?: number };
 
 export default function RunFacts(props: {
   run: Pick<RunStatus, "environment" | "origin_pr_base" | "trigger_title">;
