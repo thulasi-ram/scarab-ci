@@ -923,9 +923,9 @@ export default function RunDetail() {
   // The Run's policy decisions: a denial that holds shows in the notices card,
   // all of them in a dialog the ⋯ menu opens.
   const policyViews = useRunPolicyDecisions(id, live);
-  const statusOfStep = (sid: string) => stepList().find((s) => s.id === sid)?.status;
+  const stepOf = (sid: string) => stepList().find((s) => s.id === sid);
   const heldBy = (bs: PolicyBlock[]) => bs.map((b) => b.decisions.map((d) => d.id).join()).join(";");
-  const blocks = createMemo(() => policyBlocks(policyViews(), statusOfStep), [], {
+  const blocks = createMemo(() => policyBlocks(policyViews(), stepOf), [], {
     // A poll that changes nothing keeps the rows, and an open one open.
     equals: (a, b) => heldBy(a) === heldBy(b),
   });

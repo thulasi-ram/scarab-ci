@@ -11,6 +11,7 @@
 // decisions, and the library and plugin list forms (one Policy per list, at
 // the org or one project).
 import type { components } from "./api/schema";
+import { isGateOpen, type GateLike } from "./gates";
 import { orgHref } from "./settings-nav";
 
 type Schemas = components["schemas"];
@@ -207,19 +208,42 @@ export type PolicyBlock = {
   decisions: RunDecisionView[];
 };
 
-/** The denials that still hold. One stops holding when a later decision was
- *  recorded in its place, or when the Step went on since: it waits to launch
- *  again, runs, or succeeded. */
+/** What a denial is held against: the Step it is of, as the Run has it now. */
+export type DeniedStepLike = GateLike & {
+  /** How many Attempts it has had: the number of its current one. */
+  attempts: number;
+  attempt_list?: readonly { finished_at?: number | null }[];
+};
+
+/** Whether the denial `v` is why its Step or gate is where it is now. A
+ *  launch: the Step's current Attempt is the one refused, and it failed; a
+ *  later Attempt that fails for its own reason, or before the check, records
+ *  no decision. A gate's release: the gate still waits, and did not end since
+ *  (one that was rejected and then run again waits anew). */
+function denialHolds(v: RunDecisionView, step: DeniedStepLike | undefined): boolean {
+  if (v.verdict !== "denied" || v.superseded) return false;
+  switch (v.checkpoint) {
+    case "step.admit":
+      return step?.status === "failed" && step.attempts === v.attempt;
+    case "gate.resolve":
+      return (
+        step !== undefined && isGateOpen(step) && !step.attempt_list?.some((a) => (a.finished_at ?? 0) > v.at)
+      );
+    default:
+      return true;
+  }
+}
+
+/** The denials that still hold ({@link denialHolds}), for the notice in the
+ *  Run's header. The dialog of all decisions shows the others too. */
 export function policyBlocks(
   views: readonly RunDecisionView[],
-  statusOf: (step: string) => string | undefined,
+  stepOf: (step: string) => DeniedStepLike | undefined,
 ): PolicyBlock[] {
   const blocks = new Map<string, PolicyBlock>();
   for (const v of views) {
-    if (v.verdict !== "denied" || v.superseded) continue;
+    if (!denialHolds(v, v.step !== null ? stepOf(v.step) : undefined)) continue;
     const gate = v.checkpoint === "gate.resolve";
-    const status = v.step !== null ? statusOf(v.step) : undefined;
-    if (status === "succeeded" || (!gate && (status === "pending" || status === "running"))) continue;
     const denied = v.results.filter((r) => r.outcome === "denied");
     const policies = denied.map((r) => r.name);
     const messages = [...new Set(denied.flatMap((r) => r.messages))];
