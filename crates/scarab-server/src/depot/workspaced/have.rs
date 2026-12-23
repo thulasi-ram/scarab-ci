@@ -1,5 +1,5 @@
 //! Batch existence: which of a list of hashes the Depot already holds, and
-//! the borrow edges a dedup against another fence's pack records.
+//! the claim a success record makes on the packs its closure stands on.
 
 use std::collections::HashSet;
 
@@ -207,8 +207,8 @@ pub(super) enum DurableFor<'a> {
     /// The control plane and the Depot's own warm sweep: every committed pack.
     Anyone,
     /// A drain, about trees `validate_drain_closure` found in the write ledger
-    /// of its fence `key`: its own packs, committed or not, and every
-    /// committed one.
+    /// of its fence `key`: its own packs, committed or not and whatever the
+    /// kind ([`Self::Publishing`] says why), and every committed one.
     ///
     /// **Not scoped to the Org**, because a ledger line is written over the
     /// tree's hashed bytes: the fence has the tree. Scoping would add nothing
@@ -219,6 +219,14 @@ pub(super) enum DurableFor<'a> {
     /// packs, and the committed ones of its Run or its Org
     /// ([`PACK_IN_SCOPE`]). Another Org's copy must not count.
     Scoped { key: &'a str, run: &'a str },
+    /// [`Self::Scoped`], for a drain about the blobs of the closure it
+    /// publishes: a row of the fence's own packs counts whatever its kind.
+    ///
+    /// A pack has one row per address, so a file whose bytes are `[]` beside
+    /// an empty directory (whose tree object is the same two bytes) has one
+    /// row, of the kind that was PUT first. The exact question would refuse
+    /// that drain's record each time its POST meets a restarted Depot.
+    Publishing { key: &'a str, run: &'a str },
 }
 
 /// The packs `p` the fence `$2` of Run `$3` may stand on: its own, and the
@@ -238,18 +246,21 @@ const PACK_IN_SCOPE: &str = "(p.fence_key = $2 OR (p.committed AND p.dedup_scope
 /// of every pack of the Org (measured 4.6-8.4 s for any question). It cannot
 /// do that to a scalar subquery.
 pub(super) fn durable_present_sql(kind: PackMemberKind, asker: DurableFor<'_>) -> String {
-    let in_scope = match asker {
-        DurableFor::Anyone => "p.committed",
-        DurableFor::Ledgered { .. } => "(p.committed OR p.fence_key = $2)",
-        DurableFor::Scoped { .. } => PACK_IN_SCOPE,
+    let exact = format!("m.kind = '{}'", kind.as_str());
+    let counts = match asker {
+        DurableFor::Anyone => format!("{exact} AND p.committed"),
+        DurableFor::Ledgered { .. } => format!("(({exact} AND p.committed) OR p.fence_key = $2)"),
+        DurableFor::Scoped { .. } => format!("{exact} AND {PACK_IN_SCOPE}"),
+        DurableFor::Publishing { .. } => {
+            format!("(({exact} AND {PACK_IN_SCOPE}) OR p.fence_key = $2)")
+        }
     };
     format!(
         "SELECT a.address FROM unnest($1::text[]) AS a(address) \
          WHERE (SELECT TRUE FROM depot_pack_members m \
            JOIN depot_packs p ON p.pack_key = m.pack_key \
-           WHERE m.address = a.address AND m.kind = '{}' AND {in_scope} \
-           LIMIT 1)",
-        kind.as_str()
+           WHERE m.address = a.address AND {counts} \
+           LIMIT 1)"
     )
 }
 
@@ -293,7 +304,9 @@ pub(super) async fn durable_present_of<'a, 'c>(
     let query = match asker {
         DurableFor::Anyone => query,
         DurableFor::Ledgered { key } => query.bind(key),
-        DurableFor::Scoped { key, run } => query.bind(key).bind(run),
+        DurableFor::Scoped { key, run } | DurableFor::Publishing { key, run } => {
+            query.bind(key).bind(run)
+        }
     };
     let rows: Vec<String> = query
         .fetch_all(db)
@@ -309,92 +322,151 @@ pub(super) async fn durable_present_of<'a, 'c>(
         .collect())
 }
 
-/// The in-transaction re-check's presence query (git-bug ad79c90 slice 0,
-/// re-shaped by ec294b7): which of these TAGGED closure addresses the pack
-/// index holds under the gate's own predicates ([`durable_present_of`]:
-/// blobs in the fence's scope, trees in any committed pack), on the record
-/// transaction's own connection. Takes the caller's ONE tagged closure Vec
-/// (audit A4) — the same bind the borrow-edge INSERT uses — and answers bare
-/// hex for the caller's per-kind missing-member report.
-///
-/// **`FOR SHARE OF p`** is the record side of the future committed-expiry
-/// protocol (ec294b7 slice 2): every `depot_packs` row the closure stands on
-/// — foreign COMMITTED owners included — stays share-locked until this
-/// transaction commits. Expiry-first: its `FOR UPDATE` already holds the
-/// victim's rows, this query blocks, unblocks into the deletion's aftermath,
-/// sees the absence, and the caller 422s (re-drive). Record-first: expiry's
-/// `FOR UPDATE` blocks on these share locks until the record AND its borrow
-/// edges are committed, so its borrower re-check (READ COMMITTED, a later
-/// statement) sees the just-committed edge and skips the victim. No
-/// `DISTINCT` (audit A3): Postgres refuses `DISTINCT` + `FOR SHARE` (0A000),
-/// and the caller dedupes into a `HashSet` anyway.
-pub(super) async fn recheck_closure_present(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    closure_tagged: &[String],
-    caller_fence: &str,
-    run: &str,
-) -> Result<HashSet<String>, WsError> {
-    if closure_tagged.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let rows: Vec<String> = sqlx::query_scalar(&format!(
-        "SELECT m.address FROM depot_pack_members m \
-         JOIN depot_packs p ON p.pack_key = m.pack_key \
-         WHERE m.address = ANY($1) \
-           AND ((m.kind = 'tree' AND p.committed) OR {PACK_IN_SCOPE}) \
-         FOR SHARE OF p",
-    ))
-    .bind(closure_tagged)
-    .bind(caller_fence)
-    .bind(run)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|e| pack_rows_error("re-check durable presence", e))?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|t| {
-            scarab_storage::parse_address(&t)
-                .ok()
-                .map(|(_, hex)| hex.to_string())
-        })
-        .collect())
+/// What [`claim_closure`] found.
+pub(super) enum Claim {
+    /// Every member is in a pack that stays while the record lives.
+    Stands {
+        /// Members the fence's own packs hold.
+        own: usize,
+        /// Other fences the record now borrows from.
+        owners: usize,
+    },
+    /// No pack the record may stand on holds this member (`blob <hex>`,
+    /// `tree <hex>`). No edge was written.
+    Lost(String),
 }
 
-/// Record the borrow edges of one success record (git-bug ec294b7), inside
-/// its open record transaction: one `depot_fence_borrows` row per foreign
-/// fence whose COMMITTED pack holds any member of the record's published
-/// closure. `closure_tagged` is the SAME Vec the in-transaction re-check
-/// bound (audit A4) — members are stored tagged, and a bare-hex bind here
-/// would record zero edges without erroring. `ON CONFLICT DO NOTHING`:
-/// re-driven drains and shared owners are expected, and an existing edge is
-/// already the truth.
+/// Claim the packs a success record stands on (git-bugs ad79c90, ec294b7,
+/// d34026b), inside its open record transaction and after `insert_pack_rows`
+/// committed the fence's own packs. For each member of the published closure:
 ///
-/// Edges to other Orgs' fences are wanted: a tree may stand on another Org's
-/// pack. For blobs they keep a pack longer than needed, never shorter.
-pub(super) async fn record_borrow_edges(
+/// 1. the fence's own packs hold the address, as either kind: nothing to
+///    write, because own packs go only with the own record;
+/// 2. otherwise **one** borrow edge, to one fence whose committed pack holds
+///    it with the same kind and which the record may stand on (a blob: its own
+///    Run or Org; a tree: any);
+/// 3. neither: [`Claim::Lost`], and the caller refuses the record.
+///
+/// So every member stays in at least one pack for as long as the record
+/// lives: expiry passes over a fence that a living record borrows from. One
+/// edge is enough for that. An edge to every holder is not only waste: the
+/// empty tree is in the packs of nearly every drain, so each record borrowed
+/// from all the earlier ones and the table grew with their square.
+///
+/// **The choice of an owner and the lock on its pack are one statement.** Do
+/// not read the owners first and lock them after: at READ COMMITTED expiry can
+/// delete the chosen owner between the two, and then the edge names a fence
+/// whose packs are gone, although another holder was there to choose. The
+/// record would commit, and the member would be lost when that other holder
+/// expires. Here the row lock is taken below the `LIMIT`: when expiry has
+/// deleted the first choice, the statement waits, drops that row and goes on
+/// to the next holder. A member has no row only if its last holder went.
+///
+/// The locks are the record's side of the protocol with
+/// [`crate::depot::depot_expiry`], which takes `FOR UPDATE` on the same rows
+/// first. Claim first: expiry waits until the record and its edges are
+/// committed, then its borrower check sees them. Expiry first: the claim
+/// waits, then takes another holder or answers [`Claim::Lost`].
+///
+/// **The edges of a success record never change** after this transaction: a
+/// second success record is refused. A later pass may rely on that.
+pub(super) async fn claim_closure(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    borrower_fence: &str,
+    fence_key: &str,
     run: &str,
-    closure_tagged: &[String],
+    trees: &HashSet<String>,
+    blobs: &HashSet<String>,
     now: i64,
-) -> Result<(), WsError> {
-    if closure_tagged.is_empty() {
-        return Ok(());
+) -> Result<Claim, WsError> {
+    // Members are stored TAGGED and the closure is bare hex. A bare address
+    // bound below would match nothing, without an error.
+    let own: HashSet<String> = sqlx::query_scalar(
+        "WITH own AS MATERIALIZED ( \
+             SELECT pack_key FROM depot_packs WHERE fence_key = $1 AND committed FOR SHARE) \
+         SELECT m.address FROM own JOIN depot_pack_members m USING (pack_key)",
+    )
+    .bind(fence_key)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| pack_rows_error("claim own members", e))?
+    .into_iter()
+    .collect();
+
+    let (mut addresses, mut kinds) = (Vec::new(), Vec::new());
+    for (kind, members) in [(PackMemberKind::Tree, trees), (PackMemberKind::Blob, blobs)] {
+        for hex in members {
+            let address = tagged_address(HashAlgo::Sha256, hex);
+            if !own.contains(&address) {
+                addresses.push(address);
+                kinds.push(kind.as_str());
+            }
+        }
     }
+    let own_members = trees.len() + blobs.len() - addresses.len();
+    if addresses.is_empty() {
+        return Ok(Claim::Stands {
+            own: own_members,
+            owners: 0,
+        });
+    }
+
+    // Newest first keeps the claim away from the packs expiry works on.
+    let claimed: Vec<(String, String, String)> = sqlx::query_as(&format!(
+        "SELECT w.address, w.kind, o.fence_key \
+         FROM unnest($1::text[], $4::text[]) AS w(address, kind) \
+         CROSS JOIN LATERAL ( \
+             SELECT p.fence_key FROM depot_pack_members m \
+             JOIN depot_packs p ON p.pack_key = m.pack_key \
+             WHERE m.address = w.address AND m.kind = w.kind \
+               AND ((m.kind = 'tree' AND p.committed) OR {PACK_IN_SCOPE}) \
+             ORDER BY p.created_at DESC, p.pack_key \
+             LIMIT 1 \
+             FOR SHARE OF p) o"
+    ))
+    .bind(&addresses)
+    .bind(fence_key)
+    .bind(run)
+    .bind(&kinds)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| pack_rows_error("claim an owner per member", e))?;
+
+    if claimed.len() < addresses.len() {
+        let found: HashSet<(&str, &str)> = claimed
+            .iter()
+            .map(|(address, kind, _)| (address.as_str(), kind.as_str()))
+            .collect();
+        let lost = addresses
+            .iter()
+            .zip(&kinds)
+            .find(|(address, kind)| !found.contains(&(address.as_str(), **kind)));
+        if let Some((address, kind)) = lost {
+            let hex = scarab_storage::parse_address(address).map_or(address.as_str(), |(_, h)| h);
+            return Ok(Claim::Lost(format!("{kind} {hex}")));
+        }
+    }
+
+    let owners: Vec<String> = claimed
+        .into_iter()
+        .map(|(_, _, owner)| owner)
+        .filter(|owner| owner != fence_key)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     sqlx::query(
         "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
-         SELECT DISTINCT $1, p.fence_key, $2, $3 \
-         FROM depot_pack_members m \
-         JOIN depot_packs p ON p.pack_key = m.pack_key \
-         WHERE m.address = ANY($4) AND p.committed AND p.fence_key <> $1 \
+         SELECT $1, owner, $2, $3 FROM unnest($4::text[]) AS o(owner) \
          ON CONFLICT DO NOTHING",
     )
-    .bind(borrower_fence)
+    .bind(fence_key)
     .bind(run)
     .bind(now)
-    .bind(closure_tagged)
+    .bind(&owners)
     .execute(&mut **tx)
     .await
     .map_err(|e| pack_rows_error("record borrow edges", e))?;
-    Ok(())
+    Ok(Claim::Stands {
+        own: own_members,
+        owners: owners.len(),
+    })
 }

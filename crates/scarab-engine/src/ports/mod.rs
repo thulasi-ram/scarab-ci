@@ -475,8 +475,9 @@ pub trait RunFactStore: Send + Sync {
 
     /// Mark a run a **deploy Run** (ADR-0074 §2) — set once at creation when
     /// its pipeline or a Step is marked `deploy: true`. `steps` are the marked
-    /// Steps (empty when only the pipeline is marked). A display/filter marker:
-    /// nothing schedules on it.
+    /// Steps (empty when only the pipeline is marked). A
+    /// display/filter marker, and a marked Step whose output expired is not run
+    /// again for that alone; nothing else schedules on it.
     async fn mark_deploy_run(&self, run: &RunId, steps: &[StepId]) -> Result<(), DbError>;
 
     /// The Steps of a run marked `deploy: true`; empty for an unmarked run.

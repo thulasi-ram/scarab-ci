@@ -13,7 +13,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::base::clock::SystemClock;
 use crate::base::config::{
-    connections_without_credentials, org_settings_from_env, Cli, ConfigError,
+    connections_without_credentials, org_settings_from_env, Cli, ConfigError, DepotExpiry,
 };
 use crate::base::forge::connections_config::declared_connection;
 use crate::serve::boot::without_settings;
@@ -80,6 +80,7 @@ pub async fn check(
     now_ms: i64,
 ) -> Checked {
     let mut out = Checked::default();
+    out.read(DepotExpiry::from_env(env));
     let settings = out.read(org_settings_from_env(env));
     let connections = out.read(connections_without_credentials(env));
     let (Some(settings), Some(connections)) = (settings, connections) else {

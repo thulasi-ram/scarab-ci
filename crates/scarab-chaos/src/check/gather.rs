@@ -304,6 +304,7 @@ pub async fn gather(
 
 #[derive(Debug, Clone)]
 struct MemberRow {
+    kind: String,
     pack_key: String,
     offset: i64,
     len: i64,
@@ -311,29 +312,32 @@ struct MemberRow {
     committed: bool,
 }
 
-async fn members(pg: &sqlx::PgPool, kind: &str, hex: &str) -> Result<Vec<MemberRow>, String> {
-    let rows = sqlx::query_as::<_, (String, i64, i64, String, bool)>(
-        "SELECT m.pack_key, m.byte_offset, m.byte_len, p.fence_key, p.committed \
+/// Every pack row of one address, of either kind: [`pick`] says which count.
+async fn members(pg: &sqlx::PgPool, hex: &str) -> Result<Vec<MemberRow>, String> {
+    let rows = sqlx::query_as::<_, (String, String, i64, i64, String, bool)>(
+        "SELECT m.kind, m.pack_key, m.byte_offset, m.byte_len, p.fence_key, p.committed \
          FROM depot_pack_members m JOIN depot_packs p ON p.pack_key = m.pack_key \
-         WHERE m.address = $1 AND m.kind = $2",
+         WHERE m.address = $1",
     )
     .bind(scarab_storage::tagged_address(
         scarab_storage::HashAlgo::Sha256,
         hex,
     ))
-    .bind(kind)
     .fetch_all(pg)
     .await
     .map_err(db_err)?;
     Ok(rows
         .into_iter()
-        .map(|(pack_key, offset, len, fence_key, committed)| MemberRow {
-            pack_key,
-            offset,
-            len,
-            fence_key,
-            committed,
-        })
+        .map(
+            |(kind, pack_key, offset, len, fence_key, committed)| MemberRow {
+                kind,
+                pack_key,
+                offset,
+                len,
+                fence_key,
+                committed,
+            },
+        )
         .collect())
 }
 
@@ -352,10 +356,14 @@ async fn read_member(
         .map_err(|e| format!("GET {}[{off}..+{len}]: {e}", m.pack_key))
 }
 
-/// Pick the committed member this snapshot may read: one in its own fence's
-/// pack, or in a fence it has a borrow edge to (git-bug ec294b7).
+/// Pick the committed member this snapshot stands on: one in its own fence's
+/// pack, or one of the asked kind in a fence it has a borrow edge to (git-bug
+/// ec294b7). An own row counts whatever its kind: a pack has one row per
+/// address, so a file whose bytes are `[]` beside an empty directory is there
+/// as one of the two. The Depot's `claim_closure` has the same rule.
 fn pick<'m>(
     rows: &'m [MemberRow],
+    kind: &str,
     own: &str,
     borrows: &HashSet<String>,
 ) -> Result<&'m MemberRow, String> {
@@ -373,12 +381,20 @@ fn pick<'m>(
     committed
         .iter()
         .find(|m| m.fence_key == own)
-        .or_else(|| committed.iter().find(|m| borrows.contains(&m.fence_key)))
+        .or_else(|| {
+            committed
+                .iter()
+                .find(|m| m.kind == kind && borrows.contains(&m.fence_key))
+        })
         .copied()
         .ok_or_else(|| {
             format!(
-                "only in other fences' packs {:?} with no depot_fence_borrows edge from this fence",
-                committed.iter().map(|m| &m.fence_key).collect::<Vec<_>>()
+                "only in other fences' packs {:?} with no depot_fence_borrows edge from this \
+                 fence to one that holds it as a {kind}",
+                committed
+                    .iter()
+                    .map(|m| (&m.fence_key, &m.kind))
+                    .collect::<Vec<_>>()
             )
         })
 }
@@ -421,8 +437,8 @@ async fn walk_snapshot(
             continue;
         }
         out.objects += 1;
-        let rows = members(src.pg, "tree", &hex).await?;
-        let m = match pick(&rows, &own, &borrows) {
+        let rows = members(src.pg, &hex).await?;
+        let m = match pick(&rows, "tree", &own, &borrows) {
             Ok(m) => m.clone(),
             Err(e) => {
                 out.problems.push(format!("tree {hex} is {e}"));
@@ -465,8 +481,8 @@ async fn walk_snapshot(
     let mut picked = Vec::new();
     for hex in blobs {
         out.objects += 1;
-        let rows = members(src.pg, "blob", &hex).await?;
-        match pick(&rows, &own, &borrows) {
+        let rows = members(src.pg, &hex).await?;
+        match pick(&rows, "blob", &own, &borrows) {
             Ok(m) => picked.push((hex, m.clone())),
             Err(e) => out.problems.push(format!("blob {hex} is {e}")),
         }
@@ -574,7 +590,8 @@ mod tests {
 
     #[test]
     fn pick_prefers_own_fence_then_borrows() {
-        let row = |fence: &str, committed: bool| MemberRow {
+        let row = |kind: &str, fence: &str, committed: bool| MemberRow {
+            kind: kind.into(),
             pack_key: format!("packs/{fence}/p"),
             offset: 0,
             len: 1,
@@ -582,21 +599,25 @@ mod tests {
             committed,
         };
         let none = HashSet::new();
-        assert!(pick(&[], "own", &none).unwrap_err().contains("no pack"));
-        assert!(pick(&[row("own", false)], "own", &none)
+        let b: HashSet<String> = ["x".to_string()].into();
+        let blob = |rows: &[MemberRow], borrows: &HashSet<String>| {
+            pick(rows, "blob", "own", borrows).map(|m| m.fence_key.clone())
+        };
+        assert!(blob(&[], &none).unwrap_err().contains("no pack"));
+        assert!(blob(&[row("blob", "own", false)], &none)
             .unwrap_err()
             .contains("uncommitted"));
-        assert_eq!(
-            pick(&[row("x", true), row("own", true)], "own", &none)
-                .unwrap()
-                .fence_key,
-            "own"
-        );
-        assert!(pick(&[row("x", true)], "own", &none)
+        let both = [row("blob", "x", true), row("blob", "own", true)];
+        assert_eq!(blob(&both, &b).unwrap(), "own");
+        assert!(blob(&[row("blob", "x", true)], &none)
             .unwrap_err()
             .contains("borrows"));
-        let b: HashSet<String> = ["x".to_string()].into();
-        assert_eq!(pick(&[row("x", true)], "own", &b).unwrap().fence_key, "x");
+        assert_eq!(blob(&[row("blob", "x", true)], &b).unwrap(), "x");
+        // The other kind counts in the own pack, not in an owner's.
+        assert_eq!(blob(&[row("tree", "own", true)], &none).unwrap(), "own");
+        assert!(blob(&[row("tree", "x", true)], &b)
+            .unwrap_err()
+            .contains("as a blob"));
     }
 
     fn attempt(step: &str, attempt: &str, outcome: &str, root: Option<&str>) -> AttemptRow {

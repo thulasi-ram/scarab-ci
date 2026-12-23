@@ -326,7 +326,7 @@ pub async fn reclaim_stale_staging_once(
     // contend on the same `depot_packs` rows, so flip-first means this
     // re-evaluates `NOT committed` on unblock and drops the row from the
     // doomed set, while reclaim-first means the flip misses the row and the
-    // drain's in-transaction re-check sees the absence (422 re-drive). A
+    // drain's in-transaction claim sees the absence (422 re-drive). A
     // member DELETE that only joined `depot_packs` would take no row locks
     // there and could interleave with a live flip.
     //

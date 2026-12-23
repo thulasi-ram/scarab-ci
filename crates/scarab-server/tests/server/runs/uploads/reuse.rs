@@ -711,14 +711,13 @@ async fn count(pool: &sqlx::PgPool, sql: &str, binds: &[&str]) -> i64 {
     q.fetch_one(pool).await.unwrap()
 }
 
-/// The reused file outlives the source Run's fences. The new fence's own
-/// packs hold the blob and every tree of its root, and the Depot records
-/// that it borrows from the source's fence, so the source's fence is kept
-/// while the new Run lives. An unrelated terminal Run past its retention
-/// expires in the same pass (the control).
-/// Kills: a run-file drain that records no borrow edge, so the source's
-/// fence expires under a Run that still uses it; a test that passes because
-/// expiry deletes nothing.
+/// The reused file outlives the source Runs' fences. The new fence's own
+/// packs hold the blob and every tree of its root, so it borrows from nobody:
+/// the ended Runs' fences expire, their packs leave the bucket, and the file
+/// still reads back from the bucket alone.
+/// Kills: a run-file drain that leaves a member out of its own packs and
+/// records no owner for it; an expiry held up by a Run that needs nothing of
+/// the ended one's.
 #[tokio::test]
 async fn a_reused_file_outlives_its_source_runs_expiry() {
     let Some(depot) = Depot::start().await else {
@@ -726,26 +725,18 @@ async fn a_reused_file_outlives_its_source_runs_expiry() {
     };
     let Chain { w, a, b, c, .. } = chain(&depot).await;
     let wes = w.h.browser_session(scoped("wes")).await;
-    let other = w.upload(&wes, b"other bytes").await;
-    let (st, body) = dispatch_as(&w, &wes, "notes", json!({ "upload": other })).await;
-    assert_eq!(st, StatusCode::CREATED, "{body}");
-    let d = RunId(body["id"].as_str().unwrap().to_string());
-
     let pool = &depot.pool;
-    let (fa, fc, fd) = (
-        fence_of(pool, &a).await,
-        fence_of(pool, &c).await,
-        fence_of(pool, &d).await,
-    );
-    assert!(
+    let fc = fence_of(pool, &c).await;
+    let ended = [fence_of(pool, &a).await, fence_of(pool, &b).await];
+    assert_eq!(
         count(
             pool,
-            "SELECT count(*) FROM depot_fence_borrows WHERE borrower_fence = $1 AND owner_fence = $2",
-            &[fc.as_str(), fa.as_str()],
+            "SELECT count(*) FROM depot_fence_borrows WHERE borrower_fence = $1",
+            &[fc.as_str()],
         )
-        .await
-            > 0,
-        "C borrows from A's fence"
+        .await,
+        0,
+        "C's own packs hold all of its file"
     );
     let row_c = row_of(&w, &c).await;
     let browse = depot.browse();
@@ -753,7 +744,7 @@ async fn a_reused_file_outlives_its_source_runs_expiry() {
         .tree_entries(&TreeHash(row_c.root.clone()))
         .await
         .unwrap();
-    let TreeTarget::Tree(sub) = &top[0].target else {
+    let TreeTarget::Tree(sub) = top[0].target.clone() else {
         panic!("{top:?}");
     };
     for (kind, hash) in [
@@ -777,34 +768,37 @@ async fn a_reused_file_outlives_its_source_runs_expiry() {
 
     expiry_run(pool, &a, "succeeded", 3600).await;
     expiry_run(pool, &b, "succeeded", 3600).await;
-    expiry_run(pool, &d, "succeeded", 3600).await;
     expiry_run(pool, &c, "running", 0).await;
     let registry = RetentionRegistry::flat(ExpiryTtls {
         pack_ttl_secs: 1000,
         workspace_ttl_secs: 1000,
     });
-    let expired = loop {
-        match expire_committed_fences_once(pool, &registry, 100)
+    while !matches!(
+        expire_committed_fences_once(pool, &registry, 100)
             .await
-            .unwrap()
-        {
-            ExpiryPass::Ran { expired } => break expired,
-            ExpiryPass::LockBusy => tokio::task::yield_now().await,
-        }
-    };
-    assert_eq!(expired, 1, "only the unrelated Run's fence expires");
+            .unwrap(),
+        ExpiryPass::Ran { .. }
+    ) {
+        tokio::task::yield_now().await;
+    }
     let records = "SELECT count(*) FROM depot_drain_records WHERE fence_key = $1";
-    assert_eq!(
-        count(pool, records, &[fd.as_str()]).await,
-        0,
-        "the control expired"
-    );
-    assert_eq!(
-        count(pool, records, &[fa.as_str()]).await,
-        1,
-        "A's fence is kept while C lives"
-    );
+    for fence in &ended {
+        let left = count(pool, records, &[fence.as_str()]).await;
+        assert_eq!(left, 0, "an ended Run's fence expired");
+    }
     assert_eq!(count(pool, records, &[fc.as_str()]).await, 1);
+    assert!(depot.scan_orphans().await >= 2, "their packs are deleted");
+
+    // A replica with nothing warm reads from the bucket.
+    let fresh = depot.replica(None).await;
+    let top = fresh
+        .browse()
+        .tree_entries(&TreeHash(row_c.root.clone()))
+        .await
+        .unwrap();
+    assert!(matches!(&top[0].target, TreeTarget::Tree(t) if t == &sub));
+    let hello = BlobHash(sha256(b"hello"));
+    assert_eq!(fresh.browse().get_blob(&hello).await.unwrap(), b"hello");
 
     let resp =
         w.h.app

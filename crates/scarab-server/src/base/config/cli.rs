@@ -155,9 +155,9 @@ pub enum ConfigCommand {
     /// and fail (exit 1) with one line for each thing that would keep it
     /// from starting, or that it would undo.
     ///
-    /// Reads SCARAB_ORG_SETTINGS[_FILE], SCARAB_CONNECTIONS[_FILE] and
-    /// `--database-url` / `SCARAB_DATABASE_URL`, and nothing else a server
-    /// needs. Writes nothing, never migrates, and takes no lock a running
+    /// Reads SCARAB_ORG_SETTINGS[_FILE], SCARAB_CONNECTIONS[_FILE],
+    /// SCARAB_DEPOT_EXPIRY and `--database-url` / `SCARAB_DATABASE_URL`, and
+    /// nothing else a server needs. Writes nothing, never migrates, and takes no lock a running
     /// server waits for. With no database URL, a database it cannot reach,
     /// or one of a version too old to compare, it reads the configuration
     /// only, says so, and passes, unless `--must-compare` is given. The Helm

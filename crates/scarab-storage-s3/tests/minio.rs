@@ -98,3 +98,30 @@ async fn put_ranged_read_delete_round_trip_on_the_real_wire() {
         "after delete the key is NotFound — not an error, not stale bytes"
     );
 }
+
+/// What a pack reader sees of an object that was cut short: the server
+/// answers a range that ends past the object with fewer bytes or an error, one
+/// that starts past it with an error, and neither with `NotFound`. The
+/// object's length then says that the store is up and the object too short. A
+/// key that is not there has no length.
+#[tokio::test]
+async fn a_range_past_the_end_is_not_the_bytes_and_the_length_says_why() {
+    let Some(store) = live_store() else { return };
+    let key = unique_key();
+    store.put(&key, vec![7; 100]).await.expect("put");
+
+    match store.get_range(&key, 90, 20).await {
+        Ok(bytes) => assert_eq!(bytes.len(), 10, "what is left of the object"),
+        Err(e) => assert!(!matches!(e, StorageError::NotFound), "{e}"),
+    }
+    let past = store.get_range(&key, 100, 20).await;
+    assert!(
+        matches!(&past, Err(e) if !matches!(e, StorageError::NotFound)),
+        "{past:?}"
+    );
+    assert_eq!(store.object_len(&key).await.expect("the length"), 100);
+
+    store.delete(&key).await.expect("delete");
+    let gone = store.object_len(&key).await;
+    assert!(matches!(gone, Err(StorageError::NotFound)), "{gone:?}");
+}

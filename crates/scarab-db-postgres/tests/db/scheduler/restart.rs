@@ -58,13 +58,13 @@ fn dep(id: &str) -> StepId {
 
 /// Drive the run to a terminal status (bounded so a bug can't hang the test).
 async fn drive_to_terminal(sched: &Scheduler<'_>, db: &PostgresDb, run: &RunId) {
-    for _ in 0..10 {
+    for _ in 0..20 {
         sched.tick(run).await.expect("tick");
         if db.run_status(run).await.unwrap().unwrap().is_terminal() {
             return;
         }
     }
-    panic!("run did not settle within 10 ticks");
+    panic!("run did not settle within 20 ticks");
 }
 
 fn attempts_of(steps: &[scarab_engine::StepRun], id: &str) -> usize {
@@ -502,6 +502,169 @@ async fn rerunning_unknown_step_errors() {
     assert!(rerun_step(&db, &clock, &run, &dep("ghost"), None)
         .await
         .is_err());
+
+    tdb.cleanup().await;
+}
+
+/// A Run whose Steps make the same content every time, and whose workspaces
+/// retention has all forgotten, is rerun from `clone`. A Step with unchanged
+/// inputs runs again only where a Step behind it takes its workspace, never
+/// when it is marked `deploy: true`, and never when it could not start itself.
+/// A Step that failed, or whose inputs changed, runs as ever.
+///
+/// Mutations killed: a Step is unchanged by the content identity alone, which
+/// retention keeps (`build` is skipped and `test` fails at its inputs); every
+/// Step whose output is gone runs (`deploy` deploys the old commit again); the
+/// mark is not read (`bump` deploys again); a Step behind a skipped deploy runs
+/// (`live` fails, and a green Run is red).
+#[tokio::test]
+async fn a_rerun_makes_an_expired_output_again_only_for_a_step_that_takes_it() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+
+    struct Case {
+        id: &'static str,
+        /// Each Step after `clone`: its one need, and its Attempts at the end.
+        steps: &'static [(&'static str, &'static str, usize)],
+        marked: &'static [&'static str],
+        /// The last Step to run fails the first time.
+        last_fails: bool,
+        clone_changes: bool,
+        /// The Step that fails before its launch in the Rerun, and the Step
+        /// its reason names.
+        fails_for: Option<(&'static str, &'static str)>,
+    }
+    let green = Case {
+        id: "",
+        steps: &[],
+        marked: &[],
+        last_fails: false,
+        clone_changes: false,
+        fails_for: None,
+    };
+    for case in [
+        Case {
+            id: "failed-test",
+            steps: &[("build", "clone", 2), ("test", "build", 2)],
+            last_fails: true,
+            ..green
+        },
+        Case {
+            id: "deploy-leaf",
+            steps: &[
+                ("build", "clone", 2),
+                ("test", "build", 1),
+                ("deploy", "build", 1),
+            ],
+            ..green
+        },
+        Case {
+            id: "marked-deploy",
+            steps: &[
+                ("bump", "clone", 1),
+                ("live", "bump", 1),
+                ("say", "live", 1),
+            ],
+            marked: &["bump"],
+            ..green
+        },
+        Case {
+            id: "unmarked-deploy",
+            steps: &[("bump", "clone", 2), ("live", "bump", 1)],
+            ..green
+        },
+        Case {
+            id: "changed-inputs",
+            steps: &[("bump", "clone", 2), ("live", "bump", 1)],
+            marked: &["bump"],
+            clone_changes: true,
+            ..green
+        },
+        Case {
+            id: "failed-live",
+            steps: &[("bump", "clone", 1), ("live", "bump", 2)],
+            marked: &["bump"],
+            last_fails: true,
+            fails_for: Some(("live", "`bump`")),
+            ..green
+        },
+    ] {
+        let id = case.id;
+        let run = RunId(id.into());
+        let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
+        db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+        db.create_step_run(&run, &dep("clone"), Some(&spec()), &[], Timestamp(0))
+            .await
+            .unwrap();
+        exec.set_output_identical_content("clone", "content");
+        for (name, need, _) in case.steps {
+            db.create_step_run(&run, &dep(name), Some(&spec()), &[dep(need)], Timestamp(0))
+                .await
+                .unwrap();
+            exec.set_output_identical_content(name, &format!("content-{name}"));
+        }
+        if !case.marked.is_empty() {
+            let marked: Vec<StepId> = case.marked.iter().map(|s| dep(s)).collect();
+            db.mark_deploy_run(&run, &marked).await.unwrap();
+        }
+        for _ in case.steps {
+            exec.script_outcome(ExecState::Succeeded);
+        }
+        exec.script_outcome(if case.last_fails {
+            ExecState::Failed {
+                exit_code: Some(1),
+                class: scarab_engine::ports::FailureClass::Step,
+                cause: None,
+            }
+        } else {
+            ExecState::Succeeded
+        });
+        for _ in 0..10 {
+            exec.script_outcome(ExecState::Succeeded);
+        }
+        let sched = Scheduler::new(&db, &clock, &exec, "scheduler-1");
+        drive_to_terminal(&sched, &db, &run).await;
+        let ended = |red: bool| match red {
+            true => Some(RunStatus::Failed),
+            false => Some(RunStatus::Succeeded),
+        };
+        let status = db.run_status(&run).await.unwrap();
+        assert_eq!(status, ended(case.last_fails), "{id}: the first pass");
+        for s in db.steps_of_run(&run).await.unwrap() {
+            if let Some(root) = db.step_output(&run, &s.step).await.unwrap() {
+                db.forget_workspace_root(&root).await.unwrap();
+            }
+        }
+        if case.clone_changes {
+            exec.set_output_identical_content("clone", "other content");
+        }
+
+        rerun_step(&db, &clock, &run, &dep("clone"), None)
+            .await
+            .expect("rerun");
+        drive_to_terminal(&sched, &db, &run).await;
+        let steps = db.steps_of_run(&run).await.unwrap();
+        assert_eq!(attempts_of(&steps, "clone"), 2, "{id}: clone");
+        for (name, _, attempts) in case.steps {
+            assert_eq!(attempts_of(&steps, name), *attempts, "{id}: {name}");
+        }
+        let status = db.run_status(&run).await.unwrap();
+        assert_eq!(status, ended(case.fails_for.is_some()), "{id}: the Rerun");
+        if let Some((name, gone)) = case.fails_for {
+            let step = steps.iter().find(|s| s.step.0 == name).unwrap();
+            let last = step.attempts.last().unwrap();
+            assert_eq!(
+                last.failure,
+                Some(scarab_engine::FailureKind::MissingInputs)
+            );
+            let why = last.failure_detail.as_deref().unwrap_or_default();
+            assert!(why.contains(gone), "{id}: {why}");
+        }
+    }
 
     tdb.cleanup().await;
 }

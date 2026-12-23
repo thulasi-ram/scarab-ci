@@ -122,14 +122,22 @@ pub async fn spawn_retention(
         config.retention_workspace_days,
     );
 
-    // Committed-fence expiry (git-bug 6499fb1, ADR-0065/0067): the
-    // control plane selects AND executes — pointers only; the Depot's
-    // rowless reclaimer collects the bytes a cadence later. On its own
-    // small pool (a composition-root concern: `PgDb`'s pool stays
-    // private, and the pass holds one connection for the reclaimer's
-    // advisory lock plus one per victim transaction), on the sweeper's
-    // cadence; cross-replica and cross-pass serialization is the
-    // advisory lock itself, so no lease is needed.
+    spawn_depot_expiry(config, database_url)?;
+    Ok(())
+}
+
+/// Committed-fence expiry (git-bug 6499fb1, ADR-0065/0067) in the mode of
+/// `config`; `None` when that starts nothing. The control plane selects AND
+/// executes — pointers only; the Depot's rowless reclaimer collects the bytes a
+/// cadence later. On its own small pool (a composition-root concern: `PgDb`'s
+/// pool stays private, and the pass holds one connection for the reclaimer's
+/// advisory lock plus one per victim transaction), on the sweeper's cadence;
+/// cross-replica and cross-pass serialization is the advisory lock itself, so
+/// no lease is needed.
+pub fn spawn_depot_expiry(
+    config: &Config,
+    database_url: &str,
+) -> Result<Option<tokio::task::JoinHandle<()>>, Box<dyn std::error::Error>> {
     let expiry_pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .connect_lazy(database_url)
@@ -152,13 +160,19 @@ pub async fn spawn_retention(
         }
         None => crate::depot_expiry::RetentionRegistry::flat(flat_ttls),
     };
-    crate::depot_expiry::spawn_expiry(expiry_pool, retention_registry, Duration::from_secs(300));
+    let task = crate::depot_expiry::spawn_expiry(
+        expiry_pool,
+        retention_registry,
+        config.depot_expiry,
+        Duration::from_secs(300),
+    );
     tracing::info!(
-        "depot committed-fence expiry on (packs {}d default, per-run RetentionProfile \
-         honoured; pin wins, borrow edges gate, pre-epoch floor — git-bug 6499fb1)",
+        "depot expiry: {} (packs are kept {}d unless the Run's retention profile says \
+         otherwise; SCARAB_DEPOT_EXPIRY)",
+        config.depot_expiry.as_str(),
         config.retention_pack_days,
     );
-    Ok(())
+    Ok(task)
 }
 
 /// Real authn (ADR-0049) wired into `state`: OAuth/OIDC login, PG-backed

@@ -149,6 +149,11 @@ data:
          dropping it for the default. */}}
   SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS: {{ .Values.retention.webhookDeliveryDays | quote }}
   {{- end }}
+  {{- with include "scarab.depotExpiry" . }}
+  {{- /* git-bug d34026b: whether stored outputs past their retention are
+         deleted, only counted, or left. */}}
+  SCARAB_DEPOT_EXPIRY: {{ . | quote }}
+  {{- end }}
   {{- if .Values.secrets.githubAppPemSecret.name }}
   {{- /* File-mounted App PEM (enh 245a99c): the path is not sensitive — only
          the mounted Secret is — so it belongs in the ConfigMap. */}}

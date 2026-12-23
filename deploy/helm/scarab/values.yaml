@@ -1228,6 +1228,13 @@ retention:
   # server refuses to start under 7: GitHub redelivers up to 3 days back, and
   # a redelivery of a pruned delivery creates its Runs again.
   webhookDeliveryDays: 30
+  # What happens to stored step outputs in the Data Depot once their Run is
+  # past its retention (SCARAB_DEPOT_EXPIRY): `on` deletes those that no newer
+  # record needs, `report` deletes nothing and logs once an hour how many could
+  # go, `off` does neither. Empty uses the server's default, `on`. Any other
+  # word fails the render. With `report` and `off` the database and the bucket
+  # keep growing. A server older than 0.28.1 ignores this and deletes.
+  depotExpiry: ""
 
 # Prometheus scraping (ADR-0053): render a ServiceMonitor when the Prometheus
 # Operator CRDs are installed.

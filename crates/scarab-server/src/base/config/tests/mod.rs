@@ -10,7 +10,7 @@ use clap::Parser;
 use super::*;
 use crate::base::config::cli::{AdminCommand, Cli, ExecutorKind, Role, ServerCommand};
 use crate::base::config::error::ConfigError;
-use crate::base::config::stores::{cache_home_from_env, BlobAuthzMode, StoreConfig};
+use crate::base::config::stores::{cache_home_from_env, BlobAuthzMode, DepotExpiry, StoreConfig};
 
 use crate::base::config::tests::keys::key_env;
 
@@ -42,6 +42,34 @@ fn webhook_delivery_retention_defaults_to_30_and_refuses_under_7() {
             "{bad}: {err}"
         );
         assert!(err.to_string().contains("at least 7"), "{err}");
+    }
+}
+
+/// `SCARAB_DEPOT_EXPIRY`: the three words, `on` when it is unset or blank, and
+/// any other word refuses to start. A typo in `off` must not delete.
+#[test]
+fn a_wrong_expiry_word_stops_the_start() {
+    let read = |vars: &'static [(&'static str, &'static str)]| {
+        Config::resolve_from(&cli(Some("postgres://localhost/scarab")), dev_env(vars))
+            .map(|c| c.depot_expiry)
+    };
+    assert_eq!(read(&[]).unwrap(), DepotExpiry::On);
+    for (vars, want) in [
+        (&[("SCARAB_DEPOT_EXPIRY", " ")], DepotExpiry::On),
+        (&[("SCARAB_DEPOT_EXPIRY", "on")], DepotExpiry::On),
+        (&[("SCARAB_DEPOT_EXPIRY", "report")], DepotExpiry::Report),
+        (&[("SCARAB_DEPOT_EXPIRY", "off")], DepotExpiry::Off),
+    ] {
+        assert_eq!(read(vars).unwrap(), want, "{vars:?}");
+    }
+    for bad in [
+        &[("SCARAB_DEPOT_EXPIRY", "of")],
+        &[("SCARAB_DEPOT_EXPIRY", "false")],
+        &[("SCARAB_DEPOT_EXPIRY", "Report")],
+    ] {
+        let err = read(bad).unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidDepotExpiry(_)), "{err}");
+        assert!(err.to_string().contains(bad[0].1), "{err}");
     }
 }
 

@@ -17,14 +17,19 @@
 //! pinned, AND no borrow edge on F has a borrower whose drain record still
 //! lives (borrower-record lifetime = borrower-fence lifetime; the fence
 //! residue sweep exempts post-epoch success records for exactly this reason).
+//! A record has an edge only for what its own packs lack, and only to ONE
+//! holder of each such member, not to every holder. So "no living borrower"
+//! says that no record needs F, not that no other fence stores the same
+//! content: a fence may go while others that hold its members stay.
 //! Deletion is one transaction PER VICTIM FENCE (audit A7 — never batch
 //! fences), in this order: `FOR UPDATE` F's `depot_packs` rows FIRST (the
-//! drain path's in-transaction re-check takes `FOR SHARE OF p` on the same
-//! rows — that lock order is what serializes the two passes in both
-//! directions, pinned by `the_share_lock_serializes_record_and_expiry_in_both_
-//! orders`), then re-read the FULL candidate predicate, then the borrower
-//! check, then the deletes. A deadlock (SQLSTATE `40P01`) anywhere aborts the
-//! WHOLE pass — the next cadence retries.
+//! drain path's `claim_closure` takes `FOR SHARE OF p` on the pack rows of
+//! the owners it chooses — that lock order is what serializes the two passes
+//! in both directions, pinned by `the_share_lock_serializes_record_and_expiry_
+//! in_both_orders`), then re-read the FULL candidate predicate, then the
+//! borrower check, then the deletes. A deadlock (SQLSTATE `40P01`) anywhere
+//! aborts the WHOLE pass — the next cadence retries. Another error of one
+//! victim leaves that victim alone and the pass goes on.
 //!
 //! **The pre-epoch reachability floor** (the ec294b7 backfill floor, as
 //! amended 2026-08-26): drains that predate `depot_borrow_tracking_epoch`
@@ -57,14 +62,16 @@
 //!
 //! A rerun can flip a terminal run back to non-terminal, so candidacy read
 //! outside the victim transaction is advisory: the transaction re-reads the
-//! full predicate before deleting (audit A2). No `runs`-row lock is taken —
-//! the residual millisecond race is retention *semantics*, not a race: a
-//! rerun of a retention-expired run must re-derive its ancestors or fail
-//! loudly on reads (the ADR-0061 widened-rerun contract).
+//! full predicate before deleting (audit A2), under a share lock on the Run's
+//! row, so a pin that has answered is never followed by the deletion. A Rerun
+//! that planned just before the deletion still fails loudly at its inputs, and
+//! the next one widens (the ADR-0061 widened-rerun contract).
 
-use sqlx::PgPool;
+use sqlx::postgres::PgArguments;
+use sqlx::{Arguments, PgPool};
 
-use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
+use crate::base::config::DepotExpiry;
+use crate::depot::workspaced::{is_deadlock, PACK_RECLAIM_ADVISORY_LOCK};
 
 /// Victim fences processed per arm per pass — bounds one pass's work; the
 /// loop catches up. Same figure as the retention sweeper's `SWEEP_BATCH`.
@@ -261,18 +268,81 @@ fn cutoff_ms(now_secs: i64, ttl_secs: i64) -> i64 {
 pub(crate) static TEST_INJECT_IN_VICTIM_TXN: std::sync::Mutex<Option<(String, String)>> =
     std::sync::Mutex::new(None);
 
-/// Spawn the expiry loop: one [`expire_committed_fences_once`] pass every
-/// `interval`, forever, on its own small pool (a composition-root concern —
-/// the pass holds one connection for the advisory lock plus one per victim
-/// transaction).
+/// How often [`DepotExpiry::Report`] counts and logs.
+const REPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Start expiry in the mode the operator chose. The database pool is its own
+/// small one (a composition-root concern: an expiry pass holds one connection
+/// for the advisory lock plus one per victim transaction).
+///
+/// This is the only place that looks at the mode, so [`DepotExpiry::Report`]
+/// and [`DepotExpiry::Off`] never reach a statement that writes.
 pub fn spawn_expiry(
+    db: PgPool,
+    registry: RetentionRegistry,
+    mode: DepotExpiry,
+    interval: std::time::Duration,
+) -> Option<tokio::task::JoinHandle<()>> {
+    crate::base::metrics::set_depot_expiry_mode(mode.as_str());
+    match mode {
+        DepotExpiry::On => Some(spawn_passes(db, registry, interval)),
+        DepotExpiry::Report => Some(spawn_reports(db, registry)),
+        DepotExpiry::Off => None,
+    }
+}
+
+/// One [`report_pass`] at start and then every [`REPORT_EVERY`], logged. Each
+/// server replica logs its own.
+fn spawn_reports(db: PgPool, registry: RetentionRegistry) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match report_pass(&db, &registry).await {
+                Ok(report) => {
+                    crate::base::metrics::set_depot_expiry_report(report.past_ttl, report.ready);
+                    tracing::info!("{report}");
+                }
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "depot expiry (report): could not count what is past its retention; \
+                     the next count is in an hour"
+                ),
+            }
+            tokio::time::sleep(REPORT_EVERY).await;
+        }
+    })
+}
+
+/// After how many passes in a row that found the pass lock held the loop warns:
+/// an hour of them.
+const LOCK_BUSY_WARN_EVERY: u32 = 12;
+
+/// One [`expire_committed_fences_once`] pass every `interval`, forever.
+fn spawn_passes(
     db: PgPool,
     registry: RetentionRegistry,
     interval: std::time::Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut busy_in_a_row = 0u32;
         loop {
-            match expire_committed_fences_once(&db, &registry, EXPIRY_BATCH).await {
+            let pass = expire_committed_fences_once(&db, &registry, EXPIRY_BATCH).await;
+            if matches!(pass, Ok(ExpiryPass::LockBusy)) {
+                busy_in_a_row += 1;
+                crate::base::metrics::record_depot_expiry_lock_busy();
+                if busy_in_a_row.is_multiple_of(LOCK_BUSY_WARN_EVERY) {
+                    tracing::warn!(
+                        passes = busy_in_a_row,
+                        "depot expiry: another database session has held the pass lock at \
+                         every one of the last passes, so this server expires nothing. That \
+                         is right while another server or the Depot is at work; if \
+                         scarab_depot_expired_fences_total stands still on every server, \
+                         look for the holder in pg_locks (locktype advisory)"
+                    );
+                }
+            } else {
+                busy_in_a_row = 0;
+            }
+            match pass {
                 Ok(ExpiryPass::LockBusy) | Ok(ExpiryPass::Ran { expired: 0 }) => {}
                 Ok(ExpiryPass::Ran { expired }) => tracing::info!(
                     fences = expired,
@@ -283,8 +353,8 @@ pub fn spawn_expiry(
                     crate::base::metrics::record_depot_expiry_pass_skipped();
                     tracing::error!(
                         error = %e,
-                        "depot expiry: pass failed — nothing further was deleted \
-                         (fail-closed); the next pass retries"
+                        "depot expiry: the pass met an error; what it could not expire \
+                         keeps its rows, and the next pass tries again"
                     );
                 }
             }
@@ -361,6 +431,7 @@ pub enum ExpiryPass {
 /// EVERY exit from the pass records it: the normal return, the 40P01 aborts,
 /// and the hard-error `?`/`return Err` paths alike. A decline that happened
 /// is evidence regardless of how the pass ended.
+#[derive(Default)]
 struct SkippedCandidates(u32);
 
 impl SkippedCandidates {
@@ -375,6 +446,158 @@ impl Drop for SkippedCandidates {
     }
 }
 
+/// What one pass measures records against, read from Postgres at its start.
+/// `on` and `report` use the same, so what `report` counts is what `on` would
+/// look at.
+struct Window {
+    now_secs: i64,
+    /// When borrow tracking began (module docs), in seconds.
+    epoch: i64,
+    /// The pre-epoch reachability floor (module docs).
+    floor_held: bool,
+    /// `(name, cutoff)` per retention profile, in ms.
+    profile_cutoffs: Vec<(String, i64)>,
+    /// The cutoff of a Run that names no profile, in ms.
+    default_cutoff: i64,
+    /// No record posted at or after this, in seconds, is past any retention.
+    posted_before: i64,
+}
+
+impl Window {
+    async fn read(db: &PgPool, registry: &RetentionRegistry) -> Result<Self, sqlx::Error> {
+        // One clock authority: Postgres `now()`, read beside the epoch (stamped
+        // once, from that same clock, when migration 0048 ran).
+        let (now_secs, epoch): (i64, i64) = sqlx::query_as(
+            "SELECT EXTRACT(EPOCH FROM now())::bigint, epoch FROM depot_borrow_tracking_epoch",
+        )
+        .fetch_one(db)
+        .await?;
+
+        // The pre-epoch reachability floor (module docs): held while ANY
+        // pre-epoch run is still reachable — non-terminal, within the workspace
+        // TTL, or pinned. Pre-epoch runs are a fixed, shrinking set, so this
+        // drains with time and then costs one indexed EXISTS forever.
+        let floor_held: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM runs ru \
+                 WHERE ru.created_at < $1 \
+                   AND (ru.status NOT IN {TERMINAL_RUN_STATUSES_SQL} \
+                        OR ru.updated_at >= $2 \
+                        OR ru.snapshots_pinned_at IS NOT NULL))"
+        ))
+        .bind(epoch.saturating_mul(1000))
+        .bind(cutoff_ms(now_secs, registry.max_workspace_ttl_secs()))
+        .fetch_one(db)
+        .await?;
+        let profile_cutoffs = registry
+            .profile_pack_ttls()
+            .into_iter()
+            .map(|(name, ttl)| (name.to_string(), cutoff_ms(now_secs, ttl)))
+            .collect();
+        // No name and an unknown name both resolve to the default profile /
+        // flat TTLs — CASE's ELSE (a NULL scrutinee never matches a WHEN); the
+        // unknown-name warn still fires in the victim transaction's re-read.
+        let default_cutoff = cutoff_ms(now_secs, registry.pack_ttl_secs(None));
+        // Only records posted before the shortest pack TTL are looked at, through
+        // the index on `posted_at` (git-bug 06f4c08). Without this bound a pass
+        // with nothing to expire reads the JSON of every record: Run rows are
+        // kept for good, so the planner cannot start from the old Runs. A record
+        // is posted while its Run is open, so the Run's `updated_at` is the later
+        // of the two. Where it is not (a drain that lands after a cancel, a Depot
+        // clock ahead of Postgres's), the record waits for `posted_at` to pass
+        // the bound: later by that gap, never earlier. The Run's own cutoff
+        // still decides.
+        let posted_before = now_secs.saturating_sub(registry.min_pack_ttl_secs());
+        crate::base::metrics::set_depot_expiry_floor_held(floor_held);
+        Ok(Self {
+            now_secs,
+            epoch,
+            floor_held,
+            profile_cutoffs,
+            default_cutoff,
+            posted_before,
+        })
+    }
+
+    fn profiles(&self) -> usize {
+        self.profile_cutoffs.len()
+    }
+
+    /// The parameters of [`nomination_sql`] and [`report_sql`]. A `batch` of
+    /// `None` is no limit.
+    ///
+    /// Run both without a prepared statement: Postgres then plans each pass
+    /// with its real cutoffs, and sees when no record is old enough.
+    fn binds(&self, batch: Option<u32>) -> Result<PgArguments, sqlx::Error> {
+        let mut args = PgArguments::default();
+        let mut bind = || -> Result<(), sqlx::error::BoxDynError> {
+            args.add(batch.map(i64::from))?;
+            args.add(self.floor_held)?;
+            args.add(self.epoch)?;
+            args.add(self.default_cutoff)?;
+            args.add(self.posted_before)?;
+            for (name, cutoff) in &self.profile_cutoffs {
+                args.add(name)?;
+                args.add(cutoff)?;
+            }
+            Ok(())
+        };
+        bind().map_err(sqlx::Error::Encode)?;
+        Ok(args)
+    }
+}
+
+/// What `on` could delete, counted by a [`DepotExpiry::Report`] pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct ExpiryReport {
+    /// Step records past their retention, and committed packs from before
+    /// borrow tracking that have no record.
+    pub past_ttl: i64,
+    /// Those that a pass in mode `on` would delete now.
+    pub ready: i64,
+    pub ready_packs: i64,
+    pub ready_bytes: i64,
+    /// Those a living record borrows from.
+    pub borrowed: i64,
+}
+
+impl std::fmt::Display for ExpiryReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            past_ttl,
+            ready,
+            ready_packs,
+            ready_bytes,
+            borrowed,
+        } = self;
+        let held = past_ttl - ready;
+        write!(
+            f,
+            "depot expiry (report): {past_ttl} stored outputs are past their retention; {ready} could \
+             go now ({ready_packs} packs, {ready_bytes} bytes); {held} are held, {borrowed} of \
+             them by a newer output. Nothing was deleted."
+        )?;
+        if *ready > 0 {
+            f.write_str(" More can go after these: what only they needed.")?;
+        }
+        Ok(())
+    }
+}
+
+/// Count what `on` could delete. One `SELECT`: no transaction, no advisory
+/// lock and no row lock, so it holds up neither a drain nor another replica's
+/// pass.
+pub(crate) async fn report_pass(
+    db: &PgPool,
+    registry: &RetentionRegistry,
+) -> Result<ExpiryReport, sqlx::Error> {
+    let window = Window::read(db, registry).await?;
+    sqlx::query_as_with(&report_sql(window.profiles()), window.binds(None)?)
+        .persistent(false)
+        .fetch_one(db)
+        .await
+}
+
 /// The pass body, under the advisory lock: the floor, then the recorded arm,
 /// then (floor permitting) the recordless arm.
 async fn expire_pass(
@@ -382,42 +605,9 @@ async fn expire_pass(
     registry: &RetentionRegistry,
     batch: u32,
 ) -> Result<u32, sqlx::Error> {
-    // One clock authority: Postgres `now()`, read beside the epoch (stamped
-    // once, from that same clock, when migration 0048 ran).
-    let (now_secs, epoch): (i64, i64) = sqlx::query_as(
-        "SELECT EXTRACT(EPOCH FROM now())::bigint, epoch FROM depot_borrow_tracking_epoch",
-    )
-    .fetch_one(db)
-    .await?;
-    let ws_cutoff = cutoff_ms(now_secs, registry.max_workspace_ttl_secs());
-    let epoch_ms = epoch.saturating_mul(1000);
+    let window = Window::read(db, registry).await?;
 
-    // The pre-epoch reachability floor (module docs): held while ANY
-    // pre-epoch run is still reachable — non-terminal, within the workspace
-    // TTL, or pinned. Pre-epoch runs are a fixed, shrinking set, so this
-    // drains with time and then costs one indexed EXISTS forever.
-    let floor_held: bool = sqlx::query_scalar(&format!(
-        "SELECT EXISTS ( \
-             SELECT 1 FROM runs ru \
-             WHERE ru.created_at < $1 \
-               AND (ru.status NOT IN {TERMINAL_RUN_STATUSES_SQL} \
-                    OR ru.updated_at >= $2 \
-                    OR ru.snapshots_pinned_at IS NOT NULL))"
-    ))
-    .bind(epoch_ms)
-    .bind(ws_cutoff)
-    .fetch_one(db)
-    .await?;
-    crate::base::metrics::set_depot_expiry_floor_held(floor_held);
-
-    let mut expired = 0u32;
-    // Nominated candidates the pass declined without expiring (the victim
-    // transaction's re-read said no: a rerun flip, a vanished record, or a
-    // borrower that arrived after the advisory prefilter below). Counted per
-    // pass so a starved window — skips climbing while `expired` stays flat —
-    // is VISIBLE, never silent (git-bug a543fef). The drop-guard records on
-    // every exit path.
-    let mut skipped = SkippedCandidates(0);
+    let mut tally = Tally::default();
 
     // --- The recorded arm: success records whose run is terminal, past ITS
     // OWN profile's pack TTL and unpinned. The per-run cutoff is resolved
@@ -440,54 +630,21 @@ async fn expire_pass(
     // transaction is caught by the in-lock re-check, and one disappearing
     // merely delays that fence to the next pass. Only the in-txn check ever
     // permits a deletion.
-    let profile_cutoffs: Vec<(&str, i64)> = registry
-        .profile_pack_ttls()
-        .into_iter()
-        .map(|(name, ttl)| (name, cutoff_ms(now_secs, ttl)))
-        .collect();
-    // No name and an unknown name both resolve to the default profile /
-    // flat TTLs — CASE's ELSE (a NULL scrutinee never matches a WHEN); the
-    // unknown-name warn still fires in the victim transaction's re-read.
-    let default_cutoff = cutoff_ms(now_secs, registry.pack_ttl_secs(None));
-    // Only records posted before the shortest pack TTL are looked at, through
-    // the index on `posted_at` (git-bug 06f4c08). Without this bound a pass
-    // with nothing to expire reads the JSON of every record: Run rows are
-    // kept for good, so the planner cannot start from the old Runs. A record
-    // is posted while its Run is open, so the Run's `updated_at` is the later
-    // of the two. Where it is not (a drain that lands after a cancel, a Depot
-    // clock ahead of Postgres's), the record waits for `posted_at` to pass
-    // the bound: later by that gap, never earlier. The Run's own cutoff
-    // below still decides.
-    let posted_before = now_secs.saturating_sub(registry.min_pack_ttl_secs());
-    let sql = nomination_sql(profile_cutoffs.len());
-    // Not a prepared statement: Postgres then plans each pass with its real
-    // cutoffs, and sees when no record is old enough.
-    let mut query = sqlx::query_scalar::<_, String>(&sql)
-        .persistent(false)
-        .bind(i64::from(batch))
-        .bind(floor_held)
-        .bind(epoch)
-        .bind(default_cutoff)
-        .bind(posted_before);
-    for (name, cutoff) in &profile_cutoffs {
-        query = query.bind(*name).bind(*cutoff);
-    }
-    let candidates: Vec<String> = query.fetch_all(db).await?;
-    for fence in candidates {
-        match expire_one_fence(db, &fence, Victim::Recorded { now_secs }, registry).await {
-            Ok(true) => expired += 1,
-            Ok(false) => skipped.bump(),
-            Err(e) if is_deadlock(&e) => {
-                crate::base::metrics::record_depot_expiry_pass_skipped();
-                tracing::warn!(
-                    fence_key = %fence,
-                    "depot expiry: deadlock (40P01) in a victim transaction — pass \
-                     ABORTED, nothing further deleted; the next cadence retries"
-                );
-                return Ok(expired);
-            }
-            Err(e) => return Err(e),
-        }
+    let candidates: Vec<String> = sqlx::query_as_with(
+        &nomination_sql(window.profiles()),
+        window.binds(Some(batch))?,
+    )
+    .persistent(false)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(|(fence,)| fence)
+    .collect();
+    let recorded = Victim::Recorded {
+        now_secs: window.now_secs,
+    };
+    if !expire_candidates(db, registry, candidates, recorded, &mut tally).await? {
+        return tally.outcome();
     }
 
     // --- The committed-recordless arm (audit A3): pre-epoch debris whose
@@ -497,32 +654,101 @@ async fn expire_pass(
     // qualifies. The same advisory borrower prefilter as the recorded arm
     // (git-bug 5cde838): this window is `LIMIT batch` too, and a recordless
     // fence can carry live post-epoch borrowers just as a recorded one can.
-    if !floor_held {
+    if !window.floor_held {
         let recordless: Vec<String> = sqlx::query_scalar(&recordless_sql())
-            .bind(epoch)
+            .bind(window.epoch)
             .bind(i64::from(batch))
             .fetch_all(db)
             .await?;
-        for fence in recordless {
-            match expire_one_fence(db, &fence, Victim::Recordless { epoch }, registry).await {
-                Ok(true) => expired += 1,
-                Ok(false) => skipped.bump(),
-                Err(e) if is_deadlock(&e) => {
-                    crate::base::metrics::record_depot_expiry_pass_skipped();
-                    tracing::warn!(
-                        fence_key = %fence,
-                        "depot expiry: deadlock (40P01) in a victim transaction — pass \
-                         ABORTED, nothing further deleted; the next cadence retries"
-                    );
-                    return Ok(expired);
-                }
-                Err(e) => return Err(e),
-            }
+        let recordless_arm = Victim::Recordless {
+            epoch: window.epoch,
+        };
+        expire_candidates(db, registry, recordless, recordless_arm, &mut tally).await?;
+    }
+    tally.outcome()
+}
+
+/// What a pass has done so far, over both arms.
+#[derive(Default)]
+struct Tally {
+    expired: u32,
+    /// Nominated candidates the pass declined without expiring (the victim
+    /// transaction's re-read said no: a rerun flip, a vanished record, or a
+    /// borrower that arrived after the advisory prefilter). Counted per pass so
+    /// a starved window — skips climbing while `expired` stays flat — is
+    /// VISIBLE, never silent (git-bug a543fef). The drop-guard records on every
+    /// exit path.
+    skipped: SkippedCandidates,
+    /// The first error of a victim that Postgres refused.
+    failed: Option<sqlx::Error>,
+    /// How many victims it refused.
+    refused: u32,
+}
+
+impl Tally {
+    /// How many fences went, or the first victim's error.
+    fn outcome(self) -> Result<u32, sqlx::Error> {
+        match self.failed {
+            Some(e) => Err(e),
+            None => Ok(self.expired),
         }
     }
+}
 
-    // `skipped` drops here (as on every earlier return), recording the count.
-    Ok(expired)
+/// How many victims Postgres may refuse in one pass, over both arms, before the
+/// pass ends. So many are not each victim's own fault but one of the database
+/// (a full disk, a read-only standby), which every further one would meet too.
+const REFUSED_VICTIMS_MAX: u32 = 5;
+
+/// Expire `candidates` one after another. `false` = the pass is over: a
+/// deadlock, or [`REFUSED_VICTIMS_MAX`].
+///
+/// A victim whose transaction Postgres refuses is logged and passed over: the
+/// next pass nominates it first again, and stopping there would keep every
+/// fence behind it for good. Any other error (no connection) ends the pass; the
+/// next victim would meet it too.
+async fn expire_candidates(
+    db: &PgPool,
+    registry: &RetentionRegistry,
+    candidates: Vec<String>,
+    victim: Victim,
+    tally: &mut Tally,
+) -> Result<bool, sqlx::Error> {
+    for fence in candidates {
+        match expire_one_fence(db, &fence, victim, registry).await {
+            Ok(true) => tally.expired += 1,
+            Ok(false) => tally.skipped.bump(),
+            Err(e) if is_deadlock(&e) => {
+                crate::base::metrics::record_depot_expiry_pass_skipped();
+                tracing::warn!(
+                    fence_key = %fence,
+                    "depot expiry: deadlock (40P01) in a victim transaction — pass \
+                     ABORTED, nothing further deleted; the next cadence retries"
+                );
+                return Ok(false);
+            }
+            Err(e) if e.as_database_error().is_some() => {
+                tracing::error!(
+                    fence_key = %fence,
+                    error = %e,
+                    "depot expiry: this fence could not be expired and keeps its rows"
+                );
+                tally.failed.get_or_insert(e);
+                tally.refused += 1;
+                if tally.refused >= REFUSED_VICTIMS_MAX {
+                    tracing::error!(
+                        refused = tally.refused,
+                        expired = tally.expired,
+                        "depot expiry: Postgres refused this many fences in one pass, so \
+                         the pass ends here; the next cadence retries"
+                    );
+                    return Ok(false);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
 }
 
 /// No borrow edge on `owner` has a borrower whose drain record still lives:
@@ -545,6 +771,22 @@ fn no_live_borrower_sql(owner: &str) -> String {
 /// profiles. `$1` batch, `$2` floor held, `$3` epoch, `$4` default cutoff,
 /// `$5` posted-before, then a (name, cutoff) pair per profile.
 pub(crate) fn nomination_sql(profiles: usize) -> String {
+    let past = past_ttl_sql(profiles);
+    let unborrowed = no_live_borrower_sql("r.fence_key");
+    format!(
+        "SELECT r.fence_key {past} AND {OFF_FLOOR_SQL} AND {unborrowed} \
+         ORDER BY r.posted_at \
+         LIMIT $1"
+    )
+}
+
+/// Whether the recorded fence `r` is free of the pre-epoch floor.
+const OFF_FLOOR_SQL: &str = "(NOT $2 OR NOT EXISTS \
+     (SELECT 1 FROM depot_packs p WHERE p.fence_key = r.fence_key AND p.created_at < $3))";
+
+/// `FROM … WHERE`: the success records `r` past their Run's own retention, held
+/// by something or not.
+fn past_ttl_sql(profiles: usize) -> String {
     let cutoff_expr = if profiles == 0 {
         // `CASE x ELSE y END` with zero WHEN arms is not SQL.
         "$4".to_string()
@@ -558,22 +800,14 @@ pub(crate) fn nomination_sql(profiles: usize) -> String {
         expr.push_str("ELSE $4 END");
         expr
     };
-    let unborrowed = no_live_borrower_sql("r.fence_key");
     format!(
-        "SELECT r.fence_key \
-         FROM depot_drain_records r \
+        "FROM depot_drain_records r \
          JOIN runs ru ON ru.id = r.run \
          WHERE r.record->>'error' IS NULL \
            AND r.posted_at < $5 \
            AND ru.status IN {TERMINAL_RUN_STATUSES_SQL} \
            AND ru.snapshots_pinned_at IS NULL \
-           AND ru.updated_at < {cutoff_expr} \
-           AND (NOT $2 OR NOT EXISTS \
-                (SELECT 1 FROM depot_packs p \
-                 WHERE p.fence_key = r.fence_key AND p.created_at < $3)) \
-           AND {unborrowed} \
-         ORDER BY r.posted_at \
-         LIMIT $1"
+           AND ru.updated_at < {cutoff_expr}"
     )
 }
 
@@ -581,11 +815,7 @@ pub(crate) fn nomination_sql(profiles: usize) -> String {
 pub(crate) fn recordless_sql() -> String {
     let unborrowed = no_live_borrower_sql("p.fence_key");
     format!(
-        "SELECT p.fence_key FROM depot_packs p \
-         WHERE p.committed \
-           AND NOT EXISTS (SELECT 1 FROM depot_drain_records r \
-                           WHERE r.fence_key = p.fence_key) \
-           AND {unborrowed} \
+        "SELECT p.fence_key {RECORDLESS_SQL} AND {unborrowed} \
          GROUP BY p.fence_key \
          HAVING max(p.created_at) < $1 \
          ORDER BY max(p.created_at) \
@@ -593,8 +823,43 @@ pub(crate) fn recordless_sql() -> String {
     )
 }
 
+/// `FROM … WHERE`: the committed packs `p` of fences without a drain record.
+/// Not of a fence that has staged packs as well: the victim transaction refuses
+/// it until the Depot's reclaimer has taken those.
+const RECORDLESS_SQL: &str = "FROM depot_packs p \
+     WHERE p.committed \
+       AND NOT EXISTS (SELECT 1 FROM depot_drain_records r WHERE r.fence_key = p.fence_key) \
+       AND NOT EXISTS (SELECT 1 FROM depot_packs s \
+                       WHERE s.fence_key = p.fence_key AND NOT s.committed)";
+
+/// What a [`report_pass`] asks: the candidates of both nomination queries,
+/// held ones included, and what holds them. The parameters are those of
+/// [`nomination_sql`]; `$1` is NULL, no limit.
+fn report_sql(profiles: usize) -> String {
+    let past = past_ttl_sql(profiles);
+    let unborrowed = no_live_borrower_sql("r.fence_key");
+    let unborrowed_packs = no_live_borrower_sql("p.fence_key");
+    format!(
+        "WITH past AS MATERIALIZED ( \
+             (SELECT r.fence_key, {OFF_FLOOR_SQL} AS off_floor, {unborrowed} AS unborrowed \
+              {past} LIMIT $1) \
+             UNION ALL \
+             SELECT p.fence_key, NOT $2, {unborrowed_packs} {RECORDLESS_SQL} \
+             GROUP BY p.fence_key HAVING max(p.created_at) < $3), \
+         ready AS (SELECT p.bytes FROM past JOIN depot_packs p USING (fence_key) \
+                   WHERE off_floor AND unborrowed) \
+         SELECT count(*) AS past_ttl, \
+                count(*) FILTER (WHERE off_floor AND unborrowed) AS ready, \
+                (SELECT count(*) FROM ready) AS ready_packs, \
+                (SELECT COALESCE(sum(bytes), 0)::bigint FROM ready) AS ready_bytes, \
+                count(*) FILTER (WHERE NOT unborrowed) AS borrowed \
+         FROM past"
+    )
+}
+
 /// Which arm nominated a victim — and therefore which predicate the victim
 /// transaction re-reads before deleting.
+#[derive(Clone, Copy)]
 enum Victim {
     /// A live success record whose run answered the candidate query. Carries
     /// the pass clock; the cutoff is re-resolved per run INSIDE the victim
@@ -604,11 +869,48 @@ enum Victim {
     Recordless { epoch: i64 },
 }
 
+/// What the victim transaction re-reads of a recorded fence and its Run.
+#[derive(sqlx::FromRow)]
+struct RecordedVictim {
+    status: String,
+    updated_at: i64,
+    snapshots_pinned_at: Option<i64>,
+    profile: Option<String>,
+    run: String,
+    step: String,
+    attempt: String,
+}
+
+/// Forget the snapshot that Attempt `$3` of Step `$2` of Run `$1` made: on the
+/// Step, when it shows that Attempt's root, and then on the Attempt.
+///
+/// The Step is matched by the root and not by `evidence_attempt`, which a later
+/// Attempt's results move while the root stays. It keeps a root that another
+/// Attempt has on record too: that one's packs are still there, and its own
+/// expiry clears it.
+///
+/// Only a row that keeps an identity: it then reads as "made a workspace that
+/// is gone". A row with neither (written before identities) reads as "made no
+/// workspace", and a Step that needs it would start on an empty directory.
+const FORGET_SNAPSHOT_SQL: [&str; 2] = [
+    "UPDATE step_runs s SET output_snapshot = NULL \
+     WHERE s.run_id = $1 AND s.step_id = $2 AND s.output_identity IS NOT NULL \
+       AND s.output_snapshot = (SELECT a.output_snapshot FROM attempts a \
+            WHERE a.run_id = $1 AND a.step_id = $2 AND a.attempt_id = $3) \
+       AND NOT EXISTS (SELECT 1 FROM attempts o \
+            WHERE o.run_id = $1 AND o.step_id = $2 AND o.attempt_id <> $3 \
+              AND o.output_snapshot = s.output_snapshot)",
+    "UPDATE attempts SET output_snapshot = NULL \
+     WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3 \
+       AND output_identity IS NOT NULL",
+];
+
 /// One victim fence, one transaction (audit A7): `FOR UPDATE` the fence's
 /// packs FIRST, re-read the full candidate predicate (audit A2 — a rerun may
 /// have flipped the run non-terminal since nomination), the borrower check,
-/// then delete the four row families. Answers whether the fence was expired;
-/// any verdict short of that rolls back and leaves every row in place.
+/// then mark the Attempt's snapshot gone and delete the four row families.
+/// Answers whether the fence was expired; any verdict short of that rolls back
+/// and leaves every row in place.
 async fn expire_one_fence(
     db: &PgPool,
     fence_key: &str,
@@ -618,11 +920,11 @@ async fn expire_one_fence(
     let mut tx = db.begin().await?;
 
     // 1 — LOCK the victim's pack rows before reading anything else. The drain
-    // path's re-check holds `FOR SHARE OF p` on these same rows, so
-    // record-first blocks this statement until the record AND its borrow
-    // edges are committed (the borrower check below then sees the edge), and
-    // expiry-first blocks the re-check until our deletion commits (the
-    // re-driven drain then sees the absence and 422s).
+    // path's `claim_closure` holds `FOR SHARE OF p` on them when it chose this
+    // fence as an owner, so record-first blocks this statement until the
+    // record AND its borrow edges are committed (the borrower check below then
+    // sees the edge), and expiry-first blocks the claim until our deletion
+    // commits (it then takes another holder, or the drain is answered 422).
     let locked: Vec<(String, bool, i64)> = sqlx::query_as(
         "SELECT pack_key, committed, created_at FROM depot_packs \
          WHERE fence_key = $1 FOR UPDATE",
@@ -647,24 +949,39 @@ async fn expire_one_fence(
     // 2 — re-read the FULL candidate predicate inside the transaction.
     // Evaluated in code (fetch, then test) rather than as one EXISTS so the
     // S2 per-profile cutoff can be resolved per run without reshaping this.
+    //
+    // The Run row stays share-locked, so a pin or a Rerun that comes now waits
+    // for this deletion, and finds the snapshot marked gone. `SKIP LOCKED`: a
+    // Run that a pin or a Rerun is writing has no row here and is left for a
+    // later pass. So this transaction never waits for a Run while it holds pack
+    // rows that a drain waits for. The engine's writers lock the Run before its
+    // Steps, and so does this.
+
+    // A fence without a record names no Step: its key is a hash.
+    let mut recorded_step: Option<(String, String, String)> = None;
     let still_a_victim = match victim {
         Victim::Recorded { now_secs } => {
-            let run_row: Option<(String, i64, Option<i64>, Option<String>)> = sqlx::query_as(
+            let run_row: Option<RecordedVictim> = sqlx::query_as(
                 "SELECT ru.status, ru.updated_at, ru.snapshots_pinned_at, \
-                        ru.ir->>'retention_profile' \
+                        ru.ir->>'retention_profile' AS profile, r.run, r.step, r.attempt \
                  FROM depot_drain_records r \
                  JOIN runs ru ON ru.id = r.run \
-                 WHERE r.fence_key = $1 AND r.record->>'error' IS NULL",
+                 WHERE r.fence_key = $1 AND r.record->>'error' IS NULL \
+                 FOR SHARE OF ru SKIP LOCKED",
             )
             .bind(fence_key)
             .fetch_optional(&mut *tx)
             .await?;
             match run_row {
-                Some((status, updated_at, pinned_at, profile)) => {
-                    let cutoff = cutoff_ms(now_secs, registry.pack_ttl_secs(profile.as_deref()));
-                    is_terminal_status(&status) && updated_at < cutoff && pinned_at.is_none()
+                Some(row) => {
+                    let ttl = registry.pack_ttl_secs(row.profile.as_deref());
+                    recorded_step = Some((row.run, row.step, row.attempt));
+                    is_terminal_status(&row.status)
+                        && row.updated_at < cutoff_ms(now_secs, ttl)
+                        && row.snapshots_pinned_at.is_none()
                 }
-                // Record or run gone since nomination — not ours to judge.
+                // Record or run gone since nomination, or the Run is being
+                // written — not ours to judge.
                 None => false,
             }
         }
@@ -707,7 +1024,22 @@ async fn expire_one_fence(
         return Ok(false);
     }
 
-    // 4 — POINTERS ONLY, members first, packs keyed by the exact locked set.
+    // 4 — the Attempt's snapshot is gone with its packs (git-bug 12831fc).
+    // Without this a Rerun trusts a root tree that a warm tier still has, the
+    // Step cannot fetch the files, and every further Rerun fails the same way;
+    // with it the Rerun runs the producer again.
+    if let Some((run, step, attempt)) = &recorded_step {
+        for sql in FORGET_SNAPSHOT_SQL {
+            sqlx::query(sql)
+                .bind(run)
+                .bind(step)
+                .bind(attempt)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    // 5 — POINTERS ONLY, members first, packs keyed by the exact locked set.
     let pack_keys: Vec<String> = locked.into_iter().map(|(k, _, _)| k).collect();
     sqlx::query("DELETE FROM depot_pack_members WHERE pack_key = ANY($1)")
         .bind(&pack_keys)
@@ -735,14 +1067,6 @@ async fn expire_one_fence(
          the orphan reclaimer (git-bug 6499fb1)"
     );
     Ok(true)
-}
-
-/// Whether an sqlx error is a Postgres deadlock (SQLSTATE `40P01`) — the one
-/// error class that aborts the pass rather than failing it.
-fn is_deadlock(e: &sqlx::Error) -> bool {
-    e.as_database_error()
-        .and_then(|d| d.code())
-        .is_some_and(|c| c == "40P01")
 }
 
 #[cfg(test)]

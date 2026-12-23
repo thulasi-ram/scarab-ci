@@ -3,7 +3,8 @@
 //! recorded in Postgres; reads find a member through its pack row.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, PoisonError};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::HeaderMap;
 use serde::Serialize;
@@ -15,9 +16,9 @@ use scarab_storage::{
 use scarab_storage_s3::pack::{FinishedPack, PackMember, PackMemberKind, PackWriter};
 use scarab_storage_s3::S3Storage;
 
-use crate::depot::workspaced::{fence_key, hash_hex};
+use crate::depot::workspaced::{fence_key, hash_hex, is_deadlock};
 use crate::depot::workspaced::{
-    now_ms, WorkspaceState, WsError, DURABILITY_HEADER, PACK_SIZE_CAP_BYTES,
+    now_ms, WorkspaceState, WsError, DURABILITY_HEADER, PACK_COPY_BAD, PACK_SIZE_CAP_BYTES,
 };
 use crate::depot::workspaced::{touch_warm_read, warm_tree_path};
 
@@ -679,9 +680,9 @@ async fn stage_pack_rows(
 /// How long seal-time staging waits for the fence's commit lock
 /// ([`lock_fence_commit`]). The holder is either another staging (three
 /// short statements) or a record transaction, which holds it for Postgres
-/// statements only, never object store I/O: the commit flip, the closure
-/// re-check and the borrow-edge insert, milliseconds normally and about a
-/// second for a 20k-member closure. Ten seconds covers that on a slow
+/// statements only, never object store I/O: the commit flip and the
+/// closure's claim, milliseconds normally and about a second when 20k members
+/// are all in other fences' packs. Ten seconds covers that on a slow
 /// database with margin, and bounds how long one stuck holder (an
 /// orphaned transaction) can stall the linger ticker, which seals one
 /// session at a time. A timeout takes the staging-failure path: the pack
@@ -836,6 +837,11 @@ pub(super) async fn insert_pack_rows(
 /// must not read as absent because the database blinked (the absent verdict
 /// is what tells a client to skip an upload, the one unrecoverable direction).
 pub(super) fn pack_rows_error(op: &str, e: sqlx::Error) -> WsError {
+    if is_deadlock(&e) {
+        // The database answers and the schema is right: the caller may run its
+        // transaction again, and says so.
+        return WsError::Deadlock(format!("pack index ({op}): {e}"));
+    }
     tracing::warn!(
         op,
         error = %e,
@@ -846,59 +852,171 @@ pub(super) fn pack_rows_error(op: &str, e: sqlx::Error) -> WsError {
     WsError::Backend(format!("pack index ({op}): {e}"))
 }
 
-/// The pack index row for one address, if any: `(pack_key, offset, len)`.
-/// One address may sit in several packs (two drains publishing a shared
-/// blob); any row serves.
-async fn pack_member_of(
+/// Where one copy of a member is: `(pack_key, offset, len)`.
+type PackCopy = (String, i64, i64);
+
+/// How many pack rows one lookup reads.
+const PACK_COPIES_PAGE: i64 = 4;
+
+/// How many bad copies of a member [`read_packed`] passes over before it gives
+/// up with an error.
+const PACK_COPIES_TRIED: usize = 64;
+
+/// The next pack rows for one address after the pack `after` (empty: from the
+/// first), at most [`PACK_COPIES_PAGE`] of them, by pack key. One address may
+/// sit in many packs (drains that publish a shared blob), and any row serves.
+///
+/// Rows of either kind: a pack has one row per address, so a file whose bytes
+/// are `[]` beside an empty directory is there as one of the two. The same
+/// address is the same bytes.
+///
+/// **Not only committed rows, and no preference for an owner.** A drain's
+/// closure walk reads trees that another replica has only staged, and a reader
+/// does not know the record it reads for. A row that is there has its bytes:
+/// rows are deleted first, the bytes two orphan scans later.
+async fn pack_copies_of(
     state: &WorkspaceState,
-    kind: PackMemberKind,
     hex: &str,
-) -> Result<Option<(String, i64, i64)>, WsError> {
+    after: &str,
+) -> Result<Vec<PackCopy>, WsError> {
     sqlx::query_as(
         "SELECT pack_key, byte_offset, byte_len FROM depot_pack_members \
-         WHERE address = $1 AND kind = $2 LIMIT 1",
+         WHERE address = $1 AND pack_key > $2 ORDER BY pack_key LIMIT $3",
     )
     .bind(tagged_address(HashAlgo::Sha256, hex))
-    .bind(kind.as_str())
-    .fetch_optional(&state.db)
+    .bind(after)
+    .bind(PACK_COPIES_PAGE)
+    .fetch_all(&state.db)
     .await
     .map_err(|e| pack_rows_error("member lookup", e))
 }
 
-/// Read one member out of its pack by ranged read, verify it against its
-/// address, and backfill warm so the next read is local. `Ok(None)` = the
-/// index has no row **or** the bucket no longer has the pack — the bucket
-/// wins over the index (ADR-0067 part 11), so a stale row falls through to
-/// the loose object rather than manufacturing a 404.
+/// How long a failed read waits for the pack's length. A store that is down has
+/// used up one timeout by then; the read does not wait for a second one.
+const PACK_LEN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a bad pack is not logged again, and how many packs are remembered
+/// for it. Every read of every member of the pack meets it, and
+/// [`PACK_COPY_BAD`] counts them all.
+const BAD_PACK_LOG_SECS: i64 = 3600;
+const BAD_PACKS_REMEMBERED: usize = 1024;
+
+/// Whether to log that `pack_key` is bad now: once an hour for each pack. With
+/// [`BAD_PACKS_REMEMBERED`] packs logged in the last hour, no more of them.
+fn log_bad_pack(pack_key: &str) -> bool {
+    static LOGGED: Mutex<BTreeMap<String, i64>> = Mutex::new(BTreeMap::new());
+    let now = now_ms() / 1000;
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    logged.retain(|_, at| now - *at < BAD_PACK_LOG_SECS);
+    if logged.contains_key(pack_key) || logged.len() >= BAD_PACKS_REMEMBERED {
+        return false;
+    }
+    logged.insert(pack_key.to_string(), now);
+    true
+}
+
+/// Why a pack copy cannot be served.
+#[derive(Debug)]
+enum BadCopy {
+    /// The bucket no longer has the pack.
+    Missing,
+    /// The row's range is no range or ends after the pack does, or the bytes
+    /// there do not hash to the address.
+    Corrupt,
+}
+
+/// Read one copy and check it against its address.
+async fn read_copy(
+    state: &WorkspaceState,
+    hex: &str,
+    (pack_key, offset, len): &PackCopy,
+) -> Result<Result<Vec<u8>, BadCopy>, WsError> {
+    let (Ok(offset), Ok(len)) = (u64::try_from(*offset), u64::try_from(*len)) else {
+        return Ok(Err(BadCopy::Corrupt));
+    };
+    match state.cold.get_range(pack_key, offset, len).await {
+        Ok(bytes) if hash_hex(&bytes) == hex => Ok(Ok(bytes)),
+        Ok(_) => Ok(Err(BadCopy::Corrupt)),
+        Err(StorageError::NotFound) => Ok(Err(BadCopy::Missing)),
+        // A range past the end of the pack is an error like that of a store
+        // that is down. The pack's length tells them apart; a store that does
+        // not say it is down.
+        Err(e) => {
+            let pack_len = state.cold.object_len(pack_key);
+            match tokio::time::timeout(PACK_LEN_WAIT, pack_len).await {
+                Ok(Ok(pack_len)) if pack_len < offset.saturating_add(len) => {
+                    Ok(Err(BadCopy::Corrupt))
+                }
+                Ok(Err(StorageError::NotFound)) => Ok(Err(BadCopy::Missing)),
+                Ok(_) | Err(_) => Err(e.into()),
+            }
+        }
+    }
+}
+
+/// Read one member out of a pack by ranged read, verify it against its
+/// address, and backfill warm so the next read is local.
+///
+/// A copy that is not there, is cut short or does not hash to its address is
+/// counted (`scarab_workspace_pack_copy_bad_total`) and logged, and the next
+/// copy is tried, until the rows end: another pack may hold the member. A store
+/// that does not answer is an error at once; it says nothing about the copy.
+///
+/// `Ok(None)` = the index has no row **or** the bucket has none of the packs:
+/// the bucket wins over the index (ADR-0067 part 11), so a stale row falls
+/// through to the loose object rather than manufacturing a 404. Only a lookup
+/// that reached the last row says so. With a corrupt copy and no good one, or
+/// after [`PACK_COPIES_TRIED`] bad ones, it is an error.
 async fn read_packed(
     state: &WorkspaceState,
     kind: PackMemberKind,
     hex: &str,
 ) -> Result<Option<Vec<u8>>, WsError> {
-    let Some((pack_key, offset, len)) = pack_member_of(state, kind, hex).await? else {
-        return Ok(None);
+    let mut corrupt = None;
+    let mut tried = 0;
+    let mut after = String::new();
+    let bytes = 'copies: loop {
+        let page = pack_copies_of(state, hex, &after).await?;
+        if page.is_empty() {
+            return match corrupt {
+                Some(at) => Err(WsError::Backend(format!(
+                    "pack member at {at} does not hash to {hex}, and no other pack has a good \
+                     copy — refusing to serve corruption"
+                ))),
+                None => Ok(None),
+            };
+        }
+        for copy in page {
+            if tried == PACK_COPIES_TRIED {
+                return Err(WsError::Backend(format!(
+                    "the first {tried} pack copies of {hex} are bad, and there are more"
+                )));
+            }
+            tried += 1;
+            let bad = match read_copy(state, hex, &copy).await? {
+                Ok(bytes) => break 'copies bytes,
+                Err(bad) => bad,
+            };
+            let (pack_key, offset, len) = copy;
+            PACK_COPY_BAD.fetch_add(1, Ordering::Relaxed);
+            if log_bad_pack(&pack_key) {
+                tracing::error!(
+                    kind = kind.as_str(),
+                    hex,
+                    pack_key,
+                    offset,
+                    len,
+                    ?bad,
+                    "workspace service: a pack copy is bad; trying the next one (logged once \
+                     an hour for a pack; scarab_workspace_pack_copy_bad_total counts all)"
+                );
+            }
+            if matches!(bad, BadCopy::Corrupt) {
+                corrupt = Some(format!("{pack_key}[{offset}..+{len}]"));
+            }
+            after = pack_key;
+        }
     };
-    let (offset, len) = (
-        u64::try_from(offset).map_err(|_| {
-            WsError::Backend(format!(
-                "pack row for {hex} has a negative offset ({offset})"
-            ))
-        })?,
-        u64::try_from(len).map_err(|_| {
-            WsError::Backend(format!("pack row for {hex} has a negative length ({len})"))
-        })?,
-    );
-    let bytes = match state.cold.get_range(&pack_key, offset, len).await {
-        Ok(bytes) => bytes,
-        Err(StorageError::NotFound) => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    if hash_hex(&bytes) != hex {
-        return Err(WsError::Backend(format!(
-            "pack member at {pack_key}[{offset}..+{len}] does not hash to {hex} — the index \
-             and the pack disagree; refusing to serve corruption"
-        )));
-    }
     let prefix = match kind {
         PackMemberKind::Blob => "blobs",
         PackMemberKind::Tree => "trees",
@@ -960,7 +1078,8 @@ pub(super) async fn blob_size_via_pack_then_loose(
     state: &WorkspaceState,
     hex: &str,
 ) -> Result<u64, WsError> {
-    match pack_member_of(state, PackMemberKind::Blob, hex).await {
+    let copies = pack_copies_of(state, hex, "").await;
+    match copies.map(|copies| copies.into_iter().next()) {
         Ok(Some((_, _, len))) => u64::try_from(len).map_err(|_| {
             WsError::Backend(format!("pack row for {hex} has a negative length ({len})"))
         }),

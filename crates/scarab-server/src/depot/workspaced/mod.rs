@@ -273,6 +273,10 @@ static WARM_READ_FAILED: AtomicU64 = AtomicU64::new(0);
 /// routes write warm directly, not through the tiered store that counts.
 static WARM_PUT_FULL: AtomicU64 = AtomicU64::new(0);
 
+/// Pack copies that were missing or corrupt when a read wanted them; the read
+/// went on to the next copy. On `/metrics`; anything above zero is lost bytes.
+static PACK_COPY_BAD: AtomicU64 = AtomicU64::new(0);
+
 /// Pack-reclaimer counters (git-bug ad79c90), exposed on `/metrics`.
 /// Process-wide like [`WARM_READ_FAILED`]: the reclaimer is one loop per
 /// replica and the numbers are operator evidence, not correctness state.
@@ -385,7 +389,7 @@ const FENCE_RESIDUE_TTL_SECS: i64 =
 /// returns the pack keys it deleted as an in-memory skip set, so a pack's
 /// bytes outlive its pointers by at least one full cadence. One hour is over
 /// 12x the longest read a deleted row could strand — a ranged read issued
-/// after `pack_member_of` answered, plus the client's whole in-process retry
+/// after `pack_copies_of` answered, plus the client's whole in-process retry
 /// (`scarab-wsfetch.rs`, capped at 10 s), all bounded by the control plane's
 /// 5-minute drain clock.
 const PACK_RECLAIM_SWEEP_SECS: u64 = 3600;
@@ -406,8 +410,8 @@ const PACK_RECLAIM_SWEEP_SECS: u64 = 3600;
 /// The KNOWN case that exceeds this bound: a Step whose `timeout:` is over
 /// 24 hours, crash-resumed near its deadline — the resumed drain's staging
 /// can be older than 2 TTLs while the drain is still legitimate. The cost is
-/// a 422 "drain state lost — re-drive" (the post-drain gate re-checks rows,
-/// in and before its transaction) = a re-upload, NEVER silent loss; silent
+/// a 422 "drain state lost — re-drive" (the post-drain gate asks for the
+/// rows before its transaction, and the claim inside it) = a re-upload, NEVER silent loss; silent
 /// loss needs bytes gone while rows survive, which pointers-before-bytes
 /// forbids. That is why this bound stays a constant derived from the
 /// credential's TTL and is NEVER fed from per-step timeout config — a
@@ -1007,6 +1011,9 @@ enum WsError {
     /// A blob PUT body that stopped arriving ([`BLOB_BODY_IDLE`]) or took
     /// longer than its length allows.
     BodyTimeout,
+    /// Postgres ended this transaction to break a deadlock (`40P01`). Nothing
+    /// of it was written, so its caller may run it again; 500 when it does not.
+    Deadlock(String),
     Backend(String),
 }
 
@@ -1064,7 +1071,7 @@ impl IntoResponse for WsError {
                 "the blob body stopped arriving or arrived too slowly",
             )
                 .into_response(),
-            WsError::Backend(m) => {
+            WsError::Deadlock(m) | WsError::Backend(m) => {
                 tracing::error!(error = %m, "workspace service backend error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "storage backend error").into_response()
             }
@@ -1316,6 +1323,10 @@ fn touch_if_stale(path: &std::path::Path, grain: std::time::Duration) -> bool {
 /// exactly this coupling: the content path never touches Postgres, the
 /// fence-keyed routes degrade with it.
 fn fence_rows_error(op: &str, e: sqlx::Error) -> WsError {
+    if is_deadlock(&e) {
+        // Not the database's fault, and its caller may run it again.
+        return WsError::Deadlock(format!("fence rows ({op}): {e}"));
+    }
     tracing::warn!(
         op,
         error = %e,
@@ -1324,6 +1335,15 @@ fn fence_rows_error(op: &str, e: sqlx::Error) -> WsError {
          deploy the control plane first — ADR-0067 part 2)"
     );
     WsError::Backend(format!("fence rows ({op}): {e}"))
+}
+
+/// Whether an sqlx error is a Postgres deadlock (SQLSTATE `40P01`): the
+/// transaction is gone and wrote nothing, and nothing is wrong with the
+/// database.
+pub(crate) fn is_deadlock(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|c| c == "40P01")
 }
 
 fn warm_volume_error(op: &str, path: &std::path::Path, e: std::io::Error) -> WsError {

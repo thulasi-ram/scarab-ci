@@ -1,11 +1,13 @@
 //! Committed-fence retention expiry (git-bug 6499fb1).
 
+use std::collections::HashSet;
+
 use axum::http::StatusCode;
 
 use scarab_executor_k8s::workspace_token::Fence;
-use scarab_storage::{tagged_address, BlobHash, HashAlgo, ObjectStore, TreeEntry, TreeTarget};
+use scarab_storage::{BlobHash, ObjectStore, TreeEntry, TreeTarget};
 
-use crate::depot::workspaced::have::{recheck_closure_present, record_borrow_edges};
+use crate::depot::workspaced::have::{claim_closure, Claim};
 use crate::depot::workspaced::*;
 use crate::depot::workspaced::{fence_key, hash_hex};
 
@@ -20,7 +22,7 @@ use crate::depot::workspaced::tests::DepotHarness;
 /// The expiry tests' TTL source: a profile-less registry over flat
 /// pack = workspace = 1000s, so "past TTL" is a run backdated an hour
 /// and "fresh" is one backdated a minute.
-fn expiry_ttls() -> crate::depot::depot_expiry::RetentionRegistry {
+pub(super) fn expiry_ttls() -> crate::depot::depot_expiry::RetentionRegistry {
     crate::depot::depot_expiry::RetentionRegistry::flat(crate::depot::depot_expiry::ExpiryTtls {
         pack_ttl_secs: 1000,
         workspace_ttl_secs: 1000,
@@ -32,7 +34,7 @@ fn expiry_ttls() -> crate::depot::depot_expiry::RetentionRegistry {
 /// "some other session is mid-pass", which a fully parallel suite may
 /// produce, and a test must never read it as "ran and found nothing" —
 /// that distinction existing at all is what this helper leans on.
-async fn expire_now(
+pub(super) async fn expire_now(
     db: &sqlx::PgPool,
     registry: &crate::depot::depot_expiry::RetentionRegistry,
 ) -> u32 {
@@ -57,7 +59,13 @@ async fn expire_now(
 /// defaulting to `updated_at` (post-epoch unless backdated separately). A
 /// row `runs_of_one_org` already put there keeps its Org. The drain records
 /// the Run has by now age with it: one is posted before its Run ends.
-async fn seed_run(db: &sqlx::PgPool, id: &str, status: &str, age_secs: i64, pinned: bool) {
+pub(super) async fn seed_run(
+    db: &sqlx::PgPool,
+    id: &str,
+    status: &str,
+    age_secs: i64,
+    pinned: bool,
+) {
     let updated_ms = (now_secs() - age_secs) * 1000;
     sqlx::query(
         "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, \
@@ -85,7 +93,7 @@ async fn seed_run(db: &sqlx::PgPool, id: &str, status: &str, age_secs: i64, pinn
 /// deduping against each other's committed packs — a shared blob would
 /// record a borrow edge and change what a test is testing). Answers the
 /// fence key.
-async fn expiry_drain(h: &DepotHarness, run: &str, salt: &str) -> String {
+pub(super) async fn expiry_drain(h: &DepotHarness, run: &str, salt: &str) -> String {
     let token = h.step_token(run, "build", "a1");
     let blob = format!("expiry content {salt}").into_bytes();
     let blob_hash = hash_hex(&blob);
@@ -123,7 +131,7 @@ async fn expiry_drain(h: &DepotHarness, run: &str, salt: &str) -> String {
 }
 
 /// How many rows each of the four families holds for one fence.
-async fn expiry_rows_of(db: &sqlx::PgPool, fence: &str) -> (i64, i64, i64, i64) {
+pub(super) async fn expiry_rows_of(db: &sqlx::PgPool, fence: &str) -> (i64, i64, i64, i64) {
     let (packs, members) = pack_rows_of(db, fence).await;
     let records: i64 =
         sqlx::query_scalar("SELECT count(*) FROM depot_drain_records WHERE fence_key = $1")
@@ -501,6 +509,80 @@ async fn a_deadlock_aborts_the_whole_pass_and_deletes_nothing() {
     }
 }
 
+/// Postgres refuses the first victim's transaction with an error that is that
+/// victim's own. It keeps its rows, the fence behind it goes, and the pass
+/// still answers with the error.
+///
+/// Mutation killed: the pass ends at the first error. The next one nominates
+/// the same fence first, so nothing behind it would ever go.
+#[tokio::test]
+async fn a_victim_that_fails_does_not_hold_up_those_behind_it() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let first = expiry_drain(&h, "vf1", "fails").await;
+    let second = expiry_drain(&h, "vf2", "goes").await;
+    seed_run(db, "vf1", "succeeded", 3600, false).await;
+    seed_run(db, "vf2", "succeeded", 3600, false).await;
+    sqlx::query("UPDATE depot_drain_records SET posted_at = posted_at - 10 WHERE fence_key = $1")
+        .bind(&first)
+        .execute(db)
+        .await
+        .expect("order the candidates");
+
+    *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        .lock()
+        .unwrap() = Some((
+        first.clone(),
+        "DO $$ BEGIN RAISE EXCEPTION 'this victim only'; END $$".to_string(),
+    ));
+    let pass = crate::depot::depot_expiry::expire_committed_fences_once(
+        db,
+        &expiry_ttls(),
+        crate::depot::depot_expiry::EXPIRY_BATCH,
+    )
+    .await;
+    *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        .lock()
+        .unwrap() = None;
+    let error = pass.expect_err("the pass reports the failure").to_string();
+    assert!(error.contains("this victim only"), "{error}");
+    let (packs, _, records, _) = expiry_rows_of(db, &first).await;
+    assert!(packs > 0 && records > 0, "the failed victim keeps its rows");
+    assert_eq!(expiry_rows_of(db, &second).await, (0, 0, 0, 0));
+}
+
+/// A person pins the Run while the pass runs. The pass does not wait for that
+/// transaction, and does not delete: the pin that then commits is kept. Had it
+/// rolled back, a later pass would take the fence.
+///
+/// Mutations killed: the Run read without a lock (the fence goes, and the pin
+/// answers for a snapshot that is gone); a lock that waits (the pass never
+/// returns here).
+#[tokio::test]
+async fn a_run_that_is_being_pinned_is_left_for_a_later_pass() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let f = expiry_drain(&h, "pin", "pinning").await;
+    seed_run(db, "pin", "succeeded", 3600, false).await;
+    let pin = "UPDATE runs SET snapshots_pinned_at = 1 WHERE id = 'pin'";
+
+    let mut tx = db.begin().await.expect("begin the pin");
+    sqlx::query(pin).execute(&mut *tx).await.expect("pin");
+    let ttls = expiry_ttls();
+    let pass = expire_now(db, &ttls);
+    let expired = tokio::time::timeout(std::time::Duration::from_secs(20), pass).await;
+    assert_eq!(expired.expect("the pass waited for the pin"), 0);
+    tx.rollback().await.expect("roll back the pin");
+    let (packs, _, records, _) = expiry_rows_of(db, &f).await;
+    assert!(packs > 0 && records > 0, "every row is there");
+
+    assert_eq!(expire_now(db, &expiry_ttls()).await, 1);
+}
+
 /// The expiry side of the ec294b7 lock protocol, against the REAL pass
 /// (the mirror of `the_share_lock_serializes_record_and_expiry_in_both_
 /// orders`, which pinned the hand-rolled SQL shape): while a record
@@ -530,24 +612,21 @@ async fn the_expiry_pass_blocks_on_a_committing_record_and_honours_its_edge() {
     });
     seed_run(db, "iva", "succeeded", 3600, false).await;
 
-    // The record txn takes its share locks (the drain path's re-check).
-    let blob_hash = hash_hex(b"drained output");
-    let closure_tagged = vec![
-        tagged_address(HashAlgo::Sha256, &root),
-        tagged_address(HashAlgo::Sha256, &blob_hash),
-    ];
+    // The record txn claims the closure: share locks, and the edge.
+    let trees = HashSet::from([root]);
+    let blobs = HashSet::from([hash_hex(b"drained output")]);
     let fb = fence_key(&Fence {
         run: "ivb".into(),
         step: "build".into(),
         attempt: "a1".into(),
     });
     let mut record_tx = db.begin().await.expect("begin the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb, "ivb")
+    let claim = claim_closure(&mut record_tx, &fb, "ivb", &trees, &blobs, now_secs())
         .await
-        .expect("the re-check under share locks");
+        .expect("the claim under share locks");
     assert!(
-        present.contains(&root),
-        "precondition: durable via A's pack"
+        matches!(claim, Claim::Stands { own: 0, owners: 1 }),
+        "precondition: the closure stands on A's pack"
     );
 
     // The real pass, spawned: it must BLOCK on the held share locks.
@@ -569,10 +648,7 @@ async fn the_expiry_pass_blocks_on_a_committing_record_and_honours_its_edge() {
              FOR SHARE OF p — finishing here means it deleted under a committing record"
     );
 
-    // The record commits its edge and its record atomically…
-    record_borrow_edges(&mut record_tx, &fb, "ivb", &closure_tagged, now_secs())
-        .await
-        .expect("record the borrow edges");
+    // The record commits with its edge…
     sqlx::query(
         "INSERT INTO depot_drain_records \
                  (fence_key, run, step, attempt, version, posted_at, record) \

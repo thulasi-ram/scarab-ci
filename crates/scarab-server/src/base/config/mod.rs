@@ -72,6 +72,7 @@
 //! | `SCARAB_RETENTION_ARTIFACT_DAYS` | env | terminal runs' artifact TTL in days (ADR-0052); default 90 |
 //! | `SCARAB_RETENTION_WORKSPACE_DAYS` | env | terminal runs' workspace-CAS reachability TTL in days (ADR-0050 mark-sweep); default 14 — non-terminal runs always reachable |
 //! | `SCARAB_RETENTION_PACK_DAYS` | env | terminal runs' Depot pack TTL in days (git-bug 6499fb1, ADR-0065/0067); default = the workspace TTL, and must be ≥ it (packs back Workspace Snapshots) |
+//! | `SCARAB_DEPOT_EXPIRY` | env | what happens to Depot packs past their retention: `on` deletes those no record needs, `report` deletes nothing and logs once an hour what could go, `off` does neither (git-bug d34026b); the default is `DepotExpiry`'s, and another word refuses boot |
 //! | `SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS` | env | how long a webhook delivery and the outcomes it recorded are kept, in days (ADR-0083 §8); default 30, at least 7 (GitHub redelivers up to 3 days back, and a redelivery of a pruned delivery creates its Runs again) |
 //! | `SCARAB_RETENTION_STEP_POD_MINUTES` | env | how long after a Run finishes its step Pods, and a shared service's Service and NetworkPolicy, stay in the step namespace, in minutes (git-bug 986542a); default 60. The k8s executor only; a Pod whose Run this database does not know is never deleted |
 //! | `SCARAB_RETENTION_CONFIG_FILE` | env | path to the operator retention config (ADR-0065 s2): the named RetentionProfile registry, TTL-only (YAML/JSON, gitops-managed); a bad path/parse/validation is a boot failure |
@@ -139,7 +140,7 @@ pub use org_settings::org_settings_from_env;
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
 pub use sandbox_notice::BuildSandboxWarning;
 pub use stores::{
-    BlobAuthzMode, ResultsEgressConfig, S3Config, StoreConfig, WorkspaceServiceConfig,
+    BlobAuthzMode, DepotExpiry, ResultsEgressConfig, S3Config, StoreConfig, WorkspaceServiceConfig,
     DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
 };
 
@@ -376,6 +377,8 @@ pub struct Config {
     /// TTL would unback durable materialization while roots are still
     /// reachable.
     pub retention_pack_days: u32,
+    /// Whether packs past that are deleted, only counted, or left alone.
+    pub depot_expiry: DepotExpiry,
     /// How long after a Run finishes its step Pods stay, in minutes (git-bug
     /// 986542a; default 60). The step Pod sweep deletes them after that.
     pub retention_step_pod_minutes: u32,
@@ -1020,6 +1023,7 @@ impl Config {
                 // correct floor and the default.
                 None => retention_workspace_days,
             },
+            depot_expiry: DepotExpiry::from_env(&env)?,
             retention_step_pod_minutes: match env("SCARAB_RETENTION_STEP_POD_MINUTES")
                 .filter(|v| !v.is_empty())
             {
