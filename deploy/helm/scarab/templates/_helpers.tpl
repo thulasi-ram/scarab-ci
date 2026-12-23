@@ -337,12 +337,17 @@ true
      workspace.extraSecretKeys. The chart cannot see which of them an
      existingSecret has, so each is an optional secretKeyRef. The PG* ones are
      every variable sqlx 0.8 reads: without PGSSLMODE a `verify-full` becomes
-     sqlx's default, `prefer`, which checks no certificate. Of the extra keys,
+     sqlx's default, `prefer`, which checks no certificate. AWS_REGION is not
+     one: the Depot takes its region from SCARAB_S3_REGION, and a name listed
+     here is in the Pod's spec even when the Secret lacks it, which keeps a
+     cloud's identity webhook from setting it (git-bug ef5a57e). For the same
+     reason the list never names AWS_ROLE_ARN or AWS_WEB_IDENTITY_TOKEN_FILE.
+     Of the extra keys,
      the names the Pod sets itself are refused (one name twice in `env` fails
      the apply), and so are the server's: a SCARAB_* name the Depot does not
      read, and the credential of a forge connection. */}}
 {{- define "scarab.depotSecretKeys" -}}
-{{- $keys := list "SCARAB_DATABASE_URL" "SCARAB_WORKSPACE_TOKEN_SECRET" "SCARAB_S3_ACCESS_KEY" "SCARAB_S3_SECRET_KEY" "SCARAB_S3_BUCKET" "SCARAB_S3_ENDPOINT" "SCARAB_S3_REGION" "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" "AWS_REGION" "PGHOST" "PGHOSTADDR" "PGPORT" "PGUSER" "PGPASSWORD" "PGPASSFILE" "PGDATABASE" "PGSSLMODE" "PGSSLROOTCERT" "PGSSLCERT" "PGSSLKEY" "PGAPPNAME" "PGOPTIONS" -}}
+{{- $keys := list "SCARAB_DATABASE_URL" "SCARAB_WORKSPACE_TOKEN_SECRET" "SCARAB_S3_ACCESS_KEY" "SCARAB_S3_SECRET_KEY" "SCARAB_S3_BUCKET" "SCARAB_S3_ENDPOINT" "SCARAB_S3_REGION" "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" "PGHOST" "PGHOSTADDR" "PGPORT" "PGUSER" "PGPASSWORD" "PGPASSFILE" "PGDATABASE" "PGSSLMODE" "PGSSLROOTCERT" "PGSSLCERT" "PGSSLKEY" "PGAPPNAME" "PGOPTIONS" -}}
 {{- $extra := .Values.workspace.extraSecretKeys | default list -}}
 {{- if not (kindIs "slice" $extra) -}}
 {{- fail "workspace.extraSecretKeys is a list of key names, e.g. [AWS_ENDPOINT_URL_S3]" -}}

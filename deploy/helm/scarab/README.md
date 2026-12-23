@@ -56,7 +56,7 @@ helm upgrade --install scarab deploy/helm/scarab -n scarab \
 The server gets every key of that Secret. The Data Depot gets only the keys it
 reads: `SCARAB_DATABASE_URL`, `SCARAB_WORKSPACE_TOKEN_SECRET`, the
 `SCARAB_S3_*` ones, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_SESSION_TOKEN`, `AWS_REGION` and the `PG*` ones its Postgres client knows
+`AWS_SESSION_TOKEN` and the `PG*` ones its Postgres client knows
 (listed at `workspace.extraSecretKeys` in `values.yaml`). If its AWS client
 needs another key of the Secret, name it there.
 
