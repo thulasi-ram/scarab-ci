@@ -32,6 +32,7 @@ const list = (entries: LibraryPermission[], o: Partial<LibraryPermissions> = {})
   gone: [],
   inner: [],
   also_installed_as: [],
+  installed_from_another_repository: [],
   ...o,
 });
 const isNew = { change: "new" as const };

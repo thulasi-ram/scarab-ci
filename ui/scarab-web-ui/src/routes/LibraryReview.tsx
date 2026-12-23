@@ -41,6 +41,7 @@ import {
   numberDiff,
   reviewAction,
   reviewActionLabel,
+  repositoryLines,
   reviewChecks,
   isFullCommit,
   shortHash,
@@ -308,6 +309,26 @@ function Review(props: { org: string }) {
                           records that fetch's ref and commit.
                         </p>
                       </Show>
+                    </dd>
+                  </>
+                )}
+              </Show>
+              <Show when={fetched()}>
+                {(f) => (
+                  <>
+                    <dt>Repository</dt>
+                    <dd data-testid="review-repository">
+                      {repositoryLines(f()).facts}
+                      <ul class="lib-checks">
+                        <For each={repositoryLines(f()).notes}>
+                          {(n) => (
+                            <li class={n.warn ? "warn" : "info"}>
+                              <Icon icon={n.warn ? "alert-triangle" : "search"} size={12} />
+                              <span>{n.text}</span>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
                     </dd>
                   </>
                 )}

@@ -16,6 +16,9 @@
 //                                                an upgrade to a version with a
 //                                                permissions list: new, changed
 //                                                and gone entries
+//   /orgs/acme/settings/libraries/review?source=…&repo=another
+//                                                an upgrade from another
+//                                                repository that took the name
 //   /orgs/acme/settings/libraries/b72d4f1e06/manage?perms=listed
 //                                                its page, with cloud identities
 //   /orgs/acme/settings/libraries/review?source=…&ref=…&stored=elsewhere
@@ -82,6 +85,10 @@ const YANK_REASON =
 /** The commit a pinned source names. */
 const commitOf = (source: string) => source.slice(source.lastIndexOf("@") + 1);
 
+/** The forge's ids of the repositories the fixtures come from. */
+const SCARAB_LIBS = 71_902_455;
+const SCARAB_SOURCE = 88_140_237;
+
 /** An installation fetched at `requested_ref` (a branch or tag), or pinned
  *  to its source's commit when none is given. */
 const installation = (o: Partial<S["LibraryInstallationDto"]> & Pick<S["LibraryInstallationDto"], "id" | "name" | "content_hash" | "source">): S["LibraryInstallationDto"] => ({
@@ -90,6 +97,7 @@ const installation = (o: Partial<S["LibraryInstallationDto"]> & Pick<S["LibraryI
   yanked: null,
   requested_ref: null,
   resolved_commit: commitOf(o.source),
+  repository_id: SCARAB_LIBS,
   ...o,
 });
 
@@ -101,6 +109,7 @@ const fullLibraries: S["OrgLibrariesDto"] = {
       content_hash: CLONE,
       source: CLONE_SRC,
       requested_ref: "v0.4.0",
+      repository_id: SCARAB_SOURCE,
       installed_at: ago(20 * day),
     }),
     installation({ id: "b72d4f1e06", name: "acme::scarab-libs::deploy-helm", content_hash: HELM, source: HELM_SRC, requested_ref: "v1.1.0" }),
@@ -121,6 +130,8 @@ const fullLibraries: S["OrgLibrariesDto"] = {
       content_hash: KANIKO,
       source: KANIKO_SRC,
       requested_ref: "release/1.23",
+      // Fetched before Scarab kept the id.
+      repository_id: null,
       installed_by: "j.lee",
       installed_at: ago(12 * day),
       yanked: KANIKO_YANK,
@@ -150,12 +161,14 @@ const fullLibraries: S["OrgLibrariesDto"] = {
   trusted_sources: [
     {
       source: CLONE_SRC.replace(/@.*/, ""),
+      repository_id: SCARAB_SOURCE,
       grant: "forge_credentials",
       trusted_by: "a.kim",
       trusted_at: ago(20 * day),
     },
     {
       source: "github.com/acme/scarab-libs//git-tag.yaml",
+      repository_id: SCARAB_LIBS,
       grant: "forge_credentials",
       trusted_by: "a.kim",
       trusted_at: ago(3 * day),
@@ -163,6 +176,7 @@ const fullLibraries: S["OrgLibrariesDto"] = {
     // No installation comes from it now: the list page keeps it.
     {
       source: "github.com/acme/scarab-libs//release-notes.yaml",
+      repository_id: SCARAB_LIBS,
       grant: "forge_credentials",
       trusted_by: "j.lee",
       trusted_at: ago(40 * day),
@@ -258,7 +272,9 @@ function lineDiff(a: string, b: string): string {
  *  with `?grants=carry`, the registry credential with `?perms=listed`, none
  *  otherwise. */
 const carriedGrants = (): S["TrustGrantDto"][] =>
-  page().get("grants") === "carry"
+  anotherRepository()
+    ? []
+    : page().get("grants") === "carry"
     ? ["build_sandbox", "forge_credentials", "registry_credential"]
     : listed()
       ? ["registry_credential"]
@@ -287,6 +303,7 @@ const permissions = (entries: Asked[], o: Partial<S["LibraryPermissionsDto"]> = 
   gone: [],
   inner: [],
   also_installed_as: [],
+  installed_from_another_repository: [],
   ...o,
 });
 /** The identities chosen for deploy-helm's entries, kept until a reload. */
@@ -354,6 +371,31 @@ const installedPermissions = (id: string): S["LibraryPermissionsDto"] => {
 /** deploy-helm as installed. */
 const HELM_CURRENT = { content_hash: HELM, source: HELM_SRC, requested_ref: "v1.1.0", resolved_commit: commitOf(HELM_SRC) };
 
+/** The repository a fetch read: the installed version's, or with
+ *  `?repo=another` one that took its name since. */
+const anotherRepository = () => page().get("repo") === "another";
+/** A list as another repository's version has it: nothing held, all new. */
+const fromAnother = (p: S["LibraryPermissionsDto"]): S["LibraryPermissionsDto"] => ({
+  ...p,
+  entries: p.entries.map((e) => ({ ...e, held: false, identity: null, change: "new", changed_because: [] })),
+  gone: [],
+  also_installed_as: [],
+  installed_from_another_repository: p.also_installed_as,
+});
+const fetchedRepository = (): Pick<
+  S["FetchedLibraryDto"],
+  "repository" | "repository_id" | "repository_unread" | "repository_recorded" | "repository_changed"
+> => {
+  const id = anotherRepository() ? 93_417_006 : SCARAB_LIBS;
+  return {
+    repository_id: id,
+    repository: { id, owner: "acme", created_at: anotherRepository() ? "2026-12-19T08:14:02Z" : "2024-03-01T10:22:41Z" },
+    repository_unread: null,
+    repository_recorded: false,
+    repository_changed: anotherRepository(),
+  };
+};
+
 /** Every fetch answers an upgrade of deploy-helm, at the ref it asked for
  *  (none when the source named a commit). With `?same=moved` it answers the
  *  installed file at a new commit, and with `?same=installed` the installed
@@ -374,6 +416,7 @@ const fetchedUpgrade = (ref: string | null): S["FetchedLibraryDto"] => {
       content_unchanged: true,
       carried_grants: carriedGrants(),
       permissions: permissions([], { inner: [probeInner] }),
+      ...fetchedRepository(),
     };
   }
   return {
@@ -387,7 +430,12 @@ const fetchedUpgrade = (ref: string | null): S["FetchedLibraryDto"] => {
     diff: lineDiff(OLD, NEW),
     content_unchanged: false,
     carried_grants: carriedGrants(),
-    permissions: listed() ? helmPermissions(true) : permissions([], { inner: [probeInner] }),
+    permissions: anotherRepository()
+      ? fromAnother(helmPermissions(true))
+      : listed()
+        ? helmPermissions(true)
+        : permissions([], { inner: [probeInner] }),
+    ...fetchedRepository(),
   };
 };
 

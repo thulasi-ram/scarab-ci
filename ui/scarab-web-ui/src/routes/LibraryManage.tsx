@@ -170,11 +170,11 @@ function Installation(props: {
 }) {
   const l = () => props.lib;
   const trustOf = (grant: TrustGrant) =>
-    props.libs.trusted_sources.find((t) => trustCovers(t, l().source) && t.grant === grant);
+    props.libs.trusted_sources.find((t) => trustCovers(t, l()) && t.grant === grant);
   /** What the source holds that this version does not ask for. */
   const unasked = () =>
     props.libs.trusted_sources.filter(
-      (t) => trustCovers(t, l().source) && !l().permissions?.entries.some((e) => e.kind === t.grant),
+      (t) => trustCovers(t, l()) && !l().permissions?.entries.some((e) => e.kind === t.grant),
     );
   /** The grant's entry in the library's list, when it has one. */
   const listed = (grant: TrustGrant) =>
@@ -229,6 +229,8 @@ function Installation(props: {
           </dd>
           <dt>Source</dt>
           <dd class="m">{l().source}</dd>
+          <dt>Repository id</dt>
+          <dd>{l().repository_id ?? "Not recorded yet. The next fetch from the repository records it."}</dd>
           <dt>Installed</dt>
           <dd title={absTime(l().installed_at)}>
             by <span class="mono">{l().installed_by}</span> · {relTime(l().installed_at)}
@@ -516,7 +518,7 @@ function Installation(props: {
             confirmLabel="Allow"
             busyLabel="Allowing…"
             onConfirm={async () => {
-              await trustLibrarySource(props.org, trustKey(l().source), grant());
+              await trustLibrarySource(props.org, trustKey(l().source), grant(), l().repository_id);
               props.onDone(`${trustKey(l().source)} is allowed ${grantLabel(grant())}.`);
             }}
             onClose={() => setTrusting(null)}
@@ -618,7 +620,7 @@ function ChooseIdentityDialog(props: {
   const chosen = () => name().trim();
   const source = () => trustKey(props.library.source);
   const saving = useAction(async () => {
-    await chooseLibraryIdentity(props.org, source(), props.entry.name ?? "", chosen());
+    await chooseLibraryIdentity(props.org, source(), props.entry.name ?? "", chosen(), props.library.repository_id);
     props.onChosen(`${libraryId(props.library)} gets ${chosen()} for ${props.entry.name}.`);
     props.onClose();
   });

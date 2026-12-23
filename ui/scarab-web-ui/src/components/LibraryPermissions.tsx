@@ -142,6 +142,21 @@ export function PermissionsPanel(props: {
       <Show when={rows().length > 0} fallback={<p class="kv-note">No secret and no credential.</p>}>
         <PermissionTable rows={rows()} label="Permissions" control={props.control} />
       </Show>
+      <Show when={props.p.installed_from_another_repository.length > 0}>
+        <p class="kv-note">
+          <For each={props.p.installed_from_another_repository}>
+            {(name, i) => (
+              <>
+                {i() > 0 ? ", " : ""}
+                <span class="mono">lib:{name}</span>
+              </>
+            )}
+          </For>{" "}
+          {props.p.installed_from_another_repository.length === 1 ? "is" : "are"} installed from another repository that
+          had this name, and {props.p.installed_from_another_repository.length === 1 ? "loses" : "lose"} each grant and
+          cloud identity you give this one.
+        </p>
+      </Show>
       <Show when={props.p.also_installed_as.length > 0}>
         <p class="kv-note kv-lead">
           Also installed as{" "}

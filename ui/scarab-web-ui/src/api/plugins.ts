@@ -142,19 +142,19 @@ export async function unyankLibrary(org: string, hash: string): Promise<void> {
   if (!response.ok) throw new Error(errorText(error) || `could not lift the yank (${response.status})`);
 }
 
-/** Trust a library source with `grant` (`POST …/library-trust`): long-lived
- *  forge credentials by default, the build sandbox or the registry
- *  credential. The commit is
+/** Trust a library source with `grant` (`POST …/library-trust`), for the
+ *  repository `repositoryId`; without it, the installed version's. The commit is
  *  dropped: trust holds for every version from the source. Asks for a
  *  step-up. */
 export async function trustLibrarySource(
   org: string,
   source: string,
-  grant: TrustGrant = "forge_credentials",
+  grant: TrustGrant,
+  repositoryId?: number | null,
 ): Promise<TrustedSource> {
   const { data, error, response } = await api.POST("/v1/orgs/{org}/library-trust", {
     params: { path: { org } },
-    body: { source, grant },
+    body: { source, grant, repository_id: repositoryId ?? null },
   });
   if (error || !data) throw new Error(errorText(error) || `could not trust ${source} (${response.status})`);
   return data;
@@ -181,10 +181,11 @@ export async function chooseLibraryIdentity(
   source: string,
   request: string,
   identity: string,
+  repositoryId?: number | null,
 ): Promise<void> {
   const { error, response } = await api.PUT("/v1/orgs/{org}/library-cloud-identities", {
     params: { path: { org } },
-    body: { source, request, identity },
+    body: { source, request, identity, repository_id: repositoryId ?? null },
   });
   if (error || !response.ok) {
     throw new Error(errorText(error) || `could not choose the cloud identity (${response.status})`);

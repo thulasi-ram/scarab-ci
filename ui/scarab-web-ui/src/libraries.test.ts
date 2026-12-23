@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   diffLines,
   libraryChips,
+  repositoryLines,
   defaultLibraryName,
   isLibraryName,
   libraryId,
@@ -188,6 +189,30 @@ describe("the list and manage pages", () => {
     // Another source's grant does not count.
     const other = [{ source: "github.com/acme/libs//y.yaml", trusted_by: "a.kim", grant: "build_sandbox" }];
     expect(libraryChips({ source }, other).map((c) => c.label)).toEqual(["untrusted source"]);
+  });
+  it("finds a grant only for the repository it was given to", () => {
+    const source = "github.com/acme/libs//x.yaml";
+    const grant = { source, repository_id: 100, trusted_by: "a.kim", grant: "build_sandbox" };
+    const chips = (repository_id: number | null) => libraryChips({ source, repository_id }, [grant]).map((c) => c.label);
+    expect(chips(100)).toEqual(["build sandbox"]);
+    expect(chips(200)).toEqual(["untrusted source"]);
+    expect(chips(null)).toEqual(["untrusted source"]);
+  });
+  it("says which repository a version is from, and when it is another one", () => {
+    const read = {
+      repository: { id: 100, owner: "acme", created_at: "2024-03-01T10:22:41Z" },
+      repository_id: 100,
+      repository_recorded: false,
+      repository_changed: false,
+    };
+    expect(repositoryLines(read)).toEqual({ facts: "Repository id 100, owner acme, created 2024-03-01", notes: [] });
+    expect(repositoryLines({ ...read, repository_recorded: true }).facts).toMatch(/^Recorded repository id 100,/);
+    const changed = repositoryLines({ ...read, repository_changed: true });
+    expect(changed.notes.map((n) => n.warn)).toEqual([true]);
+    expect(repositoryLines({ ...read, repository_id: 90 }).notes[0]!.text).toContain("from repository id 90");
+    const unread = repositoryLines({ ...read, repository: null, repository_id: null, repository_unread: "HTTP 403" });
+    expect(unread.facts).toBe("The forge gave no repository id (HTTP 403).");
+    expect(unread.notes).toHaveLength(1);
   });
   it("lists every yank of a library on its page, the installed version's marked", () => {
     const y = (content_hash: string, name: string, yanked_at: number) => ({ content_hash, name, yanked_at });
