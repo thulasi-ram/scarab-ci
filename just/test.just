@@ -53,12 +53,10 @@ ui: _vitest
     {{awake}}npm --prefix ui/scarab-web-ui run test:e2e
 
 # Every live suite (test-strategy Phase 2) against the kind release in its e2e
-# mode: own database `scarab_e2e` and bucket `scarab-e2e`, plugins on, and a
-# cloudflared quick tunnel in front of the in-cluster Forgejo (network calls;
-# Forgejo is public while it runs, behind a random admin password and
-# sign-in-to-view).
+# mode: own database `scarab_e2e` and bucket `scarab-e2e`, plugins on, and TLS
+# in front of the in-cluster Forgejo, with a certificate of the stack's own.
 # Passes: the scarab-e2e crate, the Forgejo adapter against the real Forgejo,
-# Forgejo onboarding, the forge_token cases through the tunnel, the executor's
+# Forgejo onboarding, the forge_token cases over https, the executor's
 # and the plugin runtime's live cluster suites, the Argo CD plugin against a
 # fake Argo CD (deploy/kind/plugin-verify.sh), and crash_resume last (it
 # SIGKILLs the server from the kind node). See deploy/kind/e2e.sh.

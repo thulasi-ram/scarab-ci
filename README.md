@@ -238,9 +238,8 @@ every call, so the recipes never touch an ambient (e.g. production) context.
 tunnel. See `deploy/kind/README.md`.
 
 `just test e2e` runs every live suite against the same release, switched to its
-e2e mode: its own database and bucket, so dev data is not touched, and a
-cloudflared quick tunnel in front of the in-cluster Forgejo. `just stack up`
-switches it back. `just test` runs the workspace suite against a separate
+e2e mode: its own database and bucket, so dev data is not touched, and TLS in
+front of the in-cluster Forgejo. `just stack up` switches it back. `just test` runs the workspace suite against a separate
 compose Postgres and MinIO (`deploy/test-services/`), then the UI no-DOM
 suite. `just` with no arguments lists every recipe.
 
@@ -279,7 +278,7 @@ Pushes to `main` and `v*` tags ignore both.
 |---|---|
 | none | `ci` runs the workspace suite and the other jobs its path filters select; `image` builds the images whose inputs changed. No cluster job runs. |
 | `ci:skip` | Every job in `ci`, `e2e` and `image` skips without starting a runner. A `ci` or `image` run already in progress finishes. Removing it starts a run. |
-| `ci:full` | `ci` and `image` ignore the path filters and run every job, and `e2e` runs `just test e2e` (every live suite on a kind cluster; it makes network calls through a cloudflared quick tunnel). Adding it starts a run. |
+| `ci:full` | `ci` and `image` ignore the path filters and run every job, and `e2e` runs `just test e2e` (every live suite on a kind cluster). Adding it starts a run. |
 
 `ci:skip` wins when both are set. A PR with `ci:skip` never passes
 `just pr <n>`: remove the label, wait for the run, then run the gate.

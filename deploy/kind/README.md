@@ -18,7 +18,7 @@ just stack logs        # follow the server's log
 just stack logs depot  # follow the Depot's log
 just stack status      # the Depot's readiness and gauges
 just stack down        # delete the cluster and its data
-just stack down keep   # uninstall the release and both tunnels; keep the cluster, Postgres, MinIO and their data
+just stack down keep   # uninstall the release and dogfood's tunnel; keep the cluster, Postgres, MinIO and their data
 ```
 
 The API and the web UI answer on the host at `SCARAB_ADDR` from
@@ -96,7 +96,7 @@ bucket on those two servers:
 |---|---|---|---|---|
 | dev | `just stack up` | `scarab` | `scarab-logs` | dev-insecure |
 | dogfood | `just stack up dogfood` | `scarab_dogfood` | `scarab-dogfood` | GitHub login, GitHub App |
-| e2e | `just test e2e` | `scarab_e2e` | `scarab-e2e` | dev-insecure; Forgejo behind a quick tunnel while `just test e2e` runs |
+| e2e | `just test e2e` | `scarab_e2e` | `scarab-e2e` | dev-insecure; TLS in front of Forgejo |
 | chaos | `just test chaos` | `scarab_chaos` | `scarab-chaos` | dev-insecure; Postgres and MinIO through toxiproxy; 2 servers, 2 Depot replicas |
 
 Switching modes deletes the Depot's warm PVC. The warm tier caches blobs of
@@ -296,7 +296,7 @@ non-zero when any failed:
 | e2e | `crates/scarab-e2e`: happy path, cancel, rerun Takes |
 | forgejo-adapter | `scarab-forge-forgejo` `tests/live.rs` against the real Forgejo: pick-list pagination, hook signing, the push payload |
 | forgejo-onboarding | add connection → pick-list → bind → hook → real push → Run, through the server; one test at a time |
-| forgejo-tunnel | the forge_token cases, through the quick tunnel |
+| forgejo-https | the forge_token cases, over https |
 | cluster | the executor's and the plugin runtime's live cluster suites, in namespace `scarab-kube-tests` |
 | plugin-argocd | `plugin-verify.sh`: runs the published Argo CD plugin (github.com/scarab-ci/plugin-argocd) at the commit `plugins/argocd.env` pins, by digest. It starts a fake Argo CD (`plugins/fake-argocd.py`, in a stock python image) as a Pod and Service in the release namespace, installs the plugin through the API from the manifest in `acme/scarab-libs` on the in-cluster Forgejo (fetch, then install with the reviewed hash and the image by digest), binds its connection, then checks the isolation probe, the Pod's read of Argo CD through the broker with the bound credential, and that the kill switch makes the broker answer 403 and scales the workload to 0. It deletes the fake Argo CD when it ends. `scripts/pin_plugin_argocd.sh <commit>` moves the pin |
 | crash_resume | last, on its own: it kills the server every other case talks to |
@@ -401,8 +401,8 @@ What it does, in order:
    non-terminal (one the quiesce bound gave up on would otherwise resume
    beside the next session's workload; a scenario refuses to start while one
    is left). Then switches the release back to the mode that was active
-   before (dev or dogfood; from e2e it goes to dev, since restoring e2e opens
-   a new public Forgejo tunnel) and runs `just stack demo` there. When `up.sh chaos`
+   before (dev or dogfood; from e2e it goes to dev, as `just stack reload`
+   does) and runs `just stack demo` there. When `up.sh chaos`
    refused or the build failed, the release was never switched: nothing is
    deleted or switched, and the recipe only exits.
 
@@ -555,18 +555,16 @@ may only read, opens a pull request by a push to `refs/for/main`), and the priva
 read. Its hooks are stamped with `.state/forgejo-webhook-secret`, which the
 release gets as `secrets.forgejoWebhookSecret`.
 
-Under `just test e2e` (which sets `SCARAB_E2E_TUNNEL=1` for `up.sh e2e`), `up.sh`
-first re-renders Forgejo with sign-in required to view, then starts a
-cloudflared quick tunnel in front of it (`forgejo-tunnel.yaml`), reads the
-random `https://<name>.trycloudflare.com` URL from its log, and sets Forgejo's
-`ROOT_URL` to it. The forge_token cases need an https clone URL that the
-server Pod and the step Pods both reach, over TLS the clone image trusts; a
-quick tunnel needs no account. This makes network calls, and Forgejo is
-reachable from the internet while the tunnel runs. `just test e2e` deletes the
-tunnel when it exits, on success, failure or Ctrl-C, and the next run gets a
-new URL. Nothing else opens it: `up.sh e2e` without the flag runs without a
-tunnel, every `up.sh` run deletes one a run left, `just stack down keep` deletes it, and `just stack reload` after `just test e2e` goes to
-dev. In e2e mode the release's `publicUrl` is the server's Service, where
+In e2e mode, `up.sh` also puts TLS in front of Forgejo (`forgejo-tls.yaml`: an
+nginx that ends the TLS and passes the bytes on) and sets Forgejo's `ROOT_URL`
+to `https://scarab-forgejo-tls.scarab.svc.cluster.local`. The forge_token cases
+need an https clone URL that the server Pod and the step Pods both reach, over
+TLS the clone image trusts. `up.sh` makes a CA and a certificate once, in
+`.state/forgejo-tls`, and gives the CA to the server (`SSL_CERT_FILE`) and to
+every step Pod (`GIT_SSL_CAPATH`, through the placement baseline). Nothing of it
+is reachable from outside the cluster. The other modes delete it.
+
+In e2e mode the release's `publicUrl` is the server's Service, where
 Forgejo delivers hooks.
 
 ## Libraries and plugins

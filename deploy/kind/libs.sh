@@ -109,18 +109,20 @@ for c in json.load(sys.stdin):
       return 0
     fi
   fi
-  # An org takes connections to one Forgejo address only: the quick-tunnel
-  # connection an earlier `just test e2e` left would refuse this one.
+  # An org takes connections to one Forgejo address only: the https connection
+  # the forge_token case of an earlier `just test e2e` left would refuse this
+  # one. (Its address was a trycloudflare.com one before the stack had a
+  # certificate of its own.)
   if [ "$mode" = e2e ]; then
     for id in $(call GET /v1/connections | V_ORG="$org" python3 -I -c '
 import json, os, sys
 for c in json.load(sys.stdin):
     url = c.get("base_url", "").rstrip("/")
-    if c.get("org") == os.environ["V_ORG"] and url.startswith("https://") \
-       and url.endswith(".trycloudflare.com"):
+    if c.get("org") == os.environ["V_ORG"] and c.get("kind") == "forgejo" \
+       and url.startswith("https://"):
         print(c["id"])
 '); do
-      echo "    deleting quick-tunnel connection $id of $org left by an earlier run" >&2
+      echo "    deleting https connection $id of $org left by an earlier run" >&2
       call DELETE "/v1/connections/$id?unbind_repos=true" >/dev/null
     done
   fi

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `just test e2e [filter]`: every live suite against the kind release in its
-# e2e mode (own database `scarab_e2e`, bucket `scarab-e2e`, plugins on, a quick
-# tunnel in front of the in-cluster Forgejo). The test binaries run on the
+# e2e mode (own database `scarab_e2e`, bucket `scarab-e2e`, plugins on, TLS in
+# front of the in-cluster Forgejo). The test binaries run on the
 # host; test-env.sh gives them port-forwards and the address a Pod reaches the
 # host at.
 #
@@ -14,7 +14,7 @@
 #   3. the Forgejo adapter against the real Forgejo (scarab-forge-forgejo live)
 #   4. Forgejo onboarding through the server (one test at a time: each one
 #      reclaims the Forgejo connection first)
-#   5. the forge_token cases through the tunnel
+#   5. the forge_token cases, over https
 #   6. the executor's and the plugin runtime's live cluster suites, in
 #      namespace scarab-kube-tests (the test process stands in for the
 #      control plane, so it gets the Depot, its bucket and its token secret)
@@ -39,12 +39,7 @@
 #
 # All passes run; the exit code is non-zero when any failed. Zero
 # auto-retries: a red run is a real bug, not flake to mask. The release stays
-# in e2e mode afterwards (`just stack up` switches back); the tunnel is
-# deleted.
-#
-# The tunnel is a Cloudflare quick tunnel, and its address sometimes never
-# gets a DNS record. `SCARAB_E2E_TUNNEL=0 just test e2e` runs every pass but
-# the forge_token cases (5), and says at the end that it left them out.
+# in e2e mode afterwards (`just stack up` switches back).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,7 +52,6 @@ cd "$root"
 # shellcheck source=deploy/kind/test-env.sh
 . "$here/test-env.sh"
 tns="${SCARAB_TEST_KUBE_NS:-scarab-kube-tests}"
-# Set before up.sh runs, so a failed bring-up still deletes the public tunnel.
 # Cluster calls run in subshells: kc exits when the cluster is gone, and that
 # must not replace the exit code being reported.
 cleanup() {
@@ -71,12 +65,10 @@ cleanup() {
   # blocks the next mode switch. The grace is the server's own for a cancel; a
   # Pod with a workspace would otherwise get 600 s (chaos.sh, git-bug 12269e7).
   ( kc delete pods -n "$tns" -l scarab.io/run --grace-period=30 --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
-  echo "==> deleting the Forgejo quick tunnel"
-  ( kc delete deploy scarab-forgejo-tunnel -n "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
   exit "$code"
 }
 trap cleanup EXIT
-# Ctrl-C or a kill must still reach cleanup, which deletes the public tunnel.
+# Ctrl-C or a kill must still reach cleanup.
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -89,10 +81,7 @@ plugin_values="$here/.state/e2e-plugin-values.json"
 cat > "$plugin_values" <<EOF
 {"plugins": {"enabled": true, "trustedPublishers": ["ghcr.io/scarab-ci/plugin-mcp"]}}
 EOF
-# Only this recipe asks up.sh for the public Forgejo tunnel. CI never sets it
-# to 0: that leaves a pass out.
-tunnel="${SCARAB_E2E_TUNNEL:-1}"
-SCARAB_E2E_TUNNEL="$tunnel" SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
+SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
 scarab_addr
 # Before the port-forwards below, which a restart would break.
 fresh_depot_counts
@@ -223,7 +212,7 @@ export SCARAB_TEST_CLONE_SHA
 SCARAB_TEST_CLONE_TOKEN="${SCARAB_TEST_CLONE_TOKEN:-$(gh auth token 2>/dev/null || true)}"
 export SCARAB_TEST_CLONE_TOKEN
 
-echo "==> e2e against $base (Pods reach the host at $pod_host; Forgejo via 127.0.0.1:$forgejo_port and ${SCARAB_TEST_FORGEJO_HTTPS_URL:-no tunnel})"
+echo "==> e2e against $base (Pods reach the host at $pod_host; Forgejo via 127.0.0.1:$forgejo_port and $SCARAB_TEST_FORGEJO_HTTPS_URL)"
 rc=0
 pass() { # $1 name, rest: cargo nextest run args
   local name="$1"; shift
@@ -246,7 +235,7 @@ gate() { # $1 the test's name
     --run-ignored all -E "test(=$1)" || { rc=$?; echo "==> pass FAILED: depot-authz ($1)"; }
 }
 gate the_counters_before_the_suite
-pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(depot_authz) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_tunnel))'
+pass e2e -p scarab-e2e -E 'not (binary(crash_resume) | binary(depot_authz) | binary(file_inputs) | binary(forgejo_onboarding) | binary(forgejo_https))'
 # --test-threads 1: the cases are one person, who may hold one file slot on
 # the server at a time (the upload endpoint's per-person limit).
 pass file-inputs -p scarab-e2e --test file_inputs --test-threads 1
@@ -255,11 +244,7 @@ pass file-inputs -p scarab-e2e --test file_inputs --test-threads 1
 # concurrent commits ("incorrect old value provided").
 pass forgejo-adapter -p scarab-forge-forgejo --test live --test-threads 1
 pass forgejo-onboarding -p scarab-e2e --test forgejo_onboarding --run-ignored all --test-threads 1
-if [ "$tunnel" = 1 ]; then
-  pass forgejo-tunnel -p scarab-e2e --test forgejo_tunnel --run-ignored all --test-threads 1
-else
-  echo "==> pass: forgejo-tunnel NOT RUN (SCARAB_E2E_TUNNEL=$tunnel)"
-fi
+pass forgejo-https -p scarab-e2e --test forgejo_https --run-ignored all --test-threads 1
 pass cluster -p scarab-executor-k8s -p scarab-plugin-k8s --test cluster --run-ignored all
 case plugin-argocd in
   *"$filter"*)
@@ -271,5 +256,4 @@ esac
 gate no_read_fell_outside_its_token
 pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1
 gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted
-[ "$tunnel" = 1 ] || echo "==> NOT RUN: the forge_token cases (SCARAB_E2E_TUNNEL=$tunnel). This is not a full e2e run."
 exit "$rc"

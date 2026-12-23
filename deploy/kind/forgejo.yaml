@@ -6,9 +6,8 @@
 #
 # deploy/kind/up.sh renders this file: __ROOT_URL__ is the URL Forgejo builds
 # clone URLs and payload links from (the in-cluster Service URL, or in e2e mode
-# the quick tunnel's https URL), __SIGNIN_VIEW__ is true in e2e mode, where the
-# tunnel makes the instance reachable from the internet. deploy/kind/forgejo.sh
-# seeds it (admin user, token, repos).
+# the https one of forgejo-tls.yaml). deploy/kind/forgejo.sh seeds it (admin
+# user, token, repos).
 #
 # The server and step Pods reach it at http://scarab-forgejo.scarab.svc.cluster.local:3000;
 # the tests on the host through `kubectl port-forward`.
@@ -59,7 +58,6 @@ spec:
             - { name: FORGEJO__server__ROOT_URL, value: "__ROOT_URL__" }
             - { name: FORGEJO__server__DISABLE_SSH, value: "true" }
             - { name: FORGEJO__service__DISABLE_REGISTRATION, value: "true" }
-            - { name: FORGEJO__service__REQUIRE_SIGNIN_VIEW, value: "__SIGNIN_VIEW__" }
             - { name: FORGEJO__repository__DEFAULT_BRANCH, value: main }
             # Forgejo's webhook allow-list defaults to `external`, which
             # refuses private addresses. Scarab and the adapter test's capture

@@ -120,7 +120,7 @@ down what="all":
 # Rebuild the binary and roll the server and Depot Pods onto it, in the mode the
 # stack was last brought up in (dev or dogfood). After `just test e2e` or `just
 # test chaos` it goes to dev: those modes are entered only by their own recipes,
-# which open and close what they need (e2e's public Forgejo tunnel, chaos's
+# which set up what they need (e2e's TLS in front of Forgejo, chaos's
 # toxiproxy). No image is built for the server.
 [doc('Rebuild the server binary and roll the server and Depot Pods onto it')]
 reload:

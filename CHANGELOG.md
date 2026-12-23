@@ -46,6 +46,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Tests
 
+- **`just test e2e` needs no Cloudflare tunnel.** The stack's Forgejo has an https address inside the cluster, with a
+  certificate the recipe makes, so the run no longer waits for a public DNS name and Forgejo is no longer public.
 - **`just test chaos` and `just test e2e` clean up in 30 seconds.** A step Pod that was cancelled just after it
   started could stay for 10 minutes.
 
