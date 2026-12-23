@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798005045,"nonce":"f/fJoRFrsM+XmutHJgbcL49f5dU=","message":"Reopened by accident on 2026-12-23 by a mistyped command; closed again. Nothing about it changed: the last open item, BuildKit's process sandbox, shipped in v0.16.0 (dfa1b5f).","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798005045,"nonce":"g0ZSQTAXZWtU4hX8TJ3krmU6qb8=","status":2}]}
