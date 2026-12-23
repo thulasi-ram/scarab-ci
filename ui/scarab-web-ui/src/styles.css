@@ -4213,6 +4213,20 @@ a.lgtog { text-decoration: none; }
 /* Cloud identities: a long audience (a GCP provider path) is cut, whole in its title. */
 /* The library an identity is limited to: whole, broken where it must. */
 .ci-library { overflow-wrap: anywhere; }
+/* The cloud identity dialog: a note above its sections, short fields side by
+   side, and a plugin's settings one to a line, each beside its name. */
+.dlg-b > .ci-note { display: flex; gap: 8px; align-items: flex-start; margin: 16px 24px 0; padding: 7px 12px; }
+.ci-note svg { flex: none; margin-top: 3px; color: var(--warn); }
+.ci-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; }
+.f.ci-setting { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; column-gap: 12px; }
+.ci-setting .f-l { margin-bottom: 0; }
+.ci-setting .f-err { grid-column: 2; }
+.dlg-sec-b:has(> .ci-setting) { gap: 8px; }
+@media (max-width: 560px) {
+  .ci-pair { grid-template-columns: 1fr; }
+  .f.ci-setting { grid-template-columns: 1fr; row-gap: 5px; }
+  .ci-setting .f-err { grid-column: 1; }
+}
 .ci-serves { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* ---- the Environment page's form footer ---- */
