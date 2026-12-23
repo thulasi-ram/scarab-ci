@@ -20,6 +20,7 @@ use crate::step_up::GuardCtx;
 
 use crate::api::org_environments::duplicate::environment_secret_keys;
 use crate::api::org_environments::governance::project_or_typed;
+use crate::api::org_environments::maintainers::maintainer_handles;
 use crate::api::org_environments::release_claim;
 
 /// `DELETE /v1/orgs/{org}/environments/{env}?cascade=true`. Another
@@ -285,6 +286,11 @@ async fn delete_org_environment_holding(
     // Under the claim, which the chart's apply takes too: no secret goes
     // from an Environment that then stays.
     super::chart(&st).refuse_environment(&org, &env).await?;
+    // The maintainers go with it, so its event says who they were.
+    let maintainers = maintainer_handles(&st, &org, &env).await?;
+    if let (Some(guard), false) = (&guard, maintainers.is_empty()) {
+        guard.note_completed("maintainers", maintainers.into());
+    }
     let governance = st.environment_governance.as_deref();
     let holdings = environment_holdings(&st, governance, &org, &env).await?;
 

@@ -14,7 +14,11 @@
 // server enforces `Administer` on every request; the gating here only decides
 // what to show.
 //
-// Pure functions over `{ can_administer, admin_orgs, global_admin }`, so the
+// Someone who only maintains an environment of an org sees that org's
+// settings with one section, Environments, and there only the environments
+// they maintain.
+//
+// Pure functions over what `GET /v1/me` says of the caller, so the
 // no-DOM vitest tier covers the table, the gating, the org dropdown, the user
 // menu entries and the redirects.
 
@@ -33,6 +37,9 @@ export interface SettingsCaller {
   admin_orgs: string[];
   /** Holds a global `Administer` role: may create a new org (its first connection). */
   global_admin?: boolean;
+  /** The environments whose protection rules they may change without being an
+   *  admin of the org. */
+  maintained_environments?: readonly { org: string; environment: string }[];
 }
 
 export const ACCOUNT_SECTIONS: readonly SettingsSection[] = [
@@ -63,6 +70,9 @@ export const ORG_SECTIONS: readonly SettingsSection[] = [
 /** An org's home section: where `/orgs/<org>/settings` opens, and where
  *  switching org lands when no section is in view. */
 export const FIRST_ORG_SECTION = ORG_SECTIONS[0]!.id;
+
+/** The one section someone who only maintains environments can open. */
+const MAINTAINED_SECTION = "environments";
 
 /**
  * The New organization page: a new org's first forge connection, for global
@@ -131,6 +141,48 @@ export function activeSectionHref(pathname: string): string | null {
 export const administers = (who: SettingsCaller | undefined, org: string | undefined) =>
   !!who && !!org && who.can_administer && who.admin_orgs.includes(org);
 
+/** The names of `org`'s environments `who` maintains. */
+export const maintainedIn = (who: SettingsCaller | undefined, org: string): string[] =>
+  (who?.maintained_environments ?? []).filter((e) => e.org === org).map((e) => e.environment);
+
+/** May `who` change the protection rules of `org`'s `env` as its maintainer?
+ *  Presentation only; the server decides. */
+export const maintains = (who: SettingsCaller | undefined, org: string, env: string) =>
+  maintainedIn(who, org).includes(env);
+
+/** The orgs `who` maintains an environment of and does not administer, sorted. */
+export function maintainedOrgs(who: SettingsCaller): string[] {
+  const orgs = new Set((who.maintained_environments ?? []).map((e) => e.org));
+  return [...orgs].filter((org) => !administers(who, org)).sort();
+}
+
+/** What a page may change of one environment: everything, its protection
+ *  rules, or nothing (the Helm chart owns it, or it is not theirs). */
+export type EnvironmentAccess = "all" | "rules" | "none";
+
+export function environmentAccess(
+  who: SettingsCaller | undefined,
+  org: string,
+  env: string,
+  ownedByChart: boolean,
+): EnvironmentAccess {
+  if (ownedByChart) return "none";
+  if (administers(who, org)) return "all";
+  return maintains(who, org, env) ? "rules" : "none";
+}
+
+/** May `who` open `section` of `org`'s settings, or the page of its `env`? */
+export function opensOrgSection(
+  who: SettingsCaller | undefined,
+  org: string,
+  section: string | undefined,
+  env?: string,
+): boolean {
+  if (administers(who, org)) return true;
+  if (section !== MAINTAINED_SECTION) return false;
+  return env === undefined ? maintainedIn(who, org).length > 0 : maintains(who, org, env);
+}
+
 export interface NavItem {
   id: string;
   label: string;
@@ -140,9 +192,9 @@ export interface NavItem {
 /** One entry of the org dropdown. */
 export interface OrgChoice {
   org: string;
-  /** False only for the org in the URL when the caller does not administer
-   *  it: the dropdown shows it, but it cannot be picked. */
-  administered: boolean;
+  /** False only for the org in the URL when none of its settings are the
+   *  caller's to open: the dropdown shows it, but it cannot be picked. */
+  pickable: boolean;
 }
 
 /** The sidebar of one settings page: one group, never the others. */
@@ -187,32 +239,38 @@ export function administeredOrgs(who: SettingsCaller): string[] {
   return who.can_administer ? [...who.admin_orgs].sort() : [];
 }
 
+/** The orgs whose settings `who` can open: those they administer, then those
+ *  they maintain an environment of. */
+const settingsOrgs = (who: SettingsCaller): string[] => [...administeredOrgs(who), ...maintainedOrgs(who)];
+
 /**
  * The orgs of the org dropdown at the top of an org page's sidebar: every org
- * `who` administers, shown even when there is only one so the control is
+ * whose settings `who` can open, shown even when there is only one so the control is
  * always in the same place. When the org in the URL (`current`; undefined on
- * the New organization page) is not one of them, it is listed too, marked not
- * administered, so the dropdown still names the page's org. Empty for a
- * caller who administers no org and is not a global admin: no dropdown.
+ * the New organization page) is not one of them, it is listed too, not
+ * pickable, so the dropdown still names the page's org. Empty for a caller
+ * who can open no org's settings and is not a global admin: no dropdown.
  */
 export function orgChoices(who: SettingsCaller, current: string | undefined): OrgChoice[] {
-  const orgs = administeredOrgs(who);
+  const orgs = settingsOrgs(who);
   if (orgs.length === 0 && !who.global_admin) return [];
-  const out: OrgChoice[] = orgs.map((org) => ({ org, administered: true }));
-  if (current !== undefined && !orgs.includes(current)) out.unshift({ org: current, administered: false });
+  const out: OrgChoice[] = orgs.map((org) => ({ org, pickable: true }));
+  if (current !== undefined && !orgs.includes(current)) out.unshift({ org: current, pickable: false });
   return out;
 }
 
 /** Where picking `target` in the org dropdown goes: the same section in that
- *  org, or its first section when no known section is in view. */
-export function orgSwitchHref(target: string, section: string | undefined): string {
-  return resolveSection("org", section) ? orgHref(target, section!) : groupHome("org", target);
+ *  org, or its home when no known section is in view or `who` cannot open
+ *  that one there. */
+export function orgSwitchHref(target: string, section: string | undefined, who?: SettingsCaller): string {
+  if (who && !opensOrgSection(who, target, section)) return groupHome("org", target, who);
+  return resolveSection("org", section) ? orgHref(target, section!) : groupHome("org", target, who);
 }
 
 /** Where picking `value` in the org dropdown goes: New organization… opens
  *  its page, an org goes where `orgSwitchHref` says. */
-export function orgPickHref(value: string, section: string | undefined): string {
-  return value === NEW_ORG_CHOICE ? NEW_ORG_HREF : orgSwitchHref(value, section);
+export function orgPickHref(value: string, section: string | undefined, who?: SettingsCaller): string {
+  return value === NEW_ORG_CHOICE ? NEW_ORG_HREF : orgSwitchHref(value, section, who);
 }
 
 /**
@@ -221,7 +279,8 @@ export function orgPickHref(value: string, section: string | undefined): string 
  * sections only. Account settings and an org's settings are separate pages;
  * the user menu links each one (`settingsMenu`).
  *
- * An org page lists its sections only to an admin of that org. The New
+ * An org page lists its sections only to an admin of that org, and
+ * Environments alone to someone who maintains one of its environments. The New
  * organization page lists none: the org has none until it exists.
  */
 export function navGroup(who: SettingsCaller, kind: SettingsGroupKind, org?: string): NavGroup {
@@ -234,9 +293,13 @@ export function navGroup(who: SettingsCaller, kind: SettingsGroupKind, org?: str
       orgs: orgChoices(who, org),
       newOrg: !!who.global_admin,
       items:
-        org !== undefined && administers(who, org)
-          ? ORG_SECTIONS.map((s) => ({ id: s.id, label: s.label, href: orgHref(org, s.id) }))
-          : [],
+        org === undefined
+          ? []
+          : ORG_SECTIONS.filter((s) => opensOrgSection(who, org, s.id)).map((s) => ({
+              id: s.id,
+              label: s.label,
+              href: orgHref(org, s.id),
+            })),
     };
   }
   return {
@@ -271,9 +334,9 @@ export interface MenuEntry {
 /**
  * The settings entries of the user menu, one per settings page `who` can
  * use. Organization settings opens the org of the page in view when the
- * caller administers it (`pathname`, see `contextOrg`), else their first
- * administered org; for a global admin who administers none, the New
- * organization page; it is left out for anyone else who administers none.
+ * caller can open its settings (`pathname`, see `contextOrg`), else the first
+ * they can; for a global admin with none, the New organization page; it is
+ * left out for anyone else.
  */
 export function settingsMenu(who: SettingsCaller, pathname: string): MenuEntry[] {
   const out: MenuEntry[] = [
@@ -284,33 +347,40 @@ export function settingsMenu(who: SettingsCaller, pathname: string): MenuEntry[]
       href: groupHome("account"),
     },
   ];
-  const orgs = administeredOrgs(who);
+  const orgs = settingsOrgs(who);
   const here = contextOrg(pathname);
   const org = here !== undefined && orgs.includes(here) ? here : orgs[0];
   if (org !== undefined) {
-    out.push({ kind: "org", label: GROUP_HEADINGS.org, sub: org, href: groupHome("org", org) });
+    out.push({ kind: "org", label: GROUP_HEADINGS.org, sub: org, href: groupHome("org", org, who) });
   } else if (who.global_admin) {
     out.push({ kind: "org", label: GROUP_HEADINGS.org, sub: "new organization", href: NEW_ORG_HREF });
   }
   return out;
 }
 
-/** Where a group's URL with no section opens: its first section
- *  (`/orgs/<org>/settings`). */
-export function groupHome(kind: SettingsGroupKind, org?: string): string {
-  if (kind === "org" && org !== undefined) return orgHref(org, FIRST_ORG_SECTION);
+/** Where a group's URL with no section opens (`/orgs/<org>/settings`): its
+ *  first section, or Environments for `who` maintains some there and does
+ *  not administer the org. */
+export function groupHome(kind: SettingsGroupKind, org?: string, who?: SettingsCaller): string {
+  if (kind === "org" && org !== undefined) {
+    const only = !administers(who, org) && maintainedIn(who, org).length > 0;
+    return orgHref(org, only ? MAINTAINED_SECTION : FIRST_ORG_SECTION);
+  }
   return accountHref(ACCOUNT_SECTIONS[0]!.id);
 }
 
 /**
  * Where `/settings` lands: the first org's first section; for a global admin
  * with no org yet, the New organization page (an org comes to exist with its
- * first connection); else your profile.
+ * first connection); for a maintainer, the environments of the first org they
+ * maintain one in; else your profile.
  */
 export function settingsHome(who: SettingsCaller): string {
   const org = who.can_administer ? who.admin_orgs[0] : undefined;
   if (org) return groupHome("org", org);
   if (who.global_admin) return NEW_ORG_HREF;
+  const maintained = maintainedOrgs(who)[0];
+  if (maintained) return groupHome("org", maintained, who);
   return groupHome("account");
 }
 
@@ -375,8 +445,9 @@ export function paletteEntries(who: SettingsCaller, waiting = 0): PaletteEntry[]
     sub: s.sub,
     href: accountHref(s.id),
   }));
-  for (const org of who.admin_orgs.filter((o) => administers(who, o))) {
-    for (const s of ORG_SECTIONS) {
+  const orgs = who.admin_orgs.filter((o) => administers(who, o));
+  for (const org of [...orgs, ...maintainedOrgs(who)]) {
+    for (const s of ORG_SECTIONS.filter((s) => opensOrgSection(who, org, s.id))) {
       out.push({ label: `${s.label} · ${org}`, sub: s.sub, href: orgHref(org, s.id) });
     }
   }

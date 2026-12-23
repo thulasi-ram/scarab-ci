@@ -327,7 +327,9 @@ async fn two_owners_revoked_at_once_leave_one() {
                         subject: by.into(),
                         global,
                         ceiling: None,
+                        caller: "test".into(),
                     },
+                    at: 1,
                 };
                 tokio::spawn(async move { db.change_role(&change).await.unwrap() })
             })
@@ -392,7 +394,9 @@ async fn an_owner_nobody_can_sign_in_as_is_not_another_owner() {
             subject: "amy".into(),
             global: None,
             ceiling: None,
+            caller: "test".into(),
         },
+        at: 1,
     };
     assert_eq!(
         db.change_role(&amy_leaves).await.unwrap(),

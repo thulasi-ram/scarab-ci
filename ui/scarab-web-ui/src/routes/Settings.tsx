@@ -5,7 +5,8 @@
 // app: the top bar stays the only app-wide navigation. Two separate pages,
 // each listing only its own sections: Account settings (`/settings/<section>`,
 // everyone's) and Organization settings (`/orgs/<org>/settings/<section>`,
-// admins of that org, with an org dropdown at the top of the sidebar). The
+// admins of that org, with an org dropdown at the top of the sidebar; its
+// Environments also for someone who maintains one). The
 // user menu links each one. The org dropdown's last entry, for global admins,
 // is New organization… (`/orgs/_new`): a new org's first forge connection, in
 // the same frame, and the connections that serve no org yet, which the entry
@@ -22,7 +23,6 @@ import { A, Navigate, useLocation, useNavigate, useParams, useSearchParams } fro
 import { me } from "../session";
 import {
   activeSectionHref,
-  administers,
   legacyRedirect,
   navGroup,
   decodeParam,
@@ -30,6 +30,7 @@ import {
   NEW_ORG_CHOICE,
   NEW_ORG_LABEL,
   newOrgEntryLabel,
+  opensOrgSection,
   orgPickHref,
   resolveSection,
   settingsHome,
@@ -125,8 +126,19 @@ export function LegacySettings() {
 function SettingsShell(props: { kind: SettingsGroupKind; org?: string; section?: string }) {
   const section = () => resolveSection(props.kind, props.section);
   return (
-    // `/orgs/<org>/settings` alone opens the org's first section.
-    <Show when={props.section} fallback={<Navigate href={groupHome(props.kind, props.org)} />}>
+    // `/orgs/<org>/settings` alone opens the org's first section, or the one
+    // the caller can open: known once `/v1/me` has answered.
+    <Show
+      when={props.section}
+      fallback={
+        <Show
+          when={props.kind === "account" || me.error || me()}
+          fallback={<p class="empty page">loading…</p>}
+        >
+          <Navigate href={groupHome(props.kind, props.org, me.error ? undefined : me())} />
+        </Show>
+      }
+    >
       <SettingsFrame kind={props.kind} org={props.org} section={props.section}>
         <Show when={section()} fallback={<NotFound />}>
           {(s) => <SectionPage kind={props.kind} org={props.org} section={s()} />}
@@ -143,7 +155,7 @@ function SettingsShell(props: { kind: SettingsGroupKind; org?: string; section?:
  * stays in view and marks the section the page belongs to.
  *
  * On an org page the main column shows `children` only to an admin of that
- * org, and on the New organization page (`kind` org, no `org`) only to a
+ * org, or in Environments to someone who maintains `env`, and on the New organization page (`kind` org, no `org`) only to a
  * global admin; everyone else sees why not.
  */
 export function SettingsFrame(props: {
@@ -152,6 +164,8 @@ export function SettingsFrame(props: {
   org?: string;
   /** The section id, so switching orgs lands on the same section. */
   section?: string;
+  /** The environment the page is about. */
+  env?: string;
   children: JSX.Element;
 }) {
   const nav = useNavigate();
@@ -206,7 +220,7 @@ export function SettingsFrame(props: {
                 <Match when={props.kind === "org" && props.org === undefined && !me()?.global_admin}>
                   <NotGlobalAdmin />
                 </Match>
-                <Match when={props.kind === "org" && props.org !== undefined && !administers(me(), props.org)}>
+                <Match when={props.kind === "org" && props.org !== undefined && !opensOrgSection(me(), props.org, props.section, props.env)}>
                   <NotYours org={props.org!} />
                 </Match>
               </Switch>
@@ -277,7 +291,7 @@ export function SettingsCrumbs(props: { trail: Crumb[]; sub: JSX.Element }) {
 function OrgPick(props: { org?: string; orgs: OrgChoice[]; newOrg: boolean; section?: string }) {
   const nav = useNavigate();
   const options = (): SelectOption[] => [
-    ...props.orgs.map((c) => ({ value: c.org, label: c.org, disabled: !c.administered })),
+    ...props.orgs.map((c) => ({ value: c.org, label: c.org, disabled: !c.pickable })),
     ...(props.newOrg
       ? [
           {
@@ -296,7 +310,7 @@ function OrgPick(props: { org?: string; orgs: OrgChoice[]; newOrg: boolean; sect
         mono
         aria-label="Organization"
         value={props.org ?? NEW_ORG_CHOICE}
-        onChange={(v) => nav(orgPickHref(v, props.section))}
+        onChange={(v) => nav(orgPickHref(v, props.section, me()))}
         options={options()}
         searchPlaceholder="Search organizations…"
       />

@@ -972,7 +972,9 @@ async fn seed_native<S: scarab_identity::RbacStore + ?Sized>(
             subject: "the test".to_string(),
             global: Some(scarab_identity::Role::Owner),
             ceiling: None,
+            caller: "test".to_string(),
         },
+        at: 0,
     };
     match store.change_role(&change).await? {
         scarab_identity::RoleChangeOutcome::Changed => Ok(()),

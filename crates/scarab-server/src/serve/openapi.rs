@@ -9,7 +9,7 @@ use crate::api::auth::identities::{
     LinkIdentityResponse,
 };
 use crate::api::auth::login::AuthProviderDto;
-use crate::api::auth::me::MeResponse;
+use crate::api::auth::me::{MaintainedEnvironmentDto, MeResponse};
 use crate::api::auth::members::{MemberVia, OrgMemberDto};
 use crate::api::auth::rbac::{MemberDto, PrincipalDto, PrincipalIdentityDto};
 use crate::api::auth::tokens::{
@@ -502,6 +502,9 @@ impl utoipa::Modify for StepUpResponses {
         org_environments::delete::list_orphaned_secrets,
         org_environments::duplicate::duplicate_org_environment,
         org_environments::chart_approvers::confirm_environment_approver,
+        org_environments::maintainers::list_environment_maintainers,
+        org_environments::maintainers::grant_environment_maintainer,
+        org_environments::maintainers::revoke_environment_maintainer,
         org_environments::governance::get_environment_eligibility,
         org_environments::governance::put_environment_eligibility,
         org_environments::governance::get_environment_protection,
@@ -810,6 +813,7 @@ impl utoipa::Modify for StepUpResponses {
         CapabilityRequirementDto,
         GrantedPermissionDto,
         MeResponse,
+        MaintainedEnvironmentDto,
         AboutDto,
         AuthProviderDto,
         LinkIdentityRequest,
@@ -833,6 +837,8 @@ impl utoipa::Modify for StepUpResponses {
         TokenSort,
         org_environments::OrgEnvironmentDto,
         org_environments::ConfirmApproverRequest,
+        org_environments::EnvironmentMaintainerDto,
+        org_environments::GrantEnvironmentMaintainerRequest,
         crate::api::org_environments::chart_items::ManagedByChartDto,
         crate::api::org_environments::chart_items::WaitingApproverDto,
         crate::api::org_environments::chart_items::WaitingApproverWhy,

@@ -24,6 +24,7 @@
 //!   same: its count is one of people, whom the group may supply;
 //! - removes them from the org's groups, also as a group's last member: a
 //!   group with no members is met by nobody, so its gates hold;
+//! - ends their grants as a maintainer of the org's Environments;
 //! - revokes their live API tokens scoped to the org or one of its
 //!   Projects.
 //!
@@ -118,7 +119,8 @@ impl LeftOrg {
 
     /// `principal` left `org`, as `provider`'s forge said through
     /// `found_by`: delete their imported bindings in it, remove them from its
-    /// Environments' approver lists and revoke their API tokens scoped to it.
+    /// Environments' approver lists and its groups, end what they maintain
+    /// there and revoke their API tokens scoped to it.
     /// `false` when any part failed (each failure is logged): the caller
     /// keeps the membership row, so a later answer tries again.
     pub async fn left(
@@ -136,7 +138,7 @@ impl LeftOrg {
             found_by,
             now_ms,
         };
-        tracing::warn!(org, principal, provider, found_by = found_by.as_str(), "the forge says a person left the org; removing their imported roles, approver entries and API tokens there");
+        tracing::warn!(org, principal, provider, found_by = found_by.as_str(), "the forge says a person left the org; removing their imported roles, approver entries, group memberships, maintained Environments and API tokens there");
         // A person stored by handle (before Principal ids) is the same one.
         let names = match self.db.principal(principal).await {
             Ok(Some(p)) => vec![p.id, p.handle],
@@ -149,8 +151,9 @@ impl LeftOrg {
         let bindings = self.bindings(&who, &names).await;
         let approvers = self.approvers(&who).await;
         let groups = self.groups(&who).await;
+        let maintains = self.maintains(&who).await;
         let tokens = self.tokens(&who).await;
-        bindings && approvers && groups && tokens
+        bindings && approvers && groups && maintains && tokens
     }
 
     async fn bindings(&self, who: &Leaver<'_>, names: &[String]) -> bool {
@@ -195,6 +198,27 @@ impl LeftOrg {
             Ok(_) => true,
             Err(e) => {
                 tracing::warn!(org = who.org, principal = who.principal, error = %e, "left org: could not remove the person from the org's groups with their events");
+                false
+            }
+        }
+    }
+
+    async fn maintains(&self, who: &Leaver<'_>) -> bool {
+        let event = |environment: &str| {
+            who.event(
+                kind::LEFT_ORG_ENVIRONMENT_MAINTAINER_REMOVED,
+                environment.to_string(),
+                serde_json::json!({}),
+            )
+        };
+        match self
+            .db
+            .leave_org_maintainers_recorded(who.org, who.principal, &event)
+            .await
+        {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(org = who.org, principal = who.principal, error = %e, "left org: could not end what the person maintains with its events");
                 false
             }
         }

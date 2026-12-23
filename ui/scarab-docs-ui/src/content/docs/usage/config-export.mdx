@@ -21,6 +21,7 @@ complete: true
 not_read: []
 not_exported:
   - members, roles and API tokens
+  - environment maintainers
   # ...
 environments:
   - name: prod
@@ -76,8 +77,8 @@ The file has no times and no names of the people who made a change, and every li
 exports of the same settings are the same bytes.
 
 `not_exported` lists what an org has and this command never reads: members, roles and API tokens;
-passkeys and step-up settings; forge connections, GitHub Apps and the list of repositories; secrets
-that only a repository sets; and the server's own settings, which are in your Helm values.
+Environment maintainers; passkeys and step-up settings; forge connections, GitHub Apps and the list of
+repositories; secrets that only a repository sets; and the server's own settings, which are in your Helm values.
 
 ## When something is missing
 

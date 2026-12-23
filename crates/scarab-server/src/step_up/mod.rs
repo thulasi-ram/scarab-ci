@@ -653,6 +653,7 @@ pub(crate) enum Ticket {
 }
 
 /// The request as the guard prepared it for a step-up decision.
+#[derive(Clone)]
 pub(crate) struct Prepared {
     pub(crate) svc: Arc<StepUpService>,
     pub(crate) caller: Caller,
@@ -797,7 +798,34 @@ impl GuardCtx {
         if !loosenings.is_empty() {
             summary.changes = loosenings;
         }
-        let confirmation = authorise(self.op, p, &summary).await?;
+        let confirmation = authorise(self.op, p, &summary, self.op.mode()).await?;
+        *self.ticket.lock().unwrap() = Ticket::Authorised(confirmation);
+        Ok(())
+    }
+
+    /// Demand a confirmation of exactly this request, used once, whatever
+    /// the operation's own mode: a live window does not satisfy it, and it
+    /// opens none. `changes` are what the human confirms, and the
+    /// confirmation is bound to them too: the same request after someone
+    /// else's write may change other things, and asks again. For a caller whose
+    /// authority rests on each change being confirmed, so it is refused
+    /// where step-up is off.
+    pub(crate) async fn require_for_this_change(
+        &self,
+        changes: Vec<String>,
+    ) -> Result<(), ApiError> {
+        let Some(p) = &self.prepared else {
+            return Err(ApiError::Forbidden);
+        };
+        let mut summary = p.summary.clone();
+        summary.target = self.target(&summary.target);
+        summary.changes = changes.iter().map(|c| ops::escape_invisible(c)).collect();
+        let shown = summary.changes.join("\n");
+        let bound = Prepared {
+            digest: p.svc.digest(&[&p.digest[..], shown.as_bytes()].concat()),
+            ..Prepared::clone(p)
+        };
+        let confirmation = authorise(self.op, &bound, &summary, Mode::AlwaysAsk).await?;
         *self.ticket.lock().unwrap() = Ticket::Authorised(confirmation);
         Ok(())
     }
@@ -818,7 +846,7 @@ impl GuardCtx {
         summary
             .changes
             .splice(at..at, notes.iter().map(|n| ops::escape_invisible(n)));
-        let confirmation = authorise(self.op, p, &summary).await?;
+        let confirmation = authorise(self.op, p, &summary, self.op.mode()).await?;
         *self.ticket.lock().unwrap() = Ticket::Authorised(confirmation);
         Ok(())
     }
@@ -836,8 +864,9 @@ pub(crate) async fn authorise(
     op: &'static Op,
     p: &Prepared,
     summary: &OpSummary,
+    mode: Mode,
 ) -> Result<Option<String>, ApiError> {
-    let confirmation = require(op, p, summary).await?;
+    let confirmation = require(op, p, summary, mode).await?;
     let now = p.clock.now().await.0;
     let mut ev = p.event(kind::OP_AUTHORISED, op, &summary.target, now);
     ev.confirmation_id = confirmation.clone();
@@ -852,17 +881,17 @@ pub(crate) async fn authorise(
 }
 
 /// The one step-up decision (ADR-0073 §3–§6), for the guard and the
-/// conditional handlers alike. `Ok(confirmation id)` when satisfied; a
-/// refusal is `403 step_up_required` and is recorded (`step_up.refused`,
-/// best-effort).
+/// conditional handlers alike, in `mode`. `Ok(confirmation id)` when
+/// satisfied; a refusal is `403 step_up_required` and is recorded
+/// (`step_up.refused`, best-effort).
 pub(crate) async fn require(
     op: &'static Op,
     p: &Prepared,
     summary: &OpSummary,
+    mode: Mode,
 ) -> Result<Option<String>, ApiError> {
     let svc = &p.svc;
     let caller = &p.caller;
-    let mode = op.class.mode().unwrap_or(Mode::Window);
     let now = p.clock.now().await.0;
     let refusal = |message: &str, mode_str: &'static str| StepUpRefusal {
         code: "step_up_required",

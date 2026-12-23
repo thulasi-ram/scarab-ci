@@ -823,6 +823,33 @@ pub static ENVIRONMENT_APPROVER_CONFIRM: Op = op(
     &["path:org", "path:env", "body:/name"],
 );
 
+pub static ENVIRONMENT_MAINTAINER_GRANT: Op = op(
+    "environment.maintainer.grant",
+    "Make a person a maintainer of an Environment",
+    // Conditional only so the handler can name the person in the
+    // confirmation: the request may have their id.
+    Class::Conditional {
+        mode: W,
+        rule: "always, once the request is checked",
+    },
+    "ADR-0103: the person may change the Environment's protection rules",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:env", "body:/person"],
+);
+
+pub static ENVIRONMENT_MAINTAINER_REVOKE: Op = op(
+    "environment.maintainer.revoke",
+    "Remove a maintainer of an Environment",
+    Class::Exempt("takes access away"),
+    "ADR-0103",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:env", "path:principal"],
+);
+
 pub static ENVIRONMENT_DUPLICATE: Op = op(
     "environment.duplicate",
     "Duplicate an Environment",
@@ -1365,9 +1392,13 @@ pub static PROTECTION_PUT: Op = op(
     "Change an Environment's protection rules",
     Class::Conditional {
         mode: W,
-        rule: "E1: loosens the protection rules",
+        rule: "E1: loosens the protection rules; for a maintainer of the Environment, any \
+               change, each confirmed on its own (as always-ask)",
     },
-    "§3 protection rules",
+    "§3 protection rules; ADR-0103",
+    // A maintainer below this role passes the handler's check. It must stay
+    // conditional: the guard does not ask a crown jewel's caller below the
+    // role, trusting the handler to refuse them.
     ADMIN,
     OrgOf::Path("org"),
     &[],
@@ -1802,7 +1833,7 @@ pub static LIBRARY_IDENTITY_CLEAR: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 138] = [
+pub static ALL: [&Op; 140] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1868,6 +1899,8 @@ pub static ALL: [&Op; 138] = [
     &DIAGNOSIS_MOVE_CHECK,
     &ENVIRONMENT_DELETE,
     &ENVIRONMENT_APPROVER_CONFIRM,
+    &ENVIRONMENT_MAINTAINER_GRANT,
+    &ENVIRONMENT_MAINTAINER_REVOKE,
     &ENVIRONMENT_DUPLICATE,
     &OVERLAY_DELETE,
     &PLUGIN_ENABLE,

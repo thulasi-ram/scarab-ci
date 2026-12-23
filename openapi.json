@@ -3563,6 +3563,200 @@
         ]
       }
     },
+    "/v1/orgs/{org}/environments/{env}/maintainers": {
+      "get": {
+        "tags": [
+          "Environments"
+        ],
+        "summary": "Who may change an Environment's protection rules",
+        "operationId": "list_environment_maintainers",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "environment name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EnvironmentMaintainerDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such Environment, or not configured"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Environments"
+        ],
+        "summary": "Make a person a maintainer of an Environment (step-up)",
+        "operationId": "grant_environment_maintainer",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "environment name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantEnvironmentMaintainerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentMaintainerDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a group, or someone who is not a Scarab user"
+          },
+          "403": {
+            "description": "not an org admin, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such Environment, or not configured"
+          },
+          "409": {
+            "description": "the person has no role on the org itself, or the Helm chart owns the Environment"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/environments/{env}/maintainers/{principal}": {
+      "delete": {
+        "tags": [
+          "Environments"
+        ],
+        "summary": "Remove a maintainer of an Environment",
+        "operationId": "revoke_environment_maintainer",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "environment name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "principal",
+            "in": "path",
+            "description": "the person's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "removed"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "the person does not maintain it, or not configured"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/environments/{env}/projects": {
       "get": {
         "tags": [
@@ -4232,7 +4426,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "replace only if the Environment's `ETag` is this one",
+            "description": "replace only if the Environment's `ETag` is this one; a maintainer must send it",
             "required": false,
             "schema": {
               "type": [
@@ -4275,7 +4469,7 @@
             "description": "an approver who is neither a Scarab user nor a group of the org, an empty entry, or a malformed precondition"
           },
           "403": {
-            "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "description": "neither an org admin nor a maintainer of the Environment, or `step_up_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4293,8 +4487,14 @@
           "412": {
             "description": "`If-Match` did not hold: the Environment changed since it was read; reload"
           },
+          "428": {
+            "description": "a maintainer sent no `If-Match` with the `ETag` they read"
+          },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "503": {
+            "description": "a group a maintainer adds could not be read; try again"
           }
         },
         "security": [
@@ -16997,6 +17197,29 @@
         },
         "additionalProperties": false
       },
+      "EnvironmentMaintainerDto": {
+        "type": "object",
+        "description": "A person who may change an Environment's protection rules.",
+        "required": [
+          "person",
+          "granted_by",
+          "granted_at"
+        ],
+        "properties": {
+          "granted_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "granted_by": {
+            "type": "string",
+            "description": "The handle of the admin who made them a maintainer."
+          },
+          "person": {
+            "$ref": "#/components/schemas/PersonDto"
+          }
+        }
+      },
       "EnvironmentProjectDto": {
         "type": "object",
         "description": "One Project's standing in one Environment, for the Environment's admin.",
@@ -18385,6 +18608,20 @@
           }
         }
       },
+      "GrantEnvironmentMaintainerRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/environments/{env}/maintainers` body.",
+        "required": [
+          "person"
+        ],
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The person's handle or id. They need a role on the org itself; one in\na project alone is not enough."
+          }
+        },
+        "additionalProperties": false
+      },
       "GrantedPermissionDto": {
         "type": "object",
         "description": "A permission the forge reports as granted.",
@@ -19379,6 +19616,22 @@
         },
         "additionalProperties": false
       },
+      "MaintainedEnvironmentDto": {
+        "type": "object",
+        "description": "An Environment the caller maintains.",
+        "required": [
+          "org",
+          "environment"
+        ],
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          }
+        }
+      },
       "ManagedByChartDto": {
         "type": "object",
         "description": "Set on an item the Helm chart owns: nobody changes it here.",
@@ -19598,6 +19851,7 @@
           "can_administer",
           "admin_orgs",
           "global_admin",
+          "maintained_environments",
           "token_mint_orgs",
           "identities"
         ],
@@ -19638,6 +19892,13 @@
               "$ref": "#/components/schemas/PrincipalIdentityDto"
             },
             "description": "The provider accounts this Principal can sign in with.\nEmpty when no identity store is wired (dev)."
+          },
+          "maintained_environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MaintainedEnvironmentDto"
+            },
+            "description": "The Environments whose protection rules this principal may change\nwithout being an org admin, sorted. Always empty for an API token and\nfor a CLI session: a maintainer acts from a browser."
           },
           "roles": {
             "type": "array",
@@ -24793,7 +25054,7 @@
           },
           "caller": {
             "type": "string",
-            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`operator:break-glass`, `operator:grant`,\n`server:forge_membership` (the forge said the person left the org) or\n`server:chart` (the Helm chart's values, at a server's start)."
+            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`operator:break-glass`, `operator:grant`,\n`server:forge_membership` (the forge said the person left the org),\n`server:identity_link` (two accounts became one) or `server:chart` (the\nHelm chart's values, at a server's start)."
           },
           "confirmation_id": {
             "type": [
@@ -24810,7 +25071,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,\n`member_group.created|renamed|deleted|member_removed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`."
+            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,\n`member_group.created|renamed|deleted|member_removed`,\n`environment_maintainer.granted|moved|revoked|rules_changed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`."
           },
           "op": {
             "type": [

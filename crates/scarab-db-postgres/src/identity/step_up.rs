@@ -106,64 +106,6 @@ impl PostgresDb {
             })
             .collect())
     }
-
-    /// The operator grant's writes (`scarab-server admin grant`), in ONE
-    /// transaction: append `event` to the OrgSecurityEventLog, record the Org,
-    /// and write `binding` as a native binding. Either all three land or none
-    /// does, so the log never shows a grant that was not made.
-    ///
-    /// `only_if_absent`: write the binding only when no row exists for its
-    /// subject and scope (a revoked row counts); when one appeared since the
-    /// caller looked, nothing is written and this returns `Ok(false)`.
-    pub async fn operator_grant(
-        &self,
-        event: &SecurityEvent,
-        binding: &scarab_identity::Binding,
-        only_if_absent: bool,
-    ) -> Result<bool, IdentityError> {
-        let (org, project) = match &binding.scope {
-            scarab_identity::Scope::Org(org) => (org.as_str(), ""),
-            scarab_identity::Scope::Project { org, name } => (org.as_str(), name.as_str()),
-        };
-        let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        // It takes turns with the changes people make to the Org's roles.
-        super::lock_org_roles(&mut tx, org).await?;
-        insert_security_event(&mut *tx, event)
-            .await
-            .map_err(identity_err)?;
-        sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
-            .bind(org)
-            .execute(&mut *tx)
-            .await
-            .map_err(identity_err)?;
-        // One row per (subject, org, Project name ignoring ASCII case):
-        // migration 0129's key.
-        let conflict = if only_if_absent {
-            "ON CONFLICT (subject, org, (lower(project COLLATE \"C\"))) DO NOTHING"
-        } else {
-            "ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
-             DO UPDATE SET role = EXCLUDED.role, origin = 'native', project = EXCLUDED.project"
-        };
-        let written = sqlx::query(&format!(
-            "INSERT INTO rbac_bindings (subject, org, project, role, origin)
-             VALUES ($1, $2, $3, $4, 'native')
-             {conflict}"
-        ))
-        .bind(&binding.subject)
-        .bind(org)
-        .bind(project)
-        .bind(role_str(binding.role))
-        .execute(&mut *tx)
-        .await
-        .map_err(identity_err)?
-        .rows_affected();
-        if written == 0 {
-            // Dropping the transaction rolls the event back too.
-            return Ok(false);
-        }
-        tx.commit().await.map_err(identity_err)?;
-        Ok(true)
-    }
 }
 
 /// One approver list offboarding rewrites

@@ -837,6 +837,21 @@ fn route_list(routes: Routes) -> Routes {
             &ops::ENVIRONMENT_APPROVER_CONFIRM,
             oe::chart_approvers::confirm_environment_approver,
         )
+        .get(
+            "/v1/orgs/{org}/environments/{env}/maintainers",
+            &ops::ACCESS_READ,
+            oe::maintainers::list_environment_maintainers,
+        )
+        .post(
+            "/v1/orgs/{org}/environments/{env}/maintainers",
+            &ops::ENVIRONMENT_MAINTAINER_GRANT,
+            oe::maintainers::grant_environment_maintainer,
+        )
+        .delete(
+            "/v1/orgs/{org}/environments/{env}/maintainers/{principal}",
+            &ops::ENVIRONMENT_MAINTAINER_REVOKE,
+            oe::maintainers::revoke_environment_maintainer,
+        )
         .put(
             "/v1/orgs/{org}/environments/{env}/eligibility",
             &ops::ELIGIBILITY_PUT,

@@ -14,13 +14,16 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::authorize_scoped;
+use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::base::people::ApproverDto;
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
+use crate::api::org_environments::maintainer_change::{
+    baseline_authority, names_rules_read, BaselineAuthority, MaintainerChange,
+};
 use crate::api::org_environments::{
     etag_header, write_precondition, EnvironmentProjectPrivilegeGrantDto,
     EnvironmentProtectionRulesDto, ImageGrantDto, MissingGateModeDto, OrgEnvironmentDto,
@@ -509,7 +512,9 @@ pub(crate) async fn get_environment_protection(
     Ok(Json(st.approvers().shown(&org, dto, true).await))
 }
 
-/// Replace an Environment's baseline. Administer on the Org (ADR-0071 §7).
+/// Replace an Environment's baseline. Administer on the Org (ADR-0071 §7), or
+/// a maintainer of this Environment in a browser session, who confirms each
+/// change with a passkey, also one that tightens.
 /// Applies to every eligible Project's next admission, gate release and
 /// launch; each Project's overlay still tightens it.
 #[utoipa::path(
@@ -518,7 +523,7 @@ pub(crate) async fn get_environment_protection(
     params(
         ("org" = String, Path, description = "org"),
         ("env" = String, Path, description = "environment name"),
-        ("If-Match" = Option<String>, Header, description = "replace only if the Environment's `ETag` is this one")
+        ("If-Match" = Option<String>, Header, description = "replace only if the Environment's `ETag` is this one; a maintainer must send it")
     ),
     request_body = PutEnvironmentProtectionRequest,
     summary = "Replace an org Environment's baseline protection rules",
@@ -527,9 +532,11 @@ pub(crate) async fn get_environment_protection(
             ("ETag" = String, description = "the Environment's entity tag as stored")
         )),
         (status = 400, description = "an approver who is neither a Scarab user nor a group of the org, an empty entry, or a malformed precondition"),
-        (status = 403, description = "not an org admin"),
+        (status = 403, description = "neither an org admin nor a maintainer of the Environment, or `step_up_required`"),
         (status = 404, description = "no such Environment, or not configured"),
-        (status = 412, description = "`If-Match` did not hold: the Environment changed since it was read; reload")
+        (status = 412, description = "`If-Match` did not hold: the Environment changed since it was read; reload"),
+        (status = 428, description = "a maintainer sent no `If-Match` with the `ETag` they read"),
+        (status = 503, description = "a group a maintainer adds could not be read; try again")
     )
 )]
 pub(crate) async fn put_environment_protection(
@@ -539,10 +546,14 @@ pub(crate) async fn put_environment_protection(
     Path((org, env)): Path<(String, String)>,
     Json(body): Json<PutEnvironmentProtectionRequest>,
 ) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
-    let scope = rbac_scope(&org, None);
-    let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    // As a write: the action says that a cookie needs its CSRF token.
+    let caller = authenticate(&st, &headers, Action::Administer).await?;
+    let authority = baseline_authority(&st, &caller, &org, &env).await?;
     super::chart(&st).refuse_environment(&org, &env).await?;
     let precondition = write_precondition(&headers)?;
+    if let BaselineAuthority::Maintainer(_) = authority {
+        names_rules_read(&precondition)?;
+    }
     let store = governance_store(&st)?;
     let current = stored_environment(store, &org, &env).await?;
     let rules = checked_rules(
@@ -590,12 +601,24 @@ pub(crate) async fn put_environment_protection(
         rules: &rules,
         expected: Some(&current.protection),
     };
-    step_up_unless_tightening(
-        &guard,
-        change.loosenings_naming_approvers(|a| named_approver(&people, a)),
-    )
-    .await?;
-    let stored = changed_environment(&st, store, change, &principal.subject).await?;
+    let loosenings = change.loosenings_naming_approvers(|a| named_approver(&people, a));
+    let stored = match authority {
+        BaselineAuthority::Admin => {
+            step_up_unless_tightening(&guard, loosenings).await?;
+            changed_environment(&st, store, change, &caller.principal.subject).await?
+        }
+        BaselineAuthority::Maintainer(maintainers) => {
+            MaintainerChange {
+                caller: &caller,
+                current: &current,
+                rules: &rules,
+                loosenings,
+                people: &people,
+            }
+            .make(&st, &guard, maintainers)
+            .await?
+        }
+    };
     let dto: OrgEnvironmentDto = (&stored).into();
     Ok((
         etag_header(&stored),

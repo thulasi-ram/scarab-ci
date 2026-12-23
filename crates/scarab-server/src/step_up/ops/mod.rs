@@ -391,6 +391,11 @@ pub fn delegable(op: &Op) -> Result<(), &'static str> {
 pub const DEFAULT_MAX_REQUEST_BODY: usize = 64 * 1024;
 
 impl Op {
+    /// The confirmation it needs.
+    pub fn mode(&self) -> Mode {
+        self.class.mode().unwrap_or(Mode::Window)
+    }
+
     pub fn summary(&self, input: &OpInput) -> OpSummary {
         (self.describe)(self, input)
     }

@@ -14,6 +14,9 @@
 // manage page (`…/environments/<name>/manage`, routes/EnvironmentPage.tsx,
 // git-bug c11abc5), which holds every change to it.
 //
+// Someone who maintains environments of the org without administering it
+// sees those alone, and creates none.
+//
 // Every server refusal (400/409) is shown verbatim: it is the answer to "why
 // will this not save".
 import { createResource, createSignal, For, Show } from "solid-js";
@@ -35,6 +38,8 @@ import {
   toPutBody,
 } from "../org-environments";
 import { relTime, absTime } from "../fmt";
+import { me } from "../session";
+import { administers, maintains } from "../settings-nav";
 import { actorName } from "../security";
 import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
@@ -55,7 +60,10 @@ export default function OrgEnvironments(props: { org: string }) {
   // `null` is the server answering "no org-Environment store here", which is a
   // different sentence from "none registered".
   const unavailable = () => !environments.loading && !environments.error && environments() === null;
-  const rows = () => environments() ?? [];
+  // Someone who only maintains environments here sees those.
+  const admin = () => administers(me(), props.org);
+  const rows = () =>
+    (environments() ?? []).filter((e) => admin() || maintains(me(), props.org, e.name));
 
   return (
     <div class="panel">
@@ -63,7 +71,7 @@ export default function OrgEnvironments(props: { org: string }) {
         <span>
           Environments · {props.org} <span class="tok-count">{rows().length}</span>
         </span>
-        <Show when={!unavailable() && !environments.error}>
+        <Show when={admin() && !unavailable() && !environments.error}>
           <button class="btn btn-primary btn-sm" onClick={() => setCreating(true)}>
             <Icon icon="plus" size={14} /> New environment
           </button>

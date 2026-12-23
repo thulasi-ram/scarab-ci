@@ -18,10 +18,11 @@ use scarab_policy::store::{
     NewPolicy, PolicyChange, PolicyScope, PolicyStore, PolicyStoreError, StoredPolicy,
 };
 use scarab_project::{
-    EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentId,
-    EnvironmentProjectEligibility, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
-    EnvironmentProtectionRules, NewEnvironmentProjectEligibility, NewOrgEnvironmentName,
-    OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore,
+    EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentId, EnvironmentMaintainer,
+    EnvironmentMaintainerStore, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
+    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, MaintainerGrant,
+    NewEnvironmentProjectEligibility, NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentError,
+    OrgEnvironmentStore,
 };
 use scarab_testkit::SeedRoles;
 use sqlx::Row;
@@ -161,6 +162,65 @@ async fn events(tdb: &TestDb) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// The chart takes `production` over with its settings as they were: nobody
+/// maintains it any more, a grant and a maintainer's change are refused, and
+/// no grant comes back when the chart lets it go, nor one an older server
+/// left when it took the Environment over.
+/// Kills: a take-over that ends the grants only where it writes a rule, and
+/// a release that wakes a grant.
+#[tokio::test]
+async fn a_chart_environment_has_no_maintainers() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.put_org_environment(&ui_environment("production"))
+        .await
+        .unwrap();
+    let bob = sign_in(&db, "2", "bob").await;
+    join(&db, &bob, "acme").await;
+    let maintainer = EnvironmentMaintainer {
+        principal: bob.clone(),
+        granted_by: "amy".into(),
+        granted_at: 5,
+    };
+    let granted = event("test.granted", "amy", 5);
+    let first = db
+        .grant_maintainer("acme", "production", &maintainer, &granted)
+        .await;
+    assert_eq!(first.unwrap(), MaintainerGrant::Granted);
+
+    let same = "{name: production, approvers: [], protection: {allowed_refs: []}, take_over: true}";
+    written(&db, &values(&[acme(same, "")]), 10).await;
+    assert!(!db.maintains("acme", "production", &bob).await.unwrap());
+    let ended = ("environment_maintainer.revoked".into(), "production".into());
+    assert!(events(&tdb).await.contains(&ended));
+    let again = event("test.granted", "amy", 11);
+    let refused = db
+        .grant_maintainer("acme", "production", &maintainer, &again)
+        .await;
+    assert!(matches!(refused, Err(OrgEnvironmentError::OwnedByChart(_))));
+    let rules = EnvironmentProtectionRules::default();
+    let change = event("test.changed", &bob, 12);
+    let refused = db
+        .change_baseline_as_maintainer("acme", "production", &bob, &rules, &rules, 12, &change)
+        .await;
+    assert!(matches!(refused, Err(OrgEnvironmentError::OwnedByChart(_))));
+
+    sqlx::query(
+        "INSERT INTO environment_maintainers (environment_id, principal_id, granted_by, granted_at)
+         SELECT id, $1, 'amy', 13 FROM org_environments WHERE name = 'production'",
+    )
+    .bind(&bob)
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    written(&db, &OrgSettings::default(), 20).await;
+    assert!(!db.maintains("acme", "production", &bob).await.unwrap());
+    let all = events(&tdb).await;
+    assert_eq!(all.iter().filter(|e| **e == ended).count(), 2, "{all:?}");
+    tdb.cleanup().await;
 }
 
 /// One clash, in one org, leaves the other org's items unwritten too; a
