@@ -1492,7 +1492,7 @@ unmasked <code dir="auto">/proc</code> (<code dir="auto">procMount: Unmasked</co
 credential.</p>
 <p>This is the default, <code dir="auto">scarab.build.processSandbox: "on"</code>, and it needs user namespaces for Pods
 on the nodes that run build steps (see <a href="#what-the-cluster-needs">What the cluster needs</a>). Build
-steps’ Pods are made for the sandbox. Scarab’s build library from commit 610919b fails rather than
+steps’ Pods are made for the sandbox. Scarab’s build library from commit cf12cc9 fails rather than
 build without it in such a Pod, and confirms that BuildKit ran with it; a build step whose library
 does not confirm it is named on its Run (see <a href="#how-the-build-library-uses-it">How the build library uses it</a>).
 On a cluster that cannot run the sandbox, every build step fails with a message that names the
@@ -1512,17 +1512,17 @@ exception: a build step of your own library still gets it with <code dir="auto">
 trusted that library’s source with it by a grant of its own, and a library that builds and pushes in
 one step keeps working. Someone who can edit the Dockerfile may be able to read it there. Keep it on a step
 without <code dir="auto">security.sandbox</code>, as Scarab’s library does for the push.</p>
-<p>An org’s build library (github.com/scarab-ci/image) from before commit dd717b8 does not read
+<p>An org’s build library (github.com/scarab-ci/image) from before commit de22864 does not read
 <code dir="auto">SCARAB_BUILDKIT_PROCESS_SANDBOX</code> (see <a href="#how-the-build-library-uses-it">How the build library uses it</a>):
 it keeps the <code dir="auto">--oci-worker-no-process-sandbox</code> flag in the sandbox’s Pod, so a <code dir="auto">RUN</code> still sees
 buildkitd, and it has only Scarab’s own check against a Pod in the node’s user namespace. A
-library from dd717b8 up to 610919b drops the flag, but builds without the sandbox when it finds
-part of <code dir="auto">/proc</code> masked, and confirms nothing. Move each org’s installed build library to 610919b
+library from de22864 up to cf12cc9 drops the flag, but builds without the sandbox when it finds
+part of <code dir="auto">/proc</code> masked, and confirms nothing. Move each org’s installed build library to cf12cc9
 or later. The user id limit applies to it all the
 same.</p>
 <div class="sl-heading-wrapper level-h4"><h4 id="what-we-measured">What we measured</h4><a class="sl-anchor-link" href="#what-we-measured"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “What we measured”</span></a></div>
 <p>On EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7, amd64 and arm64), on 2026-12-03,
-the build library at dd717b8 built with the sandbox on: a <code dir="auto">RUN</code> that lists <code dir="auto">/proc</code> sees only its
+the build library at de22864 built with the sandbox on: a <code dir="auto">RUN</code> that lists <code dir="auto">/proc</code> sees only its
 own processes, a distroless <code dir="auto">static-debian12:nonroot</code> base image unpacked, a <code dir="auto">COPY --chown</code> to
 65532 and 65534 worked, and a multi-arch build of a real image succeeded. With the image’s own
 <code dir="auto">/etc/subuid</code> (<code dir="auto">user:100000:65536</code>), newuidmap fails with “write to uid_map failed: Operation not
@@ -1682,6 +1682,9 @@ role keep working.</p>
 </tr>
 </tbody>
 </table>
+<p>An IPv6 entry of <code dir="auto">addresses</code> longer than <code dir="auto">/112</code> needs a group of zeros in the address, as the
+defaults have. The render stops on one without, and on an IPv4 address written as IPv6
+(<code dir="auto">::ffff:169.254.169.254/128</code>).</p>
 <p>These are chart values only. An org admin cannot change them in Scarab: the node’s role belongs to
 whoever runs the cluster, and other orgs share the node.</p>
 <p><strong>What enforces it.</strong> Kubernetes stores a NetworkPolicy whether or not anything enforces it. On a
@@ -1695,6 +1698,16 @@ in that moment the service answers. Require IMDSv2 and set <code dir="auto">http
 that run steps (in the <code dir="auto">metadataOptions</code> of the launch template or the Karpenter <code dir="auto">EC2NodeClass</code>): a
 Pod is one hop further away than the node, so the answer does not reach it. This holds for every Pod
 on those nodes that is not on the host network, other workloads’ included.</p>
+<p><strong>On an IPv4 EKS cluster, upgrade from Scarab 0.26.0.</strong> Its policy has an IPv6 <code dir="auto">except</code>. AWS’s network
+policy agent (v1.2.7, for one; v1.6.0 has a fix) fails on that in an IPv4 cluster and leaves out
+some of the addresses the policy allows, not always the same ones. Steps then lose DNS or the
+network at random: a clone that says <code dir="auto">Could not resolve host</code>, for example. 0.26.1 has no such
+<code dir="auto">except</code>: for IPv6 its policy lists the ranges around the closed addresses, 136 of them by default.
+On 0.26.0, list the IPv4 addresses alone:</p>
+<div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#7EE787;--1:#116329">scarab</span><span style="--0:#E6EDF3;--1:#1F2328">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7EE787;--1:#116329">nodeMetadata</span><span style="--0:#E6EDF3;--1:#1F2328">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#8B949E;--1:#616972"># With EKS Pod Identity, leave out 169.254.170.23/32 as well.</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">addresses</span><span style="--0:#E6EDF3;--1:#1F2328">: [</span><span style="--0:#A5D6FF;--1:#0A3069">169.254.169.254/32</span><span style="--0:#E6EDF3;--1:#1F2328">, </span><span style="--0:#A5D6FF;--1:#0A3069">169.254.170.2/32</span><span style="--0:#E6EDF3;--1:#1F2328">, </span><span style="--0:#A5D6FF;--1:#0A3069">169.254.170.23/32</span><span style="--0:#E6EDF3;--1:#1F2328">]</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="scarab:  nodeMetadata:    # With EKS Pod Identity, leave out 169.254.170.23/32 as well.    addresses: [169.254.169.254/32, 169.254.170.2/32, 169.254.170.23/32]"><div></div></button></div></figure></div>
+<p>When you upgrade, take the list out. With EKS Pod Identity, keep one without the agent’s two
+addresses, <code dir="auto">[169.254.169.254/32, fd00:ec2::254/128, 169.254.170.2/32]</code>: the default list closes the
+agent, and placement profiles that get their role from it lose it.</p>
 <p><strong>Your own policies add to it.</strong> Kubernetes adds up the policies that select a Pod:</p>
 <ul>
 <li>An egress policy of yours that allows these addresses to step Pods opens them again.</li>

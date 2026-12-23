@@ -789,8 +789,8 @@ the same on GitHub and Forgejo.</p>
 <div class="sl-heading-wrapper level-h3"><h3 id="building-an-image">Building an image</h3><a class="sl-anchor-link" href="#building-an-image"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Building an image”</span></a></div>
 <p>Scarab’s build library, <code dir="auto">lib:scarab-ci::image::build</code>, builds an image from the Run’s workspace with
 rootless BuildKit, for the node’s own platform or for each platform you list, and pushes it when you
-ask. An org admin installs it and trusts its source for the build sandbox, and with the registry
-credential to push; no org has it until then
+ask. An org admin installs it, and gives it what it asks for: the build sandbox, and to push, a
+registry credential or a cloud identity. No org has it until then
 (<a href="/scarab-ci/usage/libraries/#install-scarabs-build-library">Install Scarab’s build library</a>).</p>
 <div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#E6EDF3;--1:#1F2328">- </span><span style="--0:#7EE787;--1:#116329">id</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">checkout</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7EE787;--1:#116329">invoke</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">lib:scarab-ci::source::clone</span></div></div><div class="ec-line"><div class="code">
 </div></div><div class="ec-line"><div class="code"><span style="--0:#E6EDF3;--1:#1F2328">- </span><span style="--0:#7EE787;--1:#116329">id</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">image</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7EE787;--1:#116329">invoke</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">lib:scarab-ci::image::build</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7EE787;--1:#116329">needs</span><span style="--0:#E6EDF3;--1:#1F2328">: [</span><span style="--0:#A5D6FF;--1:#0A3069">checkout</span><span style="--0:#E6EDF3;--1:#1F2328">]</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7EE787;--1:#116329">with</span><span style="--0:#E6EDF3;--1:#1F2328">:</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">image</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:${{ event.sha }}</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">context</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">services/api</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">push</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#79C0FF;--1:#0550AE">true</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">build_args</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#FF7B72;--1:#CA212D">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#A5D6FF;--1:#0A3069">      </span></span><span style="--0:#A5D6FF;--1:#0A3069">VERSION=${{ event.sha }}</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">cache</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">s3</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">cache_bucket</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">acme-buildkit-cache</span></div></div><div class="ec-line"><div class="code"><span class="indent">    </span><span style="--0:#7EE787;--1:#116329">cache_region</span><span style="--0:#E6EDF3;--1:#1F2328">: </span><span style="--0:#A5D6FF;--1:#0A3069">ap-south-1</span></div></div><div class="ec-line"><div class="code">
@@ -807,9 +807,10 @@ that path. The key is the first 32 hex characters of the SHA-256 of the build st
 (<code dir="auto">image/build[arch=native]</code> here), so two builds whose workspaces a later step receives write
 different paths. With <code dir="auto">push: false</code> the image stays in BuildKit and no layout is written.</li>
 <li><code dir="auto">image/push</code> needs every build step and pushes their layouts with
-<a href="https://github.com/google/go-containerregistry/tree/main/cmd/crane">crane</a>. It receives only
-the build steps’ workspaces (<code dir="auto">inputs: [build]</code>), not those of the steps the invoke needs. It
-holds the registry credential, runs no code from your repository, and removes the layouts from
+<a href="https://github.com/google/go-containerregistry/tree/main/cmd/crane">crane</a>, from the image
+<code dir="auto">ghcr.io/scarab-ci/image-push</code> (crane, a busybox shell and Amazon’s ECR credential helper). It
+receives only the build steps’ workspaces (<code dir="auto">inputs: [build]</code>), not those of the steps the invoke needs. It
+holds the registry login, runs no code from your repository, and removes the layouts from
 its own workspace when it is done, so a step that needs only <code dir="auto">image</code> does not receive them.
 With <code dir="auto">push: false</code> it exits 0 without pushing and writes no result.</li>
 </ul>
@@ -973,13 +974,27 @@ for ECR, a placement profile can
 (<a href="/scarab-ci/usage/pushing-to-ecr/#private-base-images-in-ecr">Private base images in ECR</a>).</p>
 </li>
 <li>
+<p><strong>A cloud identity for Amazon ECR.</strong> From version 0.4.0, which needs Scarab 0.26.0, the library
+asks for a cloud identity <code dir="auto">registry</code>, which an org admin chooses on the library’s page
+(<a href="/scarab-ci/usage/libraries/#cloud-identities-of-a-library">Cloud identities of a library</a>). The
+Pipeline does not name it. With one chosen, a push to a private ECR registry
+(<code dir="auto">&lt;account&gt;.dkr.ecr.&lt;region&gt;.amazonaws.com</code>) takes its login from that identity only: the push
+step asks ECR for a login before its first registry write, and fails when ECR gives none, without
+trying <code dir="auto">REGISTRY_AUTH</code>. The identity must be one the
+<a href="/scarab-ci/usage/cloud-identities/#aws">AWS plugin</a> serves. Every other registry, public ECR and
+the ECR FIPS hosts included, uses the registry credential above. With none chosen, ECR does too,
+and the Run page says that the step runs without the identity. With <code dir="auto">push: false</code> the step does
+not ask for it. A push step that has the identity may not name a placement profile that sets a
+ServiceAccount: the Run is refused. We have not run this push against AWS.</p>
+</li>
+<li>
 <p><strong>No registry cache.</strong> The library offers no <code dir="auto">cache: registry</code>: writing a cache to a registry
 needs the push credential in a build step. The S3 cache is reached with the build Pod’s own
 identity, such as a ServiceAccount a placement profile sets; Scarab passes no credential.</p>
 </li>
 <li>
 <p><strong>A fork pull request</strong>, or a Run locked out of its Environment’s secrets, gets no registry
-credential, and Scarab sets <code dir="auto">SCARAB_FORK_PR=true</code> on every step, so the builds export no layer
+credential and no cloud identity, and Scarab sets <code dir="auto">SCARAB_FORK_PR=true</code> on every step, so the builds export no layer
 cache and write no layout, and the push step pushes nothing, exits 0 and publishes no <code dir="auto">push</code>
 result, whatever <code dir="auto">push</code> says. The builds still import the cache. No Pipeline or library may
 set <code dir="auto">SCARAB_FORK_PR</code>.</p>
@@ -1026,9 +1041,11 @@ pushes nothing; with <code dir="auto">push: false</code> it is left out too.</p>
 <code dir="auto">image:</code> now fails to compile, with an error that says it <code dir="auto">names step `image`, which library `lib:scarab-ci::image::build` does not have</code>. Write <code dir="auto">build:</code> instead.</p>
 </li>
 <li>
-<p><strong>IR version 4.</strong> The library reads its build steps as a list and joins them, so every Pipeline
-that invokes it compiles to IR version 4, with one platform too. Every server replica must
-understand IR version 4 before an org upgrades the library
+<p><strong>IR version 10.</strong> From version 0.4.0 the library lists its permissions, so every Pipeline that
+invokes it compiles to IR version 10, which Scarab 0.26.0 reads. Every server replica must run
+0.26.0 or later before an org installs that version
+(<a href="/scarab-ci/usage/libraries/#permissions">Permissions</a>). Earlier versions compile to IR version
+4, because the library reads its build steps as a list
 (<a href="/scarab-ci/usage/libraries/#a-matrix-from-an-input">A matrix from an input</a>).</p>
 </li>
 </ul>

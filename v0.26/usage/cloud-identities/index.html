@@ -487,13 +487,21 @@ object key or a value) that no successful passthrough response of the exchange c
 cannot hand one step a credential it got for another identity.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="aws">AWS</h2><a class="sl-anchor-link" href="#aws"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “AWS”</span></a></div>
 <p>AWS IAM Roles Anywhere takes certificates, so AWS roles are <code dir="auto">certificate</code> identities served by the
-AWS plugin, which is coming. Until it is installed, this server gives no credential for a
-<code dir="auto">certificate</code> identity, and the Run page says so on the step.</p>
+<a href="https://github.com/scarab-ci/plugin-aws">AWS plugin</a>, whose README has the setup on both sides. It
+has not been tried against AWS yet: read its “Not checked yet” before you give it a role that can
+change something. Until it is installed, this server gives no credential for a <code dir="auto">certificate</code>
+identity, and the Run page says so on the step.</p>
 <p>On EKS, a step with an identity has neither the IAM role of the ServiceAccount that other steps share
 (<a href="#the-serviceaccount-a-step-does-not-get">above</a>) nor the role of the node, which the chart closes to
 steps by default (<a href="/scarab-ci/v0.26/get-started/deploy-helm/#the-node-metadata-service">The node metadata service</a>).
 The IAM Roles for Service Accounts webhook also sets <code dir="auto">AWS_REGION</code> and <code dir="auto">AWS_DEFAULT_REGION</code> on the
 Pods it changes, and it no longer changes this one: set <code dir="auto">AWS_REGION</code> in the step’s <code dir="auto">env:</code>.</p>
+<p>Scarab’s build library can push to a private Amazon ECR registry with an AWS identity. Version 0.4.0
+of the library, which needs Scarab 0.26.0, asks for one under the entry <code dir="auto">registry</code>: create the
+identity with a role that may push, and choose it on the library’s page. The library takes the region
+from the registry’s host, so nothing sets <code dir="auto">AWS_REGION</code> for it. See
+<a href="/scarab-ci/v0.26/usage/pushing-to-ecr/#a-cloud-identity-instead-of-the-profile">A cloud identity instead of the profile</a>.
+We have not run this push against AWS.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="for-plugin-authors-serving-certificate-identities">For plugin authors: serving certificate identities</h2><a class="sl-anchor-link" href="#for-plugin-authors-serving-certificate-identities"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “For plugin authors: serving certificate identities”</span></a></div>
 <p>A plugin serves <code dir="auto">certificate</code> identities with the <code dir="auto">provide_step_credentials</code> capability and one
 <code dir="auto">step_credential</code> extension registration. A manifest for a cloud that exchanges a certificate for
