@@ -9464,7 +9464,7 @@
     "/v1/orgs/{org}/project-policies": {
       "get": {
         "tags": [
-          "policies"
+          "Policies"
         ],
         "summary": "List the typed settings of every Project of the org",
         "operationId": "list_org_project_policies",

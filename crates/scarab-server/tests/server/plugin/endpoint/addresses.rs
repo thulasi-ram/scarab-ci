@@ -292,7 +292,10 @@ async fn a_move_under_another_public_url_ends_what_was_granted_before() {
     let uri = format!("{ADDRESSES}/mcp");
     let (status, body) = api(&moved, &ada, "PUT", &uri, Some(target(ID2, 1))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["url"], "https://scarab.example.com/v1/plugins/acme/mcp");
+    assert_eq!(
+        body["url"],
+        "https://scarab.example.com/v1/plugins/acme/mcp"
+    );
 
     set_ok(&w, "mcp", ID, 2).await;
     assert_eq!(given(&w, &connected, &code, 'b').await, nothing());

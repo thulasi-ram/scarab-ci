@@ -193,7 +193,10 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "/healthz" | "/livez" | "/readyz" | "/metrics" | "/v1/about"
     ) {
         "System"
-    } else if path.contains("/policies") || path.contains("/policy-") {
+    } else if path.contains("/policies")
+        || path.contains("/project-policies")
+        || path.contains("/policy-")
+    {
         // Before Runs: `/v1/runs/{id}/policy-decisions` is a Policy read.
         "Policies"
     } else if path.contains("/cloud-identities") {
