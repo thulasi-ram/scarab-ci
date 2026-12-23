@@ -213,6 +213,7 @@ impl Checked {
                  edited in the UI."
             ));
         }
+        self.notes.extend(items.left_waiting());
         for e in items.edited_outside.iter().filter(|e| e.accepted) {
             self.notes.push(e.to_string());
         }

@@ -50,8 +50,8 @@ secrets:
 ```
 
 **There is no import.** Nothing in Scarab reads the file, and the format can change between
-versions. To change a setting, use the web UI or the API. To set Environments and Policies from a file,
-see [Org settings from the Helm chart](/scarab-ci/usage/org-settings-from-helm/).
+versions. To change a setting, use the web UI or the API. For Environments and Policies there is another
+form that the Helm chart reads: see [For the Helm chart](#for-the-helm-chart).
 
 ## What is in it
 
@@ -59,7 +59,7 @@ see [Org settings from the Helm chart](/scarab-ci/usage/org-settings-from-helm/)
 |------|------|
 | `environments` | name, id, which Projects may deploy, approvers, protection rules and the approval gate's settings |
 | `environment_projects` | per Environment, the Projects with an overlay or a privilege grant |
-| `policies`, `project_policies` | each policy as the server stores it, for the org and for each Project |
+| `policies`, `project_policies` | each policy as the server stores it, for the org and for each Project. A Project whose repository is no longer connected keeps its policies, and they apply again if it is connected again, so they are here too |
 | `fork_run_approval` | the [Fork Run approval](/scarab-ci/usage/fork-run-approval/) setting |
 | `groups`, `forge_groups` | each group and its members. The members of a forge group are those Scarab last read; the export does not ask the forge |
 | `libraries` | installed libraries with their source and commit, trusted sources and yanks |
@@ -70,13 +70,14 @@ see [Org settings from the Helm chart](/scarab-ci/usage/org-settings-from-helm/)
 | `leak_check_limits` | how many leak checks one person may run |
 | `secrets` | names, and where each has a value |
 
+An Environment or a policy that the Helm chart owns has `managed_by_chart: true`.
+
 The file has no times and no names of the people who made a change, and every list is sorted. Two
 exports of the same settings are the same bytes.
 
 `not_exported` lists what an org has and this command never reads: members, roles and API tokens;
 passkeys and step-up settings; forge connections, GitHub Apps and the list of repositories; secrets
-that only a repository sets; policies of a repository that is no longer connected, which stay and
-apply again if it is connected again; and the server's own settings, which are in your Helm values.
+that only a repository sets; and the server's own settings, which are in your Helm values.
 
 ## When something is missing
 
@@ -104,6 +105,43 @@ exist. Pass `--allow-empty` to export it.
 
 Each part is a request of its own. If someone changes a setting while the export runs, the file can
 hold the change in one part and not in another.
+
+A server older than 0.28 cannot list the policies of every Project. `project_policies` is then under
+`not_read` with the reason `failed`.
+
+## For the Helm chart
+
+With `--chart` the command prints the org's Environments and Policies as Helm values:
+
+```sh
+scarab config export acme --chart
+```
+
+```yaml
+scarab:
+  orgSettings:
+    - org: acme
+      environments:
+        - name: prod
+          take_over: true
+          description: Customers use this one.
+          eligibility:
+            projects:
+              - web
+          approvers:
+            - kind: group
+              name: platform
+          # ...
+```
+
+`take_over: true` hands an item that exists in the UI to the chart. Put back as it is, the file changes no
+setting. See [Org settings from the Helm chart](/scarab-ci/usage/org-settings-from-helm/).
+
+It holds no ids, overlays, secrets or cloud identities. Descriptions are printed as they are, without
+`--include-free-form`, because a take-over never drops one silently. Read them before you commit the file.
+
+There is no partial file in this form. If a part cannot be read, if the server is older than 0.28, or if an
+entry would not be accepted as Helm values, the command prints nothing, says why on stderr and exits with 1.
 
 ## Secrets and free text
 

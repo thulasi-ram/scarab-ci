@@ -145,6 +145,7 @@ async fn the_check_says_what_the_start_does() {
 
     // Handed over.
     let live = live.replace("name: live", "name: live, take_over: true");
+    let live = live.replace("approvers: []", "approvers: [{kind: group, name: release}]");
     let both = Values::environments(&format!("{PROD}, {live}"));
     let got = both.check(url).await;
     assert_eq!(got.failures, [""; 0], "{got:?}");
@@ -171,6 +172,14 @@ async fn the_check_says_what_the_start_does() {
         says(
             &got.notes,
             "Environment `live` is no longer in the configuration"
+        ),
+        "{got:?}"
+    );
+    // Nothing finds its group once the chart's record is gone.
+    assert!(
+        says(
+            &got.notes,
+            "Environment `live` keeps the approver `release` (group)"
         ),
         "{got:?}"
     );

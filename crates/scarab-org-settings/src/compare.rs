@@ -203,6 +203,28 @@ impl Comparison {
             .collect()
     }
 
+    /// One line for each approver who waits on an Environment that goes back
+    /// to the UI. Only the chart's record binds a waiting entry, so from then
+    /// on nothing does.
+    pub fn left_waiting(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (key, settings) in &self.released {
+            let approvers = settings.as_ref().and_then(|s| s["approvers"].as_array());
+            for a in approvers.into_iter().flatten().filter_map(Value::as_str) {
+                if let Some(waits) = NamedApproverEntry::parse_waiting(a) {
+                    out.push(format!(
+                        "{key} keeps the approver `{}` ({}), who was not found, and nobody can \
+                         approve through that entry, also once they are known. Replace it by hand \
+                         on the Environment's page.",
+                        waits.name,
+                        waits.kind.as_str().replace('_', " "),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     fn add(&mut self, change: Change, take_over: bool) {
         if !change.edited_outside.is_empty() {
             self.edited_outside.push(EditedOutside {

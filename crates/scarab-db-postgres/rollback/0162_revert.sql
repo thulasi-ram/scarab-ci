@@ -3,6 +3,9 @@
 -- a database with a migration it does not know. Not a migration: the
 -- migrator never runs this file. A second run changes nothing.
 --
+-- Run 0163_revert.sql first: with row 163 left, a server before 0162 still
+-- does not start.
+--
 -- The Environments and Policies the Helm chart owns keep their settings and
 -- can be edited in the UI. Which ones the chart owns is lost: after the next
 -- upgrade each needs `take_over: true` in the values. An approver nobody was

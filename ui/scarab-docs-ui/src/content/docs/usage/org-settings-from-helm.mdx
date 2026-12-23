@@ -81,6 +81,49 @@ An org or a Project that does not exist yet does not stop the start. Its setting
 from its first Run. The log names these orgs and Projects at each start, so look there for a misspelt
 name. `Acme` and `acme` are two orgs.
 
+## The check before an upgrade
+
+A server that refuses its settings does not start, and by default the chart stops the old servers before it
+starts the new ones. So `helm upgrade` first runs a Job of the new image, which compares the new values with
+the database while the old servers still run. It writes nothing. For a release named `scarab` the Job is
+`scarab-config-check`.
+
+When the check fails, the upgrade stops and nothing has changed. Helm names the Job, and its log has one line
+for each item:
+
+```sh
+kubectl -n scarab logs job/scarab-config-check
+```
+
+```
+REFUSED: acme: Environment `production` exists in the UI. Add take_over: true to hand it to the chart, or take it out of the values.
+```
+
+Correct the values and run the upgrade again. The usual causes:
+
+| The line says | Do this |
+|---|---|
+| the item exists in the UI | add [`take_over: true`](#take-over-an-item-from-the-ui), or take the entry out |
+| it has settings its entry does not mention | write them into the entry, or reset them in the UI |
+| it was changed since the chart last wrote it | after a rollback, an admin edited it on the older server. Write the change into the values, or add `take_over: true` to drop it |
+| a key is unknown, or a value is not allowed | correct the entry; the line says where it is |
+
+The check also compares `scarab.connections`. It runs only when `scarab.orgSettings` has an entry.
+
+It does not catch everything:
+
+- An item somebody creates in the UI after the check and before the start. The start then refuses.
+- An upgrade with `--no-hooks`, or with `configCheck.enabled: false`.
+- A database it cannot reach. The log then says `NOT COMPARED`, and the check passes if the values can be
+  read.
+- `helm install` over an old database. No server is running then, and the start gives the same lines.
+
+Argo CD runs the Job before each sync, the first one too, but not in a selective sync. To run the comparison
+yourself, start the server's image with the same environment and the arguments `config check`. It exits with
+0 or 1.
+
+## Without the chart
+
 An install without the chart can put the same content under the key `org_settings` in a file and name it
 in `SCARAB_ORG_SETTINGS_FILE`, or give the text in `SCARAB_ORG_SETTINGS`.
 
@@ -107,7 +150,8 @@ The Environment's page and the start log list them.
 Each of these asks the admin for a passkey, except creating a group, which has no members yet.
 
 A person needs the confirmation because a login can be given up and taken by someone else before the
-first sign-in. Someone who had already signed in when the server first applied the entry counts at once.
+first sign-in. Someone who had already signed in when the server first applied the entry counts at once,
+unless they left the org at some time and are not an approver now: then an admin confirms them too.
 
 After that the entry stands for that person or group, whatever their name becomes, until you change the
 entry's text.
@@ -131,10 +175,27 @@ reset it in the UI first.
 You can leave `take_over: true` in the values. It has no effect on an item the chart owns, except after a
 rollback to 0.27 or older.
 
+### Get the entries from the server
+
+`scarab config export` prints an org's Environments and Policies in this form, each with `take_over: true`:
+
+```sh
+scarab config export acme --chart > acme-values.yaml
+```
+
+Put the entry under `scarab.orgSettings`, remove the items that should stay in the UI, and upgrade. The
+entries say what the server has, so the take-over changes no setting. Descriptions are printed; ids,
+overlays, secrets and cloud identities are not. If a part cannot be read, the command prints nothing and
+exits with 1. See [Exporting an org's settings](/scarab-ci/usage/config-export/).
+
 ## Give an item back
 
 Take the entry out of the values. The item stays in force with its settings and can be edited in the UI
 again. Scarab never deletes an Environment or a Policy this way; delete it in the UI.
+
+An approver who was not found stays in the Environment's list, and nobody can approve through that entry.
+Nothing finds them any more: creating the group or signing in no longer helps. The start log names them.
+Replace each on the Environment's page.
 
 An Environment cannot be renamed. A new name in the values makes a new Environment, without the old one's
 secrets, overlays and id, and gives the old one back to the UI.
@@ -159,4 +220,13 @@ upgrade from 0.27 with `RollingUpdate`, the old replicas do so until they stop. 
 stay in force, and an approver who was not found still holds the gate.
 
 To roll back to 0.27, scale the servers to zero, back up the database and run
-`rollback/0162_revert.sql`. On the next upgrade each item in the values needs `take_over: true`.
+`rollback/0163_revert.sql`, then `rollback/0162_revert.sql`. With only one of them, 0.27 does not start. The
+first deletes the [readable addresses](/scarab-ci/usage/connected-apps/#a-readable-address) of plugin
+endpoints.
+
+After that:
+
+- An approver who was not found stays in the list and has to be replaced by hand, as when
+  [an item is given back](#give-an-item-back).
+- On the next upgrade each item in the values needs `take_over: true`. The check before the upgrade fails on
+  every item without it.

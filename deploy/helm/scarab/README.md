@@ -383,7 +383,8 @@ The block renders into a ConfigMap that the server mounts, and a change to it
 restarts the server.
 
 **The check before an upgrade.** With `scarab.orgSettings` set, the chart has a
-`pre-upgrade` hook Job, `<release>-config-check`, that runs
+`pre-upgrade` hook Job, `<fullname>-config-check` (`scarab-config-check` for a
+release named `scarab`), that runs
 `scarab-server config check` from the new image. It compares `scarab.orgSettings`
 and `scarab.connections` with the database and fails the upgrade when the new
 server would refuse to start, while the old servers still run. It writes nothing.
@@ -392,7 +393,7 @@ server would refuse to start, while the old servers still run. It writes nothing
   the new values in a ConfigMap of its own, and the database URL in a Secret of
   its own, or refers to the database keys of `secrets.existingSecret`. All three
   are deleted when the check passes.
-- When it fails, the Job stays: `kubectl logs job/<release>-config-check`.
+- When it fails, the Job stays: `kubectl logs job/scarab-config-check`.
   Helm 4 prints that log itself.
 - Argo CD runs it as a `PreSync` hook, before the first sync too. With no database
   to compare, it reads the values only, says so, and passes.

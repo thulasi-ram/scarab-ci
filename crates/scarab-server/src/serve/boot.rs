@@ -401,6 +401,9 @@ fn log_applied(did: &Comparison) {
              edited in the UI"
         );
     }
+    for line in did.left_waiting() {
+        tracing::warn!("startup: {line}");
+    }
     for w in &did.waiting {
         tracing::warn!(
             org = %w.org,
