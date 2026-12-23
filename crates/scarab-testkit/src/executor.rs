@@ -90,6 +90,8 @@ struct FakeExecState {
     /// termination grace): its teardown keeps the address until the test
     /// releases it (git-bug 4f40f09). Empty unless a test holds one.
     service_consumers: std::collections::HashSet<(String, String)>,
+    /// What the next `launch` calls return instead of a handle, in order.
+    launch_errors: std::collections::VecDeque<ExecError>,
     /// Remaining number of `launch_service` calls to fail before succeeding
     /// (ADR-0058 launch-error bound, git-bug 6825830). `u32::MAX` models a
     /// poison launch that never recovers; a small N models a transient blip.
@@ -469,6 +471,12 @@ impl FakeExecutor {
         self.inner.lock().unwrap().ready_services.remove(&handle.0);
     }
 
+    /// Make the next `launch` calls return `errors`, in order, and create
+    /// nothing.
+    pub fn fail_launches(&self, errors: impl IntoIterator<Item = ExecError>) {
+        self.inner.lock().unwrap().launch_errors.extend(errors);
+    }
+
     /// Make the next `n` `launch_service` calls return `Err` before any
     /// succeeds (ADR-0058 launch-error bound, git-bug 6825830). `n = u32::MAX`
     /// models a poison launch that never recovers; a small `n` models a
@@ -601,6 +609,9 @@ impl Executor for FakeExecutor {
         }
         let handle = Self::handle_for(step);
         let mut st = self.inner.lock().unwrap();
+        if let Some(e) = st.launch_errors.pop_front() {
+            return Err(e);
+        }
         *st.launches.entry(handle.0.clone()).or_insert(0) += 1;
         st.launched_specs.insert(handle.0.clone(), spec.clone());
         // A re-drive writes its credential over the unit's, as the k8s

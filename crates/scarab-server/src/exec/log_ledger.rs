@@ -93,6 +93,19 @@ impl RedactionLedgerExecutor {
         self.started.lock().unwrap().len()
     }
 
+    /// The backend's launch error with the unit's secret values taken out:
+    /// everyone who can view the Run reads it, and a backend may quote the
+    /// unit it refused.
+    async fn redacted(&self, unit: &LogStreamId, e: ExecError) -> ExecError {
+        let (rebuild, text): (fn(String) -> ExecError, String) = match e {
+            ExecError::Launch(text) => (ExecError::Launch, text),
+            ExecError::Refused(text) => (ExecError::Refused, text),
+            ExecError::Other(text) => (ExecError::Other, text),
+            e => return e,
+        };
+        rebuild(self.logs.redact_text_for_unit(unit, &text).await)
+    }
+
     /// Whether `state` means the unit's process ran.
     fn ran(state: &ExecState) -> bool {
         matches!(
@@ -141,7 +154,10 @@ impl Executor for RedactionLedgerExecutor {
             .map_err(|e| ExecError::Launch(format!("recording the unit's streams: {e}")))?;
         // A launch error after the write keeps the generation: its values
         // may be mounted already.
-        let launched = self.inner.launch(step, spec).await?;
+        let launched = match self.inner.launch(step, spec).await {
+            Ok(launched) => launched,
+            Err(e) => return Err(self.redacted(&unit, e).await),
+        };
         if handle.as_ref() != Some(&launched) {
             self.logs
                 .record_unit_handle(&unit, &launched.0, now)

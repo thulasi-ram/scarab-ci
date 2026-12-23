@@ -15233,6 +15233,17 @@
             "format": "int64",
             "description": "When this attempt ended (unix-ms); `null` while it runs. Read from the\nrun's event log: the attempt's `AttemptFinished` or `AttemptSuperseded`\nentry, or for a `cancelled` attempt the step's cancel (or skip) that\nclosed it. Also `null` when the log holds no such entry."
           },
+          "held_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HeldByDto",
+                "description": "What holds a `running` attempt back from starting now: a credential the\ncloud does not give, a secret that is not set, a Pod with no node, an\nimage that cannot be pulled. Omitted when nothing does. Once the attempt\nfailed, `failure_detail` has the reason."
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -18682,6 +18693,32 @@
               "null"
             ],
             "description": "The Project whose overlay names it; absent for the Environment's own\nrules."
+          }
+        }
+      },
+      "HeldByDto": {
+        "type": "object",
+        "description": "What holds an attempt back from starting.",
+        "required": [
+          "reason",
+          "since"
+        ],
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same for a person, when there is more to say."
+          },
+          "reason": {
+            "type": "string",
+            "description": "A stable token, such as `CloudIdentityNotGiven`, `SecretNotSet`,\n`Unschedulable` or `ImagePullBackOff`."
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Since when (unix-ms)."
           }
         }
       },

@@ -221,6 +221,16 @@ impl JournalStore for PostgresDb {
             .unwrap_or(0))
     }
 
+    async fn outbox_failures(&self, id: OutboxId) -> Result<u32, DbError> {
+        let failures: Option<i64> =
+            sqlx::query_scalar("SELECT delivery_attempts FROM outbox WHERE id = $1")
+                .bind(id.0)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(db_err)?;
+        Ok(failures.unwrap_or(0) as u32)
+    }
+
     async fn clear_outbox_failures(&self, id: OutboxId) -> Result<(), DbError> {
         sqlx::query(
             "UPDATE outbox SET delivery_attempts = 0 WHERE id = $1 AND delivery_attempts > 0",

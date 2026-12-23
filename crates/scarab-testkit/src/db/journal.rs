@@ -153,6 +153,11 @@ impl InMemoryState {
             .unwrap_or(0))
     }
 
+    fn outbox_failures(&self, id: OutboxId) -> u32 {
+        let entry = self.outbox.iter().find(|e| e.msg.id == id);
+        entry.map_or(0, |e| e.delivery_attempts)
+    }
+
     fn clear_outbox_failures(&mut self, id: OutboxId) -> Result<(), DbError> {
         if let Some(e) = self.outbox.iter_mut().find(|e| e.msg.id == id) {
             e.delivery_attempts = 0;
@@ -234,6 +239,10 @@ impl JournalStore for InMemoryDb {
 
     async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError> {
         self.state().record_outbox_failure(id)
+    }
+
+    async fn outbox_failures(&self, id: OutboxId) -> Result<u32, DbError> {
+        Ok(self.state().outbox_failures(id))
     }
 
     async fn clear_outbox_failures(&self, id: OutboxId) -> Result<(), DbError> {

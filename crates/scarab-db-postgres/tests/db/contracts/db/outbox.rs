@@ -278,7 +278,9 @@ async fn outbox_clear_failures_resets_the_count_and_frees_wakes(db: &dyn Db) {
     let id = db.claim_outbox("a", None, 1, 60_000).await.unwrap()[0].id;
     let keys = vec!["k1".to_string()];
 
+    assert_eq!(db.outbox_failures(id).await.unwrap(), 0);
     assert_eq!(db.record_outbox_failure(id).await.unwrap(), 1);
+    assert_eq!(db.outbox_failures(id).await.unwrap(), 1);
     assert_eq!(
         db.expedite_outbox_claims("a", "launch_step", &keys)
             .await
@@ -288,6 +290,7 @@ async fn outbox_clear_failures_resets_the_count_and_frees_wakes(db: &dyn Db) {
     );
 
     db.clear_outbox_failures(id).await.unwrap();
+    assert_eq!(db.outbox_failures(id).await.unwrap(), 0);
     assert_eq!(
         db.expedite_outbox_claims("a", "launch_step", &keys)
             .await

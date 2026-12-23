@@ -443,7 +443,13 @@ impl LogService {
             Ok(Some(unit)) => unit,
             _ => return CAUSE_NOT_STORED.to_string(),
         };
-        match self.reload_values(&unit).await {
+        self.redact_text_for_unit(&unit, text).await
+    }
+
+    /// [`redact_text_for_handle`](Self::redact_text_for_handle) for a unit
+    /// whose handle is not known, as after a failed launch.
+    pub async fn redact_text_for_unit(&self, unit: &LogStreamId, text: &str) -> String {
+        match self.reload_values(unit).await {
             Ok(set) => match set.text_automaton().await {
                 Ok(trie) => redact_text_with(&trie, text),
                 Err(_) => CAUSE_NOT_STORED.to_string(),
@@ -887,6 +893,59 @@ pub(super) mod tests {
             ids.push(unit);
         }
         (logs, ids)
+    }
+
+    /// A backend that quotes a secret value in its launch error: the error,
+    /// which the Run page shows, comes back without it and of the same kind.
+    ///
+    /// Kills: a launch error passed on as the backend wrote it; one looked up
+    /// by a handle no failed launch has stored.
+    #[tokio::test]
+    async fn a_launch_error_carries_no_value_of_the_unit() {
+        use scarab_engine::ports::Executor;
+        use scarab_engine::{Attempt, AttemptOutcome, ExecError, StepRun, StepSpec, StepStatus};
+        let (logs, units) =
+            service_with(AUTOMATA_BUDGET_BYTES, &[("build", b"s3cr3t-value")]).await;
+        let step = StepRun {
+            run: units[0].run.clone(),
+            step: units[0].step.clone(),
+            status: StepStatus::Running,
+            attempts: vec![Attempt {
+                id: units[0].attempt.clone(),
+                started_at: Timestamp(0),
+                failure: None,
+                failure_detail: None,
+                outcome: AttemptOutcome::Running,
+                exit_code: None,
+                allowed_failure: false,
+            }],
+            needs: Vec::new(),
+            gate_kind: None,
+            key: None,
+        };
+        let spec: StepSpec =
+            serde_json::from_value(serde_json::json!({"image": "i", "command": [], "env": []}))
+                .unwrap();
+        let backend = Arc::new(scarab_testkit::FakeExecutor::new());
+        backend.fail_launches([
+            ExecError::Launch("env s3cr3t-value is bad".into()),
+            ExecError::Refused("env s3cr3t-value is denied".into()),
+        ]);
+        let ledger = crate::exec::log_ledger::RedactionLedgerExecutor::new(
+            backend,
+            Arc::new(logs),
+            Arc::new(scarab_testkit::FakeClock::new(0)),
+        );
+        let failed = ledger.launch(&step, &spec).await.unwrap_err();
+        assert!(
+            matches!(&failed, ExecError::Launch(t) if t == "env *** is bad"),
+            "{failed}"
+        );
+        let refused = ledger.launch(&step, &spec).await.unwrap_err();
+        assert!(
+            matches!(&refused, ExecError::Refused(t) if t == "env *** is denied"),
+            "{refused}"
+        );
     }
 
     /// The automata live only while a reader holds them: a launch builds

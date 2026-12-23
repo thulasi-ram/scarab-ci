@@ -680,12 +680,43 @@ pub enum EventPayload {
         /// marks the closing one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         held_ms: Option<i64>,
-        /// How many polls observed it, onset included. Paired with `held_ms`.
+        /// How many polls observed it, onset included, on a closing event of the
+        /// observer. `None` on one the scheduler wrote for a held launch
+        /// ([`LaunchHold`](crate::LaunchHold)).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         observations: Option<u32>,
     },
     /// Escape hatch for forward-compatible payloads not yet modelled.
     Raw(serde_json::Value),
+}
+
+/// The condition that holds `attempt` of `step` back at the end of `events`,
+/// and when it began: the last [`EventPayload::StepInfraCondition`] of the
+/// attempt, when that is an onset.
+pub fn open_infra_condition(
+    events: &[EventKind],
+    step: &StepId,
+    attempt: &AttemptId,
+) -> Option<(crate::InfraCondition, Timestamp)> {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match &e.kind {
+            EventPayload::StepInfraCondition {
+                step: s,
+                attempt: a,
+                reason,
+                message,
+                held_ms,
+                ..
+            } if s == step && a == attempt => Some(
+                held_ms
+                    .is_none()
+                    .then(|| (crate::InfraCondition::new(reason, message.clone()), e.at)),
+            ),
+            _ => None,
+        })
+        .flatten()
 }
 
 /// One sampled fan-in collision with its indices resolved to step ids —

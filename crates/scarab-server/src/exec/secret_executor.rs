@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use scarab_engine::ports::{ExecHandle, ExecState, Executor, IdentityRefresh, LogChunks};
-use scarab_engine::{Db, ExecError, StepRun, StepSpec};
+use scarab_engine::{Db, ExecError, InfraCondition, LaunchHold, StepRun, StepSpec};
 use scarab_secrets::{SecretProvider, SecretScope};
 
 use crate::base::approvers::approval_standing::{ApproverStandingStores, RecordedApprovals};
@@ -1274,17 +1274,7 @@ impl Executor for SecretInjectingExecutor {
         .await;
         let admitted = match admitted {
             Ok(admitted) => admitted,
-            Err(NotAdmitted::Exchange(failure)) => {
-                let now = self.clock.now().await;
-                crate::exec::cloud_identity::record_exchange_failure(
-                    self.db.as_ref(),
-                    step,
-                    &failure,
-                    now,
-                )
-                .await;
-                return Err(ExecError::Launch(failure.to_string()));
-            }
+            Err(NotAdmitted::Exchange(failure)) => return Err(ExecError::Held(failure.hold())),
             Err(NotAdmitted::Exec(e)) => return Err(e),
         };
         if !admitted.is_empty() {
@@ -1354,13 +1344,13 @@ impl Executor for SecretInjectingExecutor {
         .await
         {
             Ok(resolved) => resolved,
-            // A secret set in no scope the Step reads: the launch fails
-            // as before (the scheduler retries it, then dead-letters the
-            // Run), and the Step says which secret is missing.
+            // A secret set in no scope the Step reads holds the launch back:
+            // the scheduler tries it again a few times, then fails the Step,
+            // which says which secret is missing.
             Err((key, e)) => {
-                if matches!(e, scarab_secrets::SecretError::NotFound) {
-                    withheld.push(withheld::secret_not_set(&key, &environment));
-                }
+                let unset = matches!(e, scarab_secrets::SecretError::NotFound)
+                    .then(|| withheld::secret_not_set(&key, &environment));
+                withheld.extend(unset.clone());
                 withheld::record(
                     Some(self.db.as_ref()),
                     step,
@@ -1368,7 +1358,13 @@ impl Executor for SecretInjectingExecutor {
                     self.clock.now().await,
                 )
                 .await;
-                return Err(ExecError::Other(e.to_string()));
+                return Err(match unset {
+                    Some(w) => ExecError::Held(LaunchHold {
+                        condition: InfraCondition::new("SecretNotSet", Some(w.reason)),
+                        refused: true,
+                    }),
+                    None => ExecError::Other(e.to_string()),
+                });
             }
         };
         withheld.extend(

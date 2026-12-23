@@ -39,6 +39,18 @@ release.yml uses that version's section as the GitHub Release text. See
   themselves an approver, so add only people you trust with the Environment.
   See [Maintainers](https://thulasi-ram.github.io/scarab-ci/usage/environments/#maintainers).
 
+### Enhancement
+
+- **A step that cannot start says why, on the step.** When the cloud refuses a step's cloud identity, or a secret it
+  declares is not set, the step's Logs tab shows the reason while Scarab tries again and after it gives up, in place
+  of "waiting for output" and "No log output". The step then ends failed, not cancelled. Any other launch that fails
+  shows its reason the same way. `GET /v1/runs/{id}` has it in the attempt's new `held_by` and in `failure_detail`.
+- **Scarab gives up on a refused step sooner, and only on that step.** When the cloud answers 401, 403 or 404, or a
+  secret is not set, the step fails once 5 tries failed in a row (about two minutes) instead of 10. The Run's other
+  steps, except those that need it, now run on instead of being cancelled, and the Run ends failed, not
+  dead-lettered. See
+  [When an exchange gives no credential](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#when-an-exchange-gives-no-credential).
+
 ### Bug Fixes
 
 - **The debug terminal takes your typing as soon as it opens.** Before, you had to click it first. Closing it puts

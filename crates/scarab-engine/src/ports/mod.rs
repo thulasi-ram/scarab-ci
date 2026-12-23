@@ -1546,6 +1546,11 @@ pub trait JournalStore: Send + Sync {
     /// in-flight work never call this — only a processing *error* counts.
     async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError>;
 
+    /// How often `id` failed since its last good delivery: what
+    /// [`record_outbox_failure`](Self::record_outbox_failure) returned last, or
+    /// 0. Every launch asks it.
+    async fn outbox_failures(&self, id: OutboxId) -> Result<u32, DbError>;
+
     /// Forget the failed deliveries of `id` after a delivery succeeded, so the
     /// poison bound counts consecutive failures and an attempt wake may free
     /// the message's claim again.

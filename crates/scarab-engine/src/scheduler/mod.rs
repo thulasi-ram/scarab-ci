@@ -96,6 +96,15 @@ const NEVER_STARTED_AUTO_ATTEMPTS: u32 = 3;
 /// errors do — so this only trips on a permanently-failing message.
 pub const MAX_DELIVERY_ATTEMPTS: u32 = 10;
 
+/// How many failed tries in a row, the refused one included, a launch gets
+/// when it is refused ([`LaunchHold::refused`]): about two minutes at the
+/// default outbox window of 30 s. A trust rule or a secret changed just before
+/// the Run can take that long to apply. The tries that failed for another
+/// reason count too, so a refusal that comes after four of them is final.
+///
+/// [`LaunchHold::refused`]: crate::LaunchHold::refused
+pub const REFUSED_LAUNCH_TRIES: u32 = 5;
+
 /// How long a shared service's teardown keeps its address for a Step of
 /// the Run that may still run, counted from when the Run ended (its
 /// teardown intent's `at`), before the teardown is abandoned: the longest
@@ -226,6 +235,10 @@ pub enum SchedulerError {
     Db(#[from] DbError),
     #[error(transparent)]
     Exec(#[from] ExecError),
+    /// [`Executor::launch`](crate::Executor::launch) failed, and the launch is
+    /// tried again.
+    #[error(transparent)]
+    Launch(ExecError),
     #[error(transparent)]
     Transition(#[from] TransitionError),
     #[error("run {0:?} not found")]

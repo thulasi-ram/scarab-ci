@@ -504,6 +504,9 @@ test("run tabs: the Activity filter hides cleared Pod conditions, Artifacts show
   // The run tabs row counts the cells waiting for a node; the run opens on one.
   await expect(page.getByLabel("Needs attention")).toContainText("◷ 2 waiting for a node");
   await expect(page.locator(".sp-name")).toContainText("deploy-preview");
+  // The Logs tab says what holds the step back, not that it waits for output.
+  await expect(page.locator(".logpane")).toContainText("Not started yet: waiting for a node");
+  await expect(page.locator(".logpane")).toContainText("0/9 nodes are available: 9 Insufficient cpu");
 
   const runTabs = page.getByRole("tablist", { name: "Run" });
   await expect(runTabs.getByRole("tab", { name: /^Pipeline 5 steps/ })).toHaveAttribute("aria-selected", "true");

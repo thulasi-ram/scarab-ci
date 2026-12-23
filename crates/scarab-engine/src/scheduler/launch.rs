@@ -16,6 +16,17 @@ enum NextPoll {
     Soon,
 }
 
+/// The Attempt a launch intent launches.
+fn launch_target(msg: &OutboxMessage) -> Result<(RunId, StepId, AttemptId), SchedulerError> {
+    let intent: LaunchIntent = serde_json::from_value(msg.payload.clone())
+        .map_err(|e| SchedulerError::BadPayload(e.to_string()))?;
+    Ok((
+        RunId(intent.run),
+        StepId(intent.step),
+        AttemptId(intent.attempt),
+    ))
+}
+
 impl<'a> Scheduler<'a> {
     /// Drain launch intents: launch (or adopt), poll, and settle any step whose
     /// execution reached a terminal state — retrying per ADR-0047 policy.
@@ -81,6 +92,26 @@ impl<'a> Scheduler<'a> {
             // diagnostics — the operator signal.
             if let Err(e) = outcome {
                 let failures = self.db.record_outbox_failure(msg.id).await?;
+                if let SchedulerError::Launch(launch) = &e {
+                    if let ExecError::Held(hold) = launch {
+                        self.settle_held_launch(&msg, hold, failures).await?;
+                        continue;
+                    }
+                    // Any other launch error shows on the Step while it is
+                    // tried again too. Best-effort: it is a diagnosis.
+                    let waiting = (failures < MAX_DELIVERY_ATTEMPTS).then(|| {
+                        crate::InfraCondition::new("LaunchFailed", Some(launch.to_string()))
+                    });
+                    let shown = async {
+                        let (run, step, attempt) = launch_target(&msg)?;
+                        self.show_launch_hold(&run, &step, &attempt, waiting.as_ref())
+                            .await
+                    };
+                    if let Err(show) = shown.await {
+                        tracing::warn!(run = %msg.run.0, error = %show,
+                            "why a launch failed could not be shown on its step");
+                    }
+                }
                 if failures >= MAX_DELIVERY_ATTEMPTS {
                     let mut reason = format!(
                         "outbox message `{}` (id {}) exceeded {MAX_DELIVERY_ATTEMPTS} \
@@ -97,11 +128,34 @@ impl<'a> Scheduler<'a> {
                     // own. Best-effort, like the rest
                     // of the dead-letter (ADR-0059): a failure is reported in
                     // the diagnostic, never a reason to skip the dead-letter.
-                    if let Err(adopt) = self.adopt_unit_of_poison_launch(&msg).await {
-                        reason.push_str(&format!(
+                    match self.adopt_unit_of_poison_launch(&msg).await {
+                        // The Step fails with the reason (git-bug 8faa9f4);
+                        // `dead_letter_run` then cancels the others. Not
+                        // when the unit could not be recorded: the cancel
+                        // that `dead_letter_run` writes for a Step still
+                        // running is then the only teardown.
+                        Ok(()) => {
+                            if let Err(fail) = self
+                                .fail_launch(
+                                    &msg,
+                                    FailureKind::Infra {
+                                        never_started: false,
+                                    },
+                                    format!(
+                                        "Scarab gave up on this step after {failures} tries: {e}"
+                                    ),
+                                )
+                                .await
+                            {
+                                tracing::warn!(run = %msg.run.0, error = %fail,
+                                    "the step of a dead-lettered launch could not be failed; it \
+                                     is cancelled with its Run");
+                            }
+                        }
+                        Err(adopt) => reason.push_str(&format!(
                             " (recording the launch's unit also failed, a step Pod may \
                              be orphaned: {adopt})"
-                        ));
+                        )),
                     }
                     self.db.dead_letter_outbox(msg.id).await?;
                     self.dead_letter_run(&msg.run, reason).await?;
@@ -288,27 +342,125 @@ impl<'a> Scheduler<'a> {
         self.enqueue_late_launch_teardown(run, step, attempt).await
     }
 
-    /// Record the unit of a launch intent about to be dead-lettered as poison
+    /// A held launch ([`LaunchHold`]) whose intent has now failed `failures`
+    /// times in a row, for this reason or another: show why on the Step, or,
+    /// once it was tried often enough, fail the Step with it. The intent is
+    /// left for redelivery in the first case.
+    ///
+    /// [`LaunchHold`]: crate::LaunchHold
+    async fn settle_held_launch(
+        &self,
+        msg: &OutboxMessage,
+        hold: &crate::LaunchHold,
+        failures: u32,
+    ) -> Result<(), SchedulerError> {
+        let (run, step, attempt) = launch_target(msg)?;
+        let (tries, kind) = if hold.refused {
+            (REFUSED_LAUNCH_TRIES, FailureKind::Config)
+        } else {
+            (
+                MAX_DELIVERY_ATTEMPTS,
+                FailureKind::Infra {
+                    never_started: true,
+                },
+            )
+        };
+        if failures < tries {
+            return self
+                .show_launch_hold(&run, &step, &attempt, Some(&hold.condition))
+                .await;
+        }
+        self.show_launch_hold(&run, &step, &attempt, None).await?;
+        // The verdict first: a crash after it leaves an intent whose launch
+        // is no longer wanted, and its redelivery adopts the unit. The other
+        // way round it would find a handle, poll a unit that is not there, and
+        // fail the Step as lost.
+        self.fail_launch(
+            msg,
+            kind,
+            format!("{hold}. Scarab gave up after {failures} tries"),
+        )
+        .await?;
+        // An earlier try may have failed in another way, after it created the
+        // unit.
+        self.adopt_unit_of_poison_launch(msg).await?;
+        self.db.mark_dispatched(msg.id).await?;
+        Ok(())
+    }
+
+    /// Make `hold` what holds `attempt` back on the Run's event log: end the
+    /// open condition if it is another one, and begin this one. Writes nothing
+    /// when the log says it already, so a hold costs two rows however long it
+    /// lasts.
+    async fn show_launch_hold(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        hold: Option<&crate::InfraCondition>,
+    ) -> Result<(), SchedulerError> {
+        let events = self.db.events(run).await?;
+        let open = crate::open_infra_condition(&events, step, attempt);
+        if open.as_ref().map(|(condition, _)| condition) == hold {
+            return Ok(());
+        }
+        let now = self.clock.now().await;
+        let row = |condition: &crate::InfraCondition, held_ms| EventPayload::StepInfraCondition {
+            step: step.clone(),
+            attempt: attempt.clone(),
+            reason: condition.reason.clone(),
+            message: condition.message.clone(),
+            held_ms,
+            observations: None,
+        };
+        if let Some((condition, since)) = &open {
+            let held_ms = (now.0 - since.0).max(0);
+            self.append(run, row(condition, Some(held_ms)), now).await?;
+        }
+        if let Some(condition) = hold {
+            self.append(run, row(condition, None), now).await?;
+        }
+        Ok(())
+    }
+
+    /// Fail the Step of a launch intent Scarab gives up on, with `cause`. A
+    /// Step that is not `Running` on the intent's Attempt any more is left as
+    /// it is.
+    async fn fail_launch(
+        &self,
+        msg: &OutboxMessage,
+        kind: FailureKind,
+        cause: String,
+    ) -> Result<(), SchedulerError> {
+        let (run, step, attempt) = launch_target(msg)?;
+        self.finalize_step(
+            &run,
+            &step,
+            &attempt,
+            StepStatus::Failed,
+            Some(AttemptFailure::new(kind, Some(cause))),
+        )
+        .await
+    }
+
+    /// Record the unit of a launch intent Scarab gives up on
     /// (git-bug d1b5f72), when no handle is stored yet, and owe its teardown.
     /// See [`adopt_unit_of_refused_launch`](Self::adopt_unit_of_refused_launch),
     /// which this calls: the same gap, reached by exhausting deliveries
-    /// instead of by a refusal. That also enqueues the attempt's `:launch`
-    /// CANCEL_ATTEMPT; `dead_letter_run` then writes the attempt's own one
-    /// too, and the second cancel of a unit already gone costs one idempotent
-    /// call.
+    /// instead of by a refusal. The attempt's `:launch` CANCEL_ATTEMPT is
+    /// written when a handle is stored too: the Step is failed next, so
+    /// `dead_letter_run` writes no teardown for it.
     async fn adopt_unit_of_poison_launch(&self, msg: &OutboxMessage) -> Result<(), SchedulerError> {
-        let intent: LaunchIntent = serde_json::from_value(msg.payload.clone())
-            .map_err(|e| SchedulerError::BadPayload(e.to_string()))?;
-        let run = RunId(intent.run);
-        let step = StepId(intent.step);
-        let attempt = AttemptId(intent.attempt);
+        let (run, step, attempt) = launch_target(msg)?;
         if self
             .db
             .attempt_handle(&run, &step, &attempt)
             .await?
             .is_some()
         {
-            return Ok(());
+            return self
+                .enqueue_late_launch_teardown(&run, &step, &attempt)
+                .await;
         }
         self.adopt_unit_of_refused_launch(&run, &step, &attempt)
             .await
@@ -319,11 +471,7 @@ impl<'a> Scheduler<'a> {
     /// (ADR-0047 poison handling).
     async fn process_launch_intent(&self, msg: &OutboxMessage) -> Result<NextPoll, SchedulerError> {
         {
-            let intent: LaunchIntent = serde_json::from_value(msg.payload.clone())
-                .map_err(|e| SchedulerError::BadPayload(e.to_string()))?;
-            let run = RunId(intent.run);
-            let step = StepId(intent.step);
-            let attempt = AttemptId(intent.attempt);
+            let (run, step, attempt) = launch_target(msg)?;
 
             // Launch-or-adopt (ADR-0047): the durable handle marker splits the
             // two. No marker → this attempt never observably launched → launch
@@ -603,8 +751,15 @@ impl<'a> Scheduler<'a> {
                             self.db.mark_dispatched(msg.id).await?;
                             return Ok(NextPoll::AfterWindow);
                         }
-                        Err(e) => return Err(e.into()),
+                        Err(e) => return Err(SchedulerError::Launch(e)),
                     };
+                    // What held an earlier try back is over. Only after a
+                    // failed try: it reads the Run's whole event log. Before
+                    // the handle is stored: a crash between the two launches
+                    // again, and this is written then.
+                    if self.db.outbox_failures(msg.id).await? > 0 {
+                        self.show_launch_hold(&run, &step, &attempt, None).await?;
+                    }
                     self.db
                         .set_attempt_handle(&run, &step, &attempt, &handle.0)
                         .await?;

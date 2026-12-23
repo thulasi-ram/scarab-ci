@@ -505,17 +505,24 @@ Its image is the chart's `scarab.credentialServerImage` (`SCARAB_CREDENTIAL_SERV
 
 ### When an exchange gives no credential
 
-The first exchange happens before the step's Pod is created. If it fails, the launch fails as an
-infrastructure failure and is retried. The Run's activity log says why at the first failure of
-each Attempt, and so does the Run's dead-letter reason when no try succeeds. When a later exchange
-fails, the step keeps the credential it has until that expires, and the activity log says when that
-is and why the new one is missing.
+The first exchange happens before the step's Pod is created. If it fails, Scarab tries again about
+every 30 seconds, and the step's Logs tab says what holds it back. The step fails with that reason:
+
+- after 5 failed tries in a row, about two minutes, when the cloud answers 401, 403 or 404 or the
+  identity's settings name no host. The Run fails. Tries that failed for another reason count too.
+- after 10 failed tries in a row, about five minutes, for anything else. The Run is dead-lettered.
+
+A cloud that answers 403 when it limits requests, or that takes more than two minutes to apply a new
+role or trust rule, can make Scarab give up on an identity that is right. Click **Retry step** then.
+
+`GET /v1/runs/{id}` has the reason in the attempt's `held_by` while Scarab tries, and in its
+`failure_detail` once the step failed. When a later exchange fails, the step keeps the credential it
+has until that expires, and the activity log says when that is and why the new one is missing.
 
 The Run page says what Scarab saw: the status of the cloud's last answer, and the cloud's name for
 the error when the plugin's manifest says which header holds it. For example:
 
-> step `deploy`: cloud identity `prod-aws`: the cloud answered 403 (AccessDeniedException). Scarab
-> tries again
+> cloud identity `prod-aws`: the cloud answered 403 (AccessDeniedException)
 
 Everyone who can view the Run reads this, so the plugin's own explanation is not on the page. It is
 in the server's log, on the line `the step credential exchange failed`.
@@ -523,7 +530,7 @@ in the server's log, on the line `the step credential exchange failed`.
 | The Run page says | What to check |
 |---|---|
 | the cloud answered 403 (…) | The identity's settings: on AWS a profile or a trust anchor that does not exist is a 403 too. Then the cloud's trust rule: the CA bundle is uploaded and enabled, and the rule pins this identity's id. An Environment id, where the rule pins one, is this Run's |
-| the cloud answered 400 (…) or 404 (…) | The identity's settings: each names something that exists in that account and region |
+| the cloud answered 400 (…) or 404 (…) | The identity's settings: each names something that exists in that account and region. A 400 can also be a rate limit; the name in brackets says which |
 | the cloud answered 429, or 500 and above | Nothing yet: the cloud is limiting requests or failing, and Scarab tries again |
 | the cloud answered with success, and plugin `…` gave no usable credential | The plugin: Scarab refused its document. The server's log says for what |
 | plugin `…` gave no usable credential, and Scarab saw no answer from the cloud | The region or host the settings name, and the network from the server to it. The server's log and the broker journal have what stopped the request |
