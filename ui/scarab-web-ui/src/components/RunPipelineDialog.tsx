@@ -59,6 +59,12 @@ const SEGMENTED_CHARS = 32;
 const segmented = (options: string[]) =>
   options.length > 0 && options.length <= 4 && options.join("").length <= SEGMENTED_CHARS;
 
+/** Where a filled-in form starts, in words: a tag names one commit, a branch
+ * its latest. */
+function startsAt(ref: string): string {
+  return ref.startsWith("refs/tags/") ? `at tag ${ref.slice("refs/tags/".length)}` : `at the latest commit on ${ref}`;
+}
+
 export default function RunPipelineDialog(props: {
   org: string;
   repo: string;
@@ -277,7 +283,7 @@ export default function RunPipelineDialog(props: {
           ? `Filled in with the inputs of ${
               props.prefillFrom?.number !== undefined ? `Run #${props.prefillFrom.number}` : "the run you came from"
             }${
-              target()?.name ? `, at the latest commit on ${target()!.name}` : ""
+              target()?.name ? `, ${startsAt(target()!.name!)}` : ""
             }.`
           : undefined
       }
