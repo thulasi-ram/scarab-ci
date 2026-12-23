@@ -29,8 +29,9 @@
        Mono   machine values: ids, shas, refs, durations, counts, code, logs
      Hierarchy comes from weight, spacing and colour, never from a fifth size.
      Exemptions (src/styles.test.ts lists the same selectors): the wordmark
-     `.brand` and the login lockup `.login-title` keep the display face, and
-     the ASCII scenes size their dots from --ascii-fs. */
+     `.brand` and the login lockup `.login-title` keep the display face, the
+     Run page's pipeline and headline (`.rh-pipe`, `.rh-title`) are a step
+     larger, and the ASCII scenes size their dots from --ascii-fs. */
   --t-title: 600 20.5px/1.3 var(--font-ui);
   --t-label: 600 13.5px/1.5 var(--font-ui);
   --t-body: 400 13.5px/1.5 var(--font-ui);
@@ -3749,11 +3750,12 @@ a.lgtog { text-decoration: none; }
 .rh-state { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0; }
 .rh-actions { grid-area: actions; align-self: start; display: inline-flex; align-items: center; gap: 8px; }
 .rh-actions .btn-sm { display: inline-flex; align-items: center; gap: 6px; }
-/* The page's h1: the pipeline, then the headline. */
+/* The page's h1: the pipeline, then the headline, each a step larger than
+   Mono and Body so they read as the page's title. */
 .rh-ident { grid-area: ident; display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 10px 0 0; font: var(--t-body); }
-.rh-pipe { font: var(--t-mono); color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
+.rh-pipe { font: 500 14.5px/1.5 var(--font-mono); color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
 .rh-title {
-  font: var(--t-body); color: var(--sage); min-width: 0; overflow-wrap: anywhere;
+  font: 400 15.5px/1.5 var(--font-ui); color: var(--sage); min-width: 0; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 /* The facts: a label (Body, muted) over its value (Mono), in one row. The
