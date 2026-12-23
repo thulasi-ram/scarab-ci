@@ -47,19 +47,19 @@ use scarab_testkit::{
     FakeAuthenticator, FakeClock, InMemoryObjectStore, InMemorySessions, SeedRoles,
 };
 
-const CLOCK_START_MS: i64 = 1_000_000_000;
+pub(super) const CLOCK_START_MS: i64 = 1_000_000_000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-const PUBLIC: &str = "https://ci.example.com";
+pub(super) const PUBLIC: &str = "https://ci.example.com";
 const NAMESPACE: &str = "scarab-plugins";
-const PUBLISHER: &str = "ghcr.io/someone-else/mcp";
+pub(super) const PUBLISHER: &str = "ghcr.io/someone-else/mcp";
 /// Distinctive, so a body that leaks it is caught.
-const NAME: &str = "secret-mcp-name";
-const ID: &str = "0000000001";
-const CLIENT: &str = "https://claude.ai/oauth/mcp-client-metadata";
-const REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
+pub(super) const NAME: &str = "secret-mcp-name";
+pub(super) const ID: &str = "0000000001";
+pub(super) const CLIENT: &str = "https://claude.ai/oauth/mcp-client-metadata";
+pub(super) const REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
 /// A native client (Claude Code's document, on the allowed `claude.ai`).
 const NATIVE_CLIENT: &str = "https://claude.ai/oauth/claude-code-client-metadata";
-const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
+pub(super) const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 
 // ---------------------------------------------------------------------------
 // The stand-in Plugin
@@ -123,7 +123,7 @@ async fn plugin_answer(State(p): State<Plugin>, headers: HeaderMap, body: Bytes)
 
 /// A plugin with one endpoint `mcp`: `call` may read Runs and logs, `list`
 /// and `reply` may use nothing.
-fn manifest() -> PluginManifest {
+pub(super) fn manifest() -> PluginManifest {
     PluginManifest {
         plugin: "mcp".into(),
         image: None,
@@ -156,7 +156,7 @@ fn manifest() -> PluginManifest {
     }
 }
 
-fn installation(id: &str, name: &str) -> PluginInstallation {
+pub(super) fn installation(id: &str, name: &str) -> PluginInstallation {
     PluginInstallation {
         id: id.into(),
         org: "acme".into(),
@@ -235,33 +235,33 @@ fn state(
 }
 
 /// A person signed in in a browser: their session cookie and CSRF token.
-struct Browser {
-    session: String,
-    csrf: String,
+pub(super) struct Browser {
+    pub(super) session: String,
+    pub(super) csrf: String,
 }
 
-struct World {
-    tdb: TestDb,
-    pg: Arc<PostgresDb>,
-    clock: Arc<FakeClock>,
-    fetcher: Arc<StaticFetcher>,
-    upstream: String,
-    app: Router,
-    seen: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
-    held: mpsc::UnboundedReceiver<()>,
-    release: watch::Sender<bool>,
+pub(super) struct World {
+    pub(super) tdb: TestDb,
+    pub(super) pg: Arc<PostgresDb>,
+    pub(super) clock: Arc<FakeClock>,
+    pub(super) fetcher: Arc<StaticFetcher>,
+    pub(super) upstream: String,
+    pub(super) app: Router,
+    pub(super) seen: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
+    pub(super) held: mpsc::UnboundedReceiver<()>,
+    pub(super) release: watch::Sender<bool>,
     /// The global owner's session, as a Bearer.
-    ada: String,
-    amy: Browser,
+    pub(super) ada: String,
+    pub(super) amy: Browser,
 }
 
 impl World {
-    async fn cleanup(self) {
+    pub(super) async fn cleanup(self) {
         self.tdb.cleanup().await;
     }
 
     /// The same database served by another configuration.
-    fn app_with(&self, publishers: &[&str], oauth_on: bool) -> Router {
+    pub(super) fn app_with(&self, publishers: &[&str], oauth_on: bool) -> Router {
         router(state(
             &self.pg,
             &self.clock,
@@ -272,12 +272,12 @@ impl World {
         ))
     }
 
-    fn plugin_saw(&self) -> Vec<(HeaderMap, Value)> {
+    pub(super) fn plugin_saw(&self) -> Vec<(HeaderMap, Value)> {
         self.seen.lock().unwrap().clone()
     }
 }
 
-async fn login(app: &Router, credential: &str) -> Value {
+pub(super) async fn login(app: &Router, credential: &str) -> Value {
     let req = Request::builder()
         .method("POST")
         .uri("/v1/auth/login")
@@ -289,7 +289,7 @@ async fn login(app: &Router, credential: &str) -> Value {
     serde_json::from_str(&body).unwrap()
 }
 
-async fn browser(app: &Router, credential: &str) -> Browser {
+pub(super) async fn browser(app: &Router, credential: &str) -> Browser {
     let v = login(app, credential).await;
     Browser {
         session: v["session"].as_str().unwrap().to_string(),
@@ -299,7 +299,7 @@ async fn browser(app: &Router, credential: &str) -> Browser {
 
 /// `mcp` installed in `acme`, amy a Member there, `claude.ai` an allowed
 /// metadata host serving the client's document, and the stand-in Plugin up.
-async fn world() -> Option<World> {
+pub(super) async fn world() -> Option<World> {
     let tdb = fresh_db().await?;
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
@@ -374,11 +374,11 @@ async fn world() -> Option<World> {
     })
 }
 
-async fn send(app: &Router, req: Request<Body>) -> Response {
+pub(super) async fn send(app: &Router, req: Request<Body>) -> Response {
     app.clone().oneshot(req).await.unwrap()
 }
 
-async fn read(resp: Response) -> (StatusCode, String) {
+pub(super) async fn read(resp: Response) -> (StatusCode, String) {
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
@@ -386,7 +386,7 @@ async fn read(resp: Response) -> (StatusCode, String) {
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn resource(id: &str) -> String {
+pub(super) fn resource(id: &str) -> String {
     canonical_endpoint_url(PUBLIC, "acme", id, "mcp")
 }
 
@@ -403,13 +403,13 @@ fn endpoint(id: &str, headers: &[(&str, &str)], body: impl Into<Body>) -> Reques
 
 /// A JSON-RPC message the `list` operation matches, asking the stand-in
 /// Plugin to answer in `mode`.
-fn listing(mode: &str) -> String {
+pub(super) fn listing(mode: &str) -> String {
     json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "mode": mode } })
         .to_string()
 }
 
 /// `mcp`'s endpoint called with access token `token` and the `list` body.
-async fn call_endpoint(app: &Router, token: &str, mode: &str) -> (StatusCode, String) {
+pub(super) async fn call_endpoint(app: &Router, token: &str, mode: &str) -> (StatusCode, String) {
     let bearer = format!("Bearer {token}");
     let req = endpoint(
         ID,
@@ -450,7 +450,7 @@ async fn put_oauth_token(pg: &PostgresDb, id: &str, org: &str, audience: &str) -
 }
 
 /// How many delegated caller handles are open.
-async fn open_handles(pool: &sqlx::PgPool) -> i64 {
+pub(super) async fn open_handles(pool: &sqlx::PgPool) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM delegated_caller_handles")
         .fetch_one(pool)
         .await
@@ -923,13 +923,18 @@ async fn the_caller_s_concurrency_limit_holds_while_requests_are_open() {
 // ---------------------------------------------------------------------------
 
 /// A verifier of PKCE's shape, distinct per `seed`.
-fn verifier(seed: char) -> String {
+pub(super) fn verifier(seed: char) -> String {
     seed.to_string().repeat(48)
 }
 
 /// The authorization request for `mcp`'s endpoint, as the consent page
 /// passes it on.
-fn authorization(client_id: &str, redirect: &str, verifier: &str, method: &str) -> Value {
+pub(super) fn authorization(
+    client_id: &str,
+    redirect: &str,
+    verifier: &str,
+    method: &str,
+) -> Value {
     json!({
         "response_type": "code",
         "client_id": client_id,
@@ -942,7 +947,12 @@ fn authorization(client_id: &str, redirect: &str, verifier: &str, method: &str) 
 }
 
 /// POST `body` to `uri` as `who` in a browser.
-async fn as_browser(app: &Router, who: &Browser, uri: &str, body: &Value) -> (StatusCode, Value) {
+pub(super) async fn as_browser(
+    app: &Router,
+    who: &Browser,
+    uri: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
     let req = Request::builder()
         .method("POST")
         .uri(uri)
@@ -959,7 +969,7 @@ async fn as_browser(app: &Router, who: &Browser, uri: &str, body: &Value) -> (St
 }
 
 /// `who`'s request with `bearer` instead of a browser session.
-async fn as_bearer(
+pub(super) async fn as_bearer(
     app: &Router,
     method: &str,
     uri: &str,
@@ -982,7 +992,7 @@ async fn as_bearer(
 /// amy consents to `run.read` and `step.logs.read` for `client` returning
 /// to `redirect`, with `verifier`: the code. She signs in again first, since
 /// a test may have moved the clock past her earlier session.
-async fn consent(w: &World, client: &str, redirect: &str, verifier: &str) -> String {
+pub(super) async fn consent(w: &World, client: &str, redirect: &str, verifier: &str) -> String {
     let mut body = authorization(client, redirect, verifier, "S256");
     body["operations"] = json!(["run.read", "step.logs.read"]);
     let amy = browser(&w.app, "amy-code").await;
@@ -1016,7 +1026,7 @@ async fn token_call(app: &Router, pairs: &[(&str, &str)]) -> (StatusCode, Value)
     )
 }
 
-async fn exchange(
+pub(super) async fn exchange(
     app: &Router,
     code: &str,
     client: &str,
@@ -1036,7 +1046,7 @@ async fn exchange(
     .await
 }
 
-async fn refresh(app: &Router, secret: &str) -> (StatusCode, Value) {
+pub(super) async fn refresh(app: &Router, secret: &str) -> (StatusCode, Value) {
     token_call(
         app,
         &[
@@ -1049,7 +1059,7 @@ async fn refresh(app: &Router, secret: &str) -> (StatusCode, Value) {
 }
 
 /// A connected app: (access token, refresh secret).
-async fn connect(w: &World, seed: char) -> (String, String) {
+pub(super) async fn connect(w: &World, seed: char) -> (String, String) {
     let v = verifier(seed);
     let code = consent(w, CLIENT, REDIRECT, &v).await;
     let (status, tokens) = exchange(&w.app, &code, CLIENT, REDIRECT, &v).await;
@@ -1060,7 +1070,7 @@ async fn connect(w: &World, seed: char) -> (String, String) {
     )
 }
 
-fn error_of(v: &Value) -> &str {
+pub(super) fn error_of(v: &Value) -> &str {
     v["error"].as_str().unwrap_or_default()
 }
 

@@ -56,6 +56,8 @@ use serde_json::Value;
 
 use scarab_plugin::{PluginEndpointJsonCheck, PluginEndpointRegistration};
 
+use crate::base::oauth::percent_encode;
+
 /// The most request windows kept at once: past it, a request that needs a
 /// new client-address window is refused (see `admit_all`).
 const MAX_LIVE_WINDOWS: usize = 200_000;
@@ -81,17 +83,22 @@ pub const INSTALLATION_REQUESTS_PER_MINUTE: u32 = 600;
 pub const INSTALLATION_CONCURRENT_REQUESTS: u32 = 16;
 
 /// The URL of the endpoint's protected resource metadata (RFC 9728): the
-/// well-known prefix inserted before the endpoint's path.
+/// well-known prefix inserted before the endpoint's path. Each segment is
+/// percent-encoded: this goes into a quoted header value, and a request may
+/// hold anything in its path.
 pub fn protected_resource_metadata_url(
     public_url: &str,
     org: &str,
     installation_id: &str,
     path: &str,
 ) -> String {
+    let path: Vec<String> = path.split('/').map(percent_encode).collect();
     format!(
-        "{}/.well-known/oauth-protected-resource/v1/orgs/{org}/plugin-installations/\
-         {installation_id}/endpoints/{path}",
-        public_url.trim_end_matches('/')
+        "{}/.well-known/oauth-protected-resource/v1/orgs/{}/plugin-installations/{}/endpoints/{}",
+        public_url.trim_end_matches('/'),
+        percent_encode(org),
+        percent_encode(installation_id),
+        path.join("/")
     )
 }
 
