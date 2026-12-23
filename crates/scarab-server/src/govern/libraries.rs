@@ -14,8 +14,8 @@ use utoipa::ToSchema;
 use crate::base::error::ApiError;
 use crate::base::forge::connections_config::connection_adapter;
 use crate::base::library_fetch::{
-    anonymous_commit_url, anonymous_url, commit_from_list, is_full_commit, ref_error,
-    AnonymousFetcher, KnownForges, LibrarySource,
+    anonymous_commit_url, anonymous_repository_url, anonymous_url, commit_from_list,
+    is_full_commit, ref_error, AnonymousFetcher, KnownForges, LibrarySource,
 };
 
 // ---------------------------------------------------------------------------
@@ -432,6 +432,44 @@ pub(crate) async fn read_source(
         )));
     }
     String::from_utf8(bytes).map_err(|_| ApiError::BadRequest(format!("{src} is not UTF-8")))
+}
+
+/// The repository `src` names on its forge now: asked through `connection`
+/// under the org rule, and without credentials when there is none or it
+/// cannot say. `Err` is why the forge gave no id.
+///
+/// Ask after the file is read. When the name passes to another repository
+/// between the two, the first one's file is then stored under the second
+/// one's id, which only gives it less.
+pub(crate) async fn read_repository(
+    sources: &LibrarySources<'_>,
+    org: &str,
+    src: &LibrarySource,
+    connection: Option<&str>,
+) -> Result<scarab_forge::RepoIdentityRead, String> {
+    let mut why = String::new();
+    if let Some(id) = connection {
+        let read = match org_connection_forge(sources, org, src, id).await {
+            Ok(forge) => forge
+                .repository_identity(&src.repo_ref())
+                .await
+                .map_err(|e| e.to_string()),
+            Err(_) => Err("it may not read this repository for the org".to_string()),
+        };
+        match read {
+            Ok(repository) => return Ok(repository),
+            Err(e) => why = format!("connection `{id}`: {e}; without credentials: "),
+        }
+    }
+    let anonymous = async {
+        let known = anonymous_forges(sources).await.map_err(|e| e.message)?;
+        let url = anonymous_repository_url(src, &known)?;
+        let body = anonymous_get(sources, &url).await.map_err(|e| e.message)?;
+        let answer: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|_| "the forge's answer is not JSON".to_string())?;
+        scarab_forge::repository_identity_from(&src.repo_ref(), &answer).map_err(|e| e.to_string())
+    };
+    anonymous.await.map_err(|e| format!("{why}{e}"))
 }
 
 /// Checks `content` compiles as `lib:<name>` in `org`, in place of whatever

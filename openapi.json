@@ -5319,7 +5319,7 @@
             }
           },
           "400": {
-            "description": "a bad source or name, a fetch that failed, or a file that does not compile as a closed library"
+            "description": "a bad source or name, a fetch that failed, a repository whose id could not be read while the org has one recorded for its name, or a file that does not compile as a closed library"
           },
           "403": {
             "description": "not an org admin, a host Scarab does not fetch from, or a private repository outside the org"
@@ -5392,6 +5392,9 @@
           },
           "404": {
             "description": "libraries not configured"
+          },
+          "409": {
+            "description": "no version was fetched from `repository_id`, or it is left out and versions from more than one repository are installed"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -5692,6 +5695,9 @@
           },
           "404": {
             "description": "libraries not configured"
+          },
+          "409": {
+            "description": "no version was fetched from `repository_id`, or it is left out and versions from more than one repository are installed"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -14991,6 +14997,15 @@
             "type": "string",
             "description": "The name of the cloud identity it gets."
           },
+          "repository_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The forge's id of the repository, one that a version fetched from the\nsource has. Omitted: the installed version's, or the last fetched\none's when none is installed. Refused with 409 when versions from more\nthan one repository are installed.",
+            "minimum": 0
+          },
           "request": {
             "type": "string",
             "description": "The entry's name in the library's `permissions.cloud_identities`."
@@ -16805,7 +16820,9 @@
           "diff",
           "content_unchanged",
           "carried_grants",
-          "permissions"
+          "permissions",
+          "repository_recorded",
+          "repository_changed"
         ],
         "properties": {
           "carried_grants": {
@@ -16813,7 +16830,7 @@
             "items": {
               "$ref": "#/components/schemas/TrustGrantDto"
             },
-            "description": "The grants (`forge_credentials`, `registry_credential`,\n`build_sandbox`) the org trusts this version's source with. Trust is\nkept per source, not per commit, so installing this version gives it\nthese grants: the install must name them, exactly, in\n`carry_grants`. Empty when the source holds none."
+            "description": "The grants (`forge_credentials`, `registry_credential`,\n`build_sandbox`) the org trusts this version's source with. Trust is\nkept per source and repository, not per commit, so installing this\nversion gives it these grants: the install must name them, exactly, in\n`carry_grants`. Empty when the source holds none."
           },
           "content": {
             "type": "string"
@@ -16846,6 +16863,40 @@
           "permissions": {
             "$ref": "#/components/schemas/LibraryPermissionsDto",
             "description": "What this version asks the org for, compared with `current`: the\ninstall names in `accept` every entry with a `change`."
+          },
+          "repository": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryRepositoryDto",
+                "description": "The repository the source names now, as its forge describes it.\n`null` when the forge gave no id; `repository_unread` says why."
+              }
+            ]
+          },
+          "repository_changed": {
+            "type": "boolean",
+            "description": "What the org installed, or gave the source, is another repository's\nthat had this name. This version has none of what that one was given,\nand an upgrade accepts every entry of `permissions`."
+          },
+          "repository_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The forge's id of the repository the stored version is from: what an\ninstall gives is given to that repository. It differs from\n`repository.id` when this content was stored already from another\nrepository, whose version it stays. `null` when the forge gave no id.",
+            "minimum": 0
+          },
+          "repository_recorded": {
+            "type": "boolean",
+            "description": "This fetch recorded the repository's id on versions, grants or cloud\nidentity choices the org kept for the source from before ids were\nkept."
+          },
+          "repository_unread": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "requested_ref": {
             "type": [
@@ -18335,6 +18386,15 @@
             "type": "string",
             "description": "The cloud identity's name, looked up for the Run's Environment, then\nits Project, then the org."
           },
+          "repository_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The forge's id of the repository it was chosen for: only versions\nfetched from it get the identity.",
+            "minimum": 0
+          },
           "request": {
             "type": "string",
             "description": "The entry's name in the library."
@@ -18385,6 +18445,15 @@
                 "description": "What the installed version asks the org for, and what its source\nholds. Only in the answer for one installation: the list of an org's\nlibraries leaves it out. Also left out when this server cannot read\nthe installed file."
               }
             ]
+          },
+          "repository_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The forge's id of the repository the installed version was fetched\nfrom. `null` until a fetch records one.",
+            "minimum": 0
           },
           "requested_ref": {
             "type": [
@@ -18502,7 +18571,8 @@
           "entries",
           "gone",
           "inner",
-          "also_installed_as"
+          "also_installed_as",
+          "installed_from_another_repository"
         ],
         "properties": {
           "also_installed_as": {
@@ -18510,7 +18580,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The other names this file is installed under in the org, at any\ncommit. They receive the same grants and cloud identities."
+            "description": "The other names this file is installed under in the org, at any\ncommit, from the same repository. They receive the same grants and\ncloud identities."
           },
           "declared": {
             "type": "boolean",
@@ -18535,6 +18605,42 @@
               "$ref": "#/components/schemas/InnerLibraryDto"
             },
             "description": "The installed libraries this one invokes, directly or through another,\neach with its own list. Its grants and identities are its source's."
+          },
+          "installed_from_another_repository": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names this file is installed under from another repository that\nhad the same name. None of them has what this version is given, and\neach loses what this version is given in its place."
+          }
+        }
+      },
+      "LibraryRepositoryDto": {
+        "type": "object",
+        "description": "A repository, as its forge describes it.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was created, as the forge writes it (RFC 3339)."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The forge's id of it, which a rename or a transfer does not change.",
+            "minimum": 0
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account that owns it."
           }
         }
       },
@@ -24964,6 +25070,15 @@
             "$ref": "#/components/schemas/TrustGrantDto",
             "description": "What the trust grants; `forge_credentials` when omitted."
           },
+          "repository_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The forge's id of the repository, one that a version fetched from the\nsource has. Omitted: the installed version's, or the last fetched\none's when none is installed. Refused with 409 when versions from more\nthan one repository are installed.",
+            "minimum": 0
+          },
           "source": {
             "type": "string",
             "description": "`<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped, since\ntrust is for every version from the source."
@@ -24984,6 +25099,15 @@
           "grant": {
             "$ref": "#/components/schemas/TrustGrantDto",
             "description": "What the trust grants."
+          },
+          "repository_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The forge's id of the repository the grant was given to: only versions\nfetched from it have the grant. `null` until a fetch records one, and\nthen only versions with none have it.",
+            "minimum": 0
           },
           "source": {
             "type": "string",
