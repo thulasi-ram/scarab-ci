@@ -887,6 +887,7 @@ async fn policy_test_denies_a_run_that_run_creation_refuses_for_the_sandbox() {
     };
     let libs = Arc::new(scarab_testkit::InMemoryLibraries::new());
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(SANDBOXED_LIB),
         content: SANDBOXED_LIB.into(),
@@ -964,6 +965,7 @@ async fn policy_test_denies_a_run_that_run_creation_refuses_for_the_sandbox() {
 
     // Trusted for the sandbox, both admit it.
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: trust_key(SANDBOXED_SOURCE).into(),
         grant: TrustGrant::BuildSandbox,
@@ -1121,6 +1123,7 @@ async fn policy_test_denies_a_run_that_run_creation_refuses_for_a_yanked_version
     };
     let libs = Arc::new(scarab_testkit::InMemoryLibraries::new());
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(LIB),
         content: LIB.into(),
@@ -1358,6 +1361,7 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
     const SOURCE: &str = "github.com/acme/libs//push.yaml@1111111111111111111111111111111111111111";
     let libs = scarab_testkit::InMemoryLibraries::new();
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(LIB),
         content: LIB.into(),
@@ -1386,6 +1390,7 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
     .await
     .unwrap();
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: trust_key(SOURCE).into(),
         grant: TrustGrant::RegistryCredential,

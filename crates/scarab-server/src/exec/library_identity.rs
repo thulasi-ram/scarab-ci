@@ -3,7 +3,7 @@
 //! A choice taken back or changed since is never replaced by the new one:
 //! the `run.create` Policies decided on the old name.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_engine::{ExecError, LibraryIdentity, LibraryStep, Withheld, WithheldCause as Cause};
 use scarab_policy::library::LibraryStore;
@@ -21,21 +21,27 @@ pub(crate) async fn taken_back<'a>(
     let Some(first) = library.identities.first() else {
         return Ok(Vec::new());
     };
-    let chosen = match libraries {
-        Some(l) => l
+    let store = |e| ExecError::Other(format!("library store: {e}"));
+    let chosen: BTreeMap<String, String> = match libraries {
+        Some(l) if first.version.is_empty() => l
             .identity_choices(&first.org, &first.source)
             .await
-            .map_err(|e| ExecError::Other(format!("library store: {e}")))?,
+            .map_err(store)?
+            .into_iter()
+            .map(|(request, c)| (request, c.identity))
+            .collect(),
+        Some(l) => {
+            l.held_by_version(&first.org, &first.version)
+                .await
+                .map_err(store)?
+                .cloud_identities
+        }
         None => Default::default(),
     };
     Ok(library
         .identities
         .iter()
-        .filter(|i| {
-            chosen
-                .get(&i.request)
-                .is_none_or(|c| c.identity != i.identity)
-        })
+        .filter(|i| chosen.get(&i.request) != Some(&i.identity))
         .collect())
 }
 

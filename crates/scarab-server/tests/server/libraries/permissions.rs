@@ -2,8 +2,8 @@
 //! when the Run is created, when its Step launches and when its identity is
 //! refreshed, and that the policy test answers as Run creation does.
 //!
-//! Real admission, router, launch decorator and scheduler; cloud identities
-//! in a real Postgres (`fresh_pg`; skipped without
+//! Real admission, router, launch decorator and scheduler; libraries and
+//! cloud identities in a real Postgres (`fresh_pg`; skipped without
 //! `SCARAB_TEST_DATABASE_URL`), the rest in memory.
 
 use std::sync::Arc;
@@ -123,7 +123,7 @@ fn pipeline(top: &str, extra: &str) -> String {
 struct World {
     db: Arc<InMemoryDb>,
     pg: Arc<PostgresDb>,
-    libs: Arc<InMemoryLibraries>,
+    libs: Arc<PostgresDb>,
     clock: Arc<FakeClock>,
     backend: Arc<FakeExecutor>,
     logs: Arc<LogService>,
@@ -155,8 +155,9 @@ impl World {
             };
             assert!(pg.insert_cloud_identity(&identity).await.unwrap());
         }
-        let libs = Arc::new(InMemoryLibraries::new());
+        let libs = pg.clone();
         libs.put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(content),
             content: content.into(),
@@ -186,6 +187,7 @@ impl World {
         .unwrap();
         for grant in [TrustGrant::RegistryCredential, TrustGrant::ForgeCredentials] {
             libs.trust_source(&TrustedSource {
+                repository_id: None,
                 org: "acme".into(),
                 source: FILE.into(),
                 grant,
@@ -221,6 +223,7 @@ impl World {
     async fn choose(&self, identity: &str) {
         self.libs
             .choose_identity(&LibraryIdentityChoice {
+                repository_id: None,
                 org: "acme".into(),
                 source: FILE.into(),
                 request: "registry".into(),
@@ -794,6 +797,83 @@ async fn a_refresh_after_the_choice_was_taken_back_renews_nothing() {
     );
 }
 
+/// The library's name passes to another repository, whose version is
+/// installed: a new Run gets none of what the first one was given, and the
+/// Run created before keeps its identity until the choice is given to the
+/// second repository.
+/// Kills: a Run creation or a launch that finds the choice by the source's
+/// name alone.
+#[tokio::test]
+async fn a_version_from_another_repository_gets_none_of_the_choices() {
+    let content = push_only(&["registry"]);
+    let Some(w) = World::new(&content).await else {
+        return;
+    };
+    w.choose("ecr-push").await;
+    let run = w.run(&pipeline("", ""), &push()).await;
+    w.ticks(&run, ExecState::Running).await;
+    let step = w.fenced(&run).await;
+    let spec = w.spec(&run, "image/push").await;
+
+    let taken = format!("{content}\n# from another repository\n");
+    w.libs
+        .put_version(&LibraryVersion {
+            repository_id: Some(200),
+            org: "acme".into(),
+            content_hash: content_hash(&taken),
+            content: taken.clone(),
+            source: format!("{FILE}@{}", "2".repeat(40)),
+            name: "image".into(),
+            fetched_by: "amy".into(),
+            fetched_at: 2,
+            requested_ref: None,
+            resolved_commit: String::new(),
+        })
+        .await
+        .unwrap();
+    let new = NewInstallation {
+        org: "acme".into(),
+        name: "image".into(),
+        content_hash: content_hash(&taken),
+        installed_by: "amy".into(),
+        installed_at: 2,
+        step_up_ref: None,
+        requested_ref: None,
+        resolved_commit: String::new(),
+    };
+    let replaces = Replaces::Version(content_hash(&content));
+    w.libs.install(&new, &replaces).await.unwrap();
+    let out = w.trigger(&pipeline("", ""), &push()).await;
+    assert!(
+        out.refused[0].reason.contains("has not chosen one"),
+        "{:?}",
+        out.refused
+    );
+
+    let executor = w.executor();
+    let refresh = || executor.refresh_identity_tokens(&step, &spec);
+    assert!(matches!(
+        refresh().await.unwrap(),
+        IdentityRefresh::Replaced { .. }
+    ));
+    w.libs
+        .choose_identity(&LibraryIdentityChoice {
+            repository_id: Some(200),
+            org: "acme".into(),
+            source: FILE.into(),
+            request: "registry".into(),
+            identity: "ecr-push".into(),
+            chosen_by: "amy".into(),
+            chosen_at: 3,
+            step_up_ref: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(refresh().await.unwrap(), IdentityRefresh::Stopped));
+    let out = w.trigger(&pipeline("", ""), &push()).await;
+    assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
+}
+
 /// A server renews nothing for a Run whose IR version it does not know, and
 /// leaves the Attempt's lease free for a replica that does.
 /// Kills: the version checked at launch only, which lets a server renew past
@@ -862,6 +942,7 @@ async fn an_install_names_what_the_file_asks_for_and_the_page_changes_it() {
     for (content, commit) in [(REVIEWED, "1"), (dropped, "2")] {
         store
             .put_version(&LibraryVersion {
+                repository_id: None,
                 org: "acme".into(),
                 content_hash: content_hash(content),
                 content: content.into(),

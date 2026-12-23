@@ -9,15 +9,16 @@
 //! here changes it.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use scarab_engine::{DbError, LibraryIdentity, LibraryStep, Withheld, WithheldCause, WithheldKind};
 use scarab_pipeline::{
     GuardedOff, LibraryRequest, OriginKind, PermissionKey, PermissionKind, PipelineIr,
 };
-use scarab_policy::library::{trust_key, trust_match_key, TrustGrant};
+use scarab_policy::library::{trust_key, TrustGrant};
 
 use crate::exec::cloud_identity::{IdentityLookup, IdentityMissing};
+use crate::govern::libraries::LibrariesHeld;
 use crate::launch::governance::{AdmissionPorts, AdmissionRefusal, RunGovernance};
 use crate::launch::origin::TriggerError;
 
@@ -92,7 +93,13 @@ pub(crate) async fn decide<'a>(
         (org, &repo.name),
         gov.environment(),
     );
-    let mut trusted: Option<BTreeSet<(String, TrustGrant)>> = None;
+    let held = LibrariesHeld::of_steps(
+        ports.libraries,
+        org,
+        ir.steps.iter().filter(|s| !s.library_requests.is_empty()),
+    )
+    .await
+    .map_err(store)?;
     let mut mints: Option<bool> = None;
     let mut ir = ir.into_owned();
     let mut refusals = Vec::new();
@@ -119,18 +126,12 @@ pub(crate) async fn decide<'a>(
                         .map_err(|e| store(format!("cloud identity store: {e}")))?
                 }
                 PermissionKind::RegistryCredential | PermissionKind::ForgeCredentials => {
-                    if trusted.is_none() {
-                        trusted = Some(trusted_with(ports, org).await.map_err(store)?);
-                    }
                     let grant = if request.kind == PermissionKind::ForgeCredentials {
                         TrustGrant::ForgeCredentials
                     } else {
                         TrustGrant::RegistryCredential
                     };
-                    let held = trusted
-                        .as_ref()
-                        .is_some_and(|t| t.contains(&(trust_match_key(source), grant)));
-                    if held {
+                    if held.trusted(step, grant).is_some() {
                         None
                     } else if grant == TrustGrant::ForgeCredentials {
                         // A minted token needs no grant.
@@ -155,6 +156,7 @@ pub(crate) async fn decide<'a>(
                     decided.identities.push(LibraryIdentity {
                         org: org.to_string(),
                         source: source.to_string(),
+                        version: link.content_hash.clone(),
                         request: entry.clone(),
                         identity: identity.clone(),
                         optional: request.optional,
@@ -325,21 +327,4 @@ fn grant_missing(request: &LibraryRequest, library: OriginKind, org: &str) -> Mi
             })
             .flatten(),
     }
-}
-
-/// The sources `org` trusts, each with a grant, by their match key.
-async fn trusted_with(
-    ports: AdmissionPorts<'_>,
-    org: &str,
-) -> Result<BTreeSet<(String, TrustGrant)>, String> {
-    let Some(libraries) = ports.libraries else {
-        return Ok(BTreeSet::new());
-    };
-    Ok(libraries
-        .trusted_sources(org)
-        .await
-        .map_err(|e| format!("library store: {e}"))?
-        .into_iter()
-        .map(|t| (trust_match_key(&t.source), t.grant))
-        .collect())
 }

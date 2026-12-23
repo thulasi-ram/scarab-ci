@@ -10,7 +10,10 @@ use scarab_pipeline::{
     AskedPermissions, InstalledLibrary, PermissionChange, PermissionChanges, PermissionKey,
     PermissionKind,
 };
-use scarab_policy::library::{trust_match_key, InstallGives, LibraryStore, TrustGrant};
+use scarab_policy::library::{
+    trust_match_key, InstallGives, LibraryInstallation, LibraryStore, LibraryVersion, TrustGrant,
+    VersionHolds,
+};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -30,8 +33,13 @@ pub struct LibraryPermissionsDto {
     /// each with its own list. Its grants and identities are its source's.
     pub inner: Vec<InnerLibraryDto>,
     /// The other names this file is installed under in the org, at any
-    /// commit. They receive the same grants and cloud identities.
+    /// commit, from the same repository. They receive the same grants and
+    /// cloud identities.
     pub also_installed_as: Vec<String>,
+    /// The names this file is installed under from another repository that
+    /// had the same name. None of them has what this version is given, and
+    /// each loses what this version is given in its place.
+    pub installed_from_another_repository: Vec<String>,
 }
 
 /// What an entry is for.
@@ -120,27 +128,36 @@ pub(crate) enum ComparedWith {
     Nothing,
     /// The version is not installed under this name yet.
     FirstInstall,
-    /// The installed version's content.
+    /// The installed version's content, from the same repository.
     Installed(String),
+    /// The installed version's content, from another repository that had the
+    /// name. What the org accepted from that one says nothing about this one.
+    AnotherRepository(String),
 }
 
-/// What the org gives a source.
-#[derive(Default)]
-struct Held {
-    grants: BTreeSet<TrustGrant>,
-    /// Entry name to identity name.
-    identities: BTreeMap<String, String>,
-}
-
-impl Held {
-    fn holds(&self, key: &PermissionKey) -> bool {
-        match (grant_of(key.kind), &key.name) {
-            (Some(grant), _) => self.grants.contains(&grant),
-            (None, Some(name)) if key.kind == PermissionKind::CloudIdentity => {
-                self.identities.contains_key(name)
-            }
-            _ => false,
+impl ComparedWith {
+    /// `old`, the version installed now, to compare one from the repository
+    /// `repository_id` with. An id on one side only is another repository.
+    pub(crate) fn installed(
+        old: scarab_policy::library::LibraryVersion,
+        repository_id: Option<u64>,
+    ) -> Self {
+        if old.repository_id == repository_id {
+            Self::Installed(old.content)
+        } else {
+            Self::AnotherRepository(old.content)
         }
+    }
+}
+
+/// Whether the version has what the entry `key` asks for.
+fn holds(held: &VersionHolds, key: &PermissionKey) -> bool {
+    match (grant_of(key.kind), &key.name) {
+        (Some(grant), _) => held.grants.contains(&grant),
+        (None, Some(name)) if key.kind == PermissionKind::CloudIdentity => {
+            held.cloud_identities.contains_key(name)
+        }
+        _ => false,
     }
 }
 
@@ -156,7 +173,8 @@ pub(crate) fn grant_of(kind: PermissionKind) -> Option<TrustGrant> {
 
 /// The entries of `new` an install must accept. On an upgrade, what is new
 /// or changed, whether or not the version has a list. On a first install
-/// every entry of a file with a list, and none of a file without one.
+/// every entry of a file with a list, and none of a file without one. When
+/// the installed version is from another repository, every entry, list or not.
 fn to_accept(compared: &ComparedWith, new: &AskedPermissions) -> PermissionChanges {
     match compared {
         ComparedWith::Nothing => PermissionChanges::default(),
@@ -167,36 +185,52 @@ fn to_accept(compared: &ComparedWith, new: &AskedPermissions) -> PermissionChang
         ComparedWith::Installed(old) => {
             permission_changes(&asked_permissions(old).unwrap_or_default(), new)
         }
+        ComparedWith::AnotherRepository(old) => PermissionChanges {
+            gone: permission_changes(&asked_permissions(old).unwrap_or_default(), new).gone,
+            ..permission_changes(&AskedPermissions::default(), new)
+        },
     }
 }
 
-/// The permissions of the library file `content` from `source`, as `org`
-/// sees it under `name`.
+/// The permissions of the stored library `version`, as `org` sees it under
+/// `name`.
 pub(crate) async fn describe(
     store: &dyn LibraryStore,
     org: &str,
     name: &str,
-    source: &str,
-    content: String,
+    version: LibraryVersion,
     compared: ComparedWith,
 ) -> Result<LibraryPermissionsDto, ApiError> {
-    let key = trust_match_key(source);
-    let trusted = store.trusted_sources(org).await?;
+    let key = trust_match_key(&version.source);
+    let installations = store.installations(org).await?;
     let installed = store.installed_for_compile(org).await?;
-    let own = Held {
-        grants: grants_of(&trusted, source),
-        identities: store
-            .identity_choices(org, source)
-            .await?
-            .into_iter()
-            .map(|(request, c)| (request, c.identity))
-            .collect(),
+    let held = store
+        .held_by_versions(
+            org,
+            &installations
+                .iter()
+                .map(|i| i.content_hash.clone())
+                .chain([version.content_hash.clone()])
+                .collect(),
+        )
+        .await?;
+    let own = held.get(&version.content_hash).cloned().unwrap_or_default();
+    let same_repository = |i: &LibraryInstallation| {
+        held.get(&i.content_hash)
+            .is_some_and(|h| h.repository_id == version.repository_id)
     };
-    let also_installed_as = installed
+    let (also_installed_as, elsewhere): (Vec<_>, Vec<_>) = installations
         .iter()
-        .filter(|(other, l)| other.as_str() != name && trust_match_key(&l.source) == key)
-        .map(|(other, _)| other.clone())
+        .filter(|i| i.name != name && trust_match_key(&i.source) == key)
+        .partition(|i| same_repository(i));
+    let names = |of: Vec<&LibraryInstallation>| of.into_iter().map(|i| i.name.clone()).collect();
+    let (also_installed_as, installed_from_another_repository) =
+        (names(also_installed_as), names(elsewhere));
+    let held_as: BTreeMap<String, VersionHolds> = installations
+        .iter()
+        .filter_map(|i| Some((i.name.clone(), held.get(&i.content_hash)?.clone())))
         .collect();
+    let content = version.content;
     let name = name.to_string();
     // Reading the files is work, not waiting.
     tokio::task::spawn_blocking(move || {
@@ -209,37 +243,26 @@ pub(crate) async fn describe(
                 key: k.to_string(),
                 kind: k.kind.into(),
                 name: k.name.clone(),
-                held: own.holds(k),
+                held: holds(&own, k),
             })
             .collect();
         Ok(LibraryPermissionsDto {
             declared: asked.declared,
-            inner: inner_libraries(&name, &asked, &installed, &trusted),
+            inner: inner_libraries(&name, &asked, &installed, &held_as),
             entries: entries(&asked, &changes, &own),
             gone,
             also_installed_as,
+            installed_from_another_repository,
         })
     })
     .await
     .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
 }
 
-fn grants_of(
-    trusted: &[scarab_policy::library::TrustedSource],
-    source: &str,
-) -> BTreeSet<TrustGrant> {
-    let key = trust_match_key(source);
-    trusted
-        .iter()
-        .filter(|t| trust_match_key(&t.source) == key)
-        .map(|t| t.grant)
-        .collect()
-}
-
 fn entries(
     asked: &AskedPermissions,
     changes: &PermissionChanges,
-    held: &Held,
+    held: &VersionHolds,
 ) -> Vec<LibraryPermissionDto> {
     asked
         .entries
@@ -266,10 +289,10 @@ fn entries(
                     Some(PermissionChange::Changed(why)) => why.clone(),
                     _ => Vec::new(),
                 },
-                held: held.holds(&e.key),
+                held: holds(held, &e.key),
                 identity: match (e.key.kind, &e.key.name) {
                     (PermissionKind::CloudIdentity, Some(name)) => {
-                        held.identities.get(name).cloned()
+                        held.cloud_identities.get(name).cloned()
                     }
                     _ => None,
                 },
@@ -278,12 +301,13 @@ fn entries(
         .collect()
 }
 
-/// The libraries `asked` invokes, each once, in the order they are reached.
+/// The libraries `asked` invokes, each once, in the order they are reached;
+/// `held` is what each installed one has, by its name.
 fn inner_libraries(
     name: &str,
     asked: &AskedPermissions,
     installed: &BTreeMap<String, InstalledLibrary>,
-    trusted: &[scarab_policy::library::TrustedSource],
+    held: &BTreeMap<String, VersionHolds>,
 ) -> Vec<InnerLibraryDto> {
     let mut out: Vec<InnerLibraryDto> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::from([name.to_string()]);
@@ -294,19 +318,18 @@ fn inner_libraries(
         }
         let read = installed
             .get(&library)
-            .map(|l| (l, asked_permissions(&l.content).unwrap_or_default()));
+            .map(|l| asked_permissions(&l.content).unwrap_or_default());
+        let nothing = VersionHolds::default();
         out.push(match read {
-            Some((l, asked)) => {
+            Some(asked) => {
                 next.extend(asked.invokes.iter().rev().cloned());
-                let held = Held {
-                    grants: grants_of(trusted, &l.source),
-                    identities: l.cloud_identities.clone(),
-                };
+                let held = held.get(&library).unwrap_or(&nothing);
+                let entries = entries(&asked, &PermissionChanges::default(), held);
                 InnerLibraryDto {
                     library,
                     installed: true,
                     declared: asked.declared,
-                    entries: entries(&asked, &PermissionChanges::default(), &held),
+                    entries,
                 }
             }
             None => InnerLibraryDto {
@@ -457,22 +480,36 @@ pub(crate) fn check_identity_name(name: &str) -> Result<(), ApiError> {
     )))
 }
 
-/// Whether a library installed in `org` from `source` lists the cloud
-/// identity entry `request`. A choice for an entry nobody asks for would be
-/// taken by a later version that does.
+/// Whether a library installed in `org` from `source` in the repository
+/// `repository_id` lists the cloud identity entry `request`. A choice for an
+/// entry nobody asks for would be taken by a later version that does.
 pub(crate) async fn is_requested(
     store: &dyn LibraryStore,
     org: &str,
     source: &str,
+    repository_id: Option<u64>,
     request: &str,
 ) -> Result<bool, ApiError> {
     let key = trust_match_key(source);
     let wanted = PermissionKey::named(PermissionKind::CloudIdentity, request);
-    Ok(store
-        .installed_for_compile(org)
+    let from_source: BTreeSet<String> = store
+        .installations(org)
         .await?
-        .values()
-        .filter(|l| trust_match_key(&l.source) == key)
-        .filter_map(|l| asked_permissions(&l.content).ok())
-        .any(|asked| asked.declared && asked.entries.iter().any(|e| e.key == wanted)))
+        .into_iter()
+        .filter(|i| trust_match_key(&i.source) == key)
+        .map(|i| i.content_hash)
+        .collect();
+    for hash in from_source {
+        let Some(version) = store.version(org, &hash).await? else {
+            continue;
+        };
+        let asked = asked_permissions(&version.content).unwrap_or_default();
+        if version.repository_id == repository_id
+            && asked.declared
+            && asked.entries.iter().any(|e| e.key == wanted)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

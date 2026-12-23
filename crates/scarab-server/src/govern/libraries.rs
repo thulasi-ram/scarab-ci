@@ -4,10 +4,10 @@
 //! the yank refusals admission, launch and gate release apply. The API is
 //! `api::libraries`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_engine::DbError;
-use scarab_policy::library::{LibraryStore, LibraryStoreError};
+use scarab_policy::library::{LibraryStore, LibraryStoreError, TrustGrant, VersionHolds};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -76,6 +76,65 @@ impl From<LibraryStoreError> for ApiError {
             LibraryStoreError::Store(m) => ApiError::Db(DbError::Other(m)),
         }
     }
+}
+
+/// What an org gives the libraries a Run's Steps come from, read once: by the
+/// content hash of the version that wrote each Step.
+#[derive(Default)]
+pub(crate) struct LibrariesHeld(BTreeMap<String, VersionHolds>);
+
+impl LibrariesHeld {
+    /// Read for `steps`: one query, none when no Step is from an installed
+    /// library. With no library store, nothing is given.
+    pub(crate) async fn of_steps<'a>(
+        libraries: Option<&dyn LibraryStore>,
+        org: &str,
+        steps: impl Iterator<Item = &'a scarab_pipeline::StepSpec>,
+    ) -> Result<Self, String> {
+        let hashes: BTreeSet<String> = steps
+            .filter_map(written_by)
+            .map(|link| link.content_hash.clone())
+            .collect();
+        match libraries {
+            Some(l) if !hashes.is_empty() => l
+                .held_by_versions(org, &hashes)
+                .await
+                .map(Self)
+                .map_err(|e| format!("library store: {e}")),
+            _ => Ok(Self::default()),
+        }
+    }
+
+    /// What the version that wrote `step` holds; `None` for a Step no
+    /// installed library wrote, and for a version the org has not stored.
+    pub(crate) fn step(&self, step: &scarab_pipeline::StepSpec) -> Option<&VersionHolds> {
+        self.0.get(&written_by(step)?.content_hash)
+    }
+
+    /// The content hash of the version that wrote `step`, when it holds
+    /// `grant`.
+    pub(crate) fn trusted(
+        &self,
+        step: &scarab_pipeline::StepSpec,
+        grant: TrustGrant,
+    ) -> Option<String> {
+        self.step(step)
+            .filter(|held| held.grants.contains(&grant))
+            .and_then(|_| written_by(step))
+            .map(|link| link.content_hash.clone())
+    }
+}
+
+/// The installed library `step` was written in: the last link of its
+/// `origin`. A library that invokes another passes on nothing of its own.
+/// `None` for a Step of the Pipeline file or of a `file:` library, which is
+/// the repository's own code.
+pub(crate) fn written_by(
+    step: &scarab_pipeline::StepSpec,
+) -> Option<&scarab_pipeline::OriginEntry> {
+    step.origin
+        .last()
+        .filter(|link| link.kind == scarab_pipeline::OriginKind::Library)
 }
 
 /// Where a library's source is read from: through a forge connection of

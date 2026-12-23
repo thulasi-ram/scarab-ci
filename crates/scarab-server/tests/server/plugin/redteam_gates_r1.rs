@@ -561,6 +561,7 @@ const MIXED_LIB: &str = "kind: library\nsteps:\n  - id: live\n    invoke: plugin
 async fn yanked_world() -> Option<World> {
     let libs = Arc::new(InMemoryLibraries::new());
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(MIXED_LIB),
         content: MIXED_LIB.into(),

@@ -1196,6 +1196,7 @@ async fn a_replay_is_refused_when_the_library_was_fetched_again_under_another_re
     let commit = "1".repeat(40);
     let libs = Arc::new(scarab_testkit::InMemoryLibraries::new());
     let fetched = |git_ref: &str, at: i64| LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(CONTENT),
         content: CONTENT.into(),

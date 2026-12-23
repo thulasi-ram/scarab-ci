@@ -9,9 +9,10 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    pinned_at, trust_key, trust_match_key, InstallGives, LibraryIdentityChoice,
-    LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion, LibraryYank,
-    NewInstallation, Replaces, TrustGrant, TrustedSource,
+    pinned_at, repository_match_key, trust_key, trust_match_key, InstallGives,
+    LibraryIdentityChoice, LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion,
+    LibraryYank, NewInstallation, Replaces, RepositoryRead, StoredRepository, StoredVersion,
+    TrustGrant, TrustedSource, VersionHolds,
 };
 
 #[derive(Default)]
@@ -47,9 +48,11 @@ impl State {
                 resolved_commit: v.commit(),
                 ..v.clone()
             });
-        // The first fetch's record stays; a fetch from the same file
-        // records its own ref and commit.
-        if trust_key(&stored.source) == trust_key(&v.source) {
+        // The first fetch's record stays; a fetch from the same file and
+        // repository records its own ref and commit.
+        if trust_key(&stored.source) == trust_key(&v.source)
+            && stored.repository_id == v.repository_id
+        {
             stored.requested_ref = v.requested_ref.clone();
             stored.resolved_commit = v.commit();
         }
@@ -60,6 +63,89 @@ impl State {
         self.versions
             .get(&(org.to_string(), content_hash.to_string()))
             .cloned()
+    }
+
+    fn stored_repositories(&self, org: &str, source: &str) -> Vec<StoredRepository> {
+        let (repository, file) = (repository_match_key(source), trust_match_key(source));
+        let same = |o: &str, s: &str| o == org && repository_match_key(s) == repository;
+        let versions = self.versions.values().filter(|v| same(&v.org, &v.source));
+        let grants = self.trusted.values().filter(|t| same(&t.org, &t.source));
+        let choices = self.chosen.values().filter(|c| same(&c.org, &c.source));
+        versions
+            .map(|v| StoredRepository {
+                repository_id: v.repository_id,
+                version: (trust_match_key(&v.source) == file).then(|| StoredVersion {
+                    installed: self
+                        .installations
+                        .values()
+                        .any(|(_, i)| i.org == v.org && i.content_hash == v.content_hash),
+                    fetched_at: v.fetched_at,
+                }),
+            })
+            .chain(
+                grants
+                    .map(|t| t.repository_id)
+                    .chain(choices.map(|c| c.repository_id))
+                    .map(|repository_id| StoredRepository {
+                        repository_id,
+                        version: None,
+                    }),
+            )
+            .collect()
+    }
+
+    fn adopt_repository(&mut self, org: &str, source: &str, repository: &RepositoryRead) -> u64 {
+        if self
+            .stored_repositories(org, source)
+            .iter()
+            .any(|r| r.repository_id.is_some_and(|id| id != repository.id))
+        {
+            return 0;
+        }
+        let key = repository_match_key(source);
+        let mut adopted = 0;
+        let mut adopt = |o: &str, s: &str, id: &mut Option<u64>, written_at: i64| {
+            if o == org
+                && repository_match_key(s) == key
+                && id.is_none()
+                && repository.existed_at(written_at)
+            {
+                *id = Some(repository.id);
+                adopted += 1;
+            }
+        };
+        for v in self.versions.values_mut() {
+            adopt(&v.org, &v.source, &mut v.repository_id, v.fetched_at);
+        }
+        for t in self.trusted.values_mut() {
+            adopt(&t.org, &t.source, &mut t.repository_id, t.trusted_at);
+        }
+        for c in self.chosen.values_mut() {
+            adopt(&c.org, &c.source, &mut c.repository_id, c.chosen_at);
+        }
+        adopted
+    }
+
+    fn held_by_version(&self, v: &LibraryVersion) -> VersionHolds {
+        let key = trust_match_key(&v.source);
+        VersionHolds {
+            source: v.source.clone(),
+            repository_id: v.repository_id,
+            grants: self
+                .trusted
+                .iter()
+                .filter(|((o, s, _), t)| {
+                    *o == v.org && *s == key && t.repository_id == v.repository_id
+                })
+                .map(|((_, _, g), _)| *g)
+                .collect(),
+            cloud_identities: self
+                .identity_choices(&v.org, &v.source)
+                .into_iter()
+                .filter(|(_, c)| c.repository_id == v.repository_id)
+                .map(|(request, c)| (request, c.identity))
+                .collect(),
+        }
     }
 
     /// An install with `replaces` checked; the store's lock held.
@@ -116,18 +202,13 @@ impl State {
         else {
             return Err(LibraryStoreError::UnknownVersion(new.content_hash.clone()));
         };
-        let key = trust_match_key(&v.source);
-        let held: BTreeSet<TrustGrant> = self
-            .trusted
-            .keys()
-            .filter(|(o, s, _)| *o == new.org && *s == key)
-            .map(|(_, _, g)| *g)
-            .collect();
-        if &held != carry_grants {
-            return Err(LibraryStoreError::CarriedGrants(held));
+        let held = self.held_by_version(v);
+        if &held.grants != carry_grants {
+            return Err(LibraryStoreError::CarriedGrants(held.grants));
         }
         let source = trust_key(&v.source).to_string();
-        gives.check_shown(&self.identity_choices(&new.org, &source))?;
+        let repository_id = v.repository_id;
+        gives.check_shown(&held.cloud_identities)?;
         let installed = self.install(new, replaces)?;
         for &grant in &gives.allow {
             self.trust_source(&TrustedSource {
@@ -137,6 +218,7 @@ impl State {
                 trusted_by: new.installed_by.clone(),
                 trusted_at: new.installed_at,
                 step_up_ref: new.step_up_ref.clone(),
+                repository_id,
             });
         }
         for (request, identity) in &gives.cloud_identities {
@@ -150,11 +232,13 @@ impl State {
                         chosen_by: new.installed_by.clone(),
                         chosen_at: new.installed_at,
                         step_up_ref: new.step_up_ref.clone(),
+                        repository_id,
                     });
                 }
-                None => {
+                None if held.cloud_identities.contains_key(request) => {
                     self.clear_identity(&new.org, &source, request);
                 }
+                None => {}
             }
         }
         Ok(installed)
@@ -172,7 +256,7 @@ impl State {
     fn choose_identity(&mut self, c: &LibraryIdentityChoice) -> LibraryIdentityChoice {
         let key = (c.org.clone(), trust_match_key(&c.source), c.request.clone());
         let held = self.chosen.entry(key).or_insert_with(|| c.clone());
-        if held.identity != c.identity {
+        if held.identity != c.identity || held.repository_id != c.repository_id {
             *held = c.clone();
         }
         held.clone()
@@ -233,11 +317,7 @@ impl State {
                     InstalledLibrary {
                         content: v.content.clone(),
                         source: pinned_at(&v.source, &i.resolved_commit),
-                        cloud_identities: self
-                            .identity_choices(org, &v.source)
-                            .into_iter()
-                            .map(|(request, c)| (request, c.identity))
-                            .collect(),
+                        cloud_identities: self.held_by_version(v).cloud_identities,
                     },
                 )
             })
@@ -325,10 +405,14 @@ impl State {
     }
 
     fn trust_source(&mut self, t: &TrustedSource) -> TrustedSource {
-        self.trusted
+        let held = self
+            .trusted
             .entry((t.org.clone(), trust_match_key(&t.source), t.grant))
-            .or_insert_with(|| t.clone())
-            .clone()
+            .or_insert_with(|| t.clone());
+        if held.repository_id != t.repository_id {
+            *held = t.clone();
+        }
+        held.clone()
     }
 
     fn untrust_source(
@@ -369,6 +453,39 @@ impl LibraryStore for InMemoryLibraries {
         content_hash: &str,
     ) -> Result<Option<LibraryVersion>, LibraryStoreError> {
         Ok(self.state().version(org, content_hash))
+    }
+
+    async fn adopt_repository(
+        &self,
+        org: &str,
+        source: &str,
+        repository: &RepositoryRead,
+    ) -> Result<u64, LibraryStoreError> {
+        Ok(self.state().adopt_repository(org, source, repository))
+    }
+
+    async fn stored_repositories(
+        &self,
+        org: &str,
+        source: &str,
+    ) -> Result<Vec<StoredRepository>, LibraryStoreError> {
+        Ok(self.state().stored_repositories(org, source))
+    }
+
+    async fn held_by_versions(
+        &self,
+        org: &str,
+        content_hashes: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, VersionHolds>, LibraryStoreError> {
+        let state = self.state();
+        Ok(content_hashes
+            .iter()
+            .filter_map(|h| {
+                state
+                    .version(org, h)
+                    .map(|v| (h.clone(), state.held_by_version(&v)))
+            })
+            .collect())
     }
 
     async fn install(

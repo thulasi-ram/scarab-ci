@@ -86,6 +86,7 @@ async fn serve() -> String {
     let libraries = Arc::new(InMemoryLibraries::new());
     libraries
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(DEPLOY),
             content: DEPLOY.into(),

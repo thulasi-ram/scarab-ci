@@ -16,7 +16,8 @@ use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
     content_hash, trust_key, InstallGives, LibraryInstallation, LibraryStore, LibraryStoreError,
-    LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant, TrustedSource,
+    LibraryVersion, LibraryYank, NewInstallation, Replaces, RepositoryRead, StoredRepository,
+    TrustGrant, TrustedSource, VersionHolds,
 };
 use scarab_server::test_support::{StaticFetcher, CLONE_LIBRARY, CLONE_LIBRARY_SOURCE};
 use scarab_server::{router, AppState, LogService};
@@ -539,6 +540,7 @@ async fn a_library_for_another_scarab_version_is_refused_at_fetch_and_install() 
     // refused at install.
     h.store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(newer),
             content: newer.into(),
@@ -1405,6 +1407,7 @@ async fn each_install_asks_for_its_own_confirmation_with_a_window_open() {
     for (content, commit, at) in [(V1, C1, 1), (V2, C2, 2)] {
         store
             .put_version(&LibraryVersion {
+                repository_id: None,
                 org: "acme".into(),
                 content_hash: content_hash(content),
                 content: content.into(),
@@ -1480,6 +1483,7 @@ async fn a_stepped_up_install_records_the_grants_it_carried() {
     let store = Arc::new(InMemoryLibraries::new());
     store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(V1),
             content: V1.into(),
@@ -1494,6 +1498,7 @@ async fn a_stepped_up_install_records_the_grants_it_carried() {
         .unwrap();
     store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(V2),
             content: V2.into(),
@@ -1508,6 +1513,7 @@ async fn a_stepped_up_install_records_the_grants_it_carried() {
         .unwrap();
     store
         .trust_source(&TrustedSource {
+            repository_id: None,
             org: "acme".into(),
             source: trust_key(&source).into(),
             grant: TrustGrant::ForgeCredentials,
@@ -1604,6 +1610,7 @@ async fn trusted_version(store: &dyn LibraryStore) -> String {
     let source = format!("github.com/acme/libs//deploy.yaml@{C1}");
     store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(V1),
             content: V1.into(),
@@ -1618,6 +1625,7 @@ async fn trusted_version(store: &dyn LibraryStore) -> String {
         .unwrap();
     store
         .trust_source(&TrustedSource {
+            repository_id: None,
             org: "acme".into(),
             source: trust_key(&source).into(),
             grant: TrustGrant::ForgeCredentials,
@@ -1717,6 +1725,7 @@ async fn moving_to_another_commit_carries_grants_and_names_both_commits() {
     // The same file fetched at v1.2.0, which points to C2.
     store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(V1),
             content: V1.into(),
@@ -1827,6 +1836,7 @@ impl LibraryStore for GrantMidInstall {
     ) -> Result<LibraryInstallation, LibraryStoreError> {
         self.0
             .trust_source(&TrustedSource {
+                repository_id: None,
                 org: "acme".into(),
                 source: "github.com/acme/libs//deploy.yaml".into(),
                 grant: TrustGrant::BuildSandbox,
@@ -1871,6 +1881,28 @@ impl LibraryStore for GrantMidInstall {
     }
     async fn yanked(&self, o: &str, h: &[String]) -> Result<Vec<LibraryYank>, LibraryStoreError> {
         self.0.yanked(o, h).await
+    }
+    async fn adopt_repository(
+        &self,
+        o: &str,
+        s: &str,
+        r: &RepositoryRead,
+    ) -> Result<u64, LibraryStoreError> {
+        self.0.adopt_repository(o, s, r).await
+    }
+    async fn stored_repositories(
+        &self,
+        o: &str,
+        s: &str,
+    ) -> Result<Vec<StoredRepository>, LibraryStoreError> {
+        self.0.stored_repositories(o, s).await
+    }
+    async fn held_by_versions(
+        &self,
+        o: &str,
+        h: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, VersionHolds>, LibraryStoreError> {
+        self.0.held_by_versions(o, h).await
     }
     async fn prune_never_installed(
         &self,

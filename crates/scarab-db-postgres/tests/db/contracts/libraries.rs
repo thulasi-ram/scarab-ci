@@ -8,9 +8,9 @@ use scarab_db_postgres::PostgresDb;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_policy::library::{
-    content_hash, pinned_commit, InstallGives, LibraryIdentityChoice, LibraryStore,
-    LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant,
-    TrustedSource,
+    content_hash, known_repository_ids, pinned_commit, InstallGives, LibraryIdentityChoice,
+    LibraryStore, LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces,
+    RepositoryRead, TrustGrant, TrustedSource, CREATED_AFTER_SLACK_MS,
 };
 use scarab_testkit::InMemoryLibraries;
 
@@ -68,6 +68,219 @@ contract_test!(
     the_same_content_installed_over_itself_moves_to_its_new_commit,
     moves
 );
+
+contract_test!(
+    what_an_org_gives_is_for_the_repository_it_was_given_to,
+    per_repository
+);
+contract_test!(
+    a_fetch_records_the_repository_on_what_was_given_before,
+    adoption
+);
+
+const DEPLOY_FILE: &str = "github.com/acme/libs//deploy.yaml";
+
+fn from_repository(org: &str, content: &str, source: &str, id: Option<u64>) -> LibraryVersion {
+    LibraryVersion {
+        repository_id: id,
+        ..version(org, content, &format!("{source}@aaaa"))
+    }
+}
+
+/// The build sandbox, given to the repository `id`.
+fn sandbox(org: &str, source: &str, id: Option<u64>, at: i64) -> TrustedSource {
+    TrustedSource {
+        repository_id: id,
+        org: org.into(),
+        source: source.into(),
+        grant: TrustGrant::BuildSandbox,
+        trusted_by: "user:amy".into(),
+        trusted_at: at,
+        step_up_ref: None,
+    }
+}
+
+/// The identity `ecr-push`, chosen for `registry` for the repository `id`.
+fn registry_choice(org: &str, id: Option<u64>, at: i64) -> LibraryIdentityChoice {
+    LibraryIdentityChoice {
+        repository_id: id,
+        org: org.into(),
+        source: DEPLOY_FILE.into(),
+        request: "registry".into(),
+        identity: "ecr-push".into(),
+        chosen_by: "user:amy".into(),
+        chosen_at: at,
+        step_up_ref: None,
+    }
+}
+
+/// Whether the version holds the sandbox, and whether it holds the choice.
+async fn holds(store: &dyn LibraryStore, v: &LibraryVersion) -> (bool, bool) {
+    let held = store.held_by_version(&v.org, &v.content_hash).await;
+    let held = held.unwrap();
+    (
+        held.grants.contains(&TrustGrant::BuildSandbox),
+        held.cloud_identities.contains_key("registry"),
+    )
+}
+
+/// A grant and a choice hold for versions from the repository they name.
+/// Another id has neither, and neither has an id on one side only. Giving
+/// them to another repository takes them from the first.
+/// Kills: a match by the name alone in any of the reads (`held_by_versions`,
+/// the install's own check, what the compiler is handed); a missing id read
+/// as any id.
+async fn per_repository(store: &dyn LibraryStore) {
+    let ours = from_repository("acme", V1, DEPLOY_FILE, Some(100));
+    let theirs = from_repository("acme", V2, DEPLOY_FILE, Some(200));
+    let unknown = from_repository("acme", "kind: library\n", DEPLOY_FILE, None);
+    for v in [&ours, &theirs, &unknown] {
+        store.put_version(v).await.unwrap();
+    }
+    store
+        .trust_source(&sandbox("acme", DEPLOY_FILE, Some(100), 1))
+        .await
+        .unwrap();
+    store
+        .choose_identity(&registry_choice("acme", Some(100), 1))
+        .await
+        .unwrap();
+    assert_eq!(holds(store, &ours).await, (true, true));
+    assert_eq!(holds(store, &theirs).await, (false, false));
+    assert_eq!(holds(store, &unknown).await, (false, false));
+
+    // The install checks the grants of the version it installs.
+    let carry = BTreeSet::from([TrustGrant::BuildSandbox]);
+    let gives = InstallGives::default();
+    let first = install("acme", &ours.content_hash, 1);
+    store
+        .install_giving(&first, &Replaces::Nothing, &carry, &gives)
+        .await
+        .unwrap();
+    let upgrade = install("acme", &theirs.content_hash, 2);
+    let replaces = Replaces::Version(ours.content_hash.clone());
+    let err = store
+        .install_giving(&upgrade, &replaces, &carry, &gives)
+        .await
+        .unwrap_err();
+    assert_eq!(err, LibraryStoreError::CarriedGrants(BTreeSet::new()));
+    store
+        .install_giving(&upgrade, &replaces, &BTreeSet::new(), &gives)
+        .await
+        .unwrap();
+    let compiled = store.installed_for_compile("acme").await.unwrap();
+    assert!(compiled["acme::libs::deploy"].cloud_identities.is_empty());
+
+    // Given to the second repository, they move.
+    let moved = store
+        .trust_source(&sandbox("acme", DEPLOY_FILE, Some(200), 3))
+        .await
+        .unwrap();
+    assert_eq!((moved.repository_id, moved.trusted_at), (Some(200), 3));
+    store
+        .choose_identity(&registry_choice("acme", Some(200), 3))
+        .await
+        .unwrap();
+    assert_eq!(holds(store, &theirs).await, (true, true));
+    assert_eq!(holds(store, &ours).await, (false, false));
+    assert_eq!(store.trusted_sources("acme").await.unwrap().len(), 1);
+
+    // A grant with no id is for versions with none.
+    let globex = from_repository("globex", V1, DEPLOY_FILE, Some(100));
+    store.put_version(&globex).await.unwrap();
+    store
+        .trust_source(&sandbox("globex", DEPLOY_FILE, None, 1))
+        .await
+        .unwrap();
+    assert_eq!(holds(store, &globex).await, (false, false));
+
+    // Equal content from another repository: what was approved is the
+    // content, and its record stays the first repository's.
+    let mut copied = from_repository("globex", V1, DEPLOY_FILE, Some(200));
+    copied.resolved_commit = "bbbb".into();
+    let stored = store.put_version(&copied).await.unwrap();
+    assert_eq!(stored.repository_id, Some(100));
+    assert_eq!(stored.resolved_commit, "aaaa");
+}
+
+/// What an org installed and gave before ids were kept keeps working, before
+/// the first fetch that reads one and after it, in every file of the
+/// repository. The id is not recorded on what was written before the
+/// repository was created, nor once a record names another repository.
+/// Kills: an adoption that leaves a grant behind its version (the install
+/// loses it); one that hands a taken-over name the first repository's
+/// grants; one that crosses orgs or repositories.
+async fn adoption(store: &dyn LibraryStore) {
+    let other_file = "github.com/Acme/Libs//lint.yaml";
+    let other_repository = "github.com/acme/libs2//deploy.yaml";
+    let deploy = from_repository("acme", V1, DEPLOY_FILE, None);
+    let lint = from_repository("acme", V2, other_file, None);
+    let libs2 = from_repository("acme", "kind: library\n", other_repository, None);
+    let globex = from_repository("globex", V1, DEPLOY_FILE, None);
+    for v in [&deploy, &lint, &libs2, &globex] {
+        store.put_version(v).await.unwrap();
+        store
+            .trust_source(&sandbox(
+                &v.org,
+                v.source.trim_end_matches("@aaaa"),
+                None,
+                1,
+            ))
+            .await
+            .unwrap();
+    }
+    let chosen = registry_choice("acme", None, 1);
+    store.choose_identity(&chosen).await.unwrap();
+    assert_eq!(holds(store, &deploy).await, (true, true));
+
+    let hundred = RepositoryRead {
+        id: 100,
+        created_at: Some(0),
+    };
+    let adopt = |org: &'static str, read: RepositoryRead| async move {
+        store
+            .adopt_repository(org, DEPLOY_FILE, &read)
+            .await
+            .unwrap()
+    };
+    // Two versions, two grants and a choice.
+    assert_eq!(adopt("acme", hundred).await, 5);
+    assert_eq!(adopt("acme", hundred).await, 0);
+    assert_eq!(holds(store, &deploy).await, (true, true));
+    assert_eq!(holds(store, &lint).await, (true, false));
+    let next = from_repository("acme", "kind: library\nsteps: []\n", DEPLOY_FILE, Some(100));
+    store.put_version(&next).await.unwrap();
+    assert_eq!(holds(store, &next).await, (true, true));
+    let unread = [("acme", &libs2), ("globex", &globex)];
+    for (org, v) in unread {
+        let stored = store.version(org, &v.content_hash).await.unwrap().unwrap();
+        assert_eq!(stored.repository_id, None);
+        assert_eq!(holds(store, v).await, (true, false));
+    }
+
+    // Another repository under the name: nothing is recorded for it.
+    let late = sandbox("acme", "github.com/acme/libs//late.yaml", None, 9);
+    store.trust_source(&late).await.unwrap();
+    let two_hundred = RepositoryRead { id: 200, ..hundred };
+    assert_eq!(adopt("acme", two_hundred).await, 0);
+    let known = store
+        .stored_repositories("acme", DEPLOY_FILE)
+        .await
+        .unwrap();
+    assert_eq!(known_repository_ids(&known), BTreeSet::from([100]));
+
+    // A repository created after the grant is not the one it was given to:
+    // the installed version keeps the grant, a new version does not get it.
+    let newer = RepositoryRead {
+        id: 300,
+        created_at: Some(1_001 + CREATED_AFTER_SLACK_MS),
+    };
+    assert_eq!(adopt("globex", newer).await, 0);
+    assert_eq!(holds(store, &globex).await, (true, false));
+    let taken = from_repository("globex", V2, DEPLOY_FILE, Some(300));
+    store.put_version(&taken).await.unwrap();
+    assert_eq!(holds(store, &taken).await, (false, false));
+}
 
 const C_MAIN: &str = "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d";
 const C_TAG: &str = "9f8e7d6c5b4a39281706f9e8d7c6b5a493827160";
@@ -234,6 +447,7 @@ async fn a_source_without_forge_trust_is_absent_from_the_table_old_servers_read(
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
     let t = |source: &str, grant: TrustGrant| TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: source.into(),
         grant,
@@ -345,6 +559,7 @@ async fn ids(store: &dyn LibraryStore) {
 async fn trust(store: &dyn LibraryStore) {
     const SRC: &str = "github.com/acme/libs//push.yaml";
     let t = |grant: TrustGrant, by: &str, at: i64| TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: SRC.into(),
         grant,
@@ -428,6 +643,7 @@ async fn trust(store: &dyn LibraryStore) {
 
 fn version(org: &str, content: &str, source: &str) -> LibraryVersion {
     LibraryVersion {
+        repository_id: None,
         org: org.into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -743,6 +959,7 @@ async fn install_carrying(store: &dyn LibraryStore) {
     let none = BTreeSet::new();
     let forge = BTreeSet::from([TrustGrant::ForgeCredentials]);
     let trust = |org: &str, source: &str, grant: TrustGrant| TrustedSource {
+        repository_id: None,
         org: org.into(),
         source: source.into(),
         grant,
@@ -955,6 +1172,7 @@ async fn identity_choices(store: &dyn LibraryStore) {
         store.install(&new, &Replaces::Nothing).await.unwrap();
     }
     let choice = |identity: &str, at: i64| LibraryIdentityChoice {
+        repository_id: None,
         org: "acme".into(),
         source: file.into(),
         request: "registry".into(),
@@ -1031,6 +1249,7 @@ async fn a_trust_grant_waits_for_an_install_holding_the_sources_trust_lock() {
         .await
         .unwrap();
     let grant = TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: source.into(),
         grant: TrustGrant::BuildSandbox,
@@ -1110,6 +1329,7 @@ async fn an_install_and_an_untrust_wait_for_the_sources_trust_lock() {
 
     // The untrust.
     db.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: key.into(),
         grant: TrustGrant::BuildSandbox,
@@ -1136,5 +1356,44 @@ async fn an_install_and_an_untrust_wait_for_the_sources_trust_lock() {
     held.commit().await.unwrap();
     assert!(untruster.await.unwrap().unwrap().is_some());
     assert!(db.trusted_sources("acme").await.unwrap().is_empty());
+    tdb.cleanup().await;
+}
+
+/// An install that gives a grant while a fetch records the repository's id
+/// on its version waits for the fetch, and stores the grant with that id.
+/// Kills: an id read without the row lock, which stores the grant with none:
+/// the version just installed would not have it.
+#[tokio::test]
+async fn an_install_gives_to_the_repository_a_fetch_is_recording() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let v = from_repository("acme", V1, DEPLOY_FILE, None);
+    db.put_version(&v).await.unwrap();
+    let mut fetch = tdb.pool.begin().await.unwrap();
+    sqlx::query("UPDATE library_versions SET repository_id = 100")
+        .execute(&mut *fetch)
+        .await
+        .unwrap();
+    let installer = {
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        let new = install("acme", &v.content_hash, 1);
+        let gives = InstallGives {
+            allow: BTreeSet::from([TrustGrant::BuildSandbox]),
+            ..Default::default()
+        };
+        tokio::spawn(async move {
+            db.install_giving(&new, &Replaces::Nothing, &BTreeSet::new(), &gives)
+                .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!installer.is_finished(), "the install did not wait");
+    fetch.commit().await.unwrap();
+    installer.await.unwrap().unwrap();
+    assert_eq!(holds(&db, &v).await, (true, false));
     tdb.cleanup().await;
 }

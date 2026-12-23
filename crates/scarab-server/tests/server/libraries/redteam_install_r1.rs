@@ -389,6 +389,7 @@ fn lib_harness() -> LibHarness {
 /// Installs `content` in `org` as `lib:acme/<name>`; the installation's id.
 async fn seed(libs: &InMemoryLibraries, org: &str, name: &str, content: &str) -> String {
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: org.into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -480,6 +481,7 @@ async fn rbac_an_admin_of_one_org_cannot_read_or_change_anothers_libraries() {
         .await
         .unwrap();
     let globex_trust = scarab_policy::library::TrustedSource {
+        repository_id: None,
         org: "globex".into(),
         source: "github.com/globex/libs//deploy.yaml".into(),
         grant: scarab_policy::library::TrustGrant::ForgeCredentials,
@@ -1064,6 +1066,7 @@ async fn race_a_second_first_install_does_not_overwrite_the_first() {
     const B: &str = "kind: library\nsteps:\n  - { id: b, image: alpine@sha256:bbbb }\n";
     for c in [A, B] {
         pg.put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(c),
             content: c.into(),

@@ -1314,6 +1314,11 @@ pub struct LibraryIdentity {
     /// The library's source, without its commit: what the choice is kept
     /// against.
     pub source: String,
+    /// The content hash of the library version the Step is from, whose
+    /// repository the choice must be for. Empty in a spec stored before
+    /// 0.27.0, whose choice is looked up by the source alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
     /// The entry's name in the library.
     pub request: String,
     /// The identity the org had chosen when the Run was created.

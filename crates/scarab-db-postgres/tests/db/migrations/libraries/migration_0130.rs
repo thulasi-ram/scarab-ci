@@ -9,10 +9,19 @@ use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_policy::library::{trust_match_key, LibraryStore, TrustGrant, TrustedSource};
 use sqlx::PgPool;
 
-/// 0157's index uses the function 0130 made, so its revert comes first, as
-/// in a rollback, which goes newest first.
-const REVERT_0157: &str = include_str!("../../../../rollback/0157_revert.sql");
+/// 0157's index and 0158's revert use the function 0130 made, so their
+/// reverts come first, as in a rollback, which goes newest first.
+const REVERT_LATER: [&str; 2] = [
+    include_str!("../../../../rollback/0158_revert.sql"),
+    include_str!("../../../../rollback/0157_revert.sql"),
+];
 const REVERT: &str = include_str!("../../../../rollback/0130_revert.sql");
+
+async fn revert_later(pool: &PgPool) {
+    for script in REVERT_LATER {
+        sqlx::raw_sql(script).execute(pool).await.unwrap();
+    }
+}
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     for m in MIGRATOR.iter().filter(|m| which(m.version)) {
@@ -60,6 +69,7 @@ async fn seed_spellings(pool: &PgPool) {
 
 fn trust(source: &str, grant: TrustGrant) -> TrustedSource {
     TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: source.into(),
         grant,
@@ -111,6 +121,8 @@ async fn migration_0130_keeps_the_latest_trust_of_each_grant_and_sets_the_others
         ]
     );
 
+    // What the store writes since: a grant has its repository's id.
+    apply(&pool, |v| matches!(v, 157 | 158)).await;
     let db = PostgresDb::with_pool(pool.clone());
     // A trust in another spelling finds the stored row and keeps it.
     let kept = db
@@ -147,7 +159,7 @@ async fn the_0130_revert_restores_the_rows_runs_twice_and_0130_runs_again() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
-    sqlx::raw_sql(REVERT_0157).execute(&pool).await.unwrap();
+    revert_later(&pool).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     seed_spellings(&pool).await;
     db.migrate().await.unwrap();
@@ -158,7 +170,7 @@ async fn the_0130_revert_restores_the_rows_runs_twice_and_0130_runs_again() {
         .unwrap()
         .contains(&("library_trust_case_duplicates", 2)));
 
-    sqlx::raw_sql(REVERT_0157).execute(&pool).await.unwrap();
+    revert_later(&pool).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT)
         .execute(&pool)
@@ -217,7 +229,7 @@ async fn the_0130_revert_leaves_out_the_twin_of_a_trust_removed_since() {
     let pool = tdb.pool.clone();
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
-    sqlx::raw_sql(REVERT_0157).execute(&pool).await.unwrap();
+    revert_later(&pool).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     seed_spellings(&pool).await;
     db.migrate().await.unwrap();
@@ -231,7 +243,7 @@ async fn the_0130_revert_leaves_out_the_twin_of_a_trust_removed_since() {
         .unwrap();
     assert!(gone.is_some());
 
-    sqlx::raw_sql(REVERT_0157).execute(&pool).await.unwrap();
+    revert_later(&pool).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     assert_eq!(
         rows(&pool).await,

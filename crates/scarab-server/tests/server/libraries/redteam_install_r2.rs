@@ -11,7 +11,7 @@
 //! `HttpsFetcher` only sees inputs it must refuse before it connects (and
 //! `localhost`, which the system resolver answers from the hosts file).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -24,7 +24,7 @@ use scarab_engine::{Clock, Db, Executor, RunId, Scheduler, StepId, StepStatus};
 use scarab_forge::{Event, ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoRef};
 use scarab_policy::library::{
     content_hash, LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion,
-    LibraryYank, NewInstallation, Replaces,
+    LibraryYank, NewInstallation, Replaces, RepositoryRead, StoredRepository, VersionHolds,
 };
 use scarab_server::forge_token::ForgeCredentialExecutor;
 use scarab_server::library_fetch::{
@@ -95,6 +95,7 @@ async fn seed(libs: &dyn LibraryStore, org: &str, name: &str, content: &str) {
 /// `content` fetched in `org` for `lib:acme/<name>`.
 fn version(org: &str, name: &str, content: &str, at: i64) -> LibraryVersion {
     LibraryVersion {
+        repository_id: None,
         org: org.into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -330,6 +331,28 @@ impl LibraryStore for YankedDown {
     }
     async fn yanked(&self, _o: &str, _h: &[String]) -> Result<Vec<LibraryYank>, LibraryStoreError> {
         Err(LibraryStoreError::Store("connection refused".into()))
+    }
+    async fn adopt_repository(
+        &self,
+        o: &str,
+        s: &str,
+        r: &RepositoryRead,
+    ) -> Result<u64, LibraryStoreError> {
+        self.0.adopt_repository(o, s, r).await
+    }
+    async fn stored_repositories(
+        &self,
+        o: &str,
+        s: &str,
+    ) -> Result<Vec<StoredRepository>, LibraryStoreError> {
+        self.0.stored_repositories(o, s).await
+    }
+    async fn held_by_versions(
+        &self,
+        o: &str,
+        h: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, VersionHolds>, LibraryStoreError> {
+        self.0.held_by_versions(o, h).await
     }
     async fn prune_never_installed(
         &self,
@@ -1208,6 +1231,7 @@ async fn a_yanked_forge_token_or_registry_auth_step_mints_no_credential() {
         scarab_policy::library::TrustGrant::RegistryCredential,
     ] {
         libs.trust_source(&scarab_policy::library::TrustedSource {
+            repository_id: None,
             org: "acme".into(),
             source: "github.com/acme/libs//sourced.yaml".into(),
             grant,

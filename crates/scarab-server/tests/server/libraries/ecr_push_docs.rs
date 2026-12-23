@@ -272,6 +272,7 @@ fn fork_pr() -> Event {
 
 async fn install(libs: &InMemoryLibraries, name: &str, content: &str, source: &str) {
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -303,6 +304,7 @@ async fn install(libs: &InMemoryLibraries, name: &str, content: &str, source: &s
 
 async fn trust(libs: &InMemoryLibraries, source: &str, grant: TrustGrant) {
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: trust_key(source).into(),
         grant,
