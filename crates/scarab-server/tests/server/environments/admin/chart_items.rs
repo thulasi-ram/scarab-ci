@@ -86,6 +86,7 @@ async fn nobody_changes_a_chart_item_through_the_api() {
             Some(json!({ "approvers": ["ada"], "allowed_refs": [] })),
         ),
         ("DELETE", grant, None),
+        ("POST", at("/maintainers"), Some(json!({ "person": "vic" }))),
         ("DELETE", at("?cascade=true"), None),
         (
             "POST",

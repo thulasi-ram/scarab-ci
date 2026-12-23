@@ -51,6 +51,7 @@ fn person(subject: &str) -> RoleChanger {
         subject: subject.into(),
         global: None,
         ceiling: None,
+        caller: "test".into(),
     }
 }
 
@@ -163,6 +164,7 @@ async fn a_role_change_is_decided_on_the_stored_roles(rbac: &dyn RbacStore) {
             scope: scope.clone(),
             to,
             by,
+            at: 1,
         };
         assert_eq!(rbac.change_role(&change).await.unwrap(), outcome, "{what}");
         assert_eq!(
@@ -209,6 +211,7 @@ async fn a_role_change_is_decided_on_the_stored_roles(rbac: &dyn RbacStore) {
             scope: scope.clone(),
             to,
             by,
+            at: 1,
         };
         assert_eq!(rbac.change_role(&change).await.unwrap(), Changed, "{what}");
         assert_eq!(rbac.role_of(subject, &scope).await.unwrap(), to, "{what}");

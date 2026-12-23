@@ -344,7 +344,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
 
     // A crown jewel: confirmed before the handler runs. The handler may
     // read the GuardCtx to link its own event to the confirmation.
-    let confirmation = match authorise(op, &prepared, &summary).await {
+    let confirmation = match authorise(op, &prepared, &summary, op.mode()).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };

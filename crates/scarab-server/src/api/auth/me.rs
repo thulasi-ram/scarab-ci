@@ -49,6 +49,10 @@ pub struct MeResponse {
     /// act on an unassigned connection (git-bug 19b0a45). Always `false` for
     /// an API token.
     pub global_admin: bool,
+    /// The Environments whose protection rules this principal may change
+    /// without being an org admin, sorted. Always empty for an API token and
+    /// for a CLI session: a maintainer acts from a browser.
+    pub maintained_environments: Vec<MaintainedEnvironmentDto>,
     /// The orgs this principal may mint a personal API token in, sorted: every
     /// org where they hold a role binding (org or project), and every org for
     /// a bootstrap owner. The mint still checks the role in the exact scope.
@@ -57,6 +61,13 @@ pub struct MeResponse {
     /// The provider accounts this Principal can sign in with.
     /// Empty when no identity store is wired (dev).
     pub identities: Vec<PrincipalIdentityDto>,
+}
+
+/// An Environment the caller maintains.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MaintainedEnvironmentDto {
+    pub org: String,
+    pub environment: String,
 }
 
 /// Return the current authenticated principal. In dev (auth disabled) this is
@@ -78,6 +89,7 @@ pub(crate) async fn me(
     let global_admin = caller.may_globally(Action::Administer);
     let can_administer = global_admin || !admin_orgs.is_empty();
     let token_mint_orgs = token_mint_orgs(&st, &caller).await;
+    let maintained_environments = maintained_environments(&st, &caller).await;
     let identities = match st.identities.as_ref() {
         Some(store) => store
             .identities_of(&caller.principal.subject)
@@ -108,9 +120,31 @@ pub(crate) async fn me(
         can_administer,
         admin_orgs,
         global_admin,
+        maintained_environments,
         token_mint_orgs,
         identities,
     }))
+}
+
+/// The Environments `caller` maintains, for the pages to offer. A store
+/// failure only leaves the list empty; a change asks the store itself.
+async fn maintained_environments(st: &AppState, caller: &Caller) -> Vec<MaintainedEnvironmentDto> {
+    let Some(store) = st.environment_maintainers.as_ref() else {
+        return Vec::new();
+    };
+    if !caller.is_browser_session() {
+        return Vec::new();
+    }
+    match store.maintained_by(&caller.principal.subject).await {
+        Ok(found) => found
+            .into_iter()
+            .map(|(org, environment)| MaintainedEnvironmentDto { org, environment })
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read which Environments a person maintains");
+            Vec::new()
+        }
+    }
 }
 
 /// The orgs `caller` may mint a personal API token in (see

@@ -9,6 +9,9 @@ use scarab_testkit::environment_id_for;
 use sqlx::PgPool;
 
 const REVERT: &str = include_str!("../../../../rollback/0137_revert.sql");
+/// 0164's table has a foreign key on the id 0137 added, so a rollback runs its
+/// revert first.
+const REVERT_MAINTAINERS: &str = include_str!("../../../../rollback/0164_revert.sql");
 
 async fn apply(pool: &PgPool, which: impl Fn(i64) -> bool) {
     for m in MIGRATOR.iter().filter(|m| which(m.version)) {
@@ -112,6 +115,10 @@ async fn the_0137_revert_runs_twice_and_0137_runs_again() {
     .unwrap();
     assert!(has_id_column(&pool).await);
 
+    sqlx::raw_sql(REVERT_MAINTAINERS)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT)
         .execute(&pool)

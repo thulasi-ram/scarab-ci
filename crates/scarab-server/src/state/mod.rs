@@ -107,6 +107,10 @@ pub struct AppState {
     /// environment was before ADR-0071, and the per-repo environment reads
     /// answer 404.
     pub environment_governance: Option<Arc<dyn scarab_project::EnvironmentGovernanceStore>>,
+    /// Who maintains which Environment
+    /// (`/v1/orgs/{org}/environments/{env}/maintainers`). `None` (a
+    /// hand-built state): nobody does, and the routes answer 404.
+    pub environment_maintainers: Option<Arc<dyn scarab_project::EnvironmentMaintainerStore>>,
     /// Stored Policies and their decisions (ADR-0075). Admission consults
     /// the `run.create` Policies through it. `main.rs` always wires it; `None`
     /// (a hand-built state) consults no Policies, as before ADR-0075.
@@ -413,6 +417,7 @@ impl AppState {
             api_tokens: None,
             api_token_uses: Arc::default(),
             environment_governance: None,
+            environment_maintainers: None,
             policies: None,
             libraries: None,
             library_fetcher: None,
@@ -575,6 +580,16 @@ impl AppState {
         store: Arc<dyn scarab_identity::LeakCheckLimitsStore>,
     ) -> Self {
         self.leak_check_limits = Some(store);
+        self
+    }
+
+    /// Keep the maintainers of Environments in `store`
+    /// ([`AppState::environment_maintainers`]).
+    pub fn with_environment_maintainers(
+        mut self,
+        store: Arc<dyn scarab_project::EnvironmentMaintainerStore>,
+    ) -> Self {
+        self.environment_maintainers = Some(store);
         self
     }
 
@@ -1340,6 +1355,7 @@ impl FromRef<AppState> for GovernState {
             libraries: st.libraries.clone(),
             library_fetcher: st.library_fetcher.clone(),
             environment_governance: st.environment_governance.clone(),
+            environment_maintainers: st.environment_maintainers.clone(),
             org_environments: st.org_environments.clone(),
             member_groups: st.member_groups.clone(),
             chart_items: st.chart_items.clone(),

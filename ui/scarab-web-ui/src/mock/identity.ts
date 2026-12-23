@@ -22,6 +22,7 @@ export const me = {
   can_administer: true,
   global_admin: true,
   admin_orgs: ["acme", "globex"],
+  maintained_environments: [] as { org: string; environment: string }[],
   token_mint_orgs: ["acme"],
   // Signed in two ways: the legacy GitHub provider and Okta.
   identities: [
@@ -69,6 +70,20 @@ export function setOrgRoleScene(scene: string | null) {
   give("a.kim", "", "admin");
   give("m.diaz", "", "owner");
   give("j.lee", "scarab", "owner");
+}
+
+/** `?maintains=acme/production` (a comma-separated list): the caller
+ *  administers no org and maintains those environments. */
+export function setMaintainsScene(scene: string | null) {
+  if (!scene) return;
+  me.roles = [];
+  me.global_admin = false;
+  me.can_administer = false;
+  me.admin_orgs = [];
+  me.maintained_environments = scene.split(",").map((s) => {
+    const [org, environment] = s.split("/");
+    return { org: org!, environment: environment! };
+  });
 }
 
 // What the forge lists as each repository's collaborators, already mapped to

@@ -171,6 +171,17 @@ impl People {
         }
     }
 
+    /// Was the group `reference` names read?
+    pub(crate) fn knows_group(&self, reference: &str) -> bool {
+        self.groups.contains_key(reference)
+    }
+
+    /// Is `person`, an id, in the group `reference` names?
+    pub(crate) fn in_group(&self, reference: &str, person: &str) -> bool {
+        let group = self.groups.get(reference);
+        group.is_some_and(|g| g.members.iter().any(|m| m == person))
+    }
+
     /// Each entry of an approver list, stored as ids, as a page shows it.
     pub fn approvers(&self, entries: &[String]) -> Vec<ApproverDto> {
         entries.iter().map(|e| self.approver(e)).collect()

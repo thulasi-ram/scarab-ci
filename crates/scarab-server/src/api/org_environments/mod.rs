@@ -17,8 +17,9 @@
 //!
 //! Reads need Read on the Org and writes Administer on the Org: "org admins
 //! administer Environments" until the RBAC Environment scope lands (ADR-0071
-//! §7, MLP). The one exception is a Project's own overlay, which that
-//! Project's admins write too: it can only tighten their own deploys.
+//! §7, MLP), with two exceptions. A Project's own overlay is written by that
+//! Project's admins too: it can only tighten their own deploys. The baseline
+//! is written by the Environment's maintainers too ([`maintainer_change`]).
 
 pub(crate) mod chart_approvers;
 /// What the Helm chart owns, for the Environment and Policy pages and the
@@ -27,6 +28,8 @@ pub(crate) mod chart_items;
 pub(crate) mod delete;
 pub(crate) mod duplicate;
 pub(crate) mod governance;
+mod maintainer_change;
+pub(crate) mod maintainers;
 
 pub use chart_approvers::ConfirmApproverRequest;
 pub use delete::{
@@ -42,6 +45,8 @@ pub use governance::{
     PutApprovalGateRules, PutEnvironmentProjectOverlayRequest,
     PutEnvironmentProjectPrivilegeGrantRequest, PutEnvironmentProtectionRequest,
 };
+
+pub use maintainers::{EnvironmentMaintainerDto, GrantEnvironmentMaintainerRequest};
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;

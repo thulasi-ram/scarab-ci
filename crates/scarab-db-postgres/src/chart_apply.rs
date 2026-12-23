@@ -11,8 +11,8 @@ use scarab_identity::{
 };
 use scarab_org_settings::{
     approver_list, compare, Change, ChangeKind, ChartItem, ChartItemError, ChartItemStore,
-    ChartState, Comparison, ItemKey, ItemRecord, KnownApprovers, OrgSettings, RecordedApprover,
-    StoredEnvironment, Target, CHART_ACTOR,
+    ChartState, Comparison, ItemKey, ItemKind, ItemRecord, KnownApprovers, OrgSettings,
+    RecordedApprover, StoredEnvironment, Target, CHART_ACTOR,
 };
 use scarab_policy::store::{NewPolicy, PolicyChange, PolicyScope, PolicyStoreError};
 use scarab_project::{EnvironmentId, NewEnvironmentProjectEligibility, OrgEnvironmentError};
@@ -27,6 +27,7 @@ use crate::environment_governance::{
     environment_name_lock_key, privilege_grants_of, replace_privilege_grants, stored_environment,
     write_baseline, write_eligibility,
 };
+use crate::identity::environment_maintainers::{end_on_environment, EndedBy, MaintainerEnd};
 use crate::identity::step_up::insert_security_event;
 use crate::org_environments::ORG_ENVIRONMENT_COLUMNS;
 use crate::policies::{insert_policy, policy_from_row, write_version, POLICY_COLUMNS};
@@ -490,6 +491,7 @@ impl Writer<'_> {
                 .bind((self.apply.new_environment_id)().as_str())
                 .execute(&mut **tx)
                 .await?;
+                self.end_maintainers(tx, &change.key).await?;
                 write_baseline(tx, &env.org, &env.name, &env.protection, CHART_ACTOR, now).await?;
                 let eligibility = NewEnvironmentProjectEligibility::parse(env.eligibility.clone())?;
                 write_eligibility(tx, &env.org, &env.name, &eligibility, CHART_ACTOR, now).await?;
@@ -559,9 +561,25 @@ impl Writer<'_> {
         .bind(&key.name)
         .execute(&mut **tx)
         .await?;
+        // For a grant an older server left behind when it took the
+        // Environment over.
+        if key.kind == ItemKind::Environment {
+            self.end_maintainers(tx, key).await?;
+        }
         let detail = json!({"old": settings, "new": settings});
         self.event(tx, security_event_kind::CHART_ITEM_RELEASED, key, detail)
             .await
+    }
+
+    /// Nobody maintains an Environment the chart owns.
+    async fn end_maintainers(&self, tx: &mut Tx<'_>, key: &ItemKey) -> Result<(), sqlx::Error> {
+        let by = EndedBy {
+            subject: CHART_ACTOR,
+            caller: CHART_ACTOR,
+            at: self.apply.now_ms,
+            why: MaintainerEnd::ChartTookOver,
+        };
+        end_on_environment(tx, &key.org, &key.name, by).await
     }
 
     async fn event(

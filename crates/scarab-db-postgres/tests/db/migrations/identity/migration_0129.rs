@@ -114,6 +114,8 @@ async fn migration_0129_keeps_the_row_in_force_and_sets_the_others_aside() {
         ["amy:WEB-API", "amy:web-api", "bob:X-Svc", "bob:x-svc"]
     );
 
+    // The store reads today's tables, so the later migrations run first.
+    apply(&pool, |v| v > 129).await;
     let db = PostgresDb::with_pool(pool.clone());
     let web_api = Scope::Project {
         org: "acme".into(),

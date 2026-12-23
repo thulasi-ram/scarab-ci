@@ -749,6 +749,10 @@ pub mod security_event_kind {
     /// The server removed a person who left the org from one of its member
     /// groups. The target is the group's name; the detail holds its id.
     pub const LEFT_ORG_GROUP_MEMBER_REMOVED: &str = "left_org.group_member_removed";
+    /// The server ended the grant that let a person who left the org change
+    /// an Environment's protection rules. The target is the Environment.
+    pub const LEFT_ORG_ENVIRONMENT_MAINTAINER_REMOVED: &str =
+        "left_org.environment_maintainer_removed";
     /// What every event about a person who left an org starts with: each one
     /// says that they left, and when.
     pub const LEFT_ORG_PREFIX: &str = "left_org.";
@@ -763,6 +767,21 @@ pub mod security_event_kind {
     pub const MEMBER_GROUP_MEMBER_ADDED: &str = "member_group.member_added";
     /// An org admin removed a person from a member group; the detail names them.
     pub const MEMBER_GROUP_MEMBER_REMOVED: &str = "member_group.member_removed";
+    /// An org admin made a person a maintainer of an Environment (ADR-0103).
+    /// The target is the Environment; the detail names the person.
+    pub const ENVIRONMENT_MAINTAINER_GRANTED: &str = "environment_maintainer.granted";
+    /// Someone who maintains an Environment linked two accounts, and the grant
+    /// is now the remaining account's. The target is the Environment; the
+    /// detail names that account and the one it came `from`.
+    pub const ENVIRONMENT_MAINTAINER_MOVED: &str = "environment_maintainer.moved";
+    /// A person stopped being a maintainer of an Environment. The target is
+    /// the Environment; the detail names the person, and holds a `reason`
+    /// when no admin revoked the grant itself: `org_role_removed`,
+    /// `accounts_linked` or `chart_took_over`.
+    pub const ENVIRONMENT_MAINTAINER_REVOKED: &str = "environment_maintainer.revoked";
+    /// A maintainer changed an Environment's protection rules. The target is
+    /// the Environment; the detail holds the rules before and after.
+    pub const ENVIRONMENT_MAINTAINER_RULES_CHANGED: &str = "environment_maintainer.rules_changed";
     /// An org admin named a team of the org's forge account as a group
     /// approvers may name. The target is its path; the detail holds its id
     /// and its members' logins.

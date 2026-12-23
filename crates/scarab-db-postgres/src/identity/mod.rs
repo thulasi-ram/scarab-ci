@@ -2,6 +2,9 @@
 //! sessions, role bindings, Principals and their identities, and issued API
 //! tokens. The rest are its submodules.
 
+/// `EnvironmentMaintainerStore` (ADR-0103): who may change an Environment's
+/// protection rules, and what ends it.
+pub(crate) mod environment_maintainers;
 /// `ForgeGroupStore` (ADR-0098 §4): forge teams and the copies of their
 /// members.
 mod forge_groups;
@@ -22,6 +25,7 @@ pub(crate) mod step_up;
 
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 use async_trait::async_trait;
+use environment_maintainers::{EndedBy, MaintainerEnd};
 use sqlx::Row;
 
 // ---------------------------------------------------------------------------
@@ -223,6 +227,97 @@ async fn write_native_role(
     Ok(())
 }
 
+/// End the grants on Environments that the one `change` is about holds
+/// without a role on the Org itself.
+async fn end_maintainers_without_role(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    change: &scarab_identity::RoleChange,
+) -> Result<(), scarab_identity::IdentityError> {
+    let scarab_identity::Scope::Org(org) = &change.scope else {
+        return Ok(());
+    };
+    let by = EndedBy {
+        subject: &change.by.subject,
+        caller: &change.by.caller,
+        at: change.at,
+        why: MaintainerEnd::OrgRoleRemoved,
+    };
+    environment_maintainers::end_without_org_role(tx, org, &change.subject, by)
+        .await
+        .map_err(identity_err)
+}
+
+impl PostgresDb {
+    /// The operator grant's writes (`scarab-server admin grant`), in ONE
+    /// transaction: append `event` to the OrgSecurityEventLog, record the Org,
+    /// and write `binding` as a native binding. Either all three land or none
+    /// does, so the log never shows a grant that was not made.
+    ///
+    /// `only_if_absent`: write the binding only when no row exists for its
+    /// subject and scope (a revoked row counts); when one appeared since the
+    /// caller looked, nothing is written and this returns `Ok(false)`.
+    pub async fn operator_grant(
+        &self,
+        event: &scarab_identity::SecurityEvent,
+        binding: &scarab_identity::Binding,
+        only_if_absent: bool,
+    ) -> Result<bool, scarab_identity::IdentityError> {
+        let (org, project) = match &binding.scope {
+            scarab_identity::Scope::Org(org) => (org.as_str(), ""),
+            scarab_identity::Scope::Project { org, name } => (org.as_str(), name.as_str()),
+        };
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        // It takes turns with the changes people make to the Org's roles.
+        lock_org_roles(&mut tx, org).await?;
+        step_up::insert_security_event(&mut *tx, event)
+            .await
+            .map_err(identity_err)?;
+        // A grant an older server left behind when it ended the last role
+        // must not count again with this one.
+        let by = EndedBy {
+            subject: &event.subject,
+            caller: &event.caller,
+            at: event.at,
+            why: MaintainerEnd::OrgRoleRemoved,
+        };
+        environment_maintainers::end_without_org_role(&mut tx, org, &binding.subject, by)
+            .await
+            .map_err(identity_err)?;
+        sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
+            .bind(org)
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?;
+        // One row per (subject, org, Project name ignoring ASCII case):
+        // migration 0129's key.
+        let conflict = if only_if_absent {
+            "ON CONFLICT (subject, org, (lower(project COLLATE \"C\"))) DO NOTHING"
+        } else {
+            "ON CONFLICT (subject, org, (lower(project COLLATE \"C\")))
+             DO UPDATE SET role = EXCLUDED.role, origin = 'native', project = EXCLUDED.project"
+        };
+        let written = sqlx::query(&format!(
+            "INSERT INTO rbac_bindings (subject, org, project, role, origin)
+             VALUES ($1, $2, $3, $4, 'native')
+             {conflict}"
+        ))
+        .bind(&binding.subject)
+        .bind(org)
+        .bind(project)
+        .bind(role_str(binding.role))
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?
+        .rows_affected();
+        if written == 0 {
+            // Dropping the transaction rolls the event back too.
+            return Ok(false);
+        }
+        tx.commit().await.map_err(identity_err)?;
+        Ok(true)
+    }
+}
+
 #[async_trait]
 impl scarab_identity::RbacStore for PostgresDb {
     async fn change_role(
@@ -250,7 +345,11 @@ impl scarab_identity::RbacStore for PostgresDb {
         let another_owner = has_another_owner(&mut tx, org, &change.subject).await?;
         let outcome = change.decide(changers, current, another_owner);
         if outcome == scarab_identity::RoleChangeOutcome::Changed {
+            // Before a role is given too: an older server that ended the last
+            // role left the grants behind.
+            end_maintainers_without_role(&mut tx, change).await?;
             write_native_role(&mut tx, &change.subject, &change.scope, change.to).await?;
+            end_maintainers_without_role(&mut tx, change).await?;
             tx.commit().await.map_err(identity_err)?;
         }
         Ok(outcome)
@@ -522,6 +621,9 @@ fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRe
     }
 }
 
+/// The `caller` of the security events an account link writes.
+const IDENTITY_LINK_CALLER: &str = "server:identity_link";
+
 /// Fold Principal `from` into `into` inside `tx` (ADR-0069 §6). Everything
 /// that NAMES `from` and would otherwise strand its authority moves:
 ///
@@ -543,6 +645,7 @@ async fn merge_principal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     from: &str,
     into: &str,
+    now_ms: i64,
 ) -> Result<Vec<String>, scarab_identity::IdentityError> {
     // The locks a role change takes, before any row's, in one order.
     let orgs: Vec<String> = sqlx::query_scalar(
@@ -555,6 +658,9 @@ async fn merge_principal(
     for org in &orgs {
         lock_org_roles(tx, org).await?;
     }
+    let maintained = environment_maintainers::counted_before_link(tx, &orgs, from, into)
+        .await
+        .map_err(identity_err)?;
     let rows = sqlx::query(
         "SELECT org, project, role, origin, imported_via FROM rbac_bindings
          WHERE subject = $1 FOR UPDATE",
@@ -673,6 +779,15 @@ async fn merge_principal(
         .await
         .map_err(identity_err)?;
     }
+    let by = EndedBy {
+        subject: into,
+        caller: IDENTITY_LINK_CALLER,
+        at: now_ms,
+        why: MaintainerEnd::AccountsLinked,
+    };
+    environment_maintainers::link_maintainers(tx, from, into, &maintained, by)
+        .await
+        .map_err(identity_err)?;
     // A passkey is registered for one Principal and never moves (ADR-0079
     // §3): `from`'s are deleted with it. The ids are the rows this DELETE
     // removed, so a passkey enrolled for `from` while the link ran is
@@ -1110,7 +1225,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
                         from_handle,
                     });
                 }
-                let removed_passkeys = merge_principal(&mut tx, &from, principal).await?;
+                let removed_passkeys = merge_principal(&mut tx, &from, principal, now_ms).await?;
                 // The DELETE removed a passkey the check did not see (enrolled
                 // in between): the decision above was made without it, so
                 // nothing changes (git-bug 1a81c63).

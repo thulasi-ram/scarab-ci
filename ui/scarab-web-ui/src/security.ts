@@ -73,11 +73,16 @@ export const EVENT_KINDS: readonly string[] = [
   "left_org.approver_kept",
   "left_org.token_revoked",
   "left_org.group_member_removed",
+  "left_org.environment_maintainer_removed",
   "member_group.created",
   "member_group.renamed",
   "member_group.deleted",
   "member_group.member_added",
   "member_group.member_removed",
+  "environment_maintainer.granted",
+  "environment_maintainer.moved",
+  "environment_maintainer.revoked",
+  "environment_maintainer.rules_changed",
   "forge_group.added",
   "forge_group.members_changed",
   "plugin_address.set",
@@ -114,11 +119,16 @@ const KIND_LABELS: Record<string, string> = {
   "left_org.approver_kept": "Left the org: kept as approver",
   "left_org.token_revoked": "Left the org: API token revoked",
   "left_org.group_member_removed": "Left the org: removed from a group",
+  "left_org.environment_maintainer_removed": "Left the org: no longer maintains an environment",
   "member_group.created": "Group created",
   "member_group.renamed": "Group renamed",
   "member_group.deleted": "Group deleted",
   "member_group.member_added": "Person added to a group",
   "member_group.member_removed": "Person removed from a group",
+  "environment_maintainer.granted": "Made a maintainer of an environment",
+  "environment_maintainer.moved": "Maintains an environment through a linked account",
+  "environment_maintainer.revoked": "No longer maintains an environment",
+  "environment_maintainer.rules_changed": "Protection rules changed by a maintainer",
   "forge_group.added": "Forge team added as a possible approver",
   "forge_group.members_changed": "Members of a forge team changed",
   "plugin_address.set": "Plugin address set or moved",
@@ -167,6 +177,7 @@ export function callerLabel(caller: string): string {
   if (caller === "operator:break-glass" || caller === "operator:grant") return "operator";
   if (caller === "server:forge_membership") return "forge membership check";
   if (caller === "server:chart") return "server start";
+  if (caller === "server:identity_link") return "account link";
   if (caller.startsWith("api_token:")) return `API token ${caller.slice("api_token:".length)}`;
   return caller;
 }

@@ -279,7 +279,7 @@ pub(crate) async fn stored_environment(
 
 /// Lock and read an Environment's row inside `tx` — the lock every
 /// baseline and eligibility write takes — or [`OrgEnvironmentError::NotFound`].
-async fn lock_environment(
+pub(crate) async fn lock_environment(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &str,
     environment: &str,

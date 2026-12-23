@@ -1056,6 +1056,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // every Deploy Run. ALWAYS wired here — an unwired store would admit
         // deploys with no rules, which only a hand-built test state may do.
         .with_environment_governance(pg.clone())
+        .with_environment_maintainers(pg.clone())
         // Stored Policies (ADR-0075), consulted at Run creation.
         .with_policies(pg.clone())
         // Org-installed libraries and yanks (ADR-0076): compiling resolves

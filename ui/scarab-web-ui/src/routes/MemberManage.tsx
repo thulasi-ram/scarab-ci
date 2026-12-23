@@ -264,7 +264,7 @@ function Member(props: {
         <ConfirmDestructive
           eyebrow={`${props.org} · members`}
           title={`Revoke ${r().handle}'s role on all of ${props.org}?`}
-          purpose="Their roles on single repositories stay. A revoke made here is kept: a later forge re-sync does not give the role back."
+          purpose="Their roles on single repositories stay, and they no longer maintain any environment here. A revoke made here is kept: a later forge re-sync does not give the role back."
           name={r().handle}
           confirmLabel="Revoke role"
           busyLabel="Revoking role…"

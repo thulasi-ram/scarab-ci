@@ -167,6 +167,7 @@ impl Caller {
             subject: self.principal.subject.clone(),
             global: self.principal.roles.iter().copied().max(),
             ceiling,
+            caller: self.event_label(),
         })
     }
 
