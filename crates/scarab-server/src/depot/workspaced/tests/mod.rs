@@ -5,6 +5,7 @@ mod claim;
 mod drain;
 mod expiry;
 mod expiry_modes;
+mod expiry_snapshots;
 mod org_scope;
 mod pack_cut;
 mod reclaim;

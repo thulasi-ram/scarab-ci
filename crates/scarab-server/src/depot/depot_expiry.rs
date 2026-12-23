@@ -806,10 +806,37 @@ enum Victim {
     Recordless { epoch: i64 },
 }
 
+/// What the victim transaction re-reads of a recorded fence and its Run.
+#[derive(sqlx::FromRow)]
+struct RecordedVictim {
+    status: String,
+    updated_at: i64,
+    snapshots_pinned_at: Option<i64>,
+    profile: Option<String>,
+    run: String,
+    step: String,
+    attempt: String,
+}
+
+/// Forget the snapshot that Attempt `$3` of Step `$2` of Run `$1` made: on the
+/// Step, when its evidence is still that Attempt's, and on the Attempt.
+///
+/// Only a row that keeps an identity: it then reads as "made a workspace that
+/// is gone". A row with neither (written before identities) reads as "made no
+/// workspace", and a Step that needs it would start on an empty directory.
+const FORGET_SNAPSHOT_SQL: [&str; 2] = [
+    "UPDATE step_runs SET output_snapshot = NULL \
+     WHERE run_id = $1 AND step_id = $2 AND evidence_attempt = $3 \
+       AND output_identity IS NOT NULL",
+    "UPDATE attempts SET output_snapshot = NULL \
+     WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3 \
+       AND output_identity IS NOT NULL",
+];
+
 /// One victim fence, one transaction (audit A7): `FOR UPDATE` the fence's
 /// packs FIRST, re-read the full candidate predicate (audit A2 — a rerun may
 /// have flipped the run non-terminal since nomination), the borrower check,
-/// then delete the four row families. Answers whether the fence was expired;
+/// then mark the Attempt's snapshot gone and delete the four row families. Answers whether the fence was expired;
 /// any verdict short of that rolls back and leaves every row in place.
 async fn expire_one_fence(
     db: &PgPool,
@@ -849,11 +876,13 @@ async fn expire_one_fence(
     // 2 — re-read the FULL candidate predicate inside the transaction.
     // Evaluated in code (fetch, then test) rather than as one EXISTS so the
     // S2 per-profile cutoff can be resolved per run without reshaping this.
+    // A fence without a record names no Step: its key is a hash.
+    let mut recorded_step: Option<(String, String, String)> = None;
     let still_a_victim = match victim {
         Victim::Recorded { now_secs } => {
-            let run_row: Option<(String, i64, Option<i64>, Option<String>)> = sqlx::query_as(
+            let run_row: Option<RecordedVictim> = sqlx::query_as(
                 "SELECT ru.status, ru.updated_at, ru.snapshots_pinned_at, \
-                        ru.ir->>'retention_profile' \
+                        ru.ir->>'retention_profile' AS profile, r.run, r.step, r.attempt \
                  FROM depot_drain_records r \
                  JOIN runs ru ON ru.id = r.run \
                  WHERE r.fence_key = $1 AND r.record->>'error' IS NULL",
@@ -862,9 +891,12 @@ async fn expire_one_fence(
             .fetch_optional(&mut *tx)
             .await?;
             match run_row {
-                Some((status, updated_at, pinned_at, profile)) => {
-                    let cutoff = cutoff_ms(now_secs, registry.pack_ttl_secs(profile.as_deref()));
-                    is_terminal_status(&status) && updated_at < cutoff && pinned_at.is_none()
+                Some(row) => {
+                    let ttl = registry.pack_ttl_secs(row.profile.as_deref());
+                    recorded_step = Some((row.run, row.step, row.attempt));
+                    is_terminal_status(&row.status)
+                        && row.updated_at < cutoff_ms(now_secs, ttl)
+                        && row.snapshots_pinned_at.is_none()
                 }
                 // Record or run gone since nomination — not ours to judge.
                 None => false,
@@ -909,7 +941,22 @@ async fn expire_one_fence(
         return Ok(false);
     }
 
-    // 4 — POINTERS ONLY, members first, packs keyed by the exact locked set.
+    // 4 — the Attempt's snapshot is gone with its packs (git-bug 12831fc).
+    // Without this a Rerun trusts a root tree that a warm tier still has, the
+    // Step cannot fetch the files, and every further Rerun fails the same way;
+    // with it the Rerun runs the producer again.
+    if let Some((run, step, attempt)) = &recorded_step {
+        for sql in FORGET_SNAPSHOT_SQL {
+            sqlx::query(sql)
+                .bind(run)
+                .bind(step)
+                .bind(attempt)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    // 5 — POINTERS ONLY, members first, packs keyed by the exact locked set.
     let pack_keys: Vec<String> = locked.into_iter().map(|(k, _, _)| k).collect();
     sqlx::query("DELETE FROM depot_pack_members WHERE pack_key = ANY($1)")
         .bind(&pack_keys)

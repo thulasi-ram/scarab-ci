@@ -37,6 +37,9 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The Data Depot reads another copy when one is missing, cut short or corrupt.** Before, the read failed although
   another pack held the same content. The log names the bad pack, and
   `scarab_workspace_pack_copy_bad_total` counts it.
+- **A Rerun of an old Run runs the Steps whose output has expired again.** While the Data Depot still had the
+  output's top directory cached, the Rerun took the output for whole, and the Step failed at its inputs at
+  every try. Outputs that expired under an earlier version are not marked: rerun the Step that made them.
 - **A Step whose output has both an empty directory and a file that says `[]` can store it** after the Data
   Depot restarted during its upload. The Depot refused it at every retry.
 
