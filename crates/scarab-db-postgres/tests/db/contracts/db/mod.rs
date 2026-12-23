@@ -1463,6 +1463,35 @@ async fn migrate_builds_runs_replace_waiting_idx_again_when_it_is_invalid() {
     .await;
 }
 
+/// 0160's and 0161's indexes on drain records, by error (git-bug 06f4c08).
+#[tokio::test]
+async fn migrate_builds_the_drain_record_indexes_again_when_they_are_invalid() {
+    for (name, version) in [
+        ("depot_drain_records_error_idx", 160),
+        ("depot_drain_records_success_idx", 161),
+    ] {
+        rebuilds_an_invalid_concurrent_index(
+            name,
+            "depot_drain_records",
+            "posted_at",
+            version,
+            |db| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO depot_drain_records
+                             (fence_key, run, step, attempt, version, posted_at, record)
+                         VALUES ('f1', 'r', 's', 'a1', 1, 7, '{}'), ('f2', 'r', 's', 'a2', 1, 7, '{}')",
+                    )
+                    .execute(db.pool_for_tests())
+                    .await
+                    .unwrap();
+                })
+            },
+        )
+        .await;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Step keys: the store mints a key when it makes a step row — 12 characters of
 // lowercase base32, distinct within the run — and the key never changes: a

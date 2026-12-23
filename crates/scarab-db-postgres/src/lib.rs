@@ -117,6 +117,16 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY plugin_broker_journal_connection_idx \
          ON plugin_broker_journal (installation_id, slot, connection, id DESC)",
     ),
+    (
+        "depot_drain_records_error_idx",
+        "CREATE INDEX CONCURRENTLY depot_drain_records_error_idx \
+         ON depot_drain_records (posted_at) WHERE (record->>'error') IS NOT NULL",
+    ),
+    (
+        "depot_drain_records_success_idx",
+        "CREATE INDEX CONCURRENTLY depot_drain_records_success_idx \
+         ON depot_drain_records (posted_at) WHERE (record->>'error') IS NULL",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]

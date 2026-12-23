@@ -24,10 +24,10 @@ release.yml uses that version's section as the GitHub Release text. See
   server does not check a library's repository id and ignores an identity's limit.
 - **To roll back to 0.26**, first take the limit off every cloud identity that has one, or delete it: the
   0159 script stops while one is left, because an older server would give it to any step. Then scale the
-  servers to zero, back up the database and run these scripts in `rollback/`, in this order: 0159, 0158
-  (`<n>_revert.sql`). The 0158 script deletes the grants and identity choices that belong to another
-  repository than the installed version of the same source; an org admin gives those again. The others
-  stay. Put back a library that requires Scarab 0.27.0 before you roll back.
+  servers to zero, back up the database and run these scripts in `rollback/`, in this order: 0161, 0160,
+  0159, 0158 (`<n>_revert.sql`). The 0158 script deletes the grants and identity choices that belong to
+  another repository than the installed version of the same source; an org admin gives those again. The
+  others stay. Put back a library that requires Scarab 0.27.0 before you roll back.
 - **A Run is refused when a secret that an installed library requires is not set.** Before, the Run
   started and the step failed at its launch. This is for libraries with a `permissions:` list. It
   counts a step that a `skip_when` might skip later. Libraries without a list, `file:` libraries
@@ -62,6 +62,13 @@ release.yml uses that version's section as the GitHub Release text. See
   When it is not set, the step runs without it and the Run page says so. See
   [When something is missing](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#when-something-is-missing)
   (git-bug b321f04).
+
+### Bug Fixes
+
+- **Looking for expired Depot packs no longer reads every drain record.** Every five minutes the server
+  read the JSON of each record, even with nothing to expire: 1.4 to 4 s with 60,000 records, and under
+  1 ms now. The Depot's sweep of error records, every two minutes, did the same and went from 1.7 s to
+  0.04 s. Two small indexes are built at the first start while drains go on (git-bug 06f4c08).
 
 ## [0.26.1] - 2026-12-23
 

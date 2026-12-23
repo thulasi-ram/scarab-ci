@@ -123,16 +123,22 @@ pub(super) async fn sweep_fence_residue(
     let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM depot_borrow_tracking_epoch")
         .fetch_one(db)
         .await?;
-    let records = sqlx::query(
-        "DELETE FROM depot_drain_records WHERE posted_at < $1 \
-           AND (record->>'error' IS NOT NULL OR posted_at < $2)",
+    // Two statements, each with an index of its own: as one, the OR reads the
+    // JSON of every record older than the cutoff (git-bug 06f4c08).
+    let errors = sqlx::query(
+        "DELETE FROM depot_drain_records \
+         WHERE posted_at < $1 AND record->>'error' IS NOT NULL",
     )
     .bind(cutoff)
-    .bind(epoch)
     .execute(db)
     .await?
     .rows_affected();
-    Ok((ledgers, records))
+    let pre_epoch = sqlx::query("DELETE FROM depot_drain_records WHERE posted_at < $1")
+        .bind(cutoff.min(epoch))
+        .execute(db)
+        .await?
+        .rows_affected();
+    Ok((ledgers, errors + pre_epoch))
 }
 
 // ---------------------------------------------------------------------------

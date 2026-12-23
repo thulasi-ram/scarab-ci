@@ -222,6 +222,17 @@ impl RetentionRegistry {
             .collect()
     }
 
+    /// The SHORTEST pack TTL any Run can age under: of the default (a Run that
+    /// names no profile, or an unknown one) and of every profile. The
+    /// nomination query passes over records posted within it; a longer TTL
+    /// here would hold back the records of a shorter profile.
+    fn min_pack_ttl_secs(&self) -> i64 {
+        self.profile_pack_ttls()
+            .into_iter()
+            .map(|(_, ttl)| ttl)
+            .fold(self.pack_ttl_secs(None), i64::min)
+    }
+
     /// The LONGEST workspace TTL any resolution can produce — the pre-epoch
     /// reachability floor must hold while a pre-epoch run is reachable under
     /// ANY profile, so the floor uses the conservative maximum.
@@ -438,12 +449,22 @@ async fn expire_pass(
     // flat TTLs — CASE's ELSE (a NULL scrutinee never matches a WHEN); the
     // unknown-name warn still fires in the victim transaction's re-read.
     let default_cutoff = cutoff_ms(now_secs, registry.pack_ttl_secs(None));
+    // Only records posted before the shortest pack TTL are looked at, through
+    // the index on `posted_at` (git-bug 06f4c08). Without this bound a pass
+    // with nothing to expire reads the JSON of every record: Run rows are
+    // kept for good, so the planner cannot start from the old Runs. A record
+    // is posted while its Run is open, so the Run's `updated_at` is the later
+    // of the two. Where it is not (a drain that lands after a cancel, a Depot
+    // clock ahead of Postgres's), the record waits for `posted_at` to pass
+    // the bound: later by that gap, never earlier. The Run's own cutoff
+    // below still decides.
+    let posted_before = now_secs.saturating_sub(registry.min_pack_ttl_secs());
     let cutoff_expr = if profile_cutoffs.is_empty() {
         // `CASE x ELSE y END` with zero WHEN arms is not SQL.
         "$4".to_string()
     } else {
         let mut expr = String::from("CASE ru.ir->>'retention_profile' ");
-        let mut n = 5;
+        let mut n = 6;
         for _ in &profile_cutoffs {
             expr.push_str(&format!("WHEN ${n} THEN ${} ", n + 1));
             n += 2;
@@ -456,6 +477,7 @@ async fn expire_pass(
          FROM depot_drain_records r \
          JOIN runs ru ON ru.id = r.run \
          WHERE r.record->>'error' IS NULL \
+           AND r.posted_at < $5 \
            AND ru.status IN {TERMINAL_RUN_STATUSES_SQL} \
            AND ru.snapshots_pinned_at IS NULL \
            AND ru.updated_at < {cutoff_expr} \
@@ -469,11 +491,15 @@ async fn expire_pass(
          ORDER BY r.posted_at \
          LIMIT $1"
     );
+    // Not a prepared statement: Postgres then plans each pass with its real
+    // cutoffs, and sees when no record is old enough.
     let mut query = sqlx::query_scalar::<_, String>(&sql)
+        .persistent(false)
         .bind(i64::from(batch))
         .bind(floor_held)
         .bind(epoch)
-        .bind(default_cutoff);
+        .bind(default_cutoff)
+        .bind(posted_before);
     for (name, cutoff) in &profile_cutoffs {
         query = query.bind(*name).bind(*cutoff);
     }

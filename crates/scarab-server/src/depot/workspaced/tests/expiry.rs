@@ -55,7 +55,8 @@ async fn expire_now(
 /// Insert one `runs` row the candidate query can join — status and
 /// `updated_at` (MILLIS, `age_secs` ago), optionally pinned, `created_at`
 /// defaulting to `updated_at` (post-epoch unless backdated separately). A
-/// row `runs_of_one_org` already put there keeps its Org.
+/// row `runs_of_one_org` already put there keeps its Org. The drain records
+/// the Run has by now age with it: one is posted before its Run ends.
 async fn seed_run(db: &sqlx::PgPool, id: &str, status: &str, age_secs: i64, pinned: bool) {
     let updated_ms = (now_secs() - age_secs) * 1000;
     sqlx::query(
@@ -72,6 +73,12 @@ async fn seed_run(db: &sqlx::PgPool, id: &str, status: &str, age_secs: i64, pinn
     .execute(db)
     .await
     .expect("seed run");
+    sqlx::query("UPDATE depot_drain_records SET posted_at = LEAST(posted_at, $2) WHERE run = $1")
+        .bind(id)
+        .bind(updated_ms / 1000)
+        .execute(db)
+        .await
+        .expect("age the run's drain records");
 }
 
 /// One full SUCCESS drain of per-test content (`salt` keeps fences from
@@ -667,6 +674,73 @@ async fn per_run_retention_profiles_change_candidacy() {
             "the {why} run's fence must survive"
         );
     }
+}
+
+/// The nomination query passes over records posted within the SHORTEST pack
+/// TTL (git-bug 06f4c08), whichever way round the TTLs are: here the default
+/// is 1 day and the named profile 30. A Run on the default, 2 days old,
+/// expires; a Run on the profile, as old, does not.
+///
+/// Mutation killed: bound by the longest TTL, or by the profiles without the
+/// default, and nothing expires.
+#[tokio::test]
+async fn a_default_shorter_than_every_profile_still_expires() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let registry = crate::depot::depot_expiry::RetentionRegistry::new(
+        vec![scarab_pipeline::RetentionProfile {
+            name: "keep".into(),
+            default: false,
+            pack_ttl_days: Some(30),
+            log_ttl_days: None,
+            artifact_ttl_days: None,
+            workspace_ttl_days: None,
+        }],
+        crate::depot::depot_expiry::ExpiryTtls {
+            pack_ttl_secs: 24 * 3600,
+            workspace_ttl_secs: 24 * 3600,
+        },
+    )
+    .expect("a valid test registry");
+
+    let short = expiry_drain(&h, "min-a", "min-a").await;
+    let kept = expiry_drain(&h, "min-b", "min-b").await;
+    let two_days = 2 * 24 * 3600;
+    seed_run(db, "min-a", "succeeded", two_days, false).await;
+    seed_run(db, "min-b", "succeeded", two_days, false).await;
+    set_run_profile(db, "min-b", "keep").await;
+
+    assert_eq!(expire_now(db, &registry).await, 1);
+    assert_eq!(expiry_rows_of(db, &short).await, (0, 0, 0, 0));
+    let (packs, _, records, _) = expiry_rows_of(db, &kept).await;
+    assert!(packs > 0 && records > 0, "inside its profile's 30 days");
+}
+
+/// A record posted after its Run ended (a cancelled Run's Step drained last)
+/// expires once the record itself is past the TTL: later than the Run would
+/// say, and not never.
+#[tokio::test]
+async fn a_record_posted_after_its_run_ended_expires_by_its_own_age() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let f = expiry_drain(&h, "late", "late-drain").await;
+    seed_run(db, "late", "cancelled", 3600, false).await;
+    let post = |age: i64| {
+        sqlx::query("UPDATE depot_drain_records SET posted_at = $2 WHERE fence_key = $1")
+            .bind(f.clone())
+            .bind(now_secs() - age)
+            .execute(db)
+    };
+
+    post(60).await.expect("a late record");
+    assert_eq!(expire_now(db, &expiry_ttls()).await, 0, "kept for now");
+    post(3000).await.expect("the record ages");
+    assert_eq!(expire_now(db, &expiry_ttls()).await, 1);
+    assert_eq!(expiry_rows_of(db, &f).await, (0, 0, 0, 0));
 }
 
 /// THE PIN WINS across retention classes (the contract's own words): a
