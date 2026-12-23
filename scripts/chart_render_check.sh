@@ -463,7 +463,8 @@ got=$(node_metadata --set scarab.executor=local)
 $got"
 # The IPv6 ranges leave closed what `addresses` lists and nothing else: one
 # of the two defaults (EKS Pod Identity), none, an address of another cloud
-# spelled the long way, a range that holds another entry, every address.
+# spelled the long way or with IPv4 at its end, a range that holds another
+# entry, every address.
 while read -r addresses want; do
   got=$(node_metadata --set-json "scarab.nodeMetadata.addresses=$addresses" | grep -o '"ipv6Closed":.*\]}\]}\]}')
   [ "$got" = "\"ipv6Closed\":$want}]}]}" ] || fail "nodeMetadata.addresses=$addresses renders
@@ -472,6 +473,7 @@ done <<'EOF'
 ["169.254.169.254/32","fd00:ec2::254/128"] ["fd00:ec2::254/128"]
 ["169.254.169.254/32"] []
 ["FD20:00CE:0:0:0:0:0:254/128","fd00:ec2::254/128"] ["fd00:ec2::254/128","fd20:ce::254/128"]
+["64:ff9b::169.254.169.254/128"] ["64:ff9b::a9fe:a9fe/128"]
 ["fd00:ec2::/32","fd00:ec2::23/128"] ["fd00:ec2::/32"]
 ["2001:db8:1:2:3:4:5:6/112"] ["2001:db8:1:2:3:4:5:0/112"]
 ["::/0"] ["::/0"]
@@ -480,7 +482,9 @@ for bad in scarab.nodeMetadata.block=off scarab.nodeMetadata.addresses= \
   'scarab.nodeMetadata.addresses={169.254.169.254}' scarab.nodeMetadata.allowedOrgs=acme \
   'scarab.nodeMetadata.addresses={fd00::g/128}' 'scarab.nodeMetadata.addresses={1::2::3/128}' \
   'scarab.nodeMetadata.addresses={fd00::1/129}' 'scarab.nodeMetadata.addresses={1:2:3/128}' \
-  'scarab.nodeMetadata.addresses={2001:db8:1:2:3:4:5:6/128}'; do
+  'scarab.nodeMetadata.addresses={2001:db8:1:2:3:4:5:6/128}' \
+  'scarab.nodeMetadata.addresses={64:ff9b::169.254.169.256/128}' \
+  'scarab.nodeMetadata.addresses={::ffff:169.254.169.254/128}'; do
   if helm template t "$chart" "${base[@]}" --set-string "$bad" >/dev/null 2>&1; then
     fail "$bad rendered; want a failure"
   fi

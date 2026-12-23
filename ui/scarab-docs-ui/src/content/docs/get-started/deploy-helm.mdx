@@ -988,7 +988,8 @@ role keep working.
 | `scarab.nodeMetadata.addresses` | AWS, Google Cloud, Azure, Oracle Cloud, ECS, EKS Pod Identity | the addresses to close, as CIDRs |
 
 An IPv6 entry of `addresses` longer than `/112` needs a group of zeros in the address, as the
-defaults have; the render stops on one without.
+defaults have. The render stops on one without, and on an IPv4 address written as IPv6
+(`::ffff:169.254.169.254/128`).
 
 These are chart values only. An org admin cannot change them in Scarab: the node's role belongs to
 whoever runs the cluster, and other orgs share the node.
@@ -1023,10 +1024,13 @@ On 0.26.0, list the IPv4 addresses alone:
 ```yaml
 scarab:
   nodeMetadata:
+    # With EKS Pod Identity, leave out 169.254.170.23/32 as well.
     addresses: [169.254.169.254/32, 169.254.170.2/32, 169.254.170.23/32]
 ```
 
-Take the list out when you upgrade.
+When you upgrade, take the list out. With EKS Pod Identity, keep one without the agent's two
+addresses, `[169.254.169.254/32, fd00:ec2::254/128, 169.254.170.2/32]`: the default list closes the
+agent, and placement profiles that get their role from it lose it.
 
 **Your own policies add to it.** Kubernetes adds up the policies that select a Pod:
 

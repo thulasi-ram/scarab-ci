@@ -31,9 +31,14 @@ release.yml uses that version's section as the GitHub Release text. See
   closed before and nothing more.
   - To stay on 0.26.0 for now, list the IPv4 addresses alone, which leaves the IPv6 ones open:
     `scarab.nodeMetadata.addresses: [169.254.169.254/32, 169.254.170.2/32, 169.254.170.23/32]`.
-    With EKS Pod Identity, leave out `169.254.170.23/32` too. Take the list out when you upgrade.
-  - An IPv6 entry of `scarab.nodeMetadata.addresses` that is not a CIDR now stops the render. So
-    does one longer than `/112` whose address has no group of zeros: list the `/112` that holds it.
+    With EKS Pod Identity, leave out `169.254.170.23/32` too.
+  - When you upgrade, take that list out. **With EKS Pod Identity, keep a list** without the agent's
+    two addresses: `[169.254.169.254/32, fd00:ec2::254/128, 169.254.170.2/32]`. The default list
+    closes the agent, and placement profiles that get their role from it lose it.
+  - Three kinds of IPv6 entry in `scarab.nodeMetadata.addresses` now stop the render: one that is
+    not a CIDR; an IPv4 address written as IPv6 (`::ffff:169.254.169.254/128`), which you list as
+    IPv4; and one longer than `/112` whose address has no group of zeros, for which you list the
+    `/112` that holds it.
 - The server's startup check of BuildKit's process sandbox works with the chart's admission policy
   on, which is the default. The policy refused the Pod the check asks about, so the check logged
   that it could not tell. Builds were not affected.

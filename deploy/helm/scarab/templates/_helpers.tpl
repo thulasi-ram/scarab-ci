@@ -421,7 +421,14 @@ true
 {{- range $cidr := . -}}
 {{- $bad := printf "scarab.nodeMetadata.addresses: %q is not an IPv6 CIDR such as fd00:ec2::254/128." $cidr -}}
 {{- $parts := splitList "/" (lower $cidr) -}}
-{{- $halves := splitList "::" (first $parts) -}}
+{{- $written := first $parts -}}
+{{- /* The last 32 bits may be written as IPv4: 64:ff9b::169.254.169.254. */ -}}
+{{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" -}}
+{{- with regexFind (printf ":%s([.]%s){3}$" $octet $octet) $written -}}
+{{- $o := splitList "." (trimPrefix ":" .) -}}
+{{- $written = printf "%s:%x:%x" (trimSuffix . $written) (add (mul 256 (atoi (index $o 0))) (atoi (index $o 1))) (add (mul 256 (atoi (index $o 2))) (atoi (index $o 3))) -}}
+{{- end -}}
+{{- $halves := splitList "::" $written -}}
 {{- if or (ne (len $parts) 2) (gt (len $halves) 2) (not (regexMatch "^([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" (last $parts))) -}}{{- fail $bad -}}{{- end -}}
 {{- $head := list -}}{{- with first $halves -}}{{- $head = splitList ":" . -}}{{- end -}}
 {{- $tail := list -}}{{- if eq (len $halves) 2 -}}{{- with last $halves -}}{{- $tail = splitList ":" . -}}{{- end -}}{{- end -}}
@@ -432,7 +439,13 @@ true
 {{- if not (regexMatch "^[0-9a-f]{1,4}$" $group) -}}{{- fail $bad -}}{{- end -}}
 {{- range $d := splitList "" (printf "%s%s" (repeat (int (sub 4 (len $group))) "0") $group) -}}{{- $address = printf "%s%s" $address (get $bits $d) -}}{{- end -}}
 {{- end -}}
-{{- $closed = append $closed (trunc (atoi (last $parts)) $address) -}}
+{{- $prefix := trunc (atoi (last $parts)) $address -}}
+{{- /* Networks read ::ffff:0:0/96 as IPv4, so ranges around an address in it
+       would open IPv4 addresses that another entry closes. */ -}}
+{{- if hasPrefix (printf "%s1111111111111111" (repeat 80 "0")) $prefix -}}
+{{- fail (printf "scarab.nodeMetadata.addresses: %q is an IPv4 address written as IPv6. List it as IPv4, such as 169.254.169.254/32." $cidr) -}}
+{{- end -}}
+{{- $closed = append $closed $prefix -}}
 {{- end -}}
 {{- $open := list -}}
 {{- if not $closed -}}{{- $open = list "" -}}{{- end -}}
