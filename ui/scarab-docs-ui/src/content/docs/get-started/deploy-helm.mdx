@@ -704,9 +704,10 @@ install comes about one retention after the upgrade: 14 days by default. To look
 3. Set `retention.depotExpiry: on` and upgrade. `scarab_depot_expired_fences_total` counts what is
    deleted.
 
-How long the backlog takes: each server replica looks every 5 minutes and deletes at most 100 outputs
-at a time. The records from before 0.28.1 hold each other in a row, newest first, so of those often
-only one goes each time. That is about 288 a day for one server, and 17 days for 5,000.
+How long the backlog takes: each server replica looks every 5 minutes, and only one works at a time.
+Each time it deletes at most 100 outputs with a record, and at most 100 of the old packs without one.
+The records from before 0.28.1 hold each other in a row, newest first, so of those often only one goes
+each time. That is about 288 a day for one server, and 17 days for 5,000.
 
 The database's files do not get smaller. Postgres keeps the space of deleted rows and uses it for new
 ones.
