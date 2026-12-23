@@ -3,6 +3,7 @@
 import type { components } from "../api/schema";
 import type { OrgMember, OrgVisitor } from "../api/identity";
 import { ago, json, min, now, pid } from "./base";
+import { stepUpRefusal } from "./plugins";
 import { RICH_RUN_ID } from "./runs";
 
 // ── /v1/me ────────────────────────────────────────────────────────────────
@@ -602,3 +603,23 @@ export const stepUpRequest: components["schemas"]["StepUpRequestDto"] = {
   created_at: ago(40 * min),
   expires_at: now + 20 * min,
 };
+
+// ── the debug shell's passkey question ─────────────────────────
+// The check that goes before the WebSocket asks for a passkey until one is
+// confirmed, as on the server. The mock has no shell to open, so a spec that
+// confirms brings its own WebSocket.
+let shellConfirmed = false;
+
+export function shellRoute(p: string, method: string): Response | null {
+  if (p === "/v1/me/step-up" && method === "POST") {
+    shellConfirmed = true;
+    return json({ valid_until: Date.now() + 5 * min });
+  }
+  const m = /^\/v1\/runs\/([^/]+)\/steps\/[^/]+\/(attach|debug-pod)$/.exec(p);
+  if (!m) return null;
+  // The answer to a request that asks for no WebSocket.
+  if (shellConfirmed) return new Response("Connection header did not include 'upgrade'", { status: 400 });
+  return m[2] === "attach"
+    ? stepUpRefusal("step.attach", "Open a shell in a running step's Pod", "window", `run ${m[1]}`, [])
+    : stepUpRefusal("step.debug_pod", "Open a debug Pod for a step", "window", `run ${m[1]}`, []);
+}

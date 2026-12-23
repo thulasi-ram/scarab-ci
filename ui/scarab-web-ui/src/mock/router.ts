@@ -76,6 +76,7 @@ import {
   principals,
   securityEvents,
   sortMockTokens,
+  shellRoute,
   stepUpRequest,
 } from "./identity";
 import {
@@ -126,7 +127,6 @@ import {
   secretMatrix,
   secretNames,
 } from "./secrets";
-import { shellRoute } from "./shell";
 
 // A mock Environment id of the server's shape (`en` + 24 of `a-z2-7`),
 // spelled from the name so a page load shows the same one each time.

@@ -729,7 +729,7 @@ test("Cancel run from the keyboard: the confirm opens on Keep running", async ({
 
 // The debug Pod's order: the passkey question alone, then the terminal. The
 // browser's passkey prompt and the WebSocket are stood in for; the mock asks
-// for the confirmation (src/mock/shell.ts).
+// for the confirmation (src/mock/identity.ts).
 test("Debug pod asks for the passkey first and shows the terminal only after it", async ({ page }) => {
   await page.addInitScript(() => {
     navigator.credentials.get = async () =>
