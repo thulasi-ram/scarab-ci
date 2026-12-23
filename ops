@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798023022,"nonce":"lZDs8rCZS8i5/cMixQL4rDhFs+E=","message":"Released in v0.27.0 (PR 355). Fixtures recorded from Forgejo 16.0.1; head.ref is refs/pull/\u003cn\u003e/head. The e2e case covers a reader's pull request and an own-branch control.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798023022,"nonce":"YtoFD5WlCCUjhkmcvyVNPnIIFms=","status":2}]}
