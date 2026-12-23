@@ -39,6 +39,11 @@ release.yml uses that version's section as the GitHub Release text. See
   themselves an approver, so add only people you trust with the Environment.
   See [Maintainers](https://thulasi-ram.github.io/scarab-ci/usage/environments/#maintainers).
 
+### Tests
+
+- **`just test chaos` and `just test e2e` clean up in 30 seconds.** A step Pod that was cancelled just after it
+  started could stay for 10 minutes.
+
 ## [0.28.1] - 2026-12-24
 
 ### Breaking changes

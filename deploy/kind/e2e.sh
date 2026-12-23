@@ -68,8 +68,9 @@ cleanup() {
     ( kc logs -n "$ns" deploy/"$release" --tail 200 ) || true
   fi
   # A failed case can leave its step Pod running, and a running step Pod
-  # blocks the next mode switch.
-  ( kc delete pods -n "$tns" -l scarab.io/run --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
+  # blocks the next mode switch. The grace is the server's own for a cancel; a
+  # Pod with a workspace would otherwise get 600 s (chaos.sh, git-bug 12269e7).
+  ( kc delete pods -n "$tns" -l scarab.io/run --grace-period=30 --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
   echo "==> deleting the Forgejo quick tunnel"
   ( kc delete deploy scarab-forgejo-tunnel -n "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
   exit "$code"
