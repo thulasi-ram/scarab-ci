@@ -365,7 +365,7 @@ pub(crate) async fn connection_adapter(
         Some(factory) => factory
             .adapter_for_connection(conn)
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string())),
+            .map_err(|e| ApiError::BadRequest(super::logged_call(&e, "use the connection"))),
         None => forge.cloned().ok_or(ApiError::NotFound),
     }
 }

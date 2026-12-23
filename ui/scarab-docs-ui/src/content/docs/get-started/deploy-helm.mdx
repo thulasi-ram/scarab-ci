@@ -1196,8 +1196,8 @@ The server answers three health endpoints. The chart's probes use `/livez` and `
 | `/healthz` | the process is up | none |
 
 When a check of `/readyz` fails, it answers 503 and names the check, `db` or `store`. The error itself
-is in the log of that server Pod, at most once a minute for each check: look for
-`readyz: a check failed`. The Data Depot's `/readyz` does the same for its warm and cold tier, in
+is in the log of that server Pod: look for `readyz: a check failed`. The same error is logged once a
+minute for each check, and a different one at once, up to five lines a minute. The Data Depot's `/readyz` does the same for its warm and cold tier, in
 the log of the Depot Pod.
 
 The scheduler runs in a loop on each replica, and the replica that holds the scheduler lease

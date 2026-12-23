@@ -48,16 +48,29 @@ fn registry(e: scarab_forge::RegistryError) -> ApiError {
     ApiError::Db(DbError::Other(e.to_string()))
 }
 
+/// What an admin who registers an App is told of `e`: GitHub's own answer
+/// about their App or its key. A call with no answer, or a 5xx, says so; its
+/// text is in the log.
+fn call_words(e: AppCallError) -> String {
+    match e {
+        AppCallError::Unknown(why) => {
+            tracing::warn!(error = %why, "a call to GitHub about a registered App has no answer");
+            "GitHub did not answer, or answered with a server error".into()
+        }
+        answered => answered.to_string(),
+    }
+}
+
 /// The answer for a GitHub call that failed: a key GitHub does not take or
 /// a request it refused is the caller's to fix (400); no answer, or a 5xx,
 /// is 502.
 fn github_err(what: &str, e: AppCallError) -> ApiError {
     match e {
         AppCallError::Key(why) => ApiError::BadRequest(why),
-        AppCallError::Refused { status, body } => {
-            ApiError::BadRequest(format!("{what}: GitHub answered {status}: {body}"))
+        e @ AppCallError::Refused { .. } => {
+            ApiError::BadRequest(format!("{what}: {}", call_words(e)))
         }
-        AppCallError::Unknown(why) => ApiError::BadGateway(format!("{what}: {why}")),
+        e @ AppCallError::Unknown(_) => ApiError::BadGateway(format!("{what}: {}", call_words(e))),
     }
 }
 
@@ -499,7 +512,7 @@ async fn register_installations(
 ) -> (Vec<AppInstallationResultDto>, Option<String>) {
     let listed = match client.installations().await {
         Ok(listed) => listed,
-        Err(e) => return (Vec::new(), Some(e.to_string())),
+        Err(e) => return (Vec::new(), Some(call_words(e))),
     };
     let mut out = Vec::new();
     for inst in &listed {
@@ -982,8 +995,9 @@ async fn rotate_claimed(
             .await
             .map_err(|e| {
                 ApiError::BadGateway(format!(
-                    "GitHub did not confirm the stored webhook secret ({e}); nothing changed, \
-                     try again"
+                    "GitHub did not confirm the stored webhook secret ({}); nothing changed, \
+                     try again",
+                    call_words(e)
                 ))
             })?;
         let now = st.clock.now().await.0;
@@ -1029,9 +1043,10 @@ async fn rotate_claimed(
                 .map_err(registry)?;
             Err(github_err("GitHub refused the new webhook secret", e))
         }
-        Err(AppCallError::Unknown(why)) => Err(ApiError::BadGateway(format!(
-            "GitHub did not confirm the new webhook secret ({why}); the old and the new secret \
-             both verify deliveries for a day, or until a rotation GitHub confirms"
+        Err(e @ AppCallError::Unknown(_)) => Err(ApiError::BadGateway(format!(
+            "GitHub did not confirm the new webhook secret ({}); the old and the new secret \
+             both verify deliveries for a day, or until a rotation GitHub confirms",
+            call_words(e)
         ))),
     }
 }

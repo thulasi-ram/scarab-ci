@@ -79,7 +79,7 @@ pub(crate) async fn list_visitors(
     let mut linked = store
         .identities_of_many(&ids)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     for row in &mut out {
         row.identities = linked
             .remove(&row.id)

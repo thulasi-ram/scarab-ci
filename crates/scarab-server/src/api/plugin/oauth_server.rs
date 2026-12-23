@@ -1382,12 +1382,7 @@ async fn switch_org(
     org: &str,
 ) -> Result<(String, crate::auth::Caller), ApiError> {
     let known = match st.connections.as_deref() {
-        Some(connections) => Some(
-            connections
-                .list_orgs()
-                .await
-                .map_err(|e| ApiError::Unavailable(format!("the Org list: {e}")))?,
-        ),
+        Some(connections) => Some(connections.list_orgs().await.map_err(ApiError::from)?),
         None => None,
     };
     let org = match &known {
@@ -1542,7 +1537,7 @@ pub(crate) async fn put_loopback_redirects(
             );
             return Err(ApiError::Internal(format!(
                 "the loopback-redirect switch is now {}, and the change could not be recorded \
-                 in the org's security events: {e}",
+                 in the org's security events. An operator finds the error in the server's log",
                 if update.allowed { "on" } else { "off" }
             )));
         }

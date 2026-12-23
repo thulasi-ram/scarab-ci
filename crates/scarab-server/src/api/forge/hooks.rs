@@ -25,6 +25,7 @@ use crate::launch::repo_identity::{
 use crate::state::AppState;
 
 use crate::base::forge::hooks::shared_webhook_url;
+use crate::base::forge::registry_words;
 
 /// What registering a Forgejo hook reads and writes.
 pub(crate) struct HookPorts<'a> {
@@ -131,7 +132,8 @@ pub(crate) async fn register_hook(
     {
         Ok(()) => HookOutcome::Registered,
         Err(e) => HookOutcome::NotRecorded(format!(
-            "the hook was registered but could not be recorded: {e}"
+            "the hook was registered but could not be recorded: {}",
+            registry_words(&e)
         )),
     }
 }

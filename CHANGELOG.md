@@ -47,9 +47,9 @@ release.yml uses that version's section as the GitHub Release text. See
   the reason in the attempt's new `held_by` and in `failure_detail`. When a launch fails for any other cause, the step
   says that Scarab could not start it and tries again.
 - **Errors of the cluster, the database, storage and the forge stay in the server's log.** They can name addresses,
-  namespaces and buckets. People who can view a Run or a repository now read what failed and what to do, not the
-  raw error. An operator finds it in the log of the server Pod. `/readyz` names the check that failed, without its
-  error.
+  namespaces and buckets. People who can view a Run or a repository, and org admins, now read what failed and what
+  to do, not the raw error. An operator finds it in the log of the server Pod. `/readyz` names the check that
+  failed, without its error. A request that fails on the database now answers 500; some answered 400.
 - **Scarab gives up on a refused step sooner, and only on that step.** When the cloud answers 401, 403 or 404, or a
   secret is not set, the step fails once 5 tries failed in a row (about two minutes) instead of 10. The Run's other
   steps, except those that need it, now run on instead of being cancelled, and the Run ends failed, not

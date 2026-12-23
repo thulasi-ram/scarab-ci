@@ -123,8 +123,10 @@ async fn live_subject(st: &StepUpState, subject: &str) -> Result<String, ApiErro
     Ok(scarab_identity::resolve_principal(store.as_ref(), subject)
         .await
         .map_err(|e| {
+            tracing::error!(%subject, error = %e, "a passkey reset could not read its Principal");
             ApiError::Unavailable(format!(
-                "could not resolve `{subject}` to its Principal, so nothing was reset: {e}"
+                "could not resolve `{subject}` to its Principal, so nothing was reset. An \
+                 operator finds the error in the server's log"
             ))
         })?
         .unwrap_or_else(|| subject.to_string()))
@@ -145,9 +147,10 @@ async fn is_install_owner(st: &StepUpState, subject: &str) -> Result<bool, ApiEr
         return Ok(false);
     };
     let identities = store.identities_of(subject).await.map_err(|e| {
+        tracing::error!(%subject, error = %e, "a passkey reset could not read the person's identities");
         ApiError::Unavailable(format!(
             "could not read `{subject}`'s identities to tell whether they are an install-wide \
-             owner, so nothing was reset: {e}"
+             owner, so nothing was reset. An operator finds the error in the server's log"
         ))
     })?;
     let mut names = vec![subject.to_string()];

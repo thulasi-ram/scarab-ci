@@ -120,6 +120,36 @@ impl From<DbError> for ApiError {
     }
 }
 
+/// A failed store is a 500 whose text is in the log; the registry's own
+/// refusals are the caller's to read.
+impl From<scarab_forge::RegistryError> for ApiError {
+    fn from(e: scarab_forge::RegistryError) -> Self {
+        match e {
+            scarab_forge::RegistryError::Store(_) => ApiError::Db(DbError::Other(e.to_string())),
+            refused => ApiError::BadRequest(refused.to_string()),
+        }
+    }
+}
+
+/// As for the registry: `Issuance` is the variant the identity stores report
+/// their database's errors with.
+impl From<scarab_identity::IdentityError> for ApiError {
+    fn from(e: scarab_identity::IdentityError) -> Self {
+        match e {
+            scarab_identity::IdentityError::Issuance(_) => {
+                ApiError::Db(DbError::Other(e.to_string()))
+            }
+            refused => ApiError::BadRequest(refused.to_string()),
+        }
+    }
+}
+
+impl From<scarab_project::ProjectError> for ApiError {
+    fn from(e: scarab_project::ProjectError) -> Self {
+        ApiError::Db(DbError::Other(e.to_string()))
+    }
+}
+
 /// A JSON response body, serialized where its type lives so this layer need
 /// not name the type. Its bytes are the ones `Json(value)` sends.
 pub struct JsonBody(String);
@@ -293,8 +323,13 @@ pub fn check_body<T: BodyRules>(bytes: &[u8]) -> Result<(), ApiError> {
     }
 }
 
-/// How often one failing check is logged: a probe asks every few seconds.
+/// How often one failing check logs the same error: a probe asks every few
+/// seconds.
 const UNREADY_LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// The most lines one check logs in [`UNREADY_LOG_EVERY`]. A changed error is
+/// logged at once, and some texts differ each time (a port, a request id).
+const UNREADY_LOG_MAX: usize = 5;
 
 /// One check of a `/readyz`, on the server or the Data Depot. Anyone who can
 /// reach the port reads the answer, and the error can name addresses and
@@ -302,21 +337,35 @@ const UNREADY_LOG_EVERY: Duration = Duration::from_secs(60);
 pub(crate) struct ReadinessCheck {
     /// What the answer says of a failure: the check's name first.
     failed: &'static str,
-    logged_at: Mutex<Option<Instant>>,
+    logged: Mutex<UnreadyLogged>,
+}
+
+/// What one check logged of its failures.
+struct UnreadyLogged {
+    /// When each of the last [`UNREADY_LOG_MAX`] lines was logged, the
+    /// oldest first.
+    at: [Option<Instant>; UNREADY_LOG_MAX],
+    /// The error of the last line.
+    error: String,
 }
 
 impl ReadinessCheck {
     pub(crate) const fn new(failed: &'static str) -> Self {
         Self {
             failed,
-            logged_at: Mutex::new(None),
+            logged: Mutex::new(UnreadyLogged {
+                at: [None; UNREADY_LOG_MAX],
+                error: String::new(),
+            }),
         }
     }
 
-    /// The 503 of a failure with `error`, which is logged when this check
-    /// logged none in the last minute.
+    /// The 503 of a failure with `error`, which is logged when it differs
+    /// from the last one this check logged, or a minute has passed since:
+    /// at most [`UNREADY_LOG_MAX`] lines a minute.
     pub(crate) fn unready(&self, error: &dyn std::fmt::Display) -> Response {
-        if self.log_due(Instant::now()) {
+        let error = error.to_string();
+        if self.log_due(&error, Instant::now()) {
             tracing::error!(check = self.failed, %error, "readyz: a check failed");
         }
         (
@@ -326,13 +375,18 @@ impl ReadinessCheck {
             .into_response()
     }
 
-    fn log_due(&self, now: Instant) -> bool {
-        let mut last = self.logged_at.lock().unwrap_or_else(|p| p.into_inner());
-        let due = last.is_none_or(|at| now.duration_since(at) >= UNREADY_LOG_EVERY);
-        if due {
-            *last = Some(now);
+    fn log_due(&self, error: &str, now: Instant) -> bool {
+        let mut logged = self.logged.lock().unwrap_or_else(|p| p.into_inner());
+        let a_minute_ago =
+            |at: Option<Instant>| at.is_none_or(|at| now.duration_since(at) >= UNREADY_LOG_EVERY);
+        let repeated = logged.error == error && !a_minute_ago(logged.at[UNREADY_LOG_MAX - 1]);
+        if repeated || !a_minute_ago(logged.at[0]) {
+            return false;
         }
-        due
+        logged.at.rotate_left(1);
+        logged.at[UNREADY_LOG_MAX - 1] = Some(now);
+        logged.error = error.to_string();
+        true
     }
 }
 
@@ -346,9 +400,41 @@ mod tests {
     fn a_failing_check_is_logged_once_a_minute_on_its_own() {
         let (db, store) = (ReadinessCheck::new("db"), ReadinessCheck::new("store"));
         let start = Instant::now();
-        assert!(db.log_due(start));
-        assert!(!db.log_due(start + Duration::from_secs(59)));
-        assert!(store.log_due(start + Duration::from_secs(59)));
-        assert!(db.log_due(start + UNREADY_LOG_EVERY));
+        assert!(db.log_due("refused", start));
+        assert!(!db.log_due("refused", start + Duration::from_secs(59)));
+        assert!(store.log_due("refused", start + Duration::from_secs(59)));
+        assert!(db.log_due("refused", start + UNREADY_LOG_EVERY));
+    }
+
+    /// Kills: a second, different failure hidden by the first one's minute,
+    /// and an error whose text differs each time logged at every probe.
+    #[test]
+    fn a_changed_error_is_logged_at_once_up_to_five_lines_a_minute() {
+        let db = ReadinessCheck::new("db");
+        let start = Instant::now();
+        let logged = |from: Instant| {
+            (0..20)
+                .filter(|port| db.log_due(&format!("port {port}: reset"), from))
+                .count()
+        };
+        assert!(db.log_due("refused", start));
+        assert_eq!(logged(start), UNREADY_LOG_MAX - 1);
+        assert_eq!(logged(start + UNREADY_LOG_EVERY), UNREADY_LOG_MAX);
+    }
+
+    /// Kills: a store's text (its address) shown to whoever called, and a
+    /// registry's refusal lost with it.
+    #[test]
+    fn a_store_error_is_a_500_and_a_refusal_keeps_its_words() {
+        use scarab_forge::RegistryError;
+        use scarab_identity::IdentityError;
+        for failed in [
+            ApiError::from(RegistryError::Store("db.internal: reset".into())),
+            ApiError::from(IdentityError::Issuance("db.internal: reset".into())),
+        ] {
+            assert!(matches!(failed, ApiError::Db(_)));
+        }
+        let refused = ApiError::from(RegistryError::ReservedOrg("_x".into()));
+        assert!(matches!(refused, ApiError::BadRequest(m) if m.contains("reserved")));
     }
 }

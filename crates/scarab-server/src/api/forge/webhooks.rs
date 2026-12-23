@@ -1274,9 +1274,10 @@ async fn finish_delivery(
     });
     match task.await {
         Ok(answer) => answer,
-        Err(e) => Err(ApiError::Internal(format!(
-            "the delivery's task stopped: {e}"
-        ))),
+        Err(e) => {
+            tracing::error!(error = %e, "a webhook delivery's task stopped");
+            Err(ApiError::Internal("the delivery's task stopped".into()))
+        }
     }
 }
 

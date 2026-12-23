@@ -123,7 +123,7 @@ async fn fill_forge_accounts(
     let forges: BTreeSet<String> = connections
         .list_connections()
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .into_iter()
         .filter(|c| c.org.as_deref() == Some(org))
         .map(|c| c.base_url.trim_end_matches('/').to_string())
@@ -141,7 +141,7 @@ async fn fill_forge_accounts(
     let mut linked = store
         .identities_of_many(&ids)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     for r in rows {
         r.forge_accounts = Some(
             linked

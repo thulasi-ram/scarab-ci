@@ -13,6 +13,7 @@ use utoipa::ToSchema;
 
 use crate::base::error::ApiError;
 use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::logged_words;
 use crate::base::library_fetch::{
     anonymous_commit_url, anonymous_repository_url, anonymous_url, commit_from_list,
     is_full_commit, ref_error, AnonymousFetcher, KnownForges, LibrarySource,
@@ -412,7 +413,7 @@ impl LibrarySources<'_> {
         let why = match forge.latest_commit(&src.repo_ref(), git_ref).await {
             Ok(c) if is_full_commit(&c.sha) => return Ok(c.sha),
             Ok(c) => format!("the forge named `{}`, not a full commit id", c.sha),
-            Err(e) => e.to_string(),
+            Err(e) => logged_words(&e),
         };
         or_anonymous(
             id,
@@ -444,7 +445,7 @@ impl LibrarySources<'_> {
                     Err(e) => or_anonymous(
                         id,
                         &src.to_string(),
-                        e.to_string(),
+                        logged_words(&e),
                         read_anonymously(self, src).await,
                     )?,
                 }
@@ -480,7 +481,7 @@ impl LibrarySources<'_> {
                 Ok(forge) => forge
                     .repository_identity(&src.repo_ref())
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(|e| logged_words(&e)),
                 Err(_) => Err("it may not read this repository for the org".to_string()),
             };
             match read {
@@ -497,7 +498,7 @@ impl LibrarySources<'_> {
             let answer: serde_json::Value = serde_json::from_slice(&body)
                 .map_err(|_| "the forge's answer is not JSON".to_string())?;
             scarab_forge::repository_identity_from(&src.repo_ref(), &answer)
-                .map_err(|e| e.to_string())
+                .map_err(|e| logged_words(&e))
         };
         anonymous.await.map_err(|e| format!("{why}{e}"))
     }

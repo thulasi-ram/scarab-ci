@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use futures::stream::StreamExt;
 use futures::SinkExt;
-use scarab_engine::{Db, DbError, RunId, StepId, StepStatus};
+use scarab_engine::{Db, DbError, ExecError, RunId, StepId, StepRun, StepStatus};
 use scarab_identity::Action;
 
 use crate::auth::authorize_scoped;
@@ -61,10 +61,20 @@ pub(crate) async fn attach_step(
     let io = attacher
         .attach(&sr)
         .await
-        .map_err(|e| ApiError::BadRequest(format!("attach failed: {e}")))?;
+        .map_err(|e| ApiError::BadRequest(shell_failed(&sr, "attach failed", &e)))?;
     Ok(ws
         .protocols([WS_PROTOCOL])
         .on_upgrade(move |socket| bridge_attach(socket, io)))
+}
+
+/// What the person who asked for a shell of `sr` is told of `e`: a refusal's
+/// own words, else that `failed`, with the cluster's text in the log.
+fn shell_failed(sr: &StepRun, failed: &str, e: &ExecError) -> String {
+    tracing::warn!(run = %sr.run.0, step = %sr.step.0, error = %e, "a debug shell failed: {failed}");
+    match e {
+        ExecError::Refused(_) | ExecError::Held(_) => format!("{failed}: {e}"),
+        _ => format!("{failed}. An operator finds the error in the server's log"),
+    }
 }
 
 /// Pump bytes both ways between a WebSocket and an attached step shell until
@@ -186,8 +196,9 @@ pub(crate) async fn debug_pod_step(
                             bridge_attach(socket, io).await;
                         }
                         Err(e) => {
+                            let why = shell_failed(&sr, "attach failed", &e);
                             let _ = socket
-                                .send(Message::Text(format!("attach failed: {e}\r\n").into()))
+                                .send(Message::Text(format!("{why}\r\n").into()))
                                 .await;
                         }
                     }
@@ -195,8 +206,9 @@ pub(crate) async fn debug_pod_step(
                     let _ = launcher.teardown_debug(&dp.name).await;
                 }
                 Err(e) => {
+                    let why = shell_failed(&sr, "debug pod failed", &e);
                     let _ = socket
-                        .send(Message::Text(format!("debug pod failed: {e}\r\n").into()))
+                        .send(Message::Text(format!("{why}\r\n").into()))
                         .await;
                 }
             }

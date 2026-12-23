@@ -28,6 +28,7 @@ use scarab_project::repair::ConnectionMove;
 use scarab_secrets::SecretProvider;
 
 use super::hooks::{connection_webhook_url, put_hook, shared_webhook_url};
+use super::{logged_call, registry_words};
 
 /// What a move reads and writes on the forge, and what it reads of the
 /// registry.
@@ -101,7 +102,7 @@ fn refuse<T>(code: RefusalCode, message: String) -> Result<T, MoveRefusal> {
 fn unread(e: scarab_forge::RegistryError) -> MoveRefusal {
     MoveRefusal {
         code: RefusalCode::ForgeUnread,
-        message: format!("the registry could not be read: {e}"),
+        message: registry_words(&e),
     }
 }
 
@@ -229,7 +230,7 @@ async fn target_app(
     let registered = match ports.github_apps {
         Some(apps) => apps.github_app(app).await.map_err(|e| MoveRefusal {
             code: RefusalCode::ForgeUnread,
-            message: format!("the registered GitHub Apps could not be read: {e}"),
+            message: registry_words(&e),
         })?,
         None => None,
     };
@@ -279,7 +280,7 @@ async fn adapter(
         .await
         .map_err(|e| MoveRefusal {
             code: RefusalCode::ForgeUnread,
-            message: format!("no forge adapter for connection `{}`: {e}", conn.id),
+            message: logged_call(&e, &format!("use connection `{}`", conn.id)),
         })
 }
 
@@ -296,7 +297,7 @@ fn forge_unread(to: &ForgeConnection, e: ForgeError) -> MoveRefusal {
                 to.id,
                 retry_after_secs.map_or_else(String::new, |s| format!(" in {s} seconds"))
             ),
-            e => format!("the forge could not be read through `{}`: {e}", to.id),
+            e => logged_call(&e, &format!("read the repository through `{}`", to.id)),
         },
     }
 }
@@ -633,7 +634,7 @@ async fn withdraw(ports: MovePorts<'_>, f: &ConnectionMove) -> Result<bool, Stri
         .connections
         .resolve(&repo)
         .await
-        .map_err(|e| format!("the registry could not be read: {e}"))?;
+        .map_err(|e| registry_words(&e))?;
     if bound.is_some_and(|b| b.connection.id == f.to_connection_id) {
         return Ok(false);
     }
@@ -641,14 +642,14 @@ async fn withdraw(ports: MovePorts<'_>, f: &ConnectionMove) -> Result<bool, Stri
         .connections
         .get_connection(&f.to_connection_id)
         .await
-        .map_err(|e| format!("the registry could not be read: {e}"))?
+        .map_err(|e| registry_words(&e))?
         .ok_or_else(|| format!("`{}` is gone", f.to_connection_id))?;
     let forge = adapter(ports, &to).await.map_err(|r| r.message)?;
     let url = connection_webhook_url(ports.public_url, &to.id);
     forge
         .remove_webhooks(&repo, &[url])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| logged_call(&e, "remove the webhook"))?;
     Ok(true)
 }
 
@@ -673,7 +674,7 @@ async fn finish(ports: MovePorts<'_>, f: &ConnectionMove) -> Vec<String> {
             Ok(forge) => forge
                 .remove_webhooks(&repo, &old)
                 .await
-                .map_err(|e| e.to_string()),
+                .map_err(|e| logged_call(&e, "remove the webhook")),
             Err(r) => Err(r.message),
         };
         if let Err(e) = removed {

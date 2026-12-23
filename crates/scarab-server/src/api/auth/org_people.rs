@@ -67,7 +67,7 @@ impl OrgPeople {
     }
 
     async fn read(st: &AppState, org: &str, visits: bool) -> Result<OrgPeople, ApiError> {
-        let store_err = |e: scarab_identity::IdentityError| ApiError::BadRequest(e.to_string());
+        let store_err = |e: scarab_identity::IdentityError| ApiError::from(e);
         let bindings = match st.rbac.as_ref() {
             Some(rbac) => rbac
                 .bindings(org)

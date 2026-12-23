@@ -543,10 +543,25 @@ pub(crate) async fn cancel_run(
                 "the run has already ended; there is nothing to cancel".into(),
             ))
         }
-        Err(e @ scarab_engine::SchedulerError::Contended(_)) => {
-            Err(ApiError::Conflict(e.to_string()))
+        Err(e) => Err(cancel_error(&run, e)),
+    }
+}
+
+/// The answer for a cancel of `run` that failed. The database's and the
+/// cluster's text goes to the log.
+fn cancel_error(run: &RunId, e: scarab_engine::SchedulerError) -> ApiError {
+    use scarab_engine::SchedulerError;
+    match e {
+        SchedulerError::Db(e) => ApiError::Db(e),
+        SchedulerError::Exec(e) | SchedulerError::Launch(e) => {
+            tracing::error!(run = %run.0, error = %e, "a Run could not be cancelled");
+            ApiError::Internal(
+                "the Run could not be cancelled. An operator finds the error in the server's log"
+                    .into(),
+            )
         }
-        Err(e) => Err(ApiError::BadRequest(e.to_string())),
+        e @ SchedulerError::Contended(_) => ApiError::Conflict(e.to_string()),
+        e => ApiError::BadRequest(e.to_string()),
     }
 }
 
@@ -561,6 +576,26 @@ mod tests {
         assert!(matches!(
             rerun_outcome::<()>(Err(RerunError::Contended)),
             Err(ApiError::Conflict(_))
+        ));
+    }
+
+    /// Kills: a cancel that shows the database's or the cluster's error, as
+    /// a 400 the caller cannot fix.
+    #[test]
+    fn a_failed_cancel_keeps_the_raw_error_from_the_caller() {
+        use scarab_engine::{ExecError, SchedulerError};
+        let run = RunId("r".into());
+        let db = SchedulerError::Db(scarab_engine::DbError::Other("db.internal: reset".into()));
+        assert!(matches!(cancel_error(&run, db), ApiError::Db(_)));
+        let exec = SchedulerError::Exec(ExecError::Other("https://10.0.0.1: reset".into()));
+        assert!(matches!(
+            cancel_error(&run, exec),
+            ApiError::Internal(m) if m.contains("could not be cancelled") && !m.contains("10.0.0.1")
+        ));
+        let contended = SchedulerError::Contended(run.clone());
+        assert!(matches!(
+            cancel_error(&run, contended),
+            ApiError::Conflict(_)
         ));
     }
 }

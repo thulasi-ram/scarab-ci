@@ -172,8 +172,10 @@ async fn environment_holdings(
     }
     if let Some(secrets) = st.secrets.as_deref() {
         let cannot_check = |e: scarab_secrets::SecretError| {
+            tracing::error!(%org, environment = %env, error = %e, "an Environment's secrets could not be listed");
             ApiError::Conflict(format!(
-                "cannot check environment `{env}` for secrets, so it is not deleted: {e}"
+                "cannot check environment `{env}` for secrets, so it is not deleted. An \
+                 operator finds the error in the server's log"
             ))
         };
         let (org_keys, projects) =
@@ -189,9 +191,10 @@ async fn environment_holdings(
             .cloud_identities_of(org)
             .await
             .map_err(|e| {
+                tracing::error!(%org, environment = %env, error = %e, "an Environment's cloud identities could not be listed");
                 ApiError::Conflict(format!(
                     "cannot check environment `{env}` for cloud identities, so it is not \
-                     deleted: {e}"
+                     deleted. An operator finds the error in the server's log"
                 ))
             })?
             .into_iter()

@@ -24,6 +24,7 @@ use crate::base::forge::connections_config::{
 use crate::base::forge::installation_check::{
     self, minted_installation, InstallationCheck, InstallationReach,
 };
+use crate::base::forge::logged_call;
 use crate::base::forge::webhook_secrets;
 use crate::base::oauth::forge_account::{prove_unproven_ids, record_forgejo_account, AccountProof};
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
@@ -357,7 +358,7 @@ pub(crate) async fn authorize_connection(
     let conn = connections
         .get_connection(id)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .ok_or(ApiError::NotFound)?;
     if !may_administer_connection(st, &caller, global, &conn).await? {
         return Err(ApiError::NotFound);
@@ -397,7 +398,7 @@ pub(crate) async fn list_connections(
     for conn in connections
         .list_connections()
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
     {
         if let Some(org) = q.org.as_deref() {
             if conn.org.as_deref() != Some(org) {
@@ -413,7 +414,7 @@ pub(crate) async fn list_connections(
     let config_owned: std::collections::BTreeSet<String> = connections
         .config_owned_connection_ids()
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .into_iter()
         .collect();
     let mut out = Vec::with_capacity(conns.len());
@@ -421,7 +422,7 @@ pub(crate) async fn list_connections(
         let enabled_repos = connections
             .repo_count_of(&conn.id)
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            .map_err(ApiError::from)?;
         let credential_present = credential_present(&st, &conn).await;
         let last_delivery_at = connections
             .last_delivery_at(
@@ -429,7 +430,7 @@ pub(crate) async fn list_connections(
                 &crate::base::forge::delivery_ids::connection_delivery_ids(&conn),
             )
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            .map_err(ApiError::from)?;
         // Which adapters implement `list_accessible_repos`. Decided from the kind
         // rather than probed: probing means a live forge round-trip per connection
         // on every render of the Settings page. This only decides whether a button
@@ -865,7 +866,12 @@ pub(crate) async fn github_app_info(
     let app = match adapters.github_app().await {
         Ok(Some(app)) => app,
         Ok(None) => return Ok(Json(none(false, None))),
-        Err(e) => return Ok(Json(none(true, Some(e.to_string())))),
+        Err(e) => {
+            return Ok(Json(none(
+                true,
+                Some(logged_call(&e, "read the GitHub App")),
+            )))
+        }
     };
     Ok(Json(match app.describe_capabilities().await {
         Ok(caps) => match caps.app_page {
@@ -876,7 +882,7 @@ pub(crate) async fn github_app_info(
             },
             None => none(true, Some("GitHub did not return the App's page".into())),
         },
-        Err(e) => none(true, Some(e.to_string())),
+        Err(e) => none(true, Some(logged_call(&e, "read the GitHub App"))),
     }))
 }
 
@@ -925,7 +931,7 @@ pub(crate) async fn resync_connection(
     // the change belongs.
     if connections_config::is_config_owned(connections.as_ref(), &id)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
     {
         return Err(ApiError::Conflict(format!(
             "connection `{id}` is managed by configuration (ADR-0060 part D) — its repos are \
@@ -949,12 +955,17 @@ pub(crate) async fn resync_connection(
                 conn.kind.as_str()
             )))
         }
-        Err(e) => return Err(ApiError::BadRequest(e.to_string())),
+        Err(e) => {
+            return Err(ApiError::BadRequest(logged_call(
+                &e,
+                "list the connection's repositories",
+            )))
+        }
     };
     let known: std::collections::BTreeSet<scarab_forge::RepoRef> = connections
         .repos_of(&id)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .into_iter()
         .collect();
 
@@ -971,7 +982,7 @@ pub(crate) async fn resync_connection(
             connections
                 .clear_repo_unreachable(&id, &repo)
                 .await
-                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                .map_err(ApiError::from)?;
             confirmed += 1;
             reached.insert(repo);
             continue;
@@ -984,10 +995,7 @@ pub(crate) async fn resync_connection(
             skipped.push(label);
             continue;
         }
-        let existing = connections
-            .resolve(&repo)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        let existing = connections.resolve(&repo).await.map_err(ApiError::from)?;
         match existing {
             // Not a Project: available to enable, and left alone.
             None => available.push(label),
@@ -1012,7 +1020,7 @@ pub(crate) async fn resync_connection(
                         moved.push(label)
                     }
                     Err(scarab_forge::RegistryError::BoundElsewhere { .. }) => skipped.push(label),
-                    Err(e) => return Err(ApiError::BadRequest(e.to_string())),
+                    Err(e) => return Err(ApiError::from(e)),
                 }
             }
             // Bound through another connection of this Org: it stays there.
@@ -1028,11 +1036,7 @@ pub(crate) async fn resync_connection(
     // another answer is a repository created again, which opens its
     // Diagnosis (git-bug 38f1443), and the recorded one closes an open one.
     let identity = identity_ports(&st, connections.as_ref());
-    for repo in connections
-        .repos_of(&id)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
-    {
+    for repo in connections.repos_of(&id).await.map_err(ApiError::from)? {
         let label = format!("{}/{}", repo.owner, repo.name);
         if !(reached.contains(&repo) || moved.contains(&label)) {
             continue;
@@ -1050,10 +1054,7 @@ pub(crate) async fn resync_connection(
     // failed) is moved now (flow audit A1). A repo with no hook recorded is
     // left alone: it may have been enabled without one.
     if conn.kind == scarab_forge::ForgeKind::Forgejo {
-        let hooks = connections
-            .repo_hooks(&id)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        let hooks = connections.repo_hooks(&id).await.map_err(ApiError::from)?;
         for (repo, hook) in hooks {
             if hook == Some(scarab_forge::RepoHook::Shared) && !moved_repo(&moved, &repo) {
                 hook_or_warn(&st, &conn, &repo, Vec::new()).await;
@@ -1191,7 +1192,7 @@ pub(crate) async fn create_connection(
         let exists = connections
             .list_orgs()
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+            .map_err(ApiError::from)?
             .contains(&org);
         let administers = caller
             .may(
@@ -1234,7 +1235,7 @@ pub(crate) async fn create_connection(
     let existing = connections
         .list_connections()
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     if let Some(dupe) = existing.iter().find(|c| {
         c.kind == kind && c.base_url == base_url && c.org.as_deref() == Some(org.as_str())
     }) {
@@ -1298,7 +1299,7 @@ pub(crate) async fn create_connection(
     // written unassigned and then assigned under the Org's lock, which
     // decides the same two rules again against the connections assigned to
     // the Org then; a refusal removes what this request wrote.
-    let registry = |e: scarab_forge::RegistryError| ApiError::BadRequest(e.to_string());
+    let registry = |e: scarab_forge::RegistryError| ApiError::from(e);
     connections
         .put_connection(&scarab_forge::ForgeConnection {
             org: None,
@@ -1401,7 +1402,7 @@ pub(crate) async fn assign_connection_org(
     let conn = connections
         .get_connection(&id)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .ok_or(ApiError::NotFound)?;
     deny_if_config_owned(connections, &id, "the org it serves").await?;
     let org = req.org.trim().to_string();
@@ -1423,7 +1424,7 @@ pub(crate) async fn assign_connection_org(
         let outcome = connections
             .assign_connection_org(&id, &org, &|view| admin_assign_refusal(view, &org))
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            .map_err(ApiError::from)?;
         match outcome {
             // A Forgejo connection serves the account its new org names.
             Ok(assigned) => record_account_or_warn(&st, &assigned, AccountProof::NamedNow).await,
@@ -1492,10 +1493,7 @@ pub(crate) async fn delete_connection(
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
     deny_if_config_owned(connections, &id, "the connection itself").await?;
 
-    let bound = connections
-        .repos_of(&id)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let bound = connections.repos_of(&id).await.map_err(ApiError::from)?;
     // A connection that serves an Org takes only that Org's Projects with
     // it. A binding of another owner (left by an old re-sync, or by a
     // config whose `org:` changed) is not its admins' to remove: unbinding
@@ -1506,7 +1504,7 @@ pub(crate) async fn delete_connection(
             let homed = connections
                 .resolve(repo)
                 .await
-                .map_err(|e| ApiError::BadRequest(e.to_string()))?
+                .map_err(ApiError::from)?
                 .map(|r| r.org);
             if repo.owner != org || homed.as_deref().is_some_and(|h| h != org) {
                 foreign.push(format!("{}/{}", repo.owner, repo.name));
@@ -1537,7 +1535,7 @@ pub(crate) async fn delete_connection(
     connections
         .delete_connection(&id)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     // Its Projects went with it: their open Diagnoses close now, not at the
     // next repository check.
     crate::api::forge::repo_identity::sweep_diagnoses(&st).await;
@@ -1548,7 +1546,7 @@ pub(crate) async fn delete_connection(
         let still_referenced = connections
             .list_connections()
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+            .map_err(ApiError::from)?
             .iter()
             .any(|c| c.credential_ref == conn.credential_ref);
         let credential_ref = (!still_referenced).then_some(conn.credential_ref.as_str());
@@ -1578,7 +1576,7 @@ pub(crate) async fn deny_if_config_owned(
 ) -> Result<(), ApiError> {
     if connections_config::is_config_owned(connections.as_ref(), id)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
     {
         return Err(ApiError::Conflict(format!(
             "connection `{id}` is managed by configuration (ADR-0060 part D) — {what} is \

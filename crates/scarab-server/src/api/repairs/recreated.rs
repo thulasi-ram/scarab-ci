@@ -13,6 +13,7 @@ use scarab_project::repair::{
 use super::{conflict, refusal, store_err, DiagnosisReviewDto, Repairing};
 use crate::base::error::ApiError;
 use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::logged_words;
 use crate::state::AppState;
 
 /// What the forge says now of `f`, for its review.
@@ -102,7 +103,10 @@ impl LiveCheck {
             Err(e) => {
                 return Some((
                     "forge_unread",
-                    format!("the forge could not say which repository {label} is: {e}"),
+                    format!(
+                        "it is not known which repository {label} is now: {}",
+                        logged_words(e)
+                    ),
                 ))
             }
             Ok(a) if a.id == f.recorded_id => {
@@ -152,9 +156,9 @@ impl LiveCheck {
             return Some((
                 "forge_unread",
                 format!(
-                    "the forge could not say whether repository id {} still exists under another \
-                     name: {e}",
-                    f.recorded_id
+                    "it is not known whether repository id {} still exists under another name: {}",
+                    f.recorded_id,
+                    logged_words(e)
                 ),
             ));
         }

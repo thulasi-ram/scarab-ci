@@ -960,7 +960,7 @@ async fn search(
     org: &str,
     paste: &[u8],
 ) -> Result<(Vec<SecretMatch>, SecretMatchSearched), ApiError> {
-    let registry = |e: scarab_forge::RegistryError| ApiError::Internal(e.to_string());
+    let registry = |e: scarab_forge::RegistryError| ApiError::from(e);
 
     // The org's repositories enabled through a connection, as the registry
     // spells them.
