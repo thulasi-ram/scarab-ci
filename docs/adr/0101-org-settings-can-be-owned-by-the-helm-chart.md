@@ -32,7 +32,7 @@ scarab:
     - org: acme
       environments:
         - name: production
-          takeOver: true
+          take_over: true
           eligibility: { projects: [web-api] }
           approvers:
             - { kind: person, name: "github:amy" }
@@ -46,8 +46,8 @@ scarab:
           # … the Policy, as in the UI's YAML editor
 ```
 
-1. `helm upgrade` runs a check while the old servers still serve. Without `takeOver: true` it stops here:
-   ``acme: Environment `production` exists in the UI. Add takeOver: true to hand it to the chart, or take
+1. `helm upgrade` runs a check while the old servers still serve. Without `take_over: true` it stops here:
+   ``acme: Environment `production` exists in the UI. Add take_over: true to hand it to the chart, or take
    it out of the values.``
 2. The new server writes the settings, and records each item as the chart's.
 3. Amy opens `production`. The page says "Managed by configuration", its fields cannot be edited, and it
@@ -96,7 +96,7 @@ changes nothing.
 Which items are the chart's, and what the chart last wrote, is kept in a table of its own.
 
 **A clash refuses the start**, as it does for a connection: the name exists in that Org (for a Policy, in
-that Org or Project) and the UI owns it. `takeOver: true` on the entry hands the item to the chart. The
+that Org or Project) and the UI owns it. `take_over: true` on the entry hands the item to the chart. The
 item keeps its id, so cloud trust rules that name the Environment's id still match. When the UI item has a
 part set that the entry does not mention, such as a wait timer, the take-over is refused and names the part.
 Once the chart owns the item the flag has no effect, except after a rollback (§7).
@@ -182,14 +182,14 @@ the values; the Git or Helm history does.
   not apply it again after another Pod has.
 - **A rollback to a version before this ADR** keeps the settings in force, and lets people edit them in the
   UI. On the next upgrade the check fails and names each item that differs from what the chart last wrote, and
-  `takeOver: true` accepts the loss of that edit. A start that ran without the check applies the chart's
+  `take_over: true` accepts the loss of that edit. A start that ran without the check applies the chart's
   values and records both.
 
 ### 8. From `config export` to values
 
 The export is not a values file: it has one Org at the top level, ids, overlays, markers for withheld text,
 and Policies nested under `policy:`. `scarab config export acme --chart` prints the `orgSettings` entry in the
-form above: Environments and Policies with `takeOver: true`, descriptions included, ids and overlays left out.
+form above: Environments and Policies with `take_over: true`, descriptions included, ids and overlays left out.
 The names are found again on the same install. Before that ships, 07e405d must be fixed, because Policies of a
 Project whose repository is not enabled are missing from the export.
 
