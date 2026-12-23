@@ -9,8 +9,11 @@ use scarab_workspace_client::WorkspaceClient;
 use crate::base::config::WorkspaceServiceConfig;
 use run_files::{fail_fast, unix_now, RunFileDepot};
 
+/// `scarab-server depot borrows`.
+pub mod borrows;
 mod bucket;
 pub mod depot_expiry;
+mod edges;
 /// Storing a Run's file inputs in the Depot (ADR 0096).
 pub mod run_files;
 /// `scarab-server depot verify`.

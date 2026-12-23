@@ -6,8 +6,9 @@
 //! member, for a good copy that **stays while the record lives**: in the
 //! record's own packs, in those of a fence it has a borrow edge to, or, for a
 //! record from before borrow tracking, in a pack from that time. That is the
-//! rule the drain's `claim_closure` writes by. A copy anywhere else can go,
-//! however good it is.
+//! rule the drain's `claim_closure` writes by. A record that lost edges to
+//! `depot borrows` ([`crate::depot::borrows`]) also stands on what its owners
+//! lead to. A copy anywhere else can go, however good it is.
 //!
 //! It also reads the rest of each record's own packs, and the packs of the
 //! records that expiry may delete now: nothing living needs those bytes, but
@@ -57,6 +58,7 @@ use tokio::time::Instant;
 use crate::base::config::{Cli, Config};
 use crate::depot::bucket::open_bucket;
 use crate::depot::depot_expiry::{ready_among, RetentionRegistry};
+use crate::depot::edges::{incomplete, IS_COMPLETE_SQL};
 use crate::depot::workspaced::MAX_TREE_BYTES;
 
 /// Records read from Postgres at once.
@@ -340,6 +342,7 @@ async fn check_records(
         db,
         bucket,
         epoch,
+        owners: Vec::new(),
         pace: Pace::new(options.max_mbps),
         packs: HashMap::new(),
         bad_packs: Vec::new(),
@@ -730,6 +733,8 @@ struct Check<'a> {
     db: &'a PgPool,
     bucket: &'a S3Storage,
     epoch: i64,
+    /// The other fences that stay while the record in hand lives.
+    owners: Vec<String>,
     pace: Pace,
     /// Every pack looked at so far.
     packs: HashMap<String, PackState>,
@@ -771,6 +776,7 @@ impl Check<'_> {
             tree: true,
             sha: sha_of(root).ok_or_else(|| Halt(format!("its root {root:?} is no address")))?,
         };
+        self.owners = self.owners_of(record).await?;
         let mut trees_seen = HashSet::from([root.sha]);
         let mut blobs_seen = HashSet::new();
         let mut trees = vec![root];
@@ -827,6 +833,36 @@ impl Check<'_> {
             }
         }
         Ok(self.members(record, &blobs, findings).await?.is_some())
+    }
+
+    /// The fences that stay while `record` lives because of its edges. An edge
+    /// protects its owner alone, unless `depot borrows` dropped other edges of
+    /// this record: they said what the owners' own edges say. Then every edge of
+    /// every record on the way counts, marked or not.
+    ///
+    /// A record from before the epoch leads no further: it is deleted without a
+    /// look at who borrows from it.
+    async fn owners_of(&self, record: &Record) -> Result<Vec<String>, sqlx::Error> {
+        let (owners, complete): (Vec<String>, bool) = sqlx::query_as(&format!(
+            "WITH RECURSIVE kept (fence) AS ( \
+                 SELECT owner_fence FROM depot_fence_borrows WHERE borrower_fence = $1 \
+                 UNION \
+                 SELECT b.owner_fence FROM kept \
+                 JOIN depot_drain_records r ON r.fence_key = kept.fence AND r.posted_at >= $2 \
+                 JOIN depot_fence_borrows b ON b.borrower_fence = r.fence_key \
+                 WHERE (SELECT bool_or(via_chain) FROM depot_fence_borrows \
+                        WHERE borrower_fence = $1)) \
+             SELECT ARRAY(SELECT fence FROM kept), {IS_COMPLETE_SQL}"
+        ))
+        .bind(&record.fence_key)
+        .bind(self.epoch)
+        .fetch_one(self.db)
+        .await?;
+        if complete {
+            Ok(owners)
+        } else {
+            Err(incomplete())
+        }
     }
 
     /// Look for a good copy that stays of each of `members`, a page of them.
@@ -909,18 +945,19 @@ impl Check<'_> {
         record: &Record,
         members: &[Member],
     ) -> Result<Vec<Vec<String>>, Halt> {
-        // `$2` and `$3` in the first one too: both take the same values.
+        // `$2`, `$3` and `$7` in the first one too: both take the same values.
         let own = "SELECT m.pack_key FROM depot_packs p \
                    JOIN depot_pack_members m \
                      ON m.pack_key = p.pack_key AND m.address = w.address \
                    WHERE p.fence_key = $1 AND p.committed \
-                     AND $2::boolean IS NOT NULL AND $3::bigint IS NOT NULL"
+                     AND $2::boolean IS NOT NULL AND $3::bigint IS NOT NULL \
+                     AND $7::text[] IS NOT NULL"
             .to_string();
         let others = format!(
             "SELECT m.pack_key FROM depot_pack_members m \
              JOIN depot_packs p ON p.pack_key = m.pack_key \
              WHERE m.address = w.address AND p.committed AND {} LIMIT 1",
-            kept_sql("w.kind")
+            kept_sql("w.kind", 7)
         );
         let mut packs: Vec<Vec<String>> = vec![Vec::new(); members.len()];
         for some in [own, others] {
@@ -943,6 +980,7 @@ impl Check<'_> {
                     .bind(&at)
                     .bind(&addresses)
                     .bind(&kinds)
+                    .bind(&self.owners)
                     .fetch_all(self.db)
                     .await?;
                 for (at, pack) in found {
@@ -1073,7 +1111,7 @@ impl Check<'_> {
              WHERE m.address = $4 AND p.committed AND m.pack_key > $7 \
                AND CASE WHEN p.fence_key = $1 THEN 0 WHEN {} THEN 1 ELSE 2 END = $6 \
              ORDER BY m.pack_key LIMIT $8",
-            kept_sql("$5::text")
+            kept_sql("$5::text", 9)
         ))
         .bind(&record.fence_key)
         .bind(record.before_edges)
@@ -1083,6 +1121,7 @@ impl Check<'_> {
         .bind(held as i32)
         .bind(after)
         .bind(COPIES_PAGE)
+        .bind(&self.owners)
         .fetch_all(self.db)
         .await
     }
@@ -1097,19 +1136,18 @@ impl Check<'_> {
 
 /// Whether the member row `m` in the pack `p` stays while the record lives
 /// (module docs). `$1` is the record's fence, `$2` whether it is from before
-/// borrow edges, `$3` when those began. An own pack has one row per address, so
+/// borrow edges, `$3` when those began, and the parameter `owners` has
+/// [`Check::owners`]. An own pack has one row per address, so
 /// there either kind counts, as for `claim_closure`.
 ///
 /// The last arm holds only as long as expiry's pre-epoch floor does. It does
 /// while there is such a record in reach: the floor falls once nothing from
 /// before the epoch is left to protect, and the Depot's residue sweep deletes
 /// these records a day after the epoch.
-fn kept_sql(kind: &str) -> String {
+fn kept_sql(kind: &str, owners: u32) -> String {
     format!(
         "(p.fence_key = $1 \
-          OR (m.kind = {kind} AND EXISTS ( \
-                  SELECT 1 FROM depot_fence_borrows b \
-                  WHERE b.borrower_fence = $1 AND b.owner_fence = p.fence_key)) \
+          OR (m.kind = {kind} AND p.fence_key = ANY(${owners}::text[])) \
           OR ($2 AND p.created_at < $3))"
     )
 }

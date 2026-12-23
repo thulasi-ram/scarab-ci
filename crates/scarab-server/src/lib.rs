@@ -64,7 +64,9 @@ pub use base::error::ApiError;
 pub use base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
 pub use base::run_facts::trigger_is_fork_code;
 pub use base::{config, forge, library_fetch, metrics, oauth};
-pub use depot::{depot_expiry, run_files, verify as depot_verify, workspaced};
+pub use depot::{
+    borrows as depot_borrows, depot_expiry, run_files, verify as depot_verify, workspaced,
+};
 pub use exec::infra_observer::{live_fences, InfraObserver};
 pub use exec::log_ledger::{build_executor_stack, RedactionLedgerExecutor};
 pub use exec::log_tail::LogTailer;

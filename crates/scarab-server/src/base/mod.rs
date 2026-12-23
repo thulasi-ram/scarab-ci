@@ -27,4 +27,6 @@ pub(crate) mod policy_checkpoints;
 /// Facts read back from a stored Run: what triggered it, whether that was
 /// fork code, and the wire names of its statuses.
 pub mod run_facts;
+/// The name of this process's Postgres sessions.
+pub mod session;
 pub mod text;
