@@ -2834,6 +2834,7 @@ dependencies = [
  "scarab-engine",
  "scarab-forge",
  "scarab-identity",
+ "scarab-org-settings",
  "scarab-pipeline",
  "scarab-plugin",
  "scarab-policy",

@@ -924,6 +924,11 @@ fn route_list(routes: Routes) -> Routes {
             pol::list_org_policy_versions,
         )
         .get(
+            "/v1/orgs/{org}/project-policies",
+            &ops::SETTINGS_READ,
+            pol::list_org_project_policies,
+        )
+        .get(
             "/v1/orgs/{org}/projects/{project}/policies",
             &ops::SETTINGS_READ,
             pol::list_project_policies,

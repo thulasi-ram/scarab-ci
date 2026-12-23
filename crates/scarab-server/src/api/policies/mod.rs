@@ -12,7 +12,8 @@
 //!   B16): every route authorizes, reads and writes at the Project as the
 //!   registry spells it, and answers a Policy stored under another spelling
 //!   under that one. A create for a name no Project of the org has is a
-//!   409.
+//!   409. `/v1/orgs/{org}/project-policies` lists those of every Project,
+//!   also of one whose repository is gone; Read on the Org.
 //! - Every body is compiled before it is saved, for its level: a Policy whose
 //!   checkpoint the engine does not consult yet is refused there (400).
 //!
@@ -1094,6 +1095,49 @@ pub(crate) async fn list_project_policies(
     Path((org, project)): Path<(String, String)>,
 ) -> Result<Json<Vec<PolicyDto>>, ApiError> {
     list_at(&st, &headers, At::project(&st, &org, &project).await?).await
+}
+
+/// The typed settings of every Project of the org, by Project and then by
+/// name. A Project whose repository is no longer connected keeps its
+/// settings, and they are listed too: they apply again when it is connected
+/// again. Read on the Org.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/project-policies",
+    params(("org" = String, Path, description = "org")),
+    summary = "List the typed settings of every Project of the org",
+    responses(
+        (status = 200, body = [PolicyDto]),
+        (status = 403, description = "no Read on the org"),
+        (status = 404, description = "policies not configured")
+    )
+)]
+pub(crate) async fn list_org_project_policies(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+) -> Result<Json<Vec<PolicyDto>>, ApiError> {
+    authorize_scoped(&st, &headers, Action::Read, Some(&rbac_scope(&org, None))).await?;
+    let list = store(&st)?
+        .list_in_org(&org)
+        .await
+        .map_err(store_api_error)?;
+    let items = chart(&st).of_org(&org).await?;
+    let mut out = Vec::new();
+    let mut last: Option<(String, At)> = None;
+    for p in list {
+        let Some(stored) = p.scope.project() else {
+            continue;
+        };
+        let at = match last.take() {
+            Some((of, at)) if of == stored => at,
+            _ => At::project(&st, &org, stored).await?,
+        };
+        let stored = stored.to_string();
+        out.push(at.shown_with(p, &items));
+        last = Some((stored, at));
+    }
+    Ok(Json(out))
 }
 
 /// Add a Project typed setting, as JSON or YAML. Project admins write typed

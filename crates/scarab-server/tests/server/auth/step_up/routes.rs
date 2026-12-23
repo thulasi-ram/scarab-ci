@@ -552,6 +552,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     // plugins_allowed setting); an edit or delete of an enforced Policy
     // loosens (the handler decides from the stored mode).
     ("GET", "/v1/orgs/{org}/policies", "settings.read", "READ"),
+    (
+        "GET",
+        "/v1/orgs/{org}/project-policies",
+        "settings.read",
+        "READ",
+    ),
     ("POST", "/v1/orgs/{org}/policies", "policy.create", "COND-W"),
     (
         "GET",

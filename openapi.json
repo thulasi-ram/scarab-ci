@@ -9461,6 +9461,55 @@
         ]
       }
     },
+    "/v1/orgs/{org}/project-policies": {
+      "get": {
+        "tags": [
+          "policies"
+        ],
+        "summary": "List the typed settings of every Project of the org",
+        "operationId": "list_org_project_policies",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PolicyDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "no Read on the org"
+          },
+          "404": {
+            "description": "policies not configured"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/projects/{project}/policies": {
       "get": {
         "tags": [

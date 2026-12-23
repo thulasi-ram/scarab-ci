@@ -532,6 +532,7 @@ impl utoipa::Modify for StepUpResponses {
         policies::update_org_policy,
         policies::delete_org_policy,
         policies::list_org_policy_versions,
+        policies::list_org_project_policies,
         policies::list_project_policies,
         policies::create_project_policy,
         policies::get_project_policy,
