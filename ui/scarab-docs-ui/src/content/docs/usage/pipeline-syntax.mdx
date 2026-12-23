@@ -1992,6 +1992,9 @@ steps:
 The mark is separate from `environment:`. A deploy needs no environment, and a run in an
 environment need not deploy. A gate cannot be marked.
 
+A Rerun does not run a marked step again only because its workspace was deleted: see
+[Rerunning an old Run](/scarab-ci/usage/runs/#rerunning-an-old-run).
+
 A deploy run differs from other runs in two ways:
 
 - **It is never cancelled by newest-wins.** A newer push to the same branch does not cancel it

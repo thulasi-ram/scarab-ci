@@ -51,12 +51,16 @@ release.yml uses that version's section as the GitHub Release text. See
   `scarab_workspace_pack_copy_bad_total` counts it.
 - **A Rerun of an old Run runs the Steps whose output has expired again.** While the Data Depot still had the
   output's top directory cached, the Rerun took the output for whole, and the Step failed at its inputs at
-  every try. A Step whose inputs did not change now runs as well when its own output has expired; before, it
-  was skipped, and the Step behind it failed. So a Rerun of an expired Run from its first Step runs every Step
-  after it, deploys among them. Outputs that expired under an earlier version are not marked: rerun the Step
-  that made them.
+  every try. A Step whose inputs did not change now runs again when its output has expired and a Step behind it
+  takes its workspace. Before, it was skipped, and the Step behind it failed. A Step marked `deploy: true` does
+  not run again for this reason: a Step that needs its expired workspace fails before it starts and names it.
+  A deploy whose inputs changed runs, as before. A Step that deploys without the mark, and hands its workspace
+  to a later Step, does run again: mark it `deploy: true`.
+  See [Rerunning an old Run](https://thulasi-ram.github.io/scarab-ci/usage/runs/#rerunning-an-old-run).
+  Outputs that expired under an earlier version are not marked: rerun the Step that made them.
 - **One stored output that cannot be deleted no longer holds up the others.** The expiry pass goes on and
-  reports the error, and ends after 5 such outputs. `scarab_depot_expiry_lock_busy_total` counts the passes that found another session at work.
+  reports the error, and ends after 5 such outputs. `scarab_depot_expiry_lock_busy_total` counts the passes that
+  found another session at work.
 - **A Step whose output has both an empty directory and a file that says `[]` can store it** after the Data
   Depot restarted during its upload. The Depot refused it at every retry.
 

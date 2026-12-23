@@ -221,6 +221,31 @@ a Rerun of such a step is refused: start a new Run whose event or inputs make it
 The Run page disables **Rerun from here** on it and says why. See
 [Guarded-off steps](/scarab-ci/usage/pipeline-syntax/#guarded-off-steps).
 
+### Rerunning an old Run
+
+A Rerun runs the step you name, and then goes through the steps after it. Each of them runs if its
+last try failed or if a workspace it takes has changed. The others are skipped and keep their output.
+
+The workspaces of an old Run
+[are deleted after a while](/scarab-ci/get-started/deploy-helm/#what-the-data-depot-keeps). Then a
+skipped step has no workspace left to hand on, and a Rerun does this:
+
+| The step, with inputs that did not change | What the Rerun does |
+|---|---|
+| a later step takes its workspace | runs it again |
+| no later step takes its workspace | skips it |
+| it is marked `deploy: true` | skips it |
+| it takes the workspace of a step that was skipped and is gone | skips it |
+
+So a marked deploy does not run again because its workspace was deleted. It does run when its inputs
+changed. If a step after it has to run and takes the deleted workspace, that step fails before it
+starts, and its error names the deploy. Rerun the deploy if you want to deploy that commit again.
+
+A step takes the workspaces of all its `needs`, unless `inputs:` names fewer. So a step that deploys
+without `deploy: true`, and has a later step that needs it, does run again. Mark such a step
+[`deploy: true`](/scarab-ci/usage/pipeline-syntax/#deploys-deploy-true). The mark on the whole
+pipeline does not do this.
+
 ## The Inputs tab
 
 The Inputs tab lists the inputs the Run was started with, as Scarab stored them, one per row. The

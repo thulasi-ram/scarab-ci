@@ -396,9 +396,10 @@ impl<'a> Scheduler<'a> {
                 }
                 // Skip-if-unchanged (ADR-0027): a re-armed step whose input
                 // signature matches the one it last consumed, whose latest
-                // Attempt succeeded, and whose output is still on record,
-                // is skipped — its prior output is carried forward rather than
-                // recomputed. The explicit restart
+                // Attempt succeeded, and which produced a content-addressed
+                // output, is skipped — its prior output is carried forward
+                // rather than recomputed, unless that output has expired and
+                // must be made again (`must_remake_output`). The explicit restart
                 // target has its stored signature cleared, so it always re-runs;
                 // a side-effecting step (no output) has no stored output, so it
                 // never skips.
@@ -429,13 +430,10 @@ impl<'a> Scheduler<'a> {
                     .attempts
                     .last()
                     .is_some_and(|a| a.outcome == AttemptOutcome::Succeeded);
-                // The root, not the identity in `signature_of`: retention
-                // forgets the root and keeps the identity (git-bug 12831fc),
-                // and there is then nothing to carry forward. The step makes
-                // it again.
                 let unchanged = last_succeeded
+                    && signature_of.contains_key(&step.step)
                     && prev.as_deref() == Some(cur.as_str())
-                    && self.db.step_output(run, &step.step).await?.is_some();
+                    && !self.must_remake_output(run, step, &steps, through).await?;
                 if let Some(prev) = prev.as_deref().filter(|_| unchanged) {
                     self.skip_unchanged(leader, run, &step.step, prev).await?;
                 } else {
@@ -534,5 +532,56 @@ impl<'a> Scheduler<'a> {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Whether `step`, whose inputs are unchanged, runs again because retention
+    /// forgot its output's root (git-bug 12831fc) and there is nothing to carry
+    /// forward. Only when that is of use to a step that has yet to run:
+    ///
+    /// - A step whose workspace nobody takes stays skipped. A deploy at the end
+    ///   of a Run must not deploy an old commit again because its output
+    ///   expired.
+    /// - A step marked `deploy: true` stays skipped whoever takes its workspace.
+    ///   A step that needs that workspace then fails before its launch, with the
+    ///   deploy's name, and a person decides.
+    /// - A step whose own inputs are gone stays skipped: it could not start.
+    ///   They are gone because one of these rules skipped their producer. So a
+    ///   green Run stays green behind a skipped deploy.
+    ///
+    /// The workspace is the only part of an output that expires with the root:
+    /// results are rows of the step.
+    async fn must_remake_output(
+        &self,
+        run: &RunId,
+        step: &StepRun,
+        steps: &[StepRun],
+        through: &crate::PassThrough,
+    ) -> Result<bool, SchedulerError> {
+        if self.db.step_output(run, &step.step).await?.is_some() {
+            return Ok(false);
+        }
+        if self.db.deploy_steps_of_run(run).await?.contains(&step.step) {
+            return Ok(false);
+        }
+        let own = self.db.step_inputs(run, &step.step).await?;
+        let own = crate::inputs::consumed_steps(&step.needs, own.as_deref(), through);
+        let recorded = crate::inputs::RecordedOutputs::read(self.db, run, steps).await?;
+        if !recorded.gone_of(&own).is_empty() {
+            return Ok(false);
+        }
+        // A gate takes no workspace, and a step that is not `Pending` behind
+        // this one stays skipped for the whole Run.
+        for taker in steps
+            .iter()
+            .filter(|s| s.status == StepStatus::Pending && !s.is_gate())
+        {
+            let inputs = self.db.step_inputs(run, &taker.step).await?;
+            if crate::inputs::consumed_steps(&taker.needs, inputs.as_deref(), through)
+                .contains(&step.step)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }

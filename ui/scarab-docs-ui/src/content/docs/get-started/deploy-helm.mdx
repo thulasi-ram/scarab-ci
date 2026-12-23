@@ -669,7 +669,7 @@ database and the bucket keep growing.
 
 `on` deletes rows in Postgres. The Depot deletes a pack from the bucket once two of its scans have
 found no row for it. After that the output is gone: a Rerun that needs it runs the step that made it
-again.
+again, but [not a deploy](/scarab-ci/usage/runs/#rerunning-an-old-run).
 
 `report` logs one line per server replica:
 
