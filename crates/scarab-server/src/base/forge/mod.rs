@@ -24,3 +24,25 @@ pub mod router;
 pub(crate) mod secret_store;
 /// Each Forgejo connection's own webhook secret.
 pub(crate) mod webhook_secrets;
+
+use scarab_forge::ForgeError;
+
+/// What someone who can read a repository is told of `e`. The text of a
+/// failed call can hold the forge's answer, its address or a store's error,
+/// so it goes to the server's log only.
+pub(crate) fn shown_words(e: &ForgeError) -> String {
+    match e {
+        ForgeError::Api(_) | ForgeError::Forbidden(_) => {
+            "Scarab could not read the repository. An operator finds the error in the server's log"
+                .to_string()
+        }
+        ForgeError::RateLimited { .. } => "the forge rate-limited Scarab".to_string(),
+        own => own.to_string(),
+    }
+}
+
+/// [`shown_words`] of `e`, with `e` written to the log.
+pub(crate) fn logged_words(e: &ForgeError) -> String {
+    tracing::warn!(error = %e, "a request could not read a repository from its forge");
+    shown_words(e)
+}

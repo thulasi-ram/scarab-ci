@@ -47,6 +47,9 @@ release.yml uses that version's section as the GitHub Release text. See
   the reason in the attempt's new `held_by` and in `failure_detail`. When a launch fails for any other cause, the step
   says that Scarab could not start it and tries again. The error itself can name addresses and namespaces, so it is
   in the server's log only, and no longer in a dead-lettered Run's reason either.
+- **Errors of the cluster, the database, storage and the forge stay in the server's log.** An abandoned teardown, a
+  skipped cron slot, the pipeline list, a dispatch, a log that cannot be read and any request that fails on the
+  database used to show the raw error, which can name addresses and buckets. They now say what failed in plain words.
 - **Scarab gives up on a refused step sooner, and only on that step.** When the cloud answers 401, 403 or 404, or a
   secret is not set, the step fails once 5 tries failed in a row (about two minutes) instead of 10. The Run's other
   steps, except those that need it, now run on instead of being cancelled, and the Run ends failed, not

@@ -4,6 +4,7 @@
 use scarab_engine::{Clock, Db, DbError, RunId};
 
 use crate::base::error::ApiError;
+use crate::base::forge::logged_words;
 use crate::govern::refusal::Refusal;
 use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
@@ -240,6 +241,7 @@ impl From<DispatchError> for ApiError {
             | DispatchError::LibraryPermission(_)
             | DispatchError::ApprovalGate(_)
             | DispatchError::PluginConnection(_)) => ApiError::Denied(refused.to_string()),
+            DispatchError::Forge(e) => ApiError::BadRequest(logged_words(&e)),
             other => ApiError::BadRequest(other.to_string()),
         }
     }
@@ -359,7 +361,7 @@ async fn resolve_dispatch_ref(
     repo: &scarab_forge::RepoRef,
     typed: &str,
 ) -> Result<DispatchRef, DispatchError> {
-    use scarab_forge::RefKind;
+    use scarab_forge::{ForgeError, RefKind};
     let typed = typed.trim();
     let lookup = |kind: RefKind, name: String| async move {
         forge
@@ -415,10 +417,22 @@ async fn resolve_dispatch_ref(
             (None, None) => None,
         }
     };
+    // An adapter answers a name that does not exist with the forge's own
+    // error, as it does an outage, so the caller is told of both.
     let sha = forge
         .latest_commit(repo, typed)
         .await
-        .map_err(DispatchError::Forge)?
+        .map_err(|e| {
+            DispatchError::Forge(match e {
+                ForgeError::Api(_) => {
+                    tracing::warn!(error = %e, "dispatch: the forge gave no commit for a ref");
+                    ForgeError::NotFound(format!(
+                        "a commit for `{typed}` (it does not exist, or the forge did not answer)"
+                    ))
+                }
+                e => e,
+            })
+        })?
         .sha;
     Ok(DispatchRef {
         sym: sym.unwrap_or_else(|| sha.clone()),

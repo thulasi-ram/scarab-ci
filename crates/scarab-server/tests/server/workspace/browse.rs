@@ -670,7 +670,10 @@ async fn step_logs_error_when_indexed_chunks_will_not_read() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = String::from_utf8(body_bytes(resp).await).unwrap();
-    assert!(body.contains("log storage"), "{body}");
+    assert_eq!(
+        body, "log storage read failed: an operator finds the error in the server's log",
+        "the store's own error can name its address"
+    );
 
     // Run-wide route: same rule.
     let resp = app.oneshot(get("/v1/runs/r1/logs")).await.unwrap();

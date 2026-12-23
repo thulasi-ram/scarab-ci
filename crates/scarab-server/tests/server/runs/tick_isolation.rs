@@ -187,6 +187,18 @@ async fn a_persistently_failing_run_dead_letters_at_the_bound() {
     );
     let error = db.steps_of_run(&poison).await.unwrap_err().to_string();
     assert!(!reasons[0].contains(&error), "{} has {error}", reasons[0]);
+
+    // Nor does the page that fails on the same store say it.
+    let request = Request::get(format!("/v1/runs/{}", poison.0))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8(body.to_vec()).unwrap();
+    assert!(!body.contains(&error), "{body} has {error}");
 }
 
 /// What a launch error, or a store's, says about the installation is for its

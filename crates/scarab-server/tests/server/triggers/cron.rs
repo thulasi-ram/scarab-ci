@@ -388,6 +388,25 @@ async fn a_failed_read_at_fire_time_keeps_the_schedule() {
     assert_eq!(runs[0].sha.as_deref(), Some(SHA2));
 }
 
+/// Kills: the forge's error in the refused Run of a skipped slot, which
+/// everyone who can read the repository sees.
+#[tokio::test]
+async fn a_skipped_slot_shows_no_text_of_the_forges_error() {
+    let h = H::new(&hourly("\"0 * * * *\""));
+    h.push("main", SHA1).await;
+    h.forge.set_commit("main", SHA2);
+    h.forge.set_read_error(Some("502 from 10.1.2.3"));
+    h.tick_at(T0 + 32 * MIN).await;
+    let refused =
+        h.db.refused_runs_for_tenant("acme", "app", 10)
+            .await
+            .unwrap();
+    assert_eq!(refused.len(), 1);
+    let shown = format!("{} {}", refused[0].message, refused[0].errors);
+    assert!(shown.contains("could not read the repository"), "{shown}");
+    assert!(!shown.contains("10.1.2.3"), "{shown}");
+}
+
 #[tokio::test]
 async fn a_check_is_not_reused_after_the_leader_stalled() {
     let h = H::new(&hourly("\"0 * * * *\""));

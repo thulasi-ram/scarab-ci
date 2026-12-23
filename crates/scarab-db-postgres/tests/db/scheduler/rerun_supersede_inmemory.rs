@@ -1213,6 +1213,11 @@ async fn a_unit_still_terminating_at_the_bound_is_not_reported_as_failed() {
         "a refused cancel keeps the failure wording: {}",
         reasons[0]
     );
+    assert!(
+        !reasons[0].contains("scripted"),
+        "the backend's error is in the server's log only: {}",
+        reasons[0]
+    );
 }
 
 /// The desired end state is "no live Pod", so a cancel that returns `Ok` —

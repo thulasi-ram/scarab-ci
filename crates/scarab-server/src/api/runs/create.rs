@@ -17,6 +17,7 @@ use utoipa::ToSchema;
 use crate::api::runs::results::refuse_nul_reason;
 use crate::auth::authorize_scoped_caller;
 use crate::base::error::{ApiError, StrictJson};
+use crate::base::forge::logged_words;
 use crate::base::run_facts::run_status_name;
 use crate::launch::dispatch::dispatch_run_via;
 use crate::launch::file_inputs::Claimant;
@@ -578,7 +579,8 @@ async fn refuse_recreated_repo(
              or no longer shared with the connection's account), so no run of it starts"
         ))),
         RepoIdentity::Unread(e) => Err(ApiError::BadRequest(format!(
-            "the forge could not say which repository {owner}/{name} is: {e}"
+            "the forge could not say which repository {owner}/{name} is: {}",
+            logged_words(&e)
         ))),
     }
 }

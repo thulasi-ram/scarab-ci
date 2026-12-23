@@ -3,6 +3,21 @@
 
 use super::*;
 
+/// Ends an abandoned teardown's reason: everyone who can view the Run reads
+/// it, and the error can name the cluster's addresses and namespaces.
+const ERROR_IN_LOG: &str = "An operator finds the error in the server's log";
+
+/// Log the error the teardown message `msg` is abandoned for.
+fn log_teardown_error(msg: &OutboxMessage, error: &dyn std::fmt::Display) {
+    tracing::error!(
+        run = %msg.run.0,
+        outbox_kind = %msg.kind,
+        outbox_id = msg.id.0,
+        %error,
+        "teardown failed at its last try"
+    );
+}
+
 /// What one pass of a teardown message over its units reached (git-bug
 /// f22056d; review correctness LOW `cancel_until_gone`). A genuine failure
 /// outranks a unit still terminating, which outranks every unit gone.
@@ -389,12 +404,13 @@ impl<'a> Scheduler<'a> {
     ) -> Result<(), SchedulerError> {
         let failures = self.db.record_outbox_failure(msg.id).await?;
         if failures >= MAX_DELIVERY_ATTEMPTS {
+            log_teardown_error(msg, e);
             self.abandon_teardown(
                 msg,
                 format!(
                     "teardown message could not be processed {MAX_DELIVERY_ATTEMPTS} times \
                      and was abandoned; the backend unit may be orphaned (fencing keeps run \
-                     state correct): {e}"
+                     state correct). {ERROR_IN_LOG}"
                 ),
             )
             .await?;
@@ -429,6 +445,7 @@ impl<'a> Scheduler<'a> {
         msg: &OutboxMessage,
         outcome: TeardownPass,
     ) -> Result<(), SchedulerError> {
+        let mut error = None;
         let why = match outcome {
             TeardownPass::Gone => {
                 self.db.mark_dispatched(msg.id).await?;
@@ -482,13 +499,20 @@ impl<'a> Scheduler<'a> {
                  to tear down had no unit recorded while its launch could still create one; \
                  the teardown is abandoned, so a unit that launch creates may run on (fencing keeps run state correct)"
             ),
-            TeardownPass::Failed(e) => format!(
-                "Pod teardown failed {MAX_DELIVERY_ATTEMPTS} times and was abandoned; the \
-                 backend unit may be orphaned (fencing keeps run state correct): {e}"
-            ),
+            TeardownPass::Failed(e) => {
+                error = Some(e);
+                format!(
+                    "Pod teardown failed {MAX_DELIVERY_ATTEMPTS} times and was abandoned; the \
+                     backend unit may be orphaned (fencing keeps run state correct). \
+                     {ERROR_IN_LOG}"
+                )
+            }
         };
         let failures = self.db.record_outbox_failure(msg.id).await?;
         if failures >= MAX_DELIVERY_ATTEMPTS {
+            if let Some(e) = &error {
+                log_teardown_error(msg, e);
+            }
             self.abandon_teardown(msg, why).await?;
         }
         Ok(())

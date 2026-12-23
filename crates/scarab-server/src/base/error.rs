@@ -15,6 +15,11 @@ use serde::Serialize;
 /// ([`ApiError::SlotBusy`]): long enough for a small file to finish.
 pub const SLOT_RETRY_AFTER_SECS: u64 = 2;
 
+/// What a reader is told when a log cannot be read. The store's own error
+/// can name its address and bucket, so it is in the server's log only.
+pub(crate) const LOG_READ_FAILED: &str =
+    "log storage read failed: an operator finds the error in the server's log";
+
 pub enum ApiError {
     NotFound,
     /// A 404 whose text tells the caller what to change (e.g. the valid
@@ -155,13 +160,17 @@ impl IntoResponse for ApiError {
             ApiError::Conflict(m) => (StatusCode::CONFLICT, m).into_response(),
             ApiError::NotImplemented(m) => (StatusCode::NOT_IMPLEMENTED, m).into_response(),
             ApiError::Db(e) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, format!("db error: {e}")).into_response()
+                tracing::error!(error = %e, "a request failed on the database");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "db error: an operator finds it in the server's log",
+                )
+                    .into_response()
             }
-            ApiError::LogRead(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("log storage read failed: {e}"),
-            )
-                .into_response(),
+            ApiError::LogRead(e) => {
+                tracing::error!(error = %e, "a request failed on log storage");
+                (StatusCode::INTERNAL_SERVER_ERROR, LOG_READ_FAILED).into_response()
+            }
             ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m).into_response(),
             ApiError::BadGateway(m) => (StatusCode::BAD_GATEWAY, m).into_response(),
             ApiError::StepUpRequired(body) => (StatusCode::FORBIDDEN, body).into_response(),
