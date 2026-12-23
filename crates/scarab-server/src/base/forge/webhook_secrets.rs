@@ -59,6 +59,17 @@ pub(crate) async fn ensure_webhook_secret(
         .ok_or(SecretError::NotFound)
 }
 
+/// What the registry deletes with when a declared connection moves to
+/// another host.
+#[async_trait::async_trait]
+impl scarab_forge::WebhookSecretStore for ForgeSecrets<'_> {
+    async fn delete_webhook_secret(&self, connection: &str) -> Result<(), String> {
+        self.delete_if_present(&secret_key(connection))
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Remove `connection_id`'s webhook secret; one already gone is not an error.
 pub(crate) async fn delete_webhook_secret(
     secrets: &dyn SecretProvider,

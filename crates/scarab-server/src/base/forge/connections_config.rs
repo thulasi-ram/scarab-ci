@@ -30,11 +30,12 @@ use std::sync::Arc;
 
 use scarab_forge::{
     DeclaredConnection, DeclaredConnectionStore, DeclaredRefusal, ForgeConnection,
-    ForgeConnectionStore, ForgeKind, RepoRef,
+    ForgeConnectionStore, ForgeKind, NotApplied, RepoRef,
 };
 
 use crate::base::config::ConnectionSpec;
 use crate::base::error::ApiError;
+use crate::base::forge::secret_store::ForgeSecrets;
 use crate::base::orgs::FORGE_CREDENTIALS_ORG;
 
 /// Credential material supplied by the **deployment** rather than by
@@ -235,31 +236,18 @@ pub async fn provision(
     specs: &[ConnectionSpec],
 ) -> Result<Provisioned, ProvisionError> {
     let declared: Vec<DeclaredConnection> = specs.iter().map(declared_connection).collect();
-    let plan = store.plan_declared(&declared).await?;
-    if !plan.refused.is_empty() {
-        return Err(ProvisionError::Refused(plan.refused));
-    }
-    // The old host holds the webhook secret (flow audit L32). It goes before
-    // the row takes the new URL, so a start that fails or is killed anywhere
-    // after this still finds the old URL and does it again (pre-release
-    // review 0.14.0 C-1).
-    for id in &plan.rehosted {
-        crate::base::forge::webhook_secrets::delete_webhook_secret(secrets, id)
-            .await
-            .map_err(|e| ProvisionError::Secret {
-                id: id.clone(),
-                message: e.to_string(),
-            })?;
-    }
     let done = store
-        .apply_declared(&declared)
+        .apply_declared(&declared, &ForgeSecrets::new(secrets))
         .await?
-        .map_err(ProvisionError::Refused)?;
+        .map_err(|why| match why {
+            NotApplied::Refused(refused) => ProvisionError::Refused(refused),
+            NotApplied::OldSecret { id, message } => ProvisionError::Secret { id, message },
+        })?;
     Ok(Provisioned {
         owned: specs.iter().map(|s| s.id.clone()).collect(),
         released: done.plan.released,
         bound: done.bound,
-        rehosted: plan.rehosted,
+        rehosted: done.plan.rehosted,
         refused_spellings: done.refused_spellings,
         declared_elsewhere: done.declared_elsewhere,
         twice_bound: twice_bound(store).await?,

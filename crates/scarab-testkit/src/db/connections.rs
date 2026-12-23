@@ -534,12 +534,12 @@ impl InMemoryState {
         &mut self,
         declared: &[scarab_forge::DeclaredConnection],
     ) -> Result<
-        Result<scarab_forge::DeclaredApplied, Vec<scarab_forge::DeclaredRefusal>>,
+        Result<scarab_forge::DeclaredApplied, scarab_forge::NotApplied>,
         scarab_forge::RegistryError,
     > {
         let plan = self.plan_declared(declared);
         if !plan.refused.is_empty() {
-            return Ok(Err(plan.refused));
+            return Ok(Err(scarab_forge::NotApplied::Refused(plan.refused)));
         }
         for id in &plan.rehosted {
             self.forget_repo_forge_state(id)?;
@@ -795,10 +795,21 @@ impl scarab_forge::DeclaredConnectionStore for InMemoryDb {
     async fn apply_declared(
         &self,
         declared: &[scarab_forge::DeclaredConnection],
+        secrets: &dyn scarab_forge::WebhookSecretStore,
     ) -> Result<
-        Result<scarab_forge::DeclaredApplied, Vec<scarab_forge::DeclaredRefusal>>,
+        Result<scarab_forge::DeclaredApplied, scarab_forge::NotApplied>,
         scarab_forge::RegistryError,
     > {
+        // The state cannot be held over the await; a test applies one block
+        // at a time here.
+        let plan = self.state().plan_declared(declared);
+        if plan.refused.is_empty() {
+            for id in plan.rehosted {
+                if let Err(message) = secrets.delete_webhook_secret(&id).await {
+                    return Ok(Err(scarab_forge::NotApplied::OldSecret { id, message }));
+                }
+            }
+        }
         self.state().apply_declared(declared)
     }
 }

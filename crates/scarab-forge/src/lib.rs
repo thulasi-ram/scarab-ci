@@ -54,7 +54,7 @@ pub use refs::{
 };
 pub use registry::declared::{
     DeclaredApplied, DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, DeclaredRefusal,
-    RegisteredConnection,
+    NotApplied, RegisteredConnection, WebhookSecretStore,
 };
 pub use registry::{
     derived_orgs, installation_id_of, is_reserved_org, reassigned, DeliveryIds, DeliveryPins,

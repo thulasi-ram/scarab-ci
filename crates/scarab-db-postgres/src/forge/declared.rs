@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use scarab_forge::{
-    DeclaredApplied, DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, DeclaredRefusal,
-    RegisteredConnection, RegistryError, RepoRef,
+    DeclaredApplied, DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, NotApplied,
+    RegisteredConnection, RegistryError, RepoRef, WebhookSecretStore,
 };
 use sqlx::Row;
 
@@ -94,7 +94,8 @@ impl DeclaredConnectionStore for PostgresDb {
     async fn apply_declared(
         &self,
         declared: &[DeclaredConnection],
-    ) -> Result<Result<DeclaredApplied, Vec<DeclaredRefusal>>, RegistryError> {
+        secrets: &dyn WebhookSecretStore,
+    ) -> Result<Result<DeclaredApplied, NotApplied>, RegistryError> {
         let mut tx = self.pool().begin().await.map_err(reg_err)?;
         // The locks the other writers take, in their order: the Orgs', the
         // Orgs' rows, then the connections'. The table's keeps a connection
@@ -115,7 +116,7 @@ impl DeclaredConnectionStore for PostgresDb {
             .map_err(reg_err)?;
         let plan = DeclaredPlan::new(declared, &registered(&mut tx, declared, true).await?);
         if !plan.refused.is_empty() {
-            return Ok(Err(plan.refused));
+            return Ok(Err(NotApplied::Refused(plan.refused)));
         }
         sqlx::query(
             "UPDATE forge_repos SET hook = NULL, hook_moved_at = NULL, forge_repo_id = NULL,
@@ -140,6 +141,15 @@ impl DeclaredConnectionStore for PostgresDb {
                 // Org = owner, Project = name, as on every other bind path.
                 let answer = bind_repo(&mut tx, &d.id, repo, &repo.owner, &repo.name).await;
                 done.note_bind(repo, answer)?;
+            }
+        }
+        // Last, and still under the locks: the secret store is not part of
+        // `tx`, and what is deleted there does not come back with a
+        // rollback.
+        for id in &done.plan.rehosted {
+            if let Err(message) = secrets.delete_webhook_secret(id).await {
+                let id = id.clone();
+                return Ok(Err(NotApplied::OldSecret { id, message }));
             }
         }
         tx.commit().await.map_err(reg_err)?;

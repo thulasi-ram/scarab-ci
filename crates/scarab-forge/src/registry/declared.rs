@@ -186,6 +186,23 @@ impl DeclaredApplied {
     }
 }
 
+/// Why a block was not applied. Nothing of it was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotApplied {
+    /// Every reason.
+    Refused(Vec<DeclaredRefusal>),
+    /// The webhook secret the old host of `id` knows could not be deleted.
+    OldSecret { id: String, message: String },
+}
+
+/// Where the webhook secrets of connections are kept.
+#[async_trait]
+pub trait WebhookSecretStore: Send + Sync {
+    /// Delete the webhook secret of `connection`; one that is gone already
+    /// is not an error.
+    async fn delete_webhook_secret(&self, connection: &str) -> Result<(), String>;
+}
+
 /// The registry's side of a block.
 #[async_trait]
 pub trait DeclaredConnectionStore: ForgeConnectionStore {
@@ -202,8 +219,17 @@ pub trait DeclaredConnectionStore: ForgeConnectionStore {
     /// declared. A connection moved to another host forgets where its
     /// repositories' webhooks are and the forge's ids of them, which the
     /// new host does not know.
+    ///
+    /// The old host knows a moved connection's webhook secret, so it is
+    /// deleted from `secrets`: under the locks, after the last write that
+    /// can fail and before the commit. A block that is refused deletes
+    /// none; a second server that starts at the same time waits, finds the
+    /// connection moved, and leaves the new secret alone; and a start that
+    /// is killed after the delete still finds the old URL and does it again
+    /// (pre-release review 0.14.0 C-1).
     async fn apply_declared(
         &self,
         declared: &[DeclaredConnection],
-    ) -> Result<Result<DeclaredApplied, Vec<DeclaredRefusal>>, RegistryError>;
+        secrets: &dyn WebhookSecretStore,
+    ) -> Result<Result<DeclaredApplied, NotApplied>, RegistryError>;
 }
