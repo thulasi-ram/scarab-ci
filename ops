@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798023022,"nonce":"/SHwIZM8A1qwD+X6pp8we0wbCbM=","message":"Released in v0.27.0 (PR 355, b6ff2d716). On 60,000 records with nothing to expire: 1.4 to 4 s before, under 1 ms after. The error-record sweep had the same fault and is fixed too.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798023022,"nonce":"mf0fMN78LKiPJ6ffUwx5ee6//1c=","status":2}]}
