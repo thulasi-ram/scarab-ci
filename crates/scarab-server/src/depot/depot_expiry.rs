@@ -430,7 +430,7 @@ async fn expire_pass(
     // WHERE clause ($2/$3) for the same reason: a floor-held backlog must
     // not occupy the window either. A post-epoch fence (no pack older than
     // the epoch) expires on its recorded edges alone even while the floor
-    // is up. The borrower NOT EXISTS below (git-bug 5cde838) is the same
+    // is up. The borrower prefilter (git-bug 5cde838) is the same
     // move for the dominant in-txn decliner: >= `batch` past-TTL fences
     // pinned by live borrowers would otherwise own the window forever, each
     // nominated and declined every pass. It is ADVISORY — lock-free,
@@ -459,38 +459,7 @@ async fn expire_pass(
     // the bound: later by that gap, never earlier. The Run's own cutoff
     // below still decides.
     let posted_before = now_secs.saturating_sub(registry.min_pack_ttl_secs());
-    let cutoff_expr = if profile_cutoffs.is_empty() {
-        // `CASE x ELSE y END` with zero WHEN arms is not SQL.
-        "$4".to_string()
-    } else {
-        let mut expr = String::from("CASE ru.ir->>'retention_profile' ");
-        let mut n = 6;
-        for _ in &profile_cutoffs {
-            expr.push_str(&format!("WHEN ${n} THEN ${} ", n + 1));
-            n += 2;
-        }
-        expr.push_str("ELSE $4 END");
-        expr
-    };
-    let sql = format!(
-        "SELECT r.fence_key \
-         FROM depot_drain_records r \
-         JOIN runs ru ON ru.id = r.run \
-         WHERE r.record->>'error' IS NULL \
-           AND r.posted_at < $5 \
-           AND ru.status IN {TERMINAL_RUN_STATUSES_SQL} \
-           AND ru.snapshots_pinned_at IS NULL \
-           AND ru.updated_at < {cutoff_expr} \
-           AND (NOT $2 OR NOT EXISTS \
-                (SELECT 1 FROM depot_packs p \
-                 WHERE p.fence_key = r.fence_key AND p.created_at < $3)) \
-           AND NOT EXISTS \
-                (SELECT 1 FROM depot_fence_borrows b \
-                 JOIN depot_drain_records dr ON dr.fence_key = b.borrower_fence \
-                 WHERE b.owner_fence = r.fence_key) \
-         ORDER BY r.posted_at \
-         LIMIT $1"
-    );
+    let sql = nomination_sql(profile_cutoffs.len());
     // Not a prepared statement: Postgres then plans each pass with its real
     // cutoffs, and sees when no record is old enough.
     let mut query = sqlx::query_scalar::<_, String>(&sql)
@@ -529,24 +498,11 @@ async fn expire_pass(
     // (git-bug 5cde838): this window is `LIMIT batch` too, and a recordless
     // fence can carry live post-epoch borrowers just as a recorded one can.
     if !floor_held {
-        let recordless: Vec<String> = sqlx::query_scalar(
-            "SELECT p.fence_key FROM depot_packs p \
-             WHERE p.committed \
-               AND NOT EXISTS (SELECT 1 FROM depot_drain_records r \
-                               WHERE r.fence_key = p.fence_key) \
-               AND NOT EXISTS \
-                    (SELECT 1 FROM depot_fence_borrows b \
-                     JOIN depot_drain_records dr ON dr.fence_key = b.borrower_fence \
-                     WHERE b.owner_fence = p.fence_key) \
-             GROUP BY p.fence_key \
-             HAVING max(p.created_at) < $1 \
-             ORDER BY max(p.created_at) \
-             LIMIT $2",
-        )
-        .bind(epoch)
-        .bind(i64::from(batch))
-        .fetch_all(db)
-        .await?;
+        let recordless: Vec<String> = sqlx::query_scalar(&recordless_sql())
+            .bind(epoch)
+            .bind(i64::from(batch))
+            .fetch_all(db)
+            .await?;
         for fence in recordless {
             match expire_one_fence(db, &fence, Victim::Recordless { epoch }, registry).await {
                 Ok(true) => expired += 1,
@@ -567,6 +523,74 @@ async fn expire_pass(
 
     // `skipped` drops here (as on every earlier return), recording the count.
     Ok(expired)
+}
+
+/// No borrow edge on `owner` has a borrower whose drain record still lives:
+/// the advisory borrower prefilter of both nomination queries.
+///
+/// A scalar subquery that stops at the first row, not `NOT EXISTS` (git-bug
+/// 06f4c08). Postgres plans `NOT EXISTS` over this join as a join, and then
+/// reads all of an owner's borrowers, or all of `depot_fence_borrows`, to find
+/// one. It cannot turn a scalar subquery into a join.
+fn no_live_borrower_sql(owner: &str) -> String {
+    format!(
+        "(SELECT TRUE FROM depot_fence_borrows b \
+          JOIN depot_drain_records dr ON dr.fence_key = b.borrower_fence \
+          WHERE b.owner_fence = {owner} \
+          LIMIT 1) IS NULL"
+    )
+}
+
+/// The recorded arm's nomination query for a registry with `profiles` named
+/// profiles. `$1` batch, `$2` floor held, `$3` epoch, `$4` default cutoff,
+/// `$5` posted-before, then a (name, cutoff) pair per profile.
+pub(crate) fn nomination_sql(profiles: usize) -> String {
+    let cutoff_expr = if profiles == 0 {
+        // `CASE x ELSE y END` with zero WHEN arms is not SQL.
+        "$4".to_string()
+    } else {
+        let mut expr = String::from("CASE ru.ir->>'retention_profile' ");
+        let mut n = 6;
+        for _ in 0..profiles {
+            expr.push_str(&format!("WHEN ${n} THEN ${} ", n + 1));
+            n += 2;
+        }
+        expr.push_str("ELSE $4 END");
+        expr
+    };
+    let unborrowed = no_live_borrower_sql("r.fence_key");
+    format!(
+        "SELECT r.fence_key \
+         FROM depot_drain_records r \
+         JOIN runs ru ON ru.id = r.run \
+         WHERE r.record->>'error' IS NULL \
+           AND r.posted_at < $5 \
+           AND ru.status IN {TERMINAL_RUN_STATUSES_SQL} \
+           AND ru.snapshots_pinned_at IS NULL \
+           AND ru.updated_at < {cutoff_expr} \
+           AND (NOT $2 OR NOT EXISTS \
+                (SELECT 1 FROM depot_packs p \
+                 WHERE p.fence_key = r.fence_key AND p.created_at < $3)) \
+           AND {unborrowed} \
+         ORDER BY r.posted_at \
+         LIMIT $1"
+    )
+}
+
+/// The recordless arm's nomination query: `$1` epoch, `$2` batch.
+pub(crate) fn recordless_sql() -> String {
+    let unborrowed = no_live_borrower_sql("p.fence_key");
+    format!(
+        "SELECT p.fence_key FROM depot_packs p \
+         WHERE p.committed \
+           AND NOT EXISTS (SELECT 1 FROM depot_drain_records r \
+                           WHERE r.fence_key = p.fence_key) \
+           AND {unborrowed} \
+         GROUP BY p.fence_key \
+         HAVING max(p.created_at) < $1 \
+         ORDER BY max(p.created_at) \
+         LIMIT $2"
+    )
 }
 
 /// Which arm nominated a victim — and therefore which predicate the victim
