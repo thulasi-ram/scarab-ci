@@ -793,6 +793,21 @@ pub mod security_event_kind {
     /// the open move it replaced, if any.
     pub const MOVE_REQUESTED: &str = "diagnosis.move_requested";
 
+    /// The server's start wrote an Environment or a Policy that the Helm
+    /// chart owns (ADR-0101 §6). The caller is `server:chart`; the detail
+    /// holds the old and new settings, the chart's version and the hash of
+    /// the values.
+    pub const CHART_ITEM_APPLIED: &str = "chart_item.applied";
+    /// The chart took over an Environment or a Policy that was edited in
+    /// the UI.
+    pub const CHART_ITEM_TAKEN_OVER: &str = "chart_item.taken_over";
+    /// The chart's values no longer hold an item it owned: the item keeps
+    /// its settings, and the UI edits it again.
+    pub const CHART_ITEM_RELEASED: &str = "chart_item.released";
+    /// An org admin said who a person the chart names is, with a passkey
+    /// (ADR-0101 §4). The detail holds the name and the person's id.
+    pub const CHART_APPROVER_CONFIRMED: &str = "chart_item.approver_confirmed";
+
     /// The Org-less kinds an Org's log shows about its members: the human's
     /// own confirmations and passkey lifecycle. Org-less operations,
     /// refusals and requests (identity links, passkey adds, forge
