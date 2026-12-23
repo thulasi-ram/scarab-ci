@@ -60,7 +60,8 @@ configCheck:
 # back and says whether every file a living record needs has a good copy that
 # stays once retention.depotExpiry is `on`. It writes nothing. It runs once for
 # each set of these values and each server image; an upgrade that changes
-# neither leaves it alone. Set `enabled` to false afterwards, or the next new
+# neither leaves it alone. In an upgrade to a new version it waits up to 10
+# minutes for the server to migrate the database. Set `enabled` to false afterwards, or the next new
 # version reads everything again. The Job fails unless the check ends with 0,
 # so do not use `helm upgrade --wait-for-jobs` with it. Its
 # Pod has the server's image, configuration, credentials and ServiceAccount,

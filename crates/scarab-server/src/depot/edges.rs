@@ -6,7 +6,10 @@
 //! borrows anything". So such a reader asks [`IS_COMPLETE_SQL`] **in the same
 //! statement** and stops on `false`.
 
+use std::time::Duration;
+
 use sqlx::PgConnection;
+use tokio::time::Instant;
 
 /// Whether the statement it is part of sees the table whole.
 pub(crate) const IS_COMPLETE_SQL: &str = "EXISTS (SELECT 1 FROM depot_fence_borrows \
@@ -39,7 +42,7 @@ pub(crate) async fn other_mark(db: &mut PgConnection) -> Result<Option<String>, 
 
 /// Whether migration 0165 is applied. Before that every statement about the
 /// marks fails, and says so in words that help nobody.
-pub(crate) async fn is_migrated(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
+async fn is_migrated(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_attribute \
          WHERE attrelid = to_regclass('depot_fence_borrows') AND attname = 'via_chain' \
@@ -49,7 +52,58 @@ pub(crate) async fn is_migrated(db: &mut PgConnection) -> Result<bool, sqlx::Err
     .await
 }
 
-/// What to say when [`is_migrated`] is false.
+/// How long a command waits for migration 0165, and how often it looks. The
+/// chart starts its Job beside the server that migrates.
+#[derive(Debug, Clone)]
+pub(crate) struct MigrationWait {
+    pub at_most: Duration,
+    pub every: Duration,
+}
+
+impl Default for MigrationWait {
+    fn default() -> Self {
+        Self {
+            at_most: Duration::from_secs(600),
+            every: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Whether migration 0165 is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Migrated {
+    Before,
+    /// It came during the wait, so an upgrade is going on.
+    Meanwhile,
+    No,
+}
+
+/// Wait for migration 0165. Between two looks `db` is idle, without a
+/// transaction, and a look reads the catalog without a lock on the table, so
+/// nothing here holds the migration up.
+pub(crate) async fn wait_for_migration(
+    db: &mut PgConnection,
+    wait: &MigrationWait,
+    out: &mut (dyn FnMut(String) + Send),
+) -> Result<Migrated, sqlx::Error> {
+    if is_migrated(db).await? {
+        return Ok(Migrated::Before);
+    }
+    out(format!(
+        "Waiting up to {} minutes for a server of this version to start and migrate the database.",
+        wait.at_most.as_secs() / 60
+    ));
+    let until = Instant::now() + wait.at_most;
+    while Instant::now() < until {
+        tokio::time::sleep(wait.every).await;
+        if is_migrated(db).await? {
+            return Ok(Migrated::Meanwhile);
+        }
+    }
+    Ok(Migrated::No)
+}
+
+/// What to say after [`Migrated::No`].
 pub(crate) const NOT_MIGRATED: &str = "no server of this version has started on this database \
      yet. Start one, and run this again when it is ready";
 

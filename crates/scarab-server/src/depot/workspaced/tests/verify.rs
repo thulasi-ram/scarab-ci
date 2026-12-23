@@ -2,9 +2,11 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use scarab_storage_s3::S3Storage;
 
+use crate::depot::edges::MigrationWait;
 use crate::depot::verify::{read_only_pool, verify, End, Options, Totals, Verified, PIECE_BYTES};
 use crate::depot::workspaced::tests::claim::{copies_of, holder};
 use crate::depot::workspaced::tests::expiry::{expire_now, expiry_ttls, seed_run};
@@ -20,6 +22,10 @@ async fn check(h: &DepotHarness, bucket: &S3Storage, options: Options) -> (Verif
         .expect("a read-only pool");
     let options = Options {
         max_mbps: 1_000,
+        migration: MigrationWait {
+            at_most: Duration::ZERO,
+            ..MigrationWait::default()
+        },
         ..options
     };
     let mut lines = Vec::new();

@@ -58,7 +58,9 @@ use tokio::time::Instant;
 use crate::base::config::{Cli, Config};
 use crate::depot::bucket::open_bucket;
 use crate::depot::depot_expiry::{ready_among, RetentionRegistry};
-use crate::depot::edges::{incomplete, is_migrated, IS_COMPLETE_SQL, NOT_MIGRATED};
+use crate::depot::edges::{
+    incomplete, wait_for_migration, Migrated, MigrationWait, IS_COMPLETE_SQL, NOT_MIGRATED,
+};
 use crate::depot::workspaced::MAX_TREE_BYTES;
 
 /// Records read from Postgres at once.
@@ -108,6 +110,7 @@ pub(crate) struct Options {
     pub limit: Option<u64>,
     /// Megabytes a second from the bucket.
     pub max_mbps: u32,
+    pub migration: MigrationWait,
 }
 
 /// What a check saw.
@@ -255,6 +258,7 @@ pub async fn run(cli: &Cli, after: Option<String>, limit: Option<u64>, max_mbps:
         after,
         limit,
         max_mbps,
+        migration: MigrationWait::default(),
     };
     let opened = async {
         let config = Config::resolve(cli).map_err(|e| e.to_string())?;
@@ -330,7 +334,8 @@ async fn check_records(
     verified: &mut Verified,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<End, Halt> {
-    if !is_migrated(&mut *db.acquire().await?).await? {
+    let migrated = wait_for_migration(&mut *db.acquire().await?, &options.migration, out).await?;
+    if migrated == Migrated::No {
         return Err(Halt(NOT_MIGRATED.to_string()));
     }
     let (epoch,): (i64,) = sqlx::query_as("SELECT epoch FROM depot_borrow_tracking_epoch")

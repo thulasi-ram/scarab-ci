@@ -699,7 +699,8 @@ notices, until `on` deletes the good one. `scarab-server depot verify` finds tha
 reads the stored outputs back, compares their hashes, and says whether everything a living record needs
 has a good copy that stays. It writes nothing to the database or the bucket.
 
-Run it when every server and Depot replica runs 0.28.2 or later, while `retention.depotExpiry` is
+It needs a server of 0.28.2 or later. In the upgrade that brings that version, the check waits up to 10
+minutes for the new server to migrate the database. Run it while `retention.depotExpiry` is
 `report` or `off`. The chart runs it as a Job. Ask first how much there is to read:
 
 ```sh
@@ -752,7 +753,7 @@ kubectl get pods -n scarab -l app.kubernetes.io/name=scarab-depot-verify \
 |---|---|---|
 | 0 | it read everything, and every file and directory a record needs has a good copy that stays | set `on` now; if there are `BAD PACK` lines, look at the bucket first |
 | 1 | damage: one line for each file or directory, with its Run, Step, Attempt and pack | see below |
-| 2 | something could not be checked: the database or the bucket did not answer, a record could not be read, the configuration is not valid, or no server of this version has started on the database yet | the log names it. Fix it, then check again |
+| 2 | something could not be checked: the database or the bucket did not answer, a record could not be read, the configuration is not valid, or no server of this version migrated the database within 10 minutes | the log names it. Fix it, then check again |
 | 3 | nothing bad in what it read, but `limit` or `after` left records out | check the rest, see below |
 
 - **`LOST`**: there is no good copy. A Rerun that needs it fails, with `report` as with `on`. To keep that
@@ -884,10 +885,10 @@ nothing:
 
 | What it says | What to do |
 |---|---|
-| an older Scarab may be connected | An older server can delete files that are needed while the rows are replaced. Finish the upgrade. It names the sessions: those of an older version, those of Scarab's database user with no name or another one, and those of other database users with no name. If they are your own `psql`, an exporter or your provider's, close them or set `depotBorrows.serversChecked=true`. A database URL with an `application_name` of its own hides the version too |
+| an older Scarab may be connected | An older server can delete files that are needed while the rows are replaced. Finish the upgrade, and try again once the rollout is over. In the upgrade that brings the version, `on` always looks at the sessions itself, also with `serversChecked=true`. It names the sessions: those of an older version, those of Scarab's database user with no name or another one, and those of other database users with no name. If they are your own `psql`, an exporter or your provider's, close them or set `depotBorrows.serversChecked=true`. A database URL with an `application_name` of its own hides the version too |
 | the free disk does not cover it | Make room, or lower `depotBorrows.maxWalMb` |
 | the database wrote more WAL than `depotBorrows.maxWalMb` | The read itself writes WAL on a database with `data_checksums` or `wal_log_hints` whose table was not vacuumed yet. Run `VACUUM depot_fence_borrows` at a quiet time; it writes about as much, once. Or raise the limit |
-| no server of this version has started | Wait until one is ready, then try again |
+| no server of this version has started | It waited 10 minutes for one to migrate the database. Wait until one is ready, then try again |
 | the table has a mark that this version does not know | A later version ran on this database. Use the command of that version |
 | this session does not hold the lock | There is a connection pooler in transaction mode. Give the command a URL of Postgres itself |
 | the table was in use at every try | A backup or a long vacuum uses it. Try again after it |

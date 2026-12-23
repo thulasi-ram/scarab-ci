@@ -38,7 +38,8 @@ release.yml uses that version's section as the GitHub Release text. See
   back, compares their hashes, and names each file that would have no good copy left once
   `retention.depotExpiry` is `on`, with its Run, Step and pack. It writes nothing, says first how much it will
   read, and can be limited, slowed down and continued. The chart runs it as a Job with its own memory limit:
-  `depotVerify.enabled`, off by default.
+  `depotVerify.enabled`, off by default. You can set it in the upgrade itself: the check waits for the new
+  server to migrate the database.
   See [Before you set `on`](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#before-you-set-on).
 - **Get back the disk space that versions before 0.28.1 filled.** They stored for nearly every step output that
   it needs each earlier one, in the database table `depot_fence_borrows`. `scarab-server depot borrows` removes

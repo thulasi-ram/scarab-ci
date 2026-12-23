@@ -11,6 +11,7 @@ use crate::depot::borrows::{borrows, connect, swap, End, Faults, Limits, Options
 use crate::depot::depot_expiry::{
     expire_committed_fences_once, expire_without_the_pass_lock, is_borrowed, report_pass,
 };
+use crate::depot::edges::MigrationWait;
 use crate::depot::workspaced::tests::claim::holder;
 use crate::depot::workspaced::tests::expiry::{expiry_drain, expiry_ttls, seed_run};
 use crate::depot::workspaced::tests::{swap_db, DepotHarness, TestPg};
@@ -30,6 +31,10 @@ fn on() -> Options {
             pass_wait: Duration::from_secs(10),
             tries: 1,
             pause: Duration::ZERO,
+            migration: MigrationWait {
+                at_most: Duration::ZERO,
+                every: Duration::from_millis(5),
+            },
             ..Limits::default()
         },
         faults: Faults::default(),
@@ -639,4 +644,59 @@ async fn sessions_of_other_users_can_be_an_older_server() {
         .execute(&mut admin)
         .await
         .expect("drop the other user");
+}
+
+/// The Job starts beside the server that migrates: it waits, then goes on.
+/// `report` does its work. `on` looks at the sessions after the wait and
+/// refuses, although the operator checked them: that was before the upgrade.
+///
+/// Mutations killed: no wait; the wait holds up the migration; the word of the
+/// operator counts for servers that are still being replaced.
+#[tokio::test]
+async fn it_waits_for_the_migration_and_goes_on() {
+    let Some(pg) = TestPg::provision().await else {
+        return;
+    };
+    let db = &pg.pool;
+    full(db).await;
+    for on_too in [false, true] {
+        for sql in [
+            "DELETE FROM depot_fence_borrows WHERE borrower_fence = '#complete'",
+            "ALTER TABLE depot_fence_borrows DROP COLUMN via_chain",
+        ] {
+            let done = sqlx::query(sql).execute(db).await;
+            done.expect("as before the migration");
+        }
+        let mut options = on();
+        options.on = on_too;
+        options.limits.migration.at_most = Duration::from_secs(60);
+        let session = connect(&swap_db(&pg.admin_url, &pg.dbname), on_too)
+            .await
+            .expect("a session");
+        let waits = tokio::sync::Notify::new();
+        let mut lines = Vec::new();
+        let mut out = |line: String| {
+            if line.starts_with("Waiting") {
+                waits.notify_one();
+            }
+            lines.push(line);
+        };
+        let migrate = async {
+            waits.notified().await;
+            sqlx::raw_sql(include_str!(
+                "../../../../../scarab-db-postgres/migrations/0165_depot_fence_borrows_complete.sql"
+            ))
+            .execute(db)
+            .await
+            .expect("migrate");
+        };
+        let (end, ()) = tokio::join!(borrows(session, &options, &mut out), migrate);
+        let text = lines.join("\n");
+        if on_too {
+            assert_eq!(end.exit_code(), 2, "{text}");
+            assert!(text.contains("run this again once it is over"), "{text}");
+        } else {
+            assert_eq!(end, End::Reported, "{text}");
+        }
+    }
 }

@@ -34,7 +34,8 @@ use tokio::time::Instant;
 use crate::base::config::{BorrowsMode, Cli};
 use crate::base::process::session;
 use crate::depot::edges::{
-    incomplete, is_migrated, other_mark, IS_COMPLETE_SQL, NOT_MIGRATED, RECOMPUTING,
+    incomplete, other_mark, wait_for_migration, Migrated, MigrationWait, IS_COMPLETE_SQL,
+    NOT_MIGRATED, RECOMPUTING,
 };
 use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
 use graph::{Graph, Kept, Stop};
@@ -98,6 +99,7 @@ pub(crate) struct Limits {
     /// How often the swap tries to lock the table, and the pause between.
     pub tries: u32,
     pub pause: Duration,
+    pub migration: MigrationWait,
 }
 
 impl Default for Limits {
@@ -108,6 +110,7 @@ impl Default for Limits {
             pass_wait: Duration::from_secs(300),
             tries: 5,
             pause: Duration::from_secs(30),
+            migration: MigrationWait::default(),
         }
     }
 }
@@ -255,9 +258,22 @@ async fn work(
     if standby {
         return refuse("this is a standby; connect to the primary");
     }
-    if !is_migrated(db).await? {
-        return refuse(NOT_MIGRATED);
+    let mut options = options.clone();
+    match wait_for_migration(db, &options.limits.migration, out).await? {
+        Migrated::Before => {}
+        // The operator looked before the upgrade that is going on now.
+        Migrated::Meanwhile if on && options.servers_checked => {
+            options.servers_checked = false;
+            out(
+                "The database was migrated just now, so older servers may still run: \
+                 --servers-checked does not count this time."
+                    .to_string(),
+            );
+        }
+        Migrated::Meanwhile => {}
+        Migrated::No => return refuse(NOT_MIGRATED),
     }
+    let options = &options;
     check_marks(db).await?;
     let servers = Servers::read(db).await?;
     for line in servers.lines() {
@@ -468,7 +484,8 @@ impl Servers {
     pub fn refusal(&self) -> String {
         format!(
             "an older Scarab may be connected. Sessions: {}. An older server can delete files \
-             that are needed while the rows are replaced. Bring every server and Depot Pod to \
+             that are needed while the rows are replaced. If an upgrade is still rolling out, \
+             run this again once it is over. Bring every server and Depot Pod to \
              this version; if they are, and these sessions are something else, pass \
              --servers-checked",
             self.suspects().join(", ")
