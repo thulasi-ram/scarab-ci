@@ -12,7 +12,7 @@ use scarab_identity::{
 };
 use scarab_plugin::PluginManifest;
 
-use super::oauth::end_grants_of_resource;
+use super::oauth::end_grants_at_path;
 use super::step_up::insert_security_event;
 use crate::PostgresDb;
 
@@ -78,7 +78,7 @@ async fn end_grants_and_commit(
     reason: &str,
     event: &SecurityEvent,
 ) -> Result<(), PluginEndpointAddressError> {
-    let ended = end_grants_of_resource(&mut tx, change.org, change.resource, reason, event.at)
+    let ended = end_grants_at_path(&mut tx, change.org, change.url_path, reason, event.at)
         .await
         .map_err(store_err)?;
     let mut event = event.clone();
@@ -97,8 +97,10 @@ impl PluginEndpointAddressStore for PostgresDb {
         label: &str,
     ) -> Result<Option<PluginEndpointTarget>, PluginEndpointAddressError> {
         let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT installation_id, endpoint_path FROM plugin_endpoint_addresses
-              WHERE org = $1 AND label = $2 AND stopped_at IS NULL",
+            "SELECT a.installation_id, a.endpoint_path
+               FROM plugin_endpoint_addresses a
+               JOIN plugin_installations i ON i.id = a.installation_id AND i.org = a.org
+              WHERE a.org = $1 AND a.label = $2 AND a.stopped_at IS NULL",
         )
         .bind(org)
         .bind(label)

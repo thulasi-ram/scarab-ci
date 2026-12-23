@@ -22,7 +22,7 @@ use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::People;
 use crate::plugin::endpoint_address::{
-    address_url_prefix, endpoint_registration, is_address_label, is_address_org,
+    address_path, address_url_prefix, endpoint_registration, is_address_label, is_address_org,
 };
 use crate::plugin::state::PluginState;
 use crate::plugin::store::installation_of_org;
@@ -351,7 +351,7 @@ pub(crate) async fn set_plugin_address(
         org: &org,
         label: &label,
         expected_version: body.version,
-        resource: &url,
+        url_path: &address_path(&org, &label),
     };
     store.set_address(change, &target, &event).await?;
     answer(&st, &org, &label).await
@@ -411,7 +411,7 @@ pub(crate) async fn stop_plugin_address(
         org: &org,
         label: &label,
         expected_version: body.version,
-        resource: &url,
+        url_path: &address_path(&org, &label),
     };
     store.stop_address(change, &event).await?;
     answer(&st, &org, &label).await

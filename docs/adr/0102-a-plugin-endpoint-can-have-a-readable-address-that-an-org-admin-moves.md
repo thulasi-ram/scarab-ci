@@ -84,11 +84,13 @@ A code and a grant also store the endpoint's path, so an address moved to anothe
 installation ends its grants too.
 
 **Moving an address gives the new Plugin nothing.** The move revokes every grant made at the address, and its
-tokens, and deletes every code not exchanged yet, in the same transaction. Everybody authorizes again, also when the address moves back later. The
-comparison above is what the rule depends on: a consent that finishes during the move leaves a grant for the
-old installation, which no check accepts.
+tokens, and deletes every code not exchanged yet, in the same transaction. It finds them by the address's path,
+so also the ones made while the server had another public URL. Everybody authorizes again, also when the address
+moves back later. The comparison above is what the rule depends on: a consent that finishes during the move
+leaves a grant for the old installation, which no check accepts.
 
-An uninstall revokes the installation's grants in its own transaction, also while the OAuth server is off.
+An uninstall revokes the installation's grants, and deletes its codes, in its own transaction, also while the
+OAuth server is off.
 Before, this was a separate write that could fail.
 
 **The consent page and a move.** The page sends back the installation id it showed, and the passkey confirms

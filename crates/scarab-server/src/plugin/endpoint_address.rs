@@ -49,7 +49,16 @@ pub(crate) fn is_address_org(org: &str) -> bool {
 
 /// What every readable address of `org` starts with; its label follows.
 pub(crate) fn address_url_prefix(public_url: &str, org: &str) -> String {
-    format!("{}/v1/plugins/{org}/", public_url.trim_end_matches('/'))
+    format!(
+        "{}{}",
+        public_url.trim_end_matches('/'),
+        address_path(org, "")
+    )
+}
+
+/// The path of a readable address, which no change of the public URL changes.
+pub(crate) fn address_path(org: &str, label: &str) -> String {
+    format!("/v1/plugins/{org}/{label}")
 }
 
 /// What an `oauth` token's audience and OAuth's `resource` name: a Plugin's

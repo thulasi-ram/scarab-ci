@@ -37,5 +37,5 @@ CREATE UNIQUE INDEX plugin_endpoint_addresses_endpoint
 ALTER TABLE oauth_authorization_codes ADD COLUMN endpoint_path TEXT;
 ALTER TABLE oauth_grants ADD COLUMN endpoint_path TEXT;
 
--- A move revokes the live grants of one URL.
-CREATE INDEX oauth_grants_live_resource_idx ON oauth_grants (resource) WHERE revoked_at IS NULL;
+-- A move revokes an org's live grants at one address, on any host.
+CREATE INDEX oauth_grants_live_org_idx ON oauth_grants (org) WHERE revoked_at IS NULL;

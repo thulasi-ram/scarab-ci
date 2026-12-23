@@ -791,7 +791,7 @@ async fn a_handle_stops_working_when_its_address_moves() {
                 org: "acme",
                 label: "tools",
                 expected_version,
-                resource,
+                url_path: "/v1/plugins/acme/tools",
             };
             let event = super::endpoint::addresses::event(&format!("e{expected_version}"));
             PluginEndpointAddressStore::set_address(&*pg, change, &target, &event)

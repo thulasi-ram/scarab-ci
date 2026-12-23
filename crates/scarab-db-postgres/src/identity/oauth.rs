@@ -42,13 +42,17 @@ async fn revoke_grant_tokens(
     Ok(())
 }
 
-/// Revoke, inside `tx`, every live grant of the uninstalled `installation_id`
-/// and their access tokens.
+/// End, inside `tx`, everything granted for the uninstalled `installation_id`:
+/// every live grant with its access tokens, and every code not exchanged yet.
 pub(crate) async fn revoke_installation_grants(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     installation_id: &str,
     now_ms: i64,
 ) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM oauth_authorization_codes WHERE installation_id = $1")
+        .bind(installation_id)
+        .execute(&mut **tx)
+        .await?;
     let revoked: Vec<String> = sqlx::query_scalar(
         "UPDATE oauth_grants SET revoked_at = $2, revoked_reason = 'plugin uninstalled'
           WHERE installation_id = $1 AND revoked_at IS NULL
@@ -61,28 +65,33 @@ pub(crate) async fn revoke_installation_grants(
     revoke_grant_tokens(tx, &revoked, now_ms).await
 }
 
-/// End, inside `tx`, everything granted for the URL `resource` of `org`, for
-/// whichever installation: every live grant with its access tokens, and every
-/// code not exchanged yet. Answers how many grants.
-pub(super) async fn end_grants_of_resource(
+/// End, inside `tx`, everything granted in `org` at the path `url_path`, for
+/// whichever installation and on whichever host the server had then: every
+/// live grant with its access tokens, and every code not exchanged yet. (A
+/// grant left live for an earlier public URL would work again once that URL
+/// is back.) Answers how many grants.
+pub(super) async fn end_grants_at_path(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &str,
-    resource: &str,
+    url_path: &str,
     reason: &str,
     now_ms: i64,
 ) -> Result<usize, sqlx::Error> {
-    sqlx::query("DELETE FROM oauth_authorization_codes WHERE org = $1 AND resource = $2")
-        .bind(org)
-        .bind(resource)
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM oauth_authorization_codes
+          WHERE org = $1 AND right(resource, length($2)) = $2",
+    )
+    .bind(org)
+    .bind(url_path)
+    .execute(&mut **tx)
+    .await?;
     let revoked: Vec<String> = sqlx::query_scalar(
         "UPDATE oauth_grants SET revoked_at = $3, revoked_reason = $4
-          WHERE org = $1 AND resource = $2 AND revoked_at IS NULL
+          WHERE org = $1 AND right(resource, length($2)) = $2 AND revoked_at IS NULL
           RETURNING id",
     )
     .bind(org)
-    .bind(resource)
+    .bind(url_path)
     .bind(now_ms)
     .bind(reason)
     .fetch_all(&mut **tx)

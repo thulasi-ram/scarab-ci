@@ -21,7 +21,7 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
-DROP INDEX IF EXISTS oauth_grants_live_resource_idx;
+DROP INDEX IF EXISTS oauth_grants_live_org_idx;
 ALTER TABLE IF EXISTS oauth_grants DROP COLUMN IF EXISTS endpoint_path;
 ALTER TABLE IF EXISTS oauth_authorization_codes DROP COLUMN IF EXISTS endpoint_path;
 DROP TABLE IF EXISTS plugin_endpoint_addresses;

@@ -36,13 +36,14 @@ pub struct PluginEndpointAddress {
 }
 
 /// A change of an address: the address it is about, the version the caller
-/// judged it against (0: it does not exist yet), and the URL its grants name.
+/// judged it against (0: it does not exist yet), and the path of its URL. Its
+/// grants name that URL on whichever host the server had when each was made.
 #[derive(Debug, Clone, Copy)]
 pub struct PluginEndpointAddressChange<'a> {
     pub org: &'a str,
     pub label: &'a str,
     pub expected_version: i64,
-    pub resource: &'a str,
+    pub url_path: &'a str,
 }
 
 /// Why an address was not changed. Nothing was written.
@@ -70,8 +71,8 @@ pub enum PluginEndpointAddressError {
 pub trait PluginEndpointAddressStore: Send + Sync {
     /// What `org`'s `label` points at now: read on every use, never cached,
     /// so a move is seen by the next request on every server. `None` for an
-    /// address nobody made and one an admin stopped. The installation may
-    /// have been uninstalled since.
+    /// address nobody made, one an admin stopped, and one whose installation
+    /// was uninstalled.
     async fn address_target(
         &self,
         org: &str,
@@ -88,8 +89,9 @@ pub trait PluginEndpointAddressStore: Send + Sync {
     ) -> Result<Vec<PluginEndpointAddress>, PluginEndpointAddressError>;
 
     /// Create the address, or point it elsewhere, and in the same transaction
-    /// revoke every live grant made at it with their access tokens and record
-    /// `event`, its detail given the number of `grants_revoked`. The target
+    /// revoke every live grant made at it, on any host, with their access
+    /// tokens, drop its codes, and record `event`, its detail given the number
+    /// of `grants_revoked`. The target
     /// is checked under its installation's lock, so an uninstall or an
     /// upgrade is either seen here or waits.
     async fn set_address(

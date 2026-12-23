@@ -30,6 +30,11 @@ const ADDRESS: &str = "https://ci.example.com/v1/plugins/acme/mcp";
 
 /// `w`'s server with addresses and the Org list; sessions are its own.
 fn app(w: &World, oauth_on: bool) -> Router {
+    app_at(w, PUBLIC, oauth_on)
+}
+
+/// ... at `public_url`.
+fn app_at(w: &World, public_url: &str, oauth_on: bool) -> Router {
     let st = state(
         &w.pg,
         &w.clock,
@@ -39,7 +44,8 @@ fn app(w: &World, oauth_on: bool) -> Router {
         oauth_on,
     );
     router(
-        st.with_plugin_endpoint_addresses(w.pg.clone())
+        st.with_public_url(public_url)
+            .with_plugin_endpoint_addresses(w.pg.clone())
             .with_forge_connections(w.pg.clone())
             .with_security_events(w.pg.clone()),
     )
@@ -265,6 +271,35 @@ async fn nothing_granted_before_a_move_works_after_it_or_when_it_moves_back() {
     set_ok(&w, "mcp", ID2, 7).await;
     assert_eq!(given(&w, &app_3, &code_3, 'h').await, nothing(), "removed");
     assert!(w.plugin_saw().is_empty(), "a plugin was reached");
+    w.cleanup().await;
+}
+
+/// Also when the server had another public URL during the move: what was
+/// granted under the first URL stays ended once that URL is back, and the
+/// address points where it did.
+#[tokio::test]
+async fn a_move_under_another_public_url_ends_what_was_granted_before() {
+    let Some(w) = addressed_world().await else {
+        return;
+    };
+    set_ok(&w, "mcp", ID, 0).await;
+    let connected = connect_at(&w, ID, 'a').await;
+    let code = code_at(&w, ID, 'b').await;
+    let (at_long, _) = connect(&w, 'c').await;
+
+    let moved = app_at(&w, "https://scarab.example.com", true);
+    let ada = session(&moved, "ada-code").await;
+    let uri = format!("{ADDRESSES}/mcp");
+    let (status, body) = api(&moved, &ada, "PUT", &uri, Some(target(ID2, 1))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["url"], "https://scarab.example.com/v1/plugins/acme/mcp");
+
+    set_ok(&w, "mcp", ID, 2).await;
+    assert_eq!(given(&w, &connected, &code, 'b').await, nothing());
+    assert!(w.plugin_saw().is_empty(), "a plugin was reached");
+    // What was granted at the endpoint's long address is not the address's.
+    let (status, _) = call_endpoint(&w.app, &at_long, "ok").await;
+    assert_eq!(status, StatusCode::OK);
     w.cleanup().await;
 }
 
@@ -570,7 +605,7 @@ async fn a_change_judged_against_an_old_version_is_refused_by_the_store() {
         org: "acme",
         label: "mcp",
         expected_version,
-        resource: ADDRESS,
+        url_path: ADDRESS.trim_start_matches(PUBLIC),
     };
     let to = Target {
         installation_id: ID2.into(),
