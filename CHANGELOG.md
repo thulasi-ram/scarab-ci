@@ -34,6 +34,25 @@ release.yml uses that version's section as the GitHub Release text. See
   gate until an admin creates the group or confirms the person. Each change is in the org's security log.
   See [Org settings from the Helm chart](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/).
 
+### Enhancement
+
+- **Pin repositories on the dashboard.** Pinned ones have a row of their own, and the recently visited ones
+  keep their place while you are on the page.
+- **The Run header shows its facts in one row**: the trigger, commit, author and start time. **Copy run ID**
+  is in the ⋯ menu.
+- **The Run page speaks of Policies only when one blocked something.** Every decision is under **Policy
+  decisions** in the ⋯ menu.
+
+### Bug Fixes
+
+- **A grant of a connected app belongs to one plugin installation.** Uninstalling a plugin now ends its
+  connections in the same transaction, also while the OAuth server is off.
+- **A quote or a line break in the path of a plugin endpoint no longer changes the 401 challenge.** The URL in
+  it is percent-encoded.
+- **The Run page shows the author of every Run**, not only of one that a person or the API started.
+- **A debug terminal asks for your passkey before it opens.** Before, the terminal covered the question and
+  seemed to wait forever.
+
 ## [0.27.0] - 2026-12-23
 
 ### Breaking changes
