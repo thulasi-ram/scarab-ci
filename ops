@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798033757,"nonce":"DrGgLnr229qluym5IDrQR3Yq4Jg=","message":"Fixed on feat/0.28.0 (0bfe062ad); close at the release. The debug pod still has to be tried once on a real server.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798052901,"nonce":"Put9nUWSKQAeM8n8xolkPThM1xI=","message":"Released in v0.28.0 (PR #356, #357).","files":null}]}
