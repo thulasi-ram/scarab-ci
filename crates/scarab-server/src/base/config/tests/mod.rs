@@ -319,6 +319,11 @@ fn the_workspace_role_ignores_the_servers_settings() {
             "{} stops the Depot",
             bad.0
         );
+        // `SCARAB_DEV_INSECURE` turns step-up off whatever its value; the
+        // login tests show that a wrong one stops a server without it.
+        if bad.0 == "SCARAB_STEP_UP" {
+            continue;
+        }
         // The value does stop a server, so ignoring it means something.
         let server = |k: &str| match k {
             "SCARAB_DEV_INSECURE" => Some("1".to_string()),

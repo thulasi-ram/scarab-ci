@@ -280,7 +280,7 @@ steps:
     security:
       run_as_user: 1000
     secrets: [AGIT_TOKEN]
-    command: ["sh", "-c", "if [ -n \"$AGIT_TOKEN\" ]; then echo token=given; else echo token=withheld; fi"]
+    command: ["sh", "-c", "if [ -s /scarab/secrets/AGIT_TOKEN ]; then echo token=given; else echo token=withheld; fi"]
 YAML
 )"
 api "$base/api/v1/repos/$team_org/$team_repo/contents/.scarab/agit.yaml?ref=main" | grep -q '"sha"' \
