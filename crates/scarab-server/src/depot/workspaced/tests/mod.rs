@@ -515,10 +515,10 @@ async fn readyz_reports_unready_when_the_cold_tier_is_unreachable() {
     let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .expect("body");
-    assert!(
-        String::from_utf8_lossy(&body).contains("cold tier unreachable"),
-        "the 503 names which tier failed: {}",
-        String::from_utf8_lossy(&body)
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        "cold tier unreachable. The error is in the log of this Pod",
+        "the 503 names which tier failed, without the store's error"
     );
 }
 

@@ -123,17 +123,19 @@ pub(crate) fn select_drain_anchor(
     }
 }
 
-/// The cause an escalated [`DriveErr::EvidenceLost`] carries. When the
-/// escalation ran on the in-process fallback clock, the durable anchor was
-/// ALSO failing the whole time — and that second failure is evidence the
-/// operator needs (it points at RBAC / admission, not the Depot alone), so
-/// the cause must name both.
-pub(crate) fn evidence_lost_cause(cause: String, anchor_err: Option<String>) -> String {
-    match anchor_err {
-        Some(e) => {
-            format!("{cause} — and the failure anchor could not be recorded on the Pod: {e}")
+/// The cause an escalated [`DriveErr::EvidenceLost`] carries. Everyone who
+/// can view the Run reads it, so it holds no text of the Kubernetes API, the
+/// Depot or the helper: the caller logs that. A full Depot
+/// ([`DEPOT_WARM_FULL_CAUSE`]) keeps its own words, which the chaos checker
+/// reads too.
+pub(crate) fn evidence_lost_cause(depot_full: Option<bool>) -> &'static str {
+    match depot_full {
+        Some(true) => DEPOT_WARM_FULL_CAUSE,
+        _ => {
+            "the step's command succeeded, but the Data Depot did not store its workspace \
+             within 5 minutes, so the files the step wrote are lost. Retry the step. If it \
+             fails again, an operator finds the error in the server's log"
         }
-        None => cause,
     }
 }
 
@@ -304,11 +306,12 @@ pub(crate) fn classify_drain(
             ))
         }
         DrainExecOutcome::Failure(msg) if names_missing_executable(msg) => {
-            DrainDecision::FatalConfig(format!(
+            DrainDecision::FatalConfig(
                 "the egress container cannot execute `scarab-wsfetch drain` — \
                  probable image/control-plane skew (publish the matching \
-                 scarab-wsfetch image BEFORE rolling the control plane): {msg}"
-            ))
+                 scarab-wsfetch image BEFORE rolling the control plane)"
+                    .to_string(),
+            )
         }
         // Success with NO record is fatal config, not weather: a current
         // binary always POSTs its record before exiting 0 (a failed POST is
@@ -445,7 +448,7 @@ mod tests {
     use super::{
         classify_drain, depot_full_evidence, depot_full_mark, drain_failure_verdict,
         evidence_lost_cause, pod_fence, select_drain_anchor, DrainDecision, DrainExecOutcome,
-        DrainVerdict, WS_DRAIN_ESCALATION_MS,
+        DrainVerdict, DEPOT_WARM_FULL_CAUSE, WS_DRAIN_ESCALATION_MS,
     };
     use crate::names::{pod_name, ANNOTATION_WS_DRAIN_DEPOT_FULL, STEP_CONTAINER};
     use crate::pod::build_pod;
@@ -566,8 +569,8 @@ mod tests {
     }
 
     /// (3) Annotation unwritable on every poll, fallback entry older than the
-    /// window → EvidenceLost, and the cause names BOTH failures (the drain's
-    /// own AND the anchor write's). Kills two mutations by name:
+    /// window → EvidenceLost, with the anchor write's error returned for the
+    /// log. Kills two mutations by name:
     /// - drop the fallback entirely → `first_failure_ms` is None on every
     ///   poll and this case stays Transient forever (the step-budget-timeout
     ///   disguise 4cf03d7 forbids);
@@ -575,7 +578,7 @@ mod tests {
     ///   restarts on every poll and never ages past the window, so this case
     ///   ALSO never escalates.
     #[test]
-    fn a_fallback_clock_past_the_window_escalates_naming_both_failures() {
+    fn a_fallback_clock_past_the_window_escalates() {
         let mut map = std::collections::HashMap::new();
         let seeded = 10 * 60 * 1000_i64;
         map.insert("pod-a".to_string(), seeded);
@@ -591,16 +594,21 @@ mod tests {
             DrainVerdict::EvidenceLost,
             "past the window the fallback clock escalates"
         );
-        let cause = evidence_lost_cause("flush: depot unreachable".to_string(), anchor_err);
-        assert!(
-            cause.contains("flush: depot unreachable"),
-            "the drain failure itself is named: {cause}"
-        );
-        assert!(
-            cause.contains("failure anchor could not be recorded on the Pod")
-                && cause.contains("patch denied"),
-            "the anchor-write failure is named too: {cause}"
-        );
+        assert_eq!(anchor_err.as_deref(), Some("patch denied"));
+    }
+
+    /// Kills: a full Depot told as any other failed store, or another failure
+    /// told in the words the chaos checker reads as a lost node.
+    #[test]
+    fn lost_evidence_names_a_full_depot_and_is_no_lost_node() {
+        assert_eq!(evidence_lost_cause(Some(true)), DEPOT_WARM_FULL_CAUSE);
+        for depot_full in [None, Some(false)] {
+            let cause = evidence_lost_cause(depot_full);
+            assert!(cause.contains("Retry the step"), "{cause}");
+            for lost_node in ["workspace snapshot lost", "egress sidecar died"] {
+                assert!(!cause.contains(lost_node), "{cause}");
+            }
+        }
     }
 
     /// The unbounded-growth cap: a fallback insert prunes OTHER entries older
@@ -801,8 +809,8 @@ mod tests {
         ] {
             match classify_drain(None, &exec) {
                 DrainDecision::FatalConfig(cause) => assert!(
-                    cause.contains("skew"),
-                    "the cause must point the operator at the image: {cause}"
+                    cause.contains("skew") && !cause.contains("OCI runtime"),
+                    "the cause must point the operator at the image, in Scarab's words: {cause}"
                 ),
                 other => panic!("{exec:?} must be fatal config, got {other:?}"),
             }

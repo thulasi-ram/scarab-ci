@@ -5,6 +5,9 @@
 //! compile error) carry that body already serialized, by the layer that owns
 //! the type.
 
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -287,5 +290,65 @@ pub fn check_body<T: BodyRules>(bytes: &[u8]) -> Result<(), ApiError> {
     match body.refusal() {
         Some(why) => Err(ApiError::BadRequest(why)),
         None => Ok(()),
+    }
+}
+
+/// How often one failing check is logged: a probe asks every few seconds.
+const UNREADY_LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// One check of a `/readyz`, on the server or the Data Depot. Anyone who can
+/// reach the port reads the answer, and the error can name addresses and
+/// buckets, so it goes to the log only.
+pub(crate) struct ReadinessCheck {
+    /// What the answer says of a failure: the check's name first.
+    failed: &'static str,
+    logged_at: Mutex<Option<Instant>>,
+}
+
+impl ReadinessCheck {
+    pub(crate) const fn new(failed: &'static str) -> Self {
+        Self {
+            failed,
+            logged_at: Mutex::new(None),
+        }
+    }
+
+    /// The 503 of a failure with `error`, which is logged when this check
+    /// logged none in the last minute.
+    pub(crate) fn unready(&self, error: &dyn std::fmt::Display) -> Response {
+        if self.log_due(Instant::now()) {
+            tracing::error!(check = self.failed, %error, "readyz: a check failed");
+        }
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("{}. The error is in the log of this Pod", self.failed),
+        )
+            .into_response()
+    }
+
+    fn log_due(&self, now: Instant) -> bool {
+        let mut last = self.logged_at.lock().unwrap_or_else(|p| p.into_inner());
+        let due = last.is_none_or(|at| now.duration_since(at) >= UNREADY_LOG_EVERY);
+        if due {
+            *last = Some(now);
+        }
+        due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kills: a line per probe while a dependency is down, and one check's
+    /// failure keeping another's out of the log.
+    #[test]
+    fn a_failing_check_is_logged_once_a_minute_on_its_own() {
+        let (db, store) = (ReadinessCheck::new("db"), ReadinessCheck::new("store"));
+        let start = Instant::now();
+        assert!(db.log_due(start));
+        assert!(!db.log_due(start + Duration::from_secs(59)));
+        assert!(store.log_due(start + Duration::from_secs(59)));
+        assert!(db.log_due(start + UNREADY_LOG_EVERY));
     }
 }

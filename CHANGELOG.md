@@ -45,11 +45,11 @@ release.yml uses that version's section as the GitHub Release text. See
   declares is not set, the step's Logs tab shows the reason while Scarab tries again and after it gives up, in place
   of "waiting for output" and "No log output". The step then ends failed, not cancelled. `GET /v1/runs/{id}` has
   the reason in the attempt's new `held_by` and in `failure_detail`. When a launch fails for any other cause, the step
-  says that Scarab could not start it and tries again. The error itself can name addresses and namespaces, so it is
-  in the server's log only, and no longer in a dead-lettered Run's reason either.
-- **Errors of the cluster, the database, storage and the forge stay in the server's log.** An abandoned teardown, a
-  skipped cron slot, the pipeline list, a dispatch, a log that cannot be read and any request that fails on the
-  database used to show the raw error, which can name addresses and buckets. They now say what failed in plain words.
+  says that Scarab could not start it and tries again.
+- **Errors of the cluster, the database, storage and the forge stay in the server's log.** They can name addresses,
+  namespaces and buckets. People who can view a Run or a repository now read what failed and what to do, not the
+  raw error. An operator finds it in the log of the server Pod. `/readyz` names the check that failed, without its
+  error.
 - **Scarab gives up on a refused step sooner, and only on that step.** When the cloud answers 401, 403 or 404, or a
   secret is not set, the step fails once 5 tries failed in a row (about two minutes) instead of 10. The Run's other
   steps, except those that need it, now run on instead of being cancelled, and the Run ends failed, not

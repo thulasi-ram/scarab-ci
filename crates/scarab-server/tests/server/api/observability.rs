@@ -116,6 +116,30 @@ async fn readyz_is_ok_and_every_response_carries_a_request_id() {
     );
 }
 
+/// Anyone who can reach the port reads `/readyz`. Kills: a store's error,
+/// which can name its address and bucket, in the answer.
+#[tokio::test]
+async fn an_unready_answer_names_the_check_and_not_its_error() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    // With no client, every call is a backend error.
+    let store = Arc::new(scarab_storage_s3::S3Storage::new("ghost-bucket"));
+    let app =
+        router(AppState::new(db, Arc::new(FakeClock::new(1_000)), logs).with_artifact_store(store));
+    let resp = app
+        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        text(resp).await,
+        "store: the object store did not answer. The error is in the log of this Pod"
+    );
+}
+
 /// A request's span is current only while the request is polled. With a
 /// `span.enter()` guard held across the handler's await, the span stayed
 /// the thread's current span after the request yielded. A request that then
