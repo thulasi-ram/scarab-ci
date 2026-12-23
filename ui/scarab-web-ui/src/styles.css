@@ -3790,24 +3790,31 @@ a.lgtog { text-decoration: none; }
    button to the first of them. */
 .rh-status-btn { all: unset; flex: none; cursor: pointer; line-height: 0; }
 .rh-status-btn:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: 4px; }
-/* The notices card under the header: the waiting gates, then the Policies
-   line. With neither there is no card. */
+/* The notices card under the header: the waiting gates, then what
+   a Policy blocked. With neither there is no card. */
 .rh-notices {
   margin: 24px 0 20px; border: 1px solid var(--border); border-radius: var(--radius-lg);
   background: var(--emerald-surface); overflow: hidden;
 }
 .rh-notices.reserved { visibility: hidden; }
-.rh-notices .gate-bar + .rh-pol { border-top: 1px solid var(--border-soft); }
-.rh-pol > summary { list-style: none; cursor: pointer; }
-.rh-pol > summary::-webkit-details-marker { display: none; }
-.rh-pol[open] > summary { border-bottom: 1px solid var(--border-soft); }
-.rh-pol-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: 40px; padding: 7px 12px; }
-.rh-pol-row:hover { background: color-mix(in srgb, var(--emerald) 5%, transparent); }
-.rh-pol-row:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
-.rh-pol-lbl { font: var(--t-label); color: var(--soft-white); }
-.rh-pol-sum { font: var(--t-body); color: var(--muted-sage); min-width: 0; }
-.rh-pol-show { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font: var(--t-body); color: var(--sage); }
-.rh-pol[open] .rh-pol-show svg { transform: rotate(180deg); }
+/* What a Policy blocked: the Policy, then what it stopped and why, then the
+   decision, opened on demand. */
+.rh-notices > * + .rh-pol { border-top: 1px solid var(--border-soft); }
+.rh-pol { padding: 10px 12px; }
+.rh-pol p { margin: 0; }
+.rh-pol-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+.rh-pol-row .mono { min-width: 0; overflow-wrap: anywhere; }
+.rh-pol-lbl { font: var(--t-label); color: var(--danger); }
+.rh-pol .rh-pol-why { margin-top: 2px; color: var(--soft-white); overflow-wrap: anywhere; }
+.rh-pol-more { margin-top: 6px; }
+.rh-pol-more > summary {
+  list-style: none; width: max-content; max-width: 100%; display: inline-flex; align-items: center; gap: 4px;
+  cursor: pointer; font: var(--t-body); color: var(--sage);
+}
+.rh-pol-more > summary::-webkit-details-marker { display: none; }
+.rh-pol-more > summary:hover { color: var(--emerald); }
+.rh-pol-more > summary:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; }
+.rh-pol-more[open] > summary svg { transform: rotate(180deg); }
 /* A narrow page: the facts in two columns; the trigger and the Environment,
    which run long, take both. */
 @media (max-width: 900px) {
@@ -3821,8 +3828,6 @@ a.lgtog { text-decoration: none; }
   .rh-actions .rmenu { position: static; }
   .rh-actions .rmenu-pop { left: 0; right: auto; max-width: calc(100vw - 32px); }
   .rh-actions > .btn-danger:first-child { margin-left: -12px; }
-  /* The Policies line: the label and Show on one line, the counts under them. */
-  .rh-pol-sum { order: 1; flex-basis: 100%; }
   .run-tabs-row { flex-wrap: wrap; }
   .rd-attn { margin-left: 0; padding: 6px 0 8px; }
 }
@@ -5206,8 +5211,8 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .repo-disable .repo-unreachable-note { margin: 0; }
 .repo-move { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
 
-/* The Run page's Policies decisions, opened from the notices card. */
-.run-pol-list { padding: 12px 14px; }
+/* The Run page's Policy decisions: under a blocked line, and in their dialog. */
+.run-pol-list { padding: 8px 0 2px; }
 .run-pol-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .run-pol-results li { display: flex; gap: 9px; flex-wrap: wrap; align-items: baseline; }
 .run-pol-outcome { font: var(--t-mono); min-width: 13ch; color: var(--muted-sage); }

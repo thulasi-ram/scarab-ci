@@ -129,6 +129,8 @@ export type RunDecisionView = {
   step: string | null;
   attempt: number | null;
   verdict: "denied" | "allowed";
+  /** A later decision was recorded at the same checkpoint for the same Step. */
+  superseded: boolean;
   results: RunPolicyResult[];
   /** The input the rules saw, as recorded; `null` when none was stored. */
   input: unknown;
@@ -181,11 +183,60 @@ export function runDecisionViews(decisions: readonly DecisionRecordLike[]): RunD
       step: d.step_id ?? null,
       attempt: d.attempt ?? null,
       verdict: decisionVerdict(d),
+      superseded: decisions.some(
+        (o) =>
+          o.at > d.at && o.decision.checkpoint === d.decision.checkpoint && (o.step_id ?? null) === (d.step_id ?? null),
+      ),
       results,
       input: d.decision.input ?? null,
     });
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** A denial that still holds, as the Run page says it: the Policies that
+ *  denied, what they stopped, and their messages. Steps the same Policies
+ *  stopped with the same messages are one block. */
+export type PolicyBlock = {
+  policies: string[];
+  /** Only rules built into Scarab denied: no Policy did. */
+  builtin: boolean;
+  stopped: "steps" | "gates" | "run";
+  steps: string[];
+  messages: string[];
+  decisions: RunDecisionView[];
+};
+
+/** The denials that still hold. One stops holding when a later decision was
+ *  recorded in its place, or when the Step went on since: it waits to launch
+ *  again, runs, or succeeded. */
+export function policyBlocks(
+  views: readonly RunDecisionView[],
+  statusOf: (step: string) => string | undefined,
+): PolicyBlock[] {
+  const blocks = new Map<string, PolicyBlock>();
+  for (const v of views) {
+    if (v.verdict !== "denied" || v.superseded) continue;
+    const gate = v.checkpoint === "gate.resolve";
+    const status = v.step !== null ? statusOf(v.step) : undefined;
+    if (status === "succeeded" || (!gate && (status === "pending" || status === "running"))) continue;
+    const denied = v.results.filter((r) => r.outcome === "denied");
+    const policies = denied.map((r) => r.name);
+    const messages = [...new Set(denied.flatMap((r) => r.messages))];
+    const key = JSON.stringify([v.checkpoint, policies, messages]);
+    const block = blocks.get(key) ?? {
+      policies,
+      builtin: denied.every((r) => r.policyId.startsWith("builtin:")),
+      stopped: v.step === null ? "run" : gate ? "gates" : "steps",
+      steps: [],
+      messages,
+      decisions: [],
+    };
+    if (v.step !== null) block.steps.push(v.step);
+    block.decisions.push(v);
+    blocks.set(key, block);
+  }
+  return [...blocks.values()];
 }
 
 // ── One Policy's decisions, on its page ──────────────────────────────────────

@@ -1,7 +1,7 @@
 // The run header's ⋯ menu: New run with these inputs (the run form for this
 // run's pipeline, filled in with this run's inputs), Keep workspace snapshots
-// (pin or unpin this run's snapshots past the retention window) and Copy run
-// ID, which the CLI and support requests need. Keyboard reachable:
+// (pin or unpin this run's snapshots past the retention window), Policy
+// decisions (every one of the run's, with a count) and Copy run ID, which the CLI and support requests need. Keyboard reachable:
 // Enter or Space opens it on its first enabled item, the arrow keys move
 // between enabled items, Escape closes and returns focus to the button.
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
@@ -13,6 +13,10 @@ export default function RunMoreMenu(props: {
   runId: string;
   /** Opens the run form filled in with this run's inputs. */
   onNewRun: () => void;
+  /** The run's policy decisions; 0 hides the item. */
+  policyDecisions: number;
+  /** Opens the list of them. */
+  onPolicyDecisions: () => void;
   /** The retention promise; null hides the pin item. */
   retention: RetentionInfo | null;
   /** While the pin request runs: the item shows a spinner. Clicking the item
@@ -166,6 +170,21 @@ export default function RunMoreMenu(props: {
                 </Show>
               </button>
             )}
+          </Show>
+          <Show when={props.policyDecisions > 0}>
+            <button
+              type="button"
+              role="menuitem"
+              class="rmenu-item"
+              onClick={() => {
+                close();
+                props.onPolicyDecisions();
+              }}
+            >
+              <Icon icon="shield-check" size={14} class="rmenu-ico" />
+              <span class="rmenu-lbl">Policy decisions ({props.policyDecisions})</span>
+              <small>What each Policy decided, and why.</small>
+            </button>
           </Show>
           <button type="button" role="menuitem" class="rmenu-item" onClick={() => void copyRunId()}>
             <Icon icon={copy() === "copied" ? "check" : "copy"} size={14} class="rmenu-ico" />

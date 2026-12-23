@@ -219,28 +219,36 @@ test("on a phone the run header stacks and keeps the pipeline", async ({ page })
 // A Run a Policy refused a Step of (src/mock/policies.ts).
 const POLICY_RUN_ID = "0190f8a2000071fb8c00b01c7e0a5e11";
 
-test("the Run page lists the Run's policy decisions with the input each rule saw", async ({ page }) => {
+test("a Run a Policy blocked says so, and the ⋯ menu lists every decision", async ({ page }) => {
   await page.goto(`/acme/orders-api/runs/${POLICY_RUN_ID}`);
-  const decisions = page.getByRole("list", { name: "Policy decisions" });
-  // The Policies line in the notices card opens by itself when a decision
-  // denied.
-  await expect(page.locator(".rh-notices .rh-pol-row")).toContainText("3 decisions · 1 denied");
-  await expect(decisions).toBeVisible();
-  await expect(decisions.getByRole("listitem").filter({ hasText: "run.create" })).toContainText(
-    "would deny (audit)",
+  const block = page.locator(".rh-notices .rh-pol");
+  await expect(block).toHaveCount(1);
+  await expect(block.locator(".rh-pol-row")).toHaveText(/Blocked by a Policy\s*no-latest-images/);
+  await expect(block.locator(".rh-pol-why")).toHaveText(
+    "Step deploy was not started: Pin the image by tag or digest, not :latest.",
   );
-  const launch = decisions.locator(":scope > li").filter({ hasText: "deploy · try 1" });
-  await expect(launch).toContainText("denied");
-  await expect(launch).toContainText("no-latest-images");
-  await expect(launch).toContainText("Pin the image by tag or digest, not :latest.");
+  const launch = block.getByRole("listitem").filter({ hasText: "deploy · try 1" }).first();
+  await expect(launch).toBeHidden();
+  await block.getByText("See what the Policy checked").click();
   await launch.getByText("Input the rules saw").click();
   await expect(launch).toContainText("ghcr.io/acme/deployer:latest");
+
+  await page.getByRole("button", { name: "More run actions" }).click();
+  await page.getByRole("menuitem", { name: /^Policy decisions \(3\)/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Policy decisions" });
+  await expect(dialog).toContainText("3 decisions · 1 denied");
+  const decisions = dialog.getByRole("list", { name: "Policy decisions" });
+  await expect(decisions.locator(":scope > li").filter({ hasText: "run.create" })).toContainText("would deny (audit)");
+  await expect(decisions.locator(":scope > li").filter({ hasText: "deploy · try 1" })).toContainText("denied");
 });
 
-test("a Run no Policy applied to shows no Policies line", async ({ page }) => {
+test("a Run no Policy applied to says nothing of Policies", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${RICH_RUN_ID}`);
   await expect(page.getByText("Wire shared postgres into the integration suite")).toBeVisible();
-  await expect(page.getByRole("list", { name: "Policy decisions" })).toHaveCount(0);
+  await expect(page.locator(".rh-pol")).toHaveCount(0);
+  await page.getByRole("button", { name: "More run actions" }).click();
+  await expect(page.getByRole("menuitem", { name: /Copy run ID/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /Policy decisions/ })).toHaveCount(0);
 });
 
 // The MATRIX run in src/mock/rich-runs.ts: a plan over cluster × phase where two cells

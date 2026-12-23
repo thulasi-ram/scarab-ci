@@ -1,28 +1,30 @@
-// The Run page's Policies row, a line in the header's notices card: every
-// recorded decision of the Run that a Policy's `match` selected, oldest first.
-// Closed, it is one line ("Policies  4 decisions · 1 denied", then Show); open,
-// each decision names the checkpoint (and the Step and attempt for a launch),
-// each Policy's outcome with its message, and opens the input the rules saw.
-// It opens by itself when a decision denied. A Run no Policy applied to shows
-// no row.
+// A Run's policy decisions on the Run page: the ones a Policy's `match`
+// selected. The page itself speaks only of a denial that still holds
+// (RunPolicyBlocks, in the header's notices card): "Blocked by a Policy", the
+// Policy, what it stopped and why, and the decision on demand. Every decision,
+// oldest first, is in a dialog the ⋯ menu opens (RunPolicyDecisions): each
+// names the checkpoint (and the Step and attempt for a launch), each Policy's
+// outcome with its message, and opens the input the rules saw.
 //
 // While the Run is live, the list is read again every 10 seconds: each Step
 // launch records a decision.
-import { createEffect, createResource, createSignal, For, onCleanup, Show, type Accessor } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show, type Accessor } from "solid-js";
 import { listRunPolicyDecisions } from "../api/client";
 import {
   RUN_OUTCOME_LABEL,
   runDecisionViews,
   runPolicySummary,
   type DecisionRecordLike,
+  type PolicyBlock,
   type RunDecisionView,
 } from "../policies";
 import { absTime, relTime } from "../fmt";
 import Icon from "./Icon";
+import Modal from "./Modal";
 import Pill from "./Pill";
 
 /** The Run's policy decisions, read again every 10 seconds while it is live.
- *  The notices card reads them to know whether it has a Policies row. */
+ *  The notices card and the ⋯ menu read them. */
 export function useRunPolicyDecisions(runId: Accessor<string>, live: Accessor<boolean>): Accessor<RunDecisionView[]> {
   const [tick, setTick] = createSignal(0);
   createEffect(() => {
@@ -30,40 +32,75 @@ export function useRunPolicyDecisions(runId: Accessor<string>, live: Accessor<bo
     const t = setInterval(() => setTick((n) => n + 1), 10_000);
     onCleanup(() => clearInterval(t));
   });
-  // A Run whose decisions cannot be read shows no row: the rest of the page
+  // A Run whose decisions cannot be read shows none: the rest of the page
   // does not depend on them.
   const [decisions] = createResource(
     () => [runId(), tick()] as const,
     ([id]) => listRunPolicyDecisions(id).catch(() => []),
   );
-  return () =>
-    runDecisionViews(
+  // A recorded decision does not change: one read before keeps its object, so
+  // a poll does not draw its row anew and close the input opened in it.
+  return createMemo<RunDecisionView[]>((before) => {
+    const known = new Map(before.map((v) => [v.id, v]));
+    return runDecisionViews(
       (decisions.latest ?? []).map((d) => ({ ...d, decision: d.decision as unknown as DecisionRecordLike["decision"] })),
-    );
+    ).map((v) => (known.get(v.id)?.superseded === v.superseded ? known.get(v.id)! : v));
+  }, []);
 }
 
-export default function RunPolicies(props: { views: RunDecisionView[] }) {
-  const [open, setOpen] = createSignal(false);
+/** The denials that still hold, one row each. */
+export function RunPolicyBlocks(props: { blocks: PolicyBlock[] }) {
+  return <For each={props.blocks}>{(b) => <BlockRow block={b} />}</For>;
+}
+
+function BlockRow(props: { block: PolicyBlock }) {
+  const b = () => props.block;
+  const many = () => b().steps.length > 1;
   return (
-    <Show when={props.views.length > 0}>
-      <details
-        class="rh-pol"
-        open={props.views.some((v) => v.verdict === "denied")}
-        onToggle={(e) => setOpen(e.currentTarget.open)}
-      >
-        <summary class="rh-pol-row">
-          <span class="rh-pol-lbl">Policies</span>
-          <span class="rh-pol-sum">{runPolicySummary(props.views)}</span>
-          <span class="rh-pol-show">
-            {open() ? "Hide" : "Show"}
-            <Icon icon="chevron-down" size={14} />
-          </span>
+    <div class="rh-pol">
+      <p class="rh-pol-row">
+        <span class="rh-pol-lbl">{b().builtin ? "Blocked by a built-in rule" : "Blocked by a Policy"}</span>
+        <span class="mono">{b().policies.join(", ")}</span>
+      </p>
+      <p class="rh-pol-why">
+        <Show when={b().stopped !== "run"}>
+          {b().stopped === "gates" ? "Gate" : "Step"}
+          {many() ? "s" : ""} <span class="mono">{b().steps.join(", ")}</span> {many() ? "were" : "was"} not{" "}
+          {b().stopped === "gates" ? "released" : "started"}
+          {b().messages.length > 0 ? ": " : "."}
+        </Show>
+        {b().messages.join(" · ")}
+      </p>
+      <details class="rh-pol-more">
+        <summary>
+          See what {b().builtin ? "the rule" : "the Policy"} checked <Icon icon="chevron-down" size={14} />
         </summary>
-        <ul class="tok-list run-pol-list" aria-label="Policy decisions">
-          <For each={props.views}>{(v) => <DecisionRow view={v} />}</For>
+        <ul class="tok-list run-pol-list">
+          <For each={b().decisions}>{(v) => <DecisionRow view={v} />}</For>
         </ul>
       </details>
-    </Show>
+    </div>
+  );
+}
+
+/** Every decision of the Run, in a dialog. */
+export function RunPolicyDecisions(props: { views: RunDecisionView[]; onClose: () => void }) {
+  return (
+    <Modal
+      title="Policy decisions"
+      purpose={runPolicySummary(props.views)}
+      size="wide"
+      onClose={props.onClose}
+      footer={
+        <button type="button" class="btn btn-ghost" onClick={props.onClose}>
+          Close
+        </button>
+      }
+    >
+      <ul class="tok-list" aria-label="Policy decisions">
+        <For each={props.views}>{(v) => <DecisionRow view={v} />}</For>
+      </ul>
+    </Modal>
   );
 }
 

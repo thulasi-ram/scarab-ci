@@ -6,6 +6,7 @@ import {
   isCelPolicy,
   newSettingForm,
   runDecisionViews,
+  policyBlocks,
   runPolicySummary,
   settingBody,
   settingFormErrors,
@@ -196,6 +197,24 @@ describe("runDecisionViews", () => {
 
   it("is empty for a Run with no decisions", () => {
     expect(runDecisionViews([])).toEqual([]);
+  });
+
+  it("blocks while a denial holds: no later decision, and the Step did not go on", () => {
+    const deny = [{ policy_id: "p", name: "no-latest", outcome: { kind: "denied", messages: ["Pin the image."] } }];
+    const records = [
+      record("a", 1, deny, { step_id: "build" }),
+      record("b", 2, deny, { step_id: "deploy" }),
+      record("c", 3, deny, { step_id: "smoke" }),
+      record("d", 4, [{ policy_id: "p", outcome: { kind: "would_deny", messages: ["x"] } }]),
+    ];
+    const status: Record<string, string> = { build: "failed", deploy: "failed", smoke: "succeeded" };
+    const blocks = policyBlocks(runDecisionViews(records), (s) => status[s]);
+    expect(blocks).toMatchObject([
+      { policies: ["no-latest"], builtin: false, stopped: "steps", steps: ["build", "deploy"], messages: ["Pin the image."] },
+    ]);
+    // Launched again after the Policy was changed: it matches nothing now.
+    records.push(record("e", 5, [{ policy_id: "p", outcome: { kind: "not_matched" } }], { step_id: "deploy" }));
+    expect(policyBlocks(runDecisionViews(records), (s) => status[s])[0]!.steps).toEqual(["build"]);
   });
 
   it("summarises denied decisions and audit-mode would-denies", () => {

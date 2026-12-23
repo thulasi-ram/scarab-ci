@@ -118,7 +118,8 @@ import { runTrigger, triggerText } from "../trigger";
 import RunFacts from "../components/RunFacts";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
-import RunPolicies, { useRunPolicyDecisions } from "../components/RunPolicies";
+import { RunPolicyBlocks, RunPolicyDecisions, useRunPolicyDecisions } from "../components/RunPolicies";
+import { policyBlocks, type PolicyBlock } from "../policies";
 import { RunWithheldNotices } from "../components/Withheld";
 import RunGateBar from "../components/RunGateBar";
 import Icon from "../components/Icon";
@@ -901,8 +902,16 @@ export default function RunDetail() {
   // Succeeded. The gate bar (RunGateBar) lists every gate awaiting a decision,
   // each with its own Approve and Reject.
   const pendingGates = () => actionableGates(run()?.steps ?? []);
-  // The Run's policy decisions: the notices card's Policies line.
+  // The Run's policy decisions: a denial that holds shows in the notices card,
+  // all of them in a dialog the ⋯ menu opens.
   const policyViews = useRunPolicyDecisions(id, live);
+  const statusOfStep = (sid: string) => stepList().find((s) => s.id === sid)?.status;
+  const heldBy = (bs: PolicyBlock[]) => bs.map((b) => b.decisions.map((d) => d.id).join()).join(";");
+  const blocks = createMemo(() => policyBlocks(policyViews(), statusOfStep), [], {
+    // A poll that changes nothing keeps the rows, and an open one open.
+    equals: (a, b) => heldBy(a) === heldBy(b),
+  });
+  const [policiesOpen, setPoliciesOpen] = createSignal(false);
   // After an approve or reject: read the run again and keep polling.
   const afterGateDecision = async () => {
     try {
@@ -1199,6 +1208,8 @@ export default function RunDetail() {
                 </Show>
                 <RunMoreMenu
                   runId={id()}
+                  policyDecisions={policyViews().length}
+                  onPolicyDecisions={() => setPoliciesOpen(true)}
                   onNewRun={newRunWithInputs}
                   retention={retention()}
                   pinning={pin.busy(id())}
@@ -1246,11 +1257,11 @@ export default function RunDetail() {
             {/* ── Notices ── */}
             {/* One card under the header: the gates awaiting a decision, one
                 row per gate (a run can suspend on more than one and "approve"
-                has to say WHICH), then the Policies line. With neither, no
+                has to say WHICH), then what a Policy blocked. With neither, no
                 card. While an older version is in view (read-only) the gate
                 rows are hidden but keep their space, so nothing below moves. */}
-            <Show when={pendingGates().length > 0 || policyViews().length > 0}>
-              <div class="rh-notices" classList={{ reserved: timeTraveling() && policyViews().length === 0 }}>
+            <Show when={pendingGates().length > 0 || blocks().length > 0}>
+              <div class="rh-notices" classList={{ reserved: timeTraveling() && blocks().length === 0 }}>
                 <Show when={pendingGates().length > 0}>
                   <RunGateBar
                     runId={id()}
@@ -1261,7 +1272,7 @@ export default function RunDetail() {
                     onDecided={afterGateDecision}
                   />
                 </Show>
-                <RunPolicies views={policyViews()} />
+                <RunPolicyBlocks blocks={blocks()} />
               </div>
             </Show>
             {/* What steps got less of than the pipeline declares: for fork
@@ -1715,6 +1726,9 @@ export default function RunDetail() {
                   onConfirm={() => void runAgain(c.kind, c.step)}
                 />
               )}
+            </Show>
+            <Show when={policiesOpen()}>
+              <RunPolicyDecisions views={policyViews()} onClose={() => setPoliciesOpen(false)} />
             </Show>
             <Show when={confirmingCancel()}>
               <CancelRunConfirm
