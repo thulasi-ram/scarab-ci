@@ -728,6 +728,14 @@ machine, see <a href="/scarab-ci/get-started/local-development/">Local Developme
 <td>Terminal runs’ workspace-CAS reachability TTL in days (default 14); non-terminal runs always reachable.</td>
 </tr>
 <tr>
+<td><code dir="auto">SCARAB_RETENTION_PACK_DAYS</code></td>
+<td>Days the Data Depot keeps the packs that hold a terminal Run’s step outputs (default: the workspace TTL, and at least that).</td>
+</tr>
+<tr>
+<td><code dir="auto">SCARAB_DEPOT_EXPIRY</code></td>
+<td>What happens to those packs after that: <code dir="auto">on</code> (default) deletes the ones no newer record needs, <code dir="auto">report</code> deletes nothing and logs once an hour how many could go, <code dir="auto">off</code> does neither (chart <code dir="auto">retention.depotExpiry</code>). The server refuses to start on any other word; one older than 0.28.1 ignores the setting and deletes. See <a href="/scarab-ci/get-started/deploy-helm/#what-the-data-depot-keeps">What the Data Depot keeps</a>.</td>
+</tr>
+<tr>
 <td><code dir="auto">SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS</code></td>
 <td>Days a webhook delivery, and what it decided for each Pipeline file, is kept (default 30; chart <code dir="auto">retention.webhookDeliveryDays</code>). A redelivery of a kept delivery creates only the Runs it is missing. The server refuses to start under 7: GitHub redelivers up to 3 days back, and a redelivery of a delivery already pruned creates its Runs again.</td>
 </tr>
