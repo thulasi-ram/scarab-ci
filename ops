@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798005111,"nonce":"4a5KGRFYqAtmqvgQ0LcMX/2UMVc=","message":"Closed in the 2026-12-23 cleanup: the per-step OIDC token and its public issuer were removed in 0.18 (ADR 0090). Cloud identities and plugin-aws replaced them. The check against real AWS is tracked in b4f62b0.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798005111,"nonce":"O6StcKi9KIruP7EB2ibSVnREJgU=","status":2}]}
