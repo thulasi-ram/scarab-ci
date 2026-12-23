@@ -987,6 +987,9 @@ role keep working.
 | `scarab.nodeMetadata.allowedOrgs` | `[]` | orgs whose Pods may use it all the same, fork pull requests' included. The server labels their Pods, and a second policy opens every address to that label. No placement profile and no `k8s_overlay` can set the label |
 | `scarab.nodeMetadata.addresses` | AWS, Google Cloud, Azure, Oracle Cloud, ECS, EKS Pod Identity | the addresses to close, as CIDRs |
 
+An IPv6 entry of `addresses` longer than `/112` needs a group of zeros in the address, as the
+defaults have; the render stops on one without.
+
 These are chart values only. An org admin cannot change them in Scarab: the node's role belongs to
 whoever runs the cluster, and other orgs share the node.
 
@@ -1009,6 +1012,21 @@ in that moment the service answers. Require IMDSv2 and set `httpPutResponseHopLi
 that run steps (in the `metadataOptions` of the launch template or the Karpenter `EC2NodeClass`): a
 Pod is one hop further away than the node, so the answer does not reach it. This holds for every Pod
 on those nodes that is not on the host network, other workloads' included.
+
+**On an IPv4 EKS cluster, upgrade from Scarab 0.26.0.** Its policy has an IPv6 `except`. AWS's network
+policy agent (v1.2.7, for one; v1.6.0 has a fix) fails on that in an IPv4 cluster and leaves out
+some of the addresses the policy allows, not always the same ones. Steps then lose DNS or the
+network at random: a clone that says `Could not resolve host`, for example. 0.26.1 has no such
+`except`: for IPv6 its policy lists the ranges around the closed addresses, 136 of them by default.
+On 0.26.0, list the IPv4 addresses alone:
+
+```yaml
+scarab:
+  nodeMetadata:
+    addresses: [169.254.169.254/32, 169.254.170.2/32, 169.254.170.23/32]
+```
+
+Take the list out when you upgrade.
 
 **Your own policies add to it.** Kubernetes adds up the policies that select a Pod:
 

@@ -62,12 +62,13 @@
 #      render nothing (never "<nil>", which the Depot refuses).
 #  13. scarab.nodeMetadata (git-bug dc03e80). By default one NetworkPolicy in
 #      the step namespace selects the Pods of Runs and allows every address
-#      but the listed ones; `block: false` renders none; allowedOrgs adds one
+#      but the listed ones, with no IPv6 `except`; `block: false` renders
+#      none; allowedOrgs adds one
 #      that selects the label the server puts on those orgs' Pods. The
 #      ConfigMap tells the server which. The local executor renders neither.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
-# (needs helm, yq v4).
+# (needs helm, yq v4 and python3).
 set -euo pipefail
 
 chart=${1:-deploy/helm/scarab}
@@ -401,17 +402,49 @@ floor_env() {
 [ -z "$(floor_env --set-string workspace.warmMinFreeInodesPercent=)" ] \
   || fail "warmMinFreeInodesPercent=\"\" renders a value"
 
-# 13. The node metadata service.
+# 13. The node metadata service. An IPv6 `except` fails here: one makes older
+# AWS network policy agents drop allowed addresses at random on an IPv4
+# cluster. In its place the policy lists the IPv6 ranges it opens;
+# ipv6_closed works out what they leave closed and writes that in their place.
+ipv6_closed() {
+  python3 -I -c '
+import ipaddress, json, sys
+
+for line in sys.stdin:
+    head, brace, spec = line.rstrip("\n").partition("{")
+    if not brace:
+        print(head)
+        continue
+    spec = json.loads(brace + spec)
+    for peers in [rule["to"] for rule in spec["egress"] if "to" in rule]:
+        blocks = [p["ipBlock"] for p in peers if ":" in p.get("ipBlock", {}).get("cidr", "")]
+        # That agent tells the families apart by the "::" in the text.
+        for block in blocks:
+            if "except" in block or "::" not in block["cidr"]:
+                sys.exit("an IPv6 block with an except, or without `::`: %s" % block)
+        closed = [ipaddress.ip_network("::/0")]
+        for block in blocks:
+            opened = ipaddress.ip_network(block["cidr"])
+            around = [c for c in closed if opened.subnet_of(c)]
+            if len(around) != 1:
+                sys.exit("%s is listed twice or overlaps another" % opened)
+            closed.remove(around[0])
+            closed += around[0].address_exclude(opened)
+        peers[:] = [p for p in peers if p.get("ipBlock") not in blocks]
+        peers.append({"ipv6Closed": [str(c) for c in ipaddress.collapse_addresses(closed)]})
+    print(head + json.dumps(spec, separators=(",", ":")))
+'
+}
 node_metadata() { # <helm args...>: the policies, then what the server is told
   local out
   out=$(helm template t "$chart" "${base[@]}" "$@")
   yq -N 'select(.kind == "NetworkPolicy" and (.metadata.name | test("node-metadata")))
-    | .metadata.name + " " + .metadata.namespace + " " + (.spec | @json)' <<<"$out"
+    | .metadata.name + " " + .metadata.namespace + " " + (.spec | @json)' <<<"$out" | ipv6_closed
   yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab")
     | (.data.SCARAB_NODE_METADATA // "unset") + " " + (.data.SCARAB_NODE_METADATA_ORGS // "none")' <<<"$out"
 }
 run_pods='"matchExpressions":[{"key":"scarab.io/run","operator":"Exists"}]'
-blocked='t-scarab-node-metadata ci-steps {"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"scarab"},'"$run_pods"'},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["169.254.169.254/32","169.254.170.2/32","169.254.170.23/32"]}},{"ipBlock":{"cidr":"::/0","except":["fd00:ec2::254/128","fd00:ec2::23/128"]}},{"namespaceSelector":{}}]}]}'
+blocked='t-scarab-node-metadata ci-steps {"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"scarab"},'"$run_pods"'},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["169.254.169.254/32","169.254.170.2/32","169.254.170.23/32"]}},{"namespaceSelector":{}},{"ipv6Closed":["fd00:ec2::23/128","fd00:ec2::254/128"]}]}]}'
 allowed='t-scarab-node-metadata-allowed-orgs ci-steps {"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"scarab","scarab.io/node-metadata":"allowed"},'"$run_pods"'},"policyTypes":["Egress"],"egress":[{}]}'
 got=$(node_metadata)
 [ "$got" = "$blocked
@@ -428,8 +461,26 @@ $got"
 got=$(node_metadata --set scarab.executor=local)
 [ "$got" = "unset none" ] || fail "nodeMetadata with the local executor renders
 $got"
+# The IPv6 ranges leave closed what `addresses` lists and nothing else: one
+# of the two defaults (EKS Pod Identity), none, an address of another cloud
+# spelled the long way, a range that holds another entry, every address.
+while read -r addresses want; do
+  got=$(node_metadata --set-json "scarab.nodeMetadata.addresses=$addresses" | grep -o '"ipv6Closed":.*\]}\]}\]}')
+  [ "$got" = "\"ipv6Closed\":$want}]}]}" ] || fail "nodeMetadata.addresses=$addresses renders
+$got"
+done <<'EOF'
+["169.254.169.254/32","fd00:ec2::254/128"] ["fd00:ec2::254/128"]
+["169.254.169.254/32"] []
+["FD20:00CE:0:0:0:0:0:254/128","fd00:ec2::254/128"] ["fd00:ec2::254/128","fd20:ce::254/128"]
+["fd00:ec2::/32","fd00:ec2::23/128"] ["fd00:ec2::/32"]
+["2001:db8:1:2:3:4:5:6/112"] ["2001:db8:1:2:3:4:5:0/112"]
+["::/0"] ["::/0"]
+EOF
 for bad in scarab.nodeMetadata.block=off scarab.nodeMetadata.addresses= \
-  'scarab.nodeMetadata.addresses={169.254.169.254}' scarab.nodeMetadata.allowedOrgs=acme; do
+  'scarab.nodeMetadata.addresses={169.254.169.254}' scarab.nodeMetadata.allowedOrgs=acme \
+  'scarab.nodeMetadata.addresses={fd00::g/128}' 'scarab.nodeMetadata.addresses={1::2::3/128}' \
+  'scarab.nodeMetadata.addresses={fd00::1/129}' 'scarab.nodeMetadata.addresses={1:2:3/128}' \
+  'scarab.nodeMetadata.addresses={2001:db8:1:2:3:4:5:6/128}'; do
   if helm template t "$chart" "${base[@]}" --set-string "$bad" >/dev/null 2>&1; then
     fail "$bad rendered; want a failure"
   fi

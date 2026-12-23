@@ -18,8 +18,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-23
+
 ### Bug Fixes
 
+- **Steps no longer lose DNS at random on an IPv4 EKS cluster** (new in 0.26.0). The NetworkPolicy
+  that closes the node metadata service had an IPv6 `except`. AWS's network policy agent (v1.2.7,
+  for one; v1.6.0 has a fix) skips an IPv6 rule on an IPv4 cluster but not its `except`, stops
+  partway, and leaves out some of the addresses the policy allows. A step then fails with
+  `Could not resolve host`, for example. The policy now has no IPv6 `except` on any cluster: it
+  lists the IPv6 ranges around the closed addresses, 136 of them by default. It closes what it
+  closed before and nothing more.
+  - To stay on 0.26.0 for now, list the IPv4 addresses alone, which leaves the IPv6 ones open:
+    `scarab.nodeMetadata.addresses: [169.254.169.254/32, 169.254.170.2/32, 169.254.170.23/32]`.
+    With EKS Pod Identity, leave out `169.254.170.23/32` too. Take the list out when you upgrade.
+  - An IPv6 entry of `scarab.nodeMetadata.addresses` that is not a CIDR now stops the render. So
+    does one longer than `/112` whose address has no group of zeros: list the `/112` that holds it.
 - The server's startup check of BuildKit's process sandbox works with the chart's admission policy
   on, which is the default. The policy refused the Pod the check asks about, so the check logged
   that it could not tell. Builds were not affected.
@@ -5617,7 +5631,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.1...HEAD
+[0.26.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.23.3...v0.24.0
