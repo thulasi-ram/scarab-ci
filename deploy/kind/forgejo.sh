@@ -245,8 +245,11 @@ team_member="tess"
 collaborator="colin"
 echo "==> seeding $team_org/$team_repo (owner + team member + collaborator)"
 for u in "$team_member" "$collaborator"; do
+  # A user that exists gets the password anyway, as the admin does above.
   fj admin user create --username "$u" --password "$password" \
-    --email "$u@verify.invalid" --must-change-password=false >/dev/null 2>&1 || true
+    --email "$u@verify.invalid" --must-change-password=false >/dev/null 2>&1 ||
+    fj admin user change-password --username "$u" --password "$password" \
+      --must-change-password=false >/dev/null
 done
 api -o /dev/null -X POST -d "{\"username\":\"$team_org\"}" "$base/api/v1/orgs"
 api -o /dev/null -X POST -d "{\"name\":\"$team_repo\",\"auto_init\":false,\"private\":true}" \

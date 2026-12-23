@@ -1,0 +1,51 @@
+{
+  "recorded_from": "Forgejo 16.0.1+gitea-1.22.0, deploy/kind/record-agit.sh, 2026-12-23",
+  "id": 1,
+  "number": 1,
+  "title": "agit: a change from a reader",
+  "body": "",
+  "state": "open",
+  "draft": false,
+  "merged": false,
+  "merge_base": "fd9f120af4baf88ee3d43707e10287283cba40ae",
+  "flow": 1,
+  "user": {
+    "id": 3,
+    "login": "colin",
+    "username": "colin"
+  },
+  "base": {
+    "label": "main",
+    "ref": "main",
+    "sha": "fd9f120af4baf88ee3d43707e10287283cba40ae",
+    "repo_id": 59,
+    "repo": {
+      "id": 59,
+      "name": "team-repo",
+      "full_name": "verify-org/team-repo",
+      "private": true,
+      "owner": {
+        "id": 4,
+        "login": "verify-org",
+        "username": "verify-org"
+      }
+    }
+  },
+  "head": {
+    "label": "colin/topic-1798020494825",
+    "ref": "refs/pull/1/head",
+    "sha": "19a9b5cace03a23b9f5e42cbd137be65437cf9db",
+    "repo_id": 59,
+    "repo": {
+      "id": 59,
+      "name": "team-repo",
+      "full_name": "verify-org/team-repo",
+      "private": true,
+      "owner": {
+        "id": 4,
+        "login": "verify-org",
+        "username": "verify-org"
+      }
+    }
+  }
+}
