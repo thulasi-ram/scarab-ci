@@ -67,10 +67,12 @@
 //! that planned just before the deletion still fails loudly at its inputs, and
 //! the next one widens (the ADR-0061 widened-rerun contract).
 
+use std::collections::HashSet;
+
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool};
 
-use crate::base::config::DepotExpiry;
+use crate::base::config::{Config, DepotExpiry};
 use crate::depot::workspaced::{is_deadlock, PACK_RECLAIM_ADVISORY_LOCK};
 
 /// Victim fences processed per arm per pass — bounds one pass's work; the
@@ -142,6 +144,24 @@ fn days_secs(days: u32) -> i64 {
 }
 
 impl RetentionRegistry {
+    /// The operator's profiles (`SCARAB_RETENTION_CONFIG_FILE`) over the flat
+    /// days of `config`. A bad path, parse or validation is an error, and with
+    /// it a boot failure (ADR-0048), as for the placement config.
+    pub fn from_config(config: &Config) -> Result<Self, String> {
+        let flat = ExpiryTtls {
+            pack_ttl_secs: days_secs(config.retention_pack_days),
+            workspace_ttl_secs: days_secs(config.retention_workspace_days),
+        };
+        let Some(path) = &config.retention_config_file else {
+            return Ok(Self::flat(flat));
+        };
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read SCARAB_RETENTION_CONFIG_FILE {path}: {e}"))?;
+        let file: RetentionConfigFile = scarab_yaml::from_str(&raw)
+            .map_err(|e| format!("invalid retention config {path}: {e}"))?;
+        Self::new(file.profiles, flat).map_err(|e| format!("invalid retention config {path}: {e}"))
+    }
+
     /// No profiles configured: every run ages under the flat env TTLs.
     pub fn flat(flat: ExpiryTtls) -> Self {
         Self {
@@ -778,6 +798,29 @@ pub(crate) fn nomination_sql(profiles: usize) -> String {
          ORDER BY r.posted_at \
          LIMIT $1"
     )
+}
+
+/// Those of the recorded `fences` that a pass in mode `on` would delete now.
+/// Locks nothing.
+pub(crate) async fn ready_among(
+    db: &PgPool,
+    registry: &RetentionRegistry,
+    fences: &[String],
+) -> Result<HashSet<String>, sqlx::Error> {
+    let window = Window::read(db, registry).await?;
+    let mut binds = window.binds(None)?;
+    binds.add(fences).map_err(sqlx::Error::Encode)?;
+    let sql = format!(
+        "SELECT r.fence_key {} AND {OFF_FLOOR_SQL} AND {} AND r.fence_key = ANY(${}) LIMIT $1",
+        past_ttl_sql(window.profiles()),
+        no_live_borrower_sql("r.fence_key"),
+        6 + 2 * window.profiles(),
+    );
+    let ready: Vec<(String,)> = sqlx::query_as_with(&sql, binds)
+        .persistent(false)
+        .fetch_all(db)
+        .await?;
+    Ok(ready.into_iter().map(|(fence,)| fence).collect())
 }
 
 /// Whether the recorded fence `r` is free of the pre-epoch floor.
