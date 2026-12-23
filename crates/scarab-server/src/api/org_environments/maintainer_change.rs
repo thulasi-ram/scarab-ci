@@ -7,7 +7,7 @@
 //! security log.
 
 use scarab_identity::security_event_kind as kind;
-use scarab_identity::{Action, SecurityEvent};
+use scarab_identity::{names_a_group, Action, SecurityEvent};
 use scarab_project::{
     EnvironmentMaintainerStore, EnvironmentProtectionRules, Loosening, OrgEnvironment,
     ReplaceWaitingRuns, WritePrecondition,
@@ -118,6 +118,7 @@ impl MaintainerChange<'_> {
             guard.exempt("nothing changes");
             return Ok(current.clone());
         }
+        self.added_groups_were_read()?;
         let changes = self.changes();
         guard.require_for_this_change(changes.clone()).await?;
         let now = st.clock.now().await.0;
@@ -155,6 +156,20 @@ impl MaintainerChange<'_> {
             )
             .await?
             .ok_or(ApiError::Forbidden)
+    }
+
+    /// The prompt says whether they are in a group they add, so each must
+    /// have been read. The handler found every one of them in the org
+    /// already: one that is missing here is a read that failed.
+    fn added_groups_were_read(&self) -> Result<(), ApiError> {
+        let before = &self.current.protection.approvers;
+        let mut added = self.rules.approvers.iter().filter(|a| !before.contains(a));
+        if added.any(|a| names_a_group(a) && !self.people.knows_group(a)) {
+            return Err(ApiError::Unavailable(
+                "could not read a group you add as an approver; try again".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// What the maintainer confirms: each way the change loosens, each

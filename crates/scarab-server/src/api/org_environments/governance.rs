@@ -535,7 +535,8 @@ pub(crate) async fn get_environment_protection(
         (status = 403, description = "neither an org admin nor a maintainer of the Environment, or `step_up_required`"),
         (status = 404, description = "no such Environment, or not configured"),
         (status = 412, description = "`If-Match` did not hold: the Environment changed since it was read; reload"),
-        (status = 428, description = "a maintainer sent no `If-Match` with the `ETag` they read")
+        (status = 428, description = "a maintainer sent no `If-Match` with the `ETag` they read"),
+        (status = 503, description = "a group a maintainer adds could not be read; try again")
     )
 )]
 pub(crate) async fn put_environment_protection(

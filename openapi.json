@@ -4492,6 +4492,9 @@
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          },
+          "503": {
+            "description": "a group a maintainer adds could not be read; try again"
           }
         },
         "security": [

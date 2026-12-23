@@ -14118,6 +14118,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description a group a maintainer adds could not be read; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     list_forge_groups: {
