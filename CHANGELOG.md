@@ -20,8 +20,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
-- **To roll back to 0.28**, scale the servers to zero, back up the database and run `rollback/0164_revert.sql`.
-  It deletes the list of Environment maintainers. The rules they wrote stay.
+- **To roll back to 0.28**, scale the servers to zero, back up the database and run `rollback/0165_revert.sql`,
+  then `rollback/0164_revert.sql`. The second deletes the list of Environment maintainers. The rules they wrote
+  stay. If you ran `depot borrows`, 0.28 expires the same outputs as this version.
 - **Servers of 0.28 do not know maintainers.** If someone lost their role or left the org while old and new servers
   ran together, or if an old server took an Environment over for the Helm chart or gave it back, check
   **Maintainers** on the Environment's page: grants that should have ended there can still count.
@@ -39,6 +40,18 @@ release.yml uses that version's section as the GitHub Release text. See
   read, and can be limited, slowed down and continued. The chart runs it as a Job with its own memory limit:
   `depotVerify.enabled`, off by default.
   See [Before you set `on`](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#before-you-set-on).
+- **Get back the disk space that versions before 0.28.1 filled.** They stored for nearly every step output that
+  it needs each earlier one, in the database table `depot_fence_borrows`. `scarab-server depot borrows` removes
+  the rows that only repeat others and gives the space back to the disk; what expires stays the same.
+  `--mode report` changes nothing and prints the sizes now and after. `--mode on` checks its result before it
+  uses it, locks the table for a moment, and refuses when an older Scarab may be connected or the disk is too
+  full. The chart runs it as a Job: `depotBorrows.mode`, off by default. It handles up to 20,000 outputs.
+  See [Space from before 0.28.1](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#space-from-before-0281).
+
+### Enhancement
+
+- **Scarab's Postgres sessions say which version opened them.** `application_name` is `scarab-server/<version>`,
+  followed by your own `PGAPPNAME` if you set one.
 
 ## [0.28.1] - 2026-12-24
 

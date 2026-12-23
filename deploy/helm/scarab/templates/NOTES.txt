@@ -119,6 +119,15 @@ Set depotVerify.enabled to false when it is done: a new server version reads
 the whole bucket again.
 {{- end }}
 
+{{- with include "scarab.depotBorrowsMode" . }}
+
+`depot borrows` runs with mode {{ . }} (depotBorrows.mode). Its result:
+
+  kubectl -n {{ $.Release.Namespace }} logs -l app.kubernetes.io/name={{ include "scarab.name" $ | trunc 50 | trimSuffix "-" }}-depot-borrows --tail=-1 -f
+
+Set depotBorrows.mode to off when it is done.
+{{- end }}
+
 Check health:
 
   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "scarab.fullname" . }}

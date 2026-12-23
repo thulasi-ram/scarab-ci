@@ -95,6 +95,10 @@
 #      changed); an unrelated value and an upgrade keep the name, so a check
 #      that runs goes on. The server's Pod template does not change, so it does
 #      not restart.
+#  17. depotBorrows, the Job that makes the Depot's table of borrows small
+#      again. Off by default, and with null. `report` and `on`, quoted or not,
+#      reach the command; `on` without the free disk space and any other word
+#      fail the render. The server's Pod template does not change.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
@@ -736,4 +740,32 @@ out=$(helm template t "$chart" "${verify[@]}" --is-upgrade --set depotVerify.ena
 out=$(helm template t "$chart" "${verify[@]}" --set depotVerify.enabled=true --set fullnameOverride="$(printf 'n%.0s' {1..60})")
 [ "$(name "$out" | tr -d '\n' | wc -c)" -le 63 ] || fail "the Job's name is too long: $(name "$out")"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade and the check of the Data Depot render as expected"
+# 17. The Job that makes the Depot's table of borrows small again.
+for off_as in '"off"' false null '""'; do
+  out=$(helm template t "$chart" "${verify[@]}" --set-json "depotBorrows.mode=$off_as")
+  [ -z "$(job "$out")" ] || fail "a Job renders with depotBorrows.mode=$off_as"
+done
+[ -z "$(job "$(helm template t "$chart" "${verify[@]}" --set-json depotBorrows=null)")" ] || fail "a Job renders with depotBorrows null"
+out=$(helm template t "$chart" "${verify[@]}" --set depotBorrows.mode=report)
+[ "$(server_pod "$off")" = "$(server_pod "$out")" ] || fail "depotBorrows.mode changes the server's Pod template"
+got=$(yq -N '[.spec.backoffLimit, .spec.template.metadata.labels["app.kubernetes.io/name"], .spec.template.spec.containers[0].resources.limits.memory,
+  (.spec.template.spec.containers[0].args | join(" "))] | join("|")' <<<"$(job "$out")")
+want="0|scarab-depot-borrows|512Mi|--flag depot borrows --mode=report --max-wal-mb=512"
+[ "$got" = "$want" ] || fail "depotBorrows.mode=report renders as
+$got
+want
+$want"
+for on_as in '"on"' true; do
+  out=$(helm template t "$chart" "${verify[@]}" --set-json "depotBorrows.mode=$on_as" --set depotBorrows.freeDiskMb=3000 --set depotBorrows.serversChecked=true)
+  got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
+  [ "$got" = "--flag depot borrows --mode=on --max-wal-mb=512 --free-disk-mb=3000 --servers-checked" ] || fail "depotBorrows.mode=$on_as renders as: $got"
+done
+if out=$(helm template t "$chart" "${verify[@]}" --set-json 'depotBorrows.mode="on"' 2>&1); then
+  fail "depotBorrows.mode=on renders without freeDiskMb"
+fi
+grep -q 'depotBorrows.freeDiskMb' <<<"$out" || fail "depotBorrows.mode=on without freeDiskMb fails with: $out"
+if helm template t "$chart" "${verify[@]}" --set depotBorrows.mode=yes-please >/dev/null 2>&1; then
+  fail "an unknown depotBorrows.mode renders"
+fi
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot and its table of borrows render as expected"
