@@ -461,6 +461,7 @@ function Review(props: { org: string }) {
                         onValue={(v) => choose(e.name ?? "", v)}
                         identities={identities()?.list}
                         failure={identities()?.failure}
+                        library={f()}
                       />
                       <Show when={needsTick(f().permissions, e, review(), upgrade())}>
                         <Checkbox

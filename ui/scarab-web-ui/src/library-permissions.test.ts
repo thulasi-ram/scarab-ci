@@ -5,9 +5,11 @@ import {
   installGives,
   openReview,
   plainRows,
-  whoElse,
+  identityUse,
   type Review,
 } from "./library-permissions";
+
+const FILE = "github.com/acme/libs//image.yaml";
 
 const entry = (key: string, o: Partial<LibraryPermission> = {}): LibraryPermission => {
   const [kind, name] = key.split(":");
@@ -170,7 +172,23 @@ describe("the rows", () => {
       { name: "deploy", where: "Environment production" },
       { name: "ecr-push", where: "Projects api, web" },
     ]);
-    expect(whoElse("ecr-push", all)).toBe("Any Pipeline in Projects api, web");
-    expect(whoElse("nope", all)).toBeNull();
+    const library = { source: `${FILE}@${"1".repeat(40)}`, repository_id: 100 };
+    expect(identityUse("ecr-push", all, library)).toEqual({ others: "Any Pipeline in Projects api, web" });
+    expect(identityUse("nope", all, library)).toBe("undefined");
+  });
+
+  // Kills: a limit matched by the file alone, which says a library in another
+  // repository of the same name can have the identity.
+  it("says when an identity is limited to this library, or to another", () => {
+    const limited = (repository_id: number, project?: string) =>
+      ({ name: "ecr-push", project, only_library: { source: FILE, repository_id } }) as CloudIdentity;
+    const library = { source: `${FILE}@${"1".repeat(40)}`, repository_id: 100 };
+    const use = (...all: CloudIdentity[]) => identityUse("ecr-push", all, library);
+    expect(use(limited(100))).toBe("only");
+    expect(use(limited(200))).toBe("other");
+    expect(use(limited(100), limited(200, "web"))).toBe("some_other");
+    expect(use(limited(100), { name: "ecr-push", project: "web" } as CloudIdentity)).toEqual({
+      others: "Any Pipeline in Project web",
+    });
   });
 });

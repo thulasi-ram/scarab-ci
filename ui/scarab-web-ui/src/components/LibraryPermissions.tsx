@@ -7,15 +7,15 @@ import { A } from "@solidjs/router";
 import type { CloudIdentity, LibraryPermission, LibraryPermissions } from "../api/client";
 import { nameError } from "../cloud-identities";
 import {
-  IDENTITY_POLICY_DOCS,
   LIBRARIES_DOCS,
   identityNames,
   identityRows,
   kindLabel,
   noIdentityNote,
   plainRows,
-  whoElse,
+  identityUse,
 } from "../library-permissions";
+import type { FromRepository } from "../libraries";
 import { orgHref } from "../settings-nav";
 import Chips from "./Chips";
 import { Field, Input, Select } from "./Field";
@@ -248,22 +248,27 @@ export function IdentityPicker(props: {
   identities: readonly CloudIdentity[] | undefined;
   /** Why they could not be read. */
   failure?: string;
+  /** The library that asks. */
+  library: FromRepository;
 }) {
   const names = createMemo(() => identityNames(props.identities ?? []));
   const unknown = () => props.value !== "" && !names().some((n) => n.name === props.value);
   const note = () => {
     if (props.value === "") return noIdentityNote(props.entry);
-    const others = whoElse(props.value, props.identities ?? []);
-    if (others === null) {
+    const use = identityUse(props.value, props.identities ?? [], props.library);
+    const name = <span class="mono">{props.value}</span>;
+    if (use === "undefined") {
       return props.identities && !props.failure ? "No identity of this name is defined in the org yet." : undefined;
+    }
+    if (use === "only") return <>Only steps of this library can use {name}.</>;
+    if (use === "other") return <>{name} is limited to another library, so this library's steps do not get it.</>;
+    if (use === "some_other") {
+      return <>{name} is limited to another library in some scopes, where this library's steps do not get it.</>;
     }
     return (
       <>
-        {others} can use <span class="mono">{props.value}</span> too. Limit it with{" "}
-        <a href={IDENTITY_POLICY_DOCS} target="_blank" rel="noreferrer">
-          a policy
-        </a>
-        .
+        {use.others} can use {name} too. Limit it to this library under{" "}
+        <A href={orgHref(props.org, "cloud-identities")}>Cloud identities</A>.
       </>
     );
   };

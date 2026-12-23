@@ -1,7 +1,8 @@
 // The New cloud identity dialog, and the same dialog editing one. A new
 // identity takes its level from the page (the Org, or the repository's
 // Project) and the Environment picked here. An edit changes only what the
-// identity serves: the token's audience, or the plugin and its settings.
+// identity serves (the token's audience, or the plugin and its settings) and
+// the library it is limited to.
 // Scope, name and form are fixed, because the cloud's trust rule pins the id.
 // A certificate identity's settings are sent only once the picked plugin's
 // settings have loaded, so an edit never replaces them with none.
@@ -10,6 +11,7 @@ import { A } from "@solidjs/router";
 import {
   createCloudIdentity,
   listCloudIdentityPlugins,
+  listLibraries,
   updateCloudIdentity,
   type CloudIdentity,
   type CloudIdentityForm,
@@ -20,6 +22,8 @@ import {
   filledSettings,
   heldSettings,
   identityScopeLabel,
+  limitChoices,
+  limitKey,
   nameError,
   pickablePlugins,
   pickedPlugin,
@@ -97,6 +101,23 @@ export default function CloudIdentityDialog(props: {
     const p = picked();
     return p.known ? p.warning : p.why;
   };
+  // Who may have it: any Step, or one installed library's. What the identity
+  // holds now stays picked while the libraries load, and when they cannot be
+  // read.
+  const [libraries] = createResource(
+    () => props.org,
+    async (org) => {
+      try {
+        return { list: (await listLibraries(org))?.installations ?? [] };
+      } catch (e) {
+        return { list: [], failure: e instanceof Error ? e.message : "the request failed" };
+      }
+    },
+  );
+  const [limited, setLimited] = createSignal(limitKey(props.identity?.only_library));
+  const choices = () => limitChoices(libraries()?.list ?? [], props.identity?.only_library);
+  const limit = () => choices().find((c) => c.key === limited())?.limit ?? null;
+
   const errorOf = (key: string) => {
     const rule = rules().find((r) => r.name === key);
     return rule ? settingError(rule, (settings()[key] ?? "").trim()) : null;
@@ -110,15 +131,17 @@ export default function CloudIdentityDialog(props: {
     return { form: "certificate", plugin: plugin(), settings: filledSettings(rules(), settings()) };
   };
   const ready = () =>
-    service() !== null && (editing() || (name().trim() !== "" && nameError(name().trim()) === null));
+    service() !== null &&
+    (limited() === "" || limit() !== null) &&
+    (editing() || (name().trim() !== "" && nameError(name().trim()) === null));
 
   const save = useAction(async () => {
     const s = service();
     if (!s) return;
     if (props.identity) {
-      await updateCloudIdentity(props.org, props.identity.id, s);
+      await updateCloudIdentity(props.org, props.identity.id, s, limit());
     } else {
-      await createCloudIdentity(props.org, createScope(props.project, environment()), name().trim(), s);
+      await createCloudIdentity(props.org, createScope(props.project, environment()), name().trim(), s, limit());
     }
     props.onSaved();
     props.onClose();
@@ -340,6 +363,27 @@ export default function CloudIdentityDialog(props: {
           </Show>
         </ModalSection>
       </Show>
+
+      <ModalSection n={4} title="Given to">
+        <Field
+          label="Steps"
+          help="A library's steps are known by its file and its repository's id. A step that runs scripts or builds a Dockerfile from the repository runs its author's code with the identity."
+        >
+          <Select value={limited()} onValue={setLimited}>
+            <option value="">Any step that asks for it</option>
+            <For each={choices()}>
+              {(c) => (
+                <option value={c.key} disabled={c.limit === null}>
+                  Only steps of {c.label}
+                </option>
+              )}
+            </For>
+          </Select>
+        </Field>
+        <Show when={libraries()?.failure}>
+          {(why) => <p class="f-help">Could not load the org's libraries ({why()}).</p>}
+        </Show>
+      </ModalSection>
     </Modal>
   );
 }

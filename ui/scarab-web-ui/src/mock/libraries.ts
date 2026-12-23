@@ -86,7 +86,7 @@ const YANK_REASON =
 const commitOf = (source: string) => source.slice(source.lastIndexOf("@") + 1);
 
 /** The forge's ids of the repositories the fixtures come from. */
-const SCARAB_LIBS = 71_902_455;
+export const SCARAB_LIBS = 71_902_455;
 const SCARAB_SOURCE = 88_140_237;
 
 /** An installation fetched at `requested_ref` (a branch or tag), or pinned

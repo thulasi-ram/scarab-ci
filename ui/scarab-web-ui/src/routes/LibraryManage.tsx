@@ -660,6 +660,7 @@ function ChooseIdentityDialog(props: {
         onValue={setName}
         identities={identities()?.list}
         failure={identities()?.failure}
+        library={props.library}
       />
       <div class="dlg-text">
         <p>

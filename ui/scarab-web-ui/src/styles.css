@@ -4190,6 +4190,8 @@ a.lgtog { text-decoration: none; }
 .tok-table tr.tok-dead { opacity: 0.6; }
 .tok-table-scroll { overflow-x: auto; }
 /* Cloud identities: a long audience (a GCP provider path) is cut, whole in its title. */
+/* The library an identity is limited to: whole, broken where it must. */
+.ci-library { overflow-wrap: anywhere; }
 .ci-serves { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* ---- the Environment page's form footer ---- */
