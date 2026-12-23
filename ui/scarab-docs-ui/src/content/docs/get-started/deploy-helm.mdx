@@ -790,7 +790,7 @@ credential.
 
 This is the default, `scarab.build.processSandbox: "on"`, and it needs user namespaces for Pods
 on the nodes that run build steps (see [What the cluster needs](#what-the-cluster-needs)). Build
-steps' Pods are made for the sandbox. Scarab's build library from commit 610919b fails rather than
+steps' Pods are made for the sandbox. Scarab's build library from commit cf12cc9 fails rather than
 build without it in such a Pod, and confirms that BuildKit ran with it; a build step whose library
 does not confirm it is named on its Run (see [How the build library uses it](#how-the-build-library-uses-it)).
 On a cluster that cannot run the sandbox, every build step fails with a message that names the
@@ -817,19 +817,19 @@ trusted that library's source with it by a grant of its own, and a library that 
 one step keeps working. Someone who can edit the Dockerfile may be able to read it there. Keep it on a step
 without `security.sandbox`, as Scarab's library does for the push.
 
-An org's build library (github.com/scarab-ci/image) from before commit dd717b8 does not read
+An org's build library (github.com/scarab-ci/image) from before commit de22864 does not read
 `SCARAB_BUILDKIT_PROCESS_SANDBOX` (see [How the build library uses it](#how-the-build-library-uses-it)):
 it keeps the `--oci-worker-no-process-sandbox` flag in the sandbox's Pod, so a `RUN` still sees
 buildkitd, and it has only Scarab's own check against a Pod in the node's user namespace. A
-library from dd717b8 up to 610919b drops the flag, but builds without the sandbox when it finds
-part of `/proc` masked, and confirms nothing. Move each org's installed build library to 610919b
+library from de22864 up to cf12cc9 drops the flag, but builds without the sandbox when it finds
+part of `/proc` masked, and confirms nothing. Move each org's installed build library to cf12cc9
 or later. The user id limit applies to it all the
 same.
 
 #### What we measured
 
 On EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7, amd64 and arm64), on 2026-12-03,
-the build library at dd717b8 built with the sandbox on: a `RUN` that lists `/proc` sees only its
+the build library at de22864 built with the sandbox on: a `RUN` that lists `/proc` sees only its
 own processes, a distroless `static-debian12:nonroot` base image unpacked, a `COPY --chown` to
 65532 and 65534 worked, and a multi-arch build of a real image succeeded. With the image's own
 `/etc/subuid` (`user:100000:65536`), newuidmap fails with "write to uid_map failed: Operation not
