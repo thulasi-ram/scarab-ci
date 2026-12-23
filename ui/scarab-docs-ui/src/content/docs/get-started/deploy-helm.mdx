@@ -696,6 +696,104 @@ In `report` mode the first two numbers are also the metrics `scarab_depot_expiry
 `scarab_depot_expiry_ready_records`. `scarab_depot_expiry_mode` names the mode in its `mode` label.
 
 `report` counts rows. It does not read the packs, so it does not say whether their content is good.
+[`depot verify`](#before-you-set-on) does.
+
+#### Before you set `on`
+
+Several steps can share one stored copy of a file. If a copy is damaged and another one is good, nobody
+notices, until `on` deletes the good one. `scarab-server depot verify` finds that before it happens. It
+reads the stored outputs back, compares their hashes, and says whether everything a living record needs
+has a good copy that stays. It writes nothing to the database or the bucket.
+
+Run it when every server and Depot replica runs 0.28.2 or later, while `retention.depotExpiry` is
+`report` or `off`. The chart runs it as a Job. Ask first how much there is to read:
+
+```sh
+helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
+  --set depotVerify.enabled=true --set depotVerify.limit=0
+kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-verify --tail=-1 -f
+```
+
+```
+The Depot has 4800 records and 9600 packs with 12.0 GB.
+Without --limit this check looks at 4800 records and reads about 12.0 GB: 4 min at 50 MB/s.
+```
+
+Then run all of it with `--set depotVerify.limit=""`. The servers do not restart for it, and an upgrade
+that changes neither these values nor the server's version leaves a running check alone.
+
+Set `depotVerify.enabled=false` in the next upgrade after it is done; that deletes the Job and its log. If
+you leave it on, the next version of the server reads the whole bucket again. To repeat a check with the
+same values, turn it off and on.
+
+The Job fails unless the check ends with 0, and it can take hours. Do not run this upgrade with
+`--wait-for-jobs`, or with `--atomic` or `--rollback-on-failure` together with it: Helm would wait, then
+report a failed upgrade or roll it back. Argo CD shows the application as progressing while the Job
+runs, and as degraded when the check ends with 1, 2 or 3. `limit: 0` ends with 3.
+
+| Value | What it does |
+|---|---|
+| `depotVerify.maxMbps` | reads at most so many MB a second (default 50) |
+| `depotVerify.limit` | looks at so many records only: the first ones in the order of an internal key, so the same ones each time. `0` only says how much there is to read |
+| `depotVerify.after` | goes on after a record. The progress lines and the last lines name the key, which never lies past a record that could not be checked |
+| `depotVerify.resources` | the Pod's own resources; the memory limit is 1Gi by default |
+
+**Its Pod.** It has the server's image, configuration, credentials and ServiceAccount, and a memory limit
+of its own: when it runs out of memory, no server is killed. It is not retried. It has the label
+`app.kubernetes.io/name: scarab-depot-verify`, which a NetworkPolicy in front of the database must admit.
+
+**Its memory.** Files are read in pieces of 4 MB, two packs at a time. What grows is about 200 bytes for
+each pack it has read and 70 bytes for each directory of the output in hand. A directory's own list is held
+whole; one with 100,000 files takes some tens of MB. If the Pod was `OOMKilled`, raise the limit and go on
+with the last `--after` key in its log.
+
+The exit code says what came out. A Job shows only that it failed, so read the code from the Pod:
+
+```sh
+kubectl get pods -n scarab -l app.kubernetes.io/name=scarab-depot-verify \
+  -o jsonpath='{.items[*].status.containerStatuses[0].state.terminated.exitCode}'
+```
+
+| Exit code | What it means | What to do |
+|---|---|---|
+| 0 | it read everything, and every file and directory a record needs has a good copy that stays | set `on` now; if there are `BAD PACK` lines, look at the bucket first |
+| 1 | damage: one line for each file or directory, with its Run, Step, Attempt and pack | see below |
+| 2 | something could not be checked: the database or the bucket did not answer, a record could not be read, or the configuration is not valid | the log names it. Fix it, then check again |
+| 3 | nothing bad in what it read, but `limit` or `after` left records out | check the rest, see below |
+
+- **`LOST`**: there is no good copy. A Rerun that needs it fails, with `report` as with `on`. To keep that
+  output, rerun the step that made it.
+- **`AT RISK`**: there is a good copy, but only where nothing keeps it for this record: in another step's
+  pack, or as an object from before there were packs (`blobs/…`, `trees/…`). Those are deleted when no Run
+  needs them, whatever `retention.depotExpiry` says. Stay on `report`
+  until you have rerun the step, or have decided that you do not need the output.
+- **`BAD COPY`**: the copy this step stored itself is bad, and another good one stays. This alone is no
+  damage. A bad copy that the step only shares has no line of its own; its pack has a `BAD PACK` line.
+- **`BAD PACK`**: a pack is missing or has bad content. A line above says so if a record needs what is bad.
+  If none does, this is no damage yet, but a new step can still share a file from that pack. And the Depot
+  stops looking for a good copy of a file after 64 bad ones.
+- **`NOT CHECKED`**: this record could not be checked; the others were. After three in a row the check ends.
+
+Many `BAD COPY` or `BAD PACK` lines mean that something is wrong with the bucket.
+
+**A check in parts.** A check that started with `after` never ends with 0. Several are together as good as
+a 0 when all of this is true:
+
+- the first one started without `after`, and each other one at a key that the one before it printed;
+- the last one says `It reached the last record.`;
+- no log has a `LOST`, `AT RISK` or `BAD PACK` line.
+
+A new Attempt does not repair the old one's record, so the check finds the old one again until it has
+expired. If the lines name only outputs you have replaced or do not need, you can set `on`.
+
+**What the result covers.** The records that existed during the check. A step that ends later stores new
+content, but it can also share an older file, and that file's copy may go bad after the check read it. So
+set `on` soon after a check that ended with 0. If days have passed, run it again first. Run it again too
+after you restored the database or the bucket from a backup.
+
+It does not check saved Caches (one with a missing file is a miss, and the step is slower) or what
+`outputs:` left out of a step's published workspace, except that it reads the packs those files are in. It
+counts the records of Runs that no longer exist; expiry never deletes those, nor the packs they need.
 
 #### Upgrading to 0.28.1
 
@@ -707,8 +805,15 @@ install comes about one retention after the upgrade: 14 days by default. To look
    version still deletes what it can, as it did.
 2. Read the line in the server's log. Runs you want to keep longer than their retention can be
    pinned, one by one, before the next step; a pinned Run is not in the counts.
-3. Set `retention.depotExpiry: on` and upgrade. `scarab_depot_expired_fences_total` counts what is
-   deleted.
+3. Check the stored outputs with [`depot verify`](#before-you-set-on), which 0.28.2 and later have.
+4. When it ends with 0, set `on` and turn the check off in the same upgrade:
+
+   ```sh
+   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
+     --set retention.depotExpiry=on --set depotVerify.enabled=false
+   ```
+
+   `scarab_depot_expired_fences_total` counts what is deleted.
 
 How long the backlog takes: each server replica looks every 5 minutes, and only one works at a time.
 Each time it deletes at most 100 outputs with a record, and at most 100 of the old packs without one.

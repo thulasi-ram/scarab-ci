@@ -88,6 +88,14 @@
 #      chart's values or by optional references into secrets.existingSecret;
 #      a volume that does not exist yet does not hold it up, and a claim is
 #      left out. configCheck.enabled=false leaves it out.
+#  16. depotVerify, the check of the Data Depot. Off by default. On, one Job
+#      that runs once, with the server's image, command, flags, environment,
+#      volumes, mounts and ServiceAccount, no token, its own memory limit, and
+#      none of the labels a Service selects. Its options reach the command, a
+#      limit of 0 too. A new option gives the Job another name (a Job cannot be
+#      changed); an unrelated value and an upgrade keep the name, so a check
+#      that runs goes on. The server's Pod template does not change, so it does
+#      not restart.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
@@ -707,4 +715,33 @@ if yq 'select(.metadata.annotations["helm.sh/hook"])' <<<"$out" | grep -q not-fo
   fail "a value of the server reached the check"
 fi
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings and the check before an upgrade render as expected"
+# 16. The check of the Data Depot.
+[ -z "$(job "$plain")" ] || fail "a Job renders with depotVerify off"
+verify=("${org[@]}" --set configCheck.enabled=false --set 'command={/x/scarab-server}' --set 'args={--flag}')
+off=$(helm template t "$chart" "${verify[@]}")
+on=$(helm template t "$chart" "${verify[@]}" --set depotVerify.enabled=true)
+[ "$(server_pod "$off")" = "$(server_pod "$on")" ] || fail "depotVerify.enabled changes the server's Pod template"
+got=$(yq -N '[.spec.backoffLimit, .spec.template.spec.restartPolicy, .spec.template.spec.automountServiceAccountToken,
+  .spec.template.metadata.labels["app.kubernetes.io/name"], .spec.template.spec.containers[0].resources.limits.memory,
+  (.spec.template.spec.containers[0].args | join(" "))] | join("|")' <<<"$(job "$on")")
+want="0|Never|false|scarab-depot-verify|1Gi|--flag depot verify --max-mbps=50"
+[ "$got" = "$want" ] || fail "the check of the Depot is
+$got
+want
+$want"
+as_server='[.serviceAccountName, .volumes, (.containers[0] | [.image, .command, .env, .envFrom, .volumeMounts, .securityContext])]'
+got=$(job "$on" | yq -N -o=json ".spec.template.spec | $as_server")
+want=$(server_pod "$on" | yq -N -o=json ".spec | $as_server")
+[ "$got" = "$want" ] || fail "the check of the Depot does not have the server's configuration:
+$(diff <(echo "$got") <(echo "$want"))"
+name() { yq -N '.metadata.name' <<<"$(job "$1")"; }
+out=$(helm template t "$chart" "${verify[@]}" --set depotVerify.enabled=true --set depotVerify.limit=0 --set-string depotVerify.after=0123)
+got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
+[ "$got" = "--flag depot verify --max-mbps=50 --limit=0 --after=0123" ] || fail "depotVerify's options render as: $got"
+[ "$(name "$out")" != "$(name "$on")" ] || fail "another depotVerify.limit keeps the Job's name"
+out=$(helm template t "$chart" "${verify[@]}" --is-upgrade --set depotVerify.enabled=true --set scarab.projectRunCap=7)
+[ "$(name "$out")" = "$(name "$on")" ] || fail "an unrelated upgrade gives the check of the Depot another name, which ends one that runs"
+out=$(helm template t "$chart" "${verify[@]}" --set depotVerify.enabled=true --set fullnameOverride="$(printf 'n%.0s' {1..60})")
+[ "$(name "$out" | tr -d '\n' | wc -c)" -le 63 ] || fail "the Job's name is too long: $(name "$out")"
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade and the check of the Data Depot render as expected"

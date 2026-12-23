@@ -203,6 +203,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(scarab_server::serve::config_check::run(&cli, *must_compare).await);
     }
 
+    // Reads the Depot's stored outputs back. Needs the server's configuration,
+    // and none of the start's connections, migrations or reports.
+    if let Some(scarab_server::config::ServerCommand::Depot {
+        command:
+            scarab_server::config::DepotCommand::Verify {
+                after,
+                limit,
+                max_mbps,
+            },
+    }) = &cli.command
+    {
+        let code = scarab_server::depot_verify::run(&cli, after.clone(), *limit, *max_mbps).await;
+        std::process::exit(code);
+    }
+
     // The startup gate: refuse to boot on invalid configuration, before any
     // socket binds or connection is made (ADR-0048).
     let config = match Config::resolve(&cli) {

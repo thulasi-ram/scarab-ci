@@ -56,6 +56,37 @@ configCheck:
     limits:
       memory: 256Mi
 
+# `scarab-server depot verify` as a Job: reads the Data Depot's stored outputs
+# back and says whether every file a living record needs has a good copy that
+# stays once retention.depotExpiry is `on`. It writes nothing. It runs once for
+# each set of these values and each server image; an upgrade that changes
+# neither leaves it alone. Set `enabled` to false afterwards, or the next new
+# version reads everything again. The Job fails unless the check ends with 0,
+# so do not use `helm upgrade --wait-for-jobs` with it. Its
+# Pod has the server's image, configuration, credentials and ServiceAccount,
+# and the label app.kubernetes.io/name: scarab-depot-verify, which a
+# NetworkPolicy of the database must admit. A volume in extraVolumes that one
+# node at a time can use keeps it waiting while a server uses it.
+depotVerify:
+  enabled: false
+  # The most megabytes a second to read from the bucket.
+  maxMbps: 50
+  # Look at no more than this many records. 0 only says how much there is to
+  # read. Empty: all.
+  limit: ""
+  # Go on after this record: a key an earlier check printed.
+  after: ""
+  # E.g. { sidecar.istio.io/inject: "false" }, as for configCheck.
+  podAnnotations: {}
+  # A check that needs more memory than its limit is killed and nothing else
+  # is. It then has to go on from the last key it printed, with a higher limit.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
 scarab:
   # api | scheduler | executor | webhook | converged (ADR-0016).
   role: converged

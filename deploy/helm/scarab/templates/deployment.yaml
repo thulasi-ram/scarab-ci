@@ -62,35 +62,7 @@ spec:
           {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          # Plain config from the ConfigMap; sensitive vars from the Secret.
-          # A missing Secret key simply leaves the env var unset.
-          envFrom:
-            - configMapRef:
-                name: {{ include "scarab.fullname" . }}
-            - secretRef:
-                name: {{ include "scarab.secretName" . }}
-                optional: true
-          {{- if or .Values.secrets.oauthClientSecret.name .Values.scarab.oauth.providers }}
-          # OAuth client secrets (ADR-0049, ADR-0069) come from Secrets you
-          # manage out-of-band, by reference — they never pass through Helm
-          # values. An explicit `env` entry wins over the `envFrom` above, so
-          # this also overrides any same-named key in the referenced Secret.
-          env:
-            {{- if .Values.secrets.oauthClientSecret.name }}
-            - name: SCARAB_OAUTH_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.oauthClientSecret.name | quote }}
-                  key: {{ .Values.secrets.oauthClientSecret.key | quote }}
-            {{- end }}
-            {{- range .Values.scarab.oauth.providers }}
-            - name: {{ include "scarab.providerSecretEnv" .id }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .clientSecret.name | quote }}
-                  key: {{ default "client-secret" .clientSecret.key | quote }}
-            {{- end }}
-          {{- end }}
+          {{- include "scarab.serverEnv" . | nindent 10 }}
           ports:
             - name: http
               containerPort: 8080
@@ -117,105 +89,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            # Writable scratch for the local object-store fallback + any temp
-            # files, since the root filesystem is read-only. Unused when S3 is set.
-            - name: scratch
-              mountPath: /home/scarab/.scarab
-            # Writable /tmp: with readOnlyRootFilesystem the executor's post-step
-            # settle (tar the step's /workspace out, unpack into a tempdir before
-            # CAS ingest) would hit EROFS on the default TMPDIR and dead-letter
-            # the run. A dedicated emptyDir keeps /tmp writable.
-            - name: tmp
-              mountPath: /tmp
-            {{- if .Values.secrets.githubAppPemSecret.name }}
-            # GitHub App private key projected from a Secret you manage
-            # out-of-band (enh 245a99c) — SCARAB_GITHUB_APP_PEM_FILE points at
-            # the file inside. Read at boot; a bad path fails the boot loudly.
-            - name: github-app-pem
-              mountPath: {{ include "scarab.githubAppPemDir" . | quote }}
-              readOnly: true
-            {{- end }}
-            {{- if include "scarab.cloudIdentityConfigured" . }}
-            # The cloud identity signing keys (ADR-0090), from a Secret you
-            # manage. Read at boot; a missing file or a bad key fails the boot.
-            - name: cloud-identity-keys
-              mountPath: {{ include "scarab.cloudIdentityDir" . | quote }}
-              readOnly: true
-            {{- end }}
-            {{- if include "scarab.connectionsSet" . }}
-            # The declarative connections block (ADR-0060 part D) —
-            # SCARAB_CONNECTIONS_FILE points at the file inside. Read at boot; a
-            # bad path or an invalid entry fails the boot loudly.
-            - name: connections
-              mountPath: {{ include "scarab.connectionsDir" . | quote }}
-              readOnly: true
-            {{- end }}
-            {{- if include "scarab.orgSettingsSet" . }}
-            # The Environments and Policies this chart owns (ADR-0101) —
-            # SCARAB_ORG_SETTINGS_FILE points at the file inside. An invalid
-            # entry, or one that clashes with the UI, refuses the start.
-            - name: org-settings
-              mountPath: {{ include "scarab.orgSettingsDir" . | quote }}
-              readOnly: true
-            {{- end }}
-            {{- if .Values.scarab.placement }}
-            # Operator placement config (ADR-0055) —
-            # SCARAB_PLACEMENT_CONFIG_FILE points at the file inside.
-            - name: placement
-              mountPath: {{ include "scarab.placementDir" . | quote }}
-              readOnly: true
-            {{- end }}
-            {{- with .Values.extraVolumeMounts }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "scarab.serverVolumeMounts" . | nindent 12 }}
       volumes:
-        - name: scratch
-          emptyDir: {}
-        - name: tmp
-          emptyDir: {}
-        {{- if .Values.secrets.githubAppPemSecret.name }}
-        - name: github-app-pem
-          secret:
-            secretName: {{ .Values.secrets.githubAppPemSecret.name | quote }}
-            items:
-              - key: {{ .Values.secrets.githubAppPemSecret.key | quote }}
-                path: {{ .Values.secrets.githubAppPemSecret.key | quote }}
-            # Group-readable only: Secret files are owned root:fsGroup, and the
-            # container runs as the unprivileged podSecurityContext.fsGroup.
-            defaultMode: 0440
-        {{- end }}
-        {{- if include "scarab.cloudIdentityConfigured" . }}
-        - name: cloud-identity-keys
-          secret:
-            secretName: {{ .Values.scarab.cloudIdentity.keysSecret | quote }}
-            items:
-              - key: token-key.pem
-                path: token-key.pem
-              - key: ca.pem
-                path: ca.pem
-              - key: ca-key.pem
-                path: ca-key.pem
-            # Group-readable only, as the GitHub App key above.
-            defaultMode: 0440
-        {{- end }}
-        {{- if include "scarab.connectionsSet" . }}
-        - name: connections
-          configMap:
-            name: {{ include "scarab.connectionsConfigMapName" . }}
-        {{- end }}
-        {{- if include "scarab.orgSettingsSet" . }}
-        - name: org-settings
-          configMap:
-            name: {{ include "scarab.orgSettingsConfigMapName" . }}
-        {{- end }}
-        {{- if .Values.scarab.placement }}
-        - name: placement
-          configMap:
-            name: {{ include "scarab.placementConfigMapName" . }}
-        {{- end }}
-        {{- with .Values.extraVolumes }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+        {{- include "scarab.serverVolumes" . | nindent 8 }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

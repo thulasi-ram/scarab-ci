@@ -140,6 +140,11 @@ pub enum ServerCommand {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// The Data Depot's stored Step outputs.
+    Depot {
+        #[command(subcommand)]
+        command: DepotCommand,
+    },
     /// Cloud identity signing keys (ADR-0090).
     Identity {
         #[command(subcommand)]
@@ -167,6 +172,35 @@ pub enum ConfigCommand {
         /// server runs already, so there is a database.
         #[arg(long)]
         must_compare: bool,
+    },
+}
+
+/// `scarab-server depot <command>`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum DepotCommand {
+    /// Read the stored Step outputs back and say whether everything a living
+    /// record needs has a good copy that stays when expiry deletes what is
+    /// past its retention. Run it before SCARAB_DEPOT_EXPIRY goes from
+    /// `report` to `on`.
+    ///
+    /// Reads the database and the bucket and writes to neither; safe beside a
+    /// running server. Takes the server's own configuration: the chart runs it
+    /// as a Job (`depotVerify.enabled`). Exit 0: all of it was read and is
+    /// good. Exit 1: damage, one line for each member without a good copy that
+    /// stays. Exit 2: something could not be checked. Exit 3: nothing bad in
+    /// what was read, but --limit or --after left records out.
+    Verify {
+        /// Go on after this record: a key that an earlier check printed.
+        #[arg(long, value_name = "KEY")]
+        after: Option<String>,
+        /// Look at no more than this many records, in the order of their keys.
+        /// 0 only says how much there is to read.
+        #[arg(long, value_name = "RECORDS")]
+        limit: Option<u64>,
+        /// The most megabytes a second to read from the bucket.
+        #[arg(long, value_name = "MB", default_value_t = 50,
+              value_parser = clap::value_parser!(u32).range(1..))]
+        max_mbps: u32,
     },
 }
 

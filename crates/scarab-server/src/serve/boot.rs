@@ -142,24 +142,7 @@ pub fn spawn_depot_expiry(
         .max_connections(2)
         .connect_lazy(database_url)
         .map_err(|e| format!("depot expiry pool: {e}"))?;
-    // The per-run TTL source (ADR-0065 s2): the operator RetentionProfile
-    // registry over the flat env fallbacks. A bad path/parse/validation
-    // is a boot failure (ADR-0048), mirroring the placement config.
-    let flat_ttls = crate::depot_expiry::ExpiryTtls {
-        pack_ttl_secs: (config.retention_pack_days as i64) * 24 * 60 * 60,
-        workspace_ttl_secs: (config.retention_workspace_days as i64) * 24 * 60 * 60,
-    };
-    let retention_registry = match &config.retention_config_file {
-        Some(path) => {
-            let raw = std::fs::read_to_string(path)
-                .map_err(|e| format!("cannot read SCARAB_RETENTION_CONFIG_FILE {path}: {e}"))?;
-            let file: crate::depot_expiry::RetentionConfigFile = scarab_yaml::from_str(&raw)
-                .map_err(|e| format!("invalid retention config {path}: {e}"))?;
-            crate::depot_expiry::RetentionRegistry::new(file.profiles, flat_ttls)
-                .map_err(|e| format!("invalid retention config {path}: {e}"))?
-        }
-        None => crate::depot_expiry::RetentionRegistry::flat(flat_ttls),
-    };
+    let retention_registry = crate::depot_expiry::RetentionRegistry::from_config(config)?;
     let task = crate::depot_expiry::spawn_expiry(
         expiry_pool,
         retention_registry,
