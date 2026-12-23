@@ -61,6 +61,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The Run page shows the author of every Run**, not only of one that a person or the API started.
 - **A debug terminal asks for your passkey before it opens.** Before, the terminal covered the question and
   seemed to wait forever.
+- **"New run with these inputs" starts at the branch or tag again**, not at a bare commit that got no secrets
+  or was refused by an Environment. This holds for a pull request that is not from a fork, a tag push and a
+  release.
+- **Depot expiry no longer takes seconds to find nothing** while many old records are still borrowed.
+- **The cloud identity dialog fits a laptop screen**, and its note no longer touches the edges.
 
 ## [0.27.0] - 2026-12-23
 
