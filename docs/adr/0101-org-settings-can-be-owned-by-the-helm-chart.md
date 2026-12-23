@@ -1,6 +1,6 @@
 # 0101. Org settings can be owned by the Helm chart
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-23
 - **Deciders:** thulasi.ram (architect)
 - **Builds on:** [0060](0060-org-settings-connections-and-secret-management.md) §D (a connection has one owner),
