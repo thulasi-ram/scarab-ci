@@ -37,7 +37,7 @@
 #      start check refuses it.
 #      retention.depotExpiry reaches it as written, an unquoted on or off
 #      (a boolean in YAML 1.1) as that word, and an empty one renders nothing,
-#      so the server's default counts.
+#      so the server's default counts. Another word fails the render.
 #   8. plugins.tolerations / plugins.nodeSelector reach the ConfigMap as one
 #      SCARAB_PLUGIN_PLACEMENT JSON value (git-bug 1b8202c), a number kept a
 #      number, and nothing renders when both are empty.
@@ -302,10 +302,11 @@ depot_expiry() { # <the YAML value of retention.depotExpiry>
   yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_EXPIRY' \
     <<<"$(printf 'retention: {depotExpiry: %s}\n' "$1" | helm template t "$chart" -f -)"
 }
-for pair in '""=null' 'null=null' 'report=report' 'on=on' 'off=off' '"off"=off' 'of=of'; do
+for pair in '""=null' 'null=null' 'report=report' 'on=on' 'off=off' '"off"=off'; do
   got=$(depot_expiry "${pair%=*}")
   [ "$got" = "${pair#*=}" ] || fail "retention.depotExpiry: ${pair%=*} renders '$got', want ${pair#*=}"
 done
+refuses "retention.depotExpiry=of" "it takes on, report or off" --set retention.depotExpiry=of
 
 # 8. The plugin placement: one JSON value, absent when empty.
 plugin_placement() {

@@ -1231,9 +1231,9 @@ retention:
   # What happens to stored step outputs in the Data Depot once their Run is
   # past its retention (SCARAB_DEPOT_EXPIRY): `on` deletes those that no newer
   # record needs, `report` deletes nothing and logs once an hour how many could
-  # go, `off` does neither. Empty uses the server's default, `on`. The server
-  # refuses to start on any other word. With `report` and `off` the database
-  # and the bucket keep growing.
+  # go, `off` does neither. Empty uses the server's default, `on`. Any other
+  # word fails the render. With `report` and `off` the database and the bucket
+  # keep growing. A server older than 0.28.1 ignores this and deletes.
   depotExpiry: ""
 
 # Prometheus scraping (ADR-0053): render a ServiceMonitor when the Prometheus

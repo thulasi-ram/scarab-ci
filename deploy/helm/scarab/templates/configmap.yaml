@@ -151,7 +151,7 @@ data:
   {{- end }}
   {{- with include "scarab.depotExpiry" . }}
   {{- /* git-bug d34026b: whether stored outputs past their retention are
-         deleted, only counted, or left. The server checks the word. */}}
+         deleted, only counted, or left. */}}
   SCARAB_DEPOT_EXPIRY: {{ . | quote }}
   {{- end }}
   {{- if .Values.secrets.githubAppPemSecret.name }}

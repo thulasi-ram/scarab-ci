@@ -187,7 +187,7 @@ impl DepotExpiry {
 
     /// Unset or blank is the default. Any other unknown word is refused: a
     /// typo in `off` must not delete.
-    pub(super) fn from_env(env: &impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+    pub(crate) fn from_env(env: &impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let raw = env("SCARAB_DEPOT_EXPIRY").unwrap_or_default();
         match raw.trim() {
             "" => Ok(Self::default()),

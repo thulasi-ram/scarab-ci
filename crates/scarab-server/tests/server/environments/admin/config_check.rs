@@ -365,3 +365,20 @@ async fn without_a_database_to_compare_only_the_values_are_read() {
     assert!(says(&got.failures, "migration 9999"), "{got:?}");
     tdb.cleanup().await;
 }
+
+/// The word of `SCARAB_DEPOT_EXPIRY` is read as the start reads it, with no
+/// database.
+#[tokio::test]
+async fn the_check_refuses_a_wrong_depot_expiry() {
+    let database = Database {
+        url: None,
+        reach: std::time::Duration::ZERO,
+        must_compare: false,
+    };
+    for (word, refused) in [("report", 0), ("of", 1)] {
+        let env = |k: &str| (k == "SCARAB_DEPOT_EXPIRY").then(|| word.to_string());
+        let got = check(&env, &database, NOW).await;
+        assert_eq!(got.failures.len(), refused, "{word}: {got:?}");
+        assert_eq!(says(&got.failures, "SCARAB_DEPOT_EXPIRY"), refused == 1);
+    }
+}

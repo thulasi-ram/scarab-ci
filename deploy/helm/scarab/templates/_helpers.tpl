@@ -230,12 +230,17 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/* SCARAB_DEPOT_EXPIRY: retention.depotExpiry as written. YAML reads an
-     unquoted `on` or `off` as a boolean; both mean the word. */}}
+     unquoted `on` or `off` as a boolean; both mean the word. Another word
+     fails the render: the server would refuse to start with it, after the
+     running one has stopped (`strategy: Recreate`). */}}
 {{- define "scarab.depotExpiry" -}}
 {{- $mode := .Values.retention.depotExpiry -}}
 {{- if kindIs "bool" $mode -}}
 {{- ternary "on" "off" $mode -}}
 {{- else if not (kindIs "invalid" $mode) -}}
+{{- if not (has (toString $mode) (list "" "on" "report" "off")) -}}
+{{- fail (printf "retention.depotExpiry is %q: it takes on, report or off, or empty for the server's default" (toString $mode)) -}}
+{{- end -}}
 {{- $mode -}}
 {{- end -}}
 {{- end -}}
