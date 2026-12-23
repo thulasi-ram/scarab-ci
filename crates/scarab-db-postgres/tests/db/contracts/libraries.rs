@@ -74,6 +74,10 @@ contract_test!(
     per_repository
 );
 contract_test!(
+    a_version_with_no_id_gets_one_from_a_fetch_once_it_is_not_installed,
+    id_of_a_removed_version
+);
+contract_test!(
     a_fetch_records_the_repository_on_what_was_given_before,
     adoption
 );
@@ -186,13 +190,25 @@ async fn per_repository(store: &dyn LibraryStore) {
     assert_eq!(store.trusted_sources("acme").await.unwrap().len(), 1);
 
     // A grant with no id is for versions with none.
-    let globex = from_repository("globex", V1, DEPLOY_FILE, Some(100));
-    store.put_version(&globex).await.unwrap();
     store
         .trust_source(&sandbox("globex", DEPLOY_FILE, None, 1))
         .await
         .unwrap();
+    let globex = from_repository("globex", V1, DEPLOY_FILE, Some(100));
+    store.put_version(&globex).await.unwrap();
     assert_eq!(holds(store, &globex).await, (false, false));
+    // Given again with no repository named, it is for the version's.
+    let named = store
+        .trust_source(&sandbox("globex", DEPLOY_FILE, None, 2))
+        .await
+        .unwrap();
+    assert_eq!(named.repository_id, Some(100));
+    assert_eq!(holds(store, &globex).await, (true, false));
+    let unknown = sandbox("globex", DEPLOY_FILE, Some(999), 3);
+    assert!(matches!(
+        store.trust_source(&unknown).await,
+        Err(LibraryStoreError::RepositoryNotFetched { id: 999, .. })
+    ));
 
     // Equal content from another repository: what was approved is the
     // content, and its record stays the first repository's.
@@ -201,6 +217,35 @@ async fn per_repository(store: &dyn LibraryStore) {
     let stored = store.put_version(&copied).await.unwrap();
     assert_eq!(stored.repository_id, Some(100));
     assert_eq!(stored.resolved_commit, "aaaa");
+}
+
+/// A version stored without an id keeps none, and its grants, while it is
+/// installed. Not installed, it takes the id of the repository the same file
+/// is fetched from, and never a second one.
+/// Kills: a fetch that takes a grant from an installation; a version whose id
+/// a later repository replaces; one that takes the id of another file's
+/// repository.
+async fn id_of_a_removed_version(store: &dyn LibraryStore) {
+    let old = from_repository("acme", V1, DEPLOY_FILE, None);
+    store.put_version(&old).await.unwrap();
+    let new = install("acme", &old.content_hash, 1);
+    let installed = store.install(&new, &Replaces::Nothing).await.unwrap();
+    let given = sandbox("acme", DEPLOY_FILE, None, 1);
+    store.trust_source(&given).await.unwrap();
+
+    let fetched = |source: &str, id| from_repository("acme", V1, source, Some(id));
+    let id = |v: LibraryVersion| async move { store.put_version(&v).await.unwrap().repository_id };
+    assert_eq!(id(fetched(DEPLOY_FILE, 200)).await, None);
+    assert_eq!(holds(store, &old).await, (true, false));
+
+    store.remove("acme", &installed.id).await.unwrap();
+    assert_eq!(
+        id(fetched("github.com/acme/fork//deploy.yaml", 300)).await,
+        None
+    );
+    assert_eq!(id(fetched(DEPLOY_FILE, 200)).await, Some(200));
+    assert_eq!(holds(store, &old).await, (false, false));
+    assert_eq!(id(fetched(DEPLOY_FILE, 400)).await, Some(200));
 }
 
 /// What an org installed and gave before ids were kept keeps working, before
@@ -243,6 +288,12 @@ async fn adoption(store: &dyn LibraryStore) {
             .await
             .unwrap()
     };
+    // Not to a repository whose age the forge did not give.
+    let ageless = RepositoryRead {
+        id: 100,
+        created_at: None,
+    };
+    assert_eq!(adopt("acme", ageless).await, 0);
     // Two versions, two grants and a choice.
     assert_eq!(adopt("acme", hundred).await, 5);
     assert_eq!(adopt("acme", hundred).await, 0);
@@ -259,8 +310,9 @@ async fn adoption(store: &dyn LibraryStore) {
     }
 
     // Another repository under the name: nothing is recorded for it.
-    let late = sandbox("acme", "github.com/acme/libs//late.yaml", None, 9);
-    store.trust_source(&late).await.unwrap();
+    let late = "github.com/acme/libs//late.yaml";
+    let late = from_repository("acme", "kind: library\n# late\n", late, None);
+    store.put_version(&late).await.unwrap();
     let two_hundred = RepositoryRead { id: 200, ..hundred };
     assert_eq!(adopt("acme", two_hundred).await, 0);
     let known = store
@@ -1395,5 +1447,46 @@ async fn an_install_gives_to_the_repository_a_fetch_is_recording() {
     fetch.commit().await.unwrap();
     installer.await.unwrap().unwrap();
     assert_eq!(holds(&db, &v).await, (true, false));
+    tdb.cleanup().await;
+}
+
+/// A grant given by hand while a fetch records the repository's id waits for
+/// it, and has that id. The fetch is a transaction that takes the lock the
+/// store's adoption takes.
+/// Kills: the id read before the write, in another transaction: the grant is
+/// stored with none and the version just given it does not have it.
+#[tokio::test]
+async fn a_grant_given_by_hand_gets_the_id_a_fetch_is_recording() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let v = from_repository("acme", V1, DEPLOY_FILE, None);
+    db.put_version(&v).await.unwrap();
+    let mut fetch = tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind("scarab library repository\nacme\ngithub.com/acme/libs/")
+        .execute(&mut *fetch)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE library_versions SET repository_id = 100")
+        .execute(&mut *fetch)
+        .await
+        .unwrap();
+    let hand = {
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        tokio::spawn(async move {
+            let given = sandbox("acme", DEPLOY_FILE, None, 1);
+            db.trust_source(&given).await?;
+            db.choose_identity(&registry_choice("acme", None, 1)).await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!hand.is_finished(), "the grant did not wait");
+    fetch.commit().await.unwrap();
+    hand.await.unwrap().unwrap();
+    assert_eq!(holds(&db, &v).await, (true, true));
     tdb.cleanup().await;
 }

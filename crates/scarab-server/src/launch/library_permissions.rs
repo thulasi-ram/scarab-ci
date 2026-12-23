@@ -15,7 +15,7 @@ use scarab_engine::{DbError, LibraryIdentity, LibraryStep, Withheld, WithheldCau
 use scarab_pipeline::{
     GuardedOff, LibraryRequest, OriginEntry, OriginKind, PermissionKey, PermissionKind, PipelineIr,
 };
-use scarab_policy::library::{trust_key, TrustGrant};
+use scarab_policy::library::{trust_key, TrustGrant, VersionHolds};
 use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
 use crate::exec::cloud_identity::{IdentityLookup, IdentityMissing};
@@ -103,8 +103,7 @@ pub(crate) async fn decide<'a>(
         ports.plugins,
         (org, &repo.name),
         gov.environment(),
-    )
-    .with_libraries(ports.libraries);
+    );
     let held = LibrariesHeld::of_steps(
         ports.libraries,
         org,
@@ -134,7 +133,7 @@ pub(crate) async fn decide<'a>(
             let missing = match request.kind {
                 PermissionKind::CloudIdentity if fork => Some(fork_code(&request)),
                 PermissionKind::CloudIdentity => {
-                    identity_missing(&request, &link, org, &mut identities)
+                    identity_missing(&request, &link, org, held.step(step), &mut identities)
                         .await
                         .map_err(|e| store(format!("cloud identity store: {e}")))?
                 }
@@ -352,10 +351,13 @@ impl<'a> SecretNames<'a> {
 
 /// Why the Step has no identity for `request`, or `None` when it has the one
 /// the org chose. An entry with no choice is never looked up by its own name.
+/// `written_by` is the installed version that wrote the Step, for an identity
+/// limited to a library.
 async fn identity_missing(
     request: &LibraryRequest,
     link: &OriginEntry,
     org: &str,
+    written_by: Option<&VersionHolds>,
     identities: &mut IdentityLookup<'_>,
 ) -> Result<Option<Missing>, String> {
     let kind = WithheldKind::CloudIdentity;
@@ -383,8 +385,7 @@ async fn identity_missing(
             }
         }));
     };
-    let version = installed.then_some(link.content_hash.as_str());
-    Ok(identities.missing(identity, version).await?.map(|m| {
+    Ok(identities.missing(identity, written_by).await?.map(|m| {
         let why = identities.why(identity, &m);
         Missing {
             // The other causes say themselves what is wrong and where.

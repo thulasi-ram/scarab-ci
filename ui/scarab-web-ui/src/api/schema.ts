@@ -14485,7 +14485,7 @@ export interface operations {
                     "application/json": components["schemas"]["FetchedLibraryDto"];
                 };
             };
-            /** @description a bad source or name, a fetch that failed, a repository whose id could not be read while the org has one recorded for its name, or a file that does not compile as a closed library */
+            /** @description a bad source or name, a fetch that failed, a repository whose id could not be read while the org has an installation, a grant or an id for its name, or a file that does not compile as a closed library */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -853,8 +853,13 @@ impl SecretInjectingExecutor {
             Ok(admission) => {
                 // A library's identity the org took back or changed is not
                 // renewed (ADR 0099 §7), required or not.
-                let lost =
-                    library_identity::taken_back(self.libraries.as_deref(), &spec.library).await?;
+                let lost = library_identity::taken_back(
+                    self.libraries.as_deref(),
+                    self.db.as_ref(),
+                    step,
+                    &spec.library,
+                )
+                .await?;
                 withheld.extend(lost.iter().map(|l| library_identity::withheld(l)));
                 let lost = library_identity::names_lost(&spec.library, &lost);
                 let held: Vec<crate::logs::HeldIdentity> = held
@@ -1216,7 +1221,13 @@ impl Executor for SecretInjectingExecutor {
         // since the Run was created (ADR 0099 §7): a required one refuses the
         // launch, before an identity's credential is made, and an optional one is not
         // asked for.
-        let lost = library_identity::taken_back(self.libraries.as_deref(), &spec.library).await?;
+        let lost = library_identity::taken_back(
+            self.libraries.as_deref(),
+            self.db.as_ref(),
+            step,
+            &spec.library,
+        )
+        .await?;
         if let Some(required) = lost.iter().find(|l| !l.optional) {
             return Err(ExecError::Refused(library_identity::refusal(required)));
         }

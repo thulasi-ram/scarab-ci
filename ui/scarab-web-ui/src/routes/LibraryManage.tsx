@@ -230,7 +230,10 @@ function Installation(props: {
           <dt>Source</dt>
           <dd class="m">{l().source}</dd>
           <dt>Repository id</dt>
-          <dd>{l().repository_id ?? "Not recorded yet. The next fetch from the repository records it."}</dd>
+          <dd>
+            {l().repository_id ??
+              "Not recorded. Fetch the library again to record it. If it is still missing after that, remove the library, then fetch and install it again. Pipelines that invoke it do not compile in between."}
+          </dd>
           <dt>Installed</dt>
           <dd title={absTime(l().installed_at)}>
             by <span class="mono">{l().installed_by}</span> · {relTime(l().installed_at)}

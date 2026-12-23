@@ -103,7 +103,7 @@ export function limitChoices(
   };
   for (const l of installed) {
     const file = trustKey(l.source);
-    add(limitChoice(l.source, l.repository_id, l.repository_id == null ? `${file} · fetch it again first` : file));
+    add(limitChoice(l.source, l.repository_id, l.repository_id == null ? `${file} · no repository id, see the library's page` : file));
   }
   if (held && !installed.some((l) => trustCovers(held, l))) {
     add(limitChoice(held.source, held.repository_id, `${held.source} · not installed from this repository`));

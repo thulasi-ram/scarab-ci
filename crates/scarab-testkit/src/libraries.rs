@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    pinned_at, repository_match_key, trust_key, trust_match_key, InstallGives,
+    pinned_at, repository_given_to, repository_match_key, trust_key, trust_match_key, InstallGives,
     LibraryIdentityChoice, LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion,
     LibraryYank, NewInstallation, Replaces, RepositoryRead, StoredRepository, StoredVersion,
     TrustGrant, TrustedSource, VersionHolds,
@@ -40,7 +40,14 @@ struct State {
 /// versions, installations, yanks and trust stay consistent because only
 /// these methods touch them.
 impl State {
+    fn is_installed(&self, org: &str, content_hash: &str) -> bool {
+        self.installations
+            .values()
+            .any(|(_, i)| i.org == org && i.content_hash == content_hash)
+    }
+
     fn put_version(&mut self, v: &LibraryVersion) -> LibraryVersion {
+        let installed = self.is_installed(&v.org, &v.content_hash);
         let stored = self
             .versions
             .entry((v.org.clone(), v.content_hash.clone()))
@@ -49,10 +56,13 @@ impl State {
                 ..v.clone()
             });
         // The first fetch's record stays; a fetch from the same file and
-        // repository records its own ref and commit.
+        // repository records its own ref and commit, and one of a version
+        // with no id that is not installed its repository's id.
         if trust_key(&stored.source) == trust_key(&v.source)
-            && stored.repository_id == v.repository_id
+            && (stored.repository_id == v.repository_id
+                || (stored.repository_id.is_none() && !installed))
         {
+            stored.repository_id = v.repository_id;
             stored.requested_ref = v.requested_ref.clone();
             stored.resolved_commit = v.commit();
         }
@@ -72,15 +82,16 @@ impl State {
         let grants = self.trusted.values().filter(|t| same(&t.org, &t.source));
         let choices = self.chosen.values().filter(|c| same(&c.org, &c.source));
         versions
-            .map(|v| StoredRepository {
-                repository_id: v.repository_id,
-                version: (trust_match_key(&v.source) == file).then(|| StoredVersion {
-                    installed: self
-                        .installations
-                        .values()
-                        .any(|(_, i)| i.org == v.org && i.content_hash == v.content_hash),
-                    fetched_at: v.fetched_at,
-                }),
+            .map(|v| {
+                let installed = self.is_installed(&v.org, &v.content_hash);
+                StoredRepository {
+                    repository_id: v.repository_id,
+                    held: installed,
+                    version: (trust_match_key(&v.source) == file).then_some(StoredVersion {
+                        installed,
+                        fetched_at: v.fetched_at,
+                    }),
+                }
             })
             .chain(
                 grants
@@ -88,6 +99,7 @@ impl State {
                     .chain(choices.map(|c| c.repository_id))
                     .map(|repository_id| StoredRepository {
                         repository_id,
+                        held: true,
                         version: None,
                     }),
             )
@@ -211,7 +223,7 @@ impl State {
         gives.check_shown(&held.cloud_identities)?;
         let installed = self.install(new, replaces)?;
         for &grant in &gives.allow {
-            self.trust_source(&TrustedSource {
+            self.write_trust(&TrustedSource {
                 org: new.org.clone(),
                 source: source.clone(),
                 grant,
@@ -224,7 +236,7 @@ impl State {
         for (request, identity) in &gives.cloud_identities {
             match identity {
                 Some(identity) => {
-                    self.choose_identity(&LibraryIdentityChoice {
+                    self.write_choice(&LibraryIdentityChoice {
                         org: new.org.clone(),
                         source: source.clone(),
                         request: request.clone(),
@@ -253,7 +265,16 @@ impl State {
             .collect()
     }
 
-    fn choose_identity(&mut self, c: &LibraryIdentityChoice) -> LibraryIdentityChoice {
+    fn given_to(
+        &self,
+        org: &str,
+        source: &str,
+        asked: Option<u64>,
+    ) -> Result<Option<u64>, LibraryStoreError> {
+        repository_given_to(source, &self.stored_repositories(org, source), asked)
+    }
+
+    fn write_choice(&mut self, c: &LibraryIdentityChoice) -> LibraryIdentityChoice {
         let key = (c.org.clone(), trust_match_key(&c.source), c.request.clone());
         let held = self.chosen.entry(key).or_insert_with(|| c.clone());
         if held.identity != c.identity || held.repository_id != c.repository_id {
@@ -404,7 +425,7 @@ impl State {
             .collect()
     }
 
-    fn trust_source(&mut self, t: &TrustedSource) -> TrustedSource {
+    fn write_trust(&mut self, t: &TrustedSource) -> TrustedSource {
         let held = self
             .trusted
             .entry((t.org.clone(), trust_match_key(&t.source), t.grant))
@@ -519,7 +540,12 @@ impl LibraryStore for InMemoryLibraries {
         &self,
         choice: &LibraryIdentityChoice,
     ) -> Result<LibraryIdentityChoice, LibraryStoreError> {
-        Ok(self.state().choose_identity(choice))
+        let mut state = self.state();
+        let repository_id = state.given_to(&choice.org, &choice.source, choice.repository_id)?;
+        Ok(state.write_choice(&LibraryIdentityChoice {
+            repository_id,
+            ..choice.clone()
+        }))
     }
 
     async fn clear_identity(
@@ -599,7 +625,12 @@ impl LibraryStore for InMemoryLibraries {
     }
 
     async fn trust_source(&self, t: &TrustedSource) -> Result<TrustedSource, LibraryStoreError> {
-        Ok(self.state().trust_source(t))
+        let mut state = self.state();
+        let repository_id = state.given_to(&t.org, &t.source, t.repository_id)?;
+        Ok(state.write_trust(&TrustedSource {
+            repository_id,
+            ..t.clone()
+        }))
     }
 
     async fn untrust_source(

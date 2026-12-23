@@ -555,6 +555,11 @@ async fn stepup_loosening_library_routes_need_a_step_up_and_tightening_ones_do_n
         &format!("https://raw.githubusercontent.com/acme/libs/{C1}/deploy.yaml"),
         DEPLOY,
     );
+    lh.http.serve(
+        "https://api.github.com/repos/acme/libs",
+        &json!({ "id": 100, "full_name": "acme/libs", "created_at": "1970-01-01T00:00:00Z" })
+            .to_string(),
+    );
     h.grant("bob", Scope::Org("acme".into()), Role::Owner).await;
     let s = h.browser_session(scoped("bob")).await;
     let mut soft = passkey();

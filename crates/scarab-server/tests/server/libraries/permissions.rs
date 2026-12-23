@@ -949,7 +949,7 @@ async fn an_identity_limited_to_a_library_is_refused_to_every_other_step() {
     w.limit(Some((FILE, 100))).await;
     let why = refused(w.trigger(&library, &push()).await);
     assert!(why.contains(ONLY), "a version with no id: {why}");
-    let read = RepositoryRead::new(100, None);
+    let read = RepositoryRead::new(100, Some("1970-01-01T00:00:00Z"));
     assert!(w.libs.adopt_repository("acme", FILE, &read).await.unwrap() > 0);
     let run = w.run(&library, &push()).await;
     assert_eq!(w.spec(&run, "image/push").await.identities, ["ecr-push"]);
@@ -996,7 +996,7 @@ async fn a_limit_set_after_the_run_was_created_holds_at_launch_and_refresh() {
     let Some(w) = World::new(&push_only(&["registry"])).await else {
         return;
     };
-    let read = RepositoryRead::new(100, None);
+    let read = RepositoryRead::new(100, Some("1970-01-01T00:00:00Z"));
     w.libs.adopt_repository("acme", FILE, &read).await.unwrap();
     // After the ids, so the choice is made for the repository.
     w.libs
@@ -1050,6 +1050,96 @@ async fn a_limit_set_after_the_run_was_created_holds_at_launch_and_refresh() {
         refresh("image/push").await,
         IdentityRefresh::Stopped
     ));
+}
+
+/// A Run a 0.26 server created does not say which version wrote its Step. Its
+/// choice stands for the version in its stored Pipeline, and not once the
+/// name's new repository has it; an identity that is limited is not given.
+/// Kills: the choice of such a Run found by the source's name; one that
+/// stands when nothing says what wrote the Step; a reason that says the Step
+/// is from another library.
+#[tokio::test]
+async fn a_run_from_before_versions_were_stored_is_checked_by_its_stored_pipeline() {
+    let Some(w) = World::new(&push_only(&["registry"])).await else {
+        return;
+    };
+    w.choose("ecr-push").await;
+    // One Run per case: a renewal that stops is not tried again.
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        let run = w.run(&pipeline("", ""), &push()).await;
+        w.ticks(&run, ExecState::Running).await;
+        runs.push(run);
+    }
+    let [moved, unknown, limited] = &runs[..] else {
+        unreachable!()
+    };
+    let refresh = |run: &RunId| {
+        let (w, run) = (&w, run.clone());
+        async move {
+            let step = w.fenced(&run).await;
+            let mut spec = w.spec(&run, "image/push").await;
+            for entry in &mut spec.library.identities {
+                entry.version.clear();
+            }
+            w.executor()
+                .refresh_identity_tokens(&step, &spec)
+                .await
+                .unwrap()
+        }
+    };
+    let renewed = refresh(moved).await;
+    assert!(matches!(renewed, IdentityRefresh::Replaced { .. }));
+
+    let mut stored = w.db.run_ir(unknown).await.unwrap().expect("a stored IR");
+    stored["steps"] = json!([]);
+    w.db.store_run_ir(unknown, &stored).await.unwrap();
+    assert!(matches!(refresh(unknown).await, IdentityRefresh::Stopped));
+
+    // The version has the id the limit names, and the Run still does not
+    // say that it wrote the Step.
+    let read = RepositoryRead::new(100, Some("1970-01-01T00:00:00Z"));
+    w.libs.adopt_repository("acme", FILE, &read).await.unwrap();
+    w.limit(Some((FILE, 100))).await;
+    assert!(matches!(refresh(limited).await, IdentityRefresh::Stopped));
+    let told = w.told(limited, "image/push").await;
+    let why = &told.iter().find(|t| t.1 == "other_library").unwrap().2;
+    assert!(why.contains("created before 0.27.0"), "{why}");
+    w.limit(None).await;
+    let renewed = refresh(moved).await;
+    assert!(matches!(renewed, IdentityRefresh::Replaced { .. }));
+
+    // The same entry and identity, chosen for the name's next repository.
+    let theirs = format!("{}\n# theirs\n", push_only(&["registry"]));
+    w.libs
+        .put_version(&LibraryVersion {
+            repository_id: Some(200),
+            org: "acme".into(),
+            content_hash: content_hash(&theirs),
+            content: theirs,
+            source: format!("{FILE}@{}", "2".repeat(40)),
+            name: "image".into(),
+            fetched_by: "amy".into(),
+            fetched_at: 2,
+            requested_ref: None,
+            resolved_commit: String::new(),
+        })
+        .await
+        .unwrap();
+    w.libs
+        .choose_identity(&LibraryIdentityChoice {
+            repository_id: Some(200),
+            org: "acme".into(),
+            source: FILE.into(),
+            request: "registry".into(),
+            identity: "ecr-push".into(),
+            chosen_by: "amy".into(),
+            chosen_at: 3,
+            step_up_ref: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(refresh(moved).await, IdentityRefresh::Stopped));
 }
 
 /// A server renews nothing for a Run whose IR version it does not know, and

@@ -261,7 +261,12 @@ export function repositoryLines(f: {
       warn: true,
     });
   }
-  if (f.repository_id != null && f.repository_id !== r.id) {
+  if (f.repository_id == null) {
+    notes.push({
+      text: `This version is stored without a repository id, and a fetch does not change that while it is installed. To record id ${r.id}, install a version with other content, or remove the library, fetch it again and install it (pipelines that invoke it do not compile in between). An admin then accepts everything it asks for.`,
+      warn: true,
+    });
+  } else if (f.repository_id !== r.id) {
     notes.push({
       text: `Scarab stored the same content before, from repository id ${f.repository_id}, and installing it uses that version.`,
       warn: false,

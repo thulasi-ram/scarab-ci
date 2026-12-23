@@ -36,20 +36,30 @@ gets the new id, which gives it less. In the other order, new content would get 
 next fetch saves the id on every record of that repository in the org, for all its files, so no admin
 approves again. Two cases are left out:
 
-- a record older than the repository, by the forge's creation date (with 10 minutes of slack). It cannot
-  be about this repository;
+- a record older than the repository, by the forge's creation date (with 10 minutes of slack), or any
+  record when the forge gives no date. It may not be about this repository;
 - every record, when one of them already names another id.
 
-**A fetch with no id is refused when the org has one for that repository.** Otherwise a failed request
-would store a version next to grants that have an id. With no id stored yet, the version is stored
-without one: refusing it would make GitHub's limit for requests without credentials stop installs that
-work today.
+An installed version left out this way keeps no id while it is installed, so a fetch of the same content
+does not take its grants away. After it is removed, a fetch of the same file gives its record the id, and
+the install accepts every entry, as a first one does.
+
+A grant or a choice made by hand finds its id in its own transaction, under the lock that a fetch holds
+while it saves one.
+
+**A fetch with no id is refused when the org relies on the repository**: it has an installed version, a
+grant or a choice from it, or an id. Otherwise anyone who can use up GitHub's limit for requests without
+credentials could skip the rule above. With none of these, the version is stored without an id: the
+review of a first install is the check.
 
 ### 2. A cloud identity may name one library
 
 `only_library` on the identity holds a source and a repository id. The Step's own library, the last one in
 its `origin`, must be installed from that source and id. A Step written in the Pipeline, one from a `file:`
 library, and one from a library that the named one invokes do not match.
+
+A Run created before 0.27.0 has no record of which version wrote a Step, so it does not get an identity
+that is limited. Whether its choice still stands is checked for the version in its stored Pipeline.
 
 It is a property of the identity and not a Policy, so it holds wherever the identity is resolved: at Run
 creation, at launch and at each refresh, before a plugin is asked for a credential. The identity is

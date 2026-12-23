@@ -210,6 +210,9 @@ describe("the list and manage pages", () => {
     const changed = repositoryLines({ ...read, repository_changed: true });
     expect(changed.notes.map((n) => n.warn)).toEqual([true]);
     expect(repositoryLines({ ...read, repository_id: 90 }).notes[0]!.text).toContain("from repository id 90");
+    const unrecorded = repositoryLines({ ...read, repository_id: null });
+    expect(unrecorded.notes.map((n) => n.warn)).toEqual([true]);
+    expect(unrecorded.notes[0]!.text).toContain("To record id 100,");
     const unread = repositoryLines({ ...read, repository: null, repository_id: null, repository_unread: "HTTP 403" });
     expect(unread.facts).toBe("The forge gave no repository id (HTTP 403).");
     expect(unread.notes).toHaveLength(1);

@@ -32,9 +32,11 @@ release.yml uses that version's section as the GitHub Release text. See
   started and the step failed at its launch. This is for libraries with a `permissions:` list. It
   counts a step that a `skip_when` might skip later. Libraries without a list, `file:` libraries
   and a Pipeline's own steps do not change.
-- **A fetch of a library can be refused because the forge gave no repository id**, once the org has an id
-  for that repository. Each fetch asks the forge one more question. Without credentials github.com
-  answers 60 an hour for each address; pick a connection if you fetch more often.
+- **A fetch of a library can be refused because the forge gave no repository id**, when the org has an
+  installed library, a grant or a cloud identity choice from that repository. Each fetch asks the forge
+  one more question. Without credentials github.com answers 60 an hour for each address: try again when
+  the limit resets, or, for one of the org's own repositories, pick a connection of the org. For a
+  repository that was renamed, use its new name.
 - **`PUT /v1/orgs/{org}/cloud-identities/{id}` needs `only_library` when the identity has a limit**: the
   library, or `null` to remove the limit. For an identity with none, nothing changes.
 
@@ -56,7 +58,8 @@ release.yml uses that version's section as the GitHub Release text. See
   choices were kept by the repository's name. A new repository that took over a name that was given up
   had them too, once an admin installed its version. It now starts with none, and the upgrade must accept
   every entry of its permissions list. Grants given before keep working: the next fetch saves the id on
-  them, and nobody approves again unless the repository was created after the grant was given. The id
+  them, and nobody approves again unless the repository was created after the grant was given, or the
+  forge does not say when. The id
   cannot tell that a name was taken over before that first fetch by a repository older than the grant,
   nor that a repository changed owners
   ([what the id does not detect](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#what-the-id-does-not-detect);

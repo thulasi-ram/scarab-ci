@@ -29,7 +29,7 @@ use axum::{Extension, Json};
 use scarab_engine::DbError;
 use scarab_identity::Action;
 use scarab_policy::library::{
-    content_hash, fetched_as, known_repository_ids, library_name_error, repository_of_source,
+    content_hash, fetched_as, library_name_error, needs_repository_id, repository_given_to,
     trust_match_key, LibraryIdentityChoice, LibraryInstallation, LibraryStore, LibraryStoreError,
     LibraryVersion, LibraryYank, NewInstallation, Replaces, RepositoryRead, TrustGrant,
     TrustedSource,
@@ -692,43 +692,6 @@ fn trusted_dto(t: &TrustedSource) -> TrustedSourceDto {
     }
 }
 
-/// The repository a grant or a choice for `source` is given to: `asked`, when
-/// a version fetched from the source is from it, else
-/// [`repository_of_source`]'s.
-async fn repository_given_to(
-    store: &dyn LibraryStore,
-    org: &str,
-    source: &str,
-    asked: Option<u64>,
-) -> Result<Option<u64>, ApiError> {
-    let stored = store.stored_repositories(org, source).await?;
-    match asked {
-        Some(id) => {
-            if stored
-                .iter()
-                .any(|r| r.version.is_some() && r.repository_id == Some(id))
-            {
-                return Ok(asked);
-            }
-            Err(ApiError::Conflict(format!(
-                "no version of `{source}` was fetched from repository id {id}; fetch the \
-                 library again"
-            )))
-        }
-        None => repository_of_source(&stored).map_err(|ids| {
-            let ids: Vec<String> = ids
-                .into_iter()
-                .map(|id| id.map_or("no recorded id".to_string(), |id| id.to_string()))
-                .collect();
-            ApiError::Conflict(format!(
-                "`{source}` is installed from more than one repository ({}); name the one you \
-                 mean with `repository_id`",
-                ids.join(", ")
-            ))
-        }),
-    }
-}
-
 fn grant_names(grants: &BTreeSet<TrustGrant>) -> String {
     grants
         .iter()
@@ -824,14 +787,13 @@ pub(crate) async fn trust_library_source(
     crate::base::orgs::refuse_reserved_org(&org, "trust a library source")?;
     let source = trust_source_key(&body.source)?;
     let store = store(&st)?;
-    let repository_id = repository_given_to(store, &org, &source, body.repository_id).await?;
     crate::base::orgs::note_org(st.connections.as_deref(), &org).await?;
     let now = st.clock.now().await.0;
     let t = store
         .trust_source(&TrustedSource {
             org,
             source,
-            repository_id,
+            repository_id: body.repository_id,
             grant: body.grant.into(),
             trusted_by: by.clone(),
             trusted_at: now,
@@ -989,7 +951,8 @@ pub(crate) async fn choose_library_identity(
     let source = trust_source_key(&body.source)?;
     check_identity_name(&body.identity)?;
     let store = store(&st)?;
-    let repository_id = repository_given_to(store, &org, &source, body.repository_id).await?;
+    let stored = store.stored_repositories(&org, &source).await?;
+    let repository_id = repository_given_to(&source, &stored, body.repository_id)?;
     if !is_requested(store, &org, &source, repository_id, &body.request).await? {
         return Err(ApiError::BadRequest(format!(
             "no library installed from `{source}` asks for a cloud identity `{}`",
@@ -1001,7 +964,7 @@ pub(crate) async fn choose_library_identity(
         .choose_identity(&LibraryIdentityChoice {
             org,
             source,
-            repository_id,
+            repository_id: body.repository_id,
             request: body.request,
             identity: body.identity,
             chosen_by: by.clone(),
@@ -1069,7 +1032,8 @@ pub const MAX_NEVER_INSTALLED_VERSIONS: usize = 50;
 /// as a closed library, store it, and return it with the diff from the
 /// version installed under the same name. Installs nothing. The version keeps
 /// the forge's id of its repository. When the forge gives none, the fetch is
-/// refused if the org has recorded one for the repository's name. The org keeps
+/// refused if the org has an installation, a grant or a cloud identity choice
+/// from the repository's name, or has recorded an id for it. The org keeps
 /// the [`MAX_NEVER_INSTALLED_VERSIONS`] most recent fetches that were never
 /// installed; an older one has to be fetched again. Administer on the org.
 #[utoipa::path(
@@ -1080,7 +1044,7 @@ pub const MAX_NEVER_INSTALLED_VERSIONS: usize = 50;
     summary = "Fetch a library version to review before installing",
     responses(
         (status = 200, body = FetchedLibraryDto),
-        (status = 400, description = "a bad source or name, a fetch that failed, a repository whose id could not be read while the org has one recorded for its name, or a file that does not compile as a closed library"),
+        (status = 400, description = "a bad source or name, a fetch that failed, a repository whose id could not be read while the org has an installation, a grant or an id for its name, or a file that does not compile as a closed library"),
         (status = 403, description = "not an org admin, a host Scarab does not fetch from, or a private repository outside the org"),
         (status = 404, description = "libraries not configured")
     )
@@ -1246,7 +1210,8 @@ async fn check_compiles(
 /// Which repository `src` names now, its id recorded on what the org kept for
 /// the name before ids were ([`LibraryStore::adopt_repository`]). With no id
 /// from the forge, a version could not be told from another repository's:
-/// refused once the org has an id for the name.
+/// refused when the org relies on anything from the name
+/// ([`needs_repository_id`]), with an id or without.
 async fn fetched_repository(
     st: &GovernState,
     store: &dyn LibraryStore,
@@ -1263,16 +1228,16 @@ async fn fetched_repository(
         Ok(read) => read,
         Err(why) => {
             let stored = store.stored_repositories(org, &source).await?;
-            if known_repository_ids(&stored).is_empty() {
+            if !needs_repository_id(&stored) {
                 return Ok(FetchedRepository {
                     dto: Err(why),
                     recorded: false,
                 });
             }
             return Err(ApiError::BadRequest(format!(
-                "Scarab could not read the repository id of {}/{}/{} ({why}), so it cannot tell \
-                 whether this is the repository the org's libraries and grants are from; fetch \
-                 again later, or with a `connection` that reads the repository",
+                "Scarab could not read the repository id of {}/{}/{}, so it cannot tell whether \
+                 this is the repository the org's libraries and grants are from: {why}. If the \
+                 repository was renamed, use its new name; otherwise fetch again later",
                 src.host, src.owner, src.repo
             )));
         }

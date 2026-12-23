@@ -372,7 +372,8 @@ async fn library_limit(
         (None, []) => {
             return conflict(format!(
                 "Scarab has not recorded which repository `{source}` was installed from; fetch \
-                 the library again first"
+                 the library again first. If its page still shows no repository id, remove the \
+                 library, then fetch and install it again"
             ))
         }
         (None, _) => {

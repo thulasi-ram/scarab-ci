@@ -5319,7 +5319,7 @@
             }
           },
           "400": {
-            "description": "a bad source or name, a fetch that failed, a repository whose id could not be read while the org has one recorded for its name, or a file that does not compile as a closed library"
+            "description": "a bad source or name, a fetch that failed, a repository whose id could not be read while the org has an installation, a grant or an id for its name, or a file that does not compile as a closed library"
           },
           "403": {
             "description": "not an org admin, a host Scarab does not fetch from, or a private repository outside the org"

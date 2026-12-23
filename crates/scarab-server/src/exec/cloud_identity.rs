@@ -27,7 +27,7 @@ use scarab_engine::{
     ExecError, LibraryStep, StepRun, Timestamp, Withheld, WithheldCause as Cause, EVENT_VERSION,
 };
 use scarab_plugin::PluginInstallation;
-use scarab_policy::library::LibraryStore;
+use scarab_policy::library::{LibraryStore, VersionHolds};
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
@@ -41,24 +41,12 @@ const NOT_SET_UP: &str = "cloud identities are not set up on this server";
 
 /// The one check of an identity's library limit (git-bug 488444c), at Run
 /// creation, launch and refresh: whether `limit` lets a Step have the
-/// identity. `version` is the content hash of `org`'s installed library
-/// version that wrote the Step, which must be that library in that
-/// repository. `None` is a Step of the Pipeline or of a file of the
-/// repository, whose author would choose what runs with the identity.
-async fn within(
-    limit: &LibraryLimit,
-    libraries: Option<&dyn LibraryStore>,
-    org: &str,
-    version: Option<&str>,
-) -> Result<bool, String> {
-    let (Some(store), Some(version)) = (libraries, version) else {
-        return Ok(false);
-    };
-    store
-        .held_by_version(org, version)
-        .await
-        .map(|v| v.is_from(&limit.source, limit.repository_id))
-        .map_err(|e| format!("library store: {e}"))
+/// identity. `written_by` is the installed library version that wrote the
+/// Step, which must be that library in that repository. `None` is a Step of
+/// the Pipeline or of a file of the repository, whose author would choose
+/// what runs with the identity.
+fn within(limit: &LibraryLimit, written_by: Option<&VersionHolds>) -> bool {
+    written_by.is_some_and(|v| v.is_from(&limit.source, limit.repository_id))
 }
 
 /// Why a Step outside the limit does not get the identity `name`.
@@ -67,6 +55,17 @@ fn outside_limit(name: &str, limit: &LibraryLimit) -> String {
         "cloud identity `{name}` is only for steps of the installed library `{}` (repository \
          id {}), and this step is not one of them",
         limit.source, limit.repository_id
+    )
+}
+
+/// Why a library's Step whose Run a server before 0.27.0 created does not get
+/// the identity `name`: that server did not store which version wrote it.
+fn from_before_limits(name: &str, limit: &LibraryLimit) -> String {
+    format!(
+        "cloud identity `{name}` is only for steps of the installed library `{}` now, and this \
+         Run was created before 0.27.0, which does not say which library version wrote the \
+         step; start a new Run",
+        limit.source
     )
 }
 
@@ -173,7 +172,6 @@ pub(crate) struct IdentityLookup<'a> {
     project: &'a str,
     environment: Option<&'a str>,
     seen: BTreeMap<String, LookedUp>,
-    libraries: Option<&'a dyn LibraryStore>,
 }
 
 impl<'a> IdentityLookup<'a> {
@@ -192,24 +190,16 @@ impl<'a> IdentityLookup<'a> {
             project,
             environment,
             seen: BTreeMap::new(),
-            libraries: None,
         }
     }
 
-    /// Read what wrote a Step from `libraries`, for an identity limited to a
-    /// library; without them, none has one.
-    pub(crate) fn with_libraries(mut self, libraries: Option<&'a dyn LibraryStore>) -> Self {
-        self.libraries = libraries;
-        self
-    }
-
     /// Why a Step of the Run cannot have the identity `name`; `None` when it
-    /// can. `version` is the installed library version that wrote the Step
-    /// ([`within`]).
+    /// can. `written_by` is the installed library version that wrote the
+    /// Step ([`within`]).
     pub(crate) async fn missing(
         &mut self,
         name: &str,
-        version: Option<&str>,
+        written_by: Option<&VersionHolds>,
     ) -> Result<Option<IdentityMissing>, String> {
         if !self.seen.contains_key(name) {
             let found = self.look_up(name).await?;
@@ -217,7 +207,7 @@ impl<'a> IdentityLookup<'a> {
         }
         let found = &self.seen[name];
         if let Some(limit) = &found.limit {
-            if !within(limit, self.libraries, self.org, version).await? {
+            if !within(limit, written_by) {
                 return Ok(Some(IdentityMissing::OtherLibrary(limit.clone())));
             }
         }
@@ -597,21 +587,34 @@ pub(crate) async fn decide_cloud_identities(
         let refused = match limit {
             Some(limit) => {
                 let entry = library.identities.iter().find(|i| i.identity == *name);
-                let version = entry.map(|i| i.version.as_str()).filter(|v| !v.is_empty());
-                let within = within(limit, libraries, &org, version)
-                    .await
-                    .map_err(ExecError::Other)?;
-                (!within).then_some(limit)
+                match entry {
+                    Some(entry) if entry.version.is_empty() => {
+                        Some(from_before_limits(name, limit))
+                    }
+                    entry => {
+                        let written_by = match (libraries, entry) {
+                            (Some(l), Some(entry)) => Some(
+                                l.held_by_version(&org, &entry.version)
+                                    .await
+                                    .map_err(|e| ExecError::Other(format!("library store: {e}")))?,
+                            ),
+                            _ => None,
+                        };
+                        (!within(limit, written_by.as_ref())).then(|| {
+                            format!(
+                                "{}, so it gets no credential for it",
+                                outside_limit(name, limit)
+                            )
+                        })
+                    }
+                }
             }
             None => None,
         };
-        if let Some(limit) = refused {
+        if let Some(why) = refused {
             decisions.push(CloudIdentityDecision::Withheld(withheld::cloud_identity(
                 Cause::OtherLibrary,
-                format!(
-                    "{}, so it gets no credential for it",
-                    outside_limit(name, limit)
-                ),
+                why,
             )));
             continue;
         }

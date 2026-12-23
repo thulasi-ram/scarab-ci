@@ -29,6 +29,9 @@ const C2: &str = "2222222222222222222222222222222222222222";
 const V1: &str = "kind: library\nsteps:\n  - id: helm\n    image: alpine/helm@sha256:aaaa\n";
 const V2: &str = "kind: library\nsteps:\n  - id: helm\n    image: alpine/helm@sha256:bbbb\n";
 
+/// Where an anonymous fetch from `acme/libs` reads which repository it is.
+const REPOSITORY: &str = "https://api.github.com/repos/acme/libs";
+
 fn raw(owner: &str, repo: &str, commit: &str, path: &str) -> String {
     format!("https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{path}")
 }
@@ -47,6 +50,17 @@ fn harness_with(forge: FakeForge, store: InMemoryLibraries) -> H {
         db.clone(),
     ));
     let http = Arc::new(StaticFetcher::new());
+    // Created before anything the tests write (their clock starts at 1970).
+    http.serve_url(
+        REPOSITORY,
+        &json!({
+            "id": 100,
+            "full_name": "acme/libs",
+            "owner": { "id": 1, "login": "acme" },
+            "created_at": "1970-01-01T00:00:00Z",
+        })
+        .to_string(),
+    );
     let store = Arc::new(store);
     let st = AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
         .with_forge(Arc::new(forge))
@@ -628,13 +642,13 @@ async fn the_orgs_own_connection_reads_only_the_orgs_repositories() {
 /// The org rule for private installs (git-bug 19b0a45): a private source is
 /// read only through a connection of the installing org. Another org's
 /// connection, or an unassigned one, is refused before the forge is asked,
-/// whatever the source's owner is called or wherever it is bound.
+/// whatever the source's owner is called or wherever it is bound. The file and
+/// the repository's id both come through the org's connection.
 #[tokio::test]
 async fn a_private_source_must_belong_to_the_org() {
-    let h = harness_with(
-        FakeForge::new().with_file("deploy.yaml", V1),
-        InMemoryLibraries::new(),
-    );
+    let forge = FakeForge::new().with_file("deploy.yaml", V1);
+    forge.set_repo_id("acme", "private-libs", 700);
+    let h = harness_with(forge, InMemoryLibraries::new());
     github_connection(&h.db, "gh-globex", Some("globex")).await;
     github_connection(&h.db, "gh-legacy", None).await;
     github_connection(&h.db, "gh", Some("acme")).await;
@@ -676,6 +690,7 @@ async fn a_private_source_must_belong_to_the_org() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["repository_id"], 700, "read through the connection: {b}");
 
     // A connection to one forge does not read from another.
     let (st, _) = fetch(
@@ -743,7 +758,11 @@ async fn a_branch_or_tag_is_pinned_to_its_commit_when_fetched() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{b}");
-    assert_eq!(h.http.asked().len(), asked + 1, "only the file is read");
+    assert_eq!(b["repository_id"], 100, "{b}");
+    // No commit is looked up. The file comes before the repository: the
+    // other order gives a file read after a takeover the first one's id.
+    let file = raw("acme", "libs", C1, "deploy.yaml");
+    assert_eq!(h.http.asked()[asked..], [file.as_str(), REPOSITORY]);
 
     // A ref in the source and another as `ref`: refused, nothing read.
     let (st, b) = fetch(

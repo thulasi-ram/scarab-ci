@@ -24,7 +24,8 @@
 //! version's row before it reads the id, and
 //! [`adopt_repository`](LibraryStore::adopt_repository) writes the versions
 //! before the grants, so a grant is never stored with an id its version no
-//! longer has.
+//! longer has. A trust and a choice made by hand find the id under the lock
+//! the adoption holds (`lock_repository`), for the same reason.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,10 +35,11 @@ use sqlx::Row;
 
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    pinned_at, pinned_commit, repository_match_key, trust_key, trust_match_key, InstallGives,
-    LibraryIdentityChoice, LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion,
-    LibraryYank, NewInstallation, Replaces, RepositoryRead, StoredRepository, StoredVersion,
-    TrustGrant, TrustedSource, VersionHolds, CREATED_AFTER_SLACK_MS,
+    pinned_at, pinned_commit, repository_given_to, repository_match_key, trust_key,
+    trust_match_key, InstallGives, LibraryIdentityChoice, LibraryInstallation, LibraryStore,
+    LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces, RepositoryRead,
+    StoredRepository, StoredVersion, TrustGrant, TrustedSource, VersionHolds,
+    CREATED_AFTER_SLACK_MS,
 };
 
 use crate::PostgresDb;
@@ -150,18 +152,24 @@ fn yank_from_row(r: &PgRow) -> LibraryYank {
 impl LibraryStore for PostgresDb {
     async fn put_version(&self, v: &LibraryVersion) -> Result<LibraryVersion, LibraryStoreError> {
         // A fetch of stored content keeps the first fetch's record; one from
-        // the same file and repository records its own ref and commit. `$10` is the trust
-        // key of the fetched source: the stored source is that and `@` and
-        // a commit.
+        // the same file and repository records its own ref and commit, and
+        // one of a version with no id that is not installed its repository's
+        // id. `$10` is the trust key of the fetched source: the stored source
+        // is that and `@` and a commit.
         let written = sqlx::query(&format!(
             "INSERT INTO library_versions ({VERSION_COLUMNS}) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $11) \
              ON CONFLICT (org, content_hash) DO UPDATE \
                SET requested_ref = EXCLUDED.requested_ref, \
-                   resolved_commit = EXCLUDED.resolved_commit \
+                   resolved_commit = EXCLUDED.resolved_commit, \
+                   repository_id = EXCLUDED.repository_id \
                WHERE left(library_versions.source, length($10::text) + 1) = $10::text || '@' \
                  AND strpos(substr(library_versions.source, length($10::text) + 2), '/') = 0 \
-                 AND library_versions.repository_id IS NOT DISTINCT FROM EXCLUDED.repository_id \
+                 AND (library_versions.repository_id IS NOT DISTINCT FROM EXCLUDED.repository_id \
+                   OR (library_versions.repository_id IS NULL \
+                     AND NOT EXISTS (SELECT 1 FROM library_installations i \
+                                     WHERE i.org = library_versions.org \
+                                       AND i.content_hash = library_versions.content_hash))) \
              RETURNING {VERSION_COLUMNS}"
         ))
         .bind(&v.org)
@@ -218,12 +226,7 @@ impl LibraryStore for PostgresDb {
         let id = id_column(Some(repository.id))?;
         let key = repository_match_key(source);
         let mut tx = self.pool().begin().await.map_err(store_err)?;
-        // Two fetches of one repository take turns.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("scarab library repository\n{org}\n{key}"))
-            .execute(&mut *tx)
-            .await
-            .map_err(store_err)?;
+        lock_repository(&mut tx, org, source).await?;
         let known = stored_repository_rows(&mut *tx, org, source).await?;
         if known
             .iter()
@@ -241,7 +244,7 @@ impl LibraryStore for PostgresDb {
             adopted += sqlx::query(&format!(
                 "UPDATE {table} SET repository_id = $3 \
                  WHERE org = $1 AND {REPOSITORY_KEY} = $2 AND repository_id IS NULL \
-                   AND ($4::bigint IS NULL OR $4 <= {written_at} + $5)"
+                   AND $4::bigint <= {written_at} + $5"
             ))
             .bind(org)
             .bind(&key)
@@ -309,7 +312,13 @@ impl LibraryStore for PostgresDb {
         choice: &LibraryIdentityChoice,
     ) -> Result<LibraryIdentityChoice, LibraryStoreError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
+        lock_repository(&mut tx, &choice.org, &choice.source).await?;
         lock_trust(&mut tx, &choice.org, &choice.source).await?;
+        let stored = stored_repository_rows(&mut *tx, &choice.org, &choice.source).await?;
+        let choice = &LibraryIdentityChoice {
+            repository_id: repository_given_to(&choice.source, &stored, choice.repository_id)?,
+            ..choice.clone()
+        };
         write_choice(&mut tx, choice).await?;
         let row = sqlx::query(&format!(
             "SELECT {CHOICE_COLUMNS} FROM library_cloud_identities \
@@ -588,7 +597,13 @@ impl LibraryStore for PostgresDb {
         // Under the source's trust lock: an install carrying its grants
         // reads them and installs in one transaction (git-bug 9c54b46).
         let mut tx = self.pool().begin().await.map_err(store_err)?;
+        lock_repository(&mut tx, &t.org, &t.source).await?;
         lock_trust(&mut tx, &t.org, &t.source).await?;
+        let stored = stored_repository_rows(&mut *tx, &t.org, &t.source).await?;
+        let t = &TrustedSource {
+            repository_id: repository_given_to(&t.source, &stored, t.repository_id)?,
+            ..t.clone()
+        };
         let trusted = write_trust(&mut tx, t).await?;
         tx.commit().await.map_err(store_err)?;
         Ok(trusted)
@@ -809,6 +824,26 @@ async fn delete_choice(
     Ok(row.as_ref().map(choice_from_row))
 }
 
+/// Holds the transaction's lock on the ids `org` recorded for the repository
+/// of `source` until it ends: two fetches that record one take turns, and a
+/// grant or a choice made by hand gets the id the versions have. Taken before
+/// [`lock_trust`], by whoever takes both.
+async fn lock_repository(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    source: &str,
+) -> Result<(), LibraryStoreError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "scarab library repository\n{org}\n{}",
+            repository_match_key(source)
+        ))
+        .execute(&mut **tx)
+        .await
+        .map_err(store_err)?;
+    Ok(())
+}
+
 /// Holds the transaction's lock on `org`'s trust in `source` (its trust
 /// key) until it ends: an install carrying the source's grants and a trust
 /// or untrust of it take turns. An advisory lock, because a new grant is a
@@ -894,16 +929,16 @@ async fn stored_repository_rows(
     let rows = sqlx::query(&format!(
         "SELECT v.repository_id, {VERSION_KEY} = $3 AS same_file, v.fetched_at, \
            EXISTS (SELECT 1 FROM library_installations i \
-                   WHERE i.org = v.org AND i.content_hash = v.content_hash) AS installed \
+                   WHERE i.org = v.org AND i.content_hash = v.content_hash) AS held \
          FROM library_versions v WHERE v.org = $1 AND {REPOSITORY_KEY} = $2 \
          UNION ALL \
-         SELECT repository_id, false, 0, false \
+         SELECT repository_id, false, 0, true \
          FROM library_trusted_sources WHERE org = $1 AND {REPOSITORY_KEY} = $2 \
          UNION ALL \
-         SELECT repository_id, false, 0, false \
+         SELECT repository_id, false, 0, true \
          FROM library_source_grants WHERE org = $1 AND {REPOSITORY_KEY} = $2 \
          UNION ALL \
-         SELECT repository_id, false, 0, false \
+         SELECT repository_id, false, 0, true \
          FROM library_cloud_identities WHERE org = $1 AND {REPOSITORY_KEY} = $2"
     ))
     .bind(org)
@@ -916,8 +951,9 @@ async fn stored_repository_rows(
         .iter()
         .map(|r| StoredRepository {
             repository_id: repository_id(r),
+            held: r.get("held"),
             version: r.get::<bool, _>("same_file").then(|| StoredVersion {
-                installed: r.get("installed"),
+                installed: r.get("held"),
                 fetched_at: r.get("fetched_at"),
             }),
         })

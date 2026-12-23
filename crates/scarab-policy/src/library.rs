@@ -284,7 +284,7 @@ impl VersionHolds {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RepositoryRead {
     pub id: u64,
-    /// When it was created (unix ms), where the forge says.
+    /// When it was created (unix ms). `None` when the forge did not say.
     pub created_at: Option<i64>,
 }
 
@@ -305,10 +305,11 @@ impl RepositoryRead {
     }
 
     /// Whether a record written at `written_at` (unix ms) can be about this
-    /// repository: not when it was created later.
+    /// repository: not when it was created later, and not when the forge did
+    /// not say when.
     pub fn existed_at(&self, written_at: i64) -> bool {
         self.created_at
-            .is_none_or(|created| created <= written_at.saturating_add(CREATED_AFTER_SLACK_MS))
+            .is_some_and(|created| created <= written_at.saturating_add(CREATED_AFTER_SLACK_MS))
     }
 }
 
@@ -316,6 +317,10 @@ impl RepositoryRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredRepository {
     pub repository_id: Option<u64>,
+    /// The org relies on it: a grant, a choice, or a version of any file of
+    /// the repository that is installed now. `false` for a version that was
+    /// only fetched.
+    pub held: bool,
     /// `Some` for a version of the asked file itself: whether it is installed
     /// now, and when it was fetched. `None` for a grant, a choice, and a
     /// version of another file of the repository.
@@ -328,6 +333,12 @@ pub struct StoredVersion {
     pub fetched_at: i64,
 }
 
+/// Whether what an org stored for a repository's name must not be mixed with
+/// a version of unknown origin: the org relies on some of it, or knows an id.
+pub fn needs_repository_id(stored: &[StoredRepository]) -> bool {
+    stored.iter().any(|r| r.held || r.repository_id.is_some())
+}
+
 /// The ids recorded for a repository's name.
 pub fn known_repository_ids(stored: &[StoredRepository]) -> BTreeSet<u64> {
     stored.iter().filter_map(|r| r.repository_id).collect()
@@ -337,9 +348,7 @@ pub fn known_repository_ids(stored: &[StoredRepository]) -> BTreeSet<u64> {
 /// version is named: the one its installed versions are from, else the newest
 /// fetched version's, else the only one recorded for the name. An `Err` lists
 /// the ones it could be.
-pub fn repository_of_source(
-    stored: &[StoredRepository],
-) -> Result<Option<u64>, BTreeSet<Option<u64>>> {
+fn repository_of_source(stored: &[StoredRepository]) -> Result<Option<u64>, BTreeSet<Option<u64>>> {
     let versions = || {
         stored
             .iter()
@@ -363,6 +372,37 @@ pub fn repository_of_source(
         0 => Ok(None),
         1 => Ok(known.first().copied()),
         _ => Err(known.into_iter().map(Some).collect()),
+    }
+}
+
+/// The repository a grant or a choice for `source` is given to: `asked`, when
+/// a version of the file was fetched from it; else the one its installed
+/// versions are from, the newest fetched one's when none is installed, or the
+/// only one recorded for the name. `stored` is what the org has for the
+/// source ([`LibraryStore::stored_repositories`]).
+pub fn repository_given_to(
+    source: &str,
+    stored: &[StoredRepository],
+    asked: Option<u64>,
+) -> Result<Option<u64>, LibraryStoreError> {
+    match asked {
+        Some(id) => {
+            let fetched = stored
+                .iter()
+                .any(|r| r.version.is_some() && r.repository_id == asked);
+            if fetched {
+                Ok(asked)
+            } else {
+                Err(LibraryStoreError::RepositoryNotFetched {
+                    library: trust_key(source).to_string(),
+                    id,
+                })
+            }
+        }
+        None => repository_of_source(stored).map_err(|ids| LibraryStoreError::RepositoryUnclear {
+            library: trust_key(source).to_string(),
+            ids,
+        }),
     }
 }
 
@@ -510,6 +550,17 @@ pub enum LibraryStoreError {
         request: String,
         now: Option<String>,
     },
+    /// A grant or a choice names a repository no version of the file was
+    /// fetched from.
+    #[error("no version of `{library}` was fetched from repository id {id}")]
+    RepositoryNotFetched { library: String, id: u64 },
+    /// A grant or a choice names no repository, and the file is installed from
+    /// more than one; these are their ids.
+    #[error("`{library}` is installed from more than one repository")]
+    RepositoryUnclear {
+        library: String,
+        ids: BTreeSet<Option<u64>>,
+    },
     #[error("library store: {0}")]
     Store(String),
 }
@@ -522,6 +573,11 @@ pub trait LibraryStore: Send + Sync {
     /// ([`trust_key`] of `source`) in the same repository (`repository_id`)
     /// replaces `requested_ref` and `resolved_commit` with its own. An
     /// installation keeps the ones it copied.
+    ///
+    /// A stored version with no `repository_id` that is not installed takes
+    /// the fetch's id too: the same file, read from that repository. It then
+    /// has only what that repository was given. While it is installed its
+    /// record stays, so a fetch never takes a grant from an installation.
     async fn put_version(&self, v: &LibraryVersion) -> Result<LibraryVersion, LibraryStoreError>;
 
     async fn version(
@@ -537,8 +593,9 @@ pub trait LibraryStore: Send + Sync {
     ///
     /// A record written before the repository was created
     /// ([`RepositoryRead::existed_at`]) was about another one, and keeps no
-    /// id. When a record names another id already, nothing is recorded: the
-    /// ones with none cannot be told apart. How many got the id.
+    /// id, as does every record when the forge did not say when that was.
+    /// When a record names another id already, nothing is recorded: the ones
+    /// with none cannot be told apart. How many got the id.
     async fn adopt_repository(
         &self,
         org: &str,
@@ -649,7 +706,10 @@ pub trait LibraryStore: Send + Sync {
 
     /// Chooses an identity for one entry, replacing the choice before it.
     /// Choosing the same identity again for the same repository keeps the
-    /// first record and returns it.
+    /// first record and returns it. The repository is
+    /// [`repository_given_to`]'s for the choice's `repository_id`, found under
+    /// the lock [`adopt_repository`](Self::adopt_repository) takes, so the
+    /// choice has the id its library's versions have.
     async fn choose_identity(
         &self,
         _choice: &LibraryIdentityChoice,
@@ -752,8 +812,9 @@ pub trait LibraryStore: Send + Sync {
 
     /// Trusts a source ([`trust_key`] form) with `t.grant`. Trusting a
     /// source already trusted with that grant for the same repository keeps
-    /// the first record and returns it; for another one (`repository_id`) the
-    /// grant moves to it: a source name holds each grant once.
+    /// the first record and returns it; for another one the grant moves to it:
+    /// a source name holds each grant once. The repository is found from
+    /// `t.repository_id` as [`choose_identity`](Self::choose_identity) does.
     async fn trust_source(&self, _t: &TrustedSource) -> Result<TrustedSource, LibraryStoreError> {
         Err(LibraryStoreError::Store(
             "this library store does not keep trusted sources".into(),
@@ -904,6 +965,7 @@ mod tests {
     fn a_grant_goes_to_the_installed_versions_repository() {
         let version = |id, installed, fetched_at| StoredRepository {
             repository_id: id,
+            held: installed,
             version: Some(StoredVersion {
                 installed,
                 fetched_at,
@@ -911,6 +973,7 @@ mod tests {
         };
         let record = |id| StoredRepository {
             repository_id: id,
+            held: true,
             version: None,
         };
         assert_eq!(repository_of_source(&[]), Ok(None));

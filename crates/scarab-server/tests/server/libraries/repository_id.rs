@@ -250,6 +250,136 @@ async fn a_repository_newer_than_the_grant_does_not_get_it() {
     assert_eq!(held["held"], true, "{page}");
 }
 
+/// The forge refuses to say which repository the name is (its limit for
+/// requests without credentials), while all the org has is from before ids
+/// were kept: nothing is stored.
+/// Kills: a refusal only once some id is recorded, which lets whoever uses up
+/// the limit skip the check of the repository's age; a hint that sends the
+/// admin to a full commit, which asks the same question.
+#[tokio::test]
+async fn a_fetch_with_no_id_is_refused_beside_grants_from_before_ids() {
+    let Some(w) = World::installed_before_ids().await else {
+        return;
+    };
+    w.http.fail_url(REPOSITORY, "403 Forbidden");
+    let (status, b) = w.try_fetch('2').await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{b}");
+    let why = b.to_string();
+    for says in [
+        "60 requests an hour",
+        "when the limit resets",
+        "its new name",
+    ] {
+        assert!(why.contains(says), "`{says}` in {why}");
+    }
+    assert!(!why.contains("full commit id"), "{why}");
+    let (status, b) = w
+        .install(json!({
+            "name": "image",
+            "content_hash": content_hash(&library("two")),
+            "replaces": content_hash(&library("one")),
+            "carry_grants": ["registry_credential"],
+        }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "never stored: {b}");
+}
+
+/// The forge gives an id and not when the repository was created: what the
+/// org gave before ids were kept is not taken to be for it.
+/// Kills: a missing date read as an old one.
+#[tokio::test]
+async fn a_repository_of_unknown_age_does_not_get_what_was_given_before() {
+    let Some(w) = World::installed_before_ids().await else {
+        return;
+    };
+    w.names_repository(200, "yesterday");
+    let two = w.fetch('2').await;
+    assert_eq!(two["repository_recorded"], false, "{two}");
+    assert_eq!(two["repository_changed"], true, "{two}");
+    assert_eq!(two["carried_grants"], json!([]), "{two}");
+}
+
+/// The installed version has no id and its repository was made again since.
+/// Fetching the same content changes nothing while it is installed. Once it
+/// is removed, a fetch records the id, and the install accepts every entry.
+/// Kills: a fetch that takes the grants of an installation; a version that
+/// can never have an id; one that gets it with the earlier repository's
+/// grants.
+#[tokio::test]
+async fn a_removed_version_gets_its_repositorys_id_at_the_next_fetch() {
+    let Some(w) = World::installed_before_ids().await else {
+        return;
+    };
+    w.names_repository(200, AFTER);
+    let same = w.fetch('1').await;
+    assert_eq!(same["repository"]["id"], 200, "{same}");
+    assert_eq!(same["repository_id"], Value::Null, "{same}");
+    assert_eq!(same["carried_grants"], json!(["registry_credential"]));
+
+    let (_, list) = w.call("GET", "libraries", Value::Null).await;
+    let id = list["installations"][0]["id"].as_str().unwrap();
+    let path = format!("library-installations/{id}");
+    let (status, b) = w.call("DELETE", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{b}");
+    let again = w.fetch('1').await;
+    assert_eq!(again["repository_id"], 200, "{again}");
+    assert_eq!(again["repository_changed"], true, "{again}");
+    assert_eq!(again["carried_grants"], json!([]), "{again}");
+    let changes = World::changes(&again);
+    assert_eq!(changes.len(), 2, "{again}");
+    let first = |accept: Value| {
+        json!({
+            "name": "image",
+            "content_hash": content_hash(&library("one")),
+            "accept": accept,
+            "allow": ["registry_credential"],
+        })
+    };
+    let (status, b) = w.install(first(json!([]))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{b}");
+    let (status, b) = w.install(first(json!(changes))).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["repository_id"], 200, "{b}");
+}
+
+/// One file installed twice, from two repositories that had the name: a grant
+/// says which one it is for, and each version's review names the other.
+/// Kills: a grant given to either without a word; an admin who gives one
+/// repository what another installation loses, and is not told.
+#[tokio::test]
+async fn a_grant_beside_two_repositories_names_the_one_it_is_for() {
+    let Some(w) = World::installed_before_ids().await else {
+        return;
+    };
+    w.names_repository(100, LONG_BEFORE);
+    w.fetch('2').await;
+    w.names_repository(200, LONG_BEFORE);
+    let other = json!({ "source": format!("{FILE}@{}", commit('3')), "name": "other" });
+    let (status, b) = w.call("POST", "libraries/fetch", other).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let elsewhere = &b["permissions"]["installed_from_another_repository"];
+    assert_eq!(*elsewhere, json!(["image"]), "{b}");
+    assert_eq!(b["repository_changed"], true, "{b}");
+    let (status, b) = w
+        .install(json!({
+            "name": "other",
+            "content_hash": content_hash(&library("three")),
+            "accept": ["secret:npm_token", "registry_credential"],
+            "allow": ["registry_credential"],
+        }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+
+    let mut trust = json!({ "source": FILE, "grant": "build_sandbox" });
+    let (status, b) = w.call("POST", "library-trust", trust.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{b}");
+    assert!(b.to_string().contains("(100, 200)"), "{b}");
+    trust["repository_id"] = json!(200);
+    let (status, b) = w.call("POST", "library-trust", trust).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["repository_id"], 200, "{b}");
+}
+
 /// A cloud identity is limited to a library the org installed, by the
 /// repository Scarab recorded for it. A request that says nothing of the
 /// limit cannot remove it.

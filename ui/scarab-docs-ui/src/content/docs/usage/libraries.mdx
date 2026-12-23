@@ -311,15 +311,16 @@ The refusal names the step, the library and the entry with its reason, and for a
 Environment. A fork pull request's Run is still created. As for any step, it gets no secret and no
 identity, and the Run page does not say which of the secrets are set.
 
-A step that starts without an optional secret stays without it for that Run, Retries and Reruns
-included, also when someone sets the secret later: start a new Run. If that secret was the only reason
-for the step to wait for an approval, it does not wait.
+When an optional secret is not set at the time the Run is created, the step stays without it for that
+Run, Retries and Reruns included, also when someone sets the secret later: start a new Run. If that
+secret was the only reason for the step to wait for an approval, it does not wait.
 
 A required secret is checked for every step that will run when the Run is created. A step with a
 `skip_when` counts: it may be skipped later, and the Run is still refused.
 
-When a secret is deleted after the Run was created, a step that lists it as optional runs without it,
-and one that requires it fails when it starts.
+When a secret is deleted after the Run was created, a step that lists it as optional starts without it,
+and one that requires it fails when it starts. The step still asks for the secret: set it again, and a
+Retry or a Rerun gets it.
 
 Scarab does not look for the secrets of a library file in the repository (`invoke: file:`) when it
 creates the Run, and the policy test looks for none. Whoever writes that file or runs that test could
@@ -365,13 +366,23 @@ the list. Giving it a grant takes that grant from the earlier repository.
 
 **Libraries installed before 0.27.0** keep their grants, and nobody has to approve them again. They have
 no id until the next fetch of any file of that repository, which saves the id on what the org has from
-it. One case asks again: when the repository was created after the grant was given, it cannot be the one
-the grant was for. The grant stays with the installed version, and the new version starts with none.
+it. One case asks again: when the repository was created after the grant was given, or the forge does not
+say when it was created, Scarab cannot take it for the one the grant was for. The grant stays with the
+installed version, and the new version starts with none.
 
-**When the forge gives no id** (a rate limit, an outage), the fetch is refused if the org already has an
-id for that repository; try again later. Without credentials github.com answers 60 such requests an hour
-for each address, so pick a connection when you fetch often. If the org has no id for it yet, the version
-is stored without one, and the page says so.
+In that case the installed version keeps having no id, also when you fetch the same content again: a
+fetch does not take grants from a library that is installed. To give it the id, install a version with
+other content, or remove the library, fetch it again and install it. Between the removal and the new
+install, Pipelines that invoke the library do not compile, so no Run of them starts. You accept
+everything it asks for, as for a first install.
+
+**When the forge gives no id** (a rate limit, an outage), the fetch is refused if the org has anything
+from that repository: an installed library, a grant, a cloud identity choice or an id. Without
+credentials github.com answers 60 such requests an hour for each address, so try again when the limit
+resets. For the org's own repositories you can pick a connection of the org, which has its own limit. A
+repository that was renamed gives no id under its old name: use the new one, which is another source
+with its own grants. If the org has nothing from the repository, the version is stored without an id,
+and the page says so.
 
 ### What the id does not detect
 
