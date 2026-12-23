@@ -159,9 +159,15 @@ pub enum ConfigCommand {
     /// `--database-url` / `SCARAB_DATABASE_URL`, and nothing else a server
     /// needs. Writes nothing, never migrates, and takes no lock a running
     /// server waits for. With no database URL, a database it cannot reach,
-    /// or one without Scarab's tables, it reads the configuration only, says
-    /// so, and passes. The Helm chart runs it before an upgrade.
-    Check,
+    /// or one of a version too old to compare, it reads the configuration
+    /// only, says so, and passes, unless `--must-compare` is given. The Helm
+    /// chart runs it before an upgrade.
+    Check {
+        /// Fail when nothing could be compared. `helm upgrade` sets it: a
+        /// server runs already, so there is a database.
+        #[arg(long)]
+        must_compare: bool,
+    },
 }
 
 /// `scarab-server identity <command>`.

@@ -77,8 +77,8 @@ stops the start for every org of the install.
 
 A second replica, or a restart with the same values, changes nothing.
 
-An org or a Project that does not exist yet does not stop the start. Its settings are stored, and apply
-from its first Run. The log names these orgs and Projects at each start, so look there for a misspelt
+An org or a Project that does not exist yet does not stop the start. Its settings are stored, and do
+nothing until a repository of it is enabled. They are then in force before its first Run. The log names these orgs and Projects at each start, so look there for a misspelt
 name. `Acme` and `acme` are two orgs.
 
 ## The check before an upgrade
@@ -89,7 +89,7 @@ the database while the old servers still run. It writes nothing. For a release n
 `scarab-config-check`.
 
 When the check fails, the upgrade stops and nothing has changed. Helm names the Job, and its log has one line
-for each item:
+for each thing in the way:
 
 ```sh
 kubectl -n scarab logs job/scarab-config-check
@@ -112,21 +112,53 @@ The usual causes:
 | it has settings its entry does not mention | write them into the entry, or reset them in the UI |
 | it was changed since the chart last wrote it | after a rollback, an admin edited it on the older server. Write the change into the values, or add `take_over: true` to drop it |
 | a key is unknown, or a value is not allowed | correct the entry; the line says where it is |
+| nothing was compared: the database refuses the login | correct the URL the check gets, see below |
+| nothing was compared: the database cannot be reached | if the server that runs now reaches it, admit the check's Pod in your NetworkPolicy |
+| a newer Scarab has used this database | upgrade to that version or a later one |
+| nothing was compared: the database is of a Scarab too old | upgrade without `scarab.orgSettings` first, and add it in the next upgrade |
+
+`configCheck.enabled: false` upgrades without the check. The new server then refuses its start for the same
+things, with the old one stopped.
 
 The check also compares `scarab.connections`. It runs only when `scarab.orgSettings` has an entry, so not in
 the upgrade that takes out the last one.
 
-It does not catch everything:
+### What the check's Pod needs
 
-- An item somebody creates in the UI after the check and before the start. The start then refuses.
+- **The network.** The Pod has the label `app.kubernetes.io/name: scarab-config-check`, not the server's. A
+  NetworkPolicy that limits who may reach Postgres has to admit it.
+- **The database URL.** It comes from `secrets.databaseUrl`, `secrets.existingSecret` or `scarab.extraEnv`.
+- **Volumes.** The Pod mounts `extraVolumes`, for example the certificate of the database's CA, but not a
+  `persistentVolumeClaim` or a `csi` volume, which could keep it from starting. If the certificate comes from
+  a `csi` volume, mount a copy of it from a Secret or a ConfigMap too, or set `configCheck.enabled: false`. A
+  Secret that a CSI driver writes for you works as `secrets.existingSecret`.
+
+If the Job failed and has no log, its Pod did not start in the 4 minutes it has. Look at
+`kubectl -n scarab describe job/scarab-config-check` and at the namespace's events: the usual causes are an
+image that cannot be pulled and a Pod that no node has room for.
+
+After a failure the Job stays, and so do the ConfigMap and the Secret `scarab-config-check`, which holds the
+database URL. The next check replaces them. When there is no next check, because the values have no entries
+any more or you turned it off, delete them. `helm uninstall` does not:
+
+```sh
+kubectl -n scarab delete job,configmap,secret scarab-config-check
+```
+
+### What it does not see
+
+- An item somebody creates in the UI after the check and before the start.
+- The rest of the configuration. It does not read the credentials of `scarab.connections`, so one that is
+  missing from the Secret stops the new server. So does another wrong setting, such as in `scarab.placement`.
 - An upgrade with `--no-hooks`, or with `configCheck.enabled: false`.
-- A database it cannot reach. The log then says `NOT COMPARED`, and the check passes if the values can be
-  read.
 - `helm install` over an old database. No server is running then, and the start gives the same lines.
+- With Argo CD, a database it cannot reach. Argo CD does not say whether a sync is the first one, before
+  which there may be no database. The check then reads the values only, its log says `NOT COMPARED`, and it
+  passes. Argo CD runs the Job before each sync, but not in a selective sync.
 
-Argo CD runs the Job before each sync, the first one too, but not in a selective sync. To run the comparison
-yourself, start the server's image with the same environment and the arguments `config check`. It exits with
-0 or 1.
+To run the comparison yourself, start the server's image with the same environment and the arguments
+`config check`. It exits with 0 or 1. With `--must-compare` it also fails when it could compare nothing, as in
+`helm upgrade`.
 
 ## Without the chart
 
@@ -139,7 +171,8 @@ in `SCARAB_ORG_SETTINGS_FILE`, or give the text in `SCARAB_ORG_SETTINGS`.
 | `org_settings: []` | it gives every item back to the UI |
 | an empty file, or one without the key `org_settings` | it does not start |
 
-The chart always sets the variable, and writes `org_settings: []` when `scarab.orgSettings` is empty.
+With the chart, a `scarab.orgSettings` that is not set is the first row, and `orgSettings: []` is the second.
+So an upgrade in which the file with your entries was forgotten gives nothing back.
 
 ## In the UI
 
@@ -165,8 +198,8 @@ Each of these asks the admin for a passkey, except creating a group, which has n
 
 A login alone does not show who a person is: anyone can sign in to the server, and a login can be given up
 and taken by someone else. So a person counts at once only when the server first applies the entry and they
-are a member of the org at that time: they have a role in it or in one of its Projects, or the forge lists
-them as a member. Someone who left the org and came back needs the confirmation too. Someone who is an
+are a member of the org at that time: they have a role in the org itself, or the forge lists them as a
+member. A role in one Project is not enough, because that Project's admin can give it to anyone. Someone who left the org and came back needs the confirmation too. Someone who is an
 approver of the Environment when the chart takes it over stays one.
 
 After that the entry stands for that person or group, whatever their name becomes, until you change the
@@ -199,6 +232,9 @@ rollback to 0.27 or older.
 scarab config export acme --chart > acme-values.yaml
 ```
 
+The server has to be 0.28 already. So upgrade from an older version first, without entries, then export, and
+add the entries in the next upgrade.
+
 Put the entry under `scarab.orgSettings`, remove the items that should stay in the UI, and upgrade. The
 entries say what the server has, so the take-over changes no setting. Descriptions are printed; ids,
 overlays, secrets and cloud identities are not. If a part cannot be read, the command prints nothing and
@@ -206,7 +242,8 @@ exits with 1. See [Exporting an org's settings](/scarab-ci/usage/config-export/)
 
 ## Give an item back
 
-Take the entry out of the values. For the last one, set `orgSettings: []`. The item stays in force with its settings and can be edited in the UI
+Take the entry out of the values. For the last one write `orgSettings: []`. Do not delete the key: without it
+the server changes nothing, the items stay read-only, and the log says so. The item stays in force with its settings and can be edited in the UI
 again. Scarab never deletes an Environment or a Policy this way; delete it in the UI.
 
 An approver who was not found stays in the Environment's list, and nobody can approve through that entry.
@@ -230,6 +267,16 @@ chart** as the one who did it. Who changed the values is in your Git or Helm his
 | `chart_item.approver_confirmed` | an admin confirmed a person |
 
 ## Roll back
+
+### Between versions with org settings
+
+`helm rollback` runs no check. A revision whose values do not have the key `scarab.orgSettings` changes
+nothing: the items keep the newer settings and stay read-only. A revision with other entries applies those,
+and gives the items it does not list back to the UI, as a revision with `orgSettings: []` does with all of
+them. The next upgrade that lists such an item again is then refused without `take_over: true`. Keep that line
+in the values; it has no effect on an item the chart owns.
+
+### To 0.27
 
 Servers of 0.27 and older do not know which items the chart owns, and let an admin edit them. In an
 upgrade from 0.27 with `RollingUpdate`, the old replicas do so until they stop. The settings themselves

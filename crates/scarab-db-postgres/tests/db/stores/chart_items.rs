@@ -134,14 +134,15 @@ async fn sign_in(db: &PostgresDb, account: &str, login: &str) -> String {
     person.unwrap().id
 }
 
-/// `person` gets a role on a repository of `org`.
+/// `person` gets a role in `org`.
 async fn join(db: &PostgresDb, person: &str, org: &str) {
+    role(db, person, Scope::Org(org.into())).await;
+}
+
+async fn role(db: &PostgresDb, person: &str, scope: Scope) {
     let binding = Binding {
         subject: person.into(),
-        scope: Scope::Project {
-            org: org.into(),
-            name: "web".into(),
-        },
+        scope,
         role: Role::Viewer,
     };
     db.grant(&binding, BindingOrigin::Native).await.unwrap();
@@ -464,6 +465,27 @@ fn group(id: &str, name: &str) -> MemberGroup {
     }
 }
 
+/// A forge team at the path `acme/platform`.
+fn team(id: &str, team_id: u64) -> ForgeGroup {
+    ForgeGroup {
+        id: format!("~t_{}", id.repeat(32)),
+        org: "acme".into(),
+        forge_url: "https://github.com".into(),
+        account_id: 1,
+        team_id,
+        path: "acme/platform".into(),
+        members: vec![],
+        read_at: 13,
+        failed_at: None,
+        read_error: None,
+        unreadable: false,
+        tried_at: 13,
+        next_read_at: 13,
+        created_by: "amy".into(),
+        created_at: 13,
+    }
+}
+
 /// A group is bound by the act that makes it exist under the name: creating
 /// it, or, confirmed, renaming one or picking the team. A later start never
 /// looks the name up again.
@@ -512,23 +534,7 @@ async fn a_waiting_group_is_bound_by_an_admins_act_and_not_by_a_start() {
         matches!(&refused, Err(MemberGroupError::ApproverWaits(e)) if e == &["production"]),
         "{refused:?}"
     );
-    let team = ForgeGroup {
-        id: format!("~t_{}", "c".repeat(32)),
-        org: "acme".into(),
-        forge_url: "https://github.com".into(),
-        account_id: 1,
-        team_id: 2,
-        path: "acme/platform".into(),
-        members: vec![],
-        read_at: 13,
-        failed_at: None,
-        read_error: None,
-        unreadable: false,
-        tried_at: 13,
-        next_read_at: 13,
-        created_by: "amy".into(),
-        created_at: 13,
-    };
+    let team = team("c", 2);
     let picked = event("picked", "amy", 13);
     assert!(matches!(
         db.add_forge_group(&team, false, &picked).await,
@@ -558,6 +564,41 @@ async fn a_waiting_group_is_bound_by_an_admins_act_and_not_by_a_start() {
     tdb.cleanup().await;
 }
 
+/// The org has two teams of one path: one was deleted and made again on the
+/// forge. A take-over keeps the one the Environment has; where none is
+/// listed, nobody can say which is meant, so it waits. Mutation killed: a
+/// path with two teams counts as not found.
+#[tokio::test]
+async fn a_take_over_keeps_the_team_the_environment_has() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let (gone, live) = (team("c", 2), team("d", 3));
+    for t in [&gone, &live] {
+        db.add_forge_group(t, false, &event("picked", &t.id, 1))
+            .await
+            .unwrap();
+    }
+    db.put_org_environment(&ui_environment("production"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE org_environments SET approvers = $1 WHERE name = 'production'")
+        .bind(vec![live.id.clone()])
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let path = "{kind: forge_group, name: acme/platform}";
+    let staging = production(path, "").replace("name: production", "name: staging");
+    let both = format!("{}, {staging}", production(path, ", take_over: true"));
+    let done = written(&db, &values(&[acme(&both, "")]), 10).await;
+    assert_eq!(done.taken_over.len(), 1, "{done:?}");
+    assert_eq!(approvers(&db).await, [&live.id[..]]);
+    let waiting: Vec<&str> = done.waiting.iter().map(|w| &*w.environment).collect();
+    assert_eq!(waiting, ["staging"]);
+    tdb.cleanup().await;
+}
+
 /// A login is not approved by name unless its person is a member of the org:
 /// nobody may have had it when the chart named it, or somebody else signed in
 /// with it first. An admin says who it is, and the person they were shown is
@@ -573,22 +614,30 @@ async fn a_reused_login_is_not_approved_by_name() {
     db.replace_forge_org_memberships(&listed, "github", &["acme".into()], &[], 1)
         .await
         .unwrap();
-    // Signed in before the chart named them, with no role in acme: one has
-    // one in another org, and one role is stored under the login alone.
+    // Signed in before the chart named them, and no member of acme: one has
+    // a role in another org, one has theirs from the admin of a Project, and
+    // one role is stored under the login alone.
     let elsewhere = sign_in(&db, "4", "elsewhere").await;
     join(&db, &elsewhere, "globex").await;
+    let guest = sign_in(&db, "6", "guest").await;
+    let web = Scope::Project {
+        org: "acme".into(),
+        name: "web".into(),
+    };
+    role(&db, &guest, web).await;
     sign_in(&db, "5", "impostor").await;
     join(&db, "github:impostor", "acme").await;
-    let people = ["known", "listed", "elsewhere", "impostor", "amy"]
+    let people = ["known", "listed", "elsewhere", "guest", "impostor", "amy"]
         .map(|who| format!("{{kind: person, name: github:{who}}}"))
         .join(", ");
     let chart = values(&[acme(&production(&people, ""), "")]);
     let first = written(&db, &chart, 10).await;
-    assert_eq!(first.waiting.len(), 3);
+    assert_eq!(first.waiting.len(), 4);
     let bound = [
         &known[..],
         &listed,
         "~person:github:elsewhere",
+        "~person:github:guest",
         "~person:github:impostor",
     ];
     let with = |last: &str| [&bound[..], &[last]].concat().join(" ");
@@ -596,7 +645,7 @@ async fn a_reused_login_is_not_approved_by_name() {
 
     let someone = sign_in(&db, "2", "amy").await;
     let next = written(&db, &chart, 20).await;
-    assert_eq!((next.is_empty(), next.waiting.len()), (true, 3));
+    assert_eq!((next.is_empty(), next.waiting.len()), (true, 4));
     assert_eq!(approvers(&db).await.join(" "), with("~person:github:amy"));
 
     let amy = NamedApproverEntry {

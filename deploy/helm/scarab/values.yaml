@@ -38,7 +38,9 @@ strategy:
 # `pre-upgrade` hook Job of the new image compares scarab.orgSettings and
 # scarab.connections with the database, and fails the upgrade while the old
 # servers still run when the new one would refuse to start. Argo CD runs it
-# before each sync.
+# before each sync. Under `helm upgrade` it also fails when it cannot reach
+# the database: a NetworkPolicy must admit its Pod, which has the label
+# app.kubernetes.io/name: scarab-config-check.
 configCheck:
   # false leaves the Job out, as `helm upgrade --no-hooks` does. Set it when
   # the rendered chart is applied without Helm or Argo CD, which would make
@@ -256,8 +258,11 @@ scarab:
   # here is applied when the server starts and is read-only in the UI; every
   # other one stays with the UI. An item that already exists in the UI refuses
   # the upgrade until its entry says `take_over: true`. An entry that is
-  # removed goes back to the UI with its settings, so setting this to [] hands
-  # everything back.
+  # removed goes back to the UI with its settings.
+  #
+  # null, the default, is "not set": the server changes nothing, and an item
+  # the chart owned stays read-only. To hand back the last ones write [] and
+  # do not delete the key. Values that lost this key then release nothing.
   #
   # The keys are the server's format (snake_case), and an unknown one is an
   # error. `scarab config export <org> --chart` prints an org's settings in
@@ -275,7 +280,7 @@ scarab:
   #           allowed_refs: [refs/heads/main]
   #     policies: []
   #     project_policies: []
-  orgSettings: []
+  orgSettings: null
 
   # --- operator placement config (ADR-0055) -------------------------------
   # Where step Pods schedule. On a cluster whose every node pool is tainted this

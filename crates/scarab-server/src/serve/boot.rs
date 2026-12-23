@@ -404,7 +404,9 @@ pub(crate) fn without_settings(released: &Comparison) -> Option<String> {
         format!(
             "neither SCARAB_ORG_SETTINGS nor SCARAB_ORG_SETTINGS_FILE is set, and the \
              configuration owns items from before. They keep their settings and stay read-only. \
-             To hand them back to the UI, start with `org_settings: []`. They are: {}",
+             If the values lost `scarab.orgSettings`, put it back. To hand the items back to the \
+             UI, set `scarab.orgSettings: []` in the Helm values, or `org_settings: []` without \
+             the chart. They are: {}",
             owned.join("; ")
         )
     })

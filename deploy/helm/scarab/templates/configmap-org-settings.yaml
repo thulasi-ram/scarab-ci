@@ -1,8 +1,8 @@
+{{- if include "scarab.orgSettingsSet" . -}}
 {{- /* The Environments and Policies this chart owns (ADR-0101), rendered as
        written in `scarab.orgSettings`: the server's own format, in which an
-       unknown key refuses the start. No secret belongs here. Always there,
-       with an empty list when there are no entries: that list is what hands
-       the last items back to the UI. */ -}}
+       unknown key refuses the start. No secret belongs here. An empty list
+       is rendered too: it hands every item back to the UI. */ -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -12,3 +12,4 @@ metadata:
 data:
   org-settings.yaml: |
     {{- include "scarab.orgSettingsFile" . | nindent 4 }}
+{{- end }}

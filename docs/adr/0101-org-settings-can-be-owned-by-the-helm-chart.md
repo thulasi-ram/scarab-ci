@@ -108,10 +108,12 @@ cause a clash only while new values are rolled out, and then the check stops the
 **An item taken out is released** to the UI with its settings, and a line in the log says so. An Environment
 is never deleted this way.
 
-**Only a list that is there and empty releases everything.** So the chart always mounts the file, with
-`org_settings: []` when there are no entries. A server that is given no file changes nothing: what the chart
-owned stays read-only, and the log says how to release it. A file with no document, or without the key
-`org_settings`, refuses the start, because a template that rendered nothing looks the same.
+**Only a list that is there and empty releases everything.** The default of `scarab.orgSettings` is null, "not
+set": the chart then mounts no file, and a server that is given none changes nothing. What the chart owned
+stays read-only, and the log says how to release it. An upgrade in which the values file with the entries was
+forgotten looks like this, and it must not hand `production` to the UI. `orgSettings: []` mounts a file with
+an empty list. A file with no document, or without the key `org_settings`, refuses the start, because a
+template that rendered nothing looks the same.
 
 **A rename is a removal and a new entry.** The old item stays in force, now in the UI, and the new one starts
 without the old one's secrets, overlays and id. An Environment's name cannot be changed in the UI either,
@@ -140,9 +142,9 @@ page and the start log list it.
 - **A group** is found when an admin creates it under that name, or picks the forge team of that name.
   Picking a team, or renaming an existing group, to a name that waits gives its members the approval, so it
   needs a passkey. Neither does today.
-- **A person** is found at once only when they are a member of that Org at that moment (a role in it or in one
-  of its Projects, or listed by the forge) and never left it, or when they are an approver of the Environment
-  already. Anyone else is confirmed on the page by an org admin, with a passkey: "`github:amy` has signed in.
+- **A person** is found at once only when they are a member of that Org at that moment (a role in the Org
+  itself, or listed by the forge) and never left it, or when they are an approver of the Environment already.
+  A role in a Project does not count: its admin can give it to anyone, with no Org admin involved. Anyone else is confirmed on the page by an org admin, with a passkey: "`github:amy` has signed in.
   Is this the person?" It is not done by name alone. A login is one name for the whole install, and whoever
   signs in with it first has it; it can also be given up and taken by someone else (0080).
 
@@ -157,17 +159,22 @@ does not put them back, and when they return an admin confirms them again.
 
 A `pre-upgrade` hook Job runs the new image as `scarab-server config check`. It reads the new values and
 the database, writes nothing, does not migrate, and prints what will be created, taken over, changed and
-released. It fails on whatever would refuse the start. By default the chart stops the old servers before it
-starts new ones, so without the check a clash would be an outage. The check covers `scarab.connections` too.
+released. It fails on whatever these items would refuse the start for, on a clash in `scarab.connections`, and
+on a database that a newer Scarab has used. By default the chart stops the old servers before it starts new
+ones, so without the check a clash would be an outage.
 
 - **Its inputs are hook resources**: the new values, and a copy of the database URL when the chart makes the
   Secret. With `secrets.existingSecret` it reads that Secret. The Job uses no service account token.
 - **Argo CD** runs it as a `PreSync` hook, before every sync and also before the first one, because it does
-  not tell an install from an upgrade. So with no database URL, a database it cannot reach, or one without
-  Scarab's tables, the check reads the values only, says that it did not compare, and passes. Failing would
-  block a first sync that also creates the database.
+  not tell an install from an upgrade. So with no database URL, or a database it cannot reach, the check reads
+  the values only, says that it did not compare, and passes. Failing would block a first sync that also
+  creates the database.
+- **`helm upgrade`** says that it is one (`.Release.IsUpgrade`), and it deletes the log of a check that passed.
+  So there a check that could compare nothing fails, after half a minute of tries, and says what to do: correct
+  the login, admit the check's Pod in the NetworkPolicy, or set `configCheck.enabled: false`.
 - **It does not catch** an item made in the UI between the check and the start; an upgrade with
-  `--no-hooks`, or an Argo CD selective sync, which skips hooks; a database that was down during the check.
+  `--no-hooks`, or an Argo CD selective sync, which skips hooks; with Argo CD, a database that was down during
+  the check; a credential of `scarab.connections` that is missing, or another setting that is wrong.
   The start still refuses in each case.
 - `helm install` over an old database has no check. No server is running that it could stop.
 

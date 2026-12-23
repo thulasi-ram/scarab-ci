@@ -6,7 +6,7 @@ use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_server::config::{connections_from_env, org_settings_from_env};
 use scarab_server::forge::connections_config::{provision, ProvisionError};
 use scarab_server::serve::boot::apply_org_settings;
-use scarab_server::serve::config_check::{check, Checked};
+use scarab_server::serve::config_check::{check, Checked, Database};
 use scarab_testkit::FakeSecrets;
 
 use crate::common::{fresh_db, fresh_pg};
@@ -37,8 +37,17 @@ impl Values {
     }
 
     async fn check(&self, url: Option<&str>) -> Checked {
-        let reach = std::time::Duration::from_secs(2);
-        check(&|k: &str| self.env(k), url, reach, NOW).await
+        self.check_as(url, false).await
+    }
+
+    /// As `helm upgrade` runs it when `must_compare`.
+    async fn check_as(&self, url: Option<&str>, must_compare: bool) -> Checked {
+        let database = Database {
+            url,
+            reach: std::time::Duration::from_secs(2),
+            must_compare,
+        };
+        check(&|k: &str| self.env(k), &database, NOW).await
     }
 
     /// What the server's start does with the same values.
@@ -269,9 +278,11 @@ async fn the_check_waits_for_no_lock_and_writes_nothing() {
 }
 
 /// Argo CD runs the check before the first install too, so with nothing to
-/// compare it reads the values only, says so, and passes. Values that do not
-/// read fail all the same. A database of the version before the chart's
-/// tables is compared.
+/// compare it reads the values only, says so, and passes. `helm upgrade`
+/// deletes the log of a check that passed, so there it fails and says what to
+/// do. Values that do not read fail all the same. A database of the version
+/// before the chart's tables is compared, one that is too old is not, and one
+/// of a newer Scarab refuses.
 #[tokio::test]
 async fn without_a_database_to_compare_only_the_values_are_read() {
     let Some(tdb) = fresh_db().await else {
@@ -280,15 +291,32 @@ async fn without_a_database_to_compare_only_the_values_are_read() {
     let url = tdb.url();
     let values = Values::environments(PROD);
     let unreachable = "postgres://scarab@127.0.0.1:1/scarab?sslmode=disable";
-    for (case, at) in [
-        ("no URL", None),
-        ("an empty URL", Some("")),
-        ("no server", Some(unreachable)),
-        ("no Scarab tables", Some(url.as_str())),
+    let (before, name) = url.rsplit_once('/').unwrap();
+    let no_database = format!("{before}/{}_gone", name.split('?').next().unwrap());
+    for (case, at, act) in [
+        ("no URL", None, "secrets.databaseUrl"),
+        ("an empty URL", Some(""), "secrets.databaseUrl"),
+        (
+            "no server",
+            Some(unreachable),
+            "app.kubernetes.io/name: scarab-config-check",
+        ),
+        ("no such database", Some(&*no_database), "the database name"),
+        ("no Scarab tables", Some(url.as_str()), ""),
     ] {
         let got = values.check(at).await;
         assert_eq!(got.failures, [""; 0], "{case}: {got:?}");
-        assert!(says(&got.notes, "NOT COMPARED"), "{case}: {got:?}");
+        let must = values.check_as(at, true).await;
+        if act.is_empty() {
+            assert!(says(&got.notes, "no Scarab tables yet"), "{case}: {got:?}");
+            assert_eq!(must.failures, [""; 0], "{case}: {must:?}");
+        } else {
+            assert!(says(&got.notes, "NOT COMPARED"), "{case}: {got:?}");
+            assert_eq!(must.failures.len(), 1, "{case}: {must:?}");
+            for part in [act, "configCheck.enabled: false"] {
+                assert!(says(&must.failures, part), "{case}: {part}: {must:?}");
+            }
+        }
         let bad = Values::environments("{name: prod, approver: []}")
             .check(at)
             .await;
@@ -318,5 +346,22 @@ async fn without_a_database_to_compare_only_the_values_are_read() {
     }
     let got = values.check(Some(&url)).await;
     assert!(says(&got.failures, "exists in the UI"), "{got:?}");
+
+    let sql = |sql: &'static str| async { sqlx::query(sql).execute(&tdb.pool).await.unwrap() };
+    sql("ALTER TABLE policies RENAME COLUMN source_hash TO not_yet").await;
+    let got = values.check(Some(&url)).await;
+    assert!(says(&got.notes, "too old to compare"), "{got:?}");
+    let got = values.check_as(Some(&url), true).await;
+    assert!(
+        says(&got.failures, "without `scarab.orgSettings` first"),
+        "{got:?}"
+    );
+    sql(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (9999, 'later', true, '', 0)",
+    )
+    .await;
+    let got = values.check(Some(&url)).await;
+    assert!(says(&got.failures, "migration 9999"), "{got:?}");
     tdb.cleanup().await;
 }

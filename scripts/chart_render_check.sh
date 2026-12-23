@@ -73,8 +73,9 @@
 #      and refuses what only the server uses.
 #      A setting of the server alone does not change the Pod template, so it
 #      does not restart the Depot; the Depot's own secrets do.
-#  15. scarab.orgSettings (ADR-0101). Without it: no hook, and the server
-#      reads a file with an empty list, which hands the last items back. With it the server reads the file, a change of it alone changes
+#  15. scarab.orgSettings (ADR-0101). Without it: no hook, no file and no path,
+#      so the server changes nothing. With []: no hook, and a file with an
+#      empty list, which hands the last items back. With entries the server reads the file, a change of it alone changes
 #      the server's Pod template, and the check before an upgrade renders as
 #      `pre-upgrade` hooks only. The check reads the same bytes as the server,
 #      from objects that are hooks themselves and come first; it carries none
@@ -596,8 +597,9 @@ org=(
   --set scarab.extraEnv.FORGE_TOKEN=not-for-the-check
   --set-json 'scarab.connections=[{"id":"f","kind":"forgejo","org":"acme","base_url":"https://g","credential":{"env":"FORGE_TOKEN"}}]'
   --set-json 'scarab.orgSettings=[{"org":"acme","environments":[{"name":"on","approvers":[],"protection":{"allowed_refs":[],"wait_timer_s":2592000}}]}]'
-  --set-json 'extraVolumes=[{"name":"ca","secret":{"secretName":"db-ca"}},{"name":"claim","persistentVolumeClaim":{"claimName":"c"}}]'
-  --set-json 'extraVolumeMounts=[{"name":"ca","mountPath":"/db"},{"name":"claim","mountPath":"/claim"}]'
+  --set-json 'extraVolumes=[{"name":"ca","secret":{"secretName":"db-ca"}},{"name":"claim","persistentVolumeClaim":{"claimName":"c"}},{"name":"vault","csi":{"driver":"secrets-store.csi.k8s.io"}}]'
+  --set-json 'extraVolumeMounts=[{"name":"ca","mountPath":"/db"},{"name":"claim","mountPath":"/claim"},{"name":"vault","mountPath":"/vault"}]'
+  --set-json 'affinity={"podAntiAffinity":{"x":[]},"nodeAffinity":{"y":[]}}'
 )
 hooks() { yq -N 'select(.metadata.annotations["helm.sh/hook"]) | .kind + " " + .metadata.name + " " + .metadata.annotations["helm.sh/hook"] + " " + .metadata.annotations["helm.sh/hook-weight"]' <<<"$1" | sort; }
 job() { yq -N 'select(.kind == "Job")' <<<"$1"; }
@@ -605,13 +607,14 @@ server_pod() { yq -N 'select(.kind == "Deployment") | .spec.template' <<<"$1"; }
 
 [ -z "$(hooks "$plain")" ] || fail "hooks render with scarab.orgSettings empty: $(hooks "$plain")"
 org_file='select(.kind == "ConfigMap" and .metadata.name == "t-scarab-org-settings") | .data["org-settings.yaml"]'
-for none in '[]' null; do
-  out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json "scarab.orgSettings=$none")
-  got=$(yq -N "$org_file" <<<"$out" | yq -o=json -I0 '.')
-  [ "$got" = '{"org_settings":[]}' ] || fail "with scarab.orgSettings=$none the server's file is '$got'"
-  got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_ORG_SETTINGS_FILE' <<<"$out")
-  [ -n "$got" ] || fail "SCARAB_ORG_SETTINGS_FILE is not set with scarab.orgSettings=$none"
-done
+! grep -q 'SCARAB_ORG_SETTINGS_FILE\|org-settings' <<<"$plain" || fail "scarab.orgSettings renders when it is not set"
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json 'scarab.orgSettings=[]')
+[ -z "$(hooks "$out")" ] || fail "hooks render with scarab.orgSettings=[]"
+got=$(yq -N "$org_file" <<<"$out" | yq -o=json -I0 '.')
+[ "$got" = '{"org_settings":[]}' ] || fail "with scarab.orgSettings=[] the server's file is '$got'"
+got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_ORG_SETTINGS_FILE' <<<"$out")
+[ -n "$got" ] || fail "SCARAB_ORG_SETTINGS_FILE is not set with scarab.orgSettings=[]"
+grep -q 'checksum/org-settings' <<<"$(server_pod "$out")" || fail "[] does not restart the server"
 out=$(helm template t "$chart" "${org[@]}")
 got=$(hooks "$out")
 [ "$got" = "ConfigMap t-scarab-config-check pre-upgrade -5
@@ -642,6 +645,19 @@ got=$(yq -N '[.spec.volumes[] | .name + ":" + ((.secret.optional // .configMap.o
 [ "$got" = "config-check:required ca:true" ] || fail "the check's volumes are: $got"
 got=$(yq -N '[.spec.containers[0].volumeMounts[].name] | join(" ")' <<<"$pod")
 [ "$got" = "config-check ca" ] || fail "the check mounts: $got"
+got=$(yq -N '.spec.affinity | keys | join(" ")' <<<"$pod")
+[ "$got" = nodeAffinity ] || fail "the check's affinity has: $got"
+# Under `helm upgrade` a check that could not compare fails.
+got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$(helm template t "$chart" "${org[@]}" --is-upgrade)")")
+[ "$got" = "config check --must-compare" ] || fail "on an upgrade the check runs: $got"
+# `--reuse-values` from a chart that had no configCheck.
+[ -n "$(hooks "$(helm template t "$chart" "${org[@]}" --set-json configCheck=null)")" ] || fail "no check with configCheck null"
+# From a values file, whose whole numbers Helm may hold as floats.
+values=$(mktemp)
+printf 'scarab:\n  orgSettings:\n    - org: acme\n      environments:\n        - {name: live, protection: {wait_timer_s: 2592000}}\n' >"$values"
+got=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x -f "$values" | grep -c 'wait_timer_s: 2592000$')
+rm -f "$values"
+[ "$got" = 2 ] || fail "a wait timer of 2592000 from a values file is not rendered whole, for the server and the check"
 
 before=$(server_pod "$out")
 [ "$before" != "$(server_pod "$(helm template t "$chart" "${org[@]}" --set 'scarab.orgSettings[0].org=globex')")" ] \

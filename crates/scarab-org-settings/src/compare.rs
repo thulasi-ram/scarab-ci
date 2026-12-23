@@ -551,7 +551,8 @@ fn missing(values: &OrgSettings, state: &ChartState) -> Vec<String> {
                  settings are not `{near}`'s"
             ),
             None => format!(
-                "org `{org}` does not exist yet: its settings apply from its first repository on"
+                "org `{org}` does not exist yet: its settings do nothing until a repository of it \
+                 is enabled"
             ),
         });
     }
@@ -573,8 +574,8 @@ fn missing(values: &OrgSettings, state: &ChartState) -> Vec<String> {
             .any(|(o, p)| o == org && project_name_key(p) == key);
         if !exists && said.insert((org, key)) {
             lines.push(format!(
-                "org `{org}` has no project `{project}` yet: what the values say for it \
-                 applies once the repository is enabled"
+                "org `{org}` has no project `{project}` yet: what the values say for it does \
+                 nothing until the repository is enabled"
             ));
         }
     }

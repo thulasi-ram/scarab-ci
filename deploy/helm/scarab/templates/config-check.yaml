@@ -1,4 +1,6 @@
-{{- if and .Values.scarab.orgSettings .Values.configCheck.enabled -}}
+{{- /* `--reuse-values` from a chart without configCheck leaves it nil. */ -}}
+{{- $check := .Values.configCheck | default dict -}}
+{{- if and .Values.scarab.orgSettings (ne (toString $check.enabled) "false") -}}
 {{- /*
   The check before an upgrade (ADR-0101 §5): a Job of the new image compares
   scarab.orgSettings and scarab.connections with the database and fails on
@@ -10,7 +12,10 @@
   values, and brings the new ones as hooks of a lower weight. Argo CD runs
   the same objects as PreSync hooks, before a first sync too: every reference
   to an object that may not exist yet is optional, and the check passes when
-  there is no database to compare with.
+  there is no database to compare with. Under `helm upgrade` a server runs
+  already, and Helm deletes the log of a check that passed. So there it fails
+  when it could compare nothing (`--must-compare`). `.Release.IsUpgrade` is
+  false when Argo CD renders the chart.
 
   Not `pre-install`: on `helm install` no server is running that a refused
   start would stop, and the start gives the same message.
@@ -36,13 +41,15 @@
 {{- if and .Values.secrets.databaseUrl (not .Values.secrets.existingSecret) -}}
 {{- $_ := set $env "SCARAB_DATABASE_URL" .Values.secrets.databaseUrl -}}
 {{- end -}}
-{{- /* The volumes a `command` or a database certificate may come from. A
-       claim is left out: it may be attached to another node. */ -}}
+{{- /* The volumes a `command` or a database certificate may come from. Two
+       kinds are left out, since the Pod would wait for them until the Job's
+       deadline: a claim may be attached to another node, and a CSI driver
+       may need the server's ServiceAccount. */ -}}
 {{- $volumes := list -}}
 {{- $left := list -}}
 {{- range .Values.extraVolumes -}}
 {{- $v := deepCopy . -}}
-{{- if hasKey $v "persistentVolumeClaim" -}}
+{{- if or (hasKey $v "persistentVolumeClaim") (hasKey $v "csi") -}}
 {{- $left = append $left $v.name -}}
 {{- else -}}
 {{- if $v.secret }}{{- $_ := set $v.secret "optional" true }}{{- end -}}
@@ -109,7 +116,7 @@ spec:
   activeDeadlineSeconds: 240
   template:
     metadata:
-      {{- with .Values.configCheck.podAnnotations }}
+      {{- with $check.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -133,7 +140,7 @@ spec:
           command:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          args: ["config", "check"]
+          args: ["config", "check"{{ if .Release.IsUpgrade }}, "--must-compare"{{ end }}]
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           terminationMessagePolicy: FallbackToLogsOnError
@@ -159,8 +166,10 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
+          {{- with $check.resources }}
           resources:
-            {{- toYaml .Values.configCheck.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: config-check
               mountPath: {{ include "scarab.orgSettingsDir" . | quote }}
@@ -179,7 +188,8 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- /* Not podAntiAffinity: the servers it keeps away from still run. */}}
+      {{- with omit (.Values.affinity | default dict) "podAntiAffinity" }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}

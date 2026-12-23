@@ -269,6 +269,13 @@ connections:
 {{- printf "%s-org-settings" (include "scarab.fullname" .) -}}
 {{- end -}}
 
+{{/* "true" when scarab.orgSettings is in the values, an empty list included.
+     Without it the server gets no file and changes nothing: values that lost
+     the key must not hand every item back to the UI. */}}
+{{- define "scarab.orgSettingsSet" -}}
+{{- if not (kindIs "invalid" .Values.scarab.orgSettings) -}}true{{- end -}}
+{{- end -}}
+
 {{/* The file scarab.orgSettings renders to, for the server and for the check
      before an upgrade. The values are the server's own format, snake_case. */}}
 {{- define "scarab.orgSettingsFile" -}}

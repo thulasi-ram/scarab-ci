@@ -50,6 +50,14 @@ impl PostgresDb {
             .map_err(identity_err)
     }
 
+    /// The highest migration of a newer Scarab applied to this database, if
+    /// there is one: a server of this version refuses to start on it.
+    /// Read-only.
+    pub async fn newer_schema(&self) -> Result<Option<i64>, IdentityError> {
+        let applied = self.schema_version().await?;
+        Ok(applied.filter(|v| !crate::MIGRATOR.version_exists(*v)))
+    }
+
     /// Every subject holding a live Admin or Owner binding anywhere — the
     /// install-wide admins the boot line "step-up enforced; N admins have no
     /// passkey" counts (ADR-0073 §8). Bootstrap owners come from config and

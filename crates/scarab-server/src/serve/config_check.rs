@@ -20,7 +20,11 @@ use crate::serve::boot::without_settings;
 
 /// How long the database is tried: a short restart is waited out. The
 /// chart's Job allows more.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const REACH: Duration = Duration::from_secs(30);
+
+/// How long one try may take, and the wait before the next.
+const ONE_TRY: Duration = Duration::from_secs(5);
+const BETWEEN_TRIES: Duration = Duration::from_secs(1);
 
 /// What a check found.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -33,10 +37,15 @@ pub struct Checked {
 
 /// Run the check, print it, and return the exit code: 0 when it passes, 1
 /// when it fails.
-pub async fn run(cli: &Cli) -> i32 {
+pub async fn run(cli: &Cli, must_compare: bool) -> i32 {
     let env = |k: &str| std::env::var(k).ok();
     let now_ms = SystemClock.now().await.0;
-    let checked = check(&env, cli.database_url.as_deref(), CONNECT_TIMEOUT, now_ms).await;
+    let database = Database {
+        url: cli.database_url.as_deref(),
+        reach: REACH,
+        must_compare,
+    };
+    let checked = check(&env, &database, now_ms).await;
     for line in &checked.notes {
         println!("{line}");
     }
@@ -54,13 +63,20 @@ pub async fn run(cli: &Cli) -> i32 {
     1
 }
 
-/// Compare the configuration in `env` with the database at `database_url`.
-/// Writes nothing, never migrates, and takes no lock a server waits for.
-/// `reach` is how long a database that refuses connections is tried again.
+/// The database a check compares with.
+pub struct Database<'a> {
+    pub url: Option<&'a str>,
+    /// How long one that cannot be reached is tried again.
+    pub reach: Duration,
+    /// Whether the check fails when there is nothing it can compare with.
+    pub must_compare: bool,
+}
+
+/// Compare the configuration in `env` with `database`. Writes nothing, never
+/// migrates, and takes no lock a server waits for.
 pub async fn check(
     env: &impl Fn(&str) -> Option<String>,
-    database_url: Option<&str>,
-    reach: Duration,
+    database: &Database<'_>,
     now_ms: i64,
 ) -> Checked {
     let mut out = Checked::default();
@@ -80,48 +96,107 @@ pub async fn check(
         ),
         None => format!("The configuration has no org settings, and {connected}."),
     });
-    match open(database_url, reach).await {
-        Err(Unopened::NotCompared(why)) => out.not_compared(&why),
-        Err(Unopened::Refused(why)) => out.failures.push(why),
+    let compared = match open(database.url, database.reach).await {
+        Err(why) => Err(why),
         Ok(db) => {
-            if let Err(why) = out
-                .compare(&db, settings.as_ref(), &connections, now_ms)
+            out.compare(&db, settings.as_ref(), &connections, now_ms)
                 .await
-            {
-                out.failures.push(format!(
-                    "the database could not be read: {}",
-                    one_line(&why)
-                ));
-            }
         }
+    };
+    match compared {
+        Ok(()) => {}
+        Err(NoAnswer::Refused(why)) => out.failures.push(why),
+        Err(NoAnswer::NotCompared { why, act }) if database.must_compare => out
+            .failures
+            .push(format!("nothing was compared: {why}. {act}")),
+        Err(NoAnswer::NotCompared { why, .. }) => out.notes.push(format!(
+            "NOT COMPARED: {why}. Only the configuration was read, so a server can still refuse \
+             to start because of what its database holds."
+        )),
     }
     out
 }
 
-/// Why there is no database to compare with.
-enum Unopened {
-    NotCompared(String),
+/// Why nothing was compared.
+enum NoAnswer {
+    /// The configuration may be right: what stood in the way, and what to
+    /// do about it when a comparison is needed.
+    NotCompared { why: String, act: &'static str },
     /// A server would not start with it either.
     Refused(String),
 }
 
-async fn open(url: Option<&str>, reach: Duration) -> Result<PostgresDb, Unopened> {
+impl NoAnswer {
+    fn unreadable(why: impl ToString) -> Self {
+        Self::Refused(format!(
+            "the database could not be read: {}",
+            one_line(&why.to_string())
+        ))
+    }
+}
+
+const NO_URL: &str = "Give the check the server's database URL: it reads `secrets.databaseUrl`, \
+                      `secrets.existingSecret` and `scarab.extraEnv`. If the server gets it in \
+                      another way, set `configCheck.enabled: false`";
+const LOGIN_REFUSED: &str = "Correct the user, the password or the database name in the URL, or \
+                             set `configCheck.enabled: false` to upgrade without the check";
+const NO_CONNECTION: &str = "If the server that runs now reaches it, a NetworkPolicy may keep the \
+                             check's Pod out: admit the Pods with the label \
+                             `app.kubernetes.io/name: scarab-config-check` (its first part is \
+                             `nameOverride`, if you set one), or set \
+                             `configCheck.enabled: false` to upgrade without the check";
+const TOO_OLD: &str = "Upgrade without `scarab.orgSettings` first, and add it in the next upgrade";
+
+/// Connect, and try again until `reach` is over. A login that is refused is
+/// not tried again.
+async fn open(url: Option<&str>, reach: Duration) -> Result<PostgresDb, NoAnswer> {
     let Some(url) = url.filter(|u| !u.trim().is_empty()) else {
-        return Err(Unopened::NotCompared("there is no database URL".into()));
+        return Err(NoAnswer::NotCompared {
+            why: "there is no database URL".into(),
+            act: NO_URL,
+        });
     };
     let options: PgConnectOptions = url
         .parse()
-        .map_err(|e| Unopened::Refused(format!("SCARAB_DATABASE_URL cannot be read: {e}")))?;
-    PgPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(reach)
-        .connect_with(options)
-        .await
-        .map(PostgresDb::with_pool)
-        .map_err(|e| {
-            let why = one_line(&e.to_string());
-            Unopened::NotCompared(format!("the database cannot be reached ({why})"))
-        })
+        .map_err(|e| NoAnswer::Refused(format!("SCARAB_DATABASE_URL cannot be read: {e}")))?;
+    let until = tokio::time::Instant::now() + reach;
+    loop {
+        let tried = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(ONE_TRY.min(reach))
+            .connect_with(options.clone())
+            .await;
+        let e = match tried {
+            Ok(pool) => return Ok(PostgresDb::with_pool(pool)),
+            Err(e) => e,
+        };
+        if refuses_login(&e) {
+            return Err(NoAnswer::NotCompared {
+                why: format!(
+                    "the database refuses the login ({})",
+                    one_line(&e.to_string())
+                ),
+                act: LOGIN_REFUSED,
+            });
+        }
+        if tokio::time::Instant::now() + BETWEEN_TRIES >= until {
+            let why = match e {
+                sqlx::Error::PoolTimedOut => "no answer in time".to_string(),
+                e => one_line(&e.to_string()),
+            };
+            return Err(NoAnswer::NotCompared {
+                why: format!("the database cannot be reached ({why})"),
+                act: NO_CONNECTION,
+            });
+        }
+        tokio::time::sleep(BETWEEN_TRIES).await;
+    }
+}
+
+/// A wrong user or password (class 28), or a database that is not there.
+fn refuses_login(e: &sqlx::Error) -> bool {
+    let code = e.as_database_error().and_then(|e| e.code());
+    code.is_some_and(|c| c.starts_with("28") || c == "3D000")
 }
 
 fn one_line(text: &str) -> String {
@@ -149,35 +224,42 @@ impl Checked {
         }
     }
 
-    fn not_compared(&mut self, why: &str) {
-        self.notes.push(format!(
-            "NOT COMPARED: {why}. Only the configuration was read, so a server can still refuse \
-             to start because of what its database holds."
-        ));
-    }
-
     async fn compare(
         &mut self,
         db: &PostgresDb,
         settings: Option<&OrgSettings>,
         connections: &[DeclaredConnection],
         now_ms: i64,
-    ) -> Result<(), String> {
-        let nothing = OrgSettings::default();
-        let Some(items) = db
-            .plan_chart_items(settings.unwrap_or(&nothing), connections, now_ms)
-            .await
-            .map_err(|e| e.to_string())?
-        else {
-            self.not_compared(
-                "the database has no Scarab tables, or those of a version too old to compare with",
+    ) -> Result<(), NoAnswer> {
+        let schema = db.schema_version().await.map_err(NoAnswer::unreadable)?;
+        if schema.is_none() {
+            self.notes.push(
+                "The database has no Scarab tables yet: the server makes them, and nothing is in \
+                 the way."
+                    .into(),
             );
             return Ok(());
-        };
+        }
+        if let Some(newer) = db.newer_schema().await.map_err(NoAnswer::unreadable)? {
+            return Err(NoAnswer::Refused(format!(
+                "a newer Scarab has used this database (its migration {newer} is not in this \
+                 image), and this one does not start on it. Upgrade to that version or a later \
+                 one, or follow its \"To roll back\" steps in the changelog first."
+            )));
+        }
+        let nothing = OrgSettings::default();
+        let items = db
+            .plan_chart_items(settings.unwrap_or(&nothing), connections, now_ms)
+            .await
+            .map_err(NoAnswer::unreadable)?
+            .ok_or_else(|| NoAnswer::NotCompared {
+                why: "the database is of a Scarab too old to compare with".into(),
+                act: TOO_OLD,
+            })?;
         let plan = db
             .plan_declared(connections)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(NoAnswer::unreadable)?;
         self.connections(&plan);
         match settings {
             Some(_) => self.items(&items),

@@ -317,18 +317,20 @@ At Org or Project scope:
 ```
 
 For a token, the cloud pins `sub` in the binding that gives the role, and the Environment id in a
-condition on the claim. At Environment scope on GCP, the binding is enough:
+condition on the claim. On GCP the binding names the identity:
 
 ```sh
 --member='principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/scarab/subject/<identity id>'
 ```
 
-At Org or Project scope, keep that member and put the condition on the provider too. It applies
-to every identity that uses the provider:
+The condition is on the provider, and applies to every identity that uses it:
 
 ```sh
 --attribute-condition="assertion.scarab.environment == '<Environment id>'"
 ```
+
+Keep the condition unless every identity that uses the provider is at an Environment's scope. Without
+it, a branch push could get the role of an identity at Org or Project scope on the same provider.
 
 ## GCP: Workload Identity Federation
 
@@ -350,8 +352,8 @@ GCP takes an uploaded JWKS for an OIDC provider in a workload identity pool. The
    ```
 
    `google.subject` is the identity's id. The condition pins the Environment by its id (not its
-   name), so only steps the Environment admits can use the provider. For an identity whose scope
-   names an Environment the condition is optional ([What the trust rule
+   name), so only steps the Environment admits can use the provider. You can leave it out only when
+   every identity that uses the provider is at an Environment's scope ([What the trust rule
    pins](#what-the-trust-rule-pins)). With no `--allowed-audiences`,
    GCP accepts the provider's own name as the audience:
    `//iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/scarab/providers/prod`.

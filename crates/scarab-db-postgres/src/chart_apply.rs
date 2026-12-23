@@ -123,34 +123,30 @@ async fn person_named(ex: &mut PgConnection, name: &str) -> Result<Option<String
     Ok(None)
 }
 
-/// The one group `named` stands for in `org`; `None` when there is none, or
-/// teams of two forges have the path.
-async fn group_named(
+/// The groups `named` can stand for in `org`: a group's name is unique, and
+/// two teams may have one path.
+async fn groups_named(
     ex: &mut PgConnection,
     org: &str,
     named: &NamedApproverEntry,
-) -> Result<Option<String>, sqlx::Error> {
+) -> Result<Vec<String>, sqlx::Error> {
     let sql = match named.kind {
         ApproverKind::Group => {
             "SELECT id FROM org_groups WHERE org = $1 AND lower(name) = lower($2)"
         }
         _ => "SELECT id FROM forge_groups WHERE org = $1 AND lower(path) = lower($2)",
     };
-    let ids: Vec<String> = sqlx::query_scalar(sql)
+    sqlx::query_scalar(sql)
         .bind(org)
         .bind(&named.name)
         .fetch_all(ex)
-        .await?;
-    Ok(match &ids[..] {
-        [id] => Some(id.clone()),
-        _ => None,
-    })
+        .await
 }
 
-/// Which of `people` are members of which of `orgs`: they hold a role in it
-/// or in one of its Projects, or the forge lists them. The rows of an org's
-/// Members page. A role stored under a login and not an id does not count
-/// here, since the login may be someone else's by now.
+/// Which of `people` are members of which of `orgs`: they hold a role in the
+/// Org itself, or the forge lists them. Two roles do not count here: one in a
+/// Project, which that Project's admin can give to anybody, and one stored
+/// under a login and not an id, since the login may be someone else's by now.
 async fn members_among(
     ex: &mut PgConnection,
     orgs: &[String],
@@ -161,7 +157,7 @@ async fn members_among(
     }
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT org, subject FROM rbac_bindings
-          WHERE org = ANY($1) AND subject = ANY($2) AND role IS NOT NULL
+          WHERE org = ANY($1) AND project = '' AND subject = ANY($2) AND role IS NOT NULL
          UNION
          SELECT org, principal_id FROM forge_org_memberships
           WHERE org = ANY($1) AND principal_id = ANY($2)",
@@ -220,17 +216,21 @@ async fn chart_state(
     for entry in &values.environments {
         let org = &entry.environment.org;
         for named in &entry.approvers {
-            let id = match named.kind {
-                ApproverKind::Person => person_named(tx, &named.name).await?,
-                _ => group_named(tx, org, named).await?,
+            let ids = match named.kind {
+                ApproverKind::Person => {
+                    let id = person_named(tx, &named.name).await?;
+                    id.into_iter().collect()
+                }
+                _ => groups_named(tx, org, named).await?,
             };
-            if let Some(id) = id {
-                found.insert((org.clone(), named.clone()), id);
+            if !ids.is_empty() {
+                found.insert((org.clone(), named.clone()), ids);
             }
         }
     }
     let people: Vec<String> = found
         .values()
+        .flatten()
         .chain(
             records
                 .iter()

@@ -197,10 +197,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The check the chart runs before an upgrade (ADR-0101): it needs no more
     // of the configuration than it compares, so it runs before the gate too.
     if let Some(scarab_server::config::ServerCommand::Config {
-        command: scarab_server::config::ConfigCommand::Check,
+        command: scarab_server::config::ConfigCommand::Check { must_compare },
     }) = &cli.command
     {
-        std::process::exit(scarab_server::serve::config_check::run(&cli).await);
+        std::process::exit(scarab_server::serve::config_check::run(&cli, *must_compare).await);
     }
 
     // The startup gate: refuse to boot on invalid configuration, before any

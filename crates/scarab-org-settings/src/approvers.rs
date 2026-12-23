@@ -42,11 +42,13 @@ impl RecordedApprover {
 /// What the database knows about the approvers the values name.
 #[derive(Debug, Clone, Default)]
 pub struct KnownApprovers {
-    /// The one id each name stands for, by Org. A name that stands for
-    /// nobody, or for more than one, is not in it.
-    pub found: HashMap<(String, NamedApproverEntry), String>,
+    /// The ids each name can stand for, by Org: one, but for a forge team's
+    /// path, which two teams have after one was deleted and made again, or
+    /// when two forges have it. A name that stands for nobody is not in it.
+    pub found: HashMap<(String, NamedApproverEntry), Vec<String>>,
     /// The people among them who are members of the Org now, by Org and id:
-    /// they hold a role in it, or the forge lists them.
+    /// they hold a role in the Org itself, or the forge lists them. A role
+    /// in a Project is not enough, because that Project's admin gives it.
     pub members: HashSet<(String, String)>,
     /// When each person last left each Org, by Org and id (unix ms).
     pub left: HashMap<(String, String), i64>,
@@ -65,7 +67,8 @@ impl KnownApprovers {
     /// the new names looked up. A login is one name for the whole install,
     /// and whoever signs in first has it. So a person is bound only when
     /// `list` (what is stored now) has them, or when they are a member of
-    /// the Org and never left it: otherwise an admin confirms them.
+    /// the Org and never left it: otherwise an admin confirms them. Of two
+    /// teams with one path the one `list` has is meant.
     pub(crate) fn bind(
         &self,
         org: &str,
@@ -80,9 +83,9 @@ impl KnownApprovers {
                 if let Some(kept) = before.iter().find(|b| b.named() == *n) {
                     return kept.clone();
                 }
-                let id = self
-                    .found
-                    .get(&(org.to_string(), n.clone()))
+                let found = self.found.get(&(org.to_string(), n.clone()));
+                let id = found
+                    .and_then(|ids| the_one(ids, list))
                     .filter(|id| {
                         n.kind != ApproverKind::Person
                             || list.contains(id)
@@ -98,6 +101,15 @@ impl KnownApprovers {
             })
             .collect()
     }
+}
+
+/// The one of `ids` that is meant: the only one, or the only one `list` has.
+fn the_one<'a>(ids: &'a [String], list: &[String]) -> Option<&'a String> {
+    if let [id] = ids {
+        return Some(id);
+    }
+    let mut listed = ids.iter().filter(|id| list.contains(id));
+    listed.next().filter(|_| listed.next().is_none())
 }
 
 /// The list an Environment stores for `approvers`: each one's id, or its
