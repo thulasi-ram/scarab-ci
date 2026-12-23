@@ -45,9 +45,7 @@ use crate::auth::authorize_scoped;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
-use crate::govern::libraries::{
-    check_compiles, read_repository, read_source, resolve_ref, yank_impact, YankImpactDto,
-};
+use crate::govern::libraries::{yank_impact, YankImpactDto};
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
@@ -782,7 +780,7 @@ fn carry_refusal(
 /// parse reads it: `https://github.com/...` is `github.com/...`, the form
 /// an installed library's source has, so the trust applies to it (flow
 /// audit 0.14.0 L39).
-fn trust_source_key(source: &str) -> Result<String, ApiError> {
+pub(crate) fn trust_source_key(source: &str) -> Result<String, ApiError> {
     let key = scarab_policy::library::trust_key(source.trim());
     let parsed = LibrarySource::parse(&format!("{key}@{}", "0".repeat(40))).map_err(|e| {
         ApiError::BadRequest(format!(
@@ -1102,14 +1100,10 @@ pub(crate) async fn fetch_library(
         Some(git_ref) => {
             let unpinned =
                 LibrarySource::parse_unpinned(&body.source).map_err(ApiError::BadRequest)?;
-            let commit = resolve_ref(
-                &st.library_sources(),
-                &org,
-                &unpinned,
-                git_ref,
-                body.connection.as_deref(),
-            )
-            .await?;
+            let commit = st
+                .library_sources()
+                .resolve_ref(&org, &unpinned, git_ref, body.connection.as_deref())
+                .await?;
             unpinned.at(&commit).map_err(ApiError::BadRequest)?
         }
     };
@@ -1129,13 +1123,10 @@ pub(crate) async fn fetch_library(
             name
         }
     };
-    let content = read_source(
-        &st.library_sources(),
-        &org,
-        &src,
-        body.connection.as_deref(),
-    )
-    .await?;
+    let content = st
+        .library_sources()
+        .read_source(&org, &src, body.connection.as_deref())
+        .await?;
     crate::base::orgs::note_org(st.connections.as_deref(), &org).await?;
     let hash = content_hash(&content);
     check_compiles(store, &org, &name, &content).await?;
@@ -1227,6 +1218,31 @@ struct FetchedRepository {
     recorded: bool,
 }
 
+/// Checks `content` compiles as `lib:<name>` in `org`, in place of whatever
+/// is installed under that name.
+async fn check_compiles(
+    store: &dyn LibraryStore,
+    org: &str,
+    name: &str,
+    content: &str,
+) -> Result<(), ApiError> {
+    let mut installed = store.installed_for_compile(org).await?;
+    installed.remove(name);
+    let content = content.to_string();
+    let owned_name = name.to_string();
+    let checked = tokio::task::spawn_blocking(move || {
+        scarab_pipeline::check_installed_library(&owned_name, &content, &installed)
+    })
+    .await
+    .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
+    checked.map_err(|d| {
+        ApiError::BadRequest(format!(
+            "the file cannot be installed as `lib:{name}`:\n  - {}",
+            d.join("\n  - ")
+        ))
+    })
+}
+
 /// Which repository `src` names now, its id recorded on what the org kept for
 /// the name before ids were ([`LibraryStore::adopt_repository`]). With no id
 /// from the forge, a version could not be told from another repository's:
@@ -1238,7 +1254,10 @@ async fn fetched_repository(
     src: &LibrarySource,
     connection: Option<&str>,
 ) -> Result<FetchedRepository, ApiError> {
-    let read = read_repository(&st.library_sources(), org, src, connection).await;
+    let read = st
+        .library_sources()
+        .read_repository(org, src, connection)
+        .await;
     let source = src.to_string();
     let read = match read {
         Ok(read) => read,

@@ -149,8 +149,10 @@ async fn read_manifest(
     connection: Option<&str>,
 ) -> Result<(LibrarySource, String, AdmittedManifest), ApiError> {
     let src = LibrarySource::parse_manifest(source).map_err(ApiError::BadRequest)?;
-    let content =
-        crate::govern::libraries::read_source(&st.library_sources(), org, &src, connection).await?;
+    let content = st
+        .library_sources()
+        .read_source(org, &src, connection)
+        .await?;
     let refused = |e: String| ApiError::BadRequest(format!("{src} cannot be installed: {e}"));
     let json = src.path.ends_with(".json");
     // The version it needs, before the rest: a manifest for a newer Scarab

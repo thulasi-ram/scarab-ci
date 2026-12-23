@@ -107,7 +107,7 @@ impl LibrariesHeld {
 
     /// What the version that wrote `step` holds; `None` for a Step no
     /// installed library wrote, and for a version the org has not stored.
-    pub(crate) fn step(&self, step: &scarab_pipeline::StepSpec) -> Option<&VersionHolds> {
+    fn step(&self, step: &scarab_pipeline::StepSpec) -> Option<&VersionHolds> {
         self.0.get(&written_by(step)?.content_hash)
     }
 
@@ -129,9 +129,7 @@ impl LibrariesHeld {
 /// `origin`. A library that invokes another passes on nothing of its own.
 /// `None` for a Step of the Pipeline file or of a `file:` library, which is
 /// the repository's own code.
-pub(crate) fn written_by(
-    step: &scarab_pipeline::StepSpec,
-) -> Option<&scarab_pipeline::OriginEntry> {
+fn written_by(step: &scarab_pipeline::StepSpec) -> Option<&scarab_pipeline::OriginEntry> {
     step.origin
         .last()
         .filter(|link| link.kind == scarab_pipeline::OriginKind::Library)
@@ -363,138 +361,116 @@ fn or_anonymous<T>(
     })
 }
 
-/// The commit `git_ref` points to now in `src`'s repository: through
-/// `connection` under the org rule, or anonymously.
-pub(crate) async fn resolve_ref(
-    sources: &LibrarySources<'_>,
-    org: &str,
-    src: &LibrarySource,
-    git_ref: &str,
-    connection: Option<&str>,
-) -> Result<String, ApiError> {
-    if let Some(problem) = ref_error(git_ref) {
-        return Err(ApiError::BadRequest(problem));
-    }
-    if is_full_commit(git_ref) {
-        return Ok(git_ref.to_string());
-    }
-    let Some(id) = connection else {
-        return resolve_anonymously(sources, src, git_ref)
-            .await
-            .map_err(AnonError::into_api);
-    };
-    let forge = org_connection_forge(sources, org, src, id).await?;
-    let why = match forge.latest_commit(&src.repo_ref(), git_ref).await {
-        Ok(c) if is_full_commit(&c.sha) => return Ok(c.sha),
-        Ok(c) => format!("the forge named `{}`, not a full commit id", c.sha),
-        Err(e) => e.to_string(),
-    };
-    or_anonymous(
-        id,
-        &format!("ref `{git_ref}` of {}/{}/{}", src.host, src.owner, src.repo),
-        why,
-        resolve_anonymously(sources, src, git_ref).await,
-    )
-}
-
-/// Reads `src`: anonymously, or through `connection` under the org rule,
-/// and anonymously when the connection cannot read it.
-pub(crate) async fn read_source(
-    sources: &LibrarySources<'_>,
-    org: &str,
-    src: &LibrarySource,
-    connection: Option<&str>,
-) -> Result<String, ApiError> {
-    let bytes = match connection {
-        None => read_anonymously(sources, src)
-            .await
-            .map_err(AnonError::into_api)?,
-        Some(id) => {
-            let forge = org_connection_forge(sources, org, src, id).await?;
-            match forge
-                .read_file_at_ref(&src.repo_ref(), &src.commit, &src.path)
+impl LibrarySources<'_> {
+    /// The commit `git_ref` points to now in `src`'s repository: through
+    /// `connection` under the org rule, or anonymously.
+    pub(crate) async fn resolve_ref(
+        &self,
+        org: &str,
+        src: &LibrarySource,
+        git_ref: &str,
+        connection: Option<&str>,
+    ) -> Result<String, ApiError> {
+        if let Some(problem) = ref_error(git_ref) {
+            return Err(ApiError::BadRequest(problem));
+        }
+        if is_full_commit(git_ref) {
+            return Ok(git_ref.to_string());
+        }
+        let Some(id) = connection else {
+            return resolve_anonymously(self, src, git_ref)
                 .await
-            {
-                Ok(bytes) => bytes,
-                Err(e) => or_anonymous(
-                    id,
-                    &src.to_string(),
-                    e.to_string(),
-                    read_anonymously(sources, src).await,
-                )?,
+                .map_err(AnonError::into_api);
+        };
+        let forge = org_connection_forge(self, org, src, id).await?;
+        let why = match forge.latest_commit(&src.repo_ref(), git_ref).await {
+            Ok(c) if is_full_commit(&c.sha) => return Ok(c.sha),
+            Ok(c) => format!("the forge named `{}`, not a full commit id", c.sha),
+            Err(e) => e.to_string(),
+        };
+        or_anonymous(
+            id,
+            &format!("ref `{git_ref}` of {}/{}/{}", src.host, src.owner, src.repo),
+            why,
+            resolve_anonymously(self, src, git_ref).await,
+        )
+    }
+
+    /// Reads `src`: anonymously, or through `connection` under the org rule,
+    /// and anonymously when the connection cannot read it.
+    pub(crate) async fn read_source(
+        &self,
+        org: &str,
+        src: &LibrarySource,
+        connection: Option<&str>,
+    ) -> Result<String, ApiError> {
+        let bytes = match connection {
+            None => read_anonymously(self, src)
+                .await
+                .map_err(AnonError::into_api)?,
+            Some(id) => {
+                let forge = org_connection_forge(self, org, src, id).await?;
+                match forge
+                    .read_file_at_ref(&src.repo_ref(), &src.commit, &src.path)
+                    .await
+                {
+                    Ok(bytes) => bytes,
+                    Err(e) => or_anonymous(
+                        id,
+                        &src.to_string(),
+                        e.to_string(),
+                        read_anonymously(self, src).await,
+                    )?,
+                }
+            }
+        };
+        if bytes.len() > scarab_pipeline::MAX_SOURCE_BYTES {
+            return Err(ApiError::Denied(format!(
+                "{src} is larger than {} bytes, the limit for a fetched file",
+                scarab_pipeline::MAX_SOURCE_BYTES
+            )));
+        }
+        String::from_utf8(bytes).map_err(|_| ApiError::BadRequest(format!("{src} is not UTF-8")))
+    }
+
+    /// The repository `src` names on its forge now: asked through `connection`
+    /// under the org rule, and without credentials when there is none or it
+    /// cannot say. `Err` is why the forge gave no id.
+    ///
+    /// Ask after the file is read. When the name passes to another repository
+    /// between the two, the first one's file is then stored under the second
+    /// one's id, which only gives it less.
+    pub(crate) async fn read_repository(
+        &self,
+        org: &str,
+        src: &LibrarySource,
+        connection: Option<&str>,
+    ) -> Result<scarab_forge::RepoIdentityRead, String> {
+        let mut why = String::new();
+        if let Some(id) = connection {
+            let read = match org_connection_forge(self, org, src, id).await {
+                Ok(forge) => forge
+                    .repository_identity(&src.repo_ref())
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(_) => Err("it may not read this repository for the org".to_string()),
+            };
+            match read {
+                Ok(repository) => return Ok(repository),
+                Err(e) => why = format!("connection `{id}`: {e}; without credentials: "),
             }
         }
-    };
-    if bytes.len() > scarab_pipeline::MAX_SOURCE_BYTES {
-        return Err(ApiError::Denied(format!(
-            "{src} is larger than {} bytes, the limit for a fetched file",
-            scarab_pipeline::MAX_SOURCE_BYTES
-        )));
-    }
-    String::from_utf8(bytes).map_err(|_| ApiError::BadRequest(format!("{src} is not UTF-8")))
-}
-
-/// The repository `src` names on its forge now: asked through `connection`
-/// under the org rule, and without credentials when there is none or it
-/// cannot say. `Err` is why the forge gave no id.
-///
-/// Ask after the file is read. When the name passes to another repository
-/// between the two, the first one's file is then stored under the second
-/// one's id, which only gives it less.
-pub(crate) async fn read_repository(
-    sources: &LibrarySources<'_>,
-    org: &str,
-    src: &LibrarySource,
-    connection: Option<&str>,
-) -> Result<scarab_forge::RepoIdentityRead, String> {
-    let mut why = String::new();
-    if let Some(id) = connection {
-        let read = match org_connection_forge(sources, org, src, id).await {
-            Ok(forge) => forge
-                .repository_identity(&src.repo_ref())
-                .await
-                .map_err(|e| e.to_string()),
-            Err(_) => Err("it may not read this repository for the org".to_string()),
+        let anonymous = async {
+            let known = anonymous_forges(self).await.map_err(|e| e.message)?;
+            let url = anonymous_repository_url(src, &known)?;
+            let body = anonymous_get(self, &url).await.map_err(|e| e.message)?;
+            let answer: serde_json::Value = serde_json::from_slice(&body)
+                .map_err(|_| "the forge's answer is not JSON".to_string())?;
+            scarab_forge::repository_identity_from(&src.repo_ref(), &answer)
+                .map_err(|e| e.to_string())
         };
-        match read {
-            Ok(repository) => return Ok(repository),
-            Err(e) => why = format!("connection `{id}`: {e}; without credentials: "),
-        }
+        anonymous.await.map_err(|e| format!("{why}{e}"))
     }
-    let anonymous = async {
-        let known = anonymous_forges(sources).await.map_err(|e| e.message)?;
-        let url = anonymous_repository_url(src, &known)?;
-        let body = anonymous_get(sources, &url).await.map_err(|e| e.message)?;
-        let answer: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|_| "the forge's answer is not JSON".to_string())?;
-        scarab_forge::repository_identity_from(&src.repo_ref(), &answer).map_err(|e| e.to_string())
-    };
-    anonymous.await.map_err(|e| format!("{why}{e}"))
-}
-
-/// Checks `content` compiles as `lib:<name>` in `org`, in place of whatever
-/// is installed under that name.
-pub(crate) async fn check_compiles(
-    store: &dyn LibraryStore,
-    org: &str,
-    name: &str,
-    content: &str,
-) -> Result<(), ApiError> {
-    let mut installed = store.installed_for_compile(org).await?;
-    installed.remove(name);
-    let content = content.to_string();
-    let owned_name = name.to_string();
-    let checked = tokio::task::spawn_blocking(move || {
-        scarab_pipeline::check_installed_library(&owned_name, &content, &installed)
-    })
-    .await
-    .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    checked.map_err(|d| {
-        ApiError::BadRequest(format!(
-            "the file cannot be installed as `lib:{name}`:\n  - {}",
-            d.join("\n  - ")
-        ))
-    })
 }
 
 /// The Runs in progress in `org` whose Steps use version `hash`: read from
