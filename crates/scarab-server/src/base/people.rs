@@ -11,7 +11,9 @@
 
 use std::collections::HashMap;
 
-use scarab_identity::{names_a_group, IdentityStore, PrincipalRecord};
+use scarab_identity::{
+    names_a_group, ApproverKind, IdentityStore, NamedApproverEntry, PrincipalRecord,
+};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -35,6 +37,16 @@ pub enum ApproverKindDto {
     Group,
     /// A team on the org's forge.
     ForgeGroup,
+}
+
+impl From<ApproverKind> for ApproverKindDto {
+    fn from(k: ApproverKind) -> Self {
+        match k {
+            ApproverKind::Person => Self::Person,
+            ApproverKind::Group => Self::Group,
+            ApproverKind::ForgeGroup => Self::ForgeGroup,
+        }
+    }
 }
 
 /// One entry of an Environment's approver list, as a page shows it.
@@ -152,7 +164,10 @@ impl People {
     pub fn name(&self, reference: &str) -> String {
         match self.groups.get(reference) {
             Some(g) => g.name.clone(),
-            None => self.handle(reference),
+            None => match NamedApproverEntry::parse_waiting(reference) {
+                Some(waits) => format!("{} (not found)", waits.name),
+                None => self.handle(reference),
+            },
         }
     }
 
@@ -184,6 +199,11 @@ impl People {
                 dto.read_at = Some(team.read_at);
                 dto.problem = team.problem.clone();
             }
+        } else if let Some(waits) = NamedApproverEntry::parse_waiting(entry) {
+            dto.kind = waits.kind.into();
+            dto.name = waits.name;
+            dto.size = 0;
+            dto.problem = Some("not found, so nobody can approve through it".to_string());
         } else if names_a_group(entry) {
             dto.kind = ApproverKindDto::Group;
             dto.size = 0;

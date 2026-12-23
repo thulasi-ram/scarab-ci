@@ -124,7 +124,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "PUT",
         "/v1/orgs/{org}/groups/{id}",
         "member_group.rename",
-        "NG",
+        "COND-W",
     ),
     (
         "DELETE",
@@ -150,7 +150,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "POST",
         "/v1/orgs/{org}/forge-groups",
         "forge_group.add",
-        "NG",
+        "COND-W",
     ),
     (
         "POST",
@@ -475,6 +475,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "/v1/orgs/{org}/environments/{env}/duplicate",
         "environment.duplicate",
         "CJ-W",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/environments/{env}/approvers/confirm",
+        "environment.approver.confirm",
+        "COND-W",
     ),
     (
         "PUT",

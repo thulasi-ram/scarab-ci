@@ -27,6 +27,9 @@ use scarab_policy::store::{
     RunCreationRow, StoredPolicy,
 };
 
+use scarab_org_settings::{ItemKey, ItemKind};
+
+use crate::chart_items::{chart_owns, keep_chart_out};
 use crate::PostgresDb;
 
 /// SQLSTATE `unique_violation`.
@@ -55,7 +58,7 @@ fn to_u64(n: i64) -> u64 {
     u64::try_from(n).unwrap_or(0)
 }
 
-const POLICY_COLUMNS: &str = "id, org, project, name, version, body, content_hash, \
+pub(crate) const POLICY_COLUMNS: &str = "id, org, project, name, version, body, content_hash, \
      CASE WHEN source_hash = content_hash THEN source END AS source, deleted, created_at, \
      updated_at";
 
@@ -66,7 +69,7 @@ const EVALUATED_POLICY_COLUMNS: &str = "id, org, project, name, version, body, c
 
 /// A `policies` row back into the domain. A body this binary cannot read is
 /// reported, never defaulted.
-fn policy_from_row(r: &PgRow) -> Result<StoredPolicy, PolicyStoreError> {
+pub(crate) fn policy_from_row(r: &PgRow) -> Result<StoredPolicy, PolicyStoreError> {
     let id: String = r.get("id");
     let body: Policy = serde_json::from_value(r.get::<Value, _>("body"))
         .map_err(|e| PolicyStoreError::Store(format!("policy {id}: unreadable body: {e}")))?;
@@ -203,11 +206,92 @@ async fn name_free_by_key(
     Ok(())
 }
 
+/// Locks a live Policy, checks its version, and writes `body` and its
+/// `source` as the next version, inside `tx`; `None` deletes, keeping the
+/// last body and source. Refused for a Policy the Helm chart owns, unless
+/// the chart writes it (`by_chart`).
+pub(crate) async fn write_version(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    expected_version: u64,
+    body: Option<(&Policy, Option<&str>)>,
+    change: &PolicyChange,
+    by_chart: bool,
+) -> Result<StoredPolicy, PolicyStoreError> {
+    let row = sqlx::query(&format!(
+        "SELECT {POLICY_COLUMNS} FROM policies WHERE id = $1 FOR UPDATE"
+    ))
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(store_err)?;
+    let Some(row) = row else {
+        return Err(PolicyStoreError::NotFound);
+    };
+    let current = policy_from_row(&row)?;
+    if current.deleted {
+        return Err(PolicyStoreError::NotFound);
+    }
+    let owned = !by_chart
+        && (chart_owns_policy(tx, &current.scope, &current.name).await?
+            || match body {
+                Some((body, _)) => chart_owns_policy(tx, &current.scope, &body.name).await?,
+                None => false,
+            });
+    if owned {
+        return Err(PolicyStoreError::OwnedByChart(current.name));
+    }
+    if current.version != expected_version {
+        return Err(PolicyStoreError::Conflict);
+    }
+    let deleted = body.is_none();
+    let (body, source) = body.unwrap_or((&current.body, current.source.as_deref()));
+    if body.name != current.name {
+        name_free_by_key(
+            tx,
+            current.scope.org(),
+            current.scope.project(),
+            &body.name,
+            Some(id),
+        )
+        .await?;
+    }
+    let json = body_json(body)?;
+    let hash = body.content_hash();
+    let version = current.version + 1;
+    let updated = sqlx::query(&format!(
+        "UPDATE policies SET name = $2, checkpoint = $3, version = $4, body = $5, \
+         content_hash = $6, deleted = $7, updated_at = $8, source = $9, \
+         source_hash = $6 WHERE id = $1 \
+         RETURNING {POLICY_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(&body.name)
+    .bind(body.checkpoint.as_str())
+    .bind(to_i64(version))
+    .bind(&json)
+    .bind(&hash)
+    .bind(deleted)
+    .bind(change.at)
+    .bind(source)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| match violated_index(&e) {
+        Some(ix) if ix == NAME_INDEX => PolicyStoreError::NameTaken(body.name.clone()),
+        _ => store_err(e),
+    })?;
+    let content = VersionContent {
+        body: &json,
+        hash: &hash,
+        source,
+    };
+    insert_version(tx, id, version, &content, change, deleted).await?;
+    policy_from_row(&updated)
+}
+
 impl PostgresDb {
-    /// Locks a live Policy, checks its version, and writes `body` and its
-    /// `source` as the next version; `None` deletes, keeping the last body
-    /// and source.
-    async fn write_version(
+    /// [`write_version`] by a person, in its own transaction.
+    async fn write_version_recorded(
         &self,
         id: &str,
         expected_version: u64,
@@ -215,68 +299,26 @@ impl PostgresDb {
         change: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
-        let row = sqlx::query(&format!(
-            "SELECT {POLICY_COLUMNS} FROM policies WHERE id = $1 FOR UPDATE"
-        ))
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(store_err)?;
-        let Some(row) = row else {
-            return Err(PolicyStoreError::NotFound);
-        };
-        let current = policy_from_row(&row)?;
-        if current.deleted {
-            return Err(PolicyStoreError::NotFound);
-        }
-        if current.version != expected_version {
-            return Err(PolicyStoreError::Conflict);
-        }
-        let deleted = body.is_none();
-        let (body, source) = body.unwrap_or((&current.body, current.source.as_deref()));
-        if body.name != current.name {
-            name_free_by_key(
-                &mut tx,
-                current.scope.org(),
-                current.scope.project(),
-                &body.name,
-                Some(id),
-            )
-            .await?;
-        }
-        let json = body_json(body)?;
-        let hash = body.content_hash();
-        let version = current.version + 1;
-        let updated = sqlx::query(&format!(
-            "UPDATE policies SET name = $2, checkpoint = $3, version = $4, body = $5, \
-             content_hash = $6, deleted = $7, updated_at = $8, source = $9, \
-             source_hash = $6 WHERE id = $1 \
-             RETURNING {POLICY_COLUMNS}"
-        ))
-        .bind(id)
-        .bind(&body.name)
-        .bind(body.checkpoint.as_str())
-        .bind(to_i64(version))
-        .bind(&json)
-        .bind(&hash)
-        .bind(deleted)
-        .bind(change.at)
-        .bind(source)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| match violated_index(&e) {
-            Some(ix) if ix == NAME_INDEX => PolicyStoreError::NameTaken(body.name.clone()),
-            _ => store_err(e),
-        })?;
-        let content = VersionContent {
-            body: &json,
-            hash: &hash,
-            source,
-        };
-        insert_version(&mut tx, id, version, &content, change, deleted).await?;
+        keep_chart_out(&mut tx).await.map_err(store_err)?;
+        let stored = write_version(&mut tx, id, expected_version, body, change, false).await?;
         tx.commit().await.map_err(store_err)?;
-        policy_from_row(&updated)
+        Ok(stored)
     }
+}
+
+/// Whether the Helm chart owns the Policy `name` of `scope`.
+async fn chart_owns_policy(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: &PolicyScope,
+    name: &str,
+) -> Result<bool, PolicyStoreError> {
+    let key = ItemKey {
+        org: scope.org().to_string(),
+        kind: ItemKind::Policy,
+        project: scope.project().map(scarab_forge::project_name_key),
+        name: name.to_string(),
+    };
+    chart_owns(tx, &key).await.map_err(store_err)
 }
 
 /// What a version row stores of the Policy: its body as JSON, the body's
@@ -317,58 +359,64 @@ async fn insert_version(
     Ok(())
 }
 
+/// Writes a new Policy and its first version inside `tx`.
+pub(crate) async fn insert_policy(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    new: &NewPolicy,
+) -> Result<StoredPolicy, PolicyStoreError> {
+    let body = &new.body;
+    let json = body_json(body)?;
+    let hash = body.content_hash();
+    name_free_by_key(tx, new.scope.org(), new.scope.project(), &body.name, None).await?;
+    let row = sqlx::query(&format!(
+        "INSERT INTO policies \
+         (id, org, project, name, checkpoint, version, body, content_hash, deleted, \
+          created_at, updated_at, source, source_hash) \
+         VALUES ($1, $2, $3, $4, $5, 1, $6, $7, false, $8, $8, $9, $7) \
+         RETURNING {POLICY_COLUMNS}"
+    ))
+    .bind(&new.id)
+    .bind(new.scope.org())
+    .bind(new.scope.project())
+    .bind(&body.name)
+    .bind(body.checkpoint.as_str())
+    .bind(&json)
+    .bind(&hash)
+    .bind(new.at)
+    .bind(&new.source)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| match violated_index(&e) {
+        Some(ix) if ix == NAME_INDEX => PolicyStoreError::NameTaken(body.name.clone()),
+        Some(_) => PolicyStoreError::Conflict,
+        None => store_err(e),
+    })?;
+    let change = PolicyChange {
+        author: new.author.clone(),
+        reason: new.reason.clone(),
+        step_up_ref: new.step_up_ref.clone(),
+        at: new.at,
+    };
+    let content = VersionContent {
+        body: &json,
+        hash: &hash,
+        source: new.source.as_deref(),
+    };
+    insert_version(tx, &new.id, 1, &content, &change, false).await?;
+    policy_from_row(&row)
+}
+
 #[async_trait]
 impl PolicyStore for PostgresDb {
     async fn create(&self, new: &NewPolicy) -> Result<StoredPolicy, PolicyStoreError> {
-        let body = &new.body;
-        let json = body_json(body)?;
-        let hash = body.content_hash();
         let mut tx = self.pool().begin().await.map_err(store_err)?;
-        name_free_by_key(
-            &mut tx,
-            new.scope.org(),
-            new.scope.project(),
-            &body.name,
-            None,
-        )
-        .await?;
-        let row = sqlx::query(&format!(
-            "INSERT INTO policies \
-             (id, org, project, name, checkpoint, version, body, content_hash, deleted, \
-              created_at, updated_at, source, source_hash) \
-             VALUES ($1, $2, $3, $4, $5, 1, $6, $7, false, $8, $8, $9, $7) \
-             RETURNING {POLICY_COLUMNS}"
-        ))
-        .bind(&new.id)
-        .bind(new.scope.org())
-        .bind(new.scope.project())
-        .bind(&body.name)
-        .bind(body.checkpoint.as_str())
-        .bind(&json)
-        .bind(&hash)
-        .bind(new.at)
-        .bind(&new.source)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| match violated_index(&e) {
-            Some(ix) if ix == NAME_INDEX => PolicyStoreError::NameTaken(body.name.clone()),
-            Some(_) => PolicyStoreError::Conflict,
-            None => store_err(e),
-        })?;
-        let change = PolicyChange {
-            author: new.author.clone(),
-            reason: new.reason.clone(),
-            step_up_ref: new.step_up_ref.clone(),
-            at: new.at,
-        };
-        let content = VersionContent {
-            body: &json,
-            hash: &hash,
-            source: new.source.as_deref(),
-        };
-        insert_version(&mut tx, &new.id, 1, &content, &change, false).await?;
+        keep_chart_out(&mut tx).await.map_err(store_err)?;
+        if chart_owns_policy(&mut tx, &new.scope, &new.body.name).await? {
+            return Err(PolicyStoreError::OwnedByChart(new.body.name.clone()));
+        }
+        let stored = insert_policy(&mut tx, new).await?;
         tx.commit().await.map_err(store_err)?;
-        policy_from_row(&row)
+        Ok(stored)
     }
 
     async fn update(
@@ -379,7 +427,7 @@ impl PolicyStore for PostgresDb {
         source: Option<&str>,
         change: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
-        self.write_version(id, expected_version, Some((body, source)), change)
+        self.write_version_recorded(id, expected_version, Some((body, source)), change)
             .await
     }
 
@@ -389,7 +437,8 @@ impl PolicyStore for PostgresDb {
         expected_version: u64,
         change: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
-        self.write_version(id, expected_version, None, change).await
+        self.write_version_recorded(id, expected_version, None, change)
+            .await
     }
 
     async fn get(&self, id: &str) -> Result<Option<StoredPolicy>, PolicyStoreError> {

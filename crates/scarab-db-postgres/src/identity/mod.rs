@@ -651,6 +651,10 @@ async fn merge_principal(
     // is rewritten wherever admission reads approvers — the org Environment
     // baselines and the Project overlays (ADR-0071 §1, §3) — order kept, the
     // survivor not listed twice.
+    // First the record of who the Helm chart's approvers are.
+    crate::chart_items::merge_recorded_approvers(tx, from, into)
+        .await
+        .map_err(identity_err)?;
     for table in ["org_environments", "environment_project_overlays"] {
         sqlx::query(&format!(
             "UPDATE {table} SET approvers = (

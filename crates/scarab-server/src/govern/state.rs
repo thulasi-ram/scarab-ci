@@ -8,6 +8,7 @@ use scarab_cloud_identity::CloudIdentityStore;
 use scarab_engine::{Clock, Db};
 use scarab_forge::{ForgeAdapters, ForgeConnectionStore, ForgePort};
 use scarab_identity::{IdentityStore, MemberGroupStore, OrgSecurityEventLog};
+use scarab_org_settings::ChartItemStore;
 use scarab_policy::library::LibraryStore;
 use scarab_policy::store::PolicyStore;
 use scarab_project::{EnvironmentGovernanceStore, OrgEnvironmentStore};
@@ -17,6 +18,7 @@ use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::base::approvers::forge_teams::ForgeTeams;
 use crate::base::approvers::Approvers;
 use crate::base::library_fetch::AnonymousFetcher;
+use crate::govern::chart_items::ChartItems;
 use crate::govern::libraries::LibrarySources;
 
 /// The governance slice of the server's state.
@@ -35,6 +37,7 @@ pub(crate) struct GovernState {
     pub(crate) org_environments: Option<Arc<dyn OrgEnvironmentStore>>,
     pub(crate) member_groups: Option<Arc<dyn MemberGroupStore>>,
     pub(crate) forge_teams: Option<Arc<ForgeTeams>>,
+    pub(crate) chart_items: Option<Arc<dyn ChartItemStore>>,
     pub(crate) security_events: Option<Arc<dyn OrgSecurityEventLog>>,
     pub(crate) secrets: Option<Arc<dyn SecretProvider>>,
     pub(crate) cloud_identities: Option<Arc<dyn CloudIdentityStore>>,
@@ -55,6 +58,14 @@ impl GovernState {
             groups: self.member_groups.as_deref(),
             log: self.security_events.as_deref(),
             teams: self.forge_teams.as_deref(),
+        }
+    }
+
+    /// What the Helm chart owns.
+    pub(crate) fn chart(&self) -> ChartItems<'_> {
+        ChartItems {
+            store: self.chart_items.as_deref(),
+            identities: self.identities.as_deref(),
         }
     }
 

@@ -827,6 +827,11 @@ fn route_list(routes: Routes) -> Routes {
             oe::duplicate::duplicate_org_environment,
         )
         .strict_body::<oe::duplicate::DuplicateOrgEnvironmentRequest>()
+        .post(
+            "/v1/orgs/{org}/environments/{env}/approvers/confirm",
+            &ops::ENVIRONMENT_APPROVER_CONFIRM,
+            oe::chart_approvers::confirm_environment_approver,
+        )
         .put(
             "/v1/orgs/{org}/environments/{env}/eligibility",
             &ops::ELIGIBILITY_PUT,

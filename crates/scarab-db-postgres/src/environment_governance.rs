@@ -18,6 +18,7 @@ use scarab_project::{
     NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
+use crate::chart_items::refuse_chart_environment;
 use crate::org_environments::{
     baseline_rules_from_row, eligible_project_patterns_of, org_environment_from_row,
     org_environment_store_err, protection_rules_from_row, ORG_ENVIRONMENT_COLUMNS,
@@ -266,7 +267,7 @@ async fn snapshot(
 
 /// The stored Environment, re-read inside `tx` after a governance write so
 /// the caller gets what is now stored.
-async fn stored_environment(
+pub(crate) async fn stored_environment(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: &sqlx::postgres::PgRow,
     org: &str,
@@ -318,6 +319,12 @@ async fn share_lock_environment(
     .ok_or_else(|| not_found(org, environment))
 }
 
+/// The advisory lock a claim of an Environment's name holds
+/// ([`EnvironmentGovernanceStore::claim_environment_name`]).
+pub(crate) fn environment_name_lock_key(org: &str, name: &str) -> String {
+    format!("scarab environment name {}:{org}{name}", org.len())
+}
+
 /// Eligibility compared as a set: the store returns patterns sorted, a
 /// caller may hold them in any order.
 fn normalized_eligibility(e: &EnvironmentProjectEligibility) -> EnvironmentProjectEligibility {
@@ -332,21 +339,176 @@ fn normalized_eligibility(e: &EnvironmentProjectEligibility) -> EnvironmentProje
     }
 }
 
-impl PostgresDb {
-    /// Why a conditional overlay or grant update matched nothing: the
-    /// Environment is gone, or the row is not what the caller expected.
-    async fn missed(&self, org: &str, environment: &str) -> OrgEnvironmentError {
-        match sqlx::query("SELECT 1 FROM org_environments WHERE org = $1 AND name = $2")
-            .bind(org)
-            .bind(environment)
-            .fetch_optional(self.pool())
-            .await
-        {
-            Ok(Some(_)) => OrgEnvironmentError::changed_concurrently(),
-            Ok(None) => not_found(org, environment),
-            Err(e) => org_environment_store_err(e),
-        }
+/// Why a conditional overlay or grant update matched nothing: the
+/// Environment is gone, or the row is not what the caller expected.
+async fn missed<'e>(
+    ex: impl sqlx::PgExecutor<'e>,
+    org: &str,
+    environment: &str,
+) -> OrgEnvironmentError {
+    match sqlx::query("SELECT 1 FROM org_environments WHERE org = $1 AND name = $2")
+        .bind(org)
+        .bind(environment)
+        .fetch_optional(ex)
+        .await
+    {
+        Ok(Some(_)) => OrgEnvironmentError::changed_concurrently(),
+        Ok(None) => not_found(org, environment),
+        Err(e) => org_environment_store_err(e),
     }
+}
+
+/// Make `grants` every Project's privilege grant in an Environment, inside
+/// `tx`.
+pub(crate) async fn replace_privilege_grants(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    environment: &str,
+    grants: &[EnvironmentProjectPrivilegeGrant],
+    updated_by: &str,
+    updated_at: i64,
+) -> Result<(), OrgEnvironmentError> {
+    sqlx::query(
+        "DELETE FROM environment_project_privilege_grants WHERE org = $1 AND environment = $2",
+    )
+    .bind(org)
+    .bind(environment)
+    .execute(&mut **tx)
+    .await
+    .map_err(org_environment_store_err)?;
+    for grant in grants {
+        let images = serde_json::to_value(&grant.privileged_images)
+            .map_err(|e| OrgEnvironmentError::Store(e.to_string()))?;
+        grant_write(&GRANTS.upsert, grant, &images, updated_by, updated_at)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| write_err(e, org, environment))?;
+    }
+    Ok(())
+}
+
+/// Every Project's privilege grant in an Environment, by Project.
+pub(crate) async fn privilege_grants_of<'e>(
+    ex: impl sqlx::PgExecutor<'e>,
+    org: &str,
+    environment: &str,
+) -> Result<Vec<EnvironmentProjectPrivilegeGrant>, OrgEnvironmentError> {
+    sqlx::query(&format!(
+        "SELECT {} FROM environment_project_privilege_grants
+         WHERE org = $1 AND environment = $2 ORDER BY project",
+        GRANTS.columns
+    ))
+    .bind(org)
+    .bind(environment)
+    .fetch_all(ex)
+    .await
+    .map_err(org_environment_store_err)?
+    .iter()
+    .map(grant_from_row)
+    .collect()
+}
+
+/// Write an Environment's baseline inside `tx`, and return its row.
+pub(crate) async fn write_baseline(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    environment: &str,
+    protection: &EnvironmentProtectionRules,
+    updated_by: &str,
+    updated_at: i64,
+) -> Result<sqlx::postgres::PgRow, OrgEnvironmentError> {
+    let wait_timer_s = wait_timer_column(protection)?;
+    let gate = &protection.approval_gate;
+    let column = |v: u32, what: &str| {
+        i32::try_from(v).map_err(|_| {
+            OrgEnvironmentError::Invalid(format!("{what} must be at most {} seconds", i32::MAX))
+        })
+    };
+    let added_gate_expiry_s = gate
+        .added_gate_expiry_s
+        .map(|v| column(v, "the added gate's expiry"))
+        .transpose()?;
+    let required_approvals = gate
+        .required_approvals
+        .map(|v| column(v, "required approvals"))
+        .transpose()?;
+    let max_approval_age_s = column(gate.max_approval_age_s, "the maximum approval age")?;
+    sqlx::query(&format!(
+        "UPDATE org_environments SET
+             approvers = $3, allowed_refs = $4, wait_timer_s = $5, require_reason = $6,
+             updated_at = $7, updated_by = $8, missing_gate_mode = $9,
+             added_gate_expiry_s = $10, required_approvals = $11, max_approval_age_s = $12,
+             replace_waiting_runs = $13
+         WHERE org = $1 AND name = $2
+         RETURNING {ORG_ENVIRONMENT_COLUMNS}"
+    ))
+    .bind(org)
+    .bind(environment)
+    .bind(&protection.approvers)
+    .bind(&protection.allowed_refs)
+    .bind(wait_timer_s)
+    .bind(protection.require_reason)
+    .bind(updated_at)
+    .bind(updated_by)
+    .bind(gate.missing_gate.as_str())
+    .bind(added_gate_expiry_s)
+    .bind(required_approvals)
+    .bind(max_approval_age_s)
+    .bind(gate.replace_waiting_runs.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(org_environment_store_err)?
+    .ok_or_else(|| not_found(org, environment))
+}
+
+/// Write an Environment's eligibility inside `tx`, and return its row.
+pub(crate) async fn write_eligibility(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    environment: &str,
+    eligibility: &NewEnvironmentProjectEligibility,
+    updated_by: &str,
+    updated_at: i64,
+) -> Result<sqlx::postgres::PgRow, OrgEnvironmentError> {
+    // Already trimmed and checked by the write rules: the type says so.
+    let (all, patterns): (bool, &[String]) = match &**eligibility {
+        EnvironmentProjectEligibility::AllProjects => (true, &[]),
+        EnvironmentProjectEligibility::Projects(p) => (false, p),
+    };
+    // The row update takes the Environment's lock first, so two
+    // concurrent replaces serialize and the list ends up as one of them
+    // wrote it.
+    let row = sqlx::query(&format!(
+        "UPDATE org_environments SET eligible_all_projects = $3, updated_at = $4, updated_by = $5
+         WHERE org = $1 AND name = $2
+         RETURNING {ORG_ENVIRONMENT_COLUMNS}"
+    ))
+    .bind(org)
+    .bind(environment)
+    .bind(all)
+    .bind(updated_at)
+    .bind(updated_by)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(org_environment_store_err)?
+    .ok_or_else(|| not_found(org, environment))?;
+    sqlx::query("DELETE FROM environment_project_eligibility WHERE org = $1 AND environment = $2")
+        .bind(org)
+        .bind(environment)
+        .execute(&mut **tx)
+        .await
+        .map_err(org_environment_store_err)?;
+    sqlx::query(
+        "INSERT INTO environment_project_eligibility (org, environment, project_pattern)
+         SELECT $1, $2, p FROM unnest($3::text[]) AS p",
+    )
+    .bind(org)
+    .bind(environment)
+    .bind(patterns)
+    .execute(&mut **tx)
+    .await
+    .map_err(org_environment_store_err)?;
+    Ok(row)
 }
 
 /// The four writes behind
@@ -362,12 +524,12 @@ impl PostgresDb {
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        let wait_timer_s = wait_timer_column(protection)?;
         let mut tx = self
             .pool()
             .begin()
             .await
             .map_err(org_environment_store_err)?;
+        refuse_chart_environment(&mut tx, org, environment).await?;
         if let Some(expected) = expected {
             // ADR-0073 §3: re-read under the row lock the UPDATE below would
             // take anyway, so nothing can change between this compare and
@@ -377,47 +539,15 @@ impl PostgresDb {
                 return Err(OrgEnvironmentError::changed_concurrently());
             }
         }
-        let gate = &protection.approval_gate;
-        let column = |v: u32, what: &str| {
-            i32::try_from(v).map_err(|_| {
-                OrgEnvironmentError::Invalid(format!("{what} must be at most {} seconds", i32::MAX))
-            })
-        };
-        let added_gate_expiry_s = gate
-            .added_gate_expiry_s
-            .map(|v| column(v, "the added gate's expiry"))
-            .transpose()?;
-        let required_approvals = gate
-            .required_approvals
-            .map(|v| column(v, "required approvals"))
-            .transpose()?;
-        let max_approval_age_s = column(gate.max_approval_age_s, "the maximum approval age")?;
-        let row = sqlx::query(&format!(
-            "UPDATE org_environments SET
-                 approvers = $3, allowed_refs = $4, wait_timer_s = $5, require_reason = $6,
-                 updated_at = $7, updated_by = $8, missing_gate_mode = $9,
-                 added_gate_expiry_s = $10, required_approvals = $11, max_approval_age_s = $12,
-                 replace_waiting_runs = $13
-             WHERE org = $1 AND name = $2
-             RETURNING {ORG_ENVIRONMENT_COLUMNS}"
-        ))
-        .bind(org)
-        .bind(environment)
-        .bind(&protection.approvers)
-        .bind(&protection.allowed_refs)
-        .bind(wait_timer_s)
-        .bind(protection.require_reason)
-        .bind(updated_at)
-        .bind(updated_by)
-        .bind(gate.missing_gate.as_str())
-        .bind(added_gate_expiry_s)
-        .bind(required_approvals)
-        .bind(max_approval_age_s)
-        .bind(gate.replace_waiting_runs.as_str())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?
-        .ok_or_else(|| not_found(org, environment))?;
+        let row = write_baseline(
+            &mut tx,
+            org,
+            environment,
+            protection,
+            updated_by,
+            updated_at,
+        )
+        .await?;
         let stored = stored_environment(&mut tx, &row, org, environment).await?;
         tx.commit().await.map_err(org_environment_store_err)?;
         Ok(stored)
@@ -432,16 +562,12 @@ impl PostgresDb {
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        // Already trimmed and checked by the write rules: the type says so.
-        let (all, patterns): (bool, &[String]) = match &**eligibility {
-            EnvironmentProjectEligibility::AllProjects => (true, &[]),
-            EnvironmentProjectEligibility::Projects(p) => (false, p),
-        };
         let mut tx = self
             .pool()
             .begin()
             .await
             .map_err(org_environment_store_err)?;
+        refuse_chart_environment(&mut tx, org, environment).await?;
         if let Some(expected) = expected {
             // ADR-0073 §3: the Environment row lock is the one every
             // eligibility replace takes first, so the patterns read under it
@@ -452,41 +578,15 @@ impl PostgresDb {
                 return Err(OrgEnvironmentError::changed_concurrently());
             }
         }
-        // The row update takes the Environment's lock first, so two
-        // concurrent replaces serialize and the list ends up as one of them
-        // wrote it.
-        let row = sqlx::query(&format!(
-            "UPDATE org_environments SET eligible_all_projects = $3, updated_at = $4, updated_by = $5
-             WHERE org = $1 AND name = $2
-             RETURNING {ORG_ENVIRONMENT_COLUMNS}"
-        ))
-        .bind(org)
-        .bind(environment)
-        .bind(all)
-        .bind(updated_at)
-        .bind(updated_by)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?
-        .ok_or_else(|| not_found(org, environment))?;
-        sqlx::query(
-            "DELETE FROM environment_project_eligibility WHERE org = $1 AND environment = $2",
+        let row = write_eligibility(
+            &mut tx,
+            org,
+            environment,
+            eligibility,
+            updated_by,
+            updated_at,
         )
-        .bind(org)
-        .bind(environment)
-        .execute(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?;
-        sqlx::query(
-            "INSERT INTO environment_project_eligibility (org, environment, project_pattern)
-             SELECT $1, $2, p FROM unnest($3::text[]) AS p",
-        )
-        .bind(org)
-        .bind(environment)
-        .bind(patterns)
-        .execute(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?;
+        .await?;
         let stored = stored_environment(&mut tx, &row, org, environment).await?;
         tx.commit().await.map_err(org_environment_store_err)?;
         Ok(stored)
@@ -565,7 +665,7 @@ impl PostgresDb {
                 return if updated == 1 {
                     Ok(())
                 } else {
-                    Err(self.missed(&overlay.org, &overlay.environment).await)
+                    Err(missed(self.pool(), &overlay.org, &overlay.environment).await)
                 };
             }
         }
@@ -591,8 +691,19 @@ impl PostgresDb {
     ) -> Result<(), OrgEnvironmentError> {
         let images = serde_json::to_value(&grant.privileged_images)
             .map_err(|e| OrgEnvironmentError::Store(e.to_string()))?;
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(org_environment_store_err)?;
+        refuse_chart_environment(&mut tx, &grant.org, &grant.environment).await?;
         match expected {
-            None => {}
+            None => {
+                grant_write(&GRANTS.upsert, grant, &images, updated_by, updated_at)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| write_err(e, &grant.org, &grant.environment))?;
+            }
             // ADR-0073 §3, as for overlays: one conditional statement each.
             Some(None) => {
                 let inserted = grant_write(
@@ -602,15 +713,13 @@ impl PostgresDb {
                     updated_by,
                     updated_at,
                 )
-                .execute(self.pool())
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| write_err(e, &grant.org, &grant.environment))?
                 .rows_affected();
-                return if inserted == 1 {
-                    Ok(())
-                } else {
-                    Err(OrgEnvironmentError::changed_concurrently())
-                };
+                if inserted != 1 {
+                    return Err(OrgEnvironmentError::changed_concurrently());
+                }
             }
             Some(Some(old)) => {
                 // JSONB equality: the stored whitelist was written from the
@@ -628,22 +737,17 @@ impl PostgresDb {
                     &old_images,
                     old.permit_k8s_overlay,
                 )
-                .execute(self.pool())
+                .execute(&mut *tx)
                 .await
                 .map_err(org_environment_store_err)?
                 .rows_affected();
-                return if updated == 1 {
-                    Ok(())
-                } else {
-                    Err(self.missed(&grant.org, &grant.environment).await)
-                };
+                if updated != 1 {
+                    // Read on this transaction: it holds a connection.
+                    return Err(missed(&mut *tx, &grant.org, &grant.environment).await);
+                }
             }
         }
-        grant_write(&GRANTS.upsert, grant, &images, updated_by, updated_at)
-            .execute(self.pool())
-            .await
-            .map_err(|e| write_err(e, &grant.org, &grant.environment))?;
-        Ok(())
+        tx.commit().await.map_err(org_environment_store_err)
     }
 }
 
@@ -861,6 +965,12 @@ impl EnvironmentGovernanceStore for PostgresDb {
         environment: &str,
         project: &str,
     ) -> Result<bool, OrgEnvironmentError> {
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(org_environment_store_err)?;
+        refuse_chart_environment(&mut tx, org, environment).await?;
         let deleted = sqlx::query(&format!(
             "DELETE FROM environment_project_privilege_grants
                  WHERE org = $1 AND environment = $2 AND {} = {}",
@@ -870,10 +980,11 @@ impl EnvironmentGovernanceStore for PostgresDb {
         .bind(org)
         .bind(environment)
         .bind(project)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(org_environment_store_err)?
         .rows_affected();
+        tx.commit().await.map_err(org_environment_store_err)?;
         Ok(deleted > 0)
     }
     async fn claim_environment_name(
@@ -895,7 +1006,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
             .begin()
             .await
             .map_err(org_environment_store_err)?;
-        let key = format!("scarab environment name {}:{org}{name}", org.len());
+        let key = environment_name_lock_key(org, name);
         let locked: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
                 .bind(key)
@@ -934,6 +1045,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
             .begin()
             .await
             .map_err(org_environment_store_err)?;
+        refuse_chart_environment(&mut tx, org, to).await?;
         let taken = |e: sqlx::Error| match &e {
             sqlx::Error::Database(d) if d.code().as_deref() == Some(UNIQUE_VIOLATION) => {
                 OrgEnvironmentError::already_exists(org, to)
@@ -1016,6 +1128,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
             .begin()
             .await
             .map_err(org_environment_store_err)?;
+        refuse_chart_environment(&mut tx, org, environment).await?;
         // The row lock every eligibility write takes first, and one that
         // conflicts with the key-share lock a new overlay or grant row takes
         // on its Environment: a concurrent insert waits for this transaction
@@ -1085,19 +1198,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         .iter()
         .map(overlay_from_row)
         .collect::<Result<Vec<_>, _>>()?;
-        let grants = sqlx::query(&format!(
-            "SELECT {} FROM environment_project_privilege_grants
-             WHERE org = $1 AND environment = $2",
-            GRANTS.columns
-        ))
-        .bind(org)
-        .bind(environment)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?
-        .iter()
-        .map(grant_from_row)
-        .collect::<Result<Vec<_>, _>>()?;
+        let grants = privilege_grants_of(&mut *tx, org, environment).await?;
         tx.commit().await.map_err(org_environment_store_err)?;
         Ok(EnvironmentProjectRecord::collect(&env, overlays, grants))
     }

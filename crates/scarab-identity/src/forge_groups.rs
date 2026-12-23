@@ -169,10 +169,13 @@ pub trait ForgeGroupStore: Send + Sync {
 
     /// Keep `group`, just read, with `event`, and answer its id. A team the
     /// org already has keeps its id and its copy, takes the path, and records
-    /// nothing.
+    /// nothing. When the Helm chart's approvers wait for a team of this path,
+    /// its members approve there from now on: only with `confirmed`, else
+    /// [`MemberGroupError::ApproverWaits`].
     async fn add_forge_group(
         &self,
         group: &ForgeGroup,
+        confirmed: bool,
         event: &SecurityEvent,
     ) -> Result<String, MemberGroupError>;
 

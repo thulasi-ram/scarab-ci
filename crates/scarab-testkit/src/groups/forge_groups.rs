@@ -137,6 +137,7 @@ impl ForgeGroupStore for InMemoryForgeGroups {
     async fn add_forge_group(
         &self,
         group: &ForgeGroup,
+        _confirmed: bool,
         event: &SecurityEvent,
     ) -> Result<String, MemberGroupError> {
         let key = |g: &ForgeGroup| (g.org.clone(), g.forge_url.clone(), g.account_id, g.team_id);

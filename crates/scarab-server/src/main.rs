@@ -643,6 +643,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         provisioned.bound
     };
 
+    // The Environments and Policies the Helm chart owns (ADR-0101): all
+    // written before the server serves anything, or it does not start.
+    scarab_server::govern::chart_items::apply_at_start(
+        &pg,
+        &config.org_settings,
+        &config.chart_version,
+        std::env::var("HOSTNAME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .as_deref(),
+        clock.now().await.0,
+    )
+    .await
+    .map_err(|e| format!("refusing to start: {e}"))?;
+
     // The production forge (ADR-0046): a registry-routed ForgePort — each call
     // resolves its repo through the ForgeConnection registry, constructs the
     // vendor adapter (GitHub App/token, Forgejo token) with credentials
@@ -1029,6 +1044,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Each org's leak check limits.
         .with_leak_check_limits(pg.clone())
         .with_member_groups(pg.clone())
+        .with_chart_items(pg.clone())
         .with_forge_teams(forge_teams.clone())
         // Each org's Fork Run approval setting (ADR-0086 §9), which Run
         // creation reads.

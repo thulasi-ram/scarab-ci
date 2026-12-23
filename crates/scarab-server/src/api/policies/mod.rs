@@ -106,6 +106,7 @@ use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::base::run_facts::run_scope;
+use crate::govern::chart_items::{ManagedByChartDto, OrgChartItems};
 use crate::state::AppState;
 use crate::step_up::GuardCtx;
 
@@ -143,6 +144,10 @@ pub struct PolicyDto {
     pub updated_at: i64,
     /// Deleted Policies keep their history and are not consulted.
     pub deleted: bool,
+    /// Set when the Helm chart owns the Policy: every write of it is refused
+    /// (409). Absent when the org's admins manage it here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by_chart: Option<ManagedByChartDto>,
 }
 
 impl From<StoredPolicy> for PolicyDto {
@@ -164,6 +169,7 @@ impl From<StoredPolicy> for PolicyDto {
             created_at: p.created_at,
             updated_at: p.updated_at,
             deleted: p.deleted,
+            managed_by_chart: None,
         }
     }
 }
@@ -382,7 +388,9 @@ fn store_api_error(e: PolicyStoreError) -> ApiError {
         PolicyStoreError::Conflict => ApiError::Conflict(
             "the policy changed since it was read; read it again and retry".into(),
         ),
-        e @ PolicyStoreError::NameTaken(_) => ApiError::Conflict(e.to_string()),
+        e @ (PolicyStoreError::NameTaken(_) | PolicyStoreError::OwnedByChart(_)) => {
+            ApiError::Conflict(e.to_string())
+        }
         PolicyStoreError::Invalid(m) => ApiError::BadRequest(m),
         e @ (PolicyStoreError::Store(_) | PolicyStoreError::DeliveryClaimed) => {
             ApiError::Db(DbError::Other(e.to_string()))
@@ -468,6 +476,17 @@ impl At {
             dto.project = self.scope.project().map(str::to_string);
         }
         dto
+    }
+
+    /// [`shown`](Self::shown), with what the Helm chart's records say of it.
+    fn shown_with(&self, p: StoredPolicy, chart: &OrgChartItems) -> PolicyDto {
+        let managed = (!p.deleted)
+            .then(|| chart.policy(&p.scope, &p.name))
+            .flatten();
+        PolicyDto {
+            managed_by_chart: managed,
+            ..self.shown(p)
+        }
     }
 
     /// 409 for a create at a name no Project of the org has: it would be
@@ -712,10 +731,11 @@ async fn list_at(
 ) -> Result<Json<Vec<PolicyDto>>, ApiError> {
     authorize_scoped(st, headers, Action::Read, Some(&at.rbac())).await?;
     let list = store(st)?.list(&at.scope).await.map_err(store_api_error)?;
+    let chart = st.chart().of_org(at.scope.org()).await?;
     Ok(Json(
         list.into_iter()
             .filter(|p| at.holds(p))
-            .map(|p| at.shown(p))
+            .map(|p| at.shown_with(p, &chart))
             .collect(),
     ))
 }
@@ -737,6 +757,7 @@ async fn create_at(
         // does not have.
         guard.name_target(&policy.name);
     }
+    st.chart().refuse_policy(&at.scope, &policy.name).await?;
     // A soft cap: two creates racing at the limit can both pass.
     let live = store.list(&at.scope).await.map_err(store_api_error)?.len();
     if live >= MAX_POLICIES_PER_SCOPE {
@@ -771,7 +792,9 @@ async fn get_at(
     id: &str,
 ) -> Result<Json<PolicyDto>, ApiError> {
     authorize_scoped(st, headers, Action::Read, Some(&at.rbac())).await?;
-    Ok(Json(at.shown(stored_at(store(st)?, &at, id).await?)))
+    let stored = stored_at(store(st)?, &at, id).await?;
+    let chart = st.chart().of_org(at.scope.org()).await?;
+    Ok(Json(at.shown_with(stored, &chart)))
 }
 
 async fn versions_at(
@@ -811,6 +834,9 @@ async fn update_at(
     let store = store(st)?;
     let reason = reason_of(body.reason)?;
     let stored = live_at_version(store, &at, id, body.expected_version).await?;
+    st.chart()
+        .refuse_policy(&stored.scope, &stored.name)
+        .await?;
     // The catalog names the Policy by its id; the step-up and
     // `op.completed` name it by its name too (`acme/<id>/no-forks`).
     guard.name_target(&stored.name);
@@ -852,6 +878,9 @@ async fn delete_at(
     let store = store(st)?;
     let reason = reason_of(q.reason)?;
     let stored = live_at_version(store, &at, id, q.expected_version).await?;
+    st.chart()
+        .refuse_policy(&stored.scope, &stored.name)
+        .await?;
     guard.name_target(&stored.name);
     // ADR-0075 §10: deleting an enforced Policy loosens; an audit-mode one
     // enforces nothing.

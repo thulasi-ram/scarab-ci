@@ -198,7 +198,10 @@ async fn contract(s: Stores<'_>) {
             "forge_group.test_added",
             serde_json::json!({}),
         );
-        assert_eq!(s.teams.add_forge_group(t, &added).await.unwrap(), t.id);
+        assert_eq!(
+            s.teams.add_forge_group(t, false, &added).await.unwrap(),
+            t.id
+        );
     }
     // The same team again, renamed on the forge: one row, no second event.
     let mut again = team("~t_9", GITHUB, 1, "acme/platform-eng");
@@ -209,7 +212,10 @@ async fn contract(s: Stores<'_>) {
         serde_json::json!({}),
     );
     assert_eq!(
-        s.teams.add_forge_group(&again, &added).await.unwrap(),
+        s.teams
+            .add_forge_group(&again, false, &added)
+            .await
+            .unwrap(),
         PLATFORM
     );
 

@@ -2895,6 +2895,7 @@ dependencies = [
  "scarab-engine",
  "scarab-forge",
  "scarab-identity",
+ "scarab-org-settings",
  "scarab-pipeline",
  "scarab-plugin",
  "scarab-policy",
@@ -2906,6 +2907,7 @@ dependencies = [
  "scarab-testkit",
  "serde_json",
  "sqlx",
+ "thiserror",
  "tokio",
  "tracing",
 ]
@@ -3195,6 +3197,7 @@ dependencies = [
  "scarab-forge-forgejo",
  "scarab-forge-github",
  "scarab-identity",
+ "scarab-org-settings",
  "scarab-pipeline",
  "scarab-plugin",
  "scarab-plugin-k8s",

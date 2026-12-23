@@ -1,5 +1,6 @@
 mod admission;
 mod approval_gate;
+mod chart_items;
 mod delete;
 mod deploy_marker;
 mod duplicate;

@@ -3113,7 +3113,7 @@
             "description": "org Environments not configured"
           },
           "409": {
-            "description": "a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, or a concurrent write won"
+            "description": "a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, the Helm chart owns the Environment, or a concurrent write won"
           },
           "412": {
             "description": "`If-Match` or `If-None-Match: *` did not hold; reload"
@@ -3182,7 +3182,7 @@
             "description": "no such Environment, or not configured"
           },
           "409": {
-            "description": "project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed or its secrets cannot be listed",
+            "description": "project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed, its secrets cannot be listed, or the Helm chart owns it",
             "content": {
               "application/json": {
                 "schema": {
@@ -3190,6 +3190,84 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/environments/{env}/approvers/confirm": {
+      "post": {
+        "tags": [
+          "Environments"
+        ],
+        "summary": "Confirm a person the Helm chart names as an approver (step-up)",
+        "operationId": "confirm_environment_approver",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "environment name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmApproverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgEnvironmentDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such Environment, the chart does not own it, or it has no such approver who waits"
+          },
+          "409": {
+            "description": "the name stands for somebody else than the person sent, or was confirmed meanwhile"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -4285,7 +4363,14 @@
             }
           },
           "403": {
-            "description": "not an org admin"
+            "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
           },
           "404": {
             "description": "no such connection in the org, no such team in the account it serves, or groups cannot be stored on this server"
@@ -5027,13 +5112,23 @@
             "description": "a name that is empty, too long or has a character it may not have"
           },
           "403": {
-            "description": "not an org admin"
+            "description": "not an org admin, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
           },
           "404": {
             "description": "no such group in the org"
           },
           "409": {
             "description": "the org has another group of that name"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
           }
         },
         "security": [
@@ -15310,6 +15405,25 @@
           }
         }
       },
+      "ConfirmApproverRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/environments/{env}/approvers/confirm` body.",
+        "required": [
+          "name",
+          "person"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The person's name as the chart writes it: the entry's `name` in\n`managed_by_chart.waiting`."
+          },
+          "person": {
+            "type": "string",
+            "description": "The id of the person the page showed under that name (`person.id`).\n409 when the name stands for somebody else by now."
+          }
+        },
+        "additionalProperties": false
+      },
       "ConfirmIdentityMergeRequest": {
         "type": "object",
         "description": "`POST /v1/me/identities/merges/{id}` body.",
@@ -18896,6 +19010,27 @@
         },
         "additionalProperties": false
       },
+      "ManagedByChartDto": {
+        "type": "object",
+        "description": "Set on an item the Helm chart owns: nobody changes it here.",
+        "required": [
+          "changed_at"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the chart last changed it (unix ms)."
+          },
+          "waiting": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WaitingApproverDto"
+            },
+            "description": "The approvers the chart names and nobody can approve as now. Empty\nfor a Policy."
+          }
+        }
+      },
       "ManifestDiffDto": {
         "type": "object",
         "description": "The installed manifest against the new one, group by group.",
@@ -19627,6 +19762,17 @@
           "id": {
             "type": "string",
             "description": "The Environment's id (`en` + 24 characters of `a-z2-7`): given when\nit is created, never changed, and new for an Environment created\nagain under an old name. The Environment a cloud identity's\ncredential names."
+          },
+          "managed_by_chart": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ManagedByChartDto",
+                "description": "Set when the Helm chart owns the Environment: every write of it is\nrefused (409), except a Project's overlay. Absent when the org's\nadmins manage it here."
+              }
+            ]
           },
           "name": {
             "type": "string",
@@ -21754,6 +21900,17 @@
           "level": {
             "type": "string",
             "description": "`org` or `project`."
+          },
+          "managed_by_chart": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ManagedByChartDto",
+                "description": "Set when the Helm chart owns the Policy: every write of it is refused\n(409). Absent when the org's admins manage it here."
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -24171,7 +24328,7 @@
           },
           "caller": {
             "type": "string",
-            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`operator:break-glass`, `operator:grant` or\n`server:forge_membership` (the forge said the person left the org)."
+            "description": "`session:cookie`, `session:bearer`, `api_token:<id>`,\n`operator:break-glass`, `operator:grant`,\n`server:forge_membership` (the forge said the person left the org) or\n`server:chart` (the Helm chart's values, at a server's start)."
           },
           "confirmation_id": {
             "type": [
@@ -24188,7 +24345,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,\n`member_group.created|renamed|deleted|member_removed`,\n`forge_group.added|members_changed`,\n`diagnosis.move_requested`, `repair.applied|refused`."
+            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,\n`member_group.created|renamed|deleted|member_removed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`diagnosis.move_requested`, `repair.applied|refused`."
           },
           "op": {
             "type": [
@@ -25381,6 +25538,45 @@
             "minimum": 0
           }
         }
+      },
+      "WaitingApproverDto": {
+        "type": "object",
+        "description": "An approver the chart names who does not count now.",
+        "required": [
+          "kind",
+          "name",
+          "why"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ApproverKindDto"
+          },
+          "name": {
+            "type": "string",
+            "description": "As the chart's values write it."
+          },
+          "person": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PersonDto",
+                "description": "Who has signed in under a person's name. An org admin confirms that\nthis is who the chart means."
+              }
+            ]
+          },
+          "why": {
+            "$ref": "#/components/schemas/WaitingApproverWhy"
+          }
+        }
+      },
+      "WaitingApproverWhy": {
+        "type": "string",
+        "enum": [
+          "not_found",
+          "left_org"
+        ]
       },
       "WaitingForDto": {
         "type": "object",

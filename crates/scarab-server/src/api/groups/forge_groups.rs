@@ -8,13 +8,15 @@
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use scarab_identity::security_event_kind::FORGE_GROUP_ADDED;
-use scarab_identity::{Action, ForgeGroup};
+use scarab_identity::{Action, ApproverKind, ForgeGroup};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::groups::member_groups::{change_event, org_admin, used_by, GroupUseDto};
+use crate::api::groups::member_groups::{
+    change_event, confirm_approver_name, org_admin, used_by, GroupUseDto,
+};
 use crate::auth::authorize_scoped;
 use crate::base::approvers::forge_teams::{problem, ForgeTeams};
 use crate::base::error::{ApiError, StrictJson};
@@ -22,6 +24,7 @@ use crate::base::orgs::rbac_scope;
 use crate::base::people::{People, PersonDto};
 use crate::govern::state::GovernState;
 use crate::step_up::ops;
+use crate::step_up::GuardCtx;
 
 /// A team the org's connection can see on the forge.
 #[derive(Debug, Serialize, ToSchema)]
@@ -197,6 +200,8 @@ pub(crate) async fn list_forge_teams(
 /// Let approvers name a team of the org's forge account. The forge is asked
 /// who is in it now, and the answer is the first copy. A team added before
 /// keeps its id and takes the name and the members it has now. Org admin.
+/// A team the Helm chart names as an approver, not found until now, becomes
+/// that approver, which takes a passkey confirmation.
 /// Recorded in the org's security events (`forge_group.added`).
 #[utoipa::path(
     post,
@@ -215,6 +220,7 @@ pub(crate) async fn list_forge_teams(
 )]
 pub(crate) async fn add_forge_group(
     State(st): State<GovernState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
     StrictJson(body): StrictJson<AddForgeGroupRequest>,
@@ -235,6 +241,8 @@ pub(crate) async fn add_forge_group(
         .into_iter()
         .find(|t| t.id == body.team_id)
         .ok_or(ApiError::NotFound)?;
+    let confirmed =
+        confirm_approver_name(&st, &guard, &org, ApproverKind::ForgeGroup, &team.path).await?;
     let read = teams.read_new(who, &connection, account, team).await?;
     let logins: Vec<&str> = read.members.iter().map(|m| m.login.as_str()).collect();
     let event = change_event(
@@ -245,7 +253,7 @@ pub(crate) async fn add_forge_group(
         read.created_at,
         serde_json::json!({ "members": logins }),
     );
-    let id = teams.keep(&read, &event).await?;
+    let id = teams.keep(&read, confirmed, &event).await?;
     let status = if id == read.id {
         StatusCode::CREATED
     } else {

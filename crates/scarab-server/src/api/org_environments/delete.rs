@@ -233,7 +233,7 @@ async fn environment_holdings(
         (status = 204, description = "deleted"),
         (status = 403, description = "not an org admin, or no step-up"),
         (status = 404, description = "no such Environment, or not configured"),
-        (status = 409, body = EnvironmentDeleteBlockersDto, description = "project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed or its secrets cannot be listed")
+        (status = 409, body = EnvironmentDeleteBlockersDto, description = "project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed, its secrets cannot be listed, or the Helm chart owns it")
     )
 )]
 pub(crate) async fn delete_org_environment(
@@ -282,6 +282,9 @@ async fn delete_org_environment_holding(
         ),
         None => None,
     };
+    // Under the claim, which the chart's apply takes too: no secret goes
+    // from an Environment that then stays.
+    st.chart().refuse_environment(&org, &env).await?;
     let governance = st.environment_governance.as_deref();
     let holdings = environment_holdings(&st, governance, &org, &env).await?;
 

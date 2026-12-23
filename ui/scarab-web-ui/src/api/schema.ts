@@ -1134,6 +1134,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/environments/{env}/approvers/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm a person the Helm chart names as an approver (step-up) */
+        post: operations["confirm_environment_approver"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/environments/{env}/duplicate": {
         parameters: {
             query?: never;
@@ -4525,6 +4542,19 @@ export interface components {
             /** @description The commit the Pipeline was read at. */
             sha?: string | null;
         };
+        /** @description `POST /v1/orgs/{org}/environments/{env}/approvers/confirm` body. */
+        ConfirmApproverRequest: {
+            /**
+             * @description The person's name as the chart writes it: the entry's `name` in
+             *     `managed_by_chart.waiting`.
+             */
+            name: string;
+            /**
+             * @description The id of the person the page showed under that name (`person.id`).
+             *     409 when the name stands for somebody else by now.
+             */
+            person: string;
+        };
         /** @description `POST /v1/me/identities/merges/{id}` body. */
         ConfirmIdentityMergeRequest: {
             /**
@@ -6477,6 +6507,19 @@ export interface components {
              */
             allowed: boolean;
         };
+        /** @description Set on an item the Helm chart owns: nobody changes it here. */
+        ManagedByChartDto: {
+            /**
+             * Format: int64
+             * @description When the chart last changed it (unix ms).
+             */
+            changed_at: number;
+            /**
+             * @description The approvers the chart names and nobody can approve as now. Empty
+             *     for a Policy.
+             */
+            waiting?: components["schemas"]["WaitingApproverDto"][];
+        };
         /** @description The installed manifest against the new one, group by group. */
         ManifestDiffDto: {
             /** @description `<slot>: <scheme>`. */
@@ -6916,6 +6959,7 @@ export interface components {
              *     credential names.
              */
             id: string;
+            managed_by_chart?: null | components["schemas"]["ManagedByChartDto"];
             /** @description The key pipeline YAML uses. Fixed once created. */
             name: string;
             org: string;
@@ -8023,6 +8067,7 @@ export interface components {
             id: string;
             /** @description `org` or `project`. */
             level: string;
+            managed_by_chart?: null | components["schemas"]["ManagedByChartDto"];
             name: string;
             org: string;
             /**
@@ -9354,8 +9399,9 @@ export interface components {
             at: number;
             /**
              * @description `session:cookie`, `session:bearer`, `api_token:<id>`,
-             *     `operator:break-glass`, `operator:grant` or
-             *     `server:forge_membership` (the forge said the person left the org).
+             *     `operator:break-glass`, `operator:grant`,
+             *     `server:forge_membership` (the forge said the person left the org) or
+             *     `server:chart` (the Helm chart's values, at a server's start).
              */
             caller: string;
             /** @description The StepUpConfirmation it was authorised by / that it records. */
@@ -9372,6 +9418,7 @@ export interface components {
              *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,
              *     `member_group.created|renamed|deleted|member_removed`,
              *     `forge_group.added|members_changed`,
+             *     `chart_item.applied|taken_over|released|approver_confirmed`,
              *     `diagnosis.move_requested`, `repair.applied|refused`.
              */
             kind: string;
@@ -10053,6 +10100,16 @@ export interface components {
              */
             size: number;
         };
+        /** @description An approver the chart names who does not count now. */
+        WaitingApproverDto: {
+            kind: components["schemas"]["ApproverKindDto"];
+            /** @description As the chart's values write it. */
+            name: string;
+            person?: null | components["schemas"]["PersonDto"];
+            why: components["schemas"]["WaitingApproverWhy"];
+        };
+        /** @enum {string} */
+        WaitingApproverWhy: "not_found" | "left_org";
         /** @description The gate a suspended Run is held at ([`RunSummaryDto::waiting_for`]). */
         WaitingForDto: {
             /**
@@ -12815,7 +12872,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, or a concurrent write won */
+            /** @description a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, the Helm chart owns the Environment, or a concurrent write won */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12875,7 +12932,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed or its secrets cannot be listed */
+            /** @description project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed, its secrets cannot be listed, or the Helm chart owns it */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12883,6 +12940,64 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EnvironmentDeleteBlockersDto"];
                 };
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    confirm_environment_approver: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description environment name */
+                env: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmApproverRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgEnvironmentDto"];
+                };
+            };
+            /** @description not an org admin, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such Environment, the chart does not own it, or it has no such approver who waits */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the name stands for somebody else than the person sent, or was confirmed meanwhile */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -13645,12 +13760,14 @@ export interface operations {
                     "application/json": components["schemas"]["ForgeGroupDto"];
                 };
             };
-            /** @description not an org admin */
+            /** @description not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
             };
             /** @description no such connection in the org, no such team in the account it serves, or groups cannot be stored on this server */
             404: {
@@ -14254,12 +14371,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an org admin */
+            /** @description not an org admin, or `step_up_required` */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
             };
             /** @description no such group in the org */
             404: {
@@ -14270,6 +14389,13 @@ export interface operations {
             };
             /** @description the org has another group of that name */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

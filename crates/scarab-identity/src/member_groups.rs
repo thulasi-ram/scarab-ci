@@ -222,6 +222,15 @@ pub enum MemberGroupError {
     InUse(Vec<GroupUse>),
     #[error("a group may have at most {MAX_GROUP_MEMBERS} members")]
     TooManyMembers,
+    /// The Helm chart names an approver by this name, in these Environments:
+    /// the write would let the group's members approve there, and nobody
+    /// confirmed that (ADR-0101 §4).
+    #[error(
+        "the Helm chart names this group as an approver of {}: reload and confirm with a \
+         passkey",
+        .0.iter().map(|e| format!("environment `{e}`")).collect::<Vec<_>>().join(", ")
+    )]
+    ApproverWaits(Vec<String>),
     #[error("member group store: {0}")]
     Store(String),
 }
@@ -258,18 +267,24 @@ pub trait MemberGroupStore: Send + Sync {
         ids: &[String],
     ) -> Result<Vec<MemberGroup>, MemberGroupError>;
 
-    /// Create `group` (its members are ignored: a group starts empty).
+    /// Create `group` (its members are ignored: a group starts empty). Where
+    /// the Helm chart's approvers wait for a group of this name, it is that
+    /// approver from now on.
     async fn create_group(
         &self,
         group: &MemberGroup,
         event: &SecurityEvent,
     ) -> Result<(), MemberGroupError>;
 
+    /// Rename the group. When the Helm chart's approvers wait for the new
+    /// name, its members approve there from now on: only with `confirmed`,
+    /// else [`MemberGroupError::ApproverWaits`].
     async fn rename_group(
         &self,
         org: &str,
         id: &str,
         name: &str,
+        confirmed: bool,
         event: &SecurityEvent,
     ) -> Result<(), MemberGroupError>;
 

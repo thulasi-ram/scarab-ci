@@ -599,6 +599,8 @@ async fn run_refuses_to_serve_when_the_cold_store_is_not_writable() {
         retention_config_file: None,
         cas_concurrency: 4,
         connections: vec![],
+        org_settings: Default::default(),
+        chart_version: String::new(),
         plugins: crate::base::config::PluginsConfig::off(),
         step_up: crate::base::config::StepUpMode::Off,
         oauth_server: None,

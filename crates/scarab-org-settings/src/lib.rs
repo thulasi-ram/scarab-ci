@@ -16,7 +16,7 @@ mod store;
 pub use approvers::{approver_list, KnownApprovers, RecordedApprover};
 pub use compare::{
     compare, Change, ChangeKind, ChartState, Comparison, EditedOutside, ItemRecord, Refusal,
-    StoredEnvironment, WaitingApprover, MAX_POLICIES_PER_SCOPE,
+    StoredEnvironment, Target, WaitingApprover, MAX_POLICIES_PER_SCOPE,
 };
 pub use entry::{EnvironmentEntry, ItemKey, ItemKind, OrgSettings, PolicyEntry, SettingsError};
 pub use settings::environment_settings;

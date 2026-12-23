@@ -315,6 +315,10 @@ pub struct AppState {
     /// routes answer 404, and an approver entry that names a group is met by
     /// nobody.
     pub member_groups: Option<Arc<dyn scarab_identity::MemberGroupStore>>,
+    /// The Environments and Policies the Helm chart owns, which the pages
+    /// show as read-only. `None` (a hand-built state): the chart owns
+    /// nothing.
+    pub chart_items: Option<Arc<dyn scarab_org_settings::ChartItemStore>>,
     /// The forge teams an org's approvers may name
     /// (`/v1/orgs/{org}/forge-groups`), and what reads their members. `None`
     /// (no login provider, a hand-built state): the routes answer 404, and
@@ -455,6 +459,7 @@ impl AppState {
             security_events: None,
             leak_check_limits: None,
             member_groups: None,
+            chart_items: None,
             forge_teams: None,
             fork_run_approval: None,
             diagnoses: None,
@@ -574,6 +579,21 @@ impl AppState {
     pub fn with_member_groups(mut self, store: Arc<dyn scarab_identity::MemberGroupStore>) -> Self {
         self.member_groups = Some(store);
         self
+    }
+
+    /// Read what the Helm chart owns from `store`
+    /// ([`AppState::chart_items`]).
+    pub fn with_chart_items(mut self, store: Arc<dyn scarab_org_settings::ChartItemStore>) -> Self {
+        self.chart_items = Some(store);
+        self
+    }
+
+    /// What the Helm chart owns.
+    pub(crate) fn chart(&self) -> crate::govern::chart_items::ChartItems<'_> {
+        crate::govern::chart_items::ChartItems {
+            store: self.chart_items.as_deref(),
+            identities: self.identities.as_deref(),
+        }
     }
 
     /// Let approvers name forge teams, read by `teams`
@@ -1317,6 +1337,7 @@ impl FromRef<AppState> for GovernState {
             environment_governance: st.environment_governance.clone(),
             org_environments: st.org_environments.clone(),
             member_groups: st.member_groups.clone(),
+            chart_items: st.chart_items.clone(),
             forge_teams: st.forge_teams.clone(),
             security_events: st.security_events.clone(),
             secrets: st.secrets.clone(),

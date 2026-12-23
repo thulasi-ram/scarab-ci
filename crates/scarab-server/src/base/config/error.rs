@@ -310,6 +310,12 @@ pub enum ConfigError {
     InvalidConnections(String),
 
     #[error(
+        "the Helm chart's org settings are invalid: {0}\n\
+         Fix SCARAB_ORG_SETTINGS[_FILE] (Helm: scarab.orgSettings) and redeploy."
+    )]
+    InvalidOrgSettings(String),
+
+    #[error(
         "--role workspace is set but SCARAB_WORKSPACE_TOKEN_SECRET is not (ADR-0048/0061). \
          The workspace service serves Workspace Snapshots — every byte of every step's \
          inputs — so without a token secret it would serve them to any unauthenticated \
