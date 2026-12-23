@@ -35,6 +35,9 @@ const CONFIG: &str = "planted-config-value";
 const DESCRIPTION: &str = "planted-description";
 const CA: &str = "planted-ca-pem";
 
+/// Text that a terminal shows in another order, with a character it hides.
+const DISGUISED: &str = "not\u{202E}as\u{200B}shown";
+
 struct TestDb {
     pool: PgPool,
     admin_url: String,
@@ -94,14 +97,42 @@ async fn fresh_db() -> Option<TestDb> {
 /// The Argo CD manifest with one config key.
 fn manifest() -> String {
     let mut m: Value = serde_json::from_str(ARGOCD_MANIFEST).unwrap();
-    m["config_keys"] = json!(["region"]);
+    m["config_keys"] = json!(["REGION"]);
     m.to_string()
 }
 
 async fn serve(st: AppState) -> String {
+    serve_app(router(st)).await
+}
+
+/// The server behind something that answers `/groups` with a 404 of its own,
+/// and without the route for `/libraries`, as an older server is.
+async fn serve_behind_a_proxy(st: AppState) -> String {
+    use axum::extract::Request;
+    use axum::http::{StatusCode, Uri};
+    use axum::middleware::{from_fn, Next};
+    use axum::response::IntoResponse;
+    let proxy = from_fn(|mut req: Request, next: Next| async move {
+        match req.uri().path() {
+            "/v1/orgs/acme/groups" => {
+                return (StatusCode::NOT_FOUND, "404 page not found\n").into_response()
+            }
+            "/v1/orgs/acme/libraries" => *req.uri_mut() = Uri::from_static("/v1/no-such-route"),
+            _ => {}
+        }
+        next.run(req).await
+    });
+    serve_app(
+        axum::Router::new()
+            .fallback_service(router(st))
+            .layer(proxy),
+    )
+    .await
+}
+
+async fn serve_app(app: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = router(st);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}")
 }
@@ -185,7 +216,11 @@ async fn seed(pg: &PostgresDb, server: &str) {
         json!({ "description": DESCRIPTION }),
     )
     .await;
-    put("/v1/orgs/acme/environments/dev", json!({})).await;
+    put(
+        "/v1/orgs/acme/environments/dev",
+        json!({ "description": DISGUISED }),
+    )
+    .await;
     put(
         "/v1/orgs/acme/environments/prod/eligibility",
         json!({ "all_projects": true }),
@@ -193,7 +228,11 @@ async fn seed(pg: &PostgresDb, server: &str) {
     .await;
     put(
         "/v1/orgs/acme/environments/prod/protection",
-        json!({ "allowed_refs": ["refs/tags/*", "refs/heads/main"], "wait_timer_s": 60 }),
+        json!({
+            "approvers": ["amy"],
+            "allowed_refs": ["refs/tags/*", "refs/heads/main"],
+            "wait_timer_s": 60,
+        }),
     )
     .await;
     put(
@@ -235,7 +274,7 @@ async fn seed(pg: &PostgresDb, server: &str) {
             "image": format!("ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:{}", "a".repeat(64)),
             "source": SOURCE,
             "manifest_sha256": manifest_sha256(&manifest()),
-            "config": { "region": CONFIG },
+            "config": { "REGION": CONFIG },
         }),
     )
     .await;
@@ -327,6 +366,7 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
     };
     assert_eq!(names("environments"), ["dev", "prod"]);
     let prod = &doc["environments"][1];
+    assert_eq!(prod["approvers"][0]["name"], "amy", "{yaml}");
     assert_eq!(prod["protection"]["wait_timer_s"], 60);
     assert_eq!(
         prod["protection"]["allowed_refs"],
@@ -347,7 +387,7 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
     assert_eq!(names("cloud_identities"), ["registry"]);
     assert_eq!(names("plugins"), ["argo"]);
     assert_eq!(
-        doc["plugins"][0]["config"]["region"],
+        doc["plugins"][0]["config"]["REGION"],
         json!({ "withheld": true })
     );
     let connection = &doc["plugin_connections"][0]["slots"][0]["connections"][0];
@@ -380,6 +420,24 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
     assert_eq!(code, 0);
     assert!(all.contains(CONFIG) && all.contains(DESCRIPTION), "{all}");
     assert!(!all.contains(SECRET) && !all.contains(CA), "{all}");
+    // What a reader cannot see is written as escapes, and reads back the same.
+    assert!(all.contains(r#""not\u202Eas\u200Bshown""#), "{all}");
+    assert!(!all.contains(['\u{202E}', '\u{200B}']), "{all}");
+    assert_eq!(read(&all)["environments"][0]["description"], DISGUISED);
+
+    // --- a 404 that is not the server's says nothing about the setting ---
+    let proxied = serve_behind_a_proxy(state(&pg, &secrets)).await;
+    let (code, yaml, stderr) = export(&proxied, None, &["acme"]).await;
+    assert_eq!(code, 3, "{stderr}{yaml}");
+    let doc = read(&yaml);
+    assert_eq!(doc["complete"], false);
+    assert_eq!(not_read(&doc, "failed"), ["groups"], "{yaml}");
+    // The server's own two: a feature it lacks, and a route it lacks.
+    assert_eq!(
+        not_read(&doc, "not_configured"),
+        ["forge_groups", "libraries", "library_permissions"],
+        "{yaml}"
+    );
 
     // --- an org that does not exist answers like an empty one ---
     let (code, out, stderr) = export(&open, None, &["acmee"]).await;
