@@ -415,7 +415,6 @@ async fn a_read_passes_over_a_missing_and_a_corrupt_copy() {
         let (status, body) = h.call_as(&token(run), "POST", "/v1/drains", record).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
-    // The lookup's own order: whatever it is, the first two copies are bad.
     let blob = hash_hex(b"drained output");
     let packs = copies_of(&h, &blob).await;
     let [first, second, third] = packs.as_slice() else {
@@ -447,12 +446,63 @@ async fn a_read_passes_over_a_missing_and_a_corrupt_copy() {
 /// The packs that hold a blob, in the order the reader's lookup gives them.
 async fn copies_of(h: &DepotHarness, blob: &str) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT pack_key FROM depot_pack_members WHERE address = $1 AND kind = 'blob' LIMIT 4",
+        "SELECT pack_key FROM depot_pack_members WHERE address = $1 ORDER BY pack_key",
     )
     .bind(format!("sha256:{blob}"))
     .fetch_all(&h.state.db)
     .await
     .expect("read the copies")
+}
+
+/// Six packs hold the blob and the last one the lookup gives is the only good
+/// one: the read goes on until the rows end. A read gives up after a number of
+/// bad copies, and that is an error, not "not found": the good copy is there.
+///
+/// Mutations killed: a fixed number of rows per lookup (404 or 500 at every
+/// retry); a next page that starts at the first row again; a read that gives up
+/// without an error.
+#[tokio::test]
+async fn a_read_goes_on_to_the_last_copy_and_giving_up_is_an_error() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let runs = ["r1", "r2", "r3", "r4", "r5", "r6"];
+    h.runs_of_one_org(&runs).await;
+    let content = b"held in six packs";
+    for run in runs {
+        holder(&h, run, content, 0).await;
+    }
+    let blob = hash_hex(content);
+    let packs = copies_of(&h, &blob).await;
+    let (last, bad) = packs.split_last().expect("six copies");
+    assert_eq!(bad.len(), 5);
+    for key in bad {
+        std::fs::remove_file(h.tmp.path().join("cold").join(key)).expect("lose the pack");
+    }
+    let (_warm, fresh) = replica(&h);
+    let good = (200, String::from_utf8_lossy(content).to_string());
+    assert_eq!(read(&h, &fresh, "blob", &blob).await, good);
+
+    // As many rows before the good one as a read tries, none with a pack.
+    sqlx::query(
+        "WITH lost AS (INSERT INTO depot_packs (pack_key, fence_key, kind, created_at, bytes) \
+             SELECT 'packs/!' || n, 'lost', 'body', 0, 0 FROM generate_series(1, 64) n \
+             RETURNING pack_key) \
+         INSERT INTO depot_pack_members (address, kind, pack_key, byte_offset, byte_len) \
+         SELECT m.address, m.kind, lost.pack_key, 0, m.byte_len \
+         FROM depot_pack_members m, lost \
+         WHERE m.address = $1 AND m.pack_key = $2",
+    )
+    .bind(format!("sha256:{blob}"))
+    .bind(last)
+    .execute(&h.state.db)
+    .await
+    .expect("rows of lost packs");
+    let first = &copies_of(&h, &blob).await[0];
+    assert!(first.starts_with("packs/!"), "{first}");
+    let (_warm, fresh) = replica(&h);
+    let (status, body) = read(&h, &fresh, "blob", &blob).await;
+    assert_eq!(status, 500, "{body}");
 }
 
 /// A pack that ends before the member does is a bad copy: the store refuses the

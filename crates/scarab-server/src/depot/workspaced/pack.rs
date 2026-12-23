@@ -850,15 +850,20 @@ pub(super) fn pack_rows_error(op: &str, e: sqlx::Error) -> WsError {
 /// Where one copy of a member is: `(pack_key, offset, len)`.
 type PackCopy = (String, i64, i64);
 
-/// How many copies of a member [`read_packed`] tries.
-const PACK_COPIES_TRIED: i64 = 4;
+/// How many pack rows one lookup reads.
+const PACK_COPIES_PAGE: i64 = 4;
 
-/// Up to [`PACK_COPIES_TRIED`] pack rows for one address. One address may sit
-/// in many packs (drains that publish a shared blob), and any row serves.
+/// How many bad copies of a member [`read_packed`] passes over before it gives
+/// up with an error.
+const PACK_COPIES_TRIED: usize = 64;
+
+/// The next pack rows for one address after the pack `after` (empty: from the
+/// first), at most [`PACK_COPIES_PAGE`] of them, by pack key. One address may
+/// sit in many packs (drains that publish a shared blob), and any row serves.
 ///
-/// Rows of the asked kind, or, when there is none, of the other: a pack has
-/// one row per address, so a file whose bytes are `[]` beside an empty
-/// directory is there as one of the two. The same address is the same bytes.
+/// Rows of either kind: a pack has one row per address, so a file whose bytes
+/// are `[]` beside an empty directory is there as one of the two. The same
+/// address is the same bytes.
 ///
 /// **Not only committed rows, and no preference for an owner.** A drain's
 /// closure walk reads trees that another replica has only staged, and a reader
@@ -866,29 +871,16 @@ const PACK_COPIES_TRIED: i64 = 4;
 /// rows are deleted first, the bytes two orphan scans later.
 async fn pack_copies_of(
     state: &WorkspaceState,
-    kind: PackMemberKind,
     hex: &str,
+    after: &str,
 ) -> Result<Vec<PackCopy>, WsError> {
-    let address = tagged_address(HashAlgo::Sha256, hex);
-    let exact: Vec<PackCopy> = sqlx::query_as(
-        "SELECT pack_key, byte_offset, byte_len FROM depot_pack_members \
-         WHERE address = $1 AND kind = $2 LIMIT $3",
-    )
-    .bind(&address)
-    .bind(kind.as_str())
-    .bind(PACK_COPIES_TRIED)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| pack_rows_error("member lookup", e))?;
-    if !exact.is_empty() {
-        return Ok(exact);
-    }
     sqlx::query_as(
         "SELECT pack_key, byte_offset, byte_len FROM depot_pack_members \
-         WHERE address = $1 LIMIT $2",
+         WHERE address = $1 AND pack_key > $2 ORDER BY pack_key LIMIT $3",
     )
-    .bind(&address)
-    .bind(PACK_COPIES_TRIED)
+    .bind(tagged_address(HashAlgo::Sha256, hex))
+    .bind(after)
+    .bind(PACK_COPIES_PAGE)
     .fetch_all(&state.db)
     .await
     .map_err(|e| pack_rows_error("member lookup", e))
@@ -932,52 +924,61 @@ async fn read_copy(
 /// address, and backfill warm so the next read is local.
 ///
 /// A copy that is not there, is cut short or does not hash to its address is
-/// logged and counted (`scarab_workspace_pack_copy_bad_total`), and the next copy is
-/// tried: another pack may hold the member. A store that does not answer is an
-/// error at once; it says nothing about the copy.
+/// logged and counted (`scarab_workspace_pack_copy_bad_total`), and the next
+/// copy is tried, until the rows end: another pack may hold the member. A store
+/// that does not answer is an error at once; it says nothing about the copy.
 ///
-/// `Ok(None)` = the index has no row **or** the bucket has none of the packs —
+/// `Ok(None)` = the index has no row **or** the bucket has none of the packs:
 /// the bucket wins over the index (ADR-0067 part 11), so a stale row falls
-/// through to the loose object rather than manufacturing a 404. With a corrupt
-/// copy and no good one it is an error.
+/// through to the loose object rather than manufacturing a 404. Only a lookup
+/// that reached the last row says so. With a corrupt copy and no good one, or
+/// after [`PACK_COPIES_TRIED`] bad ones, it is an error.
 async fn read_packed(
     state: &WorkspaceState,
     kind: PackMemberKind,
     hex: &str,
 ) -> Result<Option<Vec<u8>>, WsError> {
     let mut corrupt = None;
-    let mut good = None;
-    for copy in pack_copies_of(state, kind, hex).await? {
-        let bad = match read_copy(state, hex, &copy).await? {
-            Ok(bytes) => {
-                good = Some(bytes);
-                break;
-            }
-            Err(bad) => bad,
-        };
-        let (pack_key, offset, len) = copy;
-        PACK_COPY_BAD.fetch_add(1, Ordering::Relaxed);
-        tracing::error!(
-            kind = kind.as_str(),
-            hex,
-            pack_key,
-            offset,
-            len,
-            ?bad,
-            "workspace service: a pack copy is bad; trying the next one"
-        );
-        if matches!(bad, BadCopy::Corrupt) {
-            corrupt = Some(format!("{pack_key}[{offset}..+{len}]"));
+    let mut tried = 0;
+    let mut after = String::new();
+    let bytes = 'copies: loop {
+        let page = pack_copies_of(state, hex, &after).await?;
+        if page.is_empty() {
+            return match corrupt {
+                Some(at) => Err(WsError::Backend(format!(
+                    "pack member at {at} does not hash to {hex}, and no other pack has a good \
+                     copy — refusing to serve corruption"
+                ))),
+                None => Ok(None),
+            };
         }
-    }
-    let Some(bytes) = good else {
-        return match corrupt {
-            Some(at) => Err(WsError::Backend(format!(
-                "pack member at {at} does not hash to {hex}, and no other pack has a good copy \
-                 — refusing to serve corruption"
-            ))),
-            None => Ok(None),
-        };
+        for copy in page {
+            if tried == PACK_COPIES_TRIED {
+                return Err(WsError::Backend(format!(
+                    "the first {tried} pack copies of {hex} are bad, and there are more"
+                )));
+            }
+            tried += 1;
+            let bad = match read_copy(state, hex, &copy).await? {
+                Ok(bytes) => break 'copies bytes,
+                Err(bad) => bad,
+            };
+            let (pack_key, offset, len) = copy;
+            PACK_COPY_BAD.fetch_add(1, Ordering::Relaxed);
+            tracing::error!(
+                kind = kind.as_str(),
+                hex,
+                pack_key,
+                offset,
+                len,
+                ?bad,
+                "workspace service: a pack copy is bad; trying the next one"
+            );
+            if matches!(bad, BadCopy::Corrupt) {
+                corrupt = Some(format!("{pack_key}[{offset}..+{len}]"));
+            }
+            after = pack_key;
+        }
     };
     let prefix = match kind {
         PackMemberKind::Blob => "blobs",
@@ -1040,7 +1041,7 @@ pub(super) async fn blob_size_via_pack_then_loose(
     state: &WorkspaceState,
     hex: &str,
 ) -> Result<u64, WsError> {
-    let copies = pack_copies_of(state, PackMemberKind::Blob, hex).await;
+    let copies = pack_copies_of(state, hex, "").await;
     match copies.map(|copies| copies.into_iter().next()) {
         Ok(Some((_, _, len))) => u64::try_from(len).map_err(|_| {
             WsError::Backend(format!("pack row for {hex} has a negative length ({len})"))
