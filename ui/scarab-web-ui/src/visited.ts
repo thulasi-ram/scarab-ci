@@ -1,26 +1,77 @@
-// Recently-visited repos — a browser-local signal (there is no server-side visit
-// concept). Written on every RepoView mount, read by the dashboard's "recently
-// visited" row. Most-recent first, deduped, capped.
-const KEY = "scarab-visited-repos";
-const MAX = 8;
+// The dashboard's own lists, kept in this browser: the repositories the viewer
+// pinned, the ones they visited, and the places the visited ones hold on the
+// dashboard. The server knows none of this. Storage that is off or holds
+// something else reads as empty; the dashboard then shows the most active
+// repositories.
 
-export type VisitedRepo = { org: string; project: string };
+/** Repositories visited, newest first: `[{org, project}]`. Written each time
+ *  a repository's page opens. */
+const VISITED_KEY = "scarab-visited-repos";
+/** Repositories pinned, in the order they were pinned, in the same format. */
+const PINNED_KEY = "scarab-pinned-repos";
+/** The repositories last shown under Recently visited, by place. */
+const PLACES_KEY = "scarab-recent-places";
 
-export function getVisited(): VisitedRepo[] {
+/** More than the row shows: pinned repositories, and ones the viewer can no
+ *  longer read, take none of its places. */
+const MAX_VISITED = 24;
+/** How many repositories Recently visited shows. */
+export const RECENT_PLACES = 4;
+
+export type RepoRef = { org: string; project: string };
+
+export const repoKey = (r: RepoRef) => `${r.org}/${r.project}`;
+const same = (a: RepoRef, b: RepoRef) => repoKey(a) === repoKey(b);
+
+function read(key: string): RepoRef[] {
   try {
-    const raw = localStorage.getItem(KEY);
-    const list = raw ? (JSON.parse(raw) as VisitedRepo[]) : [];
-    return Array.isArray(list) ? list.filter((v) => v && v.org && v.project) : [];
+    const list: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((v) => typeof v?.org === "string" && v.org && typeof v.project === "string" && v.project)
+      .map((v) => ({ org: v.org, project: v.project }))
+      .filter((v, i, all) => all.findIndex((o) => same(o, v)) === i);
   } catch {
     return [];
   }
 }
 
-export function recordVisit(org: string, project: string): void {
+function write(key: string, list: readonly RepoRef[]): void {
   try {
-    const next = [{ org, project }, ...getVisited().filter((v) => !(v.org === org && v.project === project))];
-    localStorage.setItem(KEY, JSON.stringify(next.slice(0, MAX)));
+    localStorage.setItem(key, JSON.stringify(list.map(({ org, project }) => ({ org, project }))));
   } catch {
-    /* storage disabled — no history, degrades to the active-repos fallback */
+    /* storage is off or full: the lists last as long as the page */
   }
+}
+
+export const getVisited = () => read(VISITED_KEY);
+
+export function recordVisit(org: string, project: string): void {
+  const repo = { org, project };
+  write(VISITED_KEY, [repo, ...getVisited().filter((v) => !same(v, repo))].slice(0, MAX_VISITED));
+}
+
+export const getPinned = () => read(PINNED_KEY);
+
+/** Pins `repo` after the others, or unpins it. Returns the new list. */
+export function togglePin(pinned: readonly RepoRef[], repo: RepoRef): RepoRef[] {
+  const next = pinned.some((p) => same(p, repo)) ? pinned.filter((p) => !same(p, repo)) : [...pinned, repo];
+  write(PINNED_KEY, next);
+  return next;
+}
+
+export const getPlaces = () => read(PLACES_KEY);
+export const savePlaces = (places: readonly RepoRef[]) => write(PLACES_KEY, places);
+
+/** The repositories Recently visited shows, by place. It shows the newest
+ *  `RECENT_PLACES` of `visited` (newest first); the ones in `places` already
+ *  stay where they are, and each new one takes the place of one that left.
+ *  So a visit to a repository that is shown moves nothing, and a visit to
+ *  another replaces the one visited longest ago. */
+export function placeRecent<T extends RepoRef>(places: readonly RepoRef[], visited: readonly T[]): T[] {
+  const shown = visited.slice(0, RECENT_PLACES);
+  const byPlace = places.slice(0, RECENT_PLACES).map((p) => shown.find((v) => same(v, p)));
+  const arriving = shown.filter((v) => !byPlace.includes(v));
+  const filled = byPlace.map((v) => v ?? arriving.shift());
+  return [...filled, ...arriving].filter((v): v is T => v !== undefined);
 }

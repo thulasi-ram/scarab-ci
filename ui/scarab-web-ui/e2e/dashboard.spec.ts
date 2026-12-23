@@ -125,3 +125,44 @@ test("a list that fails to load says so in the card, with Retry", async ({ page 
   await expect(inbox(page).locator(".inbox-row")).toHaveCount(3);
   await expect(inbox(page)).toContainText("Could not load the gates rejected or expired in the last 7 days.");
 });
+
+test("a star pins a repository, and opening a card's repository moves no card", async ({ page }) => {
+  await page.goto("/");
+  const recent = page.getByRole("list", { name: "Recently visited" });
+  const pinned = page.getByRole("list", { name: "Pinned" });
+  const active = page.getByRole("list", { name: "Most active" });
+  // A new browser: no visit and no pin.
+  await expect(active.getByRole("listitem")).toHaveCount(4);
+  await expect(pinned).toHaveCount(0);
+
+  // The list as earlier versions stored it, newest first.
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "scarab-visited-repos",
+      JSON.stringify(["scarab", "edge-gateway", "orders-api"].map((project) => ({ org: "acme", project }))),
+    ),
+  );
+  await page.reload();
+  const names = ["acme / scarab", "acme / edge-gateway", "acme / orders-api"];
+  await expect(recent.locator(".repo-name")).toHaveText(names);
+  await recent.getByRole("link", { name: /orders-api/ }).click();
+  await expect(page).toHaveURL(/\/acme\/orders-api$/);
+  await page.goBack();
+  await expect(recent.locator(".repo-name")).toHaveText(names);
+
+  // Pin with the keyboard: the card moves to the Pinned row and focus stays
+  // on its star.
+  await recent.getByRole("button", { name: "Pin acme/edge-gateway" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(pinned.locator(".repo-name")).toHaveText(["acme / edge-gateway"]);
+  await expect(recent.locator(".repo-name")).toHaveText(["acme / scarab", "acme / orders-api"]);
+  const star = pinned.getByRole("button", { name: "Pin acme/edge-gateway" });
+  await expect(star).toBeFocused();
+  await expect(star).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(pinned.locator(".repo-name")).toHaveText(["acme / edge-gateway"]);
+
+  // The star in the repository list unpins it.
+  await page.locator(".repo-list").getByRole("button", { name: "Pin acme/edge-gateway" }).click();
+  await expect(pinned).toHaveCount(0);
+});

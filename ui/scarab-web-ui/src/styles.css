@@ -2749,19 +2749,33 @@ h1, .crumb-head, .run-title {
 
 /* ══ Dashboard v2: visited status cards, pass/fail bars, repo list ══════════ */
 
-/* Recently-visited status cards. */
-.rcard-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-@media (max-width: 1000px) { .rcard-grid { grid-template-columns: repeat(2, 1fr); } }
-@media (max-width: 560px) { .rcard-grid { grid-template-columns: 1fr; } }
+/* Status cards: the Pinned row, then Recently visited. More than four pinned
+   ones wrap to the next line. */
+.rcard-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; list-style: none; margin: 0; padding: 0; }
+@media (max-width: 1000px) { .rcard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .rcard-grid { grid-template-columns: minmax(0, 1fr); } }
+.rcard-cell { position: relative; }
 .rcard {
-  display: flex; flex-direction: column; gap: 12px;
+  display: flex; flex-direction: column; gap: 12px; height: 100%; box-sizing: border-box;
   text-decoration: none; color: inherit;
   background: var(--emerald-surface); border: 1px solid var(--border);
   border-radius: var(--radius-lg); padding: 15px 16px;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .rcard:hover { border-color: var(--emerald); }
-.rcard-head { display: flex; align-items: center; gap: 8px; }
+/* Room for the star, which lies over the card's corner. */
+.rcard-head { display: flex; align-items: center; gap: 8px; padding-right: 24px; }
+.rcard-head .repo-name { min-width: 0; overflow-wrap: anywhere; }
+.rcard-cell .pin-star { position: absolute; top: 10px; right: 9px; }
+/* The star that pins a repository: an outline, filled once pinned. */
+.pin-star {
+  all: unset; box-sizing: border-box; flex: none; display: grid; place-items: center; width: 32px; height: 32px;
+  border-radius: var(--radius-sm); cursor: pointer; color: var(--muted-sage);
+}
+.pin-star:hover { color: var(--emerald); }
+.pin-star:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
+.pin-star[aria-pressed="true"] { color: var(--copper); }
+.pin-star[aria-pressed="true"] svg { fill: currentColor; }
 .rcard-foot {
   display: flex; align-items: center; gap: 8px;
   color: var(--muted-sage);
@@ -2800,13 +2814,16 @@ h1, .crumb-head, .run-title {
   font: var(--t-body); color: var(--soft-white); width: 150px;
 }
 .repo-list { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--emerald-surface); }
+/* A row is the repository's link, then its star. */
+.repo-item { display: flex; align-items: center; padding-right: 8px; border-bottom: 1px solid var(--border-soft); }
+.repo-item:last-child { border-bottom: none; }
 .repo-row {
-  display: flex; align-items: center; gap: 12px; padding: 11px 16px;
-  border-bottom: 1px solid var(--border-soft); text-decoration: none; color: inherit;
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 12px; padding: 11px 8px 11px 16px;
+  text-decoration: none; color: inherit;
 }
-.repo-row:last-child { border-bottom: none; }
 @media (hover: hover) and (pointer: fine) {
-  .repo-row:hover { background: color-mix(in srgb, var(--emerald) 6%, transparent); }
+  .repo-item:hover { background: color-mix(in srgb, var(--emerald) 6%, transparent); }
 }
 .repo-row .rr-ico { color: var(--muted-sage); }
 .rr-coord { color: var(--muted-sage); }
