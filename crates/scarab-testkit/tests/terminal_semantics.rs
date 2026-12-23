@@ -1227,7 +1227,7 @@ async fn a_step_that_could_not_be_launched_fails_with_the_reason() {
             MAX_DELIVERY_ATTEMPTS,
             unknown,
             RunStatus::DeadLettered,
-            "no route",
+            "could not start the step, and gave up after 10 tries",
         ),
     ] {
         let errors = |n: u32| (0..n).map(|_| error()).collect::<Vec<_>>();
@@ -1259,7 +1259,7 @@ async fn a_held_launch_says_why_once_and_ends_it_when_the_step_launches() {
     let (db, exec, step) = launched_with(errors, 4).await;
     assert_eq!(step.status, StepStatus::Running);
     assert_eq!(exec.launch_count(&FakeExecutor::handle_for(&step)), 1);
-    let other = "exec error: no route";
+    let other = "Scarab could not start the step. Scarab tries again";
     let said: Vec<(String, bool)> = [("403", false), ("403", true), (other, false), (other, true)]
         .map(|(message, ends)| (message.to_string(), ends))
         .into();

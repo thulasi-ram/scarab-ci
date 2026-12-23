@@ -905,9 +905,9 @@ impl<'a> Scheduler<'a> {
     /// Apply ADR-0059's bound to one isolated per-run tick failure.
     ///
     /// Returns the error for the driver to log, or `None` when the run was
-    /// dead-lettered instead — then the diagnosis lives on the run's event log,
-    /// which is the durable operator signal, and re-logging it would just be
-    /// noise. Deliberately infallible: a failure *inside* the dead-lettering is
+    /// dead-lettered instead: the run's event log says that, and the error is
+    /// in the server's log only, since everyone who can view the Run reads the
+    /// other. Deliberately infallible: a failure *inside* the dead-lettering is
     /// reported as this run's isolated error rather than propagated, because
     /// propagating would abort the tick for every other run — the exact stall
     /// this method exists to prevent.
@@ -920,9 +920,11 @@ impl<'a> Scheduler<'a> {
         }
         let reason = format!(
             "scheduler tick failed continuously for {failing_ms}ms (bound: {}ms, ADR-0059) — \
-             this run cannot be driven forward; last error: {e}",
+             this run cannot be driven forward. An operator finds the error in the server's log",
             self.cfg.tick_failure_deadline_ms
         );
+        tracing::error!(run = %run.0, failing_ms, error = %e,
+            "a Run's scheduler tick kept failing; the Run is dead-lettered");
         match self.dead_letter_run(run, reason).await {
             // Streak closed: the run is terminal, so `retain_active` drops it
             // next tick — clear now so a same-tick straggler can't re-trip this.

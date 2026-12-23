@@ -43,8 +43,10 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **A step that cannot start says why, on the step.** When the cloud refuses a step's cloud identity, or a secret it
   declares is not set, the step's Logs tab shows the reason while Scarab tries again and after it gives up, in place
-  of "waiting for output" and "No log output". The step then ends failed, not cancelled. Any other launch that fails
-  shows its reason the same way. `GET /v1/runs/{id}` has it in the attempt's new `held_by` and in `failure_detail`.
+  of "waiting for output" and "No log output". The step then ends failed, not cancelled. `GET /v1/runs/{id}` has
+  the reason in the attempt's new `held_by` and in `failure_detail`. When a launch fails for any other cause, the step
+  says that Scarab could not start it and tries again. The error itself can name addresses and namespaces, so it is
+  in the server's log only, and no longer in a dead-lettered Run's reason either.
 - **Scarab gives up on a refused step sooner, and only on that step.** When the cloud answers 401, 403 or 404, or a
   secret is not set, the step fails once 5 tries failed in a row (about two minutes) instead of 10. The Run's other
   steps, except those that need it, now run on instead of being cancelled, and the Run ends failed, not

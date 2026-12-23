@@ -16,6 +16,24 @@ enum NextPoll {
     Soon,
 }
 
+/// What everyone who can view the Run reads of an error that stopped a launch
+/// intent. A [`Refused`](ExecError::Refused) or [`Held`](ExecError::Held)
+/// launch was given its reason for them; any other error is a store's, a
+/// forge's or the backend's text, which can name addresses, namespaces and
+/// accounts, so it goes to the server's log only.
+fn shown_words(e: &SchedulerError) -> String {
+    match e {
+        SchedulerError::Launch(e @ (ExecError::Refused(_) | ExecError::Held(_))) => e.to_string(),
+        SchedulerError::Launch(ExecError::Unavailable) => {
+            "Scarab could not reach the backend that runs steps".to_string()
+        }
+        SchedulerError::Launch(_) => "Scarab could not start the step".to_string(),
+        SchedulerError::Exec(_) => "Scarab could not follow the started step".to_string(),
+        SchedulerError::Db(_) => "Scarab could not read or write the Run's state".to_string(),
+        _ => "Scarab could not process the step's launch".to_string(),
+    }
+}
+
 /// The Attempt a launch intent launches.
 fn launch_target(msg: &OutboxMessage) -> Result<(RunId, StepId, AttemptId), SchedulerError> {
     let intent: LaunchIntent = serde_json::from_value(msg.payload.clone())
@@ -92,6 +110,16 @@ impl<'a> Scheduler<'a> {
             // diagnostics — the operator signal.
             if let Err(e) = outcome {
                 let failures = self.db.record_outbox_failure(msg.id).await?;
+                let target = launch_target(&msg).ok();
+                tracing::warn!(
+                    run = %msg.run.0,
+                    step = target.as_ref().map(|(_, step, _)| step.0.as_str()),
+                    attempt = target.as_ref().map(|(_, _, attempt)| attempt.0.as_str()),
+                    outbox_id = msg.id.0,
+                    failures,
+                    error = %e,
+                    "launching or following a step failed"
+                );
                 if let SchedulerError::Launch(launch) = &e {
                     if let ExecError::Held(hold) = launch {
                         self.settle_held_launch(&msg, hold, failures).await?;
@@ -100,7 +128,8 @@ impl<'a> Scheduler<'a> {
                     // Any other launch error shows on the Step while it is
                     // tried again too. Best-effort: it is a diagnosis.
                     let waiting = (failures < MAX_DELIVERY_ATTEMPTS).then(|| {
-                        crate::InfraCondition::new("LaunchFailed", Some(launch.to_string()))
+                        let words = format!("{}. Scarab tries again", shown_words(&e));
+                        crate::InfraCondition::new("LaunchFailed", Some(words))
                     });
                     let shown = async {
                         let (run, step, attempt) = launch_target(&msg)?;
@@ -113,9 +142,11 @@ impl<'a> Scheduler<'a> {
                     }
                 }
                 if failures >= MAX_DELIVERY_ATTEMPTS {
+                    let words = shown_words(&e);
                     let mut reason = format!(
                         "outbox message `{}` (id {}) exceeded {MAX_DELIVERY_ATTEMPTS} \
-                         failed deliveries — poison; last error: {e}",
+                         failed deliveries — poison: {words}. An operator finds the error in the \
+                         server's log",
                         msg.kind, msg.id.0
                     );
                     // Each failed delivery may have created the unit and then
@@ -142,7 +173,8 @@ impl<'a> Scheduler<'a> {
                                         never_started: false,
                                     },
                                     format!(
-                                        "Scarab gave up on this step after {failures} tries: {e}"
+                                        "{words}, and gave up after {failures} tries. An \
+                                         operator finds the reason in the server's log"
                                     ),
                                 )
                                 .await
@@ -152,10 +184,15 @@ impl<'a> Scheduler<'a> {
                                      is cancelled with its Run");
                             }
                         }
-                        Err(adopt) => reason.push_str(&format!(
-                            " (recording the launch's unit also failed, a step Pod may \
-                             be orphaned: {adopt})"
-                        )),
+                        Err(adopt) => {
+                            tracing::error!(run = %msg.run.0, outbox_id = msg.id.0, error = %adopt,
+                                "recording the unit of a dead-lettered launch failed; a step Pod \
+                                 may be orphaned");
+                            reason.push_str(
+                                " (recording the launch's unit also failed, a step Pod may be \
+                                 orphaned)",
+                            );
+                        }
                     }
                     self.db.dead_letter_outbox(msg.id).await?;
                     self.dead_letter_run(&msg.run, reason).await?;
