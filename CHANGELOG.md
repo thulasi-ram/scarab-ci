@@ -45,6 +45,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Dependency
 
+- **The clone library is pinned at version 0.1.1**, in the tests and the kind stack. An org gets
+  that version by upgrading its own installation; it needs nothing new from the server. When a
+  checkout fails, it now says why: exit code 86 (`SourceUnavailable`) only when the forge answered
+  that it does not have the commit, and 89 when the forge could not be reached or refused the login.
+  It used to report a DNS failure as a missing commit. It tries an unreachable forge four times.
 - **The build library is pinned at version 0.4.0**, in the tests and the kind stack. An org gets
   that version by upgrading its own installation, once every server runs 0.26.0. It lists the
   permissions it asks for: the build sandbox and, each optional, the registry credential, the forge
