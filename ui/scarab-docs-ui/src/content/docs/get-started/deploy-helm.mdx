@@ -699,7 +699,8 @@ notices, until `on` deletes the good one. `scarab-server depot verify` finds tha
 reads the stored outputs back, compares their hashes, and says whether everything a living record needs
 has a good copy that stays. It writes nothing to the database or the bucket.
 
-Run it when every server and Depot replica runs 0.28.2 or later, while `retention.depotExpiry` is
+It needs a server of 0.28.2 or later. In the upgrade that brings that version, the check waits up to 10
+minutes for the new server to migrate the database. Run it while `retention.depotExpiry` is
 `report` or `off`. The chart runs it as a Job. Ask first how much there is to read:
 
 ```sh
@@ -752,7 +753,7 @@ kubectl get pods -n scarab -l app.kubernetes.io/name=scarab-depot-verify \
 |---|---|---|
 | 0 | it read everything, and every file and directory a record needs has a good copy that stays | set `on` now; if there are `BAD PACK` lines, look at the bucket first |
 | 1 | damage: one line for each file or directory, with its Run, Step, Attempt and pack | see below |
-| 2 | something could not be checked: the database or the bucket did not answer, a record could not be read, or the configuration is not valid | the log names it. Fix it, then check again |
+| 2 | something could not be checked: the database or the bucket did not answer, a record could not be read, the configuration is not valid, or no server of this version migrated the database within 10 minutes | the log names it. Fix it, then check again |
 | 3 | nothing bad in what it read, but `limit` or `after` left records out | check the rest, see below |
 
 - **`LOST`**: there is no good copy. A Rerun that needs it fails, with `report` as with `on`. To keep that
@@ -815,12 +816,90 @@ The records from before 0.28.1 hold each other in a row, newest first, so of tho
 each time. That is about 288 a day for one server, and 17 days for 5,000.
 
 The database's files do not get smaller. Postgres keeps the space of deleted rows and uses it for new
-ones.
+ones. One table can be made small at once: see the next section.
 
 **A rollback to 0.28.0 or older turns deletion on.** Those servers do not know
 `retention.depotExpiry` and always delete, also outputs that `report` or `off` had kept. If you rely
 on `report` or `off`, raise `SCARAB_RETENTION_PACK_DAYS` (and the pack days of your retention
 profiles) before you roll back.
+
+#### Space from before 0.28.1
+
+Before 0.28.1, nearly every step's record named all the earlier ones as needed. The table with these rows,
+`depot_fence_borrows`, can take gigabytes: 4,800 records had 11.4 million rows and 5.2 GB. Most of them
+repeat each other. If `deploy` needs `test`, and `test` needs `build`, then `build` stays without a row
+that says `deploy` needs it.
+
+`scarab-server depot borrows` removes the repeated rows and gives the space back to the disk. Expiry
+deletes neither more nor less after it. To see whether it is worth it, ask Postgres:
+
+```sql
+SELECT pg_size_pretty(pg_total_relation_size('depot_fence_borrows'));
+```
+
+1. Upgrade every server and Depot Pod to a version that has the command, and let the rollout finish.
+2. Run [`depot verify`](#before-you-set-on) to its end, so that a damage from before is not mistaken for
+   one of this.
+3. In another upgrade, set `depotBorrows.mode` to `report`. It changes nothing.
+
+   ```sh
+   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
+     --set depotVerify.enabled=false --set depotBorrows.mode=report
+   kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-borrows --tail=-1 -f
+   ```
+
+   ```
+   Connected: Scarab 0.29.0 (14 sessions).
+   No session looks like an older Scarab.
+   The table and its indexes take 5190.0 MB.
+   WAL: data_checksums off, wal_log_hints off, max_wal_size 1GB, archive_mode off, 0 replication slots. 281300 of the table's 284100 pages are marked as visible to all. Reading writes no WAL.
+   4800 records with 11400000 rows. 11395000 rows repeat others; 5000 stay.
+   Proof passed: every record still holds every fence it holds now.
+   Bytes: 5190.0 MB now, about 2.3 MB after, so about 5187.7 MB go back to the file system.
+   The read took place while the whole database wrote 9.4 MB of WAL. The swap needs up to 77.8 MB of free disk on the volume with `pg_wal`.
+   Nothing was changed.
+   ```
+
+4. Look how much disk is free on the database's volume with `pg_wal`, and on that of its data if it is
+   another one. Then set `on`, with the smaller number in megabytes, and with the version you run:
+
+   ```sh
+   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
+     --set depotBorrows.mode=on --set depotBorrows.freeDiskMb=3000 \
+     --set-string depotBorrows.forVersion=<installed version>
+   ```
+
+   `forVersion` is the server's image tag: `image.tag`, or the chart's version of Scarab when that is empty.
+   With another version the upgrade fails, so `on` does not run again at a later upgrade while nobody looks.
+   It cannot tell for a tag that moves, such as `latest`.
+
+5. Run `depot verify` again, and set `depotBorrows.mode=off`.
+
+`on` reads and proves everything once more. Then it locks the table and replaces its rows in one transaction.
+A step that ends in that moment waits, for at most about half a minute, and its upload is retried if the wait
+was too long. While the command runs, the Depot expires nothing, and the servers log after an hour that
+another session holds the lock.
+
+It ends with `NOT DONE`, the reason, and exit code 2 when something is in the way, and has then changed
+nothing:
+
+| What it says | What to do |
+|---|---|
+| an older Scarab may be connected | An older server can delete files that are needed while the rows are replaced. Finish the upgrade, and try again once the rollout is over. In the upgrade that brings the version, `on` always looks at the sessions itself, also with `serversChecked=true`. It names the sessions: those of an older version, those of Scarab's database user with no name or another one, and those of other database users with no name. If they are your own `psql`, an exporter or your provider's, close them or set `depotBorrows.serversChecked=true`. A database URL with an `application_name` of its own hides the version too |
+| the free disk does not cover it | Make room, or lower `depotBorrows.maxWalMb` |
+| the database wrote more WAL than `depotBorrows.maxWalMb` | The read itself writes WAL on a database with `data_checksums` or `wal_log_hints` whose table was not vacuumed yet. Run `VACUUM depot_fence_borrows` at a quiet time; it writes about as much, once. Or raise the limit |
+| no server of this version has started | It waited 10 minutes for one to migrate the database. Wait until one is ready, then try again |
+| the table has a mark that this version does not know | A later version ran on this database. Use the command of that version |
+| this session does not hold the lock | There is a connection pooler in transaction mode. Give the command a URL of Postgres itself |
+| the table was in use at every try | A backup or a long vacuum uses it. Try again after it |
+| more than 20000 records | The command does not handle an install of that size yet; the table stays as it is |
+
+To try again with the same values, set `depotBorrows.mode=off` in one upgrade and back in the next: a Job
+runs once. Do not use `--wait-for-jobs`, for the reasons given for `depot verify`. Do not restore a backup
+taken while `on` ran into a server older than this version: it can hold the table empty, and an older server
+then deletes files that are needed. This version finds that out and expires nothing.
+
+An older `depot verify` reports files as `AT RISK` after this that are safe. Use the one of this version.
 
 ### Where step Pods run
 

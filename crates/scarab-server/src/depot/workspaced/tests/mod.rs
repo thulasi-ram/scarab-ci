@@ -1,6 +1,7 @@
 mod blob_authz;
 mod body_order;
 mod borrow;
+mod borrows;
 mod claim;
 mod drain;
 mod expiry;

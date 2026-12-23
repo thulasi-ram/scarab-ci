@@ -1168,7 +1168,7 @@ pub fn spawn_sweeper(
             }
             // The pass freed its mark set: hand those pages back rather than
             // keep them until the next pass.
-            crate::base::malloc::return_freed();
+            crate::base::process::malloc::return_freed();
             tokio::time::sleep(interval).await;
         }
     })

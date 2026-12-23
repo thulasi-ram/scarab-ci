@@ -69,7 +69,8 @@ impl scarab_server::retention::DepotDurableIndex for DepotDurableProbe {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Before the runtime starts any thread: a thread takes its malloc arena
     // on its first allocation.
-    scarab_server::base::malloc::cap_arenas();
+    scarab_server::base::process::malloc::cap_arenas();
+    scarab_server::base::process::session::name_sessions();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -201,6 +202,28 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }) = &cli.command
     {
         std::process::exit(scarab_server::serve::config_check::run(&cli, *must_compare).await);
+    }
+
+    // Makes the Depot's table of borrows small again. Needs the database alone.
+    if let Some(scarab_server::config::ServerCommand::Depot {
+        command:
+            scarab_server::config::DepotCommand::Borrows {
+                mode,
+                servers_checked,
+                free_disk_mb,
+                max_wal_mb,
+            },
+    }) = &cli.command
+    {
+        let code = scarab_server::depot_borrows::run(
+            &cli,
+            *mode,
+            *servers_checked,
+            *free_disk_mb,
+            *max_wal_mb,
+        )
+        .await;
+        std::process::exit(code);
     }
 
     // Reads the Depot's stored outputs back. Needs the server's configuration,

@@ -202,6 +202,49 @@ pub enum DepotCommand {
               value_parser = clap::value_parser!(u32).range(1..))]
         max_mbps: u32,
     },
+    /// Make the table that says which stored output needs which other one
+    /// (`depot_fence_borrows`) small again, on an install that ran a version
+    /// before 0.28.1. Removes only rows that repeat what others say, so expiry
+    /// deletes neither more nor less.
+    ///
+    /// `--mode report` changes nothing and prints the rows and bytes now and
+    /// after, what the read wrote to the WAL, and whether an older Scarab is
+    /// connected. `--mode on` then replaces the table in one transaction, for
+    /// which it locks it for a moment. It refuses what it cannot be sure of.
+    /// The chart runs it as a Job (`depotBorrows.mode`). Exit 0: done. Exit 1:
+    /// the result was wrong and not used. Exit 2: refused, or it could not
+    /// finish.
+    Borrows {
+        #[arg(long, value_enum, default_value_t = BorrowsMode::Off)]
+        mode: BorrowsMode,
+        /// You know that every server and Depot Pod runs this version, and that
+        /// the sessions `report` could not name are something else.
+        #[arg(long)]
+        servers_checked: bool,
+        /// Free disk of the volume with `pg_wal`, in megabytes, or of the one
+        /// with the data if that is less. `on` needs it: Postgres does not
+        /// tell.
+        #[arg(long, value_name = "MB",
+              value_parser = clap::value_parser!(u64).range(..=1_000_000_000))]
+        free_disk_mb: Option<u64>,
+        /// End when the database has written so many megabytes of WAL during
+        /// the read. Everything the database writes counts.
+        #[arg(long, value_name = "MB", default_value_t = 512,
+              value_parser = clap::value_parser!(u64).range(1..=1_000_000_000))]
+        max_wal_mb: u64,
+    },
+}
+
+/// What `scarab-server depot borrows` does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum BorrowsMode {
+    /// Nothing.
+    #[default]
+    Off,
+    /// Read, compute and say what `on` would do. Changes nothing.
+    Report,
+    /// Remove the rows.
+    On,
 }
 
 /// `scarab-server identity <command>`.
