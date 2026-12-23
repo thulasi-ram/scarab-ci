@@ -4,6 +4,8 @@
 
 /// `ForgeConnectionStore`: forge connections, their orgs and bound repos.
 mod connections;
+/// `DeclaredConnectionStore`: the `connections:` block, written whole.
+mod declared;
 /// `DiagnosisStore` (git-bug 38f1443): Diagnoses, and the transaction a
 /// Repair is.
 mod diagnoses;

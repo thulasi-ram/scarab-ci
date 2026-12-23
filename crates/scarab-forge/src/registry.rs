@@ -563,14 +563,6 @@ pub trait ForgeConnectionStore: Send + Sync {
         hook: RepoHook,
     ) -> Result<(), RegistryError>;
 
-    /// Forget what every repo bound through `connection_id` recorded from
-    /// its forge: where its webhook is, and the forge's id of it. Used when
-    /// a config-declared connection's `base_url` changes (flow audit L32;
-    /// pre-release verification 0.14.0 N3): its hooks are on the old host
-    /// and its ids are the old host's, so the startup move reads the new
-    /// ids and registers new hooks on the new host.
-    async fn forget_repo_forge_state(&self, connection_id: &str) -> Result<(), RegistryError>;
-
     /// Record `forge_repo_id` as the forge's id of `repo`, bound through
     /// `connection_id`, when no id is recorded (flow audit B11), and answer
     /// the id recorded after: the one given, or the one recorded before.
@@ -752,25 +744,6 @@ pub trait ForgeConnectionStore: Send + Sync {
         _ids: &DeliveryIds,
     ) -> Result<Option<i64>, RegistryError> {
         Ok(None)
-    }
-
-    /// Record which source **owns** a connection (ADR-0060 part D): `true` = it
-    /// was provisioned from the server's declarative `connections:` config,
-    /// `false` = it belongs to the DB (created through the API/UI, or by the
-    /// GitHub installation webhook).
-    ///
-    /// Ownership is persisted rather than inferred because it is the only way a
-    /// later boot can tell "the row *I* provisioned last time" from "a row a
-    /// human created" — the distinction the single-owner rule rests on.
-    ///
-    /// Defaults to a no-op, which is what a store that tracks no ownership can
-    /// honestly do: it then reports every connection as DB-owned.
-    async fn set_connection_owned_by_config(
-        &self,
-        _id: &str,
-        _owned: bool,
-    ) -> Result<(), RegistryError> {
-        Ok(())
     }
 
     /// Every Org Scarab knows of, sorted (git-bug 19b0a45): the Org record

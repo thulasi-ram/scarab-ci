@@ -8,6 +8,7 @@ mod access;
 mod caps;
 mod changed_paths;
 pub mod conditional;
+mod declared;
 mod error;
 mod event;
 mod forge_kind;
@@ -36,6 +37,10 @@ pub use caps::{
 pub use changed_paths::{
     is_full_commit_id, is_zero_sha, push_deletes_ref, push_ids_answer, push_payload_paths,
     release_action_starts_runs, ChangedPaths, PathsUnknown, CHANGED_FILES_TIMEOUT_SECS,
+};
+pub use declared::{
+    DeclaredApplied, DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, DeclaredRefusal,
+    RegisteredConnection,
 };
 pub use error::ForgeError;
 pub use event::{DelegationTrail, Event, TriggerKind, WebhookDelivery};

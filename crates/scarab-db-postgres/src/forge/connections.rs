@@ -14,72 +14,8 @@ use sqlx::Row;
 impl ForgeConnectionStore for PostgresDb {
     async fn put_connection(&self, conn: &ForgeConnection) -> Result<(), RegistryError> {
         let mut tx = self.pool().begin().await.map_err(reg_err)?;
-        // The connection's Org enters the Org record (git-bug 19b0a45).
-        if let Some(org) = &conn.org {
-            sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
-                .bind(org)
-                .execute(&mut *tx)
-                .await
-                .map_err(reg_err)?;
-        }
-        // A known account id and login are kept when the writer does not know
-        // them (boot provisioning, the connection form): they are facts about
-        // the forge account, recorded from an installation delivery (GitHub)
-        // or read from the forge with the connection's credential (Forgejo).
-        // A Forgejo connection's account is the one its org names, so when
-        // its org changes the old account's id and login go with it. Moved
-        // to another host (pre-release verification 0.14.0 N2), they are the
-        // old host's, so they go with the old URL whatever the kind.
-        // Which GitHub App a connection names (its credential reference
-        // `github-app:<id>`, git-bug 0765b19) is not changed by a write of
-        // an existing connection, either way: only
-        // `GithubAppStore::set_connection_github_app` moves it, so a writer
-        // that builds the connection without it (boot provisioning, an
-        // account refresh) never moves it back to the server's App.
-        sqlx::query(
-            "INSERT INTO forge_connections
-                 (id, kind, base_url, credential_ref, org, installation_id, account_id,
-                  account_login)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (id) DO UPDATE SET
-                 kind = EXCLUDED.kind,
-                 base_url = EXCLUDED.base_url,
-                 credential_ref = CASE
-                     WHEN forge_connections.credential_ref ~ '^github-app:[0-9]{1,18}$'
-                          OR EXCLUDED.credential_ref ~ '^github-app:[0-9]{1,18}$'
-                     THEN forge_connections.credential_ref
-                     ELSE EXCLUDED.credential_ref
-                 END,
-                 org = EXCLUDED.org,
-                 installation_id = EXCLUDED.installation_id,
-                 account_id = CASE
-                     WHEN forge_connections.base_url IS DISTINCT FROM EXCLUDED.base_url
-                          OR (EXCLUDED.kind <> 'github'
-                              AND forge_connections.org IS DISTINCT FROM EXCLUDED.org)
-                     THEN EXCLUDED.account_id
-                     ELSE COALESCE(EXCLUDED.account_id, forge_connections.account_id)
-                 END,
-                 account_login = CASE
-                     WHEN forge_connections.base_url IS DISTINCT FROM EXCLUDED.base_url
-                          OR (EXCLUDED.kind <> 'github'
-                              AND forge_connections.org IS DISTINCT FROM EXCLUDED.org)
-                     THEN EXCLUDED.account_login
-                     ELSE COALESCE(EXCLUDED.account_login, forge_connections.account_login)
-                 END",
-        )
-        .bind(&conn.id)
-        .bind(conn.kind.as_str())
-        .bind(&conn.base_url)
-        .bind(&conn.credential_ref)
-        .bind(&conn.org)
-        .bind(conn.installation_id.map(|i| i as i64))
-        .bind(conn.account_id.map(|i| i as i64))
-        .bind(&conn.account_login)
-        .execute(&mut *tx)
-        .await
-        .map_err(reg_err)?;
-        tx.commit().await.map_err(reg_err)?;
-        Ok(())
+        put_connection(&mut tx, conn).await?;
+        tx.commit().await.map_err(reg_err)
     }
 
     async fn get_connection(&self, id: &str) -> Result<Option<ForgeConnection>, RegistryError> {
@@ -123,115 +59,8 @@ impl ForgeConnectionStore for PostgresDb {
         project: &str,
     ) -> Result<(), RegistryError> {
         let mut tx = self.pool().begin().await.map_err(reg_err)?;
-        // Held to commit: an assign of this connection, or of any connection
-        // to this Org, waits for the bind, and the bind waits for it. The
-        // connection's Org is read under the row lock, so a bind cannot land
-        // a repo of another owner on a connection being assigned
-        // (git-bug 19b0a45).
-        lock_org(&mut tx, org).await?;
-        let conn_org: Option<Option<String>> =
-            sqlx::query_scalar("SELECT org FROM forge_connections WHERE id = $1 FOR SHARE")
-                .bind(connection_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(reg_err)?;
-        if let Some(Some(conn_org)) = conn_org {
-            if repo.owner != conn_org || org != conn_org {
-                return Err(RegistryError::OrgMismatch {
-                    connection: connection_id.to_string(),
-                    connection_org: conn_org,
-                    owner: repo.owner.clone(),
-                    name: repo.name.clone(),
-                });
-            }
-        }
-        // One spelling per repository in an Org (flow audit L29), checked
-        // under that Org's lock: every bind path (the API, configuration, a
-        // re-sync) comes here, and the check reads only the Org's own
-        // bindings, so two binds of spellings of one repository into one
-        // Org run one after the other. Orgs are named exactly: `Acme`'s
-        // repositories are not `acme`'s (pre-release review 0.14.0 C-3).
-        // Only a binding that does not exist yet is refused: two spellings
-        // bound before the refusal stay bindable, so the configuration that
-        // declares one of them still applies at each start (C-2).
-        let other: Option<(String, String)> = sqlx::query_as(&format!(
-            "SELECT owner, name FROM forge_repos
-             WHERE org = $3
-               AND {name_key} = {asked_key}
-               AND NOT (owner = $1 AND name = $2)
-               AND NOT EXISTS (SELECT 1 FROM forge_repos WHERE owner = $1 AND name = $2)
-             ORDER BY owner COLLATE \"C\", name COLLATE \"C\"
-             LIMIT 1",
-            name_key = crate::project_key_sql("name"),
-            asked_key = crate::project_key_sql("$2::text"),
-        ))
-        .bind(&repo.owner)
-        .bind(&repo.name)
-        .bind(org)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(reg_err)?;
-        if let Some((owner, name)) = other {
-            return Err(RegistryError::SpelledOtherwise {
-                owner: repo.owner.clone(),
-                name: repo.name.clone(),
-                bound: format!("{owner}/{name}"),
-            });
-        }
-        sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
-            .bind(org)
-            .execute(&mut *tx)
-            .await
-            .map_err(reg_err)?;
-        // A re-bind moves the repo only off a connection that does not serve
-        // its owner: an unassigned one, or one of another Org that holds it
-        // by mistake (git-bug 19b0a45). The guard is the upsert's own
-        // `WHERE`, so it is evaluated against the row as it stands when the
-        // write happens: two
-        // concurrent binds of an unbound repo cannot both win, and a move
-        // checked against a stale read cannot slip through.
-        let written = sqlx::query(
-            "INSERT INTO forge_repos (connection_id, owner, name, org, project)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (owner, name) DO UPDATE SET
-                 connection_id = EXCLUDED.connection_id,
-                 org = EXCLUDED.org,
-                 project = EXCLUDED.project,
-                 unreachable_since = NULL,
-                 hook = CASE WHEN forge_repos.connection_id = EXCLUDED.connection_id
-                             THEN forge_repos.hook END,
-                 hook_moved_at = CASE WHEN forge_repos.connection_id = EXCLUDED.connection_id
-                                      THEN forge_repos.hook_moved_at END
-             WHERE forge_repos.connection_id = EXCLUDED.connection_id
-                OR NOT EXISTS (
-                    SELECT 1 FROM forge_connections c
-                     WHERE c.id = forge_repos.connection_id AND c.org = forge_repos.owner)",
-        )
-        .bind(connection_id)
-        .bind(&repo.owner)
-        .bind(&repo.name)
-        .bind(org)
-        .bind(project)
-        .execute(&mut *tx)
-        .await
-        .map_err(reg_err)?;
-        if written.rows_affected() == 0 {
-            let holder: String = sqlx::query_scalar(
-                "SELECT connection_id FROM forge_repos WHERE owner = $1 AND name = $2",
-            )
-            .bind(&repo.owner)
-            .bind(&repo.name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(reg_err)?;
-            return Err(RegistryError::BoundElsewhere {
-                owner: repo.owner.clone(),
-                name: repo.name.clone(),
-                connection: holder,
-            });
-        }
-        tx.commit().await.map_err(reg_err)?;
-        Ok(())
+        bind_repo(&mut tx, connection_id, repo, org, project).await?;
+        tx.commit().await.map_err(reg_err)
     }
 
     async fn unbind_repo(&self, connection_id: &str, repo: &RepoRef) -> Result<(), RegistryError> {
@@ -354,19 +183,6 @@ impl ForgeConnectionStore for PostgresDb {
         .bind(&repo.owner)
         .bind(&repo.name)
         .bind(hook.as_str())
-        .execute(self.pool())
-        .await
-        .map_err(reg_err)?;
-        Ok(())
-    }
-
-    async fn forget_repo_forge_state(&self, connection_id: &str) -> Result<(), RegistryError> {
-        sqlx::query(
-            "UPDATE forge_repos SET hook = NULL, hook_moved_at = NULL, forge_repo_id = NULL,
-                 forge_repo_id_by_admin = false, forge_repo_id_unproven = false
-             WHERE connection_id = $1",
-        )
-        .bind(connection_id)
         .execute(self.pool())
         .await
         .map_err(reg_err)?;
@@ -667,25 +483,6 @@ impl ForgeConnectionStore for PostgresDb {
         Ok(row.get::<Option<i64>, _>("at"))
     }
 
-    /// Single-owner marker (ADR-0060 part D). Ownership is a property of the row,
-    /// not of the connection identity, so it is set separately from
-    /// `put_connection` — boot provisioning upserts the connection and then
-    /// claims it, and *releasing* it (config stopped declaring it) is the same
-    /// call with `false`, which never touches the connection's own fields.
-    async fn set_connection_owned_by_config(
-        &self,
-        id: &str,
-        owned: bool,
-    ) -> Result<(), RegistryError> {
-        sqlx::query("UPDATE forge_connections SET owned_by_config = $2 WHERE id = $1")
-            .bind(id)
-            .bind(owned)
-            .execute(self.pool())
-            .await
-            .map_err(reg_err)?;
-        Ok(())
-    }
-
     /// The `orgs` table (git-bug 19b0a45): an Org outlives its last binding.
     /// The Orgs of bindings are added: during a rolling upgrade a server
     /// built before the `orgs` table binds repos without recording their Org.
@@ -853,7 +650,9 @@ fn repo_hook(stored: Option<String>) -> Result<Option<scarab_forge::RepoHook>, R
         .transpose()
 }
 
-fn connection_from_row(r: sqlx::postgres::PgRow) -> Result<ForgeConnection, RegistryError> {
+pub(super) fn connection_from_row(
+    r: sqlx::postgres::PgRow,
+) -> Result<ForgeConnection, RegistryError> {
     let kind = r.get::<String, _>("kind");
     // `resolve` joins the binding's own `org`, so it names the connection's
     // `conn_org`; every other query selects it as `org`.
@@ -876,6 +675,198 @@ fn connection_from_row(r: sqlx::postgres::PgRow) -> Result<ForgeConnection, Regi
             .and_then(|i| u64::try_from(i).ok()),
         account_login: r.get::<Option<String>, _>("account_login"),
     })
+}
+
+/// [`ForgeConnectionStore::put_connection`] inside `tx`.
+pub(super) async fn put_connection(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conn: &ForgeConnection,
+) -> Result<(), RegistryError> {
+    // The connection's Org enters the Org record (git-bug 19b0a45).
+    if let Some(org) = &conn.org {
+        sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
+            .bind(org)
+            .execute(&mut **tx)
+            .await
+            .map_err(reg_err)?;
+    }
+    // A known account id and login are kept when the writer does not know
+    // them (boot provisioning, the connection form): they are facts about
+    // the forge account, recorded from an installation delivery (GitHub)
+    // or read from the forge with the connection's credential (Forgejo).
+    // A Forgejo connection's account is the one its org names, so when
+    // its org changes the old account's id and login go with it. Moved
+    // to another host (pre-release verification 0.14.0 N2), they are the
+    // old host's, so they go with the old URL whatever the kind.
+    // Which GitHub App a connection names (its credential reference
+    // `github-app:<id>`, git-bug 0765b19) is not changed by a write of
+    // an existing connection, either way: only
+    // `GithubAppStore::set_connection_github_app` moves it, so a writer
+    // that builds the connection without it (boot provisioning, an
+    // account refresh) never moves it back to the server's App.
+    sqlx::query(
+        "INSERT INTO forge_connections
+             (id, kind, base_url, credential_ref, org, installation_id, account_id,
+              account_login)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (id) DO UPDATE SET
+             kind = EXCLUDED.kind,
+             base_url = EXCLUDED.base_url,
+             credential_ref = CASE
+                 WHEN forge_connections.credential_ref ~ '^github-app:[0-9]{1,18}$'
+                      OR EXCLUDED.credential_ref ~ '^github-app:[0-9]{1,18}$'
+                 THEN forge_connections.credential_ref
+                 ELSE EXCLUDED.credential_ref
+             END,
+             org = EXCLUDED.org,
+             installation_id = EXCLUDED.installation_id,
+             account_id = CASE
+                 WHEN forge_connections.base_url IS DISTINCT FROM EXCLUDED.base_url
+                      OR (EXCLUDED.kind <> 'github'
+                          AND forge_connections.org IS DISTINCT FROM EXCLUDED.org)
+                 THEN EXCLUDED.account_id
+                 ELSE COALESCE(EXCLUDED.account_id, forge_connections.account_id)
+             END,
+             account_login = CASE
+                 WHEN forge_connections.base_url IS DISTINCT FROM EXCLUDED.base_url
+                      OR (EXCLUDED.kind <> 'github'
+                          AND forge_connections.org IS DISTINCT FROM EXCLUDED.org)
+                 THEN EXCLUDED.account_login
+                 ELSE COALESCE(EXCLUDED.account_login, forge_connections.account_login)
+             END",
+    )
+    .bind(&conn.id)
+    .bind(conn.kind.as_str())
+    .bind(&conn.base_url)
+    .bind(&conn.credential_ref)
+    .bind(&conn.org)
+    .bind(conn.installation_id.map(|i| i as i64))
+    .bind(conn.account_id.map(|i| i as i64))
+    .bind(&conn.account_login)
+    .execute(&mut **tx)
+    .await
+    .map_err(reg_err)?;
+    Ok(())
+}
+
+/// [`ForgeConnectionStore::upsert_repo_binding`] inside `tx`. Its refusals
+/// come from reads and leave `tx` usable, with nothing of this bind written
+/// but `org` in the Org list.
+pub(super) async fn bind_repo(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    connection_id: &str,
+    repo: &RepoRef,
+    org: &str,
+    project: &str,
+) -> Result<(), RegistryError> {
+    // Held to commit: an assign of this connection, or of any connection
+    // to this Org, waits for the bind, and the bind waits for it. The
+    // connection's Org is read under the row lock, so a bind cannot land
+    // a repo of another owner on a connection being assigned
+    // (git-bug 19b0a45).
+    lock_org(tx, org).await?;
+    let conn_org: Option<Option<String>> =
+        sqlx::query_scalar("SELECT org FROM forge_connections WHERE id = $1 FOR SHARE")
+            .bind(connection_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(reg_err)?;
+    if let Some(Some(conn_org)) = conn_org {
+        if repo.owner != conn_org || org != conn_org {
+            return Err(RegistryError::OrgMismatch {
+                connection: connection_id.to_string(),
+                connection_org: conn_org,
+                owner: repo.owner.clone(),
+                name: repo.name.clone(),
+            });
+        }
+    }
+    // One spelling per repository in an Org (flow audit L29), checked
+    // under that Org's lock: every bind path (the API, configuration, a
+    // re-sync) comes here, and the check reads only the Org's own
+    // bindings, so two binds of spellings of one repository into one
+    // Org run one after the other. Orgs are named exactly: `Acme`'s
+    // repositories are not `acme`'s (pre-release review 0.14.0 C-3).
+    // Only a binding that does not exist yet is refused: two spellings
+    // bound before the refusal stay bindable, so the configuration that
+    // declares one of them still applies at each start (C-2).
+    let other: Option<(String, String)> = sqlx::query_as(&format!(
+        "SELECT owner, name FROM forge_repos
+         WHERE org = $3
+           AND {name_key} = {asked_key}
+           AND NOT (owner = $1 AND name = $2)
+           AND NOT EXISTS (SELECT 1 FROM forge_repos WHERE owner = $1 AND name = $2)
+         ORDER BY owner COLLATE \"C\", name COLLATE \"C\"
+         LIMIT 1",
+        name_key = crate::project_key_sql("name"),
+        asked_key = crate::project_key_sql("$2::text"),
+    ))
+    .bind(&repo.owner)
+    .bind(&repo.name)
+    .bind(org)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(reg_err)?;
+    if let Some((owner, name)) = other {
+        return Err(RegistryError::SpelledOtherwise {
+            owner: repo.owner.clone(),
+            name: repo.name.clone(),
+            bound: format!("{owner}/{name}"),
+        });
+    }
+    sqlx::query("INSERT INTO orgs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING")
+        .bind(org)
+        .execute(&mut **tx)
+        .await
+        .map_err(reg_err)?;
+    // A re-bind moves the repo only off a connection that does not serve
+    // its owner: an unassigned one, or one of another Org that holds it
+    // by mistake (git-bug 19b0a45). The guard is the upsert's own
+    // `WHERE`, so it is evaluated against the row as it stands when the
+    // write happens: two
+    // concurrent binds of an unbound repo cannot both win, and a move
+    // checked against a stale read cannot slip through.
+    let written = sqlx::query(
+        "INSERT INTO forge_repos (connection_id, owner, name, org, project)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (owner, name) DO UPDATE SET
+             connection_id = EXCLUDED.connection_id,
+             org = EXCLUDED.org,
+             project = EXCLUDED.project,
+             unreachable_since = NULL,
+             hook = CASE WHEN forge_repos.connection_id = EXCLUDED.connection_id
+                         THEN forge_repos.hook END,
+             hook_moved_at = CASE WHEN forge_repos.connection_id = EXCLUDED.connection_id
+                                  THEN forge_repos.hook_moved_at END
+         WHERE forge_repos.connection_id = EXCLUDED.connection_id
+            OR NOT EXISTS (
+                SELECT 1 FROM forge_connections c
+                 WHERE c.id = forge_repos.connection_id AND c.org = forge_repos.owner)",
+    )
+    .bind(connection_id)
+    .bind(&repo.owner)
+    .bind(&repo.name)
+    .bind(org)
+    .bind(project)
+    .execute(&mut **tx)
+    .await
+    .map_err(reg_err)?;
+    if written.rows_affected() == 0 {
+        let holder: String = sqlx::query_scalar(
+            "SELECT connection_id FROM forge_repos WHERE owner = $1 AND name = $2",
+        )
+        .bind(&repo.owner)
+        .bind(&repo.name)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(reg_err)?;
+        return Err(RegistryError::BoundElsewhere {
+            owner: repo.owner.clone(),
+            name: repo.name.clone(),
+            connection: holder,
+        });
+    }
+    Ok(())
 }
 
 /// The transaction-scoped advisory lock every change to who serves `org`

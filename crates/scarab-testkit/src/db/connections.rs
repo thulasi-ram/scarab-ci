@@ -503,21 +503,63 @@ impl InMemoryState {
             .max())
     }
 
-    fn set_connection_owned_by_config(
+    /// What the registry has of `declared` and of what an earlier block
+    /// declared.
+    fn plan_declared(
+        &self,
+        declared: &[scarab_forge::DeclaredConnection],
+    ) -> scarab_forge::DeclaredPlan {
+        let mut registered: Vec<scarab_forge::RegisteredConnection> = self
+            .forge_connections
+            .values()
+            .map(|c| scarab_forge::RegisteredConnection {
+                connection: c.clone(),
+                owned_by_config: self.forge_config_owned.contains(&c.id),
+                bound: self
+                    .forge_repos
+                    .iter()
+                    .filter(|(_, (conn, _, _))| conn == &c.id)
+                    .map(|((owner, name), (_, org, _))| {
+                        let (owner, name) = (owner.clone(), name.clone());
+                        (scarab_forge::RepoRef { owner, name }, org.clone())
+                    })
+                    .collect(),
+            })
+            .collect();
+        registered.sort_by(|a, b| a.connection.id.cmp(&b.connection.id));
+        scarab_forge::DeclaredPlan::new(declared, &registered)
+    }
+
+    fn apply_declared(
         &mut self,
-        id: &str,
-        owned: bool,
-    ) -> Result<(), scarab_forge::RegistryError> {
-        // Mirrors `UPDATE … WHERE id = $1`: marking an absent connection is a
-        // no-op, not an insert.
-        if self.forge_connections.contains_key(id) {
-            if owned {
-                self.forge_config_owned.insert(id.to_string());
-            } else {
-                self.forge_config_owned.remove(id);
+        declared: &[scarab_forge::DeclaredConnection],
+    ) -> Result<
+        Result<scarab_forge::DeclaredApplied, Vec<scarab_forge::DeclaredRefusal>>,
+        scarab_forge::RegistryError,
+    > {
+        let plan = self.plan_declared(declared);
+        if !plan.refused.is_empty() {
+            return Ok(Err(plan.refused));
+        }
+        for id in &plan.rehosted {
+            self.forget_repo_forge_state(id)?;
+        }
+        for id in &plan.released {
+            self.forge_config_owned.remove(id);
+        }
+        let mut done = scarab_forge::DeclaredApplied {
+            plan,
+            ..Default::default()
+        };
+        for d in declared {
+            self.put_connection(&d.row())?;
+            self.forge_config_owned.insert(d.id.clone());
+            for repo in &d.repos {
+                let answer = self.upsert_repo_binding(&d.id, repo, &repo.owner, &repo.name);
+                done.note_bind(repo, answer)?;
             }
         }
-        Ok(())
+        Ok(Ok(done))
     }
 
     fn record_org(&mut self, org: &str) -> Result<(), scarab_forge::RegistryError> {
@@ -626,13 +668,6 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         self.state().set_repo_hook(connection_id, repo, hook, now)
     }
 
-    async fn forget_repo_forge_state(
-        &self,
-        connection_id: &str,
-    ) -> Result<(), scarab_forge::RegistryError> {
-        self.state().forget_repo_forge_state(connection_id)
-    }
-
     async fn repo_hooks(
         &self,
         connection_id: &str,
@@ -730,16 +765,6 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         self.state().last_delivery_at(forge, ids)
     }
 
-    /// The single-owner marker (ADR-0060 part D), mirroring the Postgres
-    /// `owned_by_config` column so ownership behaviour is testable hermetically.
-    async fn set_connection_owned_by_config(
-        &self,
-        id: &str,
-        owned: bool,
-    ) -> Result<(), scarab_forge::RegistryError> {
-        self.state().set_connection_owned_by_config(id, owned)
-    }
-
     async fn record_org(&self, org: &str) -> Result<(), scarab_forge::RegistryError> {
         self.state().record_org(org)
     }
@@ -754,5 +779,26 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         &self,
     ) -> Result<Vec<String>, scarab_forge::RegistryError> {
         self.state().config_owned_connection_ids()
+    }
+}
+
+/// Mirrors Postgres: the whole block under one hold of the state.
+#[async_trait]
+impl scarab_forge::DeclaredConnectionStore for InMemoryDb {
+    async fn plan_declared(
+        &self,
+        declared: &[scarab_forge::DeclaredConnection],
+    ) -> Result<scarab_forge::DeclaredPlan, scarab_forge::RegistryError> {
+        Ok(self.state().plan_declared(declared))
+    }
+
+    async fn apply_declared(
+        &self,
+        declared: &[scarab_forge::DeclaredConnection],
+    ) -> Result<
+        Result<scarab_forge::DeclaredApplied, Vec<scarab_forge::DeclaredRefusal>>,
+        scarab_forge::RegistryError,
+    > {
+        self.state().apply_declared(declared)
     }
 }
