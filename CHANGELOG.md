@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-24
+
 ### Breaking changes
 
 - **To roll back to 0.27**, scale the servers to zero, back up the database and run
@@ -29,6 +31,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Upgrade first and add `scarab.orgSettings` after**, if you upgrade with `RollingUpdate` or want the entries
   from `scarab config export --chart`. A 0.27 replica that still runs lets an admin edit an Environment or a
   Policy that the chart owns, and a 0.27 server cannot give the export.
+- **`scarab.connections` and `scarab.orgSettings` must be a list, or left unset.** Any other value, such as
+  `{}`, `""` or `false`, now fails the chart's render.
 
 ### Features
 
@@ -67,6 +71,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The Run page speaks of Policies only when one blocked something.** Every decision is under **Policy
   decisions** in the ⋯ menu.
 - **`scarab config export` marks what the Helm chart owns** with `managed_by_chart: true`.
+- **The pipeline and the headline on the Run page are a step larger.**
+- **A panel heading with a button has the same space on every side.**
 
 ### Bug Fixes
 
@@ -5802,7 +5808,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...v0.26.0
