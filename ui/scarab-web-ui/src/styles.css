@@ -5116,6 +5116,9 @@ code.c { font: var(--t-mono); color: var(--copper); }
 /* A warning on an Environment's page: a wait timer with no approvers. */
 .env-warn { margin: 0 0 12px; }
 
+/* A form that can be switched off whole takes no room of its own. */
+fieldset.as-is { display: contents; }
+
 /* An approver list and who it lets approve: the rule on the left, the people
    on the right, stacked on a narrow window. */
 .appr-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

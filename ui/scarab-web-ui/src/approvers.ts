@@ -164,6 +164,30 @@ export function entryFacts(e: Entry, ago: (ms: number) => string): string {
   return `Forge team · ${peopleCount(e.size)}${e.readAt === null ? "" : ` · read ${ago(e.readAt)}`}`;
 }
 
+/** An approver the Helm chart names whom nobody can approve as now. */
+export type WaitingApproverLike = {
+  kind: ApproverDetail["kind"];
+  name: string;
+  why: "not_found" | "left_org";
+  person?: PersonLike | null;
+};
+
+/** What an admin does about one. A person is confirmed by hand, because
+ *  someone else may have taken the login. */
+export function waitingApproverText(w: WaitingApproverLike): string {
+  if (w.kind === "group") return "There is no group of this name. It approves once an admin creates it under Groups.";
+  if (w.kind === "forge_group") return "No forge team of this name is added yet. It approves once an admin adds it.";
+  const who = w.person && (w.person.display_name ? `${w.person.handle} (${w.person.display_name})` : w.person.handle);
+  if (w.why === "left_org") {
+    return who
+      ? `They left the org, which took them off the approvers. If they are back, confirm that ${who} is the person.`
+      : "They left the org, which took them off the approvers.";
+  }
+  return who
+    ? `${who} has signed in. Is this the person? They approve once you confirm it.`
+    : "Nobody of this name has signed in to Scarab yet.";
+}
+
 /** Who is in a forge team and cannot approve yet, or `null`. */
 export function notSignedInText(e: Entry): string | null {
   const n = e.notSignedIn.length;
@@ -180,8 +204,10 @@ export const peopleCount = (n: number) => `${n} ${n === 1 ? "person" : "people"}
 export type RosterRow = { person: PersonLike; via: string[] };
 
 /** The entries someone can approve through: a group or a team with a problem
- *  is left out, whoever is in it. */
-const usable = (entries: readonly Entry[]) => entries.filter((e) => e.kind === "person" || e.problem === null);
+ *  is left out, whoever is in it, and so is a person the Helm chart names who
+ *  was not found. */
+const usable = (entries: readonly Entry[]) =>
+  entries.filter((e) => (e.kind === "person" ? e.size > 0 : e.problem === null));
 
 /** Everyone who can approve, each once, in the order of the entries. A person
  *  is one by handle: an entry just picked has no id yet. */

@@ -80,6 +80,10 @@ export const EVENT_KINDS: readonly string[] = [
   "member_group.member_removed",
   "forge_group.added",
   "forge_group.members_changed",
+  "chart_item.applied",
+  "chart_item.taken_over",
+  "chart_item.released",
+  "chart_item.approver_confirmed",
   "diagnosis.move_requested",
   "repair.applied",
   "repair.refused",
@@ -115,6 +119,10 @@ const KIND_LABELS: Record<string, string> = {
   "member_group.member_removed": "Person removed from a group",
   "forge_group.added": "Forge team added as a possible approver",
   "forge_group.members_changed": "Members of a forge team changed",
+  "chart_item.applied": "Set by the Helm chart",
+  "chart_item.taken_over": "Taken over by the Helm chart",
+  "chart_item.released": "No longer in the Helm chart",
+  "chart_item.approver_confirmed": "Approver of the Helm chart confirmed",
   "diagnosis.move_requested": "Move to another connection asked for",
   "repair.applied": "Repair applied",
   "repair.refused": "Repair refused",
@@ -144,12 +152,17 @@ export function eventTone(kind: string): "danger" | "warn" | "ok" | "plain" {
   return "plain";
 }
 
+/** Who did something, for a page: a person's handle as it is, and the Helm
+ *  chart by its name. */
+export const actorName = (actor: string) => (actor === "server:chart" ? "Helm chart" : actor);
+
 /** How the caller reached the server, in words. */
 export function callerLabel(caller: string): string {
   if (caller === "session:cookie") return "browser";
   if (caller === "session:bearer") return "CLI session";
   if (caller === "operator:break-glass" || caller === "operator:grant") return "operator";
   if (caller === "server:forge_membership") return "forge membership check";
+  if (caller === "server:chart") return "server start";
   if (caller.startsWith("api_token:")) return `API token ${caller.slice("api_token:".length)}`;
   return caller;
 }
@@ -208,7 +221,7 @@ export function eventRow(e: EventLike): EventRow {
     kind: e.kind,
     label: eventKindLabel(e.kind),
     tone: eventTone(e.kind),
-    who: e.subject,
+    who: actorName(e.subject),
     via: callerLabel(e.caller),
     what: whatOf(e),
     note: noteOf(e),

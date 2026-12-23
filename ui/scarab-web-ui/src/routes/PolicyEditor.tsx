@@ -17,6 +17,8 @@
 // in audit mode, needs no step-up, except a new enforced plugin list; a
 // change to an enforced one asks for a passkey. Delete asks for the name to
 // be typed.
+// A Policy the Helm chart owns opens with its fields off, and with no Save
+// and no Delete.
 // A library or plugin list is edited in a form of its own; it opens here
 // only with a draft from Import that turns it into CEL rules or another
 // kind of list, shown in the YAML view.
@@ -88,12 +90,14 @@ import { diffStat, lineDiff, type DiffLine } from "../line-diff";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { absTime, relTime } from "../fmt";
+import { actorName } from "../security";
 import FormSection from "../components/FormSection";
 import BusyButton, { useAction } from "../components/BusyButton";
 import ConfirmDestructive from "../components/ConfirmDestructive";
 import Icon from "../components/Icon";
 import { Checkbox, Field, Input, Select, Textarea } from "../components/Field";
 import Pill from "../components/Pill";
+import { ManagedPanel } from "../components/ManagedByChart";
 
 /** The most rules a Policy holds (the server's cap). */
 const MAX_RULES = 32;
@@ -395,10 +399,17 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
   // Section numbers: the YAML view puts the whole Policy in one section.
   const n = (formN: number) => (view() === "yaml" ? formN - 3 : formN);
 
+  const managed = () => props.stored?.managed_by_chart;
+
   return (
     <div class="env-edit pol-edit">
       <Show when={notice()}>
         <p class="notice-ok">{notice()}</p>
+      </Show>
+      <Show when={managed()}>
+        {(m) => (
+          <ManagedPanel what="policy" managed={m()} />
+        )}
       </Show>
       <div class="panel">
         <div class="panel-h">
@@ -439,185 +450,187 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
             </ul>
           </Show>
 
-          <Show when={view() === "yaml"}>
-            <FormSection
-              n={1}
-              title="YAML"
-              note="The whole policy as a kind: policy file. Saving from here keeps its comments."
-            >
-              <Field label="Policy YAML">
-                <Textarea mono rows={18} value={yamlText()} onValue={editYaml} invalid={hasErrors(diagnostics())} />
-              </Field>
-              <Show when={diagnostics().length > 0 || checkError()}>
-                <ul class="pol-diags" aria-label="Problems with the policy">
-                  <Show when={checkError()}>
-                    <li class="pol-diag-error">{checkError()}</li>
-                  </Show>
-                  <For each={diagnostics()}>{(d) => <DiagnosticLine d={d} text={diagnosticWithPath(d)} />}</For>
-                </ul>
-              </Show>
-            </FormSection>
-          </Show>
+          <fieldset class="as-is" disabled={!!managed()}>
+            <Show when={view() === "yaml"}>
+              <FormSection
+                n={1}
+                title="YAML"
+                note="The whole policy as a kind: policy file. Saving from here keeps its comments."
+              >
+                <Field label="Policy YAML">
+                  <Textarea mono rows={18} value={yamlText()} onValue={editYaml} invalid={hasErrors(diagnostics())} />
+                </Field>
+                <Show when={diagnostics().length > 0 || checkError()}>
+                  <ul class="pol-diags" aria-label="Problems with the policy">
+                    <Show when={checkError()}>
+                      <li class="pol-diag-error">{checkError()}</li>
+                    </Show>
+                    <For each={diagnostics()}>{(d) => <DiagnosticLine d={d} text={diagnosticWithPath(d)} />}</For>
+                  </ul>
+                </Show>
+              </FormSection>
+            </Show>
 
-          <Show when={view() === "form"}>
-            <FormSection n={1} title="Policy">
-              <Field
-                label="Name"
-                required
-                error={fieldError(placed().fields.name)}
-                help="Letters, digits, -, _ or . Decisions and refusals show it."
-              >
-                <Input mono value={form().name} onValue={(v) => edit({ name: v })} />
-              </Field>
-              <Field
-                label="Checkpoint"
-                error={fieldError(placed().fields.checkpoint)}
-                help={CHECKPOINT_WHEN[form().checkpoint] ?? ""}
-              >
-                <Select mono value={form().checkpoint} onValue={(v) => edit({ checkpoint: v })}>
-                  <For each={checkpoints() ?? [{ checkpoint: form().checkpoint } as PolicyCheckpointInfo]}>
-                    {(c) => <option value={c.checkpoint}>{c.checkpoint}</option>}
-                  </For>
-                </Select>
-              </Field>
-            </FormSection>
-
-            <FormSection n={2} title="Applies to" note="Empty lists match everything. * matches any run of characters.">
-              <Field label="Projects" error={fieldError(placed().fields.projects)} help="Comma-separated. Empty: every project.">
-                <Input mono placeholder="every project" value={form().projects} onValue={(v) => edit({ projects: v })} />
-              </Field>
-              <Field
-                label="Except projects"
-                error={fieldError(placed().fields.exceptProjects)}
-                help="Projects it never applies to, even when they match above."
-              >
-                <Input mono value={form().exceptProjects} onValue={(v) => edit({ exceptProjects: v })} />
-              </Field>
-              <Field
-                label="Environments"
-                error={fieldError(placed().fields.environments)}
-                help="Runs whose pipeline names one of these. Empty: every Run, with an Environment or without."
-              >
-                <Input mono placeholder="any" value={form().environments} onValue={(v) => edit({ environments: v })} />
-              </Field>
-              <Show when={(checkpoint()?.trigger_kinds ?? []).length > 0}>
-                <div class="f">
-                  <div class="f-l">
-                    <span class="f-lbl">Trigger kinds</span>
-                  </div>
-                  <div class="pol-kinds">
-                    <For each={checkpoint()!.trigger_kinds}>
-                      {(k) => (
-                        <Checkbox
-                          checked={form().triggerKinds.includes(k)}
-                          onChecked={(on) =>
-                            edit({
-                              triggerKinds: on
-                                ? [...form().triggerKinds, k]
-                                : form().triggerKinds.filter((x) => x !== k),
-                            })
-                          }
-                          label={<span class="mono">{k}</span>}
-                        />
-                      )}
-                    </For>
-                  </div>
-                  <Show
-                    when={fieldError(placed().fields.triggerKinds)}
-                    fallback={<p class="f-help">None checked: every trigger.</p>}
-                  >
-                    <p class="f-err">{fieldError(placed().fields.triggerKinds)}</p>
-                  </Show>
-                </div>
-              </Show>
-            </FormSection>
-
-            <FormSection n={3} title="Mode">
-              <Field
-                label="Mode"
-                help={
-                  form().mode === "audit"
-                    ? "Audit: each decision records what this policy would deny, and nothing is denied."
-                    : "Enforce: a Run or Step this policy matches and a rule holds for is refused."
-                }
-              >
-                <Select value={form().mode} onValue={(v) => edit({ mode: v as PolicyForm["mode"] })}>
-                  <option value="audit">audit</option>
-                  <option value="enforce">enforce</option>
-                </Select>
-              </Field>
-            </FormSection>
-
-            <FormSection
-              n={4}
-              title="Rules"
-              note="A rule denies when its condition holds. Its message is shown with the refusal and on the Run page."
-            >
-              {/* Index, not For: a keystroke replaces the rule object, and For
-                  would rebuild the row and its textarea, which loses focus. */}
-              <Index each={form().rules}>
-                {(rule, i) => (
-                  <div class="pol-rule">
-                    <div class="pol-rule-h">
-                      <span>Rule {i + 1}</span>
-                      <Pill tone="copper">deny</Pill>
-                      <Show when={form().rules.length > 1}>
-                        <button
-                          class="btn btn-ghost btn-sm oenv-actions"
-                          type="button"
-                          onClick={() => edit({ rules: form().rules.filter((_, j) => j !== i) })}
-                        >
-                          Remove
-                        </button>
-                      </Show>
-                    </div>
-                    <div class="f">
-                      <div class="f-l">
-                        <label class="f-lbl" for={`pol-when-${i}`}>
-                          Condition
-                        </label>
-                        <span class="f-req" aria-hidden="true">*</span>
-                      </div>
-                      <CelInput
-                        id={`pol-when-${i}`}
-                        value={rule().when}
-                        onValue={(v) => setRule(i, { when: v })}
-                        schema={schema()}
-                        invalid={(placed().rules.get(i)?.when ?? []).some((d) => d.severity === "error")}
-                      />
-                      <Show
-                        when={(placed().rules.get(i)?.when ?? []).length > 0}
-                        fallback={
-                          <p class="f-help">
-                            <Show when={readsOf(i).length > 0} fallback="A CEL expression over the checkpoint's input.">
-                              Reads <span class="mono">{readsOf(i).join(", ")}</span>.
-                            </Show>
-                          </p>
-                        }
-                      >
-                        <ul class="pol-diags" aria-label={`Problems with rule ${i + 1}`}>
-                          <For each={placed().rules.get(i)!.when}>{(d) => <DiagnosticLine d={d} />}</For>
-                        </ul>
-                      </Show>
-                    </div>
-                    <Field label="Message" required error={fieldError(placed().rules.get(i)?.message)}>
-                      <Input value={rule().message} onValue={(v) => setRule(i, { message: v })} />
-                    </Field>
-                  </div>
-                )}
-              </Index>
-              <div>
-                <button
-                  class="btn btn-ghost btn-sm"
-                  type="button"
-                  disabled={form().rules.length >= MAX_RULES}
-                  onClick={() => edit({ rules: [...form().rules, { when: "", message: "" }] })}
+            <Show when={view() === "form"}>
+              <FormSection n={1} title="Policy">
+                <Field
+                  label="Name"
+                  required
+                  error={fieldError(placed().fields.name)}
+                  help="Letters, digits, -, _ or . Decisions and refusals show it."
                 >
-                  <Icon icon="plus" size={14} /> Add rule
-                </button>
-              </div>
-            </FormSection>
-          </Show>
+                  <Input mono value={form().name} onValue={(v) => edit({ name: v })} />
+                </Field>
+                <Field
+                  label="Checkpoint"
+                  error={fieldError(placed().fields.checkpoint)}
+                  help={CHECKPOINT_WHEN[form().checkpoint] ?? ""}
+                >
+                  <Select mono value={form().checkpoint} onValue={(v) => edit({ checkpoint: v })}>
+                    <For each={checkpoints() ?? [{ checkpoint: form().checkpoint } as PolicyCheckpointInfo]}>
+                      {(c) => <option value={c.checkpoint}>{c.checkpoint}</option>}
+                    </For>
+                  </Select>
+                </Field>
+              </FormSection>
+
+              <FormSection n={2} title="Applies to" note="Empty lists match everything. * matches any run of characters.">
+                <Field label="Projects" error={fieldError(placed().fields.projects)} help="Comma-separated. Empty: every project.">
+                  <Input mono placeholder="every project" value={form().projects} onValue={(v) => edit({ projects: v })} />
+                </Field>
+                <Field
+                  label="Except projects"
+                  error={fieldError(placed().fields.exceptProjects)}
+                  help="Projects it never applies to, even when they match above."
+                >
+                  <Input mono value={form().exceptProjects} onValue={(v) => edit({ exceptProjects: v })} />
+                </Field>
+                <Field
+                  label="Environments"
+                  error={fieldError(placed().fields.environments)}
+                  help="Runs whose pipeline names one of these. Empty: every Run, with an Environment or without."
+                >
+                  <Input mono placeholder="any" value={form().environments} onValue={(v) => edit({ environments: v })} />
+                </Field>
+                <Show when={(checkpoint()?.trigger_kinds ?? []).length > 0}>
+                  <div class="f">
+                    <div class="f-l">
+                      <span class="f-lbl">Trigger kinds</span>
+                    </div>
+                    <div class="pol-kinds">
+                      <For each={checkpoint()!.trigger_kinds}>
+                        {(k) => (
+                          <Checkbox
+                            checked={form().triggerKinds.includes(k)}
+                            onChecked={(on) =>
+                              edit({
+                                triggerKinds: on
+                                  ? [...form().triggerKinds, k]
+                                  : form().triggerKinds.filter((x) => x !== k),
+                              })
+                            }
+                            label={<span class="mono">{k}</span>}
+                          />
+                        )}
+                      </For>
+                    </div>
+                    <Show
+                      when={fieldError(placed().fields.triggerKinds)}
+                      fallback={<p class="f-help">None checked: every trigger.</p>}
+                    >
+                      <p class="f-err">{fieldError(placed().fields.triggerKinds)}</p>
+                    </Show>
+                  </div>
+                </Show>
+              </FormSection>
+
+              <FormSection n={3} title="Mode">
+                <Field
+                  label="Mode"
+                  help={
+                    form().mode === "audit"
+                      ? "Audit: each decision records what this policy would deny, and nothing is denied."
+                      : "Enforce: a Run or Step this policy matches and a rule holds for is refused."
+                  }
+                >
+                  <Select value={form().mode} onValue={(v) => edit({ mode: v as PolicyForm["mode"] })}>
+                    <option value="audit">audit</option>
+                    <option value="enforce">enforce</option>
+                  </Select>
+                </Field>
+              </FormSection>
+
+              <FormSection
+                n={4}
+                title="Rules"
+                note="A rule denies when its condition holds. Its message is shown with the refusal and on the Run page."
+              >
+                {/* Index, not For: a keystroke replaces the rule object, and For
+                    would rebuild the row and its textarea, which loses focus. */}
+                <Index each={form().rules}>
+                  {(rule, i) => (
+                    <div class="pol-rule">
+                      <div class="pol-rule-h">
+                        <span>Rule {i + 1}</span>
+                        <Pill tone="copper">deny</Pill>
+                        <Show when={form().rules.length > 1}>
+                          <button
+                            class="btn btn-ghost btn-sm oenv-actions"
+                            type="button"
+                            onClick={() => edit({ rules: form().rules.filter((_, j) => j !== i) })}
+                          >
+                            Remove
+                          </button>
+                        </Show>
+                      </div>
+                      <div class="f">
+                        <div class="f-l">
+                          <label class="f-lbl" for={`pol-when-${i}`}>
+                            Condition
+                          </label>
+                          <span class="f-req" aria-hidden="true">*</span>
+                        </div>
+                        <CelInput
+                          id={`pol-when-${i}`}
+                          value={rule().when}
+                          onValue={(v) => setRule(i, { when: v })}
+                          schema={schema()}
+                          invalid={(placed().rules.get(i)?.when ?? []).some((d) => d.severity === "error")}
+                        />
+                        <Show
+                          when={(placed().rules.get(i)?.when ?? []).length > 0}
+                          fallback={
+                            <p class="f-help">
+                              <Show when={readsOf(i).length > 0} fallback="A CEL expression over the checkpoint's input.">
+                                Reads <span class="mono">{readsOf(i).join(", ")}</span>.
+                              </Show>
+                            </p>
+                          }
+                        >
+                          <ul class="pol-diags" aria-label={`Problems with rule ${i + 1}`}>
+                            <For each={placed().rules.get(i)!.when}>{(d) => <DiagnosticLine d={d} />}</For>
+                          </ul>
+                        </Show>
+                      </div>
+                      <Field label="Message" required error={fieldError(placed().rules.get(i)?.message)}>
+                        <Input value={rule().message} onValue={(v) => setRule(i, { message: v })} />
+                      </Field>
+                    </div>
+                  )}
+                </Index>
+                <div>
+                  <button
+                    class="btn btn-ghost btn-sm"
+                    type="button"
+                    disabled={form().rules.length >= MAX_RULES}
+                    onClick={() => edit({ rules: [...form().rules, { when: "", message: "" }] })}
+                  >
+                    <Icon icon="plus" size={14} /> Add rule
+                  </button>
+                </div>
+              </FormSection>
+            </Show>
+          </fieldset>
 
           <FormSection
             n={n(5)}
@@ -642,54 +655,58 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
             <Show when={replay()}>{(r) => <ReplayResult org={props.org} result={r()} />}</Show>
           </FormSection>
 
-          <FormSection n={n(6)} title="Save">
-            <Field label="Reason" help="Recorded with this version in the history.">
-              <Input value={reason()} onValue={setReason} />
-            </Field>
-          </FormSection>
+          <Show when={!managed()}>
+            <FormSection n={n(6)} title="Save">
+              <Field label="Reason" help="Recorded with this version in the history.">
+                <Input value={reason()} onValue={setReason} />
+              </Field>
+            </FormSection>
+          </Show>
         </div>
-        <div class="modal-foot">
-          <Show when={saved()}>
-            <p class="notice-ok" role="status">{saved()}</p>
-          </Show>
-          <Show when={error()}>
-            <p class="error">{error()}</p>
-          </Show>
-          <Show when={touched() && hasErrors(diagnostics())}>
-            <p class="subtle">Fix the problems above to save.</p>
-          </Show>
-          <Show when={unchanged() || refusedUnchanged()}>
-            <p class="subtle">{NOTHING_TO_SAVE}</p>
-          </Show>
-          <Show when={formDropsComments()}>
-            <p class="subtle">
-              Its YAML has comments, which saving from the form drops. To keep them, make the change
-              in the YAML view.
-            </p>
-          </Show>
-          <Show when={props.stored && enforced()}>
-            <p class="subtle">
-              <Icon icon="shield-check" size={12} /> This policy is enforced: saving a change asks for a passkey.
-            </p>
-          </Show>
-          <div class="modal-actions">
-            <BusyButton
-              class="btn btn-primary"
-              busy={saving()}
-              busyLabel={props.stored ? "Saving…" : "Adding policy…"}
-              disabled={!saving() && !canSave()}
-              onClick={() => void saveAction.run()}
-            >
-              {props.stored ? "Save" : "Add policy"}
-            </BusyButton>
-            <A href={orgHref(props.org, "policies")} class="btn btn-ghost">
-              Cancel
-            </A>
+        <Show when={!managed()}>
+          <div class="modal-foot">
+            <Show when={saved()}>
+              <p class="notice-ok" role="status">{saved()}</p>
+            </Show>
+            <Show when={error()}>
+              <p class="error">{error()}</p>
+            </Show>
+            <Show when={touched() && hasErrors(diagnostics())}>
+              <p class="subtle">Fix the problems above to save.</p>
+            </Show>
+            <Show when={unchanged() || refusedUnchanged()}>
+              <p class="subtle">{NOTHING_TO_SAVE}</p>
+            </Show>
+            <Show when={formDropsComments()}>
+              <p class="subtle">
+                Its YAML has comments, which saving from the form drops. To keep them, make the change
+                in the YAML view.
+              </p>
+            </Show>
+            <Show when={props.stored && enforced()}>
+              <p class="subtle">
+                <Icon icon="shield-check" size={12} /> This policy is enforced: saving a change asks for a passkey.
+              </p>
+            </Show>
+            <div class="modal-actions">
+              <BusyButton
+                class="btn btn-primary"
+                busy={saving()}
+                busyLabel={props.stored ? "Saving…" : "Adding policy…"}
+                disabled={!saving() && !canSave()}
+                onClick={() => void saveAction.run()}
+              >
+                {props.stored ? "Save" : "Add policy"}
+              </BusyButton>
+              <A href={orgHref(props.org, "policies")} class="btn btn-ghost">
+                Cancel
+              </A>
+            </div>
           </div>
-        </div>
+        </Show>
       </div>
 
-      <Show when={props.stored}>
+      <Show when={!managed() && props.stored}>
         {(p) => (
           <div class="panel env-danger">
             <div class="panel-h">
@@ -940,7 +957,7 @@ function History(props: { org: string; id: string }) {
                             confirmed with a passkey
                           </Pill>
                         </Show>
-                        <span class="mono subtle">{v.author}</span>
+                        <span class="mono subtle">{actorName(v.author)}</span>
                         <span class="subtle" title={absTime(v.at)}>
                           {relTime(v.at)}
                         </span>

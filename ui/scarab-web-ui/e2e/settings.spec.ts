@@ -382,6 +382,34 @@ test("an environment's approval gate settings save on its page", async ({ page }
   expect(errors).toEqual([]);
 });
 
+test("an item the Helm chart owns is read-only, and its approver can be confirmed", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/environments");
+  await page.getByRole("list", { name: "Environments" }).getByRole("link", { name: "Sandbox" }).click();
+  const manage = page.locator("section.page");
+  await expect(manage.getByText("The Helm chart of this server sets this environment")).toBeVisible();
+  await expect(manage.getByRole("textbox", { name: "Display name" })).toBeDisabled();
+  await expect(manage.getByRole("textbox", { name: "Allowed refs" })).toBeDisabled();
+  await expect(manage.getByRole("combobox", { name: "When a pipeline has no approval gate" })).toBeDisabled();
+  for (const name of ["Save", "Grant privileges", "Delete environment", /^Remove /]) {
+    await expect(manage.getByRole("button", { name })).toHaveCount(0);
+  }
+
+  const waiting = manage.getByRole("list", { name: "Approvers not found" });
+  await expect(waiting.getByRole("listitem")).toHaveCount(3);
+  await waiting.getByRole("button", { name: "Confirm this person" }).click();
+  await expect(waiting.getByRole("listitem")).toHaveCount(2);
+  await expect(manage.getByRole("list", { name: "Who can approve" })).toContainText("t.nguyen");
+
+  await page.goto("/orgs/acme/settings/policies/pol-6");
+  await expect(manage.getByText("The Helm chart of this server sets this policy")).toBeVisible();
+  await expect(manage.getByRole("textbox", { name: "Name" })).toBeDisabled();
+  for (const name of ["Save", "Delete policy"]) {
+    await expect(manage.getByRole("button", { name, exact: true })).toHaveCount(0);
+  }
+  expect(errors).toEqual([]);
+});
+
 test("a wait timer with no approvers is disabled and its environment warns", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments/staging/manage");

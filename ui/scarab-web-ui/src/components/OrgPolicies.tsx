@@ -26,6 +26,7 @@ import { exportYaml, hasYamlComments, withMode } from "../policy-yaml";
 import { absTime, relTime } from "../fmt";
 import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
+import { ManagedPill } from "./ManagedByChart";
 import Modal, { ModalMessage } from "./Modal";
 import Pill from "./Pill";
 import PolicyImportDialog from "./PolicyImport";
@@ -128,14 +129,15 @@ export default function OrgPolicies(props: { org: string }) {
                                 audit
                               </Pill>
                             </Show>
+                            <Show when={p.managed_by_chart}>{(m) => <ManagedPill managed={m()} />}</Show>
                             <span class="oenv-actions">
-                              <Show when={p.policy.mode === "audit"}>
+                              <Show when={p.policy.mode === "audit" && !p.managed_by_chart}>
                                 <button class="btn btn-ghost btn-sm" type="button" onClick={() => setEnforcing(p)}>
                                   Enforce
                                 </button>
                               </Show>
                               <A class="btn btn-ghost btn-sm" href={policyEditHref(props.org, p.id)}>
-                                Manage
+                                {p.managed_by_chart ? "Open" : "Manage"}
                               </A>
                             </span>
                           </div>

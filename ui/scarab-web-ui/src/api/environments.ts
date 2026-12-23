@@ -172,6 +172,17 @@ export async function putOrgEnvironment(
   return { ...data, etag: answeredTag(response) };
 }
 
+/** That the Helm chart owns an Environment or a Policy. */
+export type ManagedByChart = components["schemas"]["ManagedByChartDto"];
+/** An approver the chart names whom nobody can approve as now. */
+export type WaitingApprover = components["schemas"]["WaitingApproverDto"];
+
+/** Say that `person` (an id) is who the Helm chart means by the approver
+ *  `name`. Org admins, with a passkey. */
+export async function confirmApprover(org: string, env: string, name: string, person: string): Promise<void> {
+  await send(`${envPath(org, env)}/approvers/confirm`, "POST", { name, person });
+}
+
 /** Delete an Environment (`DELETE /v1/orgs/{org}/environments/{env}`), org
  *  admins only. */
 /** What a plain delete answers (409) while projects hold overlays, grants or

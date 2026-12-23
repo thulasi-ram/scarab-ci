@@ -6,7 +6,7 @@ import { principals } from "./identity";
 
 const day = 24 * 60 * min;
 
-const personOf = (ref: string) => {
+export const personOf = (ref: string) => {
   const who = principals.find((p) => p.handle === ref || p.id === ref);
   return { id: who?.id ?? pid(ref), handle: who?.handle ?? ref, display_name: who?.display_name ?? null };
 };
@@ -89,6 +89,12 @@ const detail = (ref: string): ApproverDto => {
     const not_signed_in = t.members.filter((m) => !m.person).map((m) => m.login);
     const { name, read_at, problem } = t;
     return { id: t.id, kind: "forge_group", name, size: people.length, people, not_signed_in, read_at, problem };
+  }
+  // An approver the Helm chart names who was not found.
+  const waits = ref.match(/^~(person|group|forge_group):(.+)$/);
+  if (waits) {
+    const kind = waits[1] as ApproverDto["kind"];
+    return { id: ref, kind, name: waits[2]!, size: 0, problem: "not found, so nobody can approve through it" };
   }
   const who = personOf(ref);
   return { id: who.id, kind: "person", name: who.handle, size: 1 };

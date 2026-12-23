@@ -35,10 +35,12 @@ import {
   toPutBody,
 } from "../org-environments";
 import { relTime, absTime } from "../fmt";
+import { actorName } from "../security";
 import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Input } from "./Field";
+import { ManagedPill } from "./ManagedByChart";
 import Pill from "./Pill";
 
 export default function OrgEnvironments(props: { org: string }) {
@@ -141,6 +143,12 @@ function EnvironmentRow(props: { org: string; env: OrgEnvironment }) {
             </span>
           )}
         </Show>
+        <Show when={env().managed_by_chart}>{(m) => <ManagedPill managed={m()} />}</Show>
+        <Show when={env().managed_by_chart?.waiting?.length}>
+          <Pill tone="warn" look="dashed" title="Approvers the Helm chart names were not found: open the environment">
+            approvers not found
+          </Pill>
+        </Show>
         <Show when={unprotectedButOpen(env())}>
           <Pill tone="copper" title="Projects may deploy here and no org-wide rule protects it, only each project's own overlay">
             permissive baseline
@@ -148,7 +156,7 @@ function EnvironmentRow(props: { org: string; env: OrgEnvironment }) {
         </Show>
         <span class="oenv-actions">
           <A class="btn btn-ghost btn-sm" href={environmentHref(props.org, env().name)}>
-            Manage
+            {env().managed_by_chart ? "Open" : "Manage"}
           </A>
         </span>
       </div>
@@ -166,7 +174,7 @@ function EnvironmentRow(props: { org: string; env: OrgEnvironment }) {
         </span>
         <span title={absTime(env().updated_at)}>
           <Icon icon="user" size={12} />
-          {env().updated_by} · {relTime(env().updated_at)}
+          {actorName(env().updated_by)} · {relTime(env().updated_at)}
         </span>
       </div>
     </li>
