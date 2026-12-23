@@ -373,3 +373,76 @@ async fn the_github_app_install_page_needs_administer() {
     let (status, _) = github_app_info(Some(Arc::new(app)), "viewer-code").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// Every connection's adapter is this one.
+struct OneAdapter(Arc<dyn ForgePort>);
+
+#[async_trait::async_trait]
+impl ForgeAdapters for OneAdapter {
+    async fn adapter_for_connection(
+        &self,
+        _conn: &ForgeConnection,
+    ) -> Result<Arc<dyn ForgePort>, ForgeError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// An org admin whose token or key the forge refuses is told so, on the
+/// pick-list and on the preflight, and never reads the forge's body. Kills:
+/// a revoked token answered with "an operator finds the error", and the body
+/// quoted by either route.
+#[tokio::test]
+async fn a_refused_credential_is_named_and_the_forges_body_is_not_shown() {
+    let forge = axum::Router::new().fallback(|| async {
+        (
+            StatusCode::UNAUTHORIZED,
+            r#"{"message":"internal-body-marker"}"#,
+        )
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, forge).await.unwrap() });
+    let forgejo = scarab_forge_forgejo::ForgejoForge::new(&base, "revoked");
+    let github = scarab_forge_github::GithubForge::app(scarab_forge_github::GithubApp {
+        app_id: "7".into(),
+        private_key_pem: super::github_apps::pem().into(),
+    })
+    .with_base_url(&base);
+
+    let adapters: [(Arc<dyn ForgePort>, &str, StatusCode); 2] = [
+        (
+            Arc::new(forgejo),
+            "/v1/connections/gh/available-repos",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Arc::new(github),
+            "/v1/connections/gh/preflight",
+            StatusCode::OK,
+        ),
+    ];
+    for (adapter, uri, status) in adapters {
+        let h = harness_with_adapters(
+            DEV_PUBLIC_URL,
+            &[],
+            Arc::new(FakeForge::new()),
+            true,
+            Some(Arc::new(OneAdapter(adapter))),
+        )
+        .await;
+        let root = login(&h.app, "root-code").await;
+        let resp = h
+            .app
+            .clone()
+            .oneshot(authed("GET", uri, &root))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), status, "{uri}");
+        let body = body_bytes(resp).await;
+        assert!(
+            body.contains("the forge answered 401: it refused the connection's credential"),
+            "{uri}: {body}"
+        );
+        assert!(!body.contains("internal-body-marker"), "{uri}: {body}");
+    }
+}

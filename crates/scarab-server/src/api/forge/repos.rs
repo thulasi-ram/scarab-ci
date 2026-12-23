@@ -557,9 +557,13 @@ pub(crate) async fn org_repos(
         let reported =
             match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await {
                 Ok(forge) => forge.list_accessible_repos().await,
-                Err(_) => Err(scarab_forge::ForgeError::Api(
-                    "no forge adapter is wired for this connection".into(),
-                )),
+                Err(_) => {
+                    unlisted.push(UnlistedConnectionDto {
+                        connection_id: conn.id.clone(),
+                        reason: "no forge adapter is wired for this connection".into(),
+                    });
+                    continue;
+                }
             };
         let reported = match reported {
             Ok(repos) => repos,

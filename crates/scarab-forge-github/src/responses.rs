@@ -68,7 +68,7 @@ pub(crate) async fn ok_json(resp: reqwest::Response) -> Result<Value, ForgeError
     if !status.is_success() {
         return Err(ForgeError::Api(format!(
             "{status}: {}",
-            String::from_utf8_lossy(&body)
+            scarab_forge::error_body(&body)
         )));
     }
     serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))

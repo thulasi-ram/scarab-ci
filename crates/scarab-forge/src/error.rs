@@ -47,3 +47,50 @@ pub enum ForgeError {
         detail: String,
     },
 }
+
+/// The most bytes of a forge's answer an error text carries.
+pub const ERROR_BODY_MAX_BYTES: usize = 512;
+
+/// The start of a failed answer's `body` as text, for an error or a log
+/// line: at most [`ERROR_BODY_MAX_BYTES`] of it.
+pub fn error_body(body: &[u8]) -> String {
+    String::from_utf8_lossy(&body[..body.len().min(ERROR_BODY_MAX_BYTES)]).into_owned()
+}
+
+impl ForgeError {
+    /// The status of an [`Api`](ForgeError::Api) error when the forge refused
+    /// the call with one that tells an admin what to fix: 401, 403 or 404.
+    /// Read from the start of the text, where the adapters write it
+    /// (`401 Unauthorized: ...`, `Forgejo answered 401: ...`).
+    pub fn refused_status(&self) -> Option<u16> {
+        let ForgeError::Api(text) = self else {
+            return None;
+        };
+        let text = ["GitHub answered ", "Forgejo answered "]
+            .iter()
+            .find_map(|said| text.strip_prefix(said))
+            .unwrap_or(text);
+        let (status, _) = text.split_once([' ', ':'])?;
+        match status {
+            "401" => Some(401),
+            "403" => Some(403),
+            "404" => Some(404),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kills: a megabyte of a proxy's page in one log line, and a cut inside
+    /// a character that panics.
+    #[test]
+    fn an_answers_body_is_cut() {
+        let body = "é".repeat(4000);
+        let shown = error_body(&body.as_bytes()[1..]);
+        assert!(shown.chars().count() <= ERROR_BODY_MAX_BYTES, "{shown}");
+        assert_eq!(error_body(b"short"), "short");
+    }
+}

@@ -1937,6 +1937,10 @@ pub enum ExecError {
     Held(LaunchHold),
     #[error("execution backend unavailable")]
     Unavailable,
+    /// The unit was made and did not start in the time a caller waits for
+    /// it (a debug shell's Pod).
+    #[error("{unit} did not start within {secs} seconds")]
+    NotStartedInTime { unit: String, secs: u64 },
     #[error("exec error: {0}")]
     Other(String),
     /// The unit's log may not be read: it was not made by a server that

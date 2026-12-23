@@ -1382,7 +1382,10 @@ async fn switch_org(
     org: &str,
 ) -> Result<(String, crate::auth::Caller), ApiError> {
     let known = match st.connections.as_deref() {
-        Some(connections) => Some(connections.list_orgs().await.map_err(ApiError::from)?),
+        Some(connections) => Some(connections.list_orgs().await.map_err(|e| {
+            tracing::error!(error = %e, "the Org list could not be read");
+            ApiError::Unavailable("the Org list could not be read; try again later".into())
+        })?),
         None => None,
     };
     let org = match &known {

@@ -59,7 +59,7 @@ fn keys() -> &'static [(String, String); 2] {
     })
 }
 
-fn pem() -> &'static str {
+pub(super) fn pem() -> &'static str {
     &keys()[0].0
 }
 

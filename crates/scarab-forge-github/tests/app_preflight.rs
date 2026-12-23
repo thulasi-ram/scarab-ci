@@ -340,6 +340,9 @@ async fn http_failures_report_githubs_reason_and_are_not_retried() {
             .describe_capabilities()
             .await
             .expect_err("a non-2xx is a failure, never an empty capability set");
+        // What a person is told rests on this status, not on the text.
+        let named = Some(status.as_u16()).filter(|s| *s < 500);
+        assert_eq!(err.refused_status(), named);
         let msg = api_error(err);
         assert!(
             msg.contains(status.as_str()),

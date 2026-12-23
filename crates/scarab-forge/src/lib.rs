@@ -37,7 +37,7 @@ pub use changed_paths::{
     is_full_commit_id, is_zero_sha, push_deletes_ref, push_ids_answer, push_payload_paths,
     release_action_starts_runs, ChangedPaths, PathsUnknown, CHANGED_FILES_TIMEOUT_SECS,
 };
-pub use error::ForgeError;
+pub use error::{error_body, ForgeError, ERROR_BODY_MAX_BYTES};
 pub use event::{DelegationTrail, Event, TriggerKind, WebhookDelivery};
 pub use forge_kind::ForgeKind;
 pub use port::{

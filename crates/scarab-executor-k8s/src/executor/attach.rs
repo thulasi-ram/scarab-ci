@@ -103,9 +103,10 @@ impl K8sExecutor {
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
-        Err(ExecError::Other(format!(
-            "timed out waiting for container {container} in {pod}"
-        )))
+        Err(ExecError::NotStartedInTime {
+            unit: format!("container {container} in {pod}"),
+            secs: timeout_secs,
+        })
     }
 
     pub(crate) fn debug_pod_name(step: &StepRun) -> String {

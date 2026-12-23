@@ -80,12 +80,20 @@ pub(super) async fn repair(
 /// What the forge says now of a recreated repository's Diagnosis.
 struct LiveCheck {
     /// The forge's answer for the name.
-    answer: Result<scarab_forge::RepoIdentityRead, ForgeError>,
+    answer: Result<scarab_forge::RepoIdentityRead, Unread>,
     /// The name the recorded repository has now, when it still exists.
     renamed_to: Option<RepoRef>,
     /// The recorded repository's lookup failed for another reason than
     /// "no such id" or "this adapter cannot look".
-    rename_unread: Option<ForgeError>,
+    rename_unread: Option<String>,
+}
+
+/// Why the name has no answer.
+enum Unread {
+    /// The forge has no repository of the name.
+    NoSuchRepository,
+    /// It was not read; the reason is for a person.
+    Because(String),
 }
 
 impl LiveCheck {
@@ -94,19 +102,16 @@ impl LiveCheck {
     fn refusal(&self, f: &RepositoryRecreated) -> Option<(&'static str, String)> {
         let label = format!("{}/{}", f.owner, f.name);
         match &self.answer {
-            Err(ForgeError::NotFound(_)) => {
+            Err(Unread::NoSuchRepository) => {
                 return Some((
                     "diagnosis_stale",
                     format!("the forge has no repository {label} any more; nothing was changed"),
                 ))
             }
-            Err(e) => {
+            Err(Unread::Because(why)) => {
                 return Some((
                     "forge_unread",
-                    format!(
-                        "it is not known which repository {label} is now: {}",
-                        logged_words(e)
-                    ),
+                    format!("it is not known which repository {label} is now: {why}"),
                 ))
             }
             Ok(a) if a.id == f.recorded_id => {
@@ -152,13 +157,12 @@ impl LiveCheck {
                 ),
             ));
         }
-        if let Some(e) = &self.rename_unread {
+        if let Some(why) = &self.rename_unread {
             return Some((
                 "forge_unread",
                 format!(
-                    "it is not known whether repository id {} still exists under another name: {}",
-                    f.recorded_id,
-                    logged_words(e)
+                    "it is not known whether repository id {} still exists under another name: {why}",
+                    f.recorded_id
                 ),
             ));
         }
@@ -175,9 +179,9 @@ async fn live_check(st: &AppState, f: &RepositoryRecreated) -> LiveCheck {
         None => None,
     };
     let Some(conn) = conn else {
-        let e = ForgeError::Api(format!("connection `{}` is gone", f.connection_id));
+        let why = format!("connection `{}` is gone", f.connection_id);
         return LiveCheck {
-            answer: Err(e),
+            answer: Err(Unread::Because(why)),
             renamed_to: None,
             rename_unread: None,
         };
@@ -187,7 +191,7 @@ async fn live_check(st: &AppState, f: &RepositoryRecreated) -> LiveCheck {
             Ok(forge) => forge,
             Err(_) => {
                 return LiveCheck {
-                    answer: Err(ForgeError::Api(format!(
+                    answer: Err(Unread::Because(format!(
                         "no forge adapter for connection `{}`",
                         conn.id
                     ))),
@@ -196,12 +200,15 @@ async fn live_check(st: &AppState, f: &RepositoryRecreated) -> LiveCheck {
                 }
             }
         };
-    let answer = forge.repository_identity(&repo).await;
+    let answer = forge.repository_identity(&repo).await.map_err(|e| match e {
+        ForgeError::NotFound(_) => Unread::NoSuchRepository,
+        e => Unread::Because(logged_words(&e)),
+    });
     let (renamed_to, rename_unread) = match forge.repository_named_by_id(&repo, f.recorded_id).await
     {
         Ok(now) if now != repo => (Some(now), None),
         Ok(_) | Err(ForgeError::NotFound(_)) | Err(ForgeError::Unsupported(_)) => (None, None),
-        Err(e) => (None, Some(e)),
+        Err(e) => (None, Some(logged_words(&e))),
     };
     LiveCheck {
         answer,
@@ -226,7 +233,7 @@ async fn settle_stale(
 ) {
     let repo = f.repo();
     let result = match &live.answer {
-        Err(ForgeError::NotFound(_)) => store
+        Err(Unread::NoSuchRepository) => store
             .observe(&Observation::RepositoryGone { repo }, at)
             .await
             .map(|_| ()),

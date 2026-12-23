@@ -36,15 +36,27 @@ pub(crate) fn shown_words(e: &ForgeError) -> String {
 
 const READ_REPOSITORY: &str = "read the repository";
 
-/// What a person is told of `e`, the failure of a call that was to `doing`.
+/// What a person is told of `e`, the failure of a call that was to `doing`:
+/// what the router or an adapter says in Scarab's words, a refusal's status
+/// with what to fix, else that the log has it. Never the forge's body.
 fn call_words(e: &ForgeError, doing: &str) -> String {
+    if let Some(why) = router::not_asked_reason(e) {
+        return format!("Scarab could not {doing}: {why}");
+    }
     match e {
-        ForgeError::Api(_) => {
-            format!("Scarab could not {doing}. An operator finds the error in the server's log")
-        }
-        ForgeError::Forbidden(_) => {
-            "the forge refused Scarab's access to the repository".to_string()
-        }
+        ForgeError::Api(_) => match e.refused_status() {
+            Some(status) => format!(
+                "Scarab could not {doing}: the forge answered {status}: {}",
+                match status {
+                    401 => "it refused the connection's credential",
+                    403 => "the connection's credential lacks a permission this needs",
+                    _ => "not found, or the connection's credential cannot see it",
+                }
+            ),
+            None => {
+                format!("Scarab could not {doing}. An operator finds the error in the server's log")
+            }
+        },
         ForgeError::RateLimited { .. } => "the forge rate-limited Scarab".to_string(),
         own => own.to_string(),
     }
@@ -80,20 +92,23 @@ pub(crate) fn registry_words(e: &RegistryError) -> String {
 mod tests {
     use super::*;
 
-    /// Kills: a forge that refuses Scarab shown as one that did not answer,
-    /// and the text of either shown to a reader.
+    /// Kills: a refused credential shown as an outage, the forge's body or
+    /// address shown to a reader, and Scarab's own reasons hidden.
     #[test]
-    fn a_refused_repository_does_not_read_as_an_outage() {
-        let refused = shown_words(&ForgeError::Forbidden("needs `members: read`".into()));
+    fn a_refusal_says_what_to_fix_and_never_shows_the_body() {
+        let api = |text: &str| shown_words(&ForgeError::Api(text.into()));
         assert_eq!(
-            refused,
-            "the forge refused Scarab's access to the repository"
+            api("401 Unauthorized: {\"message\":\"Bad credentials\"}"),
+            "Scarab could not read the repository: the forge answered 401: it refused the \
+             connection's credential"
         );
-        let failed = shown_words(&ForgeError::Api("http://forge.internal: reset".into()));
-        assert!(
-            failed.starts_with("Scarab could not read the repository."),
-            "{failed}"
+        assert_eq!(
+            api("http://forge.internal: reset"),
+            "Scarab could not read the repository. An operator finds the error in the server's log"
         );
-        assert!(!failed.contains("internal"), "{failed}");
+        let own = router::not_asked("connection `gh` names GitHub App 7, which is not registered");
+        assert!(shown_words(&own).contains("GitHub App 7, which is not registered"));
+        let scope = shown_words(&ForgeError::Forbidden("needs `members: read`".into()));
+        assert!(scope.contains("`members: read`"), "{scope}");
     }
 }

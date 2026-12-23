@@ -251,9 +251,6 @@ async fn read_body(resp: reqwest::Response) -> Result<Vec<u8>, ForgeError> {
         })
 }
 
-/// How many bytes of a failed answer's body the DEBUG log keeps.
-const LOGGED_BODY_BYTES: usize = 512;
-
 /// The error for a non-2xx answer: a fixed reason, never its body (flow
 /// audit B12), and the exact status only where it tells an admin what to fix
 /// in the token (401, 403, 404); any other status is named by its class
@@ -262,10 +259,9 @@ const LOGGED_BODY_BYTES: usize = 512;
 /// them read what any address the server can reach answers. The status and
 /// the start of the body go to the DEBUG log.
 pub(crate) fn refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
-    let shown = &body[..body.len().min(LOGGED_BODY_BYTES)];
     tracing::debug!(
         %status,
-        body = %String::from_utf8_lossy(shown),
+        body = %scarab_forge::error_body(body),
         "Forgejo refused a request"
     );
     ForgeError::Api(

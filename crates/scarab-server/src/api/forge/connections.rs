@@ -688,9 +688,12 @@ pub(crate) async fn connection_preflight(
                 ),
             )))
         }
-        // It could have worked and did not — a forge outage, a revoked key. Also
-        // unknown, but for a reason worth repeating verbatim.
-        Err(e) => return Ok(Json(preflight_unknown(&conn, required, e.to_string()))),
+        // It could have worked and did not: a forge outage, a revoked key. Also
+        // unknown; a refusal's status says what to fix.
+        Err(e) => {
+            let why = logged_call(&e, "read what the connection may do");
+            return Ok(Json(preflight_unknown(&conn, required, why)));
+        }
     };
 
     let missing: Vec<CapabilityRequirementDto> =

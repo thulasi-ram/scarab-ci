@@ -73,6 +73,10 @@ fn shell_failed(sr: &StepRun, failed: &str, e: &ExecError) -> String {
     tracing::warn!(run = %sr.run.0, step = %sr.step.0, error = %e, "a debug shell failed: {failed}");
     match e {
         ExecError::Refused(_) | ExecError::Held(_) => format!("{failed}: {e}"),
+        ExecError::NotStartedInTime { secs, .. } => format!(
+            "{failed}: its container did not start within {secs} seconds. The cluster may have \
+             no room for it, or its image may still be pulled; try again later"
+        ),
         _ => format!("{failed}. An operator finds the error in the server's log"),
     }
 }
@@ -258,7 +262,7 @@ pub const WS_PROTOCOL: &str = "scarab.v1";
 
 #[cfg(test)]
 mod debug_pod_tests {
-    use super::{debug_pod_plan, ApiError};
+    use super::{debug_pod_plan, shell_failed, ApiError, ExecError, StepRun};
     use scarab_engine::stores::*;
     use scarab_engine::{RunId, StepId, StepSpec, Timestamp};
     use scarab_testkit::InMemoryDb;
@@ -309,5 +313,33 @@ mod debug_pod_tests {
             Err(_) => panic!("expected a bad request"),
             Ok((_, image, _, _, _)) => panic!("expected a refusal, got image {image}"),
         }
+    }
+
+    /// Kills: the cluster's text shown to the person who asked for a shell,
+    /// and a slow start shown as an error only an operator can read.
+    #[test]
+    fn a_failed_shell_says_what_the_person_can_act_on() {
+        let sr = StepRun {
+            run: RunId("r".into()),
+            step: StepId("s".into()),
+            status: scarab_engine::StepStatus::Running,
+            attempts: Vec::new(),
+            needs: Vec::new(),
+            gate_kind: None,
+            key: None,
+        };
+        let slow = ExecError::NotStartedInTime {
+            unit: "container step in scarab-debug-s".into(),
+            secs: 90,
+        };
+        let slow = shell_failed(&sr, "debug pod failed", &slow);
+        assert!(slow.contains("did not start within 90 seconds"), "{slow}");
+        assert!(!slow.contains("scarab-debug-s"), "{slow}");
+        let raw = ExecError::Other("https://10.0.0.1: reset".into());
+        let raw = shell_failed(&sr, "attach failed", &raw);
+        assert!(
+            raw.contains("server's log") && !raw.contains("10.0.0.1"),
+            "{raw}"
+        );
     }
 }
