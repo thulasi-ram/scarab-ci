@@ -136,6 +136,7 @@ import { type PluginFrameDto, pluginFramesOf } from "../api/pluginFrames";
 import { type FrameDownState, frameKey, gatesOf, goneState, namesStep } from "../plugin-frame";
 import { type FilmstripTry } from "../attempts";
 import DebugShell from "../components/DebugShell";
+import { openShellSocket } from "../api/client";
 import RerunConfirm from "../components/RerunConfirm";
 import CancelRunConfirm from "../components/CancelRunConfirm";
 import BusyButton, { useAction, useBusy } from "../components/BusyButton";
@@ -241,7 +242,6 @@ export default function RunDetail() {
   // The workspace-snapshot pin, mirrored locally so the toggle re-renders from
   // what the pin endpoint returned.
   const [pinState, setPinState] = createSignal<RetentionInfo | null>(null);
-  const [shellOpen, setShellOpen] = createSignal(false);
   // The viewed version (1-based), or null = latest. Only a CLOSED version is a
   // read-only view; picking the latest clears back to live.
   const [viewTake, setViewTake] = createSignal<number | null>(null);
@@ -823,6 +823,24 @@ export default function RunDetail() {
   }
   onCleanup(() => {
     if (toastTimer) clearTimeout(toastTimer);
+  });
+
+  // The debug shell: first the passkey question and the connection, with the
+  // button busy, then the terminal. A refusal shows on the page.
+  const [shell, setShell] = createSignal<{ step: string; mode: "attach" | "debug-pod"; socket: WebSocket } | null>(null);
+  let left = false;
+  onCleanup(() => (left = true));
+  const shellAct = useAction(async () => {
+    const forRun = id();
+    const step = sel();
+    if (!step || shell()) return;
+    const mode = shellMode();
+    const opening = await openShellSocket(forRun, step, mode);
+    const here = !left && id() === forRun;
+    if (opening.kind === "refused" && here) showToast(opening.reason);
+    if (opening.kind !== "open") return;
+    if (here) setShell({ step, mode, socket: opening.socket });
+    else opening.socket.close();
   });
 
   // The confirm dialog: the first click on Rerun, Retry or Ask anyway opens
@@ -1557,7 +1575,8 @@ export default function RunDetail() {
                     frontierAttempt={sel() ? (scopedView()?.frontier[sel()!] ?? null) : null}
                     deadLettered={r().status === "dead_lettered"}
                     canDebug={canShell() && !olderTrySelected() && !unscheduled()}
-                    onDebugPod={() => setShellOpen(true)}
+                    onDebugPod={() => void shellAct.run()}
+                    debugPodBusy={shellAct.busy()}
                     focusSidecar={focusSidecar()}
                     gateStatus={
                       !timeTraveling() && selectedStep() ? gateStatus(selectedStep()!, gateApprovers(selectedStep()!)) : null
@@ -1665,9 +1684,11 @@ export default function RunDetail() {
                         >
                           <Icon icon="rotate-ccw" size={13} /> {rerunLabel(plan())}
                         </BusyButton>
-                        <button
+                        <BusyButton
                           class="btn btn-ghost btn-sm"
-                          onClick={() => setShellOpen(true)}
+                          onClick={() => void shellAct.run()}
+                          busy={shellAct.busy()}
+                          busyLabel={selectedRunning() ? "Opening debug shell…" : "Opening debug pod…"}
                           disabled={!canShell() || olderTrySelected() || unscheduled()}
                           title={
                             !canShell()
@@ -1682,7 +1703,7 @@ export default function RunDetail() {
                           }
                         >
                           <Icon icon="terminal" size={13} /> {selectedRunning() ? "Debug shell" : "Debug pod"}
-                        </button>
+                        </BusyButton>
                       </>
                     }
                   />
@@ -1823,8 +1844,8 @@ export default function RunDetail() {
                 />
               )}
             </Show>
-            <Show when={shellOpen() && sel()}>
-              <DebugShell runId={id()} step={sel()!} mode={shellMode()} onClose={() => setShellOpen(false)} />
+            <Show when={shell()} keyed>
+              {(s) => <DebugShell step={s.step} mode={s.mode} socket={s.socket} onClose={() => setShell(null)} />}
             </Show>
           </>
         )}

@@ -726,3 +726,43 @@ test("Cancel run from the keyboard: the confirm opens on Keep running", async ({
   await expect(page.getByText("cancelled", { exact: true })).toBeVisible();
   await expect(page.locator(".rh-actions").getByRole("button", { name: /New run/ })).toBeVisible();
 });
+
+// The debug Pod's order: the passkey question alone, then the terminal. The
+// browser's passkey prompt and the WebSocket are stood in for; the mock asks
+// for the confirmation (src/mock/shell.ts).
+test("Debug pod asks for the passkey first and shows the terminal only after it", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.credentials.get = async () =>
+      ({ toJSON: () => ({ id: "x" }) }) as unknown as Credential;
+    window.WebSocket = class {
+      static OPEN = 1;
+      readyState = 1;
+      onopen?: () => void;
+      constructor() {
+        setTimeout(() => this.onopen?.(), 50);
+      }
+      close() {}
+    } as unknown as typeof WebSocket;
+  });
+  await page.goto(`/acme/orders-api/runs/${POLICY_RUN_ID}`);
+  const button = page.getByRole("button", { name: /Debug pod|Opening debug pod/ });
+  const question = page.getByRole("dialog", { name: /Confirm|confirm/ });
+  const terminal = page.locator(".shell-overlay");
+
+  // Cancel opens nothing and reports no error.
+  await button.click();
+  await expect(question).toBeVisible();
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  await expect(terminal).toHaveCount(0);
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(button).not.toHaveAttribute("aria-busy");
+  await expect(terminal).toHaveCount(0);
+  await expect(page.locator(".rd-toast")).toHaveCount(0);
+
+  await button.click();
+  await expect(terminal).toHaveCount(0);
+  await question.getByRole("button", { name: "Confirm with passkey" }).click();
+  await expect(terminal).toContainText("debug pod · deploy");
+  await expect(question).toHaveCount(0);
+});

@@ -640,7 +640,7 @@ export function connectionList(name: string): Response {
 
 /** The server's `403 step_up_required` for `op`, as the step-up dialog reads
  *  it. */
-function stepUpRefusal(op: string, operation: string, mode: "action" | "window", target: string, changes: string[]) {
+export function stepUpRefusal(op: string, operation: string, mode: "action" | "window", target: string, changes: string[]) {
   return json(
     {
       code: "step_up_required",

@@ -98,3 +98,10 @@ describe("the four text styles", () => {
     expect(bad).toEqual([]);
   });
 });
+
+it("puts the step-up question above every other layer", () => {
+  const layers = SHEETS.flatMap(([, decls]) => decls).filter((d) => d.prop === "z-index");
+  const top = layers.filter((d) => d.selector === ".dlg-scrim.dlg-top");
+  expect(top).toHaveLength(1);
+  for (const d of layers) if (d !== top[0]) expect(Number(d.value), d.selector).toBeLessThan(Number(top[0]!.value));
+});

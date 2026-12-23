@@ -12,43 +12,78 @@ export function shellProtocols(csrf: string | undefined): string[] {
   return csrf ? ["scarab.v1", `scarab.csrf.${csrf}`] : ["scarab.v1"];
 }
 
+/** What asking for a debug shell came to. `cancelled`: the human closed the
+ * passkey question, so there is nothing to say. */
+export type ShellOpening =
+  | { kind: "open"; socket: WebSocket }
+  | { kind: "cancelled" }
+  | { kind: "refused"; reason: string };
+
 /**
  * Open the debug shell's WebSocket: `attach` (the live step Pod) or
- * `debug-pod` (a fresh Pod of a finished step). Returns the socket, or the
- * reason it cannot open.
+ * `debug-pod` (a fresh Pod of a finished step). Settles once the socket is
+ * open, so the caller shows a terminal only for a shell that is there; the
+ * caller attaches its handlers at once and closes the socket.
  *
  * Both are crown jewels that need a step-up window, and a refused WebSocket
  * handshake tells the page nothing. So a plain GET of the same URL goes
  * first, through the usual step-up retry: the server asks for the window
  * there, and the human confirms it. That GET carries no upgrade headers, so
- * the server never opens a shell for it.
+ * the server never opens a shell for it: past the checks it answers 400 (or
+ * 426), that this is no WebSocket request.
  */
 export async function openShellSocket(
   runId: string,
   step: string,
   mode: "attach" | "debug-pod",
-): Promise<WebSocket | string> {
+): Promise<ShellOpening> {
+  const refused = (reason: string): ShellOpening => ({ kind: "refused", reason });
   const path = `${stepPath(runId, step)}/${mode}`;
   const csrf = csrfToken();
   const init: RequestInit = { headers: csrf ? { "x-csrf-token": csrf } : {} };
+  let cancelled = false;
   let probe: Response;
   try {
-    probe = await withStepUp(await fetch(path, init), () => fetch(path, init), stepUpCeremony);
+    probe = await withStepUp(await fetch(path, init), () => fetch(path, init), async (refusal, note) => {
+      const answer = await stepUpCeremony(refusal, note);
+      cancelled = answer === false;
+      return answer;
+    });
   } catch (e) {
-    // The server could not be reached, or the step-up ceremony failed: say
-    // so in the terminal instead of leaving it on "connecting".
-    return `Could not open the shell: ${e instanceof Error ? e.message : "the request failed"}.`;
+    // The server could not be reached, or the step-up ceremony failed.
+    return refused(`Could not open the shell: ${e instanceof Error ? e.message : "the request failed"}.`);
   }
+  if (cancelled) return { kind: "cancelled" };
   if (probe.status === 401) {
     setUnauthenticated(true);
-    return "You are signed out.";
+    return refused("You are signed out.");
   }
-  if (probe.status === 403) {
+  if (!probe.ok && probe.status !== 400 && probe.status !== 426) {
     const text = await probe.text().catch(() => "");
-    return errorMessage(text, "You may not open a shell here: it needs Administer and a step-up.");
+    return refused(
+      errorMessage(
+        text,
+        probe.status === 403
+          ? "You may not open a shell here: it needs Administer and a step-up."
+          : `Could not open the shell: the server answered ${probe.status}.`,
+      ),
+    );
   }
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  return new WebSocket(`${proto}://${location.host}${path}`, shellProtocols(csrf));
+  const socket = new WebSocket(`${proto}://${location.host}${path}`, shellProtocols(csrf));
+  socket.binaryType = "arraybuffer";
+  const opened = await new Promise<boolean>((settle) => {
+    socket.onopen = () => settle(true);
+    // A refused handshake ends in a close, with no reason a page may read.
+    socket.onclose = () => settle(false);
+  });
+  return opened
+    ? { kind: "open", socket }
+    : refused(
+        mode === "attach"
+          ? "Could not open the shell: the server refused the connection. The step may have ended, or its Pod cannot be reached."
+          : "Could not open a debug Pod: the server refused the connection. Debug Pods may be off on this server, or the step comes from a yanked library version.",
+      );
 }
 
 // --- Live streams. Logs live-tail via SSE; the event log is a

@@ -126,6 +126,7 @@ import {
   secretMatrix,
   secretNames,
 } from "./secrets";
+import { shellRoute } from "./shell";
 
 // A mock Environment id of the server's shape (`en` + 24 of `a-z2-7`),
 // spelled from the name so a page load shows the same one each time.
@@ -141,6 +142,8 @@ function mockEnvironmentId(name: string): string {
 export function route(pathname: string, search: string, method: string, body = ""): Response | null {
   const p = pathname;
   if (p === "/v1/me") return json(me);
+  const shell = shellRoute(p, method);
+  if (shell) return shell;
   const identityAnswer = cloudIdentityRoute(p, search, method, body);
   if (identityAnswer) return identityAnswer;
   // A try's or a shared service's whole log as a file.

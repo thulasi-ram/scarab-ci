@@ -5024,6 +5024,9 @@ code.c { font: var(--t-mono); color: var(--copper); }
    form that fits the window is never cut off at the footer. */
 .dlg-scrim::before { content: ""; flex: 0 1000 calc(10vh - 16px); min-height: 0; }
 @starting-style { .dlg-scrim { opacity: 0; } }
+/* The step-up question: above every other layer, so that nothing hides it. No
+   other rule may use a z-index this high (styles.test.ts). */
+.dlg-scrim.dlg-top { z-index: 2000; }
 /* The three widths. Only Modal's `size` picks one. */
 .dlg-narrow { --dlg-w: 440px; }
 .dlg-standard { --dlg-w: 560px; }
