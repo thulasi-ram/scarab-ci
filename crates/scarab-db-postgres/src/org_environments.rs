@@ -5,13 +5,14 @@
 use async_trait::async_trait;
 use sqlx::Row;
 
+use scarab_org_settings::ItemKey;
 use scarab_project::{
     ApprovalGateRules, EnvironmentId, EnvironmentProjectEligibility, EnvironmentProtectionRules,
     MissingGateMode, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, ReplaceWaitingRuns,
     WritePrecondition,
 };
 
-use crate::chart_items::refuse_chart_environment;
+use crate::chart_items::{chart_owns, keep_chart_out};
 use crate::PostgresDb;
 
 /// A store error as an [`OrgEnvironmentError`]. A deadlock (`40P01`, two
@@ -27,6 +28,25 @@ pub(crate) fn org_environment_store_err(e: sqlx::Error) -> OrgEnvironmentError {
         }
         _ => OrgEnvironmentError::Store(e.to_string()),
     }
+}
+
+/// Begin a write of the Environment `name`: refused when the Helm chart owns
+/// it, and the chart cannot come to own it before `tx` ends.
+pub(crate) async fn refuse_chart_environment(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    name: &str,
+) -> Result<(), OrgEnvironmentError> {
+    keep_chart_out(tx)
+        .await
+        .map_err(org_environment_store_err)?;
+    let owned = chart_owns(tx, &ItemKey::environment(org, name))
+        .await
+        .map_err(org_environment_store_err)?;
+    if owned {
+        return Err(OrgEnvironmentError::OwnedByChart(name.to_string()));
+    }
+    Ok(())
 }
 
 /// Build an [`OrgEnvironment`] from its `org_environments` row (selected with

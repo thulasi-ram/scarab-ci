@@ -284,7 +284,7 @@ async fn delete_org_environment_holding(
     };
     // Under the claim, which the chart's apply takes too: no secret goes
     // from an Environment that then stays.
-    st.chart().refuse_environment(&org, &env).await?;
+    super::chart(&st).refuse_environment(&org, &env).await?;
     let governance = st.environment_governance.as_deref();
     let holdings = environment_holdings(&st, governance, &org, &env).await?;
 

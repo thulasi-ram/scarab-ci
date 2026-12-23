@@ -2,8 +2,6 @@
 //! installed libraries, org Environments, whether a gate may release, and
 //! the sentences a refusal is told in.
 
-/// The Environments and Policies the Helm chart owns.
-pub mod chart_items;
 /// Whether a gate may release by request now, and the reason a fail
 /// verdict gives.
 pub(crate) mod gate_release;

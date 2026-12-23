@@ -15,7 +15,7 @@ use scarab_engine::DbError;
 use scarab_identity::security_event_kind as kind;
 use scarab_identity::{
     group_name, names_a_group, Action, ApproverKind, GroupUse, MemberGroup, MemberGroupError,
-    MemberGroupId, MemberGroupKind, MemberGroupStore, SecurityEvent,
+    MemberGroupId, MemberGroupKind, MemberGroupStore, NamedApproverEntry, SecurityEvent,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -214,17 +214,45 @@ async fn answer(st: &GovernState, org: &str, id: &str) -> Result<Json<MemberGrou
     shown.pop().map(Json).ok_or(ApiError::NotFound)
 }
 
+/// What a group gets by taking `name`, as the sentences an admin confirms:
+/// one per Environment where the Helm chart names an approver that waits for
+/// a group of that name.
+async fn approves_by_name(
+    st: &GovernState,
+    org: &str,
+    kind: ApproverKind,
+    name: &str,
+) -> Result<Vec<String>, ApiError> {
+    let named = NamedApproverEntry {
+        kind,
+        name: name.to_string(),
+    };
+    let waiting = match &st.chart_items {
+        Some(store) => store.waiting_for(org, &named).await?,
+        None => Vec::new(),
+    };
+    Ok(waiting
+        .into_iter()
+        .map(|environment| {
+            format!(
+                "the people in `{name}` can approve for environment `{environment}`: the Helm \
+                 chart names a group of that name as an approver"
+            )
+        })
+        .collect())
+}
+
 /// Ask for a passkey when a group that takes `name` becomes an approver the
 /// Helm chart names, and answer whether one was asked for. The store refuses
 /// the write when the chart came to name it since.
-pub(crate) async fn confirm_approver_name(
+pub(super) async fn confirm_approver_name(
     st: &GovernState,
     guard: &GuardCtx,
     org: &str,
     kind: ApproverKind,
     name: &str,
 ) -> Result<bool, ApiError> {
-    let approves = st.chart().approves_by_name(org, kind, name).await?;
+    let approves = approves_by_name(st, org, kind, name).await?;
     if approves.is_empty() {
         guard.exempt("no approver of the Helm chart waits for a group of that name");
         return Ok(false);

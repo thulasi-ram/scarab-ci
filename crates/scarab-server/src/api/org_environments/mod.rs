@@ -21,6 +21,9 @@
 //! Project's admins write too: it can only tighten their own deploys.
 
 pub(crate) mod chart_approvers;
+/// What the Helm chart owns, for the Environment and Policy pages and the
+/// refusal of their writes.
+pub(crate) mod chart_items;
 pub(crate) mod delete;
 pub(crate) mod duplicate;
 pub(crate) mod governance;
@@ -45,9 +48,10 @@ use axum::http::HeaderMap;
 use axum::Json;
 use scarab_identity::Action;
 use scarab_project::{
-    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentNameClaim,
-    EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-    ImageGrant, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment, WritePrecondition,
+    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentId,
+    EnvironmentNameClaim, EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant,
+    EnvironmentProtectionRules, ImageGrant, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment,
+    WritePrecondition,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -57,10 +61,9 @@ use crate::auth::{authorize_caller, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::base::people::{ApproverDto, ShowsPeople};
-use crate::govern::chart_items::{ManagedByChartDto, OrgChartItems};
-use crate::govern::org_environments::new_environment_id;
 use crate::govern::state::GovernState;
 
+use crate::api::org_environments::chart_items::{ChartItems, ManagedByChartDto, OrgChartItems};
 use crate::api::org_environments::duplicate::refuse_leftover_secrets;
 
 /// Whether `answer` shows `caller` who is in the groups it names: whoever may
@@ -499,10 +502,10 @@ pub(crate) async fn list_org_environments(
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let environments = store.list_org_environments(&org).await?;
-    let chart = st.chart().of_org(&org).await?;
+    let items = chart(&st).of_org(&org).await?;
     let mut dtos: Vec<OrgEnvironmentDto> = Vec::with_capacity(environments.len());
     for e in &environments {
-        dtos.push(environment_dto(&st, &chart, e).await?);
+        dtos.push(environment_dto(&st, &items, e).await?);
     }
     Ok(Json(st.approvers().shown(&org, dtos, true).await))
 }
@@ -540,16 +543,27 @@ pub(crate) async fn get_org_environment(
     Ok((etag_header(&environment), Json(dto)))
 }
 
+/// What the Helm chart owns.
+fn chart(st: &GovernState) -> ChartItems<'_> {
+    ChartItems::new(&st.chart_items, &st.identities)
+}
+
+/// A new Environment's id, from the OS RNG.
+pub(crate) fn new_environment_id() -> EnvironmentId {
+    let mut bytes = [0u8; scarab_project::ENVIRONMENT_ID_RANDOM_CHARS];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    EnvironmentId::from_random_bytes(bytes)
+}
+
 /// `e` with what the chart's records say of it, its people not named yet.
 async fn environment_dto(
     st: &GovernState,
-    chart: &OrgChartItems,
+    items: &OrgChartItems,
     e: &OrgEnvironment,
 ) -> Result<OrgEnvironmentDto, ApiError> {
     let mut dto: OrgEnvironmentDto = e.into();
-    dto.managed_by_chart = st
-        .chart()
-        .environment(chart, &e.org, &e.name, &e.protection.approvers)
+    dto.managed_by_chart = chart(st)
+        .environment(items, &e.org, &e.name, &e.protection.approvers)
         .await?;
     Ok(dto)
 }
@@ -559,8 +573,8 @@ async fn shown_environment(
     st: &GovernState,
     e: &OrgEnvironment,
 ) -> Result<OrgEnvironmentDto, ApiError> {
-    let chart = st.chart().of_org(&e.org).await?;
-    let dto = environment_dto(st, &chart, e).await?;
+    let items = chart(st).of_org(&e.org).await?;
+    let dto = environment_dto(st, &items, e).await?;
     Ok(st.approvers().shown(&e.org, dto, true).await)
 }
 
@@ -671,8 +685,7 @@ pub(crate) async fn put_org_environment(
         updated_by: principal.subject,
     };
     environment.validate()?;
-    let chart = st.chart();
-    chart
+    chart(&st)
         .refuse_environment(&environment.org, &environment.name)
         .await?;
     // A reserved name may not be created; an Environment that already has

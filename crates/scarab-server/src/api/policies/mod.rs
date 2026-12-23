@@ -102,11 +102,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::api::org_environments::chart_items::{ChartItems, ManagedByChartDto, OrgChartItems};
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::base::run_facts::run_scope;
-use crate::govern::chart_items::{ManagedByChartDto, OrgChartItems};
 use crate::state::AppState;
 use crate::step_up::GuardCtx;
 
@@ -479,9 +479,9 @@ impl At {
     }
 
     /// [`shown`](Self::shown), with what the Helm chart's records say of it.
-    fn shown_with(&self, p: StoredPolicy, chart: &OrgChartItems) -> PolicyDto {
+    fn shown_with(&self, p: StoredPolicy, items: &OrgChartItems) -> PolicyDto {
         let managed = (!p.deleted)
-            .then(|| chart.policy(&p.scope, &p.name))
+            .then(|| items.policy(&p.scope, &p.name))
             .flatten();
         PolicyDto {
             managed_by_chart: managed,
@@ -731,11 +731,11 @@ async fn list_at(
 ) -> Result<Json<Vec<PolicyDto>>, ApiError> {
     authorize_scoped(st, headers, Action::Read, Some(&at.rbac())).await?;
     let list = store(st)?.list(&at.scope).await.map_err(store_api_error)?;
-    let chart = st.chart().of_org(at.scope.org()).await?;
+    let items = chart(st).of_org(at.scope.org()).await?;
     Ok(Json(
         list.into_iter()
             .filter(|p| at.holds(p))
-            .map(|p| at.shown_with(p, &chart))
+            .map(|p| at.shown_with(p, &items))
             .collect(),
     ))
 }
@@ -757,7 +757,7 @@ async fn create_at(
         // does not have.
         guard.name_target(&policy.name);
     }
-    st.chart().refuse_policy(&at.scope, &policy.name).await?;
+    chart(st).refuse_policy(&at.scope, &policy.name).await?;
     // A soft cap: two creates racing at the limit can both pass.
     let live = store.list(&at.scope).await.map_err(store_api_error)?.len();
     if live >= MAX_POLICIES_PER_SCOPE {
@@ -793,8 +793,13 @@ async fn get_at(
 ) -> Result<Json<PolicyDto>, ApiError> {
     authorize_scoped(st, headers, Action::Read, Some(&at.rbac())).await?;
     let stored = stored_at(store(st)?, &at, id).await?;
-    let chart = st.chart().of_org(at.scope.org()).await?;
-    Ok(Json(at.shown_with(stored, &chart)))
+    let items = chart(st).of_org(at.scope.org()).await?;
+    Ok(Json(at.shown_with(stored, &items)))
+}
+
+/// What the Helm chart owns.
+fn chart(st: &AppState) -> ChartItems<'_> {
+    ChartItems::new(&st.chart_items, &st.identities)
 }
 
 async fn versions_at(
@@ -834,9 +839,7 @@ async fn update_at(
     let store = store(st)?;
     let reason = reason_of(body.reason)?;
     let stored = live_at_version(store, &at, id, body.expected_version).await?;
-    st.chart()
-        .refuse_policy(&stored.scope, &stored.name)
-        .await?;
+    chart(st).refuse_policy(&stored.scope, &stored.name).await?;
     // The catalog names the Policy by its id; the step-up and
     // `op.completed` name it by its name too (`acme/<id>/no-forks`).
     guard.name_target(&stored.name);
@@ -878,9 +881,7 @@ async fn delete_at(
     let store = store(st)?;
     let reason = reason_of(q.reason)?;
     let stored = live_at_version(store, &at, id, q.expected_version).await?;
-    st.chart()
-        .refuse_policy(&stored.scope, &stored.name)
-        .await?;
+    chart(st).refuse_policy(&stored.scope, &stored.name).await?;
     guard.name_target(&stored.name);
     // ADR-0075 §10: deleting an enforced Policy loosens; an audit-mode one
     // enforces nothing.

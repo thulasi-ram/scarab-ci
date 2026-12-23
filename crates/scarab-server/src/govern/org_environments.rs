@@ -3,7 +3,7 @@
 //! The admin and read API is `api::org_environments`.
 
 use scarab_engine::DbError;
-use scarab_project::{EnvironmentId, EnvironmentProtectionRules, OrgEnvironmentError};
+use scarab_project::{EnvironmentProtectionRules, OrgEnvironmentError};
 
 use crate::base::approvers::Approvers;
 use crate::base::error::ApiError;
@@ -23,13 +23,6 @@ impl From<OrgEnvironmentError> for ApiError {
             OrgEnvironmentError::Store(m) => ApiError::Db(DbError::Other(m)),
         }
     }
-}
-
-/// A new Environment's id, from the OS RNG.
-pub(crate) fn new_environment_id() -> EnvironmentId {
-    let mut bytes = [0u8; scarab_project::ENVIRONMENT_ID_RANDOM_CHARS];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
-    EnvironmentId::from_random_bytes(bytes)
 }
 
 /// The rules a request writes, checked: no empty entry (an empty

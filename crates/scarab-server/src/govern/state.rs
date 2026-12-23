@@ -18,7 +18,6 @@ use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::base::approvers::forge_teams::ForgeTeams;
 use crate::base::approvers::Approvers;
 use crate::base::library_fetch::AnonymousFetcher;
-use crate::govern::chart_items::ChartItems;
 use crate::govern::libraries::LibrarySources;
 
 /// The governance slice of the server's state.
@@ -58,14 +57,6 @@ impl GovernState {
             groups: self.member_groups.as_deref(),
             log: self.security_events.as_deref(),
             teams: self.forge_teams.as_deref(),
-        }
-    }
-
-    /// What the Helm chart owns.
-    pub(crate) fn chart(&self) -> ChartItems<'_> {
-        ChartItems {
-            store: self.chart_items.as_deref(),
-            identities: self.identities.as_deref(),
         }
     }
 

@@ -121,7 +121,7 @@ pub(crate) async fn put_environment_eligibility(
 ) -> Result<(HeaderMap, Json<EnvironmentEligibilityDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
-    st.chart().refuse_environment(&org, &env).await?;
+    super::chart(&st).refuse_environment(&org, &env).await?;
     let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
     let eligibility = match (body.all_projects, body.projects.is_empty()) {
@@ -541,7 +541,7 @@ pub(crate) async fn put_environment_protection(
 ) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
-    st.chart().refuse_environment(&org, &env).await?;
+    super::chart(&st).refuse_environment(&org, &env).await?;
     let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
     let current = stored_environment(store, &org, &env).await?;
@@ -936,7 +936,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
 ) -> Result<(HeaderMap, Json<EnvironmentProjectPrivilegeGrantDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
-    st.chart().refuse_environment(&org, &env).await?;
+    super::chart(&st).refuse_environment(&org, &env).await?;
     let project = stored_project_name(&st, &org, &project)
         .await?
         .ok_or_else(|| no_such_project(&org, &project))?;
@@ -1028,7 +1028,7 @@ pub(crate) async fn delete_environment_project_privilege_grant(
 ) -> Result<StatusCode, ApiError> {
     let scope = rbac_scope(&org, None);
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
-    st.chart().refuse_environment(&org, &env).await?;
+    super::chart(&st).refuse_environment(&org, &env).await?;
     if governance_store(&st)?
         .delete_environment_project_privilege_grant(&org, &env, &project)
         .await?

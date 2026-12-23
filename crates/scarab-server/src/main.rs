@@ -643,9 +643,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         provisioned.bound
     };
 
-    // The Environments and Policies the Helm chart owns (ADR-0101): all
-    // written before the server serves anything, or it does not start.
-    scarab_server::govern::chart_items::apply_at_start(
+    scarab_server::serve::boot::apply_org_settings(
         &pg,
         &config.org_settings,
         &config.chart_version,

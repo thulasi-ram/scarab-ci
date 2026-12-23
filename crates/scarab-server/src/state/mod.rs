@@ -588,14 +588,6 @@ impl AppState {
         self
     }
 
-    /// What the Helm chart owns.
-    pub(crate) fn chart(&self) -> crate::govern::chart_items::ChartItems<'_> {
-        crate::govern::chart_items::ChartItems {
-            store: self.chart_items.as_deref(),
-            identities: self.identities.as_deref(),
-        }
-    }
-
     /// Let approvers name forge teams, read by `teams`
     /// ([`AppState::forge_teams`]).
     pub fn with_forge_teams(

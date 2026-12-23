@@ -67,6 +67,27 @@ pub struct ItemKey {
     pub name: String,
 }
 
+impl ItemKey {
+    pub fn environment(org: &str, name: &str) -> Self {
+        Self {
+            org: org.to_string(),
+            kind: ItemKind::Environment,
+            project: None,
+            name: name.to_string(),
+        }
+    }
+
+    /// The Policy `name` of `org`, or of its `project` in any letter case.
+    pub fn policy(org: &str, project: Option<&str>, name: &str) -> Self {
+        Self {
+            org: org.to_string(),
+            kind: ItemKind::Policy,
+            project: project.map(project_name_key),
+            name: name.to_string(),
+        }
+    }
+}
+
 impl std::fmt::Display for ItemKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let what = match self.kind {
@@ -319,23 +340,13 @@ impl OrgSettings {
 
 impl EnvironmentEntry {
     pub fn key(&self) -> ItemKey {
-        ItemKey {
-            org: self.environment.org.clone(),
-            kind: ItemKind::Environment,
-            project: None,
-            name: self.environment.name.clone(),
-        }
+        ItemKey::environment(&self.environment.org, &self.environment.name)
     }
 }
 
 impl PolicyEntry {
     pub fn key(&self) -> ItemKey {
-        ItemKey {
-            org: self.org.clone(),
-            kind: ItemKind::Policy,
-            project: self.project.as_deref().map(project_name_key),
-            name: self.policy.name.clone(),
-        }
+        ItemKey::policy(&self.org, self.project.as_deref(), &self.policy.name)
     }
 }
 

@@ -26,7 +26,7 @@ async fn chart(w: &World, approvers: &str) {
     ))
     .unwrap();
     let now = w.h.now().await;
-    scarab_server::govern::chart_items::apply_at_start(&w.pg, &settings, "0.28.0", None, now)
+    scarab_server::serve::boot::apply_org_settings(&w.pg, &settings, "0.28.0", None, now)
         .await
         .unwrap();
 }

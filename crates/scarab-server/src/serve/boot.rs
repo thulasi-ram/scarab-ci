@@ -1,16 +1,18 @@
 //! The boot steps the server binary runs once its configuration is
-//! resolved: the background loops it starts, the CredentialBroker's own
+//! resolved: the org settings the Helm chart owns, the background loops it starts, the CredentialBroker's own
 //! listener, the sign-in wiring of the [`AppState`], and the shutdown
 //! signal every listener drains on.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use scarab_db_postgres::PostgresDb;
+use scarab_db_postgres::{ChartApplied, ChartApply, ChartApplyError, PostgresDb};
 use scarab_engine::{Clock, Db};
 use scarab_executor_k8s::K8sExecutor;
+use scarab_org_settings::{Comparison, OrgSettings};
 use scarab_storage::ObjectStore;
 
+use crate::api::org_environments::new_environment_id;
 use crate::config::{Config, ExecutorKind, StepUpMode};
 use crate::forge::router::RegistryForge;
 use crate::AppState;
@@ -337,6 +339,82 @@ pub async fn wire_login(
         }
     }
     Ok(state)
+}
+
+/// Write the Environments and Policies the Helm chart owns (ADR-0101), all or
+/// none, before the server serves anything, and log what an operator has to know. An error is why
+/// the server does not start.
+pub async fn apply_org_settings(
+    pg: &PostgresDb,
+    settings: &OrgSettings,
+    chart_version: &str,
+    pod: Option<&str>,
+    now_ms: i64,
+) -> Result<(), String> {
+    let apply = ChartApply {
+        now_ms,
+        chart_version,
+        pod,
+        new_environment_id: &new_environment_id,
+    };
+    match pg.apply_chart_items(settings, &apply).await {
+        Ok(ChartApplied::Written(did)) => {
+            log_applied(&did);
+            Ok(())
+        }
+        Ok(ChartApplied::AnotherPodIsLater) => {
+            tracing::warn!(
+                "startup: this Pod applied its org settings before, and another Pod has applied \
+                 its own since; the settings of the other Pod stay"
+            );
+            Ok(())
+        }
+        Err(ChartApplyError::Refused(did)) => {
+            let refused: Vec<String> = did.refused.iter().map(|r| format!("- {r}")).collect();
+            Err(format!(
+                "the Helm chart's org settings were not applied, none of them:\n{}",
+                refused.join("\n")
+            ))
+        }
+        Err(e @ ChartApplyError::Store(_)) => Err(e.to_string()),
+    }
+}
+
+/// What an apply did, and what an operator has to do after it.
+fn log_applied(did: &Comparison) {
+    for (what, changes) in [
+        ("created", &did.created),
+        ("taken over from the UI", &did.taken_over),
+        ("changed", &did.changed),
+    ] {
+        for c in changes {
+            tracing::info!(item = %c.key, "startup: org settings from the Helm chart: {what}");
+        }
+    }
+    for edit in &did.edited_outside {
+        tracing::warn!("startup: {edit}");
+    }
+    for (key, _) in &did.released {
+        tracing::warn!(
+            item = %key,
+            "startup: the Helm chart no longer has this item. It keeps its settings and can be \
+             edited in the UI"
+        );
+    }
+    for w in &did.waiting {
+        tracing::warn!(
+            org = %w.org,
+            environment = %w.environment,
+            approver = %w.approver.name,
+            kind = w.approver.kind.as_str(),
+            "startup: this approver was not found, so nobody can approve through it. A group is \
+             found when an admin creates it; a person is confirmed on the Environment's page \
+             after they sign in"
+        );
+    }
+    for line in &did.missing {
+        tracing::warn!("startup: {line}");
+    }
 }
 
 /// The CredentialBroker's own listener (ADR-0072 §11), bound to

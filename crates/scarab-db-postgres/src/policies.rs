@@ -27,7 +27,7 @@ use scarab_policy::store::{
     RunCreationRow, StoredPolicy,
 };
 
-use scarab_org_settings::{ItemKey, ItemKind};
+use scarab_org_settings::ItemKey;
 
 use crate::chart_items::{chart_owns, keep_chart_out};
 use crate::PostgresDb;
@@ -312,13 +312,9 @@ async fn chart_owns_policy(
     scope: &PolicyScope,
     name: &str,
 ) -> Result<bool, PolicyStoreError> {
-    let key = ItemKey {
-        org: scope.org().to_string(),
-        kind: ItemKind::Policy,
-        project: scope.project().map(scarab_forge::project_name_key),
-        name: name.to_string(),
-    };
-    chart_owns(tx, &key).await.map_err(store_err)
+    chart_owns(tx, &ItemKey::policy(scope.org(), scope.project(), name))
+        .await
+        .map_err(store_err)
 }
 
 /// What a version row stores of the Policy: its body as JSON, the body's

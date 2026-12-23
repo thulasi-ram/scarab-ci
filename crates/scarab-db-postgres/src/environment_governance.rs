@@ -18,10 +18,10 @@ use scarab_project::{
     NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
-use crate::chart_items::refuse_chart_environment;
 use crate::org_environments::{
     baseline_rules_from_row, eligible_project_patterns_of, org_environment_from_row,
-    org_environment_store_err, protection_rules_from_row, ORG_ENVIRONMENT_COLUMNS,
+    org_environment_store_err, protection_rules_from_row, refuse_chart_environment,
+    ORG_ENVIRONMENT_COLUMNS,
 };
 use crate::{project_key_sql, PostgresDb};
 
