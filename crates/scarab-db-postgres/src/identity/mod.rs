@@ -12,7 +12,7 @@ mod leak_checks;
 /// `MemberGroupStore` (ADR-0098): the groups an org's admins manage.
 mod member_groups;
 /// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
-mod oauth;
+pub(crate) mod oauth;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
 /// `StepUpStore` and the append-only `OrgSecurityEventLog`.
 pub(crate) mod step_up;

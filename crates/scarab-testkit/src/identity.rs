@@ -1534,6 +1534,15 @@ impl scarab_identity::OAuthStore for InMemoryOAuth {
         Ok(self.state.lock().unwrap().grants.get(id).cloned())
     }
 
+    async fn oauth_grant_of_token(
+        &self,
+        token_id: &str,
+    ) -> Result<Option<scarab_identity::OAuthGrant>, IdentityError> {
+        let st = self.state.lock().unwrap();
+        let grant = st.token_grants.get(token_id);
+        Ok(grant.and_then(|id| st.grants.get(id)).cloned())
+    }
+
     async fn oauth_grants_of(
         &self,
         principal: &str,
@@ -1621,26 +1630,6 @@ impl scarab_identity::OAuthStore for InMemoryOAuth {
             self.revoke_grant_tokens(&st, &[id.to_string()], now_ms);
         }
         Ok(revoked)
-    }
-
-    async fn revoke_installation_oauth_grants(
-        &self,
-        installation_id: &str,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<Vec<scarab_identity::OAuthGrant>, IdentityError> {
-        let mut st = self.state.lock().unwrap();
-        let mut out = Vec::new();
-        for g in st.grants.values_mut() {
-            if g.installation_id == installation_id && g.revoked_at.is_none() {
-                g.revoked_at = Some(now_ms);
-                g.revoked_reason = Some(reason.to_string());
-                out.push(g.clone());
-            }
-        }
-        let ids: Vec<String> = out.iter().map(|g| g.id.clone()).collect();
-        self.revoke_grant_tokens(&st, &ids, now_ms);
-        Ok(out)
     }
 }
 

@@ -337,7 +337,8 @@ pub trait PluginStore: Send + Sync {
     ) -> Result<bool, PluginStoreError>;
 
     /// Uninstall: remove the installation, its PluginConnections and its
-    /// link bindings, and retire its name in the Org for good — atomically.
+    /// link bindings, revoke every OAuth grant for its endpoints with their
+    /// access tokens, and retire its name in the Org for good — atomically.
     /// Works on one this server cannot read too.
     /// Returns what it removed; `None` if there was no such installation.
     async fn uninstall(

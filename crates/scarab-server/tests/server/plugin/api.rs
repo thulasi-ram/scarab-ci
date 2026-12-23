@@ -12,7 +12,7 @@
 //! Real Postgres for every store (plugins, tokens, bindings, handles, the
 //! journal, runs). The fakes are the TokenReview verifier and the manifest
 //! source (true externals) and the clock. The caller's `oauth` tokens are
-//! written through the token store, as nothing mints one yet; a few handles
+//! written through the OAuth store, each with its grant; a few handles
 //! are written through the handle store directly, so the middleware is
 //! tested without trusting the mint. Each test gets its own database and
 //! skips when `SCARAB_TEST_DATABASE_URL` is unset (CI sets it).
@@ -158,6 +158,8 @@ fn state(
         .with_library_fetcher(fetcher.clone())
         // The host every `oauth` token's audience below names.
         .with_public_url("https://scarab.example")
+        // Where the grant of each token is read.
+        .with_oauth_server(pg.clone(), b"0123456789abcdef0123456789abcdef".to_vec())
 }
 
 struct World {
@@ -368,8 +370,7 @@ fn oauth_token(
 }
 
 async fn put_token(pg: &PostgresDb, token: &PrincipalToken) {
-    let hash = token.stored_hash(&format!("plaintext-{}", token.id));
-    ApiTokenStore::put(pg, token, &hash).await.unwrap();
+    super::put_granted_token(pg, token, &format!("plaintext-{}", token.id)).await;
 }
 
 /// Mint a handle through the server's own mint, for the endpoint
@@ -585,8 +586,8 @@ async fn a_delegated_call_acts_as_its_caller_and_is_journaled() {
 /// journal row: no installation token, a token that maps to nothing, no
 /// handle, a value without the prefix, an unknown handle, another
 /// installation's handle, a handle row of another org, an issued token, an
-/// `oauth` token for another installation's endpoint or with a query, one of
-/// another org, a revoked one, a stale heartbeat. A gate approve is not
+/// `oauth` token for another installation's endpoint or with a query, one
+/// granted for another installation, one of another org, a revoked one, a stale heartbeat. A gate approve is not
 /// served at all.
 #[tokio::test]
 async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_handler() {
@@ -620,9 +621,24 @@ async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_
     issued.kind = PrincipalTokenKind::Issued;
     issued.audience = None;
     issued.oauth_client = None;
-    for token in [&good, &for_mcp2, &with_query, &other_org, &revoked, &issued] {
+    // Its URL names mcp, and the person agreed to another installation.
+    let granted_elsewhere = oauth_token("t-elsewhere", acme(), &audience(&w.mcp, "mcp"), None);
+    for token in [
+        &good,
+        &for_mcp2,
+        &with_query,
+        &other_org,
+        &revoked,
+        &issued,
+        &granted_elsewhere,
+    ] {
         put_token(&w.pg, token).await;
     }
+    sqlx::query("UPDATE oauth_grants SET installation_id = $1 WHERE id = 'grant-t-elsewhere'")
+        .bind(&mcp2.id)
+        .execute(&w.tdb.pool)
+        .await
+        .unwrap();
     ApiTokenStore::revoke(&*w.pg, "t-revoked", CLOCK_START_MS)
         .await
         .unwrap();
@@ -712,6 +728,12 @@ async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_
             "t-mcp2",
         ),
         ("an audience with a query", "h-query", "acme", "t-query"),
+        (
+            "a token granted for another installation",
+            "h-elsewhere",
+            "acme",
+            "t-elsewhere",
+        ),
         ("a token of another org", "h-globex", "acme", "t-globex"),
         ("a revoked token", "h-revoked", "acme", "t-revoked"),
         ("an unknown token", "h-unknown", "acme", "t-nope"),

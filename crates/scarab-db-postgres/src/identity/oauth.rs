@@ -26,7 +26,7 @@ async fn revoke_grant_tokens(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     grant_ids: &[String],
     now_ms: i64,
-) -> Result<(), IdentityError> {
+) -> Result<(), sqlx::Error> {
     if grant_ids.is_empty() {
         return Ok(());
     }
@@ -37,9 +37,27 @@ async fn revoke_grant_tokens(
     .bind(grant_ids)
     .bind(now_ms)
     .execute(&mut **tx)
-    .await
-    .map_err(identity_err)?;
+    .await?;
     Ok(())
+}
+
+/// Revoke, inside `tx`, every live grant of the uninstalled `installation_id`
+/// and their access tokens.
+pub(crate) async fn revoke_installation_grants(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    installation_id: &str,
+    now_ms: i64,
+) -> Result<(), sqlx::Error> {
+    let revoked: Vec<String> = sqlx::query_scalar(
+        "UPDATE oauth_grants SET revoked_at = $2, revoked_reason = 'plugin uninstalled'
+          WHERE installation_id = $1 AND revoked_at IS NULL
+          RETURNING id",
+    )
+    .bind(installation_id)
+    .bind(now_ms)
+    .fetch_all(&mut **tx)
+    .await?;
+    revoke_grant_tokens(tx, &revoked, now_ms).await
 }
 
 /// A role this binary does not know fails closed: the row reads as an error,
@@ -185,7 +203,9 @@ impl OAuthStore for PostgresDb {
         .fetch_all(&mut *tx)
         .await
         .map_err(identity_err)?;
-        revoke_grant_tokens(&mut tx, &revoked, now_ms).await?;
+        revoke_grant_tokens(&mut tx, &revoked, now_ms)
+            .await
+            .map_err(identity_err)?;
         tx.commit().await.map_err(identity_err)?;
         Ok(true)
     }
@@ -240,7 +260,9 @@ impl OAuthStore for PostgresDb {
             .fetch_all(&mut *tx)
             .await
             .map_err(identity_err)?;
-            revoke_grant_tokens(&mut tx, &revoked, now_ms).await?;
+            revoke_grant_tokens(&mut tx, &revoked, now_ms)
+                .await
+                .map_err(identity_err)?;
         }
         tx.commit().await.map_err(identity_err)?;
         Ok(LoopbackRedirectsSet {
@@ -445,6 +467,21 @@ impl OAuthStore for PostgresDb {
         row.as_ref().map(grant_from_row).transpose()
     }
 
+    async fn oauth_grant_of_token(
+        &self,
+        token_id: &str,
+    ) -> Result<Option<OAuthGrant>, IdentityError> {
+        let row = sqlx::query(&format!(
+            "SELECT {GRANT_COLUMNS} FROM oauth_grants
+              WHERE id = (SELECT oauth_grant_id FROM api_tokens WHERE id = $1)"
+        ))
+        .bind(token_id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(identity_err)?;
+        row.as_ref().map(grant_from_row).transpose()
+    }
+
     async fn oauth_grants_of(&self, principal: &str) -> Result<Vec<OAuthGrant>, IdentityError> {
         let rows = sqlx::query(&format!(
             "SELECT {GRANT_COLUMNS} FROM oauth_grants WHERE principal_subject = $1
@@ -527,34 +564,11 @@ impl OAuthStore for PostgresDb {
         .map_err(identity_err)?;
         let grant = row.as_ref().map(grant_from_row).transpose()?;
         if grant.is_some() {
-            revoke_grant_tokens(&mut tx, &[id.to_string()], now_ms).await?;
+            revoke_grant_tokens(&mut tx, &[id.to_string()], now_ms)
+                .await
+                .map_err(identity_err)?;
         }
         tx.commit().await.map_err(identity_err)?;
         Ok(grant)
-    }
-
-    async fn revoke_installation_oauth_grants(
-        &self,
-        installation_id: &str,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<Vec<OAuthGrant>, IdentityError> {
-        let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        let rows = sqlx::query(&format!(
-            "UPDATE oauth_grants SET revoked_at = $2, revoked_reason = $3
-              WHERE installation_id = $1 AND revoked_at IS NULL
-              RETURNING {GRANT_COLUMNS}"
-        ))
-        .bind(installation_id)
-        .bind(now_ms)
-        .bind(reason)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(identity_err)?;
-        let grants: Vec<OAuthGrant> = rows.iter().map(grant_from_row).collect::<Result<_, _>>()?;
-        let ids: Vec<String> = grants.iter().map(|g| g.id.clone()).collect();
-        revoke_grant_tokens(&mut tx, &ids, now_ms).await?;
-        tx.commit().await.map_err(identity_err)?;
-        Ok(grants)
     }
 }

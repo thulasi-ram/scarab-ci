@@ -391,7 +391,7 @@ contract_test!(
     a_revocation_happens_once_and_takes_every_token_of_the_grant
 );
 
-async fn removing_a_host_or_an_installation_revokes_only_its_grants(
+async fn removing_a_host_revokes_only_its_grants(
     oauth: &dyn OAuthStore,
     tokens: &dyn ApiTokenStore,
 ) {
@@ -456,22 +456,15 @@ async fn removing_a_host_or_an_installation_revokes_only_its_grants(
         assert_eq!(revoked(tokens, &format!("t-{id}")).await, gone, "{id}");
     }
 
-    let mut ended: Vec<String> = oauth
-        .revoke_installation_oauth_grants("0000000001", "plugin uninstalled", 600)
+    let of_token = oauth.oauth_grant_of_token("t-g-acme-other").await.unwrap();
+    assert_eq!(of_token.map(|g| g.id).as_deref(), Some("g-acme-other"));
+    assert!(oauth
+        .oauth_grant_of_token("t-none")
         .await
         .unwrap()
-        .into_iter()
-        .map(|g| g.id)
-        .collect();
-    ended.sort();
-    assert_eq!(ended, vec!["g-acme-other".to_string()], "only live grants");
-    assert!(revoked(tokens, "t-g-acme-other").await);
-    assert!(!revoked(tokens, "t-g-globex-claude").await);
+        .is_none());
 }
-contract_test!(
-    hosts_and_installations,
-    removing_a_host_or_an_installation_revokes_only_its_grants
-);
+contract_test!(hosts, removing_a_host_revokes_only_its_grants);
 
 /// Grant `id` of `org` whose redirect was `loopback_redirect`.
 fn grant_redirected(id: &str, org: &str, loopback_redirect: Option<bool>) -> OAuthGrant {

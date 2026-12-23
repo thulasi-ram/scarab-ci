@@ -14,7 +14,7 @@
 //! 2. authenticates the caller's `oauth` PrincipalToken, presented as a
 //!    Bearer: live, scoped to this org, its audience equal byte for byte to
 //!    this endpoint's canonical URL ([`canonical_endpoint_url`]), built from
-//!    the path alone. Nothing about the installation is read before this, so
+//!    the path alone, and its grant for this installation. Nothing about the installation is read before this, so
 //!    a caller without a token learns nothing about it. A cookie is never
 //!    read, and an issued token is refused. A refusal answers 401 with
 //!    `WWW-Authenticate` naming the protected resource metadata (RFC 9728);

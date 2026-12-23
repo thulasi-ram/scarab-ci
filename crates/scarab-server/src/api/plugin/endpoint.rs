@@ -51,12 +51,13 @@ pub(super) fn refused(
 }
 
 /// The caller's `oauth` token, if the request presents a usable one for
-/// this endpoint.
+/// this endpoint, granted for installation `installation_id`.
 async fn endpoint_token(
     st: &PluginState,
     headers: &HeaderMap,
     org: &str,
     audience: &str,
+    installation_id: &str,
 ) -> Result<PrincipalToken, bool> {
     let presented = headers
         .get(header::AUTHORIZATION)
@@ -82,7 +83,7 @@ async fn endpoint_token(
         && token.kind == PrincipalTokenKind::Oauth
         && token.audience.as_deref() == Some(audience)
         && token.scope.org() == org;
-    if !usable {
+    if !usable || !granted_for(st, &token.id, installation_id).await {
         return Err(true);
     }
     // A token's first use is stored at once: the token endpoint refuses a
@@ -95,6 +96,25 @@ async fn endpoint_token(
         }
     }
     Ok(token)
+}
+
+/// Was access token `token_id` granted for installation `installation_id`?
+/// Read from its grant on every use: the URL a token names says where it may
+/// be used, and only the grant says which installation the person agreed to.
+/// `false` when the grant cannot be read.
+pub(super) async fn granted_for(st: &PluginState, token_id: &str, installation_id: &str) -> bool {
+    let Some(store) = st.oauth.as_deref() else {
+        return false;
+    };
+    match store.oauth_grant_of_token(token_id).await {
+        Ok(grant) => {
+            grant.is_some_and(|g| g.revoked_at.is_none() && g.installation_id == installation_id)
+        }
+        Err(e) => {
+            tracing::warn!(token = %token_id, error = %e, "plugin endpoint: a token's grant was not read");
+            false
+        }
+    }
 }
 
 /// Delete the handle when the request ends, however it ends (a dropped
@@ -180,7 +200,7 @@ pub(crate) async fn plugin_endpoint(
     //    audience comes from the path alone.
     let audience = canonical_endpoint_url(&st.public_url, &org, &id, &endpoint_path);
     let metadata_url = protected_resource_metadata_url(&st.public_url, &org, &id, &endpoint_path);
-    let token = match endpoint_token(&st, &headers, &org, &audience).await {
+    let token = match endpoint_token(&st, &headers, &org, &audience, &id).await {
         Ok(t) => t,
         Err(invalid) => return unauthorized(&metadata_url, invalid),
     };

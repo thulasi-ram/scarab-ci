@@ -225,6 +225,13 @@ pub trait OAuthStore: Send + Sync {
 
     async fn oauth_grant(&self, id: &str) -> Result<Option<OAuthGrant>, IdentityError>;
 
+    /// The grant access token `token_id` was minted for, revoked or not;
+    /// `None` for a token no grant minted.
+    async fn oauth_grant_of_token(
+        &self,
+        token_id: &str,
+    ) -> Result<Option<OAuthGrant>, IdentityError>;
+
     /// Every grant `principal` holds, newest first.
     async fn oauth_grants_of(&self, principal: &str) -> Result<Vec<OAuthGrant>, IdentityError>;
 
@@ -264,14 +271,4 @@ pub trait OAuthStore: Send + Sync {
         reason: &str,
         now_ms: i64,
     ) -> Result<Option<OAuthGrant>, IdentityError>;
-
-    /// Revoke every live grant of `installation_id` (it was uninstalled), and
-    /// in the same transaction their access tokens; returns those this call
-    /// revoked.
-    async fn revoke_installation_oauth_grants(
-        &self,
-        installation_id: &str,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<Vec<OAuthGrant>, IdentityError>;
 }

@@ -996,6 +996,9 @@ impl PluginStore for PostgresDb {
         .await
         .map_err(plugin_store_err)?;
         connection_credential_refs.sort();
+        crate::identity::oauth::revoke_installation_grants(&mut tx, &id, at)
+            .await
+            .map_err(plugin_store_err)?;
         sqlx::query("DELETE FROM plugin_installations WHERE id = $1")
             .bind(&id)
             .execute(&mut *tx)

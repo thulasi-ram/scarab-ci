@@ -422,8 +422,8 @@ pub(super) async fn call_endpoint(app: &Router, token: &str, mode: &str) -> (Sta
     read(send(app, req).await).await
 }
 
-/// amy's `oauth` access token `id` for `audience` in `org`, written
-/// through the token store; its plaintext.
+/// amy's `oauth` access token `id` for `audience` in `org`, with its grant;
+/// its plaintext.
 async fn put_oauth_token(pg: &PostgresDb, id: &str, org: &str, audience: &str) -> String {
     let plaintext = format!("scarab_oat_{id}");
     let token = PrincipalToken {
@@ -443,9 +443,7 @@ async fn put_oauth_token(pg: &PostgresDb, id: &str, org: &str, audience: &str) -
         audience: Some(audience.into()),
         oauth_client: Some(CLIENT.into()),
     };
-    ApiTokenStore::put(pg, &token, &token.stored_hash(&plaintext))
-        .await
-        .unwrap();
+    super::put_granted_token(pg, &token, &plaintext).await;
     plaintext
 }
 

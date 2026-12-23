@@ -576,14 +576,25 @@ fn store_failure(what: &str, e: &dyn std::fmt::Display) -> Response {
 
 /// Whether the endpoint a code or grant names can be used now, as the
 /// token endpoint answers it: `Ok` when usable; `invalid_grant` when it is
-/// gone (`gone` true); 503 while it is killed, held or delisted.
-async fn token_endpoint_use(st: &PluginState, resource: &str) -> Result<(), (Response, bool)> {
+/// gone, or is not one of `granted_to`, the installation the person
+/// consented to (`gone` true); 503 while it is killed, held or delisted.
+async fn token_endpoint_use(
+    st: &PluginState,
+    resource: &str,
+    granted_to: &str,
+) -> Result<(), (Response, bool)> {
     let Some((org, id, path)) = parse_resource(&st.public_url, resource) else {
         return Err((
             invalid_grant("the resource is no longer an endpoint of this server"),
             true,
         ));
     };
+    if id != granted_to {
+        return Err((
+            invalid_grant("the grant was made for another plugin; connect the app again"),
+            true,
+        ));
+    }
     match endpoint_use(st, &org, &id, &path).await {
         Ok(EndpointUse::Usable(_)) => Ok(()),
         Ok(EndpointUse::Gone) => Err((
@@ -661,21 +672,6 @@ pub(crate) async fn revoke_grant(
         .await
         .map_err(crate::step_up::store_err)?;
     Ok(revoked.is_some())
-}
-
-/// Revoke every grant of an uninstalled installation (ADR-0086 §11) and
-/// their access tokens. Best-effort; a no-op while the server is off.
-pub(crate) async fn revoke_installation_grants(st: &PluginState, installation_id: &str) {
-    let Ok((store, _)) = enabled(st) else {
-        return;
-    };
-    let now = st.clock.now().await.0;
-    if let Err(e) = store
-        .revoke_installation_oauth_grants(installation_id, "plugin uninstalled", now)
-        .await
-    {
-        tracing::warn!(installation = installation_id, error = %e, "oauth: grants not revoked")
-    }
 }
 
 fn token_response(access: &str, token: &PrincipalToken, refresh: &str, now: i64) -> Response {
@@ -794,7 +790,9 @@ async fn authorization_code_grant(
             "resource is not the one the code was issued for",
         );
     }
-    if let Err((answer, _)) = token_endpoint_use(st, &pending.resource).await {
+    if let Err((answer, _)) =
+        token_endpoint_use(st, &pending.resource, &pending.installation_id).await
+    {
         return answer;
     }
     // The host the client's document came from must still be one the org
@@ -927,7 +925,7 @@ async fn refresh_token_grant(
             Err(e) => return store_failure("reading the loopback-redirect switch", &e),
         }
     }
-    match token_endpoint_use(st, &grant.resource).await {
+    match token_endpoint_use(st, &grant.resource, &grant.installation_id).await {
         Ok(()) => {}
         Err((answer, true)) => {
             let _ = revoke_grant(st, &grant.id, "plugin endpoint gone").await;

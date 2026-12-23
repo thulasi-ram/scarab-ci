@@ -145,6 +145,7 @@ pub(crate) async fn authenticate_delegated_call(
             .audience
             .as_deref()
             .is_some_and(|a| audience_names_an_endpoint_of(a, &st.public_url, &installation))
+        || !super::endpoint::granted_for(&st, &token.id, &installation.id).await
     {
         return unauthorized("the handle's token was not granted for this installation's endpoint");
     }
