@@ -159,7 +159,7 @@ export default function Repos() {
   const known = (refs: { org: string; project: string }[]) =>
     refs.map((r) => byKey().get(repoKey(r))).filter((p): p is Project => p !== undefined);
 
-  const [pins, setPins] = createSignal(getPinned());
+  const [pins, setPins] = createSignal(getPinned() ?? []);
   const isPinned = (p: Project) => pins().some((r) => repoKey(r) === repoKey(p));
   const pinned = createMemo(() => known(pins()));
 
@@ -178,13 +178,13 @@ export default function Repos() {
     usingFallback() ? (projects() ?? []).filter((p) => !isPinned(p)).slice(0, RECENT_PLACES) : recent(),
   );
 
-  // The pins are read again first: another tab may have changed them. A card
-  // that changes rows is drawn anew, so focus goes to the same repository's
-  // star where it now is.
+  // The pins are read again first: another tab may have changed them. With
+  // storage off, the ones on this page are all there are. A card that changes
+  // rows is drawn anew, so focus goes to the same repository's star where it
+  // now is.
   const onTogglePin = (p: Project) => {
     const star = document.activeElement;
-    const stored = getPinned();
-    setPins(togglePin(stored.length > 0 ? stored : pins(), p));
+    setPins(togglePin(getPinned() ?? pins(), p));
     if (star?.isConnected) return;
     document.querySelector<HTMLElement>(`.pin-star[data-repo="${CSS.escape(repoKey(p))}"]`)?.focus();
   };

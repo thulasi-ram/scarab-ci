@@ -1,8 +1,7 @@
 // The dashboard's own lists, kept in this browser: the repositories the viewer
 // pinned, the ones they visited, and the places the visited ones hold on the
-// dashboard. The server knows none of this. Storage that is off or holds
-// something else reads as empty; the dashboard then shows the most active
-// repositories.
+// dashboard. The server knows none of this. Storage that holds something else
+// reads as empty; the dashboard then shows the most active repositories.
 
 /** Repositories visited, newest first: `[{org, project}]`. Written each time
  *  a repository's page opens. */
@@ -23,9 +22,16 @@ export type RepoRef = { org: string; project: string };
 export const repoKey = (r: RepoRef) => `${r.org}/${r.project}`;
 const same = (a: RepoRef, b: RepoRef) => repoKey(a) === repoKey(b);
 
-function read(key: string): RepoRef[] {
+/** The list stored under `key`; null when storage cannot be read (it is off). */
+function read(key: string): RepoRef[] | null {
+  let text: string | null;
   try {
-    const list: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    text = localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+  try {
+    const list: unknown = JSON.parse(text ?? "[]");
     if (!Array.isArray(list)) return [];
     return list
       .filter((v) => typeof v?.org === "string" && v.org && typeof v.project === "string" && v.project)
@@ -44,13 +50,15 @@ function write(key: string, list: readonly RepoRef[]): void {
   }
 }
 
-export const getVisited = () => read(VISITED_KEY);
+export const getVisited = () => read(VISITED_KEY) ?? [];
 
 export function recordVisit(org: string, project: string): void {
   const repo = { org, project };
   write(VISITED_KEY, [repo, ...getVisited().filter((v) => !same(v, repo))].slice(0, MAX_VISITED));
 }
 
+/** The pinned repositories; null when storage cannot be read, which is not the
+ *  same as none pinned: another tab may have unpinned the last one. */
 export const getPinned = () => read(PINNED_KEY);
 
 /** Pins `repo` after the others, or unpins it. Returns the new list. */
@@ -60,7 +68,7 @@ export function togglePin(pinned: readonly RepoRef[], repo: RepoRef): RepoRef[] 
   return next;
 }
 
-export const getPlaces = () => read(PLACES_KEY);
+export const getPlaces = () => read(PLACES_KEY) ?? [];
 export const savePlaces = (places: readonly RepoRef[]) => write(PLACES_KEY, places);
 
 /** The repositories Recently visited shows, by place. It shows the newest

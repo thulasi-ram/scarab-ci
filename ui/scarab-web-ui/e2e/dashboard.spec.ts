@@ -166,3 +166,20 @@ test("a star pins a repository, and opening a card's repository moves no card", 
   await page.locator(".repo-list").getByRole("button", { name: "Pin acme/edge-gateway" }).click();
   await expect(pinned).toHaveCount(0);
 });
+
+// Regression: a tab that still showed the last pinned repository, unpinned in
+// another tab, pinned it again with its own next pin.
+test("a pin taken off in another tab stays off", async ({ page, context }) => {
+  const star = (p: typeof page, repo: string) =>
+    p.locator(".repo-list").getByRole("button", { name: `Pin acme/${repo}`, exact: true });
+  await page.goto("/");
+  await star(page, "edge-gateway").click();
+  const other = await context.newPage();
+  await other.goto("/");
+  await star(other, "edge-gateway").click();
+  await expect(star(other, "edge-gateway")).toHaveAttribute("aria-pressed", "false");
+
+  await star(page, "orders-api").click();
+  const pinned = page.getByRole("list", { name: "Pinned" });
+  await expect(pinned.locator(".repo-name")).toHaveText(["acme / orders-api"]);
+});

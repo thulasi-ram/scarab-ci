@@ -44,6 +44,8 @@ describe("Recently visited", () => {
     }
     vi.stubGlobal("localStorage", undefined);
     expect(getVisited()).toEqual([]);
+    // Not the same as no pins: the page then goes on from the pins it shows.
+    expect(getPinned()).toBeNull();
     expect(() => recordVisit("acme", "a")).not.toThrow();
     // A pin still holds while the page is open.
     expect(names(togglePin([], repo("a")))).toBe("a");
@@ -51,7 +53,7 @@ describe("Recently visited", () => {
 });
 
 it("pins keep the order they were made in", () => {
-  let pins = togglePin(getPinned(), repo("b"));
+  let pins = togglePin(getPinned() ?? [], repo("b"));
   pins = togglePin(pins, repo("a"));
   pins = togglePin(pins, repo("c"));
   pins = togglePin(pins, repo("a"));
