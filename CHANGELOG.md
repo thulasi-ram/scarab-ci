@@ -18,6 +18,15 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **Check the stored Step outputs before the Data Depot deletes any.** `scarab-server depot verify` reads them
+  back, compares their hashes, and names each file that would have no good copy left once
+  `retention.depotExpiry` is `on`, with its Run, Step and pack. It writes nothing, says first how much it will
+  read, and can be limited, slowed down and continued. The chart runs it as a Job with its own memory limit:
+  `depotVerify.enabled`, off by default.
+  See [Before you set `on`](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#before-you-set-on).
+
 ## [0.28.1] - 2026-12-24
 
 ### Breaking changes
