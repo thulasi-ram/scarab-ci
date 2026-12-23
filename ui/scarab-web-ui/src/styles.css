@@ -3756,10 +3756,12 @@ a.lgtog { text-decoration: none; }
   font: var(--t-body); color: var(--sage); min-width: 0; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-/* The facts: a label (Body, muted) over its value (Mono). They wrap as
-   whole facts; a long value wraps inside its own. */
+/* The facts: a label (Body, muted) over its value (Mono), in one row. The
+   first, the trigger, is the wide column; each other fact adds a column, so
+   one the Run does not have leaves no gap. A long value wraps in its column. */
 .rh-facts {
-  grid-area: facts; display: flex; flex-wrap: wrap; gap: 12px 40px; min-width: 0;
+  grid-area: facts; display: grid; gap: 12px 24px; min-width: 0;
+  grid-template-columns: minmax(0, 2.2fr); grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column;
   margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--border-soft);
 }
 .rh-fact { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
@@ -3768,19 +3770,13 @@ a.lgtog { text-decoration: none; }
 .rh-fact dd * { font: var(--t-mono); }
 .rh-fact dd svg { vertical-align: -2px; margin-right: 6px; color: var(--muted-sage); }
 .rh-fact dd.live { color: var(--running-ink); }
+/* A time's age goes to the next line whole. */
+.rh-fact dd .subtle { white-space: nowrap; }
 .rh-fact .sha { color: var(--copper); }
 .rh-fact a { color: inherit; text-decoration: none; }
 .rh-fact a.sha { color: var(--copper); }
 .rh-fact a:hover { color: var(--emerald); text-decoration: underline; }
 .rh-fact .rh-env, .rh-fact .rh-env svg { color: var(--copper); }
-/* The Run ID, copied on click; the copy icon after it. */
-.rh-id {
-  all: unset; cursor: pointer; overflow-wrap: anywhere; border-radius: var(--radius-sm);
-  font: var(--t-mono); color: var(--muted-sage);
-}
-.rh-fact dd .rh-id svg { margin: 0 0 0 6px; }
-.rh-id:hover, .rh-id:hover svg { color: var(--sage); }
-.rh-id:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; }
 .rh-trig .rr-where { white-space: normal; overflow: visible; }
 .rh-trig .rr-dot { margin: 0 6px; }
 .rh-trig .muted, .rh-trig .sep { color: var(--muted-sage); }
@@ -3812,17 +3808,19 @@ a.lgtog { text-decoration: none; }
 .rh-pol-sum { font: var(--t-body); color: var(--muted-sage); min-width: 0; }
 .rh-pol-show { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font: var(--t-body); color: var(--sage); }
 .rh-pol[open] .rh-pol-show svg { transform: rotate(180deg); }
-/* A phone: one column, the actions last, under the facts; the facts in two
-   columns. The ⋯ menu opens from the left edge, where its button now is. */
+/* A narrow page: the facts in two columns; the trigger and the Environment,
+   which run long, take both. */
+@media (max-width: 900px) {
+  .rh-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; gap: 12px 20px; }
+  .rh-fact.wide { grid-column: 1 / -1; }
+}
+/* A phone: one column, the actions last, under the facts. The ⋯ menu opens from the left edge, where its button now is. */
 @media (max-width: 640px) {
   .rh { grid-template-columns: minmax(0, 1fr); grid-template-areas: "l1" "ident" "facts" "actions"; }
   .rh-actions { position: relative; margin-top: 16px; justify-self: start; }
   .rh-actions .rmenu { position: static; }
   .rh-actions .rmenu-pop { left: 0; right: auto; max-width: calc(100vw - 32px); }
   .rh-actions > .btn-danger:first-child { margin-left: -12px; }
-  /* Two columns; the trigger and the Environment, which run long, take both. */
-  .rh-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; gap: 12px 20px; }
-  .rh-fact.wide { grid-column: 1 / -1; }
   /* The Policies line: the label and Show on one line, the counts under them. */
   .rh-pol-sum { order: 1; flex-basis: 100%; }
   .run-tabs-row { flex-wrap: wrap; }
@@ -3849,6 +3847,7 @@ a.lgtog { text-decoration: none; }
 .rmenu-item:disabled { opacity: 0.5; cursor: default; }
 .rmenu-lbl { font: var(--t-label); }
 .rmenu-item small { grid-column: 2; color: var(--muted-sage); overflow-wrap: anywhere; }
+.rmenu-item .rmenu-id { font: var(--t-mono); user-select: text; }
 .rmenu-ico { grid-row: 1 / span 2; margin-top: 3px; color: var(--sage); }
 
 

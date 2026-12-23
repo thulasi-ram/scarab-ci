@@ -384,19 +384,18 @@ test("a large service log offers Load full log and Download", async ({ page }) =
   await expect(last.locator(".lgln")).toHaveText("30005");
 });
 
-test("the run ID copies from its fact in the header, and the ⋯ menu keeps snapshots", async ({ page, context }) => {
+test("the ⋯ menu copies the run ID and keeps snapshots", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto(`/acme/scarab/runs/${MATRIX_RUN_ID}`);
-  await page.getByRole("button", { name: `Copy run ID ${MATRIX_RUN_ID}` }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Run ID copied" })).toHaveCount(1);
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(MATRIX_RUN_ID);
-
   const more = page.getByRole("button", { name: "More run actions" });
   await more.focus();
   await page.keyboard.press("Enter");
   const menu = page.getByRole("menu", { name: "More run actions" });
   await expect(menu.getByRole("menuitem", { name: /Keep workspace snapshots/ })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /Copy run ID/ })).toHaveCount(0);
+  await menu.getByRole("menuitem", { name: `Copy run ID ${MATRIX_RUN_ID}` }).click();
+  await expect(menu.getByRole("menuitem", { name: /Run ID copied/ })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Run ID copied" })).toHaveCount(1);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(MATRIX_RUN_ID);
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
 });

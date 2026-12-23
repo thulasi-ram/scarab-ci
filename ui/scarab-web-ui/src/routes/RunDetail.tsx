@@ -1231,6 +1231,7 @@ export default function RunDetail() {
                   </BusyButton>
                 </Show>
                 <RunMoreMenu
+                  runId={id()}
                   onNewRun={newRunWithInputs}
                   retention={retention()}
                   pinning={pin.busy(id())}
@@ -1264,7 +1265,6 @@ export default function RunDetail() {
               </h1>
 
               <RunFacts
-                runId={id()}
                 run={r()}
                 trigger={triggerInfo()}
                 head={r().origin_pr_head ?? (triggerInfo() ? headBranch(triggerInfo()!) : null)}
