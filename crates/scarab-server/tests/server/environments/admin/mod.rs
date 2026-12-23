@@ -2,4 +2,5 @@
 //! world: the org's groups, and what the Helm chart owns.
 
 mod chart_items;
+mod config_check;
 mod groups_api;

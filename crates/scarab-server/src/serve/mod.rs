@@ -5,6 +5,8 @@ pub mod boot;
 /// ADR-0072: the CredentialBroker's plugin-facing router — its own listener,
 /// not part of the public API.
 pub mod broker;
+/// `scarab-server config check`: the chart's check before an upgrade.
+pub mod config_check;
 pub mod converged;
 /// Forgejo hooks moved off the shared endpoint at startup (flow audit A1).
 pub mod forgejo_hook_move;

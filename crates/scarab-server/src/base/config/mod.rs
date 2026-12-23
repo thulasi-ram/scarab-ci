@@ -121,14 +121,15 @@ mod sandbox_notice;
 mod stores;
 
 pub use cli::{
-    AdminCommand, Cli, ExecutorKind, IdentityCommand, RepairCommand, Role, ServerCommand,
+    AdminCommand, Cli, ConfigCommand, ExecutorKind, IdentityCommand, RepairCommand, Role,
+    ServerCommand,
 };
 pub use client_address::ClientAddresses;
 pub use cloud_identity::{
     generate_cloud_identity_keys, CloudIdentityConfig, CloudIdentityKeyFiles,
 };
 pub(crate) use connections::forge_base_url;
-pub use connections::{connections_from_env, ConnectionSpec};
+pub use connections::{connections_from_env, connections_without_credentials, ConnectionSpec};
 pub use depot_settings::{ignored_by_the_depot, DEPOT_SETTINGS};
 pub use error::ConfigError;
 pub use node_metadata::NodeMetadata;

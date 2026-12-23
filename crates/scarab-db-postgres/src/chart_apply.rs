@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use async_trait::async_trait;
-use scarab_forge::project_name_key;
+use scarab_forge::{project_name_key, DeclaredConnection, RepoRef};
 use scarab_identity::{
     names_a_group, security_event_kind, ApproverKind, NamedApproverEntry, SecurityEvent,
 };
@@ -251,10 +251,12 @@ impl PostgresDb {
     /// migrated. `None` when this database cannot be compared: it has no
     /// Scarab tables, or those of a version too old for this one to read.
     /// The chart's records may be missing (a version before them): then the
-    /// chart owns nothing yet.
+    /// chart owns nothing yet. `connections` are the ones the same start
+    /// declares: it writes them first, so their Orgs and Projects exist.
     pub async fn plan_chart_items(
         &self,
         values: &OrgSettings,
+        connections: &[DeclaredConnection],
         now_ms: i64,
     ) -> Result<Option<Comparison>, ChartApplyError> {
         let mut tx = self.pool().begin().await?;
@@ -281,7 +283,12 @@ impl PostgresDb {
         } else {
             Vec::new()
         };
-        let state = chart_state(&mut tx, values, records, false).await?;
+        let mut state = chart_state(&mut tx, values, records, false).await?;
+        for c in connections {
+            state.orgs.push(c.org.clone());
+            let bound = |r: &RepoRef| (r.owner.clone(), r.name.clone());
+            state.projects.extend(c.repos.iter().map(bound));
+        }
         Ok(Some(compare(values, &state, now_ms)))
     }
 
