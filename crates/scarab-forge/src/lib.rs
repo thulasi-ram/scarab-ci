@@ -8,7 +8,6 @@ mod access;
 mod caps;
 mod changed_paths;
 pub mod conditional;
-mod declared;
 mod error;
 mod event;
 mod forge_kind;
@@ -38,10 +37,6 @@ pub use changed_paths::{
     is_full_commit_id, is_zero_sha, push_deletes_ref, push_ids_answer, push_payload_paths,
     release_action_starts_runs, ChangedPaths, PathsUnknown, CHANGED_FILES_TIMEOUT_SECS,
 };
-pub use declared::{
-    DeclaredApplied, DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, DeclaredRefusal,
-    RegisteredConnection,
-};
 pub use error::ForgeError;
 pub use event::{DelegationTrail, Event, TriggerKind, WebhookDelivery};
 pub use forge_kind::ForgeKind;
@@ -56,6 +51,10 @@ pub use pull_request::{
 pub use refs::{
     encode_url_component, filter_refs, project_name_key, ref_name_path, repo_path_url, Commit,
     ForgeRef, RefKind, RepoRef,
+};
+pub use registry::declared::{
+    DeclaredApplied, DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, DeclaredRefusal,
+    RegisteredConnection,
 };
 pub use registry::{
     derived_orgs, installation_id_of, is_reserved_org, reassigned, DeliveryIds, DeliveryPins,

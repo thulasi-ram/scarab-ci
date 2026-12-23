@@ -10,6 +10,10 @@
 shallow-module scarab_identity
 shallow-module scarab_identity::step_up
 shallow-module scarab_forge
+# The same for its connection registry, a module of its own since declared.rs
+# joined it: the methods of ForgeConnectionStore, GithubAppStore and
+# DeclaredConnectionStore, which scarab-db-postgres implements.
+shallow-module scarab_forge::registry
 # scarab_project is the same kind of port crate (the Environment governance
 # and Diagnosis stores). Its kind and subject strings live in the Postgres
 # store, and its names are Display/FromStr; what it still shows is the

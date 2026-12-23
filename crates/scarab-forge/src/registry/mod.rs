@@ -1,6 +1,8 @@
 //! The forge connection registry: connections, the adapters built from them,
 //! repo bindings, org assignment and delivery pins.
 
+pub(crate) mod declared;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
