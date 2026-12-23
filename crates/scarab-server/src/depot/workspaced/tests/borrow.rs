@@ -1,15 +1,16 @@
 //! Fence-grain borrow edges (git-bug ec294b7).
 
+use std::collections::HashSet;
 use std::sync::PoisonError;
 
 use axum::body::Body;
 use axum::http::StatusCode;
 
 use scarab_executor_k8s::workspace_token::{Fence, WORKSPACE_TOKEN_HEADER};
-use scarab_storage::{tagged_address, BlobHash, HashAlgo, TreeEntry, TreeTarget};
+use scarab_storage::{BlobHash, TreeEntry, TreeTarget};
 
 use crate::depot::workspaced::drain::{read_drain_record, AFTER_DRAIN_GATE_HOOK};
-use crate::depot::workspaced::have::{recheck_closure_present, record_borrow_edges};
+use crate::depot::workspaced::have::{claim_closure, Claim};
 use crate::depot::workspaced::reclaim::sweep_fence_residue;
 use crate::depot::workspaced::*;
 use crate::depot::workspaced::{fence_key, hash_hex};
@@ -29,15 +30,12 @@ use crate::depot::workspaced::tests::DepotHarness;
 /// transaction must leave a `(B, A)` row in `depot_fence_borrows`
 /// carrying B's run.
 ///
-/// This is what makes a silent form mismatch unshippable: members are
-/// stored TAGGED and the closure walk yields bare hex, so an edge INSERT
-/// bound with the wrong spelling matches zero rows and records nothing —
-/// no error, no 422, just a deletion gate that starves. This assertion is
-/// the only thing that catches that.
+/// Without the edge there is no error and no 422, only a deletion gate that
+/// is never told.
 ///
-/// Mutations killed: bind bare hex in `record_borrow_edges` (zero edges);
-/// drop the INSERT entirely; scope it to deduped-only members and then
-/// break the dedup bookkeeping (full-closure keying keeps it recorded).
+/// Mutations killed: drop the INSERT in `claim_closure`; take a member that
+/// only another fence holds for an own one. How many edges there are is
+/// `tests::claim`'s question.
 #[tokio::test]
 async fn a_drain_that_dedups_against_a_foreign_committed_pack_records_a_borrow_edge() {
     let Some(h) = DepotHarness::start().await else {
@@ -109,9 +107,7 @@ async fn a_drain_that_dedups_against_a_foreign_committed_pack_records_a_borrow_e
     assert!(
         !edges.is_empty(),
         "a foreign-pack-dedup drain MUST record at least one borrow edge — zero \
-             edges here means the edge INSERT's bind does not match the stored \
-             member form (the silent-mismatch failure this test exists to make \
-             unshippable)"
+             edges here means expiry may delete what B stands on"
     );
     assert!(
         edges.iter().any(|(owner, _)| owner == &fa),
@@ -238,18 +234,16 @@ async fn the_record_sweep_spares_exactly_the_post_epoch_success_records() {
 /// slice 2, mirroring the ad79c90 gate-vs-reclaim race test): fence B's
 /// durable-presence gate passes against fence A's COMMITTED pack, and a
 /// committed-expiry-shaped deletion of A's rows lands in the window
-/// between B's gate and B's record transaction. The in-transaction
-/// re-check — which since ec294b7 covers the WHOLE closure, foreign
-/// owners included — must see the absence: 422 re-drive, no record, and
-/// no borrow edge pointing at the dead owner.
+/// between B's gate and B's record transaction. The claim inside the
+/// transaction covers the WHOLE closure and must see the absence: 422
+/// re-drive, no record, and no borrow edge pointing at the dead owner.
 ///
 /// The window is a few queries wide, so the interleaving is CONSTRUCTED
 /// via the fence-keyed one-shot hook, never scheduled.
 ///
-/// Mutations killed: scope the re-check to the fence's own rows and this
-/// POST answers 200 — a committed record whose only durable blob was
-/// deleted before the record existed, plus a borrow edge naming a pack
-/// that is already gone. Scope the gate to the Org but not the re-check
+/// Mutations killed: ignore what the claim finds missing and this POST
+/// answers 200 — a committed record whose only durable blob was deleted
+/// before the record existed. Scope the gate to the Org but not the claim
 /// (git-bug 0543d7c), and the other Org's copy satisfies it: 200 again.
 #[tokio::test]
 async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge() {
@@ -355,7 +349,7 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
         status,
         StatusCode::UNPROCESSABLE_ENTITY,
         "an owner expiry inside the window must be caught by the closure-wide \
-             in-txn re-check: {body}"
+             in-txn claim: {body}"
     );
     assert!(
         body.contains(&blob_hash),
@@ -387,8 +381,7 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
 
 /// The lock protocol itself, in BOTH orders, at the SQL grain the two
 /// passes will actually contend at (ec294b7 slice 2) — constructed, never
-/// scheduled. The record side is [`recheck_closure_present`]'s
-/// `FOR SHARE OF p` + [`record_borrow_edges`], run on a hand-held
+/// scheduled. The record side is [`claim_closure`], run on a hand-held
 /// transaction; the expiry side is the successor ticket's pinned shape:
 /// `FOR UPDATE` the victim's `depot_packs` rows FIRST, then the borrower
 /// re-check, then delete.
@@ -400,8 +393,8 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
 /// check sees the just-committed edge and skips the victim.
 ///
 /// Expiry-first: while the expiry transaction holds `FOR UPDATE`, the
-/// re-check must BLOCK; once the expiry commits its deletion, the
-/// re-driven re-check sees the absence — the 422 verdict.
+/// claim must BLOCK; once the expiry commits its deletion, the
+/// re-driven claim sees the absence — the 422 verdict.
 #[tokio::test]
 async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
     let Some(h) = DepotHarness::start().await else {
@@ -423,12 +416,9 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
         attempt: "a1".into(),
     });
 
-    // The borrower's closure, in the ONE tagged form (audit A4).
-    let blob_hash = hash_hex(b"drained output");
-    let closure_tagged = vec![
-        tagged_address(HashAlgo::Sha256, &root),
-        tagged_address(HashAlgo::Sha256, &blob_hash),
-    ];
+    // The borrower's closure, none of which is in its own packs.
+    let trees = HashSet::from([root]);
+    let blobs = HashSet::from([hash_hex(b"drained output")]);
     let fb = fence_key(&Fence {
         run: "rb".into(),
         step: "build".into(),
@@ -442,12 +432,12 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
 
     // --- Order 1: record-first -----------------------------------------
     let mut record_tx = db.begin().await.expect("begin the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb, "rb")
+    let claim = claim_closure(&mut record_tx, &fb, "rb", &trees, &blobs, now_secs())
         .await
-        .expect("the re-check under share locks");
+        .expect("the claim under share locks");
     assert!(
-        present.contains(&root) && present.contains(&blob_hash),
-        "precondition: the closure is durable via A's committed pack"
+        matches!(claim, Claim::Stands { own: 0, owners: 1 }),
+        "precondition: the closure stands on A's committed pack"
     );
 
     // The expiry FOR UPDATE must block on the held share locks.
@@ -471,10 +461,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
         .await
         .expect("roll back the timed-out expiry txn");
 
-    // The record txn commits its edge and its record atomically.
-    record_borrow_edges(&mut record_tx, &fb, "rb", &closure_tagged, now_secs())
-        .await
-        .expect("record the borrow edges");
+    // The record commits with the edge the claim wrote.
     sqlx::query(
         "INSERT INTO depot_drain_records \
                  (fence_key, run, step, attempt, version, posted_at, record) \
@@ -524,16 +511,16 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
         .expect("FOR UPDATE the victim first");
     assert!(!doomed.is_empty());
 
-    // The record-side re-check must block on the FOR UPDATE.
+    // The record-side claim must block on the FOR UPDATE.
     let mut record_tx = db.begin().await.expect("begin the record txn");
     sqlx::query("SET LOCAL lock_timeout = '500ms'")
         .execute(&mut *record_tx)
         .await
         .expect("set lock_timeout");
-    let blocked = recheck_closure_present(&mut record_tx, &closure_tagged, &fc, "rc").await;
+    let blocked = claim_closure(&mut record_tx, &fc, "rc", &trees, &blobs, now_secs()).await;
     assert!(
         blocked.is_err(),
-        "the re-check must BLOCK while expiry holds FOR UPDATE on the owner's \
+        "the claim must BLOCK while expiry holds FOR UPDATE on the owner's \
              rows — proceeding here would validate against rows mid-deletion"
     );
     record_tx
@@ -554,15 +541,15 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
         .expect("delete the victim's packs");
     expiry_tx.commit().await.expect("commit the expiry txn");
 
-    // The re-driven re-check unblocks into the aftermath: absence — the
+    // The re-driven claim unblocks into the aftermath: absence — the
     // caller's 422 verdict, never a record over deleted bytes.
     let mut record_tx = db.begin().await.expect("re-drive the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fc, "rc")
+    let claim = claim_closure(&mut record_tx, &fc, "rc", &trees, &blobs, now_secs())
         .await
-        .expect("the re-check after the expiry committed");
+        .expect("the claim after the expiry committed");
     assert!(
-        !present.contains(&blob_hash),
-        "expiry-first: the re-driven re-check must see the deletion and refuse \
+        matches!(claim, Claim::Lost(_)),
+        "expiry-first: the re-driven claim must see the deletion and refuse \
              the record (422 re-drive)"
     );
     record_tx.rollback().await.expect("roll back");

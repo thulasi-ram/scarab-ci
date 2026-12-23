@@ -1,11 +1,13 @@
 //! Committed-fence retention expiry (git-bug 6499fb1).
 
+use std::collections::HashSet;
+
 use axum::http::StatusCode;
 
 use scarab_executor_k8s::workspace_token::Fence;
-use scarab_storage::{tagged_address, BlobHash, HashAlgo, ObjectStore, TreeEntry, TreeTarget};
+use scarab_storage::{BlobHash, ObjectStore, TreeEntry, TreeTarget};
 
-use crate::depot::workspaced::have::{recheck_closure_present, record_borrow_edges};
+use crate::depot::workspaced::have::{claim_closure, Claim};
 use crate::depot::workspaced::*;
 use crate::depot::workspaced::{fence_key, hash_hex};
 
@@ -20,7 +22,7 @@ use crate::depot::workspaced::tests::DepotHarness;
 /// The expiry tests' TTL source: a profile-less registry over flat
 /// pack = workspace = 1000s, so "past TTL" is a run backdated an hour
 /// and "fresh" is one backdated a minute.
-fn expiry_ttls() -> crate::depot::depot_expiry::RetentionRegistry {
+pub(super) fn expiry_ttls() -> crate::depot::depot_expiry::RetentionRegistry {
     crate::depot::depot_expiry::RetentionRegistry::flat(crate::depot::depot_expiry::ExpiryTtls {
         pack_ttl_secs: 1000,
         workspace_ttl_secs: 1000,
@@ -32,7 +34,7 @@ fn expiry_ttls() -> crate::depot::depot_expiry::RetentionRegistry {
 /// "some other session is mid-pass", which a fully parallel suite may
 /// produce, and a test must never read it as "ran and found nothing" —
 /// that distinction existing at all is what this helper leans on.
-async fn expire_now(
+pub(super) async fn expire_now(
     db: &sqlx::PgPool,
     registry: &crate::depot::depot_expiry::RetentionRegistry,
 ) -> u32 {
@@ -57,7 +59,13 @@ async fn expire_now(
 /// defaulting to `updated_at` (post-epoch unless backdated separately). A
 /// row `runs_of_one_org` already put there keeps its Org. The drain records
 /// the Run has by now age with it: one is posted before its Run ends.
-async fn seed_run(db: &sqlx::PgPool, id: &str, status: &str, age_secs: i64, pinned: bool) {
+pub(super) async fn seed_run(
+    db: &sqlx::PgPool,
+    id: &str,
+    status: &str,
+    age_secs: i64,
+    pinned: bool,
+) {
     let updated_ms = (now_secs() - age_secs) * 1000;
     sqlx::query(
         "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, \
@@ -530,24 +538,21 @@ async fn the_expiry_pass_blocks_on_a_committing_record_and_honours_its_edge() {
     });
     seed_run(db, "iva", "succeeded", 3600, false).await;
 
-    // The record txn takes its share locks (the drain path's re-check).
-    let blob_hash = hash_hex(b"drained output");
-    let closure_tagged = vec![
-        tagged_address(HashAlgo::Sha256, &root),
-        tagged_address(HashAlgo::Sha256, &blob_hash),
-    ];
+    // The record txn claims the closure: share locks, and the edge.
+    let trees = HashSet::from([root]);
+    let blobs = HashSet::from([hash_hex(b"drained output")]);
     let fb = fence_key(&Fence {
         run: "ivb".into(),
         step: "build".into(),
         attempt: "a1".into(),
     });
     let mut record_tx = db.begin().await.expect("begin the record txn");
-    let present = recheck_closure_present(&mut record_tx, &closure_tagged, &fb, "ivb")
+    let claim = claim_closure(&mut record_tx, &fb, "ivb", &trees, &blobs, now_secs())
         .await
-        .expect("the re-check under share locks");
+        .expect("the claim under share locks");
     assert!(
-        present.contains(&root),
-        "precondition: durable via A's pack"
+        matches!(claim, Claim::Stands { own: 0, owners: 1 }),
+        "precondition: the closure stands on A's pack"
     );
 
     // The real pass, spawned: it must BLOCK on the held share locks.
@@ -569,10 +574,7 @@ async fn the_expiry_pass_blocks_on_a_committing_record_and_honours_its_edge() {
              FOR SHARE OF p — finishing here means it deleted under a committing record"
     );
 
-    // The record commits its edge and its record atomically…
-    record_borrow_edges(&mut record_tx, &fb, "ivb", &closure_tagged, now_secs())
-        .await
-        .expect("record the borrow edges");
+    // The record commits with its edge…
     sqlx::query(
         "INSERT INTO depot_drain_records \
                  (fence_key, run, step, attempt, version, posted_at, record) \

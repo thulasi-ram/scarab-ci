@@ -18,6 +18,20 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **The table `depot_fence_borrows` no longer grows with the square of the number of Steps.** Each Step's
+  record borrowed from every earlier Step that had stored any of the same content, and nearly all of them
+  store the empty directory. A record now borrows only what its own packs lack, from one Step for each file.
+  Rows that are already there stay until their records expire. Records that no other record needs can now
+  expire once they are past their retention: on an install where nothing could expire before, that is the
+  first deletion (git-bug d34026b).
+- **The Data Depot reads another copy when one is missing or corrupt.** Before, the read failed although
+  another pack held the same content. The log names the bad pack, and
+  `scarab_workspace_pack_copy_bad_total` counts it.
+- **A Step whose output has both an empty directory and a file that says `[]` can store it** after the Data
+  Depot restarted during its upload. The Depot refused it at every retry.
+
 ## [0.28.0] - 2026-12-24
 
 ### Breaking changes

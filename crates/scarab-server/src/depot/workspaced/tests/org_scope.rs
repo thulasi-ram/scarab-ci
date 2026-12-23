@@ -21,7 +21,7 @@ use crate::depot::workspaced::*;
 use crate::depot::workspaced::{fence_key, hash_hex, warm_blob_path};
 
 use crate::depot::workspaced::tests::drain::drain_record_body;
-use crate::depot::workspaced::tests::{put_on, DepotHarness, TestPg};
+use crate::depot::workspaced::tests::{call_on, put_on, DepotHarness, TestPg};
 
 const CACHE_ONLY: Option<&str> = Some("cache-only");
 /// A fenced PUT without a label is durable.
@@ -34,7 +34,7 @@ pub(super) struct Tree {
 }
 
 impl Tree {
-    fn of(entries: Vec<TreeEntry>) -> Self {
+    pub(super) fn of(entries: Vec<TreeEntry>) -> Self {
         let (hash, bytes) = scarab_storage::canonical_tree(entries).expect("canonical tree");
         Self {
             hash: hash.0,
@@ -96,7 +96,7 @@ impl<'h> Drain<'h> {
         status
     }
 
-    async fn have(&self, blobs: &[&str], trees: &[&str]) -> String {
+    pub(super) async fn have(&self, blobs: &[&str], trees: &[&str]) -> String {
         have_as(self.h, &self.token, blobs, trees).await
     }
 
@@ -107,11 +107,18 @@ impl<'h> Drain<'h> {
         answer["missing_warm"] == json!([])
     }
 
-    async fn post(&self, root: &Tree) -> (StatusCode, String) {
+    pub(super) async fn post(&self, root: &Tree) -> (StatusCode, String) {
+        self.post_on(&self.h.state, root).await
+    }
+
+    /// [`Self::post`] to the replica `state` is.
+    pub(super) async fn post_on(
+        &self,
+        state: &WorkspaceState,
+        root: &Tree,
+    ) -> (StatusCode, String) {
         let record = drain_record_body(&root.hash);
-        self.h
-            .call_as(&self.token, "POST", "/v1/drains", Some(record))
-            .await
+        call_on(state, &self.token, "POST", "/v1/drains", Some(record)).await
     }
 
     /// Publish `root`, all of which was PUT: its packs are committed after.
@@ -598,7 +605,9 @@ async fn the_presence_question_is_never_planned_as_a_join() {
             let query = match asker {
                 DurableFor::Anyone => query,
                 DurableFor::Ledgered { key } => query.bind(key),
-                DurableFor::Scoped { key, run } => query.bind(key).bind(run),
+                DurableFor::Scoped { key, run } | DurableFor::Publishing { key, run } => {
+                    query.bind(key).bind(run)
+                }
             };
             let plan: serde_json::Value = query.fetch_one(&db).await.expect("explain");
             plan[0]["Plan"].clone()
@@ -609,6 +618,7 @@ async fn the_presence_question_is_never_planned_as_a_join() {
         DurableFor::Anyone,
         DurableFor::Ledgered { key },
         DurableFor::Scoped { key, run },
+        DurableFor::Publishing { key, run },
     ] {
         for kind in [PackMemberKind::Blob, PackMemberKind::Tree] {
             let sql = durable_present_sql(kind, asker);

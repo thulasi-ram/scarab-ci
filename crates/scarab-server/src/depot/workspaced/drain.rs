@@ -21,9 +21,7 @@ use crate::depot::workspaced::auth::{
 };
 use crate::depot::workspaced::fence_key;
 use crate::depot::workspaced::fence_rows_error;
-use crate::depot::workspaced::have::{
-    durable_present_of, recheck_closure_present, record_borrow_edges, DurableFor,
-};
+use crate::depot::workspaced::have::{claim_closure, durable_present_of, Claim, DurableFor};
 use crate::depot::workspaced::pack::{
     discard_commit_pack, insert_pack_rows, seal_fence_bodies, tree_bytes_via_pack_then_loose,
     write_commit_pack,
@@ -504,7 +502,7 @@ pub(super) async fn post_drain(
             // it only named.
             let asker = match kind {
                 PackMemberKind::Tree => DurableFor::Ledgered { key: &caller },
-                PackMemberKind::Blob => DurableFor::Scoped {
+                PackMemberKind::Blob => DurableFor::Publishing {
                     key: &caller,
                     run: &fence.run,
                 },
@@ -572,67 +570,47 @@ pub(super) async fn post_drain(
     if stored.record.error.is_none() {
         insert_pack_rows(&mut tx, &key, &stored.run, &sealed, &commit).await?;
 
-        // The in-transaction re-check (git-bug ad79c90, slice 0): the gate
-        // above ran BEFORE this transaction, and a concurrent pack-reclaim
-        // pass may have deleted this fence's staged rows in the window
-        // between the two — the gate would have passed against rows that no
-        // longer exist, and committing here would write a success record
-        // backed by nothing (silent committed loss once the bytes go). So the
-        // whole published closure is re-checked HERE, strictly after
-        // `insert_pack_rows`' committed-flip UPDATE, on this transaction's
-        // own connection, with the gate's own predicates.
-        // Airtight at READ COMMITTED because the flip UPDATE and the
-        // reclaimer's single-transaction DELETE target the same
+        // The claim (git-bugs ad79c90, ec294b7): the gate above ran BEFORE
+        // this transaction, and a pack-reclaim or an expiry pass may have
+        // deleted rows it counted since. Committing here would then write a
+        // success record backed by nothing. So the whole published closure is
+        // asked for again HERE, strictly after `insert_pack_rows`'
+        // committed-flip UPDATE and on this transaction's own connection, and
+        // each member the fence does not hold itself gets a borrow edge that
+        // commits with the record or not at all.
+        // Airtight at READ COMMITTED against the reclaimer because the flip
+        // UPDATE and the reclaimer's single-transaction DELETE target the same
         // `NOT committed` rows: reclaim-first means the flip missed them and
-        // this re-check sees the absence (rollback, 422 re-drive);
-        // flip-first means the reclaimer blocks on the row locks, re-evaluates
-        // `NOT committed`, and skips. Members this POST itself sealed were
-        // inserted above on this same transaction, so they are visible.
+        // the claim sees the absence (rollback, 422 re-drive); flip-first
+        // means the reclaimer blocks on the row locks, re-evaluates
+        // `NOT committed`, and skips. Against expiry, see [`claim_closure`].
+        // Success records only: an error record commits no evidence and pins
+        // nothing.
         let (trees, blobs) = closure
             .as_ref()
             .expect("success records were validated above");
-
-        // ONE tagged Vec for the whole closure (git-bug ec294b7, audit A4):
-        // `depot_pack_members.address` is stored TAGGED (`sha256:<hex>`,
-        // ADR-0067 part 12) while the closure walk yields bare hex — so both
-        // the re-check below and the borrow-edge INSERT bind THIS Vec and
-        // nothing else. A bare-hex bind would not error: the re-check would
-        // 422 loudly, but the edge INSERT would match zero rows and record
-        // zero edges SILENTLY — and the committed-expiry gate that trusts
-        // these edges would then delete packs a committed record depends on.
-        let closure_tagged: Vec<String> = trees
-            .iter()
-            .chain(blobs.iter())
-            .map(|hex| tagged_address(HashAlgo::Sha256, hex))
-            .collect();
-
-        let present = recheck_closure_present(&mut tx, &closure_tagged, &key, &stored.run).await?;
-        for (kind, members) in [(PackMemberKind::Tree, trees), (PackMemberKind::Blob, blobs)] {
-            if let Some(hex) = members.iter().find(|hex| !present.contains(*hex)) {
+        match claim_closure(&mut tx, &key, &stored.run, trees, blobs, now).await? {
+            Claim::Stands { own, owners } => tracing::debug!(
+                run = %fence.run,
+                step = %fence.step,
+                attempt = %fence.attempt,
+                members = trees.len() + blobs.len(),
+                own,
+                owners,
+                "drain: claimed the packs the closure stands on"
+            ),
+            Claim::Lost(member) => {
                 tx.rollback()
                     .await
                     .map_err(|e| fence_rows_error("roll back drain transaction", e))?;
                 discard_commit_pack(&state, &commit).await;
                 let detail = format!(
-                    "drain state lost — re-drive: {} {hex} of the published closure \
-                     left the pack index between validation and commit (reclaimed \
-                     staging); nothing was persisted",
-                    kind.as_str()
+                    "drain state lost — re-drive: {member} of the published closure left \
+                     the pack index between validation and commit; nothing was persisted"
                 );
                 return Ok(drain_state_incomplete_422(&fence, detail));
             }
         }
-
-        // The borrow edges (git-bug ec294b7): every foreign COMMITTED pack
-        // this record's closure reaches into becomes a (borrower, owner)
-        // fence-grain row, in THIS transaction — the edge commits atomically
-        // with the record it protects, or not at all. Keyed on the FULL
-        // closure, not on what was actually deduped: recording every holder
-        // fence is the conservative direction, and it costs one indexed
-        // INSERT..SELECT at record time (nothing on the PUT / `/have` hot
-        // legs). Success records only — an error record commits no evidence
-        // and pins nothing.
-        record_borrow_edges(&mut tx, &key, &stored.run, &closure_tagged, now).await?;
     }
     // Write-once, atomically (git-bug 10502a1): the upsert overwrites only an
     // ERROR record. A POST that passed the 409 read above before another

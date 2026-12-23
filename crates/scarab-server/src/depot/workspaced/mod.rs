@@ -273,6 +273,10 @@ static WARM_READ_FAILED: AtomicU64 = AtomicU64::new(0);
 /// routes write warm directly, not through the tiered store that counts.
 static WARM_PUT_FULL: AtomicU64 = AtomicU64::new(0);
 
+/// Pack copies that were missing or corrupt when a read wanted them; the read
+/// went on to the next copy. On `/metrics`; anything above zero is lost bytes.
+static PACK_COPY_BAD: AtomicU64 = AtomicU64::new(0);
+
 /// Pack-reclaimer counters (git-bug ad79c90), exposed on `/metrics`.
 /// Process-wide like [`WARM_READ_FAILED`]: the reclaimer is one loop per
 /// replica and the numbers are operator evidence, not correctness state.
@@ -385,7 +389,7 @@ const FENCE_RESIDUE_TTL_SECS: i64 =
 /// returns the pack keys it deleted as an in-memory skip set, so a pack's
 /// bytes outlive its pointers by at least one full cadence. One hour is over
 /// 12x the longest read a deleted row could strand — a ranged read issued
-/// after `pack_member_of` answered, plus the client's whole in-process retry
+/// after `pack_copies_of` answered, plus the client's whole in-process retry
 /// (`scarab-wsfetch.rs`, capped at 10 s), all bounded by the control plane's
 /// 5-minute drain clock.
 const PACK_RECLAIM_SWEEP_SECS: u64 = 3600;

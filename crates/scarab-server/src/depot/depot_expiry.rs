@@ -17,14 +17,18 @@
 //! pinned, AND no borrow edge on F has a borrower whose drain record still
 //! lives (borrower-record lifetime = borrower-fence lifetime; the fence
 //! residue sweep exempts post-epoch success records for exactly this reason).
+//! A record has an edge only for what its own packs lack, and only to ONE
+//! holder of each such member, not to every holder. So "no living borrower"
+//! says that no record needs F, not that no other fence stores the same
+//! content: a fence may go while others that hold its members stay.
 //! Deletion is one transaction PER VICTIM FENCE (audit A7 — never batch
 //! fences), in this order: `FOR UPDATE` F's `depot_packs` rows FIRST (the
-//! drain path's in-transaction re-check takes `FOR SHARE OF p` on the same
-//! rows — that lock order is what serializes the two passes in both
-//! directions, pinned by `the_share_lock_serializes_record_and_expiry_in_both_
-//! orders`), then re-read the FULL candidate predicate, then the borrower
-//! check, then the deletes. A deadlock (SQLSTATE `40P01`) anywhere aborts the
-//! WHOLE pass — the next cadence retries.
+//! drain path's `claim_closure` takes `FOR SHARE OF p` on the pack rows of
+//! the owners it chooses — that lock order is what serializes the two passes
+//! in both directions, pinned by `the_share_lock_serializes_record_and_expiry_
+//! in_both_orders`), then re-read the FULL candidate predicate, then the
+//! borrower check, then the deletes. A deadlock (SQLSTATE `40P01`) anywhere
+//! aborts the WHOLE pass — the next cadence retries.
 //!
 //! **The pre-epoch reachability floor** (the ec294b7 backfill floor, as
 //! amended 2026-08-26): drains that predate `depot_borrow_tracking_epoch`
@@ -618,11 +622,11 @@ async fn expire_one_fence(
     let mut tx = db.begin().await?;
 
     // 1 — LOCK the victim's pack rows before reading anything else. The drain
-    // path's re-check holds `FOR SHARE OF p` on these same rows, so
-    // record-first blocks this statement until the record AND its borrow
-    // edges are committed (the borrower check below then sees the edge), and
-    // expiry-first blocks the re-check until our deletion commits (the
-    // re-driven drain then sees the absence and 422s).
+    // path's `claim_closure` holds `FOR SHARE OF p` on them when it chose this
+    // fence as an owner, so record-first blocks this statement until the
+    // record AND its borrow edges are committed (the borrower check below then
+    // sees the edge), and expiry-first blocks the claim until our deletion
+    // commits (it then takes another holder, or the drain is answered 422).
     let locked: Vec<(String, bool, i64)> = sqlx::query_as(
         "SELECT pack_key, committed, created_at FROM depot_packs \
          WHERE fence_key = $1 FOR UPDATE",

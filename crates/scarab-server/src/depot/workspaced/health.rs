@@ -9,11 +9,11 @@ use axum::response::{IntoResponse, Response};
 use scarab_storage::{ObjectStore, StorageError};
 
 use crate::depot::workspaced::{
-    rate_limited, WorkspaceState, PACK_RECLAIM_ORPHAN_BYTES, PACK_RECLAIM_ORPHAN_OBJECTS,
-    PACK_RECLAIM_PACKS, PACK_RECLAIM_PASS_SKIPPED, PACK_RECLAIM_ROWS, WARM_BUDGET_BYTES,
-    WARM_EVICTED_BYTES_CACHE, WARM_EVICTED_BYTES_DURABLE, WARM_EVICTED_OBJECTS_CACHE,
-    WARM_EVICTED_OBJECTS_DURABLE, WARM_EVICT_PASS_SKIPPED, WARM_INODES_FLOOR, WARM_INODES_FREE,
-    WARM_INODES_TOTAL, WARM_PUT_FULL, WARM_READ_FAILED,
+    rate_limited, WorkspaceState, PACK_COPY_BAD, PACK_RECLAIM_ORPHAN_BYTES,
+    PACK_RECLAIM_ORPHAN_OBJECTS, PACK_RECLAIM_PACKS, PACK_RECLAIM_PASS_SKIPPED, PACK_RECLAIM_ROWS,
+    WARM_BUDGET_BYTES, WARM_EVICTED_BYTES_CACHE, WARM_EVICTED_BYTES_DURABLE,
+    WARM_EVICTED_OBJECTS_CACHE, WARM_EVICTED_OBJECTS_DURABLE, WARM_EVICT_PASS_SKIPPED,
+    WARM_INODES_FLOOR, WARM_INODES_FREE, WARM_INODES_TOTAL, WARM_PUT_FULL, WARM_READ_FAILED,
 };
 
 // ---------------------------------------------------------------------------
@@ -117,6 +117,9 @@ scarab_workspace_warm_backfill_failed_total {}
 # HELP scarab_workspace_warm_volume_read_failed_total Warm-volume reads that failed with something other than \"not there\" — a bad PersistentVolume, not a cache miss.
 # TYPE scarab_workspace_warm_volume_read_failed_total counter
 scarab_workspace_warm_volume_read_failed_total {}
+# HELP scarab_workspace_pack_copy_bad_total Pack copies found missing or corrupt by a read, which then tried another copy; the log names the pack.
+# TYPE scarab_workspace_pack_copy_bad_total counter
+scarab_workspace_pack_copy_bad_total {}
 # HELP scarab_workspace_pack_reclaim_rows_total Stale staged pack-member rows deleted by the pack reclaimer (git-bug ad79c90).
 # TYPE scarab_workspace_pack_reclaim_rows_total counter
 scarab_workspace_pack_reclaim_rows_total {}
@@ -169,6 +172,7 @@ scarab_depot_blob_authz_walks_total {}
         tier.warm_full + WARM_PUT_FULL.load(Ordering::Relaxed),
         tier.warm_backfill_failed,
         WARM_READ_FAILED.load(Ordering::Relaxed),
+        PACK_COPY_BAD.load(Ordering::Relaxed),
         PACK_RECLAIM_ROWS.load(Ordering::Relaxed),
         PACK_RECLAIM_PACKS.load(Ordering::Relaxed),
         PACK_RECLAIM_ORPHAN_OBJECTS.load(Ordering::Relaxed),

@@ -164,7 +164,7 @@ impl Depot {
 
     /// A second replica: the same database and cold store, its own warm
     /// directory, and `linger` for its tail packs.
-    async fn replica(&self, linger: Option<std::time::Duration>) -> Depot {
+    pub(super) async fn replica(&self, linger: Option<std::time::Duration>) -> Depot {
         Self::over(self.pool.clone(), None, self._cold.clone(), linger).await
     }
 
@@ -252,6 +252,34 @@ impl Depot {
             &self.base,
             workspace_token::mint(SECRET, &workspace_token::browse_claims(exp)),
         )
+    }
+
+    /// Two days later, two of the Depot's scans for pack objects without a
+    /// row. How many objects they deleted.
+    pub(super) async fn scan_orphans(&self) -> u64 {
+        let cold = S3Storage::local(self._cold.path()).unwrap();
+        sqlx::query("UPDATE depot_fence_writes SET written_at = 0")
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        for object in cold.list_objects("packs/").await.unwrap() {
+            let old = filetime::FileTime::from_unix_time(1_000_000_000, 0);
+            filetime::set_file_mtime(self._cold.path().join(&object.key), old).unwrap();
+        }
+        let (skip, mut pending) = (Default::default(), Default::default());
+        let mut deleted = 0;
+        for _ in 0..2 {
+            deleted += scarab_server::workspaced::reclaim_orphan_packs_once(
+                &self.pool,
+                &cold,
+                &skip,
+                &mut pending,
+            )
+            .await
+            .unwrap()
+            .0;
+        }
+        deleted
     }
 
     pub(super) async fn cleanup(mut self) {
