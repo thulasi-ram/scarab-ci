@@ -58,6 +58,8 @@ export const MOCK_PIPELINE_SHA = "7c2e91d4b0a1f6e3c58d92a7b4e0f1c3d2a9b8e7";
 export const MOCK_REFS = [
   { name: "main", kind: "branch", short_sha: MOCK_PIPELINE_SHA.slice(0, 7) },
   { name: "feature/shared-postgres", kind: "branch", short_sha: "4be1f2a" },
+  // The head branch of pull request #131.
+  { name: "feat/shared-postgres", kind: "branch", short_sha: "7c2e91d" },
   { name: "v0.8.0", kind: "tag", short_sha: "c0790f1" },
 ];
 export const mockCatalog = [

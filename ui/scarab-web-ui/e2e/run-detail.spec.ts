@@ -423,8 +423,9 @@ test("a run's inputs: the Inputs tab and a new run filled in with them", async (
   await page.getByRole("button", { name: "More run actions" }).click();
   await page.getByRole("menu", { name: "More run actions" }).getByRole("menuitem", { name: /New run with these inputs/ }).click();
   const dialog = page.getByRole("dialog", { name: "Run release" });
-  // A pull request's run records its commit and no branch.
-  await expect(dialog).toContainText("This run starts at a commit, not at a branch or tag");
+  // The repository's own pull request: the form is read at its head branch.
+  await expect(dialog).toContainText("at the latest commit on feat/shared-postgres");
+  await expect(dialog).not.toContainText("This run starts at a commit");
   await expect(dialog.getByLabel("version")).toHaveValue("0.8.1");
   await expect(dialog.getByLabel("parallelism")).toHaveValue("8");
   // The run's `channel: edge` is no longer an option: it starts empty, and

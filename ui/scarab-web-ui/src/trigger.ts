@@ -38,6 +38,8 @@ export type RunTrigger = {
   sha?: string;
   /** The tag a tag push or a release recorded. */
   tag?: string;
+  /** A pull request: whether its code is a fork's. */
+  fork?: boolean;
   owner?: string;
   name?: string;
   /** PR number, when the trigger was a pull request. */
@@ -67,6 +69,7 @@ export function runTrigger(events: readonly { kind: unknown }[]): RunTrigger | n
       ref: t.ref,
       sha: t.sha,
       tag: t.tag,
+      fork: t.fork,
       owner: t.repo?.owner,
       name: t.repo?.name,
       pr: t.number,

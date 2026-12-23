@@ -57,6 +57,21 @@ test("a new run with a run's inputs sends the run's branch", async ({ page }) =>
   expect(body).toMatchObject({ ref: "refs/heads/main", sha: MOCK_PIPELINE_SHA, pipeline: "deploy" });
 });
 
+// A pull request's run records no branch: a new one names the head branch of
+// the repository's own pull request, so it is not treated as fork code.
+test("a new run from a pull request's Run sends its head branch", async ({ page }) => {
+  await page.goto("/acme/scarab/runs/0190f8a2000071fb8c0099887766ccdd");
+  await page.getByRole("button", { name: "More run actions" }).click();
+  await page.getByRole("menu", { name: "More run actions" }).getByRole("menuitem", { name: /New run with these inputs/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Run release" });
+  await expect(dialog).toContainText("at the latest commit on feat/shared-postgres");
+  await dialog.getByRole("radio", { name: "beta" }).click();
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  const [body] = (await dispatches(page)) as { ref: string }[];
+  expect(body!.ref).toBe("refs/heads/feat/shared-postgres");
+});
+
 // A run treated as code from a fork starts the steps that declare secrets
 // without them, and with no cloud identity credentials. The Run page says
 // so in one notice, and so does each such step's pane

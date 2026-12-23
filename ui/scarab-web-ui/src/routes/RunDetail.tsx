@@ -985,8 +985,9 @@ export default function RunDetail() {
     t.branch && t.branch !== t.sha ? t.branch : null;
 
   // "New run with these inputs": the run form for this run's pipeline at the
-  // latest commit on this run's branch (the run's own commit when it names no
-  // branch; the default branch when the run's branch has since been deleted),
+  // latest commit on this run's branch (a pull request's head branch when it is
+  // not from a fork; the run's own commit when there is no branch; the default
+  // branch when the run's branch has since been deleted),
   // filled in with this run's inputs; a tag push's or a release's run, at its
   // tag. Without a pipeline name (an inline run), or with nothing recorded to
   // start from (a comment's run), the launcher page instead, saying the inputs
@@ -1007,7 +1008,7 @@ export default function RunDetail() {
   const newRunWithInputs = async () => {
     const r = run();
     const t = triggerInfo();
-    const start = t ? relaunchAt(t) : null;
+    const start = t ? relaunchAt(t, r?.origin_pr_head) : null;
     if (r?.pipeline && start) {
       const manifest = await loadRunManifest(r.id).catch(() => null);
       const pipeline = relaunchPipeline(r.pipeline, manifest) ?? r.pipeline;

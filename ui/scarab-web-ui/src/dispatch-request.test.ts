@@ -167,8 +167,28 @@ describe("where a new run with a run's inputs starts", () => {
       branchMayBeGone: true,
     });
   });
-  it("is the commit for a pull request's run", () => {
-    expect(relaunchAt({ sha })).toEqual({ gitRef: sha, refName: null, at: { kind: "commit" }, branchMayBeGone: false });
+  // A pull request's run records `{kind, number, sha, fork}` and no branch;
+  // the branch is the Run's `origin_pr_head` (git-bug 5b654f2).
+  const commit = { gitRef: sha, refName: null, at: { kind: "commit" }, branchMayBeGone: false };
+  const pr = { kind: "pull_request", sha, fork: false };
+  it("is the head branch for a run of the repository's own pull request", () => {
+    expect(relaunchAt(pr, "repro-branch")).toEqual({
+      gitRef: "repro-branch",
+      refName: "repro-branch",
+      at: { kind: "branch", name: "repro-branch" },
+      branchMayBeGone: true,
+    });
+  });
+  it("is the commit for a fork's pull request, or one that does not say", () => {
+    expect(relaunchAt({ ...pr, fork: true }, "repro-branch")).toEqual(commit);
+    expect(relaunchAt({ kind: "pull_request", sha }, "repro-branch")).toEqual(commit);
+    expect(relaunchAt({ sha }, "repro-branch")).toEqual(commit);
+  });
+  it("is the commit when the pull request's head is no branch", () => {
+    // Forgejo AGit: `head.ref` is `refs/pull/N/head`.
+    expect(relaunchAt(pr, "refs/pull/7/head")).toEqual(commit);
+    expect(relaunchAt(pr, null)).toEqual(commit);
+    expect(relaunchAt(pr, "")).toEqual(commit);
   });
   it("is the tag for a tag push's run and a release's run, which record no commit", () => {
     const at = { gitRef: "refs/tags/v1.0.0", refName: "refs/tags/v1.0.0", at: { kind: "tag", name: "v1.0.0" }, branchMayBeGone: false };
