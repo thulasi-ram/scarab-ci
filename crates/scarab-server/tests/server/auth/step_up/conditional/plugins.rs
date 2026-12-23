@@ -18,7 +18,7 @@ use super::{assert_ok, signed_in_admin};
 // Plugin storage (ADR-0074 §7)
 // ---------------------------------------------------------------------------
 
-fn plugin_installation() -> scarab_plugin::PluginInstallation {
+pub(super) fn plugin_installation() -> scarab_plugin::PluginInstallation {
     scarab_plugin::PluginInstallation {
         id: "0000000001".into(),
         org: "acme".into(),

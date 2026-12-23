@@ -42,6 +42,11 @@ pub use member_groups::{
 
 /// Step-up confirmation ports (ADR-0073): passkeys, challenges,
 /// confirmations, requests and the OrgSecurityEventLog.
+mod plugin_endpoint_address;
+pub use plugin_endpoint_address::{
+    PluginEndpointAddress, PluginEndpointAddressChange, PluginEndpointAddressError,
+    PluginEndpointAddressStore, PluginEndpointTarget,
+};
 mod oauth;
 pub use oauth::{
     LoopbackRedirectsSet, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,

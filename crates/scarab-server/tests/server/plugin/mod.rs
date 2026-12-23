@@ -3,8 +3,7 @@ mod broker_connections;
 mod broker_proxy;
 mod connection_waits;
 mod connections;
-mod endpoint_grants;
-mod endpoint_oauth;
+mod endpoint;
 mod exchange_host;
 mod frame;
 mod gate_connections;
@@ -29,6 +28,7 @@ async fn put_granted_token(pg: &PostgresDb, token: &PrincipalToken, plaintext: &
         id: format!("grant-{}", token.id),
         org: token.scope.org().to_string(),
         installation_id,
+        endpoint_path: None,
         resource: audience,
         client_id: token.oauth_client.clone().unwrap_or_default(),
         client_host: "claude.ai".into(),

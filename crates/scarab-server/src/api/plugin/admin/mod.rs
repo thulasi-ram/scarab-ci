@@ -721,6 +721,8 @@ pub(crate) async fn fetch_plugin_upgrade(
         .iter()
         .map(|w| w.dto(Some(&current.manifest)))
         .collect();
+    let addresses_without_endpoint =
+        super::addresses::left_without_endpoint(&st, &current, &manifest).await?;
     let deleted_connections = deleted
         .into_iter()
         .map(|(slot, name)| format!("{slot}/{name}"))
@@ -735,6 +737,7 @@ pub(crate) async fn fetch_plugin_upgrade(
     Ok(Json(FetchedPluginUpgradeDto {
         deleted_connections,
         open_waits_on_deleted_connections,
+        addresses_without_endpoint,
         source: src.to_string(),
         connection,
         content,

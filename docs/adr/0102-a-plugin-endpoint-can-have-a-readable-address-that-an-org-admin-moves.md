@@ -84,7 +84,7 @@ A code and a grant also store the endpoint's path, so an address moved to anothe
 installation ends its grants too.
 
 **Moving an address gives the new Plugin nothing.** The move revokes every grant made at the address, and its
-tokens, in the same transaction. Everybody authorizes again, also when the address moves back later. The
+tokens, and deletes every code not exchanged yet, in the same transaction. Everybody authorizes again, also when the address moves back later. The
 comparison above is what the rule depends on: a consent that finishes during the move leaves a grant for the
 old installation, which no check accepts.
 
@@ -157,8 +157,9 @@ state is the installation's, so there is no second switch to forget.
 request after a move sees it on every server. A request already at the old Plugin may finish. Its token is
 revoked, so its next PluginApi call is refused.
 
-**Two admins at once.** A move names the installation the admin saw. If the address points elsewhere by then,
-the move is refused with 409 and changes nothing. A move also locks the target installation, so an uninstall or
+**Two admins at once.** Each change of an address adds one to its version, and a move or a stop names the
+version the admin saw. If the address changed since, also when it points at the same Plugin again, it is refused
+with 409 and changes nothing. A move also locks the target installation, so an uninstall or
 an upgrade of it waits, or the move finds it changed.
 
 ### 6. How many people are connected

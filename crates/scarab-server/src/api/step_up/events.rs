@@ -95,6 +95,7 @@ pub struct SecurityEventDto {
     /// `member_group.created|renamed|deleted|member_removed`,
     /// `forge_group.added|members_changed`,
     /// `chart_item.applied|taken_over|released|approver_confirmed`,
+    /// `plugin_address.set|stopped`,
     /// `diagnosis.move_requested`, `repair.applied|refused`.
     pub kind: String,
     /// The handle of the human/principal it is about.

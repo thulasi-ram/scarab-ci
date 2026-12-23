@@ -1,4 +1,4 @@
-//! [`OAuthStore`] on Postgres (ADR-0086 §7, migrations 0113 and 0143): client
+//! [`OAuthStore`] on Postgres (ADR-0086 §7, migrations 0113, 0143 and 0163): client
 //! metadata hosts, each org's loopback-redirect switch, authorization codes
 //! and grants.
 
@@ -14,11 +14,12 @@ use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 
 const CODE_COLUMNS: &str = "org, installation_id, resource, client_id, client_host, \
      redirect_uri, code_challenge, principal_subject, operations, role, created_at, expires_at, \
-     grant_id";
+     grant_id, endpoint_path";
 
 const GRANT_COLUMNS: &str = "id, org, installation_id, resource, client_id, client_host, \
      principal_subject, operations, role, created_at, last_used_at, expires_at, generation, \
-     rotated_at, access_token_id, retried, revoked_at, revoked_reason, loopback_redirect";
+     rotated_at, access_token_id, retried, revoked_at, revoked_reason, loopback_redirect, \
+     endpoint_path";
 
 /// Revoke, inside `tx`, every live access token minted for one of
 /// `grant_ids`.
@@ -60,6 +61,36 @@ pub(crate) async fn revoke_installation_grants(
     revoke_grant_tokens(tx, &revoked, now_ms).await
 }
 
+/// End, inside `tx`, everything granted for the URL `resource` of `org`, for
+/// whichever installation: every live grant with its access tokens, and every
+/// code not exchanged yet. Answers how many grants.
+pub(super) async fn end_grants_of_resource(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    resource: &str,
+    reason: &str,
+    now_ms: i64,
+) -> Result<usize, sqlx::Error> {
+    sqlx::query("DELETE FROM oauth_authorization_codes WHERE org = $1 AND resource = $2")
+        .bind(org)
+        .bind(resource)
+        .execute(&mut **tx)
+        .await?;
+    let revoked: Vec<String> = sqlx::query_scalar(
+        "UPDATE oauth_grants SET revoked_at = $3, revoked_reason = $4
+          WHERE org = $1 AND resource = $2 AND revoked_at IS NULL
+          RETURNING id",
+    )
+    .bind(org)
+    .bind(resource)
+    .bind(now_ms)
+    .bind(reason)
+    .fetch_all(&mut **tx)
+    .await?;
+    revoke_grant_tokens(tx, &revoked, now_ms).await?;
+    Ok(revoked.len())
+}
+
 /// A role this binary does not know fails closed: the row reads as an error,
 /// never as a lower or higher role.
 fn stored_role(r: &sqlx::postgres::PgRow) -> Result<scarab_identity::Role, IdentityError> {
@@ -82,6 +113,7 @@ fn code_from_row(r: &sqlx::postgres::PgRow) -> Result<OAuthAuthorizationCode, Id
         created_at: r.get("created_at"),
         expires_at: r.get("expires_at"),
         grant_id: r.get("grant_id"),
+        endpoint_path: r.get("endpoint_path"),
     })
 }
 
@@ -106,6 +138,7 @@ fn grant_from_row(r: &sqlx::postgres::PgRow) -> Result<OAuthGrant, IdentityError
         revoked_at: r.get("revoked_at"),
         revoked_reason: r.get("revoked_reason"),
         loopback_redirect: r.get("loopback_redirect"),
+        endpoint_path: r.get("endpoint_path"),
     })
 }
 
@@ -278,7 +311,7 @@ impl OAuthStore for PostgresDb {
     ) -> Result<(), IdentityError> {
         sqlx::query(&format!(
             "INSERT INTO oauth_authorization_codes (code_hash, {CODE_COLUMNS})
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
         ))
         .bind(code_hash)
         .bind(&code.org)
@@ -294,6 +327,7 @@ impl OAuthStore for PostgresDb {
         .bind(code.created_at)
         .bind(code.expires_at)
         .bind(&code.grant_id)
+        .bind(&code.endpoint_path)
         .execute(self.pool())
         .await
         .map_err(identity_err)?;
@@ -392,7 +426,7 @@ impl OAuthStore for PostgresDb {
         sqlx::query(&format!(
             "INSERT INTO oauth_grants ({GRANT_COLUMNS})
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                     $18, $19)"
+                     $18, $19, $20)"
         ))
         .bind(&grant.id)
         .bind(&grant.org)
@@ -413,6 +447,7 @@ impl OAuthStore for PostgresDb {
         .bind(grant.revoked_at)
         .bind(&grant.revoked_reason)
         .bind(grant.loopback_redirect)
+        .bind(&grant.endpoint_path)
         .execute(&mut *tx)
         .await
         .map_err(identity_err)?;

@@ -3,8 +3,9 @@
 //! and returns its answer.
 //!
 //! `POST /v1/orgs/{org}/plugin-installations/{id}/endpoints/<path>`, where
-//! `<path>` is one the installation's approved manifest registers. For each
-//! request core:
+//! `<path>` is one the installation's approved manifest registers. The same
+//! endpoint is served at `POST /v1/plugins/{org}/{label}` when an org admin
+//! pointed that address at it (ADR-0102). For each request core:
 //!
 //! 0. answers 404 while the OAuth authorization server is off: no token for
 //!    an endpoint can exist then;
@@ -13,9 +14,12 @@
 //!    `application/json`, and one with a `Content-Encoding`;
 //! 2. authenticates the caller's `oauth` PrincipalToken, presented as a
 //!    Bearer: live, scoped to this org, its audience equal byte for byte to
-//!    this endpoint's canonical URL ([`canonical_endpoint_url`]), built from
-//!    the path alone, and its grant for this installation. Nothing about the installation is read before this, so
-//!    a caller without a token learns nothing about it. A cookie is never
+//!    the URL asked for
+//!    ([`EndpointResource::url`](crate::plugin::endpoint_address::EndpointResource::url)),
+//!    built from the path alone, and its grant for the installation and
+//!    endpoint that URL leads to now. Nothing about the address or the
+//!    installation is read before a token that names the URL is found, so a
+//!    caller without one learns nothing about them. A cookie is never
 //!    read, and an issued token is refused. A refusal answers 401 with
 //!    `WWW-Authenticate` naming the protected resource metadata (RFC 9728);
 //! 3. reads the installation by its id: it must be of this org and register

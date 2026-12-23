@@ -1237,6 +1237,37 @@ pub static PLUGIN_INSTALL: Op = op(
     &["path:org", "body:/name"],
 );
 
+// Always asked, and Conditional only so the handler asks once it has checked
+// the request and can name what the address pointed at before, as
+// `library.install` does.
+pub static PLUGIN_ADDRESS_SET: Op = op(
+    "plugin.address.set",
+    "Point an address at a plugin",
+    Class::Conditional {
+        mode: A,
+        rule: "always, once the request is checked",
+    },
+    "ADR-0102 §1: apps people connected keep the address and get the plugin it points at",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:label"],
+);
+
+pub static PLUGIN_ADDRESS_STOP: Op = op(
+    "plugin.address.stop",
+    "Stop using a plugin's address",
+    Class::Conditional {
+        mode: A,
+        rule: "always, once the request is checked",
+    },
+    "ADR-0102 §1: ends the connection of everybody who uses the address",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:label"],
+);
+
 pub static PLUGIN_CONNECTION_PUT: Op = op(
     "plugin_connection.put",
     "Set a plugin connection",
@@ -1771,7 +1802,7 @@ pub static LIBRARY_IDENTITY_CLEAR: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 136] = [
+pub static ALL: [&Op; 138] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1870,6 +1901,8 @@ pub static ALL: [&Op; 136] = [
     &PLUGIN_FETCH,
     &PLUGIN_UPGRADE_FETCH,
     &PLUGIN_INSTALL,
+    &PLUGIN_ADDRESS_SET,
+    &PLUGIN_ADDRESS_STOP,
     &PLUGIN_CONNECTION_PUT,
     &IDENTITY_MERGE_CONFIRM,
     &PASSKEY_REMOVE,

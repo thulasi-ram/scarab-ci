@@ -273,6 +273,11 @@ fn route_list(routes: Routes) -> Routes {
             &ops::SERVER_READ,
             crate::api::plugin::oauth_server::protected_resource_metadata,
         )
+        .get(
+            "/.well-known/oauth-protected-resource/v1/plugins/{org}/{label}",
+            &ops::SERVER_READ,
+            crate::api::plugin::oauth_server::address_protected_resource_metadata,
+        )
         .post(
             "/v1/oauth/authorization-requests",
             &ops::OAUTH_AUTHORIZATION_REQUEST,
@@ -1102,6 +1107,28 @@ fn route_list(routes: Routes) -> Routes {
             &ops::PLUGIN_ENDPOINT,
             crate::api::plugin::endpoint::plugin_endpoint,
             crate::plugin::endpoint::MAX_ENDPOINT_REQUEST_BYTES,
+        )
+        // ADR-0102: the same endpoint at the address an org admin gave it.
+        .post_limited(
+            "/v1/plugins/{org}/{label}",
+            &ops::PLUGIN_ENDPOINT,
+            crate::api::plugin::endpoint::addressed_plugin_endpoint,
+            crate::plugin::endpoint::MAX_ENDPOINT_REQUEST_BYTES,
+        )
+        .get(
+            "/v1/orgs/{org}/plugin-addresses",
+            &ops::SETTINGS_READ,
+            crate::api::plugin::addresses::list_plugin_addresses,
+        )
+        .put(
+            "/v1/orgs/{org}/plugin-addresses/{label}",
+            &ops::PLUGIN_ADDRESS_SET,
+            crate::api::plugin::addresses::set_plugin_address,
+        )
+        .post(
+            "/v1/orgs/{org}/plugin-addresses/{label}/stop",
+            &ops::PLUGIN_ADDRESS_STOP,
+            crate::api::plugin::addresses::stop_plugin_address,
         )
         .get(
             "/v1/orgs/{org}/plugin-installations/{id}",

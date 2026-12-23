@@ -1019,6 +1019,30 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "POST",
+        "/v1/plugins/{org}/{label}",
+        "plugin.endpoint",
+        "NG",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/plugin-addresses",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/plugin-addresses/{label}",
+        "plugin.address.set",
+        "COND-A",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/plugin-addresses/{label}/stop",
+        "plugin.address.stop",
+        "COND-A",
+    ),
+    (
+        "POST",
         "/v1/runs/{id}/plugin-frames",
         "plugin.frame.mint",
         "NG",
@@ -1044,6 +1068,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     (
         "GET",
         "/.well-known/oauth-protected-resource/v1/orgs/{org}/plugin-installations/{id}/endpoints/{*endpoint_path}",
+        "server.read",
+        "READ",
+    ),
+    (
+        "GET",
+        "/.well-known/oauth-protected-resource/v1/plugins/{org}/{label}",
         "server.read",
         "READ",
     ),

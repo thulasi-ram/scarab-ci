@@ -1,12 +1,12 @@
 //! What a Plugin endpoint's grants are bound to, over the harness of
-//! [`super::endpoint_oauth`]: the installation the person consented to
+//! [`super::oauth`]: the installation the person consented to
 //! (git-bug e2b1bc6), whatever URL the token names. And the challenge of a
 //! 401, which is built from the request's path (git-bug 481293e).
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 
-use super::endpoint_oauth::{
+use super::oauth::{
     as_bearer, call_endpoint, connect, consent, error_of, exchange, listing, login, refresh, send,
     verifier, world, World, CLIENT, ID, NAME, PUBLIC, PUBLISHER, REDIRECT,
 };

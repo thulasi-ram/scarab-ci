@@ -38,6 +38,9 @@ pub struct OAuthClientMetadataHost {
 pub struct OAuthAuthorizationCode {
     pub org: String,
     pub installation_id: String,
+    /// The endpoint's path, of `installation_id`. `None` for one stored before
+    /// this was recorded, whose `resource` names the path itself.
+    pub endpoint_path: Option<String>,
     /// The one endpoint URL the token will be bound to (RFC 8707).
     pub resource: String,
     /// The client metadata document's URL.
@@ -65,6 +68,9 @@ pub struct OAuthGrant {
     pub id: String,
     pub org: String,
     pub installation_id: String,
+    /// The endpoint's path, of `installation_id`. `None` for one stored before
+    /// this was recorded, whose `resource` names the path itself.
+    pub endpoint_path: Option<String>,
     pub resource: String,
     pub client_id: String,
     pub client_host: String,

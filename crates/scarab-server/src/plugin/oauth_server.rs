@@ -18,7 +18,7 @@
 //!   query on any port (RFC 8252 §7.3). There is no client registration
 //!   endpoint.
 //! - **The resource** (RFC 8707) is one endpoint's canonical URL
-//!   ([`crate::plugin::endpoint_address::canonical_endpoint_url`]); the token's
+//!   ([`crate::plugin::endpoint_address::EndpointResource`]); the token's
 //!   audience is that URL, and the endpoint accepts it nowhere else.
 //! - **Consent** is a person in a browser session confirming with a passkey,
 //!   every time (`oauth.consent` is an always-ask crown jewel), with the
@@ -267,7 +267,8 @@ fn loopback_redirect_listed(listed: &str, requested: &reqwest::Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin::endpoint_address::{canonical_endpoint_url, parse_resource};
+    use crate::plugin::endpoint_address::{canonical_endpoint_url, EndpointResource};
+    use scarab_identity::PluginEndpointTarget;
 
     const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 
@@ -297,12 +298,44 @@ mod tests {
     fn a_resource_is_only_the_canonical_endpoint_url() {
         let public = "https://ci.example.com";
         let url = canonical_endpoint_url(public, "acme", "0123456789", "mcp");
-        assert_eq!(
-            parse_resource(public, &url),
-            Some(("acme".into(), "0123456789".into(), "mcp".into()))
-        );
-        assert_eq!(parse_resource(public, &format!("{url}?x=1")), None);
-        assert_eq!(parse_resource("https://other.example.com", &url), None);
+        let parse = EndpointResource::parse;
+        let long = EndpointResource::Installation {
+            org: "acme".into(),
+            target: PluginEndpointTarget {
+                installation_id: "0123456789".into(),
+                endpoint_path: "mcp".into(),
+            },
+        };
+        assert_eq!(long.url(public), url);
+        assert_eq!(parse(public, &url), Some(long));
+        assert_eq!(parse(public, &format!("{url}?x=1")), None);
+        assert_eq!(parse("https://other.example.com", &url), None);
+    }
+
+    #[test]
+    fn a_readable_address_is_an_org_and_a_label_of_plain_characters() {
+        let public = "https://ci.example.com";
+        let parse = |rest: &str| EndpointResource::parse(public, &format!("{public}{rest}"));
+        let address = EndpointResource::Address {
+            org: "Acme.io_x-1".into(),
+            label: "mcp-2".into(),
+        };
+        let url = address.url(public);
+        assert_eq!(url, "https://ci.example.com/v1/plugins/Acme.io_x-1/mcp-2");
+        assert_eq!(EndpointResource::parse(public, &url), Some(address));
+        for other in [
+            "/v1/plugins/acme/MCP",
+            "/v1/plugins/acme/m%63p",
+            "/v1/plugins/acme/-mcp",
+            "/v1/plugins/acme/mcp/",
+            "/v1/plugins/acme/mcp?x=1",
+            "/v1/plugins/acme/",
+            "/v1/plugins/../mcp",
+            "/v1/plugins/ac%20me/mcp",
+            "/v1/plugins//mcp",
+        ] {
+            assert_eq!(parse(other), None, "{other}");
+        }
     }
 
     #[test]

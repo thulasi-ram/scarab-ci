@@ -15,15 +15,15 @@ use utoipa::ToSchema;
 
 use scarab_identity::{
     Action, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,
-    PrincipalToken, PrincipalTokenKind, Role, Scope, OAUTH_ACCESS_TOKEN_LIFETIME_MS,
-    OAUTH_AUTHORIZATION_CODE_LIFETIME_MS, OAUTH_GRANT_IDLE_LIFETIME_MS,
-    OAUTH_GRANT_MAX_LIFETIME_MS, OAUTH_REFRESH_RETRY_WINDOW_MS,
+    PluginEndpointTarget, PrincipalToken, PrincipalTokenKind, Role, Scope,
+    OAUTH_ACCESS_TOKEN_LIFETIME_MS, OAUTH_AUTHORIZATION_CODE_LIFETIME_MS,
+    OAUTH_GRANT_IDLE_LIFETIME_MS, OAUTH_GRANT_MAX_LIFETIME_MS, OAUTH_REFRESH_RETRY_WINDOW_MS,
 };
 use scarab_plugin::{InstallationState, PluginInstallation, StoredInstallation};
 
 use crate::base::error::ApiError;
 use crate::plugin::endpoint_address::{
-    canonical_endpoint_url, endpoint_registration, parse_resource,
+    canonical_endpoint_url, endpoint_registration, target_of, EndpointResource,
 };
 use crate::plugin::oauth_server::{
     check_client_metadata, client_id_host, is_loopback_or_http_redirect, pkce_s256_challenge,
@@ -238,6 +238,36 @@ pub(crate) async fn protected_resource_metadata(
     })))
 }
 
+/// Protected resource metadata for a readable address (RFC 9728), made from
+/// the request alone: it says nothing about whether the org, the address or a
+/// plugin is there. It names no scopes, which would say which plugin answers;
+/// the consent page offers what the endpoint can be granted.
+#[utoipa::path(
+    get,
+    path = "/.well-known/oauth-protected-resource/v1/plugins/{org}/{label}",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("label" = String, Path, description = "the address's last part")
+    ),
+    summary = "OAuth protected resource metadata of a readable plugin endpoint address",
+    responses(
+        (status = 200, description = "the metadata (RFC 9728), the same whether or not the address is in use"),
+        (status = 404, description = "an org or label that no address can have, or the OAuth authorization server is off")
+    )
+)]
+pub(crate) async fn address_protected_resource_metadata(
+    State(st): State<PluginState>,
+    Path((org, label)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enabled(&st)?;
+    let resource = EndpointResource::address(&org, &label).ok_or(ApiError::NotFound)?;
+    Ok(Json(serde_json::json!({
+        "resource": resource.url(&st.public_url),
+        "authorization_servers": [issuer(&st)],
+        "bearer_methods_supported": ["header"],
+    })))
+}
+
 // ---------------------------------------------------------------------------
 // Authorization: validate, then consent
 // ---------------------------------------------------------------------------
@@ -294,6 +324,7 @@ struct CheckedAuthorization {
     principal_subject: String,
     role: Role,
     org: String,
+    resource: EndpointResource,
     installation: PluginInstallation,
     endpoint_path: String,
     client_host: String,
@@ -327,16 +358,20 @@ async fn check_authorization(
     if p.state.as_deref().is_some_and(|s| s.len() > 1024) {
         return bad("state is longer than 1024 characters");
     }
-    let Some((org, id, endpoint_path)) = parse_resource(&st.public_url, &p.resource) else {
+    let Some(resource) = EndpointResource::parse(&st.public_url, &p.resource) else {
         return bad("resource is not the URL of a plugin endpoint of this server");
     };
+    let org = resource.org().to_string();
     // A person with no role in the org learns nothing about it: not whether
-    // the installation exists, not its allowlist, and no fetch is made.
+    // the installation or the address exists, not its allowlist, and no
+    // fetch is made.
     let role = caller
         .role_in(st, &Scope::Org(org.clone()))
         .await?
         .ok_or(ApiError::NotFound)?;
-    let installation = usable_endpoint(st, &org, &id, &endpoint_path).await?;
+    let target = target_of(st, &resource).await?.ok_or(ApiError::NotFound)?;
+    let endpoint_path = target.endpoint_path;
+    let installation = usable_endpoint(st, &org, &target.installation_id, &endpoint_path).await?;
     let Some(client_host) = client_id_host(&p.client_id) else {
         return bad("client_id must be an https URL with a path (a client metadata document)");
     };
@@ -382,6 +417,7 @@ async fn check_authorization(
         principal_subject: caller.principal.subject.clone(),
         role,
         org,
+        resource,
         installation,
         endpoint_path,
         client_host,
@@ -446,6 +482,12 @@ pub struct OAuthConsentRequest {
     #[serde(flatten)]
     pub authorization: OAuthAuthorizationParams,
     pub operations: Vec<String>,
+    /// The installation and the endpoint the consent page showed. Required
+    /// for a readable address, which may point elsewhere by now.
+    #[serde(default)]
+    pub installation_id: Option<String>,
+    #[serde(default)]
+    pub endpoint_path: Option<String>,
 }
 
 /// Where the browser goes next: the client's redirect URI with the code.
@@ -466,6 +508,7 @@ pub struct OAuthConsentDto {
         (status = 400, description = "an operation the request does not offer, or a request this server does not take"),
         (status = 403, description = "not a person in a browser, or no confirmation"),
         (status = 404, description = "no role in the org, no such endpoint, or the OAuth authorization server is off"),
+        (status = 409, description = "the address does not lead to the plugin the consent page showed: show the request again"),
         (status = 503, description = "the plugin installation is killed, held or its publisher delisted")
     )
 )]
@@ -476,6 +519,20 @@ pub(crate) async fn consent(
 ) -> Result<Json<OAuthConsentDto>, ApiError> {
     let p = &body.authorization;
     let c = check_authorization(&st, &headers, p).await?;
+    // The passkey confirmed the body, so this is what the person agreed to.
+    let shown_other = |shown: &Option<String>, now: &str| match shown {
+        Some(shown) => shown != now,
+        None => matches!(c.resource, EndpointResource::Address { .. }),
+    };
+    if shown_other(&body.installation_id, &c.installation.id)
+        || shown_other(&body.endpoint_path, &c.endpoint_path)
+    {
+        return Err(ApiError::Conflict(
+            "this address leads to another plugin than the one shown; read the request again \
+             before you connect the app"
+                .into(),
+        ));
+    }
     let mut chosen: Vec<String> = Vec::new();
     for op in &body.operations {
         if !c.offered.contains(op) {
@@ -496,6 +553,7 @@ pub(crate) async fn consent(
             &OAuthAuthorizationCode {
                 org: c.org,
                 installation_id: c.installation.id,
+                endpoint_path: Some(c.endpoint_path),
                 resource: p.resource.clone(),
                 client_id: p.client_id.clone(),
                 client_host: c.client_host,
@@ -576,26 +634,33 @@ fn store_failure(what: &str, e: &dyn std::fmt::Display) -> Response {
 
 /// Whether the endpoint a code or grant names can be used now, as the
 /// token endpoint answers it: `Ok` when usable; `invalid_grant` when it is
-/// gone, or is not one of `granted_to`, the installation the person
-/// consented to (`gone` true); 503 while it is killed, held or delisted.
+/// gone, or is not the endpoint `granted_path` of `granted_to`, which the
+/// person consented to (`gone` true); 503 while it is killed, held or
+/// delisted.
 async fn token_endpoint_use(
     st: &PluginState,
     resource: &str,
-    granted_to: &str,
+    (granted_to, granted_path): (&str, Option<&str>),
 ) -> Result<(), (Response, bool)> {
-    let Some((org, id, path)) = parse_resource(&st.public_url, resource) else {
+    let Some(resource) = EndpointResource::parse(&st.public_url, resource) else {
         return Err((
             invalid_grant("the resource is no longer an endpoint of this server"),
             true,
         ));
     };
-    if id != granted_to {
+    let target = match target_of(st, &resource).await {
+        Ok(target) => target,
+        Err(e) => return Err((store_failure("reading an endpoint's address", &e), false)),
+    };
+    let covered = |t: &PluginEndpointTarget| resource.consent_covers(granted_to, granted_path, t);
+    let Some(target) = target.filter(covered) else {
         return Err((
             invalid_grant("the grant was made for another plugin; connect the app again"),
             true,
         ));
-    }
-    match endpoint_use(st, &org, &id, &path).await {
+    };
+    let (id, path) = (&target.installation_id, &target.endpoint_path);
+    match endpoint_use(st, resource.org(), id, path).await {
         Ok(EndpointUse::Usable(_)) => Ok(()),
         Ok(EndpointUse::Gone) => Err((
             invalid_grant("the plugin endpoint no longer exists; connect the app again"),
@@ -790,9 +855,11 @@ async fn authorization_code_grant(
             "resource is not the one the code was issued for",
         );
     }
-    if let Err((answer, _)) =
-        token_endpoint_use(st, &pending.resource, &pending.installation_id).await
-    {
+    let granted = (
+        pending.installation_id.as_str(),
+        pending.endpoint_path.as_deref(),
+    );
+    if let Err((answer, _)) = token_endpoint_use(st, &pending.resource, granted).await {
         return answer;
     }
     // The host the client's document came from must still be one the org
@@ -828,6 +895,7 @@ async fn authorization_code_grant(
         id: code.grant_id,
         org: code.org,
         installation_id: code.installation_id,
+        endpoint_path: code.endpoint_path,
         resource: code.resource,
         client_id: code.client_id,
         client_host: code.client_host,
@@ -925,7 +993,11 @@ async fn refresh_token_grant(
             Err(e) => return store_failure("reading the loopback-redirect switch", &e),
         }
     }
-    match token_endpoint_use(st, &grant.resource, &grant.installation_id).await {
+    let granted = (
+        grant.installation_id.as_str(),
+        grant.endpoint_path.as_deref(),
+    );
+    match token_endpoint_use(st, &grant.resource, granted).await {
         Ok(()) => {}
         Err((answer, true)) => {
             let _ = revoke_grant(st, &grant.id, "plugin endpoint gone").await;

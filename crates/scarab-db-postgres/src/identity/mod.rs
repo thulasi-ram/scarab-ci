@@ -13,6 +13,9 @@ mod leak_checks;
 mod member_groups;
 /// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
 pub(crate) mod oauth;
+/// `PluginEndpointAddressStore` (ADR-0102): the readable addresses of Plugin
+/// endpoints.
+mod plugin_endpoint_addresses;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
 /// `StepUpStore` and the append-only `OrgSecurityEventLog`.
 pub(crate) mod step_up;

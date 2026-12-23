@@ -179,6 +179,9 @@ pub struct AppState {
     pub oauth: Option<Arc<dyn scarab_identity::OAuthStore>>,
     /// The key refresh secrets are derived with (`SCARAB_OAUTH_REFRESH_KEY`).
     pub oauth_refresh_key: Option<Arc<Vec<u8>>>,
+    /// The readable addresses of Plugin endpoints (ADR-0102). `None`: there
+    /// are none, and an org admin can set none.
+    pub plugin_endpoint_addresses: Option<Arc<dyn scarab_identity::PluginEndpointAddressStore>>,
     /// Proves who calls the broker (ADR-0072 §11): TokenReview in production
     /// (slice d2), static dev tokens under `SCARAB_DEV_INSECURE`. `None` makes
     /// every authenticated broker call a 401 — nothing proven, nothing taken.
@@ -430,6 +433,7 @@ impl AppState {
             plugin_endpoint_upstream_override: None,
             oauth: None,
             oauth_refresh_key: None,
+            plugin_endpoint_addresses: None,
             plugin_tokens: None,
             plugin_api_tokens: None,
             plugin_policy: Arc::new(plugin::policy::PluginPolicy::off()),
@@ -877,6 +881,15 @@ impl AppState {
     ) -> Self {
         self.oauth = Some(store);
         self.oauth_refresh_key = Some(Arc::new(refresh_key));
+        self
+    }
+
+    /// Keep the readable addresses of Plugin endpoints in `store`.
+    pub fn with_plugin_endpoint_addresses(
+        mut self,
+        store: Arc<dyn scarab_identity::PluginEndpointAddressStore>,
+    ) -> Self {
+        self.plugin_endpoint_addresses = Some(store);
         self
     }
 
@@ -1374,6 +1387,7 @@ impl FromRef<AppState> for PluginState {
             frames: st.plugin_frames(),
             oauth: st.oauth.clone(),
             oauth_refresh_key: st.oauth_refresh_key.clone(),
+            plugin_endpoint_addresses: st.plugin_endpoint_addresses.clone(),
             connections: st.connections.clone(),
             forge: st.forge.clone(),
             forge_adapters: st.forge_adapters.clone(),

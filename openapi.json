@@ -75,6 +75,44 @@
         "security": []
       }
     },
+    "/.well-known/oauth-protected-resource/v1/plugins/{org}/{label}": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "OAuth protected resource metadata of a readable plugin endpoint address",
+        "operationId": "address_protected_resource_metadata",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "description": "the address's last part",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the metadata (RFC 9728), the same whether or not the address is in use"
+          },
+          "404": {
+            "description": "an org or label that no address can have, or the OAuth authorization server is off"
+          }
+        },
+        "security": []
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -2131,6 +2169,9 @@
           },
           "404": {
             "description": "no role in the org, no such endpoint, or the OAuth authorization server is off"
+          },
+          "409": {
+            "description": "the address does not lead to the plugin the consent page showed: show the request again"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -6479,6 +6520,211 @@
         ]
       }
     },
+    "/v1/orgs/{org}/plugin-addresses": {
+      "get": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Readable addresses of an org's plugin endpoints",
+        "operationId": "list_plugin_addresses",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginEndpointAddressesDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "plugins not configured, or the OAuth authorization server is off"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/plugin-addresses/{label}": {
+      "put": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Point a readable address at a plugin's endpoint",
+        "operationId": "set_plugin_address",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "description": "the address's last part: 1 to 63 lowercase letters, digits or `-`, starting and ending with a letter or digit",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPluginEndpointAddressRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginEndpointAddressDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a label that is not one"
+          },
+          "403": {
+            "description": "not an org admin, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such installation or endpoint in this org, or the OAuth authorization server is off"
+          },
+          "409": {
+            "description": "the address changed since it was listed, the endpoint has one already, or the org can have no new address"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/plugin-addresses/{label}/stop": {
+      "post": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Stop using a readable address of a plugin's endpoint",
+        "operationId": "stop_plugin_address",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "description": "the address's last part",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopPluginEndpointAddressRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginEndpointAddressDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the org has no such address, or the OAuth authorization server is off"
+          },
+          "409": {
+            "description": "the address changed since it was listed, or answers nothing already"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/plugin-fetch": {
       "post": {
         "tags": [
@@ -10683,6 +10929,72 @@
         "responses": {
           "204": {
             "description": "what a frame's data call may send"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/plugins/{org}/{label}": {
+      "post": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Call a plugin's endpoint at its readable address, with an OAuth token granted for it",
+        "operationId": "addressed_plugin_endpoint",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "description": "a label an org admin pointed at a plugin's endpoint",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the plugin's answer, passed on as data"
+          },
+          "400": {
+            "description": "a body that is not JSON, repeats a key, or matches no operation or more than one"
+          },
+          "401": {
+            "description": "no OAuth token for this address, or one that is not usable here, also when the address points nowhere; `WWW-Authenticate` names the protected resource metadata"
+          },
+          "404": {
+            "description": "an org or label that no address can have, the OAuth authorization server is off, or, with a usable token, the plugin no longer has the endpoint"
+          },
+          "413": {
+            "description": "the body is too large"
+          },
+          "415": {
+            "description": "not `application/json`, or a `Content-Encoding`"
+          },
+          "429": {
+            "description": "the caller or the installation is at its request limit"
+          },
+          "502": {
+            "description": "the plugin could not be reached, or answered with something the endpoint does not pass on"
+          },
+          "503": {
+            "description": "the installation is killed, held by the plugin runtime, or its publisher is no longer trusted"
           }
         },
         "security": [
@@ -17100,10 +17412,18 @@
           "diff",
           "deleted_connections",
           "open_waits_on_deleted_connections",
+          "addresses_without_endpoint",
           "step_up_reasons",
           "needs_step_up"
         ],
         "properties": {
+          "addresses_without_endpoint": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The readable addresses in use whose endpoint the new manifest does not\nregister: each would answer nobody until an admin points it at another\nendpoint. The upgrade does not refuse them."
+          },
           "connection": {
             "type": [
               "string",
@@ -20859,6 +21179,94 @@
           }
         }
       },
+      "PluginEndpointAddressDto": {
+        "type": "object",
+        "description": "A readable address of a plugin endpoint.",
+        "required": [
+          "label",
+          "url",
+          "installation_id",
+          "installation_name",
+          "endpoint_path",
+          "version",
+          "set_by",
+          "set_at",
+          "people"
+        ],
+        "properties": {
+          "ended_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Since when it answers nothing (Unix-ms): an admin stopped using it, or\nits plugin was uninstalled. Absent while it is in use."
+          },
+          "endpoint_path": {
+            "type": "string"
+          },
+          "installation_id": {
+            "type": "string",
+            "description": "The installation it points at, or last pointed at once `ended_at` is\nset, by id and by name."
+          },
+          "installation_name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "people": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many different people are connected through it; once it ended, how\nmany were."
+          },
+          "set_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix-ms."
+          },
+          "set_by": {
+            "type": "string",
+            "description": "The handle of the admin who pointed it there."
+          },
+          "url": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Counts its changes: a change names the version it was judged against."
+          }
+        }
+      },
+      "PluginEndpointAddressesDto": {
+        "type": "object",
+        "description": "The addresses of an org.",
+        "required": [
+          "url_prefix",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginEndpointAddressDto"
+            },
+            "description": "By label."
+          },
+          "no_new_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the org cannot have another address. Absent when it can."
+          },
+          "url_prefix": {
+            "type": "string",
+            "description": "What each address starts with; its label follows."
+          }
+        }
+      },
       "PluginFrameDto": {
         "type": "object",
         "description": "One frame the Run page may show: an enabled installation's page at a\nplace, for a Run with a gate it releases.",
@@ -21287,6 +21695,7 @@
           "connections",
           "config_keys",
           "gates",
+          "endpoints",
           "endpoint_operations",
           "step_credential",
           "step_credential_plugin_chosen",
@@ -21318,6 +21727,13 @@
               "type": "string"
             },
             "description": "Each request its endpoints take, one line each: `<path>/<operation>:\n<method> <JSON checks>; may <operations>; writes <n>`. Empty when it\nregisters no endpoint."
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The path of each endpoint it registers; empty when it registers none."
           },
           "gates": {
             "type": "array",
@@ -24345,7 +24761,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,\n`member_group.created|renamed|deleted|member_removed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`diagnosis.move_requested`, `repair.applied|refused`."
+            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,\n`member_group.created|renamed|deleted|member_removed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`."
           },
           "op": {
             "type": [
@@ -24469,6 +24885,30 @@
             "format": "int64",
             "description": "A GitHub App the connection's org registered, or `null` for the\nserver's own App.",
             "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetPluginEndpointAddressRequest": {
+        "type": "object",
+        "description": "`PUT /v1/orgs/{org}/plugin-addresses/{label}`.",
+        "required": [
+          "installation_id",
+          "endpoint_path",
+          "version"
+        ],
+        "properties": {
+          "endpoint_path": {
+            "type": "string",
+            "description": "The endpoint's path, as the plugin's manifest registers it."
+          },
+          "installation_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The address's `version` as listed; 0 for an address the org does not\nhave yet."
           }
         },
         "additionalProperties": false
@@ -25263,6 +25703,21 @@
           }
         }
       },
+      "StopPluginEndpointAddressRequest": {
+        "type": "object",
+        "description": "`POST /v1/orgs/{org}/plugin-addresses/{label}/stop`.",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The address's `version` as listed."
+          }
+        },
+        "additionalProperties": false
+      },
       "TokenSort": {
         "type": "string",
         "description": "The order of the org's token list.",
@@ -25841,7 +26296,7 @@
     },
     {
       "name": "Plugins",
-      "description": "PluginInstallations: fetch a manifest to review, install and uninstall, the kill switch, the PluginConnections the CredentialBroker proxies to and its journal of what each plugin asked for, the base URLs of the links a plugin's page may open, and the sessions of plugin pages on the Run page."
+      "description": "PluginInstallations: fetch a manifest to review, install and uninstall, the kill switch, the readable addresses of their endpoints, the PluginConnections the CredentialBroker proxies to and its journal of what each plugin asked for, the base URLs of the links a plugin's page may open, and the sessions of plugin pages on the Run page."
     },
     {
       "name": "Libraries",

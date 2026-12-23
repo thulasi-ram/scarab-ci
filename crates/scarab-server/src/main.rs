@@ -1286,10 +1286,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The OAuth authorization server for plugin endpoints (ADR-0086 §7):
     // config refused boot when it is on without its refresh key.
     if let Some(oauth_server) = &config.oauth_server {
-        state = state.with_oauth_server(
-            pg.clone(),
-            oauth_server.refresh_key.expose().as_bytes().to_vec(),
-        );
+        state = state
+            .with_oauth_server(
+                pg.clone(),
+                oauth_server.refresh_key.expose().as_bytes().to_vec(),
+            )
+            .with_plugin_endpoint_addresses(pg.clone());
         tracing::info!("OAuth authorization server on (plugin endpoints)");
     }
     if let Some(signer) = cloud_identity_signer {

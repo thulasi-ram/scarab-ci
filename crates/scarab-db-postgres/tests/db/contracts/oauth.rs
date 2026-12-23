@@ -62,6 +62,7 @@ fn code(grant_id: &str, expires_at: i64) -> OAuthAuthorizationCode {
     OAuthAuthorizationCode {
         org: "acme".into(),
         installation_id: "0000000001".into(),
+        endpoint_path: Some("mcp".into()),
         resource: RESOURCE.into(),
         client_id: CLIENT.into(),
         client_host: "claude.ai".into(),
@@ -81,6 +82,7 @@ fn grant(id: &str, org: &str, host: &str, installation: &str, created_at: i64) -
         id: id.into(),
         org: org.into(),
         installation_id: installation.into(),
+        endpoint_path: Some("mcp".into()),
         resource: RESOURCE.into(),
         client_id: CLIENT.into(),
         client_host: host.into(),
@@ -630,6 +632,14 @@ async fn the_0113_revert_revokes_oauth_tokens_and_drops_its_tables() {
     // Back past the packs' dedup scope, the link connections, the gate
     // connections, the connection suspend, the named plugin connections,
     // the Run file inputs, the uploads and the loopback-redirect switch first.
+    sqlx::raw_sql(include_str!("../../../rollback/0163_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../rollback/0162_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../rollback/0161_revert.sql"))
         .execute(&tdb.pool)
         .await

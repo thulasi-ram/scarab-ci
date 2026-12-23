@@ -192,7 +192,7 @@ fn principal(subject: &str, roles: Vec<Role>) -> Principal {
 
 /// How the server is set up: which publishers it trusts, and whether the
 /// OAuth server is on.
-fn state(
+pub(super) fn state(
     pg: &Arc<PostgresDb>,
     clock: &Arc<FakeClock>,
     fetcher: &Arc<StaticFetcher>,
@@ -443,7 +443,7 @@ async fn put_oauth_token(pg: &PostgresDb, id: &str, org: &str, audience: &str) -
         audience: Some(audience.into()),
         oauth_client: Some(CLIENT.into()),
     };
-    super::put_granted_token(pg, &token, &plaintext).await;
+    crate::plugin::put_granted_token(pg, &token, &plaintext).await;
     plaintext
 }
 

@@ -762,6 +762,73 @@ async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_
     w.cleanup().await;
 }
 
+/// A handle minted at a readable address stops with the address: once it
+/// points at another installation, or at nothing, the caller's token was not
+/// granted for what is there, even if the move did not revoke it.
+#[tokio::test]
+async fn a_handle_stops_working_when_its_address_moves() {
+    use scarab_identity::{PluginEndpointAddressChange, PluginEndpointAddressStore};
+    let Some(w) = world().await else {
+        return;
+    };
+    let st = w.st.clone().with_plugin_endpoint_addresses(w.pg.clone());
+    let broker = broker::router(st);
+    install(&w.public, "mcp2", &source('1'), &image('a')).await;
+    let mcp2 = w.installation("mcp2").await;
+    let run = seed_run(&w, "acme").await;
+    let uri = format!("/v1/runs/{}", run.0);
+    let resource = "https://scarab.example/v1/plugins/acme/tools";
+    let point = |id: &str, expected_version: i64| {
+        let (pg, target) = (
+            w.pg.clone(),
+            scarab_identity::PluginEndpointTarget {
+                installation_id: id.to_string(),
+                endpoint_path: "mcp".into(),
+            },
+        );
+        async move {
+            let change = PluginEndpointAddressChange {
+                org: "acme",
+                label: "tools",
+                expected_version,
+                resource,
+            };
+            let event = super::endpoint::addresses::event(&format!("e{expected_version}"));
+            PluginEndpointAddressStore::set_address(&*pg, change, &target, &event)
+                .await
+                .unwrap();
+        }
+    };
+    point(&w.mcp.id, 0).await;
+    let acme = Scope::Org("acme".into());
+    put_token(&w.pg, &oauth_token("t-address", acme, resource, None)).await;
+    sqlx::query("UPDATE oauth_grants SET installation_id = $1, endpoint_path = 'mcp'")
+        .bind(&w.mcp.id)
+        .execute(&w.tdb.pool)
+        .await
+        .unwrap();
+    let handle = put_handle(&w.pg, "h-address", &w.mcp, "acme", "t-address").await;
+    let call = || async {
+        let req = delegated("GET", &uri, Some(w.mcp.id.as_str()), Some(handle.as_str()));
+        read(send(&broker, req).await).await
+    };
+    let (status, body) = call().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    point(&mcp2.id, 1).await;
+    let (status, body) = call().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "moved: {body}");
+    for table in ["oauth_grants", "api_tokens"] {
+        sqlx::query(&format!("UPDATE {table} SET revoked_at = NULL"))
+            .execute(&w.tdb.pool)
+            .await
+            .unwrap();
+    }
+    let (status, body) = call().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "not revoked: {body}");
+    w.cleanup().await;
+}
+
 /// Once the handle and its token are proven, a refusal is journaled with its
 /// status and the handler does not run: an operation the handle does not
 /// hold (403), no write left (429), no call left (429), the installation's

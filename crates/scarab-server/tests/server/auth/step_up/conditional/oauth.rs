@@ -91,6 +91,7 @@ fn loopback_grant(id: &str, org: &str) -> OAuthGrant {
         id: id.into(),
         org: org.into(),
         installation_id: "0000000001".into(),
+        endpoint_path: None,
         resource: format!(
             "https://ci.example.com/v1/orgs/{org}/plugin-installations/0000000001/endpoints/mcp"
         ),

@@ -63,6 +63,7 @@ const argocdManifest: PluginManifestDto = {
       outputs: [{ name: "revision", type: "string", required: true }],
     },
   ],
+  endpoints: [],
   endpoint_operations: [],
   step_credential: [],
   step_credential_plugin_chosen: [],
@@ -121,6 +122,7 @@ export const fetchedPluginUpgrade = (
           open_waits_on_deleted_connections: pluginOpenWaits(installed.name).filter((w) => w.connections.argocd === "qa"),
         }
       : { deleted_connections: [], open_waits_on_deleted_connections: [] }),
+    addresses_without_endpoint: [],
     diff: {
       capabilities: group([], [], [...argocdManifest.capabilities]),
       connections: group([], [], ["argocd"]),
@@ -237,6 +239,7 @@ const awsManifest: PluginManifestDto = {
   connections: [{ name: "rolesanywhere", auth_schemes: ["none"], multiple: false, read_rules: [] }],
   config_keys: [],
   gates: [],
+  endpoints: [],
   endpoint_operations: [],
   step_credential: [
     ...awsSettings.map(

@@ -793,6 +793,13 @@ pub mod security_event_kind {
     /// the open move it replaced, if any.
     pub const MOVE_REQUESTED: &str = "diagnosis.move_requested";
 
+    /// An org admin pointed a readable address at a Plugin's endpoint, or
+    /// stopped using it (ADR-0102). The target is the address; the detail
+    /// names the installation and endpoint, those it pointed at before a
+    /// move, and how many grants were revoked with it.
+    pub const PLUGIN_ADDRESS_SET: &str = "plugin_address.set";
+    pub const PLUGIN_ADDRESS_STOPPED: &str = "plugin_address.stopped";
+
     /// The server's start wrote an Environment or a Policy that the Helm
     /// chart owns (ADR-0101 §6). The caller is `server:chart`; the detail
     /// holds the old and new settings, the chart's version and the hash of

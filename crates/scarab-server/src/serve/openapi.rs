@@ -106,7 +106,7 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     (
         "Plugins",
         "PluginInstallations: fetch a manifest to review, install \
-         and uninstall, the kill switch, the PluginConnections the \
+         and uninstall, the kill switch, the readable addresses of their endpoints, the PluginConnections the \
          CredentialBroker proxies to and its journal of what each plugin \
          asked for, the base URLs of the links a plugin's page may open, and \
          the sessions of plugin pages on the Run page.",
@@ -203,6 +203,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
     } else if path.contains("/plugins")
         || path.contains("/plugin-fetch")
         || path.contains("/plugin-installations")
+        || path.contains("/plugin-addresses")
         || path.contains("/plugin-frames")
         || path == "/v1/orgs/{org}/gates"
     {
@@ -454,6 +455,7 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::tokens::list_api_tokens,
         api::auth::tokens::revoke_api_token,
         api::plugin::endpoint::plugin_endpoint,
+        api::plugin::endpoint::addressed_plugin_endpoint,
         api::plugin::frame::mint_plugin_frame,
         api::plugin::frame::plugin_frame,
         api::plugin::frame::plugin_frame_preflight,
@@ -462,6 +464,10 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::oauth_server::describe_authorization_request,
         api::plugin::oauth_server::consent,
         api::plugin::oauth_server::token,
+        api::plugin::oauth_server::address_protected_resource_metadata,
+        api::plugin::addresses::list_plugin_addresses,
+        api::plugin::addresses::set_plugin_address,
+        api::plugin::addresses::stop_plugin_address,
         api::plugin::oauth_server::list_connected_apps,
         api::plugin::oauth_server::revoke_connected_app,
         api::plugin::oauth_server::list_client_metadata_hosts,
