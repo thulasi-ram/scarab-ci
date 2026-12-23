@@ -127,6 +127,7 @@ export default defineConfig({
             { label: 'Policies', slug: 'usage/policies' },
             { label: 'Fork Run approval', slug: 'usage/fork-run-approval' },
             { label: 'Exporting settings', slug: 'usage/config-export' },
+            { label: 'Org settings from Helm', slug: 'usage/org-settings-from-helm' },
             { label: 'Repairs', slug: 'usage/repairs' },
             { label: 'Your own GitHub App', slug: 'usage/github-apps' },
             { label: 'Deploying with Argo CD', slug: 'usage/deploying-with-argo-cd' },

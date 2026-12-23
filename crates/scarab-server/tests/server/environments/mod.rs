@@ -1,3 +1,4 @@
+mod admin;
 mod admission;
 mod approval_gate;
 mod delete;
@@ -5,7 +6,6 @@ mod deploy_marker;
 mod duplicate;
 mod edit_contract;
 mod effective_protection_cases;
-mod groups_api;
 mod org_environments;
 mod project_name_case;
 mod protection_rules;

@@ -7,7 +7,7 @@
 // deploy into stays listed on both pages, marked as not used. With no trust
 // material the server has no signing keys, and both pages say identities
 // are off.
-import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createResource, createSignal, For, Show } from "solid-js";
 import {
   deleteCloudIdentity,
   getCloudIdentityTrust,
@@ -30,38 +30,9 @@ import { me } from "../session";
 import { administers } from "../settings-nav";
 import CloudIdentityDialog, { ServiceAccountNote } from "./CloudIdentityDialog";
 import ConfirmDestructive from "./ConfirmDestructive";
+import CopyButton from "./CopyButton";
 import Icon from "./Icon";
 import Pill from "./Pill";
-
-/** A button that copies `text`, and says so for two seconds. With no
- *  `label` it is the icon alone, named by `aria-label`. */
-function CopyButton(props: { text: string; label?: string; "aria-label"?: string }) {
-  const [copied, setCopied] = createSignal(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(timer));
-  const copy = async () => {
-    try {
-      await navigator.clipboard?.writeText(props.text);
-      setCopied(true);
-      clearTimeout(timer);
-      timer = setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* the clipboard refused; the text is on screen to select */
-    }
-  };
-  return (
-    <button
-      class="btn btn-ghost btn-sm"
-      type="button"
-      aria-label={props["aria-label"]}
-      title={props.label ? undefined : props["aria-label"]}
-      onClick={() => void copy()}
-    >
-      <Icon icon={copied() ? "check" : "copy"} size={12} />
-      <Show when={props.label}>{copied() ? " copied" : ` ${props.label}`}</Show>
-    </button>
-  );
-}
 
 /** The Environments a page's identities can be defined in. */
 async function pageEnvironments(org: string, project: string | undefined): Promise<string[]> {
@@ -377,12 +348,12 @@ export function TrustMaterial() {
                     <dt>JWKS</dt>
                     <dd>
                       For clouds that take tokens (a GCP workload identity provider, Vault).{" "}
-                      <CopyButton text={jwksText(t().jwks)} label="Copy JWKS" />
+                      <CopyButton text={jwksText(t().jwks)} label="Copy JWKS" reveal />
                     </dd>
                     <dt>CA bundle</dt>
                     <dd>
                       For clouds that take certificates (an AWS Roles Anywhere trust anchor).{" "}
-                      <CopyButton text={t().ca_bundle_pem} label="Copy CA bundle" />
+                      <CopyButton text={t().ca_bundle_pem} label="Copy CA bundle" reveal />
                     </dd>
                   </dl>
                 </>

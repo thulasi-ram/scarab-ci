@@ -35,6 +35,9 @@ export default function Modal(props: {
   onClose: () => void;
   /** While set, Escape and the scrim do not close the dialog. */
   busy?: boolean;
+  /** Above every other layer, whenever it opened: the step-up question, which
+   *  other work waits for. */
+  top?: boolean;
   /** What applies after saving, shown above the footer's actions. */
   after?: { label?: string; value: JSX.Element };
   /** Footer content: messages and buttons, in order. */
@@ -71,6 +74,7 @@ export default function Modal(props: {
     <Portal>
       <div
         class="dlg-scrim"
+        classList={{ "dlg-top": props.top }}
         onMouseDown={(e) => (downOnScrim = e.target === e.currentTarget)}
         onClick={(e) => {
           // Only a press that started on the scrim closes: a drag that began
@@ -129,9 +133,12 @@ const FOCUSABLE =
 
 /** Whether this dialog answers Escape and Tab: only the top one does. One
  * opened over another (a step-up over a form) is portalled after it, so it is
- * the last `.dlg` in the page; the command palette sits above every dialog,
- * so while it is open, or the key comes from inside it, no dialog answers. */
+ * the last `.dlg` in the page, and one marked `top` is above the rest wherever
+ * it is; the command palette sits above every other dialog, so while it is
+ * open, or the key comes from inside it, those do not answer. */
 function takesKeys(dialog: HTMLElement, e: KeyboardEvent): boolean {
+  const top = document.querySelector(".dlg-top > .dlg");
+  if (top) return top === dialog;
   const open = document.querySelectorAll(".dlg");
   if (open[open.length - 1] !== dialog) return false;
   const from = e.target instanceof Element ? e.target : null;

@@ -48,6 +48,7 @@ type MockPolicy = {
   updated_at: number;
   deleted: boolean;
   yaml?: string;
+  managed_by_chart?: { changed_at: number };
 };
 
 type MockVersion = {
@@ -156,6 +157,13 @@ const history: Record<string, MockVersion[]> = {
     version(1, cel("no-latest-images", "step.admit", "audit", "step.image.endsWith('latest')", LATEST_MESSAGE), 9, ""),
     { ...version(2, cel("no-latest-images", "step.admit", "enforce", LATEST, LATEST_MESSAGE), 3, "tag suffix only"), step_up_ref: null },
   ],
+  // The Helm chart owns this one: its page is read-only.
+  "pol-6": [
+    {
+      ...version(1, cel("no-deploys-from-forks", "run.create", "enforce", "pipeline.deploy && trigger.fork", "No deploys from a fork."), 2, ""),
+      author: "server:chart",
+    },
+  ],
 };
 
 function version(v: number, policy: Body, daysAgo: number, reason: string): MockVersion {
@@ -183,6 +191,7 @@ const policies: MockPolicy[] = Object.entries(history).map(([id, vs]) => {
     content_hash: last.content_hash,
     created_at: vs[0]!.at,
     updated_at: last.at,
+    ...(last.author === "server:chart" ? { managed_by_chart: { changed_at: last.at } } : {}),
     deleted: last.deleted,
     ...(last.yaml ? { yaml: last.yaml } : {}),
   };
@@ -332,13 +341,13 @@ const policyRunEvents = [
       trigger: {
         event: {
           kind: "push",
-          actor: "a.kim",
           branch: "release-2",
           ref: "refs/heads/release-2",
           sha: "4e1d2c3b5a69788796a5b4c3d2e1f0a9",
           repo: { owner: "acme", name: "orders-api" },
         },
       },
+      actor: "a.kim",
     },
   }),
   sse(ago(39 * min), { AttemptStarted: { step: "build", attempt: "a1" } }),

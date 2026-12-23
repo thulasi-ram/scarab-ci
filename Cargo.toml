@@ -103,6 +103,9 @@ scarab-plugin = { path = "crates/scarab-plugin" }
 scarab-plugin-k8s = { path = "crates/scarab-plugin-k8s" }
 # ADR-0075: the policy engine (Policy IR, evaluator, `PolicyStore` port).
 scarab-policy = { path = "crates/scarab-policy" }
+# ADR-0101: the Environments and Policies the Helm chart owns (the values
+# file, what it is compared with, and the `ChartItemStore` port). Pure.
+scarab-org-settings = { path = "crates/scarab-org-settings" }
 # ADR-0090: cloud identities (the record, its rules and the `CloudIdentityStore` port).
 scarab-cloud-identity = { path = "crates/scarab-cloud-identity" }
 

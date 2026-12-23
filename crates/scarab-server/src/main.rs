@@ -194,6 +194,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(scarab_server::step_up::admin::repair::run(&cli, command).await);
     }
 
+    // The check the chart runs before an upgrade (ADR-0101): it needs no more
+    // of the configuration than it compares, so it runs before the gate too.
+    if let Some(scarab_server::config::ServerCommand::Config {
+        command: scarab_server::config::ConfigCommand::Check { must_compare },
+    }) = &cli.command
+    {
+        std::process::exit(scarab_server::serve::config_check::run(&cli, *must_compare).await);
+    }
+
     // The startup gate: refuse to boot on invalid configuration, before any
     // socket binds or connection is made (ADR-0048).
     let config = match Config::resolve(&cli) {
@@ -643,6 +652,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         provisioned.bound
     };
 
+    scarab_server::serve::boot::apply_org_settings(
+        &pg,
+        config.org_settings.as_ref(),
+        &config.chart_version,
+        std::env::var("HOSTNAME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .as_deref(),
+        clock.now().await.0,
+    )
+    .await
+    .map_err(|e| format!("refusing to start: {e}"))?;
+
     // The production forge (ADR-0046): a registry-routed ForgePort — each call
     // resolves its repo through the ForgeConnection registry, constructs the
     // vendor adapter (GitHub App/token, Forgejo token) with credentials
@@ -1029,6 +1051,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Each org's leak check limits.
         .with_leak_check_limits(pg.clone())
         .with_member_groups(pg.clone())
+        .with_chart_items(pg.clone())
         .with_forge_teams(forge_teams.clone())
         // Each org's Fork Run approval setting (ADR-0086 §9), which Run
         // creation reads.
@@ -1272,10 +1295,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The OAuth authorization server for plugin endpoints (ADR-0086 §7):
     // config refused boot when it is on without its refresh key.
     if let Some(oauth_server) = &config.oauth_server {
-        state = state.with_oauth_server(
-            pg.clone(),
-            oauth_server.refresh_key.expose().as_bytes().to_vec(),
-        );
+        state = state
+            .with_oauth_server(
+                pg.clone(),
+                oauth_server.refresh_key.expose().as_bytes().to_vec(),
+            )
+            .with_plugin_endpoint_addresses(pg.clone());
         tracing::info!("OAuth authorization server on (plugin endpoints)");
     }
     if let Some(signer) = cloud_identity_signer {

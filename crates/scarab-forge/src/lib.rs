@@ -52,6 +52,10 @@ pub use refs::{
     encode_url_component, filter_refs, project_name_key, ref_name_path, repo_path_url, Commit,
     ForgeRef, RefKind, RepoRef,
 };
+pub use registry::declared::{
+    DeclaredApplied, DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, DeclaredRefusal,
+    NotApplied, RegisteredConnection, WebhookSecretStore,
+};
 pub use registry::{
     derived_orgs, installation_id_of, is_reserved_org, reassigned, DeliveryIds, DeliveryPins,
     DeliveryRecord, DeliveryTry, ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeIdRead,

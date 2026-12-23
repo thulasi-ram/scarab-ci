@@ -1,23 +1,21 @@
 // The Run page header's facts, each under its label (Body, muted) with its
-// value in Mono: what started the Run, the commit, the author when known, a
-// deploy Run's Environment, when it started and how long it ran, and the
-// Run's ID, which copies on click. They wrap as whole facts; on a phone they
-// form two columns, and the long ones (the trigger, the Environment, the ID)
-// take both.
-import { createSignal, onCleanup, Show } from "solid-js";
+// value in Mono: what started the Run, the author when known, the commit, a
+// deploy Run's Environment, when it started and how long it ran. One row on a
+// grid, the trigger wider than the rest; a fact the Run does not have takes no
+// column. On a narrow page they form two columns, and the long ones (the
+// trigger, the Environment) take both. When the Run finished is on "Ran for",
+// as its title and for screen readers; the Run's ID is in the ⋯ menu.
+import { Show } from "solid-js";
 import type { RunStatus } from "../api/client";
-import { duration } from "../fmt";
+import { clockTime, clockTitle, duration } from "../fmt";
 import ClockTime from "./ClockTime";
 import { forgeCommitUrl, forgePrUrl } from "../forge";
 import { kindFirst } from "../run-row";
 import Icon from "./Icon";
+import type { RunTrigger } from "../trigger";
 import { TriggerFrom } from "./RunRow";
 
-/** The trigger event the Run's first event recorded. */
-export type RunTrigger = { kind?: string; actor?: string; branch?: string; ref?: string; sha?: string; pr?: number };
-
 export default function RunFacts(props: {
-  runId: string;
   run: Pick<RunStatus, "environment" | "origin_pr_base" | "trigger_title">;
   trigger: RunTrigger | null;
   /** A pull request Run's head branch, when known. */
@@ -31,19 +29,6 @@ export default function RunFacts(props: {
   now: number;
 }) {
   const t = () => props.trigger;
-  const [copied, setCopied] = createSignal(false);
-  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(copiedTimer));
-  async function copyRunId() {
-    try {
-      await navigator.clipboard?.writeText(props.runId);
-      setCopied(true);
-      clearTimeout(copiedTimer);
-      copiedTimer = setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* the clipboard refused; the id is on screen to select */
-    }
-  }
 
   return (
     <dl class="rh-facts">
@@ -65,6 +50,14 @@ export default function RunFacts(props: {
           />
         </dd>
       </div>
+      <Show when={t()?.actor}>
+        {(who) => (
+          <div class="rh-fact">
+            <dt>Author</dt>
+            <dd>{who()}</dd>
+          </div>
+        )}
+      </Show>
       <Show when={t()?.sha}>
         {(sha) => (
           <div class="rh-fact">
@@ -78,14 +71,6 @@ export default function RunFacts(props: {
                 )}
               </Show>
             </dd>
-          </div>
-        )}
-      </Show>
-      <Show when={t()?.actor}>
-        {(who) => (
-          <div class="rh-fact">
-            <dt>Author</dt>
-            <dd>{who()}</dd>
           </div>
         )}
       </Show>
@@ -109,39 +94,19 @@ export default function RunFacts(props: {
             <ClockTime ms={props.startedAt!} now={props.now} />
           </dd>
         </div>
-        <Show when={props.finishedAt}>
-          <div class="rh-fact">
-            <dt>Finished</dt>
-            <dd>
-              <ClockTime ms={props.finishedAt!} now={props.now} />
-            </dd>
-          </div>
-        </Show>
         <div class="rh-fact">
           <dt>{props.finishedAt ? "Ran for" : "Running for"}</dt>
-          <dd classList={{ live: props.live && !props.finishedAt }}>
+          <dd
+            classList={{ live: props.live && !props.finishedAt }}
+            title={props.finishedAt ? `Finished ${clockTime(props.finishedAt, { now: props.now })} (${clockTitle(props.finishedAt)})` : undefined}
+          >
             {duration(props.startedAt!, props.finishedAt ?? Date.now())}
+            <Show when={props.finishedAt}>
+              <span class="sr-only">, finished {clockTime(props.finishedAt!, { now: props.now })}</span>
+            </Show>
           </dd>
         </div>
       </Show>
-      <div class="rh-fact wide">
-        <dt>Run ID</dt>
-        <dd>
-          <button
-            type="button"
-            class="rh-id"
-            title="Copy run ID"
-            aria-label={`Copy run ID ${props.runId}`}
-            onClick={() => void copyRunId()}
-          >
-            {props.runId}
-            <Icon icon={copied() ? "check" : "copy"} size={12} />
-          </button>
-          <span class="sr-only" role="status">
-            {copied() ? "Run ID copied" : ""}
-          </span>
-        </dd>
-      </div>
     </dl>
   );
 }

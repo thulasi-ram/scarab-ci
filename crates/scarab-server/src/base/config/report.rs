@@ -364,6 +364,16 @@ impl Config {
                 c.repos.len(),
             )
         }))
+        .chain(std::iter::once(match &self.org_settings {
+            Some(settings) => format!(
+                "org settings from the Helm chart: {} Environment(s), {} Polic(ies), in {} \
+                 org(s) (read-only in the UI)",
+                settings.environments.len(),
+                settings.policies.len(),
+                settings.orgs.len(),
+            ),
+            None => "org settings from the Helm chart: not set".to_string(),
+        }))
         .collect()
     }
 }

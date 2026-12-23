@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_identity::{
+    OAuthAuthorizationCode, OAuthStore, PluginEndpointAddressStore, PluginEndpointTarget, Role,
+};
 use scarab_plugin::{
     ConnectionSlot, DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore,
     DelegatedCallerHandle, InstallationState, LinkSlotState, PluginCapability, PluginConnection,
@@ -338,6 +341,74 @@ async fn uninstall_retires_its_name() {
     db.install(&installation("initech", "argocd", "0000000004"))
         .await
         .unwrap();
+    tdb.cleanup().await;
+}
+
+/// An uninstall drops the codes made for the installation, exchanged or not,
+/// and no other's: what they would have been exchanged for is gone.
+#[tokio::test]
+async fn uninstall_drops_the_codes_of_its_installation() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    for (name, id) in [("argocd", "0000000001"), ("argocd-eu", "0000000002")] {
+        db.install(&installation("acme", name, id)).await.unwrap();
+        let code = OAuthAuthorizationCode {
+            org: "acme".into(),
+            installation_id: id.into(),
+            endpoint_path: Some("mcp".into()),
+            resource: "https://ci.example.com/v1/plugins/acme/mcp".into(),
+            client_id: "https://app.example/client".into(),
+            client_host: "app.example".into(),
+            redirect_uri: "https://app.example/callback".into(),
+            code_challenge: "challenge".into(),
+            principal_subject: "amy".into(),
+            operations: vec!["run.read".into()],
+            role: Role::Member,
+            created_at: 1_000,
+            expires_at: 9_000,
+            grant_id: format!("g-{id}"),
+        };
+        db.put_authorization_code(&code, id).await.unwrap();
+    }
+    db.uninstall("acme", "argocd", "amy", 2_000).await.unwrap();
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT installation_id FROM oauth_authorization_codes")
+            .fetch_all(&tdb.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, ["0000000002"]);
+    tdb.cleanup().await;
+}
+
+/// A readable address (ADR-0102) leads nowhere once its installation is
+/// uninstalled, whoever asks the store.
+#[tokio::test]
+async fn an_address_of_an_uninstalled_installation_has_no_target() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&installation("acme", "argocd", "0000000001"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plugin_endpoint_addresses
+             (org, label, installation_id, endpoint_path, version, set_by, set_at)
+         VALUES ('acme', 'mcp', '0000000001', 'mcp', 1, 'amy', 1000)",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    let target = PluginEndpointTarget {
+        installation_id: "0000000001".into(),
+        endpoint_path: "mcp".into(),
+    };
+    assert_eq!(
+        db.address_target("acme", "mcp").await.unwrap(),
+        Some(target)
+    );
+    db.uninstall("acme", "argocd", "amy", 2_000).await.unwrap();
+    assert_eq!(db.address_target("acme", "mcp").await.unwrap(), None);
     tdb.cleanup().await;
 }
 

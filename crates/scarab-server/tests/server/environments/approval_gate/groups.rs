@@ -89,6 +89,10 @@ async fn a_group_with_nobody_in_it_lets_nobody_approve() {
         ("~g_0000000000000000000000000000000f", "a deleted group"),
         (unknown, "an entry a later version wrote"),
         ("~", "a prefix alone"),
+        (
+            "~person:ada",
+            "a person the Helm chart names, not confirmed",
+        ),
     ] {
         let s = stack(&[entry], None, 0).await;
         groups(&s).seed("acme", DEPLOYERS, "deployers", &[]);
@@ -186,7 +190,7 @@ async fn a_renamed_group_still_admits_the_launch_and_its_decision_names_it() {
         s.clock.now().await.0,
     );
     groups(&s)
-        .rename_group("acme", DEPLOYERS, "release-managers", &event)
+        .rename_group("acme", DEPLOYERS, "release-managers", false, &event)
         .await
         .unwrap();
     s.tick(&run, 4).await;

@@ -20,10 +20,15 @@
 //! §7, MLP). The one exception is a Project's own overlay, which that
 //! Project's admins write too: it can only tighten their own deploys.
 
+pub(crate) mod chart_approvers;
+/// What the Helm chart owns, for the Environment and Policy pages and the
+/// refusal of their writes.
+pub(crate) mod chart_items;
 pub(crate) mod delete;
 pub(crate) mod duplicate;
 pub(crate) mod governance;
 
+pub use chart_approvers::ConfirmApproverRequest;
 pub use delete::{
     DeleteOrgEnvironmentQuery, EnvironmentCloudIdentityDto, EnvironmentDeleteBlockersDto,
     EnvironmentProjectSecretKeysDto, OrphanedSecretsDto,
@@ -58,6 +63,7 @@ use crate::base::orgs::rbac_scope;
 use crate::base::people::{ApproverDto, ShowsPeople};
 use crate::govern::state::GovernState;
 
+use crate::api::org_environments::chart_items::{ChartItems, ManagedByChartDto, OrgChartItems};
 use crate::api::org_environments::duplicate::refuse_leftover_secrets;
 
 /// Whether `answer` shows `caller` who is in the groups it names: whoever may
@@ -139,13 +145,6 @@ pub(crate) async fn while_environment_exists<T>(
     written
 }
 
-/// A new Environment's id, from the OS RNG.
-pub(crate) fn new_environment_id() -> EnvironmentId {
-    let mut bytes = [0u8; scarab_project::ENVIRONMENT_ID_RANDOM_CHARS];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
-    EnvironmentId::from_random_bytes(bytes)
-}
-
 /// An org-level Environment in its minimal shape (MMP step 1).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct OrgEnvironmentDto {
@@ -170,6 +169,11 @@ pub struct OrgEnvironmentDto {
     /// Which Projects may deploy here. Read-only here: written through
     /// `…/eligibility`.
     pub eligibility: EnvironmentEligibilityDto,
+    /// Set when the Helm chart owns the Environment: every write of it is
+    /// refused (409), except a Project's overlay. Absent when the org's
+    /// admins manage it here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by_chart: Option<ManagedByChartDto>,
     /// Unix-ms.
     pub created_at: i64,
     /// Unix-ms.
@@ -189,6 +193,7 @@ impl From<&OrgEnvironment> for OrgEnvironmentDto {
             protection: (&e.protection).into(),
             approver_details: Vec::new(),
             eligibility: (&e.eligibility).into(),
+            managed_by_chart: None,
             created_at: e.created_at,
             updated_at: e.updated_at,
             updated_by: e.updated_by.clone(),
@@ -497,7 +502,11 @@ pub(crate) async fn list_org_environments(
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let environments = store.list_org_environments(&org).await?;
-    let dtos: Vec<OrgEnvironmentDto> = environments.iter().map(Into::into).collect();
+    let items = chart(&st).of_org(&org).await?;
+    let mut dtos: Vec<OrgEnvironmentDto> = Vec::with_capacity(environments.len());
+    for e in &environments {
+        dtos.push(environment_dto(&st, &items, e).await?);
+    }
     Ok(Json(st.approvers().shown(&org, dtos, true).await))
 }
 
@@ -530,11 +539,43 @@ pub(crate) async fn get_org_environment(
         .get_org_environment(&org, &env)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let dto: OrgEnvironmentDto = (&environment).into();
-    Ok((
-        etag_header(&environment),
-        Json(st.approvers().shown(&org, dto, true).await),
-    ))
+    let dto = shown_environment(&st, &environment).await?;
+    Ok((etag_header(&environment), Json(dto)))
+}
+
+/// What the Helm chart owns.
+fn chart(st: &GovernState) -> ChartItems<'_> {
+    ChartItems::new(&st.chart_items, &st.identities)
+}
+
+/// A new Environment's id, from the OS RNG.
+pub(crate) fn new_environment_id() -> EnvironmentId {
+    let mut bytes = [0u8; scarab_project::ENVIRONMENT_ID_RANDOM_CHARS];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    EnvironmentId::from_random_bytes(bytes)
+}
+
+/// `e` with what the chart's records say of it, its people not named yet.
+async fn environment_dto(
+    st: &GovernState,
+    items: &OrgChartItems,
+    e: &OrgEnvironment,
+) -> Result<OrgEnvironmentDto, ApiError> {
+    let mut dto: OrgEnvironmentDto = e.into();
+    dto.managed_by_chart = chart(st)
+        .environment(items, &e.org, &e.name, &e.protection.approvers)
+        .await?;
+    Ok(dto)
+}
+
+/// `e` as an answer to someone who may read its org.
+async fn shown_environment(
+    st: &GovernState,
+    e: &OrgEnvironment,
+) -> Result<OrgEnvironmentDto, ApiError> {
+    let items = chart(st).of_org(&e.org).await?;
+    let dto = environment_dto(st, &items, e).await?;
+    Ok(st.approvers().shown(&e.org, dto, true).await)
 }
 
 /// The `ETag` response header for `env`.
@@ -612,7 +653,7 @@ pub(super) fn write_precondition(headers: &HeaderMap) -> Result<WritePreconditio
         (status = 400, description = "invalid name, display name or description, an unknown field, or a malformed precondition"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "org Environments not configured"),
-        (status = 409, description = "a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, or a concurrent write won"),
+        (status = 409, description = "a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, the Helm chart owns the Environment, or a concurrent write won"),
         (status = 412, description = "`If-Match` or `If-None-Match: *` did not hold; reload")
     )
 )]
@@ -644,6 +685,9 @@ pub(crate) async fn put_org_environment(
         updated_by: principal.subject,
     };
     environment.validate()?;
+    chart(&st)
+        .refuse_environment(&environment.org, &environment.name)
+        .await?;
     // A reserved name may not be created; an Environment that already has
     // it (created before the rule) can still be written.
     if let Err(reserved) = NewOrgEnvironmentName::parse(&environment.name) {

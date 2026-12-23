@@ -38,6 +38,9 @@ pub struct OAuthClientMetadataHost {
 pub struct OAuthAuthorizationCode {
     pub org: String,
     pub installation_id: String,
+    /// The endpoint's path, of `installation_id`. `None` for one stored before
+    /// this was recorded, whose `resource` names the path itself.
+    pub endpoint_path: Option<String>,
     /// The one endpoint URL the token will be bound to (RFC 8707).
     pub resource: String,
     /// The client metadata document's URL.
@@ -65,6 +68,9 @@ pub struct OAuthGrant {
     pub id: String,
     pub org: String,
     pub installation_id: String,
+    /// The endpoint's path, of `installation_id`. `None` for one stored before
+    /// this was recorded, whose `resource` names the path itself.
+    pub endpoint_path: Option<String>,
     pub resource: String,
     pub client_id: String,
     pub client_host: String,
@@ -225,6 +231,13 @@ pub trait OAuthStore: Send + Sync {
 
     async fn oauth_grant(&self, id: &str) -> Result<Option<OAuthGrant>, IdentityError>;
 
+    /// The grant access token `token_id` was minted for, revoked or not;
+    /// `None` for a token no grant minted.
+    async fn oauth_grant_of_token(
+        &self,
+        token_id: &str,
+    ) -> Result<Option<OAuthGrant>, IdentityError>;
+
     /// Every grant `principal` holds, newest first.
     async fn oauth_grants_of(&self, principal: &str) -> Result<Vec<OAuthGrant>, IdentityError>;
 
@@ -264,14 +277,4 @@ pub trait OAuthStore: Send + Sync {
         reason: &str,
         now_ms: i64,
     ) -> Result<Option<OAuthGrant>, IdentityError>;
-
-    /// Revoke every live grant of `installation_id` (it was uninstalled), and
-    /// in the same transaction their access tokens; returns those this call
-    /// revoked.
-    async fn revoke_installation_oauth_grants(
-        &self,
-        installation_id: &str,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<Vec<OAuthGrant>, IdentityError>;
 }

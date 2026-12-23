@@ -368,6 +368,13 @@ pub enum OrgEnvironmentError {
     /// stored.
     #[error("{0}")]
     PreconditionFailed(String),
+    /// The Helm chart owns the Environment (ADR-0101 §1): nobody changes it
+    /// here. Nothing was stored.
+    #[error(
+        "environment `{0}` is managed by configuration: change it in the values of the \
+         Helm chart"
+    )]
+    OwnedByChart(String),
     /// The backing store failed, or held a row this binary cannot read.
     #[error("org environment store: {0}")]
     Store(String),

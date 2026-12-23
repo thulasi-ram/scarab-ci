@@ -583,7 +583,7 @@ function stepOrigin(run: string, stepId: string): S["StepOriginDto"] | null {
 const sse = (run: string) => (at: number, kind: unknown) => `data: ${JSON.stringify({ version: 1, run, at, kind })}\n\n`;
 function eventsOf(r: RunStatusDto): string {
   const e = sse(r.id);
-  const out = [e(ago(15 * min), { Raw: { trigger: { event: { kind: "push", actor: "r.okafor", branch: "main", ref: "refs/heads/main", sha: "3f9a2c1e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f", repo: { owner: "acme", name: "orders-api" } } } } })];
+  const out = [e(ago(15 * min), { Raw: { trigger: { event: { kind: "push", branch: "main", ref: "refs/heads/main", sha: "3f9a2c1e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f", repo: { owner: "acme", name: "orders-api" } } }, actor: "r.okafor" } })];
   for (const s of r.steps) {
     for (const a of s.attempt_list ?? []) {
       out.push(e(a.started_at, { AttemptStarted: { step: s.id, attempt: a.id } }));

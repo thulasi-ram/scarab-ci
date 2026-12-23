@@ -426,8 +426,9 @@ saved from YAML, the document is its text, line ends and trailing newlines aside
 file imports as unchanged. For a Policy saved from the form, which has no text, the document has
 no `#` anywhere: a document that adds a comment is a change, and importing it keeps the comment.
 
-Policies are not synced from files: the copy in Scarab is the one that applies, and its history
-is Scarab's.
+An import is a one-time copy: the Policy in Scarab is the one that applies, and its history is
+Scarab's. To keep Policies in your Helm values instead, see
+[Org settings from the Helm chart](/scarab-ci/usage/org-settings-from-helm/). Those are read-only here.
 
 ## History
 
@@ -453,10 +454,14 @@ audit-mode Policy how many it would have denied. That is the number to look at b
 
 ## On the Run page
 
-A Run that any Policy applied to shows a **Policies** strip: each decision, oldest first, with its
-checkpoint (and the Step and try for a launch), each Policy's outcome (denied, would deny in
-audit mode, allowed) with its message, and the input the rules saw. A Run no Policy applied to
-shows nothing. The strip opens by itself when a decision denied. It reads
+The page speaks of a Policy only when one stopped something. A notice under the header then says
+**Blocked by a Policy**, with the Policy, the Steps or gates it stopped and its message. **See what
+the Policy checked** opens the decision and the input the rules saw.
+
+To see every decision, open the **⋯** menu and choose **Policy decisions**. The dialog lists them
+oldest first. Each has its checkpoint (and the Step and try for a launch), each Policy's outcome
+(denied, would deny in audit mode, allowed) with its message, and the input the rules saw. When no
+Policy applied to the Run, the menu has no such item. The API is
 `GET /v1/runs/{id}/policy-decisions`.
 
 ## Library and plugin policies

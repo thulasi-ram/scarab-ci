@@ -1,13 +1,15 @@
 // Dashboard — the engineer's landing tier, driven by the real API:
 // (1) an ACTION INBOX of the gates waiting for a decision, grouped by Run, and
-// a line for the gates rejected in the last 7 days (components/GateInbox); (2) RECENTLY VISITED repos (browser-local) as status
-// cards, each with a rounded pass/fail bar strip of its last runs; (3) the full
-// repo list, most-recently-active first, with a search for orgs with many repos.
-// The old flat activity table is gone — recency now lives on the repo cards.
-import { For, Show, createMemo, createResource, createSignal } from "solid-js";
+// a line for the gates rejected in the last 7 days (components/GateInbox); (2) the
+// repositories the viewer PINNED and the ones RECENTLY VISITED, two rows of
+// status cards kept in this browser (src/visited.ts), each card with a
+// pass/fail bar strip of its last runs; (3) the full repo list,
+// most-recently-active first, with a search for orgs with many repos. The star
+// on a card or a list row pins and unpins.
+import { For, Show, createEffect, createMemo, createResource, createSignal } from "solid-js";
 import { A } from "@solidjs/router";
 import { listProjects, listRepoRuns, type Project } from "../api/client";
-import { getVisited } from "../visited";
+import { getPinned, getPlaces, getVisited, placeRecent, RECENT_PLACES, repoKey, savePlaces, togglePin } from "../visited";
 import { me } from "../session";
 import { addConnectionHref } from "../settings-nav";
 import { orgPageHref } from "../org-page";
@@ -61,7 +63,26 @@ function NoRepos() {
   );
 }
 
-// One "recently visited" status card: the repo's last runs as a pass/fail strip.
+// The star that pins a repository to the dashboard. It sits beside the card's
+// or the row's link, not in it: a control in a link cannot be reached apart
+// from the link. Its name stays the same and `aria-pressed` says the state.
+function PinStar(props: { p: Project; pinned: boolean; onToggle: (p: Project) => void }) {
+  return (
+    <button
+      type="button"
+      class="pin-star"
+      data-repo={repoKey(props.p)}
+      aria-pressed={props.pinned}
+      aria-label={`Pin ${repoKey(props.p)}`}
+      title={props.pinned ? "Unpin from the dashboard" : "Pin to the dashboard"}
+      onClick={() => props.onToggle(props.p)}
+    >
+      <Icon icon="star" size={15} />
+    </button>
+  );
+}
+
+// One status card: the repo's last runs as a pass/fail strip.
 function RepoStatusCard(props: { p: Project }) {
   const [runs] = createResource(
     () => props.p,
@@ -82,7 +103,6 @@ function RepoStatusCard(props: { p: Project }) {
         <span class="repo-name">
           <span class="repo-org">{props.p.org} /</span> {props.p.project}
         </span>
-        <Icon icon="chevron-right" size={15} class="repo-go" />
       </div>
       <RunBars runs={runs() ?? []} />
       <div class="rcard-foot mono">
@@ -102,21 +122,72 @@ function RepoStatusCard(props: { p: Project }) {
   );
 }
 
+// A labelled row of status cards; nothing without a card.
+function CardRow(props: {
+  label: string;
+  repos: Project[];
+  isPinned: (p: Project) => boolean;
+  onTogglePin: (p: Project) => void;
+}) {
+  return (
+    <Show when={props.repos.length > 0}>
+      <div class="dash-label">
+        {props.label}
+        <span class="count">· {props.repos.length}</span>
+      </div>
+      <ul class="rcard-grid" aria-label={props.label}>
+        <For each={props.repos}>
+          {(p) => (
+            <li class="rcard-cell">
+              <RepoStatusCard p={p} />
+              <PinStar p={p} pinned={props.isPinned(p)} onToggle={props.onTogglePin} />
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
 export default function Repos() {
   const [projects] = createResource(listProjects);
   const [query, setQuery] = createSignal("");
 
-  // Recently visited (browser-local); falls back to the most-active repos so a
-  // fresh browser is never empty. Resolved against the project list for metadata.
-  const visited = createMemo<Project[]>(() => {
-    const projs = projects() ?? [];
-    const byKey = new Map(projs.map((p) => [`${p.org}/${p.project}`, p]));
-    const local = getVisited()
-      .map((v) => byKey.get(`${v.org}/${v.project}`))
-      .filter((p): p is Project => Boolean(p));
-    return (local.length ? local : projs).slice(0, 4);
-  });
-  const usingFallback = () => getVisited().length === 0;
+  // The stored lists name repositories; the project list has the rest. A
+  // stored repository that is not in it shows nowhere and stays stored.
+  const byKey = createMemo(() => new Map((projects() ?? []).map((p) => [repoKey(p), p])));
+  const known = (refs: { org: string; project: string }[]) =>
+    refs.map((r) => byKey().get(repoKey(r))).filter((p): p is Project => p !== undefined);
+
+  const [pins, setPins] = createSignal(getPinned() ?? []);
+  const isPinned = (p: Project) => pins().some((r) => repoKey(r) === repoKey(p));
+  const pinned = createMemo(() => known(pins()));
+
+  // Recently visited, less the pinned ones: each card keeps its place.
+  const visited = getVisited();
+  const recent = createMemo<Project[]>(
+    (places) => placeRecent(places.length > 0 ? places : getPlaces(), known(visited).filter((p) => !isPinned(p))),
+    [],
+  );
+  createEffect(() => recent().length > 0 && savePlaces(recent()));
+
+  // With nothing visited, the most active repositories, so the row is not
+  // empty in a new browser.
+  const usingFallback = () => recent().length === 0;
+  const cards = createMemo(() =>
+    usingFallback() ? (projects() ?? []).filter((p) => !isPinned(p)).slice(0, RECENT_PLACES) : recent(),
+  );
+
+  // The pins are read again first: another tab may have changed them. With
+  // storage off, the ones on this page are all there are. A card that changes
+  // rows is drawn anew, so focus goes to the same repository's star where it
+  // now is.
+  const onTogglePin = (p: Project) => {
+    const star = document.activeElement;
+    setPins(togglePin(getPinned() ?? pins(), p));
+    if (star?.isConnected) return;
+    document.querySelector<HTMLElement>(`.pin-star[data-repo="${CSS.escape(repoKey(p))}"]`)?.focus();
+  };
 
   // The full list, most-recently-active first (server-sorted), client-filtered.
   const filtered = createMemo<Project[]>(() => {
@@ -151,16 +222,14 @@ export default function Repos() {
         </Show>
 
         <Show when={!projects.loading} fallback={<p class="empty">loading…</p>}>
-          {/* ── Recently visited (status cards with pass/fail strip) ──────────── */}
-          <Show when={visited().length > 0}>
-            <div class="dash-label">
-              {usingFallback() ? "Most active" : "Recently visited"}
-              <span class="count">· {visited().length}</span>
-            </div>
-            <div class="rcard-grid">
-              <For each={visited()}>{(p) => <RepoStatusCard p={p} />}</For>
-            </div>
-          </Show>
+          {/* ── Pinned, then recently visited (status cards) ─────────────────── */}
+          <CardRow label="Pinned" repos={pinned()} isPinned={isPinned} onTogglePin={onTogglePin} />
+          <CardRow
+            label={usingFallback() ? "Most active" : "Recently visited"}
+            repos={cards()}
+            isPinned={isPinned}
+            onTogglePin={onTogglePin}
+          />
 
           {/* ── All repos (recency-sorted, searchable) ───────────────────────── */}
           <div class="dash-label repos-label">
@@ -184,28 +253,31 @@ export default function Repos() {
             <div class="repo-list">
               <For each={filtered()}>
                 {(p) => (
-                  <A href={`/${p.org}/${p.project}`} class="repo-row">
-                    <Icon icon="git-branch" size={14} class="rr-ico" />
-                    <span class="repo-name">
-                      <span class="repo-org">{p.org} /</span> {p.project}
-                    </span>
-                    {/* The forge repo the project is bound to; only worth a
-                        second line when it is not named like the project. */}
-                    <Show
-                      when={
-                        `${p.owner}/${p.name}`.toLowerCase() !==
-                        `${p.org}/${p.project}`.toLowerCase()
-                      }
-                    >
-                      <span class="rr-coord mono">
-                        {p.owner}/{p.name}
+                  <div class="repo-item">
+                    <A href={`/${p.org}/${p.project}`} class="repo-row">
+                      <Icon icon="git-branch" size={14} class="rr-ico" />
+                      <span class="repo-name">
+                        <span class="repo-org">{p.org} /</span> {p.project}
                       </span>
-                    </Show>
-                    <span class="rr-when mono">
-                      {p.last_run_at ? relTime(p.last_run_at) : "never run"}
-                    </span>
-                    <Icon icon="chevron-right" size={15} class="repo-go" />
-                  </A>
+                      {/* The forge repo the project is bound to; only worth a
+                          second line when it is not named like the project. */}
+                      <Show
+                        when={
+                          `${p.owner}/${p.name}`.toLowerCase() !==
+                          `${p.org}/${p.project}`.toLowerCase()
+                        }
+                      >
+                        <span class="rr-coord mono">
+                          {p.owner}/{p.name}
+                        </span>
+                      </Show>
+                      <span class="rr-when mono">
+                        {p.last_run_at ? relTime(p.last_run_at) : "never run"}
+                      </span>
+                      <Icon icon="chevron-right" size={15} class="repo-go" />
+                    </A>
+                    <PinStar p={p} pinned={isPinned(p)} onToggle={onTogglePin} />
+                  </div>
                 )}
               </For>
             </div>

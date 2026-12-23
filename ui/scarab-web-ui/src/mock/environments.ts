@@ -1,6 +1,6 @@
 // Environments in the mock: the org Environments, their project overlays and
 // privilege grants, and the merge that resolves them.
-import { detailsOf } from "./groups";
+import { detailsOf, personOf } from "./groups";
 import {
   type EffectiveDto,
   type EnvironmentProjectDto,
@@ -83,7 +83,45 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
     updated_at: ago(20 * 24 * 60 * min),
     updated_by: "j.lee",
   },
+  {
+    // The Helm chart owns it: read-only, with one approver of each kind who
+    // was not found, and the person among them has signed in since.
+    id: "ensandboxaaaaaaaaaaaaaaaa",
+    org: "acme",
+    name: "sandbox",
+    display_name: "Sandbox",
+    description: "customer trials, set by the platform team",
+    protection: {
+      approvers: ["ops-lead", "~person:t.nguyen", "~group:trial-approvers", "~forge_group:acme/sre"],
+      allowed_refs: ["refs/heads/main"],
+      wait_timer_s: 0,
+      require_reason: true,
+    },
+    eligibility: { all_projects: false, projects: ["trials-*"] },
+    managed_by_chart: {
+      changed_at: ago(6 * 60 * min),
+      waiting: [
+        { kind: "person", name: "t.nguyen", why: "not_found", person: personOf("t.nguyen") },
+        { kind: "group", name: "trial-approvers", why: "not_found" },
+        { kind: "forge_group", name: "acme/sre", why: "not_found" },
+      ],
+    },
+    created_at: ago(9 * 24 * 60 * min),
+    updated_at: ago(6 * 60 * min),
+    updated_by: "server:chart",
+  },
 ];
+
+/** `POST …/environments/{env}/approvers/confirm`: the person counts from now;
+ *  `false` when the chart does not wait for them. */
+export function confirmApprover(env: OrgEnvironmentDto, name: string): boolean {
+  const waiting = env.managed_by_chart?.waiting ?? [];
+  const found = waiting.find((w) => w.name === name)?.person;
+  if (!found) return false;
+  env.managed_by_chart!.waiting = waiting.filter((w) => w.name !== name);
+  env.protection.approvers = env.protection.approvers.map((a) => (a === `~person:${name}` ? found.handle : a));
+  return true;
+}
 
 // Per-project overlays and grants, keyed environment →
 // project. scarab tightens production (an extra approver, a reason, a wait);

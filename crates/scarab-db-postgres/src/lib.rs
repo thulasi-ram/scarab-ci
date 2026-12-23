@@ -42,6 +42,11 @@ macro_rules! attempts_latest_first {
     };
 }
 
+/// The start's apply of the Helm chart's Environments and Policies
+/// (ADR-0101), the plan `config check` prints, and `ChartItemStore`.
+mod chart_apply;
+/// Which items the Helm chart owns, read by every store that writes them.
+mod chart_items;
 /// `CloudIdentityStore` (ADR-0090): cloud identities by scope.
 mod cloud_identities;
 /// The `Db` port over the pool: one module per sub-trait of `Db`.
@@ -71,6 +76,7 @@ mod schedules;
 /// `StepCredentialExchangeStore` (ADR-0090): open step credential
 /// exchanges, by the SHA-256 of their token.
 mod step_credential_exchanges;
+pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`

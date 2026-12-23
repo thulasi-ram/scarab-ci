@@ -34,6 +34,28 @@ replicaCount: 1
 strategy:
   type: Recreate
 
+# The check before an upgrade (ADR-0101): with scarab.orgSettings set, a
+# `pre-upgrade` hook Job of the new image compares scarab.orgSettings and
+# scarab.connections with the database, and fails the upgrade while the old
+# servers still run when the new one would refuse to start. Argo CD runs it
+# before each sync. Under `helm upgrade` it also fails when it cannot reach
+# the database: a NetworkPolicy must admit its Pod, which has the label
+# app.kubernetes.io/name: scarab-config-check.
+configCheck:
+  # false leaves the Job out, as `helm upgrade --no-hooks` does. Set it when
+  # the rendered chart is applied without Helm or Argo CD, which would make
+  # the hook an ordinary Job.
+  enabled: true
+  # For a service mesh whose sidecar would keep the Job from ending, e.g.
+  # { sidecar.istio.io/inject: "false" }.
+  podAnnotations: {}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 256Mi
+
 scarab:
   # api | scheduler | executor | webhook | converged (ADR-0016).
   role: converged
@@ -230,6 +252,35 @@ scarab:
   #     repos:
   #       - acme/widgets
   connections: []
+
+  # --- org settings this chart owns (ADR-0101) -----------------------------
+  # Environments and Policies kept here instead of in the UI. An item listed
+  # here is applied when the server starts and is read-only in the UI; every
+  # other one stays with the UI. An item that already exists in the UI refuses
+  # the upgrade until its entry says `take_over: true`. An entry that is
+  # removed goes back to the UI with its settings.
+  #
+  # null, the default, is "not set": the server changes nothing, and an item
+  # the chart owned stays read-only. To hand back the last ones write [] and
+  # do not delete the key. Values that lost this key then release nothing.
+  #
+  # The keys are the server's format (snake_case), and an unknown one is an
+  # error. `scarab config export <org> --chart` prints an org's settings in
+  # this form. No secret belongs here. Every field, and what to do when an
+  # upgrade is refused: "Environments and Policies in Helm values" in the docs.
+  #
+  # orgSettings:
+  #   - org: acme
+  #     environments:
+  #       - name: production
+  #         eligibility: { projects: [web] }
+  #         approvers:
+  #           - { kind: group, name: release-managers }
+  #         protection:
+  #           allowed_refs: [refs/heads/main]
+  #     policies: []
+  #     project_policies: []
+  orgSettings: null
 
   # --- operator placement config (ADR-0055) -------------------------------
   # Where step Pods schedule. On a cluster whose every node pool is tainted this
@@ -756,8 +807,8 @@ workspace:
   # Secret, only these keys, each when it is there: SCARAB_DATABASE_URL,
   # SCARAB_WORKSPACE_TOKEN_SECRET, SCARAB_S3_ACCESS_KEY, SCARAB_S3_SECRET_KEY,
   # SCARAB_S3_BUCKET, SCARAB_S3_ENDPOINT, SCARAB_S3_REGION, AWS_ACCESS_KEY_ID,
-  # AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_REGION, and what its Postgres
-  # client reads: PGHOST, PGHOSTADDR, PGPORT, PGUSER, PGPASSWORD, PGPASSFILE,
+  # AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, and what its Postgres client
+  # reads: PGHOST, PGHOSTADDR, PGPORT, PGUSER, PGPASSWORD, PGPASSFILE,
   # PGDATABASE, PGSSLMODE, PGSSLROOTCERT, PGSSLCERT, PGSSLKEY, PGAPPNAME and
   # PGOPTIONS. List here any other key that its AWS client reads, for example
   # [AWS_ENDPOINT_URL_S3], or a setting of the Depot that you keep in the
@@ -1151,7 +1202,9 @@ securityContext:
 command: []
 args: []
 # Extra volumes for the server Pod, and where its container mounts them. Plain
-# Kubernetes volume and volumeMount lists, appended after the chart's own.
+# Kubernetes volume and volumeMount lists, appended after the chart's own. The
+# check before an upgrade (configCheck) gets `command` and these too, except a
+# persistentVolumeClaim.
 #   extraVolumes:
 #     - name: host-build
 #       hostPath: { path: /scarab, type: Directory }

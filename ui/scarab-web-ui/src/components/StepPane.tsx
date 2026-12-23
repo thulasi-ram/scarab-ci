@@ -83,9 +83,11 @@ import {
 import { shortHash } from "../libraries";
 import { idSegments } from "../dag-layout";
 import { waitApprovers, type WaitResolution } from "../run-tabs";
+import { copyText } from "../clipboard";
 import { absTime, clockTime, duration, relTime } from "../fmt";
 import ClockTime from "./ClockTime";
 import { resultView } from "../result-value";
+import BusyButton from "./BusyButton";
 import Icon from "./Icon";
 import { loadRunManifest } from "./RunManifest";
 import { pipelineShortName } from "../schedules";
@@ -114,13 +116,10 @@ function ResultRow(props: { name: string; expr: string; type: string; value: unk
   const [open, setOpen] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const copy = async (json: string) => {
-    try {
-      await navigator.clipboard?.writeText(json);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* the clipboard refused; the JSON is on screen to select */
-    }
+    // Not copied: the JSON is on screen to select.
+    if (!(await copyText(json))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
   return (
     <div class="res-row">
@@ -204,6 +203,8 @@ export default function StepPane(props: {
    * a filesystem the CAS can't hand back (note: it re-runs, so it's NOT the
    * attempt's immutable bytes). Absent/`canDebug:false` ⇒ the affordance hides. */
   onDebugPod?: () => void;
+  /** The Debug pod is being opened. */
+  debugPodBusy?: boolean;
   canDebug?: boolean;
   /** A sidecar container index to focus in the Logs tab on selection
    * — set when the user clicked this step's docked sidecar chip in the DAG.
@@ -1346,9 +1347,14 @@ export default function StepPane(props: {
                             a backend that doesn't snapshot, or the CAS was cleared.
                           </p>
                           <Show when={props.canDebug && props.onDebugPod}>
-                            <button class="btn btn-ghost btn-sm" onClick={() => props.onDebugPod!()}>
+                            <BusyButton
+                              class="btn btn-ghost btn-sm"
+                              onClick={() => props.onDebugPod!()}
+                              busy={!!props.debugPodBusy}
+                              busyLabel="Opening debug pod…"
+                            >
                               <Icon icon="terminal" size={13} /> Explore in a Debug pod →
-                            </button>
+                            </BusyButton>
                             <p class="subtle">
                               <small>
                                 A Debug pod reproduces the step in a fresh Pod — it re-runs,

@@ -257,6 +257,10 @@ pub enum PolicyStoreError {
     /// A live Policy in the same scope has this name.
     #[error("a policy named `{0}` already exists here")]
     NameTaken(String),
+    /// The Helm chart owns the Policy of this name (ADR-0101 §1): nobody
+    /// changes it here.
+    #[error("policy `{0}` is managed by configuration: change it in the values of the Helm chart")]
+    OwnedByChart(String),
     #[error("invalid: {0}")]
     Invalid(String),
     #[error("policy store: {0}")]

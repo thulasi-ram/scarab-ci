@@ -28,10 +28,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
+use scarab_forge::{
+    DeclaredConnection, DeclaredConnectionStore, DeclaredRefusal, ForgeConnection,
+    ForgeConnectionStore, ForgeKind, NotApplied, RepoRef,
+};
 
 use crate::base::config::ConnectionSpec;
 use crate::base::error::ApiError;
+use crate::base::forge::secret_store::ForgeSecrets;
 use crate::base::orgs::FORGE_CREDENTIALS_ORG;
 
 /// Credential material supplied by the **deployment** rather than by
@@ -146,52 +150,28 @@ pub async fn resolve_connection_credential(
     }
 }
 
-/// Why boot provisioning refused. Both variants are boot failures (ADR-0048):
-/// a declarative block that cannot be applied must not degrade into "some of
-/// your connections exist".
+/// Why boot provisioning refused. Every one is a boot failure (ADR-0048),
+/// and none leaves a part of the block applied.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ProvisionError {
-    #[error(
-        "forge connection `{id}` is declared in the `connections:` config but already exists \
-         as a database-owned connection (created through the API/UI, or by the GitHub \
-         installation webhook). A connection has exactly ONE owner — config or the \
-         database, never both (ADR-0060 part D) — because two owners means config and the \
-         running system can disagree with no authority to break the tie. Either remove \
-         `{id}` from the config, or delete the database-owned connection first."
-    )]
-    OwnershipCollision { id: String },
+    /// Every reason, one a line.
+    #[error("{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
+    Refused(Vec<DeclaredRefusal>),
 
-    #[error(
-        "forge connection `{id}` serves org `{from}`, but the `connections:` config now says \
-         `org: {to}`. A connection's org is not changed by config: its projects belong to \
-         `{from}`. To move it, remove `{id}` from the config, unbind its repositories, and add \
-         it again with the new org."
-    )]
-    OrgChanged {
-        id: String,
-        from: String,
-        to: String,
-    },
-
-    #[error(
-        "forge connection `{id}` holds `{repo}`, which is not owned by `{org}`, the org the \
-         `connections:` config gives it. Unbind `{repo}` from it first, or remove `{id}` from \
-         the config."
-    )]
-    ForeignBinding {
-        id: String,
-        org: String,
-        repo: String,
-    },
-
-    #[error("forge connection registry unavailable while provisioning `{id}`: {message}")]
-    Store { id: String, message: String },
+    #[error("forge connection registry unavailable: {0}")]
+    Store(String),
 
     #[error(
         "forge connection `{id}` moved to another host and its old webhook secret could not be \
          deleted: {message}"
     )]
     Secret { id: String, message: String },
+}
+
+impl From<scarab_forge::RegistryError> for ProvisionError {
+    fn from(e: scarab_forge::RegistryError) -> Self {
+        Self::Store(e.to_string())
+    }
 }
 
 /// What a boot's provisioning did — logged, and asserted on by tests.
@@ -209,10 +189,10 @@ pub struct Provisioned {
     pub bound: Vec<RepoRef>,
     /// Config-owned connections whose `base_url` changed this boot (flow
     /// audit L32). Their hooks were on the old host, which holds their
-    /// webhook secret: the hooks are forgotten and the secret deleted
-    /// before the row takes the new URL, so the startup move makes a new
-    /// secret the old host never saw and registers the hooks on the new
-    /// host.
+    /// webhook secret: the secret is deleted before the row takes the new
+    /// URL, and the hooks are forgotten with it, so the startup move makes
+    /// a new secret the old host never saw and registers the hooks on the
+    /// new host.
     pub rehosted: Vec<String>,
     /// Declared repositories left unbound because another spelling of the
     /// same repository (ASCII case) is enabled in their Org (flow audit
@@ -243,172 +223,48 @@ pub struct BoundSpelling {
     pub managed_by_config: bool,
 }
 
-/// Apply the declarative `connections:` block to the registry (ADR-0060 part D).
+/// Apply the declarative `connections:` block to the registry (ADR-0060 part
+/// D), all of it or none (git-bug 1231d53).
 ///
 /// Idempotent: re-running with the same specs re-upserts the same rows and
 /// re-claims ownership, so a restart is a no-op and a changed `base_url` in
 /// config wins over whatever the row said — config is authoritative for the
 /// connections it declares.
 pub async fn provision(
-    store: &dyn ForgeConnectionStore,
+    store: &dyn DeclaredConnectionStore,
     secrets: &dyn scarab_secrets::SecretProvider,
     specs: &[ConnectionSpec],
 ) -> Result<Provisioned, ProvisionError> {
-    let store_err = |id: &str| {
-        let id = id.to_string();
-        move |e: scarab_forge::RegistryError| ProvisionError::Store {
-            id,
-            message: e.to_string(),
-        }
-    };
+    let declared: Vec<DeclaredConnection> = specs.iter().map(declared_connection).collect();
+    let done = store
+        .apply_declared(&declared, &ForgeSecrets::new(secrets))
+        .await?
+        .map_err(|why| match why {
+            NotApplied::Refused(refused) => ProvisionError::Refused(refused),
+            NotApplied::OldSecret { id, message } => ProvisionError::Secret { id, message },
+        })?;
+    Ok(Provisioned {
+        owned: specs.iter().map(|s| s.id.clone()).collect(),
+        released: done.plan.released,
+        bound: done.bound,
+        rehosted: done.plan.rehosted,
+        refused_spellings: done.refused_spellings,
+        declared_elsewhere: done.declared_elsewhere,
+        twice_bound: twice_bound(store).await?,
+    })
+}
 
-    let already_config_owned: std::collections::BTreeSet<String> = store
-        .config_owned_connection_ids()
-        .await
-        .map_err(store_err(""))?
-        .into_iter()
-        .collect();
-
-    let mut out = Provisioned::default();
-    for spec in specs {
-        // The collision check: a row we did not provision, with an id config
-        // now claims. Checked BEFORE any write, so a refused boot leaves the
-        // registry exactly as it was.
-        let existing = store
-            .get_connection(&spec.id)
-            .await
-            .map_err(store_err(&spec.id))?;
-        if existing.is_some() && !already_config_owned.contains(&spec.id) {
-            return Err(ProvisionError::OwnershipCollision {
-                id: spec.id.clone(),
-            });
-        }
-        // Config does not move a connection to another Org (git-bug
-        // 19b0a45): its bindings would stay, so the new Org's admins would
-        // hold the old Org's Projects. Exact comparison: `Acme` is another
-        // Org than `acme`.
-        match existing.as_ref().and_then(|c| c.org.as_deref()) {
-            Some(from) if from != spec.org => {
-                return Err(ProvisionError::OrgChanged {
-                    id: spec.id.clone(),
-                    from: from.to_string(),
-                    to: spec.org.clone(),
-                });
-            }
-            Some(_) => {}
-            // Unassigned (the upgrade leaves a connection whose bindings span
-            // owners unassigned): config assigns it only when everything
-            // bound through it is that Org's.
-            None if existing.is_some() => {
-                for repo in store
-                    .repos_of(&spec.id)
-                    .await
-                    .map_err(store_err(&spec.id))?
-                {
-                    let homed = store
-                        .resolve(&repo)
-                        .await
-                        .map_err(store_err(&spec.id))?
-                        .map(|r| r.org);
-                    if repo.owner != spec.org || homed.as_deref().is_some_and(|h| h != spec.org) {
-                        return Err(ProvisionError::ForeignBinding {
-                            id: spec.id.clone(),
-                            org: spec.org.clone(),
-                            repo: format!("{}/{}", repo.owner, repo.name),
-                        });
-                    }
-                }
-            }
-            None => {}
-        }
-
-        // Moved to another host (flow audit L32): the old host holds the
-        // webhook secret, and the hooks are there; the repositories' forge
-        // ids are the old host's (pre-release verification 0.14.0 N3), and
-        // the store drops the connection's account id and login with the
-        // old URL (N2). Hooks, ids and secret are dropped before the row
-        // takes the new URL, so a start that fails or is killed anywhere
-        // after this still finds the old URL and does it again (pre-release
-        // review 0.14.0 C-1); the startup move then makes a new secret,
-        // reads the new ids and registers the hooks on the new host.
-        if existing.as_ref().is_some_and(|c| {
-            c.base_url.trim_end_matches('/') != spec.base_url.trim_end_matches('/')
-        }) {
-            store
-                .forget_repo_forge_state(&spec.id)
-                .await
-                .map_err(store_err(&spec.id))?;
-            crate::base::forge::webhook_secrets::delete_webhook_secret(secrets, &spec.id)
-                .await
-                .map_err(|e| ProvisionError::Secret {
-                    id: spec.id.clone(),
-                    message: e.to_string(),
-                })?;
-            out.rehosted.push(spec.id.clone());
-        }
-        store
-            .put_connection(&ForgeConnection {
-                id: spec.id.clone(),
-                kind: spec.kind,
-                base_url: spec.base_url.clone(),
-                credential_ref: spec.credential_ref.clone(),
-                org: Some(spec.org.clone()),
-                installation_id: spec.installation_id,
-                // Kept by the store: config does not know it.
-                account_id: None,
-                account_login: None,
-            })
-            .await
-            .map_err(store_err(&spec.id))?;
-        // Claim ownership only after the row exists — the marker is an UPDATE.
-        store
-            .set_connection_owned_by_config(&spec.id, true)
-            .await
-            .map_err(store_err(&spec.id))?;
-        out.owned.push(spec.id.clone());
-
-        for repo in &spec.repos {
-            // Org = owner, Project = name: the same 1:1 mapping the
-            // installation webhook and re-sync use, so a config-bound Project is
-            // indistinguishable from a webhook-registered one.
-            let declared = format!("{}/{}", repo.owner, repo.name);
-            match store
-                .bind_repo(&spec.id, repo, &repo.owner, &repo.name)
-                .await
-            {
-                Ok(()) => out.bound.push(repo.clone()),
-                // A new second spelling of a repository the Org has enabled
-                // is left unbound and warned of: refusing the start would
-                // stop every new server on a block the API cannot repair.
-                Err(scarab_forge::RegistryError::SpelledOtherwise { bound, .. }) => {
-                    out.refused_spellings.push((declared, bound))
-                }
-                // Moved to another connection: the move is the newer
-                // decision, and refusing the start would leave the operator
-                // no server to move it back with.
-                Err(scarab_forge::RegistryError::BoundElsewhere { connection, .. }) => {
-                    out.declared_elsewhere.push((declared, connection))
-                }
-                Err(e) => return Err(store_err(&spec.id)(e)),
-            }
-        }
+/// What the registry holds of `spec`: everything but its credential.
+pub fn declared_connection(spec: &ConnectionSpec) -> DeclaredConnection {
+    DeclaredConnection {
+        id: spec.id.clone(),
+        kind: spec.kind,
+        base_url: spec.base_url.clone(),
+        credential_ref: spec.credential_ref.clone(),
+        org: spec.org.clone(),
+        installation_id: spec.installation_id,
+        repos: spec.repos.clone(),
     }
-    out.twice_bound = twice_bound(store).await?;
-
-    // Undeclared: hand ownership back so the connection becomes editable and
-    // deletable again. Nothing is deleted, and nothing ends up with two owners —
-    // config has stopped claiming it, so the database is the sole owner.
-    let declared: std::collections::BTreeSet<&str> = specs.iter().map(|s| s.id.as_str()).collect();
-    for id in &already_config_owned {
-        if !declared.contains(id.as_str()) {
-            store
-                .set_connection_owned_by_config(id, false)
-                .await
-                .map_err(store_err(id))?;
-            out.released.push(id.clone());
-        }
-    }
-    Ok(out)
 }
 
 /// Repositories bound under more than one spelling in their Org
@@ -418,20 +274,10 @@ pub async fn provision(
 async fn twice_bound(
     store: &dyn ForgeConnectionStore,
 ) -> Result<Vec<Vec<BoundSpelling>>, ProvisionError> {
-    let read = |id: &str| {
-        let id = id.to_string();
-        move |e: scarab_forge::RegistryError| ProvisionError::Store {
-            id,
-            message: e.to_string(),
-        }
-    };
-    let config_owned = store
-        .config_owned_connection_ids()
-        .await
-        .map_err(read(""))?;
+    let config_owned = store.config_owned_connection_ids().await?;
     let mut groups: BTreeMap<(String, String), Vec<BoundSpelling>> = BTreeMap::new();
-    for conn in store.list_connections().await.map_err(read(""))? {
-        for repo in store.repos_of(&conn.id).await.map_err(read(&conn.id))? {
+    for conn in store.list_connections().await? {
+        for repo in store.repos_of(&conn.id).await? {
             groups
                 .entry((
                     repo.owner.clone(),

@@ -8,11 +8,12 @@ use sqlx::Row;
 
 use scarab_identity::security_event_kind::LEFT_ORG_PREFIX;
 use scarab_identity::{
-    GroupMember, GroupUse, IdentityError, MemberGroup, MemberGroupError, MemberGroupStore,
-    SecurityEvent, MAX_GROUP_MEMBERS,
+    ApproverKind, GroupMember, GroupUse, IdentityError, MemberGroup, MemberGroupError,
+    MemberGroupStore, NamedApproverEntry, SecurityEvent, MAX_GROUP_MEMBERS,
 };
 
 use super::step_up::insert_security_event;
+use crate::chart_items::{bind_waiting_group, keep_chart_out};
 use crate::{identity_err, PostgresDb};
 
 type Tx = sqlx::Transaction<'static, sqlx::Postgres>;
@@ -90,6 +91,7 @@ impl PostgresDb {
     /// to it, or [`MemberGroupError::NotFound`].
     async fn locked_group(&self, org: &str, id: &str) -> Result<Tx, MemberGroupError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
+        keep_chart_out(&mut tx).await.map_err(store_err)?;
         sqlx::query("SELECT 1 FROM org_groups WHERE org = $1 AND id = $2 FOR UPDATE")
             .bind(org)
             .bind(id)
@@ -164,6 +166,35 @@ pub(super) async fn merge_group_members(
     Ok(())
 }
 
+/// Make the group `id`, called `name` from now on, every approver of the
+/// Helm chart that waits for that name in `org`; without `confirmed` that
+/// is refused. `event`, with the Environments where it is one.
+pub(super) async fn bound_group_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    kind: ApproverKind,
+    (id, name): (&str, &str),
+    confirmed: bool,
+    event: &SecurityEvent,
+) -> Result<SecurityEvent, MemberGroupError> {
+    let named = NamedApproverEntry {
+        kind,
+        name: name.to_string(),
+    };
+    let bound = bind_waiting_group(tx, org, &named, id, event.at)
+        .await
+        .map_err(store_err)?;
+    if !bound.is_empty() && !confirmed {
+        // The caller's transaction ends here, so nothing was bound.
+        return Err(MemberGroupError::ApproverWaits(bound));
+    }
+    let mut event = event.clone();
+    if !bound.is_empty() {
+        event.detail["now_approves_in"] = bound.into();
+    }
+    Ok(event)
+}
+
 #[async_trait]
 impl MemberGroupStore for PostgresDb {
     async fn groups(&self, org: &str) -> Result<Vec<MemberGroup>, MemberGroupError> {
@@ -202,6 +233,7 @@ impl MemberGroupStore for PostgresDb {
         event: &SecurityEvent,
     ) -> Result<(), MemberGroupError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
+        keep_chart_out(&mut tx).await.map_err(store_err)?;
         sqlx::query(
             "INSERT INTO org_groups (id, org, name, created_by, created_at)
              VALUES ($1, $2, $3, $4, $5)",
@@ -214,7 +246,17 @@ impl MemberGroupStore for PostgresDb {
         .execute(&mut *tx)
         .await
         .map_err(|e| name_err(e, &group.name))?;
-        insert_security_event(&mut *tx, event)
+        // It has no members yet; adding one asks for a passkey.
+        let event = bound_group_event(
+            &mut tx,
+            &group.org,
+            ApproverKind::Group,
+            (&group.id, &group.name),
+            true,
+            event,
+        )
+        .await?;
+        insert_security_event(&mut *tx, &event)
             .await
             .map_err(store_err)?;
         tx.commit().await.map_err(store_err)
@@ -225,6 +267,7 @@ impl MemberGroupStore for PostgresDb {
         org: &str,
         id: &str,
         name: &str,
+        confirmed: bool,
         event: &SecurityEvent,
     ) -> Result<(), MemberGroupError> {
         let mut tx = self.locked_group(org, id).await?;
@@ -234,7 +277,9 @@ impl MemberGroupStore for PostgresDb {
             .execute(&mut *tx)
             .await
             .map_err(|e| name_err(e, name))?;
-        insert_security_event(&mut *tx, event)
+        let kind = ApproverKind::Group;
+        let event = bound_group_event(&mut tx, org, kind, (id, name), confirmed, event).await?;
+        insert_security_event(&mut *tx, &event)
             .await
             .map_err(store_err)?;
         tx.commit().await.map_err(store_err)

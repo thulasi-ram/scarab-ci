@@ -167,11 +167,17 @@ async fn groups_belong_to_one_org(
         .await;
     assert!(matches!(taken, Err(NameTaken(_))), "{taken:?}");
     let taken = groups
-        .rename_group("acme", PLATFORM, "RELEASE managers", &change("name-taken"))
+        .rename_group(
+            "acme",
+            PLATFORM,
+            "RELEASE managers",
+            false,
+            &change("name-taken"),
+        )
         .await;
     assert!(matches!(taken, Err(NameTaken(_))), "{taken:?}");
     groups
-        .rename_group("acme", PLATFORM, "Platform", &change("rename"))
+        .rename_group("acme", PLATFORM, "Platform", false, &change("rename"))
         .await
         .unwrap();
     let names: Vec<_> = groups.groups("acme").await.unwrap();
@@ -203,7 +209,9 @@ async fn groups_belong_to_one_org(
     let none = change("not-found");
     for refused in [
         add("globex", RELEASE, vec![bob.clone()], 40).await,
-        groups.rename_group("globex", RELEASE, "x", &none).await,
+        groups
+            .rename_group("globex", RELEASE, "x", false, &none)
+            .await,
         groups.delete_group("globex", RELEASE, &none).await,
         groups
             .remove_group_member("globex", RELEASE, amy, &none)

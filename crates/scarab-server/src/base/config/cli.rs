@@ -135,10 +135,38 @@ pub enum ServerCommand {
         #[command(subcommand)]
         command: AdminCommand,
     },
+    /// The configuration, compared with a running install (ADR-0101).
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Cloud identity signing keys (ADR-0090).
     Identity {
         #[command(subcommand)]
         command: IdentityCommand,
+    },
+}
+
+/// `scarab-server config <command>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum ConfigCommand {
+    /// Say what a server started with this configuration would do to the
+    /// Environments, Policies and forge connections the configuration owns,
+    /// and fail (exit 1) with one line for each thing that would keep it
+    /// from starting, or that it would undo.
+    ///
+    /// Reads SCARAB_ORG_SETTINGS[_FILE], SCARAB_CONNECTIONS[_FILE] and
+    /// `--database-url` / `SCARAB_DATABASE_URL`, and nothing else a server
+    /// needs. Writes nothing, never migrates, and takes no lock a running
+    /// server waits for. With no database URL, a database it cannot reach,
+    /// or one of a version too old to compare, it reads the configuration
+    /// only, says so, and passes, unless `--must-compare` is given. The Helm
+    /// chart runs it before an upgrade.
+    Check {
+        /// Fail when nothing could be compared. `helm upgrade` sets it: a
+        /// server runs already, so there is a database.
+        #[arg(long)]
+        must_compare: bool,
     },
 }
 

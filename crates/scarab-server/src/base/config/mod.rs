@@ -82,6 +82,9 @@
 //! | `SCARAB_OAUTH_LOGIN` | env | `true` (default) or `false`: whether people sign in with the legacy single provider. `false` makes it link-only. Setting it without the five above is partial config and refuses boot |
 //! | `SCARAB_CONNECTIONS` | env | the declarative `connections:` block inline (YAML/JSON, ADR-0060 part D): config-owned forge connections, provisioned at boot and read-only in the UI. Wins over `_FILE` |
 //! | `SCARAB_CONNECTIONS_FILE` | env | path to a file holding the same `connections:` block (the GitOps shape: a ConfigMap mount). A bad path/parse/validation is a boot failure |
+//! | `SCARAB_ORG_SETTINGS` | env | the Environments and Policies the Helm chart owns, inline (YAML/JSON, `org_settings:`; ADR-0101): written at boot, read-only in the UI. `org_settings: []` hands them all back; with neither variable set nothing changes. Wins over `_FILE` |
+//! | `SCARAB_ORG_SETTINGS_FILE` | env | path to a file holding the same `org_settings:` list (a ConfigMap mount). A bad path/parse/validation, or an item the UI owns, is a boot failure |
+//! | `SCARAB_CHART_VERSION` | env | the Helm chart's version, which the org's security log names beside each change the chart makes; default: this server's version |
 //! | `SCARAB_PLUGINS` | env | `on`/`off` (default `off`): the plugin runtime (ADR-0072) — the CredentialBroker listener and plugin installs. The registry, the kill switch and the read views work either way; anything else refuses boot |
 //! | `SCARAB_BROKER_ADDR` | env | the CredentialBroker's own listener (ADR-0072 §11), separate from the API so plugins never reach the public surface; default `0.0.0.0:8090`. Only bound with `SCARAB_PLUGINS=on` |
 //! | `SCARAB_PLUGIN_NAMESPACE` | env | the one shared namespace Plugins run in (ADR-0072 §9); default `scarab-plugins`. A broker caller's ServiceAccount must be in it. Never `SCARAB_NAMESPACE`, `default` or `kube-*` (refused at boot) |
@@ -111,25 +114,28 @@ mod depot_settings;
 mod error;
 mod node_metadata;
 mod oauth;
+mod org_settings;
 mod plugins;
 mod report;
 mod sandbox_notice;
 mod stores;
 
 pub use cli::{
-    AdminCommand, Cli, ExecutorKind, IdentityCommand, RepairCommand, Role, ServerCommand,
+    AdminCommand, Cli, ConfigCommand, ExecutorKind, IdentityCommand, RepairCommand, Role,
+    ServerCommand,
 };
 pub use client_address::ClientAddresses;
 pub use cloud_identity::{
     generate_cloud_identity_keys, CloudIdentityConfig, CloudIdentityKeyFiles,
 };
 pub(crate) use connections::forge_base_url;
-pub use connections::{connections_from_env, ConnectionSpec};
+pub use connections::{connections_from_env, connections_without_credentials, ConnectionSpec};
 pub use depot_settings::{ignored_by_the_depot, DEPOT_SETTINGS};
 pub use error::ConfigError;
 pub use node_metadata::NodeMetadata;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
 pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
+pub use org_settings::org_settings_from_env;
 pub use plugins::{PluginsConfig, DEFAULT_BROKER_ADDR, DEFAULT_PLUGIN_NAMESPACE};
 pub use sandbox_notice::BuildSandboxWarning;
 pub use stores::{
@@ -396,6 +402,12 @@ pub struct Config {
     /// connection is DB-owned (the pre-0060 world). Each of these is
     /// authoritative over its DB row and read-only in the UI.
     pub connections: Vec<ConnectionSpec>,
+    /// The Environments and Policies the Helm chart owns (ADR-0101), from
+    /// `SCARAB_ORG_SETTINGS[_FILE]`.
+    pub org_settings: Option<scarab_org_settings::OrgSettings>,
+    /// The Helm chart's version (`SCARAB_CHART_VERSION`), as the security
+    /// log names it.
+    pub chart_version: String,
     /// The plugin runtime and its CredentialBroker (ADR-0072).
     pub plugins: PluginsConfig,
     /// Step-up confirmation (ADR-0073, `SCARAB_STEP_UP`).
@@ -818,6 +830,10 @@ impl Config {
         // credential-resolved here: the whole point of the block is that a boot
         // either has working config-owned connections or refuses.
         let connections = connections_from_env(&env)?;
+        let org_settings = org_settings_from_env(&env)?;
+        let chart_version = env("SCARAB_CHART_VERSION")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
 
         // Workspace service (ADR-0061). Selected by its token secret, mirroring
         // the results-egress knob. `--role workspace` without one would serve
@@ -1027,6 +1043,8 @@ impl Config {
             retention_config_file: env("SCARAB_RETENTION_CONFIG_FILE").filter(|v| !v.is_empty()),
             cas_concurrency,
             connections,
+            org_settings,
+            chart_version,
             plugins,
             step_up,
             oauth_server: OAuthServerConfig::resolve(&env)?,

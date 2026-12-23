@@ -154,11 +154,24 @@ data:
          the mounted Secret is — so it belongs in the ConfigMap. */}}
   SCARAB_GITHUB_APP_PEM_FILE: {{ include "scarab.githubAppPemPath" . | quote }}
   {{- end }}
+  {{- /* `{}`, "" and false would read as "no connections", which takes the
+         ones declared before out of the configuration. */}}
+  {{- if not (or (kindIs "slice" .Values.scarab.connections) (kindIs "invalid" .Values.scarab.connections)) }}
+  {{- fail (printf "scarab.connections is a list with one entry for each connection, and not a %s" (kindOf .Values.scarab.connections)) }}
+  {{- end }}
   {{- if .Values.scarab.connections }}
   {{- /* Declarative connections (ADR-0060 part D): the block itself is a
          mounted ConfigMap; only its path is env. A bad path/parse/validation
          fails the boot loudly, never a degraded start. */}}
   SCARAB_CONNECTIONS_FILE: {{ include "scarab.connectionsPath" . | quote }}
+  {{- end }}
+  {{- /* Recorded with each change the chart makes to an org's settings, a
+         release of the last of them included. */}}
+  SCARAB_CHART_VERSION: {{ .Chart.Version | quote }}
+  {{- if include "scarab.orgSettingsSet" . }}
+  {{- /* The Environments and Policies this chart owns (ADR-0101): a mounted
+         ConfigMap, only its path is env. */}}
+  SCARAB_ORG_SETTINGS_FILE: {{ include "scarab.orgSettingsPath" . | quote }}
   {{- end }}
   {{- if .Values.scarab.placement }}
   {{- /* Operator placement config (ADR-0055): a mounted ConfigMap, only its

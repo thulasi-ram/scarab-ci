@@ -1,0 +1,200 @@
+{{- /* `--reuse-values` from a chart without configCheck leaves it nil. */ -}}
+{{- $check := .Values.configCheck | default dict -}}
+{{- if and .Values.scarab.orgSettings (ne (toString $check.enabled) "false") -}}
+{{- /*
+  The check before an upgrade (ADR-0101 §5): a Job of the new image compares
+  scarab.orgSettings and scarab.connections with the database and fails on
+  what would refuse the server's start. By default the old servers stop
+  before the new ones start, so without it a clash would be an outage.
+
+  A `pre-upgrade` hook runs before any object of the release changes. So the
+  Job cannot read the release's own ConfigMaps and Secret, which hold the old
+  values, and brings the new ones as hooks of a lower weight. Argo CD runs
+  the same objects as PreSync hooks, before a first sync too: every reference
+  to an object that may not exist yet is optional, and the check passes when
+  there is no database to compare with. Under `helm upgrade` a server runs
+  already, and Helm deletes the log of a check that passed. So there it fails
+  when it could compare nothing (`--must-compare`). `.Release.IsUpgrade` is
+  false when Argo CD renders the chart.
+
+  Not `pre-install`: on `helm install` no server is running that a refused
+  start would stop, and the start gives the same message.
+
+  - Deleted when the check passes, and before the next one. After a failure
+    the Job stays for `kubectl logs job/<name>`; Helm 4 prints that log.
+  - The Pod does not carry the server's labels, which the Services, the
+    broker's NetworkPolicy and the Deployment select by.
+  - It runs as the namespace's `default` ServiceAccount with no token: the
+    chart's own does not exist before a first sync.
+  - It gets the database settings and nothing else of the Secret.
+*/ -}}
+{{- $name := include "scarab.configCheckName" . -}}
+{{- /* What the server's own ConfigMap and Secret set of what the check
+       reads, the later one first in force, as `envFrom` does there. */ -}}
+{{- $env := dict -}}
+{{- with .Values.scarab.githubAppId }}{{- $_ := set $env "SCARAB_GITHUB_APP_ID" (toString .) }}{{- end -}}
+{{- range $k, $v := .Values.scarab.extraEnv -}}
+{{- if regexMatch "^(SCARAB_(DATABASE_URL|ORG_SETTINGS|CONNECTIONS|GITHUB_APP_ID)|PG[A-Z]+|SSL_CERT_(FILE|DIR))$" $k -}}
+{{- $_ := set $env $k (toString $v) -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.secrets.databaseUrl (not .Values.secrets.existingSecret) -}}
+{{- $_ := set $env "SCARAB_DATABASE_URL" .Values.secrets.databaseUrl -}}
+{{- end -}}
+{{- /* The volumes a `command` or a database certificate may come from. Two
+       kinds are left out, since the Pod would wait for them until the Job's
+       deadline: a claim may be attached to another node, and a CSI driver
+       may need the server's ServiceAccount. */ -}}
+{{- $volumes := list -}}
+{{- $left := list -}}
+{{- range .Values.extraVolumes -}}
+{{- $v := deepCopy . -}}
+{{- if or (hasKey $v "persistentVolumeClaim") (hasKey $v "csi") -}}
+{{- $left = append $left $v.name -}}
+{{- else -}}
+{{- if $v.secret }}{{- $_ := set $v.secret "optional" true }}{{- end -}}
+{{- if $v.configMap }}{{- $_ := set $v.configMap "optional" true }}{{- end -}}
+{{- $volumes = append $volumes $v -}}
+{{- end -}}
+{{- end -}}
+{{- $mounts := list -}}
+{{- range .Values.extraVolumeMounts -}}
+{{- if not (has .name $left) }}{{- $mounts = append $mounts . }}{{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  org-settings.yaml: |
+    {{- include "scarab.orgSettingsFile" . | nindent 4 }}
+  {{- if .Values.scarab.connections }}
+  connections.yaml: |
+    {{- include "scarab.connectionsFile" . | nindent 4 }}
+  {{- end }}
+{{- if $env }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+type: Opaque
+stringData:
+  {{- range $k, $v := $env }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-output-log-policy: hook-failed
+spec:
+  # Once: the same values and database give the same answer.
+  backoffLimit: 0
+  # Under Helm's default --timeout of 5 minutes, so an image that cannot be
+  # pulled ends as a failed Job and not as a timeout.
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      {{- with $check.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        app.kubernetes.io/name: {{ include "scarab.name" . | trunc 50 | trimSuffix "-" }}-config-check
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: config-check
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args: ["config", "check"{{ if .Release.IsUpgrade }}, "--must-compare"{{ end }}]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          {{- if $env }}
+          envFrom:
+            - secretRef:
+                name: {{ $name }}
+          {{- end }}
+          env:
+            - name: SCARAB_ORG_SETTINGS_FILE
+              value: {{ include "scarab.orgSettingsPath" . | quote }}
+            {{- if .Values.scarab.connections }}
+            - name: SCARAB_CONNECTIONS_FILE
+              value: {{ printf "%s/connections.yaml" (include "scarab.orgSettingsDir" .) | quote }}
+            {{- end }}
+            {{- with .Values.secrets.existingSecret }}
+            {{- range splitList " " (include "scarab.databaseSecretKeys" $) }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.secrets.existingSecret | quote }}
+                  key: {{ . }}
+                  optional: true
+            {{- end }}
+            {{- end }}
+          {{- with $check.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config-check
+              mountPath: {{ include "scarab.orgSettingsDir" . | quote }}
+              readOnly: true
+            {{- with $mounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: config-check
+          configMap:
+            name: {{ $name }}
+        {{- with $volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- /* Not podAntiAffinity: the servers it keeps away from still run. */}}
+      {{- with omit (.Values.affinity | default dict) "podAntiAffinity" }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

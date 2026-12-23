@@ -97,11 +97,11 @@ export function formRefTyped(typed: string, listed: ForgeRef[]): FormRef {
   return { kind: "name", name: typed };
 }
 
-/** What "New run with these inputs" dispatches for a run: the branch or tag
- * the run recorded, or its commit when it recorded neither (a pull request's
- * run, or a run started at a commit). `branch` is the trigger's branch: its
- * ref without `refs/heads/`, so a tag's ref stays whole. The dialog reads the
- * form at the same value. */
+/** What "New run with these inputs" dispatches for a run with a commit: the
+ * branch or tag in `branch`, or the commit when there is none (a run started
+ * at a commit, or a pull request's run that [`relaunchAt`] found no branch
+ * for). `branch` is the trigger's branch: its ref without `refs/heads/`, so a
+ * tag's ref stays whole. The dialog reads the form at the same value. */
 export function formRefOfRun(t: { branch?: string; sha?: string }): FormRef {
   const branch = t.branch && t.branch !== t.sha ? t.branch : null;
   if (!branch) return { kind: "commit" };
@@ -132,28 +132,52 @@ export function pickedRef(picked: ForgeRef, listed: ForgeRef[]): string {
 }
 
 /** What a run's trigger recorded about where it started. */
-export type RunStart = { branch?: string; ref?: string; sha?: string; tag?: string };
+export type RunStart = {
+  kind?: string;
+  branch?: string;
+  ref?: string;
+  sha?: string;
+  tag?: string;
+  /** A pull request's run: whether its code is a fork's. */
+  fork?: boolean;
+};
+
+/** The head branch of a run of a pull request from the repository itself.
+ * Only a recorded `fork: false` counts. An AGit pull request's head is a
+ * `refs/` ref, not a branch. The server still decides what is fork code. */
+function ownHeadBranch(t: RunStart, prHead: string | null | undefined): string | null {
+  if (t.kind !== "pull_request" || t.fork !== false || !prHead) return null;
+  return prHead.startsWith("refs/") ? null : prHead;
+}
 
 /** Where "New run with these inputs" reads the form for a run: `gitRef` to
  * read at, `refName` for the header, `at` for the dispatch, and whether the
- * branch may since have been deleted. A run with a commit starts from its
- * branch, or the commit when it names none (a pull request's run). A tag
- * push or a release records a tag and no commit: the tag. A comment's run
- * records none of these: null. */
-export function relaunchAt(t: RunStart): {
+ * branch may since have been deleted. A run that recorded a tag and no branch
+ * (a tag push's, a release's) starts at the tag, with or without a commit: a
+ * deleted tag is the form's error, never the commit instead. Else a run with a
+ * commit starts from its branch, a pull request's run from `prHead` (the Run's
+ * `origin_pr_head`) when the pull request is not from a fork, else the commit.
+ * A comment's run records none of these: null. */
+export function relaunchAt(
+  t: RunStart,
+  prHead?: string | null,
+): {
   gitRef: string;
   refName: string | null;
   at: FormRef;
   branchMayBeGone: boolean;
 } | null {
+  const tagRef = t.ref?.startsWith("refs/tags/") ? t.ref : t.tag ? `refs/tags/${t.tag}` : null;
+  if (tagRef && !t.branch) {
+    return { gitRef: tagRef, refName: tagRef, at: formRefOf(tagRef), branchMayBeGone: false };
+  }
   if (t.sha) {
-    const branch = t.branch && t.branch !== t.sha ? t.branch : null;
-    const at = formRefOfRun(t);
+    const recorded = t.branch ?? ownHeadBranch(t, prHead);
+    const branch = recorded && recorded !== t.sha ? recorded : null;
+    const at = formRefOfRun({ branch: branch ?? undefined, sha: t.sha });
     return { gitRef: branch ?? t.sha, refName: branch, at, branchMayBeGone: at.kind === "branch" };
   }
-  const tagRef = t.ref?.startsWith("refs/tags/") ? t.ref : t.tag ? `refs/tags/${t.tag}` : null;
-  if (!tagRef) return null;
-  return { gitRef: tagRef, refName: tagRef, at: formRefOf(tagRef), branchMayBeGone: false };
+  return null;
 }
 
 /** The pipeline "New run with these inputs" names for a run: the file the

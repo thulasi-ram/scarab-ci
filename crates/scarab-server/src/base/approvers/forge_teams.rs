@@ -603,13 +603,14 @@ impl ForgeTeams {
 
     /// Keep `read` with `event`, and answer its id. A team the org already
     /// has keeps its id, takes the members just read and records only what
-    /// changed.
+    /// changed. `confirmed` as for [`ForgeGroupStore::add_forge_group`].
     pub(crate) async fn keep(
         &self,
         read: &ForgeGroup,
+        confirmed: bool,
         event: &SecurityEvent,
     ) -> Result<String, MemberGroupError> {
-        let id = self.groups.add_forge_group(read, event).await?;
+        let id = self.groups.add_forge_group(read, confirmed, event).await?;
         if id != read.id {
             let event =
                 |g: &ForgeGroup, change: &MembersChange| members_changed(g, change, read.read_at);

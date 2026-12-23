@@ -15,6 +15,8 @@ const COMPONENT_CSS = ["run-manifest.css"];
 const EXEMPT = new Set([
   ".brand", // the top-bar wordmark
   ".login-title", // the login lockup under the emblem
+  ".rh-pipe", // the Run page's pipeline and headline are a step larger
+  ".rh-title",
   ".ascii-scene pre", // the ASCII scenes size their dots from --ascii-fs
   ".ascii-scene .ascii-fe",
 ]);
@@ -97,4 +99,11 @@ describe("the four text styles", () => {
     );
     expect(bad).toEqual([]);
   });
+});
+
+it("puts the step-up question above every other layer", () => {
+  const layers = SHEETS.flatMap(([, decls]) => decls).filter((d) => d.prop === "z-index");
+  const top = layers.filter((d) => d.selector === ".dlg-scrim.dlg-top");
+  expect(top).toHaveLength(1);
+  for (const d of layers) if (d !== top[0]) expect(Number(d.value), d.selector).toBeLessThan(Number(top[0]!.value));
 });

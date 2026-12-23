@@ -79,6 +79,7 @@ function StepUpModal(props: {
 
   return (
     <Modal
+      top
       icon="shield-check"
       title={stepUpTitle(r())}
       purpose={stepUpScope(r())}

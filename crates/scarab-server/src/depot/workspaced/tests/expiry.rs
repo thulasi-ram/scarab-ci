@@ -1105,3 +1105,186 @@ async fn a_dangling_edge_without_a_borrower_record_does_not_hide_the_owner() {
     );
     assert_eq!(expiry_rows_of(db, &f).await, (0, 0, 0, 0));
 }
+
+/// What each nomination query answers as shipped, with no floor and no profile.
+async fn nominated(db: &sqlx::PgPool) -> (Vec<String>, Vec<String>) {
+    let recorded = sqlx::query_scalar(&crate::depot::depot_expiry::nomination_sql(0))
+        .bind(100_i64)
+        .bind(false)
+        .bind(1_000_i64)
+        .bind((now_secs() - 1000) * 1000)
+        .bind(now_secs() - 1000)
+        .fetch_all(db)
+        .await
+        .expect("nominate recorded");
+    let mut recordless: Vec<String> =
+        sqlx::query_scalar(&crate::depot::depot_expiry::recordless_sql())
+            .bind(1_000_i64)
+            .bind(100_i64)
+            .fetch_all(db)
+            .await
+            .expect("nominate recordless");
+    recordless.sort();
+    (recorded, recordless)
+}
+
+/// Both nomination queries pass over an owner exactly when one of its borrow
+/// edges has a borrower whose drain record lives: with no borrower, only dead
+/// ones, a live one, and both.
+#[tokio::test]
+async fn nomination_passes_over_exactly_the_owners_with_a_live_borrower() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    seed_run(db, "own", "succeeded", 3600, false).await;
+    let old = now_secs() - 3600;
+    // `o-*` have a record, `d-*` only a committed pack from before the epoch.
+    for (i, owner) in ["none", "dead", "live", "both"].iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO depot_drain_records \
+                 (fence_key, run, step, attempt, version, posted_at, record) \
+             VALUES ($1, 'own', 'build', 'a1', 1, $2, '{}'::jsonb)",
+        )
+        .bind(format!("o-{owner}"))
+        .bind(old + i as i64)
+        .execute(db)
+        .await
+        .expect("seed an owner's record");
+        sqlx::query(
+            "INSERT INTO depot_packs (pack_key, fence_key, kind, bytes, committed, created_at) \
+             VALUES ($1, $1, 'pack', 1, TRUE, 5)",
+        )
+        .bind(format!("d-{owner}"))
+        .execute(db)
+        .await
+        .expect("seed a recordless pack");
+    }
+    // The living borrower is young, so it is never nominated itself.
+    sqlx::query(
+        "INSERT INTO depot_drain_records \
+             (fence_key, run, step, attempt, version, posted_at, record) \
+         VALUES ('alive', 'brw', 'build', 'a1', 1, $1, '{}'::jsonb)",
+    )
+    .bind(now_secs())
+    .execute(db)
+    .await
+    .expect("seed the borrower's record");
+    // `aaa-gone` sorts before `alive`: the dead edge is read first.
+    for arm in ["o", "d"] {
+        for (borrower, owner) in [
+            ("aaa-gone", "dead"),
+            ("alive", "live"),
+            ("aaa-gone", "both"),
+            ("alive", "both"),
+        ] {
+            sqlx::query(
+                "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
+                 VALUES ($1, $2, 'brw', 0)",
+            )
+            .bind(borrower)
+            .bind(format!("{arm}-{owner}"))
+            .execute(db)
+            .await
+            .expect("seed an edge");
+        }
+    }
+
+    let (recorded, recordless) = nominated(db).await;
+    assert_eq!(recorded, ["o-none", "o-dead"]);
+    assert_eq!(recordless, ["d-dead", "d-none"]);
+}
+
+/// git-bug 06f4c08: old records that many live fences borrow from are passed
+/// over at the first borrower. Neither nomination query reads an owner's
+/// borrowers as a bitmap, or the whole borrows table. It checks the plan, not
+/// the time: the fault needs old, borrowed records and analyzed tables.
+#[tokio::test]
+async fn nomination_reads_one_borrower_of_each_old_record() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    let old = now_secs() - 3600;
+    // 100 old records and 100 old recordless packs, each borrowed by the same
+    // 2000 young records.
+    for sql in [
+        format!(
+            "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at) \
+             SELECT 'plan-' || i, 'succeeded', 2, 1, {old}000, {old}000 \
+             FROM generate_series(1, 100) i"
+        ),
+        format!(
+            "INSERT INTO depot_drain_records \
+                 (fence_key, run, step, attempt, version, posted_at, record) \
+             SELECT 'o-' || i, 'plan-' || i, 'build', 'a1', 1, {old}, '{{}}'::jsonb \
+             FROM generate_series(1, 100) i"
+        ),
+        format!(
+            "INSERT INTO depot_drain_records \
+                 (fence_key, run, step, attempt, version, posted_at, record) \
+             SELECT 'y-' || i, 'plan-young', 'build', 'a1', 1, {}, '{{}}'::jsonb \
+             FROM generate_series(1, 2000) i",
+            now_secs()
+        ),
+        "INSERT INTO depot_packs (pack_key, fence_key, kind, bytes, committed, created_at) \
+         SELECT a || i, a || i, 'pack', 1, TRUE, 5 \
+         FROM generate_series(1, 100) i, unnest(ARRAY['o-', 'd-']) a"
+            .to_string(),
+        "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
+         SELECT 'y-' || y, a || o, 'plan-young', 0 \
+         FROM generate_series(1, 2000) y, generate_series(1, 100) o, unnest(ARRAY['o-', 'd-']) a"
+            .to_string(),
+        "ANALYZE runs, depot_drain_records, depot_packs, depot_fence_borrows".to_string(),
+    ] {
+        sqlx::query(&sql).execute(db).await.expect("seed the plan");
+    }
+
+    let recorded = format!(
+        "EXPLAIN (FORMAT JSON) {}",
+        crate::depot::depot_expiry::nomination_sql(0)
+    );
+    let recorded: serde_json::Value = sqlx::query_scalar(&recorded)
+        .persistent(false)
+        .bind(100_i64)
+        .bind(false)
+        .bind(1_000_i64)
+        .bind((now_secs() - 1000) * 1000)
+        .bind(now_secs() - 1000)
+        .fetch_one(db)
+        .await
+        .expect("explain recorded");
+    let recordless = format!(
+        "EXPLAIN (FORMAT JSON) {}",
+        crate::depot::depot_expiry::recordless_sql()
+    );
+    let recordless: serde_json::Value = sqlx::query_scalar(&recordless)
+        .persistent(false)
+        .bind(1_000_i64)
+        .bind(100_i64)
+        .fetch_one(db)
+        .await
+        .expect("explain recordless");
+
+    /// The node types that read `depot_fence_borrows`.
+    fn borrow_reads<'a>(node: &'a serde_json::Value, found: &mut Vec<&'a str>) {
+        if node["Relation Name"] == "depot_fence_borrows" {
+            found.extend(node["Node Type"].as_str());
+        }
+        for child in node["Plans"].as_array().into_iter().flatten() {
+            borrow_reads(child, found);
+        }
+    }
+    for plan in [&recorded, &recordless] {
+        let mut reads = Vec::new();
+        borrow_reads(&plan[0]["Plan"], &mut reads);
+        assert!(
+            !reads.is_empty()
+                && reads
+                    .iter()
+                    .all(|r| ["Index Scan", "Index Only Scan"].contains(r)),
+            "{reads:?}\n{plan:#}"
+        );
+    }
+    assert_eq!(nominated(db).await, (Vec::new(), Vec::new()));
+}

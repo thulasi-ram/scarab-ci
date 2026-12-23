@@ -14,8 +14,8 @@ use axum::{Extension, Json};
 use scarab_engine::DbError;
 use scarab_identity::security_event_kind as kind;
 use scarab_identity::{
-    group_name, names_a_group, Action, GroupUse, MemberGroup, MemberGroupError, MemberGroupId,
-    MemberGroupKind, MemberGroupStore, SecurityEvent,
+    group_name, names_a_group, Action, ApproverKind, GroupUse, MemberGroup, MemberGroupError,
+    MemberGroupId, MemberGroupKind, MemberGroupStore, NamedApproverEntry, SecurityEvent,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -32,9 +32,9 @@ impl From<MemberGroupError> for ApiError {
     fn from(e: MemberGroupError) -> Self {
         match e {
             MemberGroupError::NotFound => ApiError::NotFound,
-            e @ (MemberGroupError::NameTaken(_) | MemberGroupError::InUse(_)) => {
-                ApiError::Conflict(e.to_string())
-            }
+            e @ (MemberGroupError::NameTaken(_)
+            | MemberGroupError::InUse(_)
+            | MemberGroupError::ApproverWaits(_)) => ApiError::Conflict(e.to_string()),
             e @ MemberGroupError::TooManyMembers => ApiError::BadRequest(e.to_string()),
             MemberGroupError::Store(m) => ApiError::Db(DbError::Other(m)),
         }
@@ -214,6 +214,53 @@ async fn answer(st: &GovernState, org: &str, id: &str) -> Result<Json<MemberGrou
     shown.pop().map(Json).ok_or(ApiError::NotFound)
 }
 
+/// What a group gets by taking `name`, as the sentences an admin confirms:
+/// one per Environment where the Helm chart names an approver that waits for
+/// a group of that name.
+async fn approves_by_name(
+    st: &GovernState,
+    org: &str,
+    kind: ApproverKind,
+    name: &str,
+) -> Result<Vec<String>, ApiError> {
+    let named = NamedApproverEntry {
+        kind,
+        name: name.to_string(),
+    };
+    let waiting = match &st.chart_items {
+        Some(store) => store.waiting_for(org, &named).await?,
+        None => Vec::new(),
+    };
+    Ok(waiting
+        .into_iter()
+        .map(|environment| {
+            format!(
+                "the people in `{name}` can approve for environment `{environment}`: the Helm \
+                 chart names a group of that name as an approver"
+            )
+        })
+        .collect())
+}
+
+/// Ask for a passkey when a group that takes `name` becomes an approver the
+/// Helm chart names, and answer whether one was asked for. The store refuses
+/// the write when the chart came to name it since.
+pub(super) async fn confirm_approver_name(
+    st: &GovernState,
+    guard: &GuardCtx,
+    org: &str,
+    kind: ApproverKind,
+    name: &str,
+) -> Result<bool, ApiError> {
+    let approves = approves_by_name(st, org, kind, name).await?;
+    if approves.is_empty() {
+        guard.exempt("no approver of the Helm chart waits for a group of that name");
+        return Ok(false);
+    }
+    guard.require(approves).await?;
+    Ok(true)
+}
+
 /// The security event of `caller`'s change `kind` to the group `name` (`id`).
 pub(crate) fn change_event(
     caller: &Caller,
@@ -308,8 +355,11 @@ pub(crate) async fn create_group(
     Ok((StatusCode::CREATED, created))
 }
 
-/// Rename a group. Environments name it by id, so nothing else changes. Org
-/// admin. Recorded in the org's security events (`member_group.renamed`).
+/// Rename a group. Environments name it by id, so nothing else changes,
+/// unless the Helm chart names an approver group that was not found: a group
+/// renamed to that name becomes the approver, which takes a passkey
+/// confirmation. Org admin. Recorded in the org's security events
+/// (`member_group.renamed`).
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/groups/{id}",
@@ -322,13 +372,14 @@ pub(crate) async fn create_group(
     responses(
         (status = 200, body = MemberGroupDto),
         (status = 400, description = "a name that is empty, too long or has a character it may not have"),
-        (status = 403, description = "not an org admin"),
+        (status = 403, description = "not an org admin, or `step_up_required`"),
         (status = 404, description = "no such group in the org"),
         (status = 409, description = "the org has another group of that name")
     )
 )]
 pub(crate) async fn rename_group(
     State(st): State<GovernState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
     StrictJson(body): StrictJson<MemberGroupNameRequest>,
@@ -336,7 +387,11 @@ pub(crate) async fn rename_group(
     let caller = org_admin(&st, &headers, &org).await?;
     let name = group_name(&body.name).map_err(ApiError::BadRequest)?;
     let old = stored_group(&st, &org, &id).await?.name;
-    if name != old {
+    if name == old {
+        guard.exempt("the group has that name");
+    } else {
+        let confirmed =
+            confirm_approver_name(&st, &guard, &org, ApproverKind::Group, &name).await?;
         let event = change_event(
             &caller,
             kind::MEMBER_GROUP_RENAMED,
@@ -346,7 +401,7 @@ pub(crate) async fn rename_group(
             serde_json::json!({ "old": old, "new": name }),
         );
         group_store(&st)?
-            .rename_group(&org, &id, &name, &event)
+            .rename_group(&org, &id, &name, confirmed, &event)
             .await?;
     }
     answer(&st, &org, &id).await

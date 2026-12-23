@@ -114,11 +114,12 @@ import {
   waitApprovers,
   type WaitResolution,
 } from "../run-tabs";
-import { triggerText } from "../trigger";
+import { runTrigger, triggerText } from "../trigger";
 import RunFacts from "../components/RunFacts";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
-import RunPolicies, { useRunPolicyDecisions } from "../components/RunPolicies";
+import { RunPolicyBlocks, RunPolicyDecisions, useRunPolicyDecisions } from "../components/RunPolicies";
+import { policyBlocks, type PolicyBlock } from "../policies";
 import { RunWithheldNotices } from "../components/Withheld";
 import RunGateBar from "../components/RunGateBar";
 import Icon from "../components/Icon";
@@ -135,6 +136,7 @@ import { type PluginFrameDto, pluginFramesOf } from "../api/pluginFrames";
 import { type FrameDownState, frameKey, gatesOf, goneState, namesStep } from "../plugin-frame";
 import { type FilmstripTry } from "../attempts";
 import DebugShell from "../components/DebugShell";
+import { openShellSocket } from "../api/client";
 import RerunConfirm from "../components/RerunConfirm";
 import CancelRunConfirm from "../components/CancelRunConfirm";
 import BusyButton, { useAction, useBusy } from "../components/BusyButton";
@@ -240,7 +242,6 @@ export default function RunDetail() {
   // The workspace-snapshot pin, mirrored locally so the toggle re-renders from
   // what the pin endpoint returned.
   const [pinState, setPinState] = createSignal<RetentionInfo | null>(null);
-  const [shellOpen, setShellOpen] = createSignal(false);
   // The viewed version (1-based), or null = latest. Only a CLOSED version is a
   // read-only view; picking the latest clears back to live.
   const [viewTake, setViewTake] = createSignal<number | null>(null);
@@ -824,6 +825,24 @@ export default function RunDetail() {
     if (toastTimer) clearTimeout(toastTimer);
   });
 
+  // The debug shell: first the passkey question and the connection, with the
+  // button busy, then the terminal. A refusal shows on the page.
+  const [shell, setShell] = createSignal<{ step: string; mode: "attach" | "debug-pod"; socket: WebSocket } | null>(null);
+  let left = false;
+  onCleanup(() => (left = true));
+  const shellAct = useAction(async () => {
+    const forRun = id();
+    const step = sel();
+    if (!step || shell()) return;
+    const mode = shellMode();
+    const opening = await openShellSocket(forRun, step, mode);
+    const here = !left && id() === forRun;
+    if (opening.kind === "refused" && here) showToast(opening.reason);
+    if (opening.kind !== "open") return;
+    if (here) setShell({ step, mode, socket: opening.socket });
+    else opening.socket.close();
+  });
+
   // The confirm dialog: the first click on Rerun, Retry or Ask anyway opens
   // it; the POST fires only from its confirm button.
   const [confirming, setConfirming] = createSignal<{ kind: ConfirmKind; step: string } | null>(null);
@@ -901,8 +920,16 @@ export default function RunDetail() {
   // Succeeded. The gate bar (RunGateBar) lists every gate awaiting a decision,
   // each with its own Approve and Reject.
   const pendingGates = () => actionableGates(run()?.steps ?? []);
-  // The Run's policy decisions: the notices card's Policies line.
+  // The Run's policy decisions: a denial that holds shows in the notices card,
+  // all of them in a dialog the ⋯ menu opens.
   const policyViews = useRunPolicyDecisions(id, live);
+  const stepOf = (sid: string) => stepList().find((s) => s.id === sid);
+  const heldBy = (bs: PolicyBlock[]) => bs.map((b) => b.decisions.map((d) => d.id).join()).join(";");
+  const blocks = createMemo(() => policyBlocks(policyViews(), stepOf), [], {
+    // A poll that changes nothing keeps the rows, and an open one open.
+    equals: (a, b) => heldBy(a) === heldBy(b),
+  });
+  const [policiesOpen, setPoliciesOpen] = createSignal(false);
   // After an approve or reject: read the run again and keep polling.
   const afterGateDecision = async () => {
     try {
@@ -943,41 +970,8 @@ export default function RunDetail() {
     if (r && isTerminal(r.status)) setConfirmingCancel(false);
   });
 
-  // Run provenance lives in the event log's trigger event (a `Raw` payload).
-  const triggerInfo = (): {
-    kind?: string;
-    actor?: string;
-    branch?: string;
-    ref?: string;
-    sha?: string;
-    /** The tag a tag push or a release recorded. */
-    tag?: string;
-    owner?: string;
-    name?: string;
-    /** PR number, when the trigger was a pull request. */
-    pr?: number;
-  } | null => {
-    for (const e of events()) {
-      const k = e.kind as unknown;
-      if (k && typeof k === "object" && "Raw" in (k as Record<string, unknown>)) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const t = (k as any).Raw?.trigger?.event;
-        if (!t) continue;
-        return {
-          kind: t.kind,
-          actor: t.actor,
-          branch: t.branch,
-          ref: t.ref,
-          sha: t.sha,
-          tag: t.tag,
-          owner: t.repo?.owner,
-          name: t.repo?.name,
-          pr: t.pr ?? t.pr_number ?? t.number ?? undefined,
-        };
-      }
-    }
-    return null;
-  };
+  // What started the run, from the event log.
+  const triggerInfo = createMemo(() => runTrigger(events()));
   // The trigger in words: "PR #131", "push", "manual".
   const triggerWords = (): string | null => {
     const t = triggerInfo();
@@ -991,8 +985,9 @@ export default function RunDetail() {
     t.branch && t.branch !== t.sha ? t.branch : null;
 
   // "New run with these inputs": the run form for this run's pipeline at the
-  // latest commit on this run's branch (the run's own commit when it names no
-  // branch; the default branch when the run's branch has since been deleted),
+  // latest commit on this run's branch (a pull request's head branch when it is
+  // not from a fork; the run's own commit when there is no branch; the default
+  // branch when the run's branch has since been deleted),
   // filled in with this run's inputs; a tag push's or a release's run, at its
   // tag. Without a pipeline name (an inline run), or with nothing recorded to
   // start from (a comment's run), the launcher page instead, saying the inputs
@@ -1013,7 +1008,7 @@ export default function RunDetail() {
   const newRunWithInputs = async () => {
     const r = run();
     const t = triggerInfo();
-    const start = t ? relaunchAt(t) : null;
+    const start = t ? relaunchAt(t, r?.origin_pr_head) : null;
     if (r?.pipeline && start) {
       const manifest = await loadRunManifest(r.id).catch(() => null);
       const pipeline = relaunchPipeline(r.pipeline, manifest) ?? r.pipeline;
@@ -1231,6 +1226,9 @@ export default function RunDetail() {
                   </BusyButton>
                 </Show>
                 <RunMoreMenu
+                  runId={id()}
+                  policyDecisions={policyViews().length}
+                  onPolicyDecisions={() => setPoliciesOpen(true)}
                   onNewRun={newRunWithInputs}
                   retention={retention()}
                   pinning={pin.busy(id())}
@@ -1264,7 +1262,6 @@ export default function RunDetail() {
               </h1>
 
               <RunFacts
-                runId={id()}
                 run={r()}
                 trigger={triggerInfo()}
                 head={r().origin_pr_head ?? (triggerInfo() ? headBranch(triggerInfo()!) : null)}
@@ -1279,11 +1276,11 @@ export default function RunDetail() {
             {/* ── Notices ── */}
             {/* One card under the header: the gates awaiting a decision, one
                 row per gate (a run can suspend on more than one and "approve"
-                has to say WHICH), then the Policies line. With neither, no
+                has to say WHICH), then what a Policy blocked. With neither, no
                 card. While an older version is in view (read-only) the gate
                 rows are hidden but keep their space, so nothing below moves. */}
-            <Show when={pendingGates().length > 0 || policyViews().length > 0}>
-              <div class="rh-notices" classList={{ reserved: timeTraveling() && policyViews().length === 0 }}>
+            <Show when={pendingGates().length > 0 || blocks().length > 0}>
+              <div class="rh-notices" classList={{ reserved: timeTraveling() && blocks().length === 0 }}>
                 <Show when={pendingGates().length > 0}>
                   <RunGateBar
                     runId={id()}
@@ -1294,7 +1291,7 @@ export default function RunDetail() {
                     onDecided={afterGateDecision}
                   />
                 </Show>
-                <RunPolicies views={policyViews()} />
+                <RunPolicyBlocks blocks={blocks()} />
               </div>
             </Show>
             {/* What steps got less of than the pipeline declares: for fork
@@ -1579,7 +1576,8 @@ export default function RunDetail() {
                     frontierAttempt={sel() ? (scopedView()?.frontier[sel()!] ?? null) : null}
                     deadLettered={r().status === "dead_lettered"}
                     canDebug={canShell() && !olderTrySelected() && !unscheduled()}
-                    onDebugPod={() => setShellOpen(true)}
+                    onDebugPod={() => void shellAct.run()}
+                    debugPodBusy={shellAct.busy()}
                     focusSidecar={focusSidecar()}
                     gateStatus={
                       !timeTraveling() && selectedStep() ? gateStatus(selectedStep()!, gateApprovers(selectedStep()!)) : null
@@ -1687,9 +1685,11 @@ export default function RunDetail() {
                         >
                           <Icon icon="rotate-ccw" size={13} /> {rerunLabel(plan())}
                         </BusyButton>
-                        <button
+                        <BusyButton
                           class="btn btn-ghost btn-sm"
-                          onClick={() => setShellOpen(true)}
+                          onClick={() => void shellAct.run()}
+                          busy={shellAct.busy()}
+                          busyLabel={selectedRunning() ? "Opening debug shell…" : "Opening debug pod…"}
                           disabled={!canShell() || olderTrySelected() || unscheduled()}
                           title={
                             !canShell()
@@ -1704,7 +1704,7 @@ export default function RunDetail() {
                           }
                         >
                           <Icon icon="terminal" size={13} /> {selectedRunning() ? "Debug shell" : "Debug pod"}
-                        </button>
+                        </BusyButton>
                       </>
                     }
                   />
@@ -1748,6 +1748,9 @@ export default function RunDetail() {
                   onConfirm={() => void runAgain(c.kind, c.step)}
                 />
               )}
+            </Show>
+            <Show when={policiesOpen()}>
+              <RunPolicyDecisions views={policyViews()} onClose={() => setPoliciesOpen(false)} />
             </Show>
             <Show when={confirmingCancel()}>
               <CancelRunConfirm
@@ -1842,8 +1845,8 @@ export default function RunDetail() {
                 />
               )}
             </Show>
-            <Show when={shellOpen() && sel()}>
-              <DebugShell runId={id()} step={sel()!} mode={shellMode()} onClose={() => setShellOpen(false)} />
+            <Show when={shell()} keyed>
+              {(s) => <DebugShell step={s.step} mode={s.mode} socket={s.socket} onClose={() => setShell(null)} />}
             </Show>
           </>
         )}

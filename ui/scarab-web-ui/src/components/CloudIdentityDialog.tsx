@@ -43,9 +43,9 @@ import { Field, Input, Select } from "./Field";
 export function ServiceAccountNote() {
   return (
     <>
-      This install's placement config gives every Step a Kubernetes ServiceAccount. A Step that asks for
-      a cloud identity does not get it, so it loses that ServiceAccount's cloud role, Kubernetes API
-      rights and image pull secrets. Give the identity's role everything the Step does in the cloud.
+      This install gives every Step a Kubernetes ServiceAccount. A Step with a cloud identity runs
+      without it: no cloud role, API rights or image pull secrets from it. Give the identity's role all
+      that the Step needs.
     </>
   );
 }
@@ -80,7 +80,7 @@ export default function CloudIdentityDialog(props: {
 
   // Read at the identity's scope, or for a new one at the page's level: a
   // repository's admin may read them for its Project.
-  const [installs] = createResource(
+  const [installs, { refetch: readInstalls }] = createResource(
     () => (form() === "certificate" ? props.org : null),
     (org) =>
       listCloudIdentityPlugins(
@@ -92,6 +92,8 @@ export default function CloudIdentityDialog(props: {
   );
   const loaded = () => (installs.state === "ready" ? installs() : undefined);
   const picked = () => pickedPlugin(loaded(), plugin());
+  /** There is a plugin to pick, or one is held. */
+  const hasPlugins = () => (loaded()?.length ?? 0) > 0 || plugin() !== "";
   const rules = () => {
     const p = picked();
     return p.known ? p.plugin.settings : [];
@@ -152,6 +154,7 @@ export default function CloudIdentityDialog(props: {
 
   return (
     <Modal
+      size="wide"
       eyebrow={`${where()} · cloud identities`}
       title={
         props.identity ? (
@@ -189,19 +192,22 @@ export default function CloudIdentityDialog(props: {
       }
     >
       <Show when={props.losesServiceAccount}>
-        <p class="plg-warn" role="status">
-          <Icon icon="alert-triangle" size={12} /> <ServiceAccountNote />
+        <p class="ci-note pc-warnbox" role="status">
+          <Icon icon="alert-triangle" size={13} />
+          <span>
+            <ServiceAccountNote />
+          </span>
         </p>
       </Show>
       <ModalSection n={1} title="Identity">
         <Show
           when={props.identity}
           fallback={
-            <>
+            <div class="ci-pair">
               <Field
                 label="Name"
                 required
-                help="What a Step lists under identities:. Fixed once created."
+                help="A Step lists it under identities. Fixed once created."
                 error={nameError(name().trim())}
               >
                 <Input mono autofocus placeholder="deploy-aws" value={name()} onValue={setName} />
@@ -209,7 +215,7 @@ export default function CloudIdentityDialog(props: {
               <Show when={props.environments.length > 0}>
                 <Field
                   label="Scope"
-                  help="A Step gets the identity from the most specific scope that defines its name, as for secrets. Fixed once created."
+                  help="A Step gets it from the most specific scope that defines it. Fixed once created."
                 >
                   <Select value={environment()} onValue={setEnvironment}>
                     <option value="">{defaultLabel()}</option>
@@ -223,17 +229,19 @@ export default function CloudIdentityDialog(props: {
                   Environment.
                 </p>
               </Show>
-            </>
+            </div>
           }
         >
           {(held) => (
             <>
-              <Field label="Name">
-                <Input mono readOnly value={held().name} onValue={() => {}} />
-              </Field>
-              <Field label="Scope">
-                <Input readOnly value={identityScopeLabel(held())} onValue={() => {}} />
-              </Field>
+              <div class="ci-pair">
+                <Field label="Name">
+                  <Input mono readOnly value={held().name} onValue={() => {}} />
+                </Field>
+                <Field label="Scope">
+                  <Input readOnly value={identityScopeLabel(held())} onValue={() => {}} />
+                </Field>
+              </div>
               <p class="f-help">
                 Scope, name and form are fixed. To move it, create a new one; it gets a new id and the
                 cloud's trust rule must change.
@@ -244,24 +252,53 @@ export default function CloudIdentityDialog(props: {
       </ModalSection>
 
       <ModalSection n={2} title="Form">
-        <Field
-          label="Form"
-          help={
-            form() === "token"
-              ? "Scarab writes a signed token to a file in the Step, for clouds that take a token (GCP, Vault)."
-              : "A plugin exchanges a certificate Scarab signs for the cloud's credentials (AWS Roles Anywhere)."
-          }
-        >
-          <Show
-            when={!editing()}
-            fallback={<Input mono readOnly value={form()} onValue={() => {}} />}
+        <div classList={{ "ci-pair": form() === "certificate" }}>
+          <Field
+            label="Form"
+            help={
+              form() === "token"
+                ? "Scarab writes a signed token to a file in the Step, for clouds that take a token (GCP, Vault)."
+                : "Scarab signs a certificate and a plugin exchanges it for credentials (AWS)."
+            }
           >
-            <Select mono value={form()} onValue={(v) => setForm(v as CloudIdentityForm)}>
-              <option value="token">token</option>
-              <option value="certificate">certificate</option>
-            </Select>
+            <Show
+              when={!editing()}
+              fallback={<Input mono readOnly value={form()} onValue={() => {}} />}
+            >
+              <Select mono value={form()} onValue={(v) => setForm(v as CloudIdentityForm)}>
+                <option value="token">token</option>
+                <option value="certificate">certificate</option>
+              </Select>
+            </Show>
+          </Field>
+          <Show when={form() === "certificate" && hasPlugins()}>
+            <Field label="Plugin" required help="The installation that exchanges the certificate.">
+              <Select
+                mono
+                value={plugin()}
+                onValue={(v) => {
+                  setPlugin(v);
+                  if (v !== props.identity?.plugin) setSettings({});
+                }}
+              >
+                <option value="">pick a plugin</option>
+                <Show when={plugin() && !(loaded() ?? []).some((p) => p.name === plugin())}>
+                  <option value={plugin()}>
+                    {plugin()}
+                    {loaded() ? " (not available)" : ""}
+                  </option>
+                </Show>
+                <For each={pickablePlugins(loaded() ?? [], props.identity?.plugin ?? "")}>
+                  {(p) => (
+                    <option value={p.name}>
+                      {p.name} ({p.plugin}){p.state === "serving" ? "" : ` · ${pluginStateLabel(p.state)}`}
+                    </option>
+                  )}
+                </For>
+              </Select>
+            </Field>
           </Show>
-        </Field>
+        </div>
       </ModalSection>
 
       <Show
@@ -284,16 +321,25 @@ export default function CloudIdentityDialog(props: {
           </ModalSection>
         }
       >
-        <ModalSection n={3} title="Plugin">
-          <Show when={!installs.loading} fallback={<p class="f-help">loading plugins…</p>}>
+        <ModalSection n={3} title="Settings">
+          {/* The error stays while they are read again. */}
+          <Show when={!installs.loading || installs.error} fallback={<p class="f-help">loading plugins…</p>}>
             <Show when={installs.error}>
-              <p class="error">
+              <p class="error" role="alert">
                 Could not load the plugins ({String(installs.error?.message ?? installs.error)}), so their
-                settings are unknown. {editing() ? "Save" : "Create"} stays off until they load.
+                settings are unknown. {editing() ? "Save" : "Create"} stays off until they load.{" "}
+                <BusyButton
+                  class="btn btn-ghost btn-sm"
+                  busy={installs.loading}
+                  busyLabel="Retrying…"
+                  onClick={() => void readInstalls()}
+                >
+                  Retry
+                </BusyButton>
               </p>
             </Show>
             <Show
-              when={(loaded()?.length ?? 0) > 0 || plugin()}
+              when={hasPlugins()}
               fallback={
                 <Show when={!installs.error}>
                   <p class="f-help" role="status">
@@ -303,31 +349,6 @@ export default function CloudIdentityDialog(props: {
                 </Show>
               }
             >
-              <Field label="Plugin" required help="The installation that exchanges the certificate.">
-                <Select
-                  mono
-                  value={plugin()}
-                  onValue={(v) => {
-                    setPlugin(v);
-                    if (v !== props.identity?.plugin) setSettings({});
-                  }}
-                >
-                  <option value="">pick a plugin</option>
-                  <Show when={plugin() && !(loaded() ?? []).some((p) => p.name === plugin())}>
-                    <option value={plugin()}>
-                      {plugin()}
-                      {loaded() ? " (not available)" : ""}
-                    </option>
-                  </Show>
-                  <For each={pickablePlugins(loaded() ?? [], props.identity?.plugin ?? "")}>
-                    {(p) => (
-                      <option value={p.name}>
-                        {p.name} ({p.plugin}){p.state === "serving" ? "" : ` · ${pluginStateLabel(p.state)}`}
-                      </option>
-                    )}
-                  </For>
-                </Select>
-              </Field>
               <Show when={pickedNote()}>
                 {(note) => (
                   <p class="plg-warn" role="status">
@@ -338,24 +359,24 @@ export default function CloudIdentityDialog(props: {
               <For each={rules()}>
                 {(r) => (
                   <Field
+                    class="ci-setting"
                     plainLabel
                     label={<span class="mono">{r.name}</span>}
                     required={!r.optional}
-                    help={
-                      <>
-                        Matches <code class="mono">{r.pattern}</code>
-                      </>
-                    }
                     error={(settings()[r.name] ?? "") === "" ? null : errorOf(r.name)}
                   >
                     <Input
                       mono
+                      placeholder={r.pattern}
                       value={settings()[r.name] ?? ""}
                       onValue={(v) => setSettings((s) => ({ ...s, [r.name]: v }))}
                     />
                   </Field>
                 )}
               </For>
+              <Show when={plugin() === ""}>
+                <p class="f-help">Pick a plugin to see what it needs.</p>
+              </Show>
               <Show when={picked().known && rules().length === 0}>
                 <p class="f-help">This plugin declares no settings.</p>
               </Show>

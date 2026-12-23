@@ -604,3 +604,48 @@ export async function getPluginBrokerJournal(
   }
   return data;
 }
+
+// ── Readable addresses of plugin endpoints ────────────────────────────────
+// Setting, moving and stopping one each ask for a passkey.
+
+export type PluginAddress = components["schemas"]["PluginEndpointAddressDto"];
+export type PluginAddresses = components["schemas"]["PluginEndpointAddressesDto"];
+
+/** The org's addresses, those not in use included; `null` when this server
+ *  gives plugin endpoints none (404). */
+export async function listPluginAddresses(org: string): Promise<PluginAddresses | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/plugin-addresses", {
+    params: { path: { org } },
+  });
+  if (response.status === 404) return null;
+  if (error || !data) throw new Error(errorText(error) || "could not list the org's plugin addresses");
+  return data;
+}
+
+/** Point `label` at an endpoint. `version` is the address's as listed, 0 for
+ *  one the org does not have yet; the server refuses (409) when it changed
+ *  since. */
+export async function setPluginAddress(
+  org: string,
+  label: string,
+  body: components["schemas"]["SetPluginEndpointAddressRequest"],
+): Promise<PluginAddress> {
+  const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugin-addresses/{label}", {
+    params: { path: { org, label } },
+    body,
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not set the address ${label} (${response.status})`);
+  return data;
+}
+
+/** Stop using an address: it answers nothing and stays the org's. */
+export async function stopPluginAddress(org: string, a: { label: string; version: number }): Promise<PluginAddress> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/plugin-addresses/{label}/stop", {
+    params: { path: { org, label: a.label } },
+    body: { version: a.version },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not stop using the address ${a.label} (${response.status})`);
+  }
+  return data;
+}

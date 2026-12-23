@@ -2,7 +2,7 @@
 // leak-check and fork-run settings, org Policies, and connected apps.
 import type { components } from "./schema";
 import { errorMessage } from "./step-up";
-import { api, errorText, send, setUnauthenticated } from "./http";
+import { api, errorText, RefusedError, send, setUnauthenticated } from "./http";
 
 export type ForkRunApprovalSetting = components["schemas"]["ForkRunApprovalDto"];
 export type ForkRunApprovalChoice = components["schemas"]["ForkRunApprovalSettingDto"];
@@ -579,12 +579,29 @@ export async function describeAuthorizationRequest(
   return (await res.json()) as OAuthAuthorization;
 }
 
-/** Consent (a passkey confirmation each time): where to send the browser. */
+/** The endpoint's address points at another plugin than the page showed:
+ * nothing was granted. */
+export class EndpointMovedError extends Error {}
+
+/** Consent (a passkey confirmation each time) to what `shown` says: where to
+ * send the browser. */
 export async function consentToAuthorization(
   params: OAuthAuthorizationParams,
+  shown: { installation_id: string; endpoint_path: string },
   operations: string[],
 ): Promise<string> {
-  const res = await send("/v1/oauth/consent", "POST", { ...params, operations });
-  const body = (await res.json()) as { redirect_to: string };
-  return body.redirect_to;
+  const body = {
+    ...params,
+    installation_id: shown.installation_id,
+    endpoint_path: shown.endpoint_path,
+    operations,
+  };
+  let res: Response;
+  try {
+    res = await send("/v1/oauth/consent", "POST", body);
+  } catch (e) {
+    if (e instanceof RefusedError && e.status === 409) throw new EndpointMovedError(e.message);
+    throw e;
+  }
+  return ((await res.json()) as { redirect_to: string }).redirect_to;
 }

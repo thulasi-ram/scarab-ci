@@ -1,0 +1,23 @@
+[package]
+name = "scarab-org-settings"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# ADR-0101: the Environments and Policies the Helm chart owns. A pure crate:
+# it reads the values from text, and the database's side is passed in.
+[dependencies]
+# An approver is written by name; the waiting entry's form is the identity
+# crate's, as a group's id is.
+scarab-identity = { workspace = true }
+scarab-project = { workspace = true }
+scarab-policy = { workspace = true }
+# `project_name_key`: two spellings of one Project are one Project.
+scarab-forge = { workspace = true }
+scarab-yaml = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+# The hash of the values, which each record and event names.
+sha2 = { workspace = true }

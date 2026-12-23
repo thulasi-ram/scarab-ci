@@ -179,6 +179,9 @@ pub struct AppState {
     pub oauth: Option<Arc<dyn scarab_identity::OAuthStore>>,
     /// The key refresh secrets are derived with (`SCARAB_OAUTH_REFRESH_KEY`).
     pub oauth_refresh_key: Option<Arc<Vec<u8>>>,
+    /// The readable addresses of Plugin endpoints (ADR-0102). `None`: there
+    /// are none, and an org admin can set none.
+    pub plugin_endpoint_addresses: Option<Arc<dyn scarab_identity::PluginEndpointAddressStore>>,
     /// Proves who calls the broker (ADR-0072 §11): TokenReview in production
     /// (slice d2), static dev tokens under `SCARAB_DEV_INSECURE`. `None` makes
     /// every authenticated broker call a 401 — nothing proven, nothing taken.
@@ -315,6 +318,10 @@ pub struct AppState {
     /// routes answer 404, and an approver entry that names a group is met by
     /// nobody.
     pub member_groups: Option<Arc<dyn scarab_identity::MemberGroupStore>>,
+    /// The Environments and Policies the Helm chart owns, which the pages
+    /// show as read-only. `None` (a hand-built state): the chart owns
+    /// nothing.
+    pub chart_items: Option<Arc<dyn scarab_org_settings::ChartItemStore>>,
     /// The forge teams an org's approvers may name
     /// (`/v1/orgs/{org}/forge-groups`), and what reads their members. `None`
     /// (no login provider, a hand-built state): the routes answer 404, and
@@ -426,6 +433,7 @@ impl AppState {
             plugin_endpoint_upstream_override: None,
             oauth: None,
             oauth_refresh_key: None,
+            plugin_endpoint_addresses: None,
             plugin_tokens: None,
             plugin_api_tokens: None,
             plugin_policy: Arc::new(plugin::policy::PluginPolicy::off()),
@@ -455,6 +463,7 @@ impl AppState {
             security_events: None,
             leak_check_limits: None,
             member_groups: None,
+            chart_items: None,
             forge_teams: None,
             fork_run_approval: None,
             diagnoses: None,
@@ -573,6 +582,13 @@ impl AppState {
     /// ([`AppState::member_groups`]).
     pub fn with_member_groups(mut self, store: Arc<dyn scarab_identity::MemberGroupStore>) -> Self {
         self.member_groups = Some(store);
+        self
+    }
+
+    /// Read what the Helm chart owns from `store`
+    /// ([`AppState::chart_items`]).
+    pub fn with_chart_items(mut self, store: Arc<dyn scarab_org_settings::ChartItemStore>) -> Self {
+        self.chart_items = Some(store);
         self
     }
 
@@ -865,6 +881,15 @@ impl AppState {
     ) -> Self {
         self.oauth = Some(store);
         self.oauth_refresh_key = Some(Arc::new(refresh_key));
+        self
+    }
+
+    /// Keep the readable addresses of Plugin endpoints in `store`.
+    pub fn with_plugin_endpoint_addresses(
+        mut self,
+        store: Arc<dyn scarab_identity::PluginEndpointAddressStore>,
+    ) -> Self {
+        self.plugin_endpoint_addresses = Some(store);
         self
     }
 
@@ -1317,6 +1342,7 @@ impl FromRef<AppState> for GovernState {
             environment_governance: st.environment_governance.clone(),
             org_environments: st.org_environments.clone(),
             member_groups: st.member_groups.clone(),
+            chart_items: st.chart_items.clone(),
             forge_teams: st.forge_teams.clone(),
             security_events: st.security_events.clone(),
             secrets: st.secrets.clone(),
@@ -1361,6 +1387,7 @@ impl FromRef<AppState> for PluginState {
             frames: st.plugin_frames(),
             oauth: st.oauth.clone(),
             oauth_refresh_key: st.oauth_refresh_key.clone(),
+            plugin_endpoint_addresses: st.plugin_endpoint_addresses.clone(),
             connections: st.connections.clone(),
             forge: st.forge.clone(),
             forge_adapters: st.forge_adapters.clone(),

@@ -29,8 +29,9 @@
        Mono   machine values: ids, shas, refs, durations, counts, code, logs
      Hierarchy comes from weight, spacing and colour, never from a fifth size.
      Exemptions (src/styles.test.ts lists the same selectors): the wordmark
-     `.brand` and the login lockup `.login-title` keep the display face, and
-     the ASCII scenes size their dots from --ascii-fs. */
+     `.brand` and the login lockup `.login-title` keep the display face, the
+     Run page's pipeline and headline (`.rh-pipe`, `.rh-title`) are a step
+     larger, and the ASCII scenes size their dots from --ascii-fs. */
   --t-title: 600 20.5px/1.3 var(--font-ui);
   --t-label: 600 13.5px/1.5 var(--font-ui);
   --t-body: 400 13.5px/1.5 var(--font-ui);
@@ -2749,19 +2750,33 @@ h1, .crumb-head, .run-title {
 
 /* ══ Dashboard v2: visited status cards, pass/fail bars, repo list ══════════ */
 
-/* Recently-visited status cards. */
-.rcard-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-@media (max-width: 1000px) { .rcard-grid { grid-template-columns: repeat(2, 1fr); } }
-@media (max-width: 560px) { .rcard-grid { grid-template-columns: 1fr; } }
+/* Status cards: the Pinned row, then Recently visited. More than four pinned
+   ones wrap to the next line. */
+.rcard-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; list-style: none; margin: 0; padding: 0; }
+@media (max-width: 1000px) { .rcard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .rcard-grid { grid-template-columns: minmax(0, 1fr); } }
+.rcard-cell { position: relative; }
 .rcard {
-  display: flex; flex-direction: column; gap: 12px;
+  display: flex; flex-direction: column; gap: 12px; height: 100%; box-sizing: border-box;
   text-decoration: none; color: inherit;
   background: var(--emerald-surface); border: 1px solid var(--border);
   border-radius: var(--radius-lg); padding: 15px 16px;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .rcard:hover { border-color: var(--emerald); }
-.rcard-head { display: flex; align-items: center; gap: 8px; }
+/* Room for the star, which lies over the card's corner. */
+.rcard-head { display: flex; align-items: center; gap: 8px; padding-right: 24px; }
+.rcard-head .repo-name { min-width: 0; overflow-wrap: anywhere; }
+.rcard-cell .pin-star { position: absolute; top: 10px; right: 9px; }
+/* The star that pins a repository: an outline, filled once pinned. */
+.pin-star {
+  all: unset; box-sizing: border-box; flex: none; display: grid; place-items: center; width: 32px; height: 32px;
+  border-radius: var(--radius-sm); cursor: pointer; color: var(--muted-sage);
+}
+.pin-star:hover { color: var(--emerald); }
+.pin-star:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
+.pin-star[aria-pressed="true"] { color: var(--copper); }
+.pin-star[aria-pressed="true"] svg { fill: currentColor; }
 .rcard-foot {
   display: flex; align-items: center; gap: 8px;
   color: var(--muted-sage);
@@ -2800,13 +2815,16 @@ h1, .crumb-head, .run-title {
   font: var(--t-body); color: var(--soft-white); width: 150px;
 }
 .repo-list { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--emerald-surface); }
+/* A row is the repository's link, then its star. */
+.repo-item { display: flex; align-items: center; padding-right: 8px; border-bottom: 1px solid var(--border-soft); }
+.repo-item:last-child { border-bottom: none; }
 .repo-row {
-  display: flex; align-items: center; gap: 12px; padding: 11px 16px;
-  border-bottom: 1px solid var(--border-soft); text-decoration: none; color: inherit;
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 12px; padding: 11px 8px 11px 16px;
+  text-decoration: none; color: inherit;
 }
-.repo-row:last-child { border-bottom: none; }
 @media (hover: hover) and (pointer: fine) {
-  .repo-row:hover { background: color-mix(in srgb, var(--emerald) 6%, transparent); }
+  .repo-item:hover { background: color-mix(in srgb, var(--emerald) 6%, transparent); }
 }
 .repo-row .rr-ico { color: var(--muted-sage); }
 .rr-coord { color: var(--muted-sage); }
@@ -3732,17 +3750,20 @@ a.lgtog { text-decoration: none; }
 .rh-state { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0; }
 .rh-actions { grid-area: actions; align-self: start; display: inline-flex; align-items: center; gap: 8px; }
 .rh-actions .btn-sm { display: inline-flex; align-items: center; gap: 6px; }
-/* The page's h1: the pipeline, then the headline. */
+/* The page's h1: the pipeline, then the headline, each a step larger than
+   Mono and Body so they read as the page's title. */
 .rh-ident { grid-area: ident; display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 10px 0 0; font: var(--t-body); }
-.rh-pipe { font: var(--t-mono); color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
+.rh-pipe { font: 500 14.5px/1.5 var(--font-mono); color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
 .rh-title {
-  font: var(--t-body); color: var(--sage); min-width: 0; overflow-wrap: anywhere;
+  font: 400 15.5px/1.5 var(--font-ui); color: var(--sage); min-width: 0; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-/* The facts: a label (Body, muted) over its value (Mono). They wrap as
-   whole facts; a long value wraps inside its own. */
+/* The facts: a label (Body, muted) over its value (Mono), in one row. The
+   first, the trigger, is the wide column; each other fact adds a column, so
+   one the Run does not have leaves no gap. A long value wraps in its column. */
 .rh-facts {
-  grid-area: facts; display: flex; flex-wrap: wrap; gap: 12px 40px; min-width: 0;
+  grid-area: facts; display: grid; gap: 12px 24px; min-width: 0;
+  grid-template-columns: minmax(0, 2.2fr); grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column;
   margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--border-soft);
 }
 .rh-fact { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
@@ -3751,19 +3772,13 @@ a.lgtog { text-decoration: none; }
 .rh-fact dd * { font: var(--t-mono); }
 .rh-fact dd svg { vertical-align: -2px; margin-right: 6px; color: var(--muted-sage); }
 .rh-fact dd.live { color: var(--running-ink); }
+/* A time's age goes to the next line whole. */
+.rh-fact dd .subtle { white-space: nowrap; }
 .rh-fact .sha { color: var(--copper); }
 .rh-fact a { color: inherit; text-decoration: none; }
 .rh-fact a.sha { color: var(--copper); }
 .rh-fact a:hover { color: var(--emerald); text-decoration: underline; }
 .rh-fact .rh-env, .rh-fact .rh-env svg { color: var(--copper); }
-/* The Run ID, copied on click; the copy icon after it. */
-.rh-id {
-  all: unset; cursor: pointer; overflow-wrap: anywhere; border-radius: var(--radius-sm);
-  font: var(--t-mono); color: var(--muted-sage);
-}
-.rh-fact dd .rh-id svg { margin: 0 0 0 6px; }
-.rh-id:hover, .rh-id:hover svg { color: var(--sage); }
-.rh-id:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; }
 .rh-trig .rr-where { white-space: normal; overflow: visible; }
 .rh-trig .rr-dot { margin: 0 6px; }
 .rh-trig .muted, .rh-trig .sep { color: var(--muted-sage); }
@@ -3777,37 +3792,44 @@ a.lgtog { text-decoration: none; }
    button to the first of them. */
 .rh-status-btn { all: unset; flex: none; cursor: pointer; line-height: 0; }
 .rh-status-btn:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: 4px; }
-/* The notices card under the header: the waiting gates, then the Policies
-   line. With neither there is no card. */
+/* The notices card under the header: the waiting gates, then what
+   a Policy blocked. With neither there is no card. */
 .rh-notices {
   margin: 24px 0 20px; border: 1px solid var(--border); border-radius: var(--radius-lg);
   background: var(--emerald-surface); overflow: hidden;
 }
 .rh-notices.reserved { visibility: hidden; }
-.rh-notices .gate-bar + .rh-pol { border-top: 1px solid var(--border-soft); }
-.rh-pol > summary { list-style: none; cursor: pointer; }
-.rh-pol > summary::-webkit-details-marker { display: none; }
-.rh-pol[open] > summary { border-bottom: 1px solid var(--border-soft); }
-.rh-pol-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: 40px; padding: 7px 12px; }
-.rh-pol-row:hover { background: color-mix(in srgb, var(--emerald) 5%, transparent); }
-.rh-pol-row:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
-.rh-pol-lbl { font: var(--t-label); color: var(--soft-white); }
-.rh-pol-sum { font: var(--t-body); color: var(--muted-sage); min-width: 0; }
-.rh-pol-show { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font: var(--t-body); color: var(--sage); }
-.rh-pol[open] .rh-pol-show svg { transform: rotate(180deg); }
-/* A phone: one column, the actions last, under the facts; the facts in two
-   columns. The ⋯ menu opens from the left edge, where its button now is. */
+/* What a Policy blocked: the Policy, then what it stopped and why, then the
+   decision, opened on demand. */
+.rh-notices > * + .rh-pol { border-top: 1px solid var(--border-soft); }
+.rh-pol { padding: 10px 12px; }
+.rh-pol p { margin: 0; }
+.rh-pol-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+.rh-pol-row .mono { min-width: 0; overflow-wrap: anywhere; }
+.rh-pol-lbl { font: var(--t-label); color: var(--danger); }
+.rh-pol .rh-pol-why { margin-top: 2px; color: var(--soft-white); overflow-wrap: anywhere; }
+.rh-pol-more { margin-top: 6px; }
+.rh-pol-more > summary {
+  list-style: none; width: max-content; max-width: 100%; display: inline-flex; align-items: center; gap: 4px;
+  cursor: pointer; font: var(--t-body); color: var(--sage);
+}
+.rh-pol-more > summary::-webkit-details-marker { display: none; }
+.rh-pol-more > summary:hover { color: var(--emerald); }
+.rh-pol-more > summary:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; }
+.rh-pol-more[open] > summary svg { transform: rotate(180deg); }
+/* A narrow page: the facts in two columns; the trigger and the Environment,
+   which run long, take both. */
+@media (max-width: 900px) {
+  .rh-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; gap: 12px 20px; }
+  .rh-fact.wide { grid-column: 1 / -1; }
+}
+/* A phone: one column, the actions last, under the facts. The ⋯ menu opens from the left edge, where its button now is. */
 @media (max-width: 640px) {
   .rh { grid-template-columns: minmax(0, 1fr); grid-template-areas: "l1" "ident" "facts" "actions"; }
   .rh-actions { position: relative; margin-top: 16px; justify-self: start; }
   .rh-actions .rmenu { position: static; }
   .rh-actions .rmenu-pop { left: 0; right: auto; max-width: calc(100vw - 32px); }
   .rh-actions > .btn-danger:first-child { margin-left: -12px; }
-  /* Two columns; the trigger and the Environment, which run long, take both. */
-  .rh-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; gap: 12px 20px; }
-  .rh-fact.wide { grid-column: 1 / -1; }
-  /* The Policies line: the label and Show on one line, the counts under them. */
-  .rh-pol-sum { order: 1; flex-basis: 100%; }
   .run-tabs-row { flex-wrap: wrap; }
   .rd-attn { margin-left: 0; padding: 6px 0 8px; }
 }
@@ -3832,6 +3854,7 @@ a.lgtog { text-decoration: none; }
 .rmenu-item:disabled { opacity: 0.5; cursor: default; }
 .rmenu-lbl { font: var(--t-label); }
 .rmenu-item small { grid-column: 2; color: var(--muted-sage); overflow-wrap: anywhere; }
+.rmenu-item .rmenu-id { font: var(--t-mono); user-select: text; }
 .rmenu-ico { grid-row: 1 / span 2; margin-top: 3px; color: var(--sage); }
 
 
@@ -4192,6 +4215,20 @@ a.lgtog { text-decoration: none; }
 /* Cloud identities: a long audience (a GCP provider path) is cut, whole in its title. */
 /* The library an identity is limited to: whole, broken where it must. */
 .ci-library { overflow-wrap: anywhere; }
+/* The cloud identity dialog: a note above its sections, short fields side by
+   side, and a plugin's settings one to a line, each beside its name. */
+.dlg-b > .ci-note { display: flex; gap: 8px; align-items: flex-start; margin: 16px 24px 0; padding: 7px 12px; }
+.ci-note svg { flex: none; margin-top: 3px; color: var(--warn); }
+.ci-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; }
+.f.ci-setting { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; column-gap: 12px; }
+.ci-setting .f-l { margin-bottom: 0; }
+.ci-setting .f-err { grid-column: 2; }
+.dlg-sec-b:has(> .ci-setting) { gap: 8px; }
+@media (max-width: 560px) {
+  .ci-pair { grid-template-columns: 1fr; }
+  .f.ci-setting { grid-template-columns: 1fr; row-gap: 5px; }
+  .ci-setting .f-err { grid-column: 1; }
+}
 .ci-serves { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* ---- the Environment page's form footer ---- */
@@ -4232,6 +4269,8 @@ a.lgtog { text-decoration: none; }
 .access-panel .panel-h .btn { white-space: nowrap; }
 /* A button in a panel heading: its icon and label on one centre line. */
 .panel-h .btn { display: inline-flex; align-items: center; gap: 6px; }
+/* The same space around the button on every side. */
+.panel-h:has(.btn) { padding-block: 14px; }
 .access-panel .panel-h .oenv-actions { flex-wrap: wrap; }
 .access-note { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Access that comes from an org role: listed under its own group row for the
@@ -4434,6 +4473,19 @@ a.lgtog { text-decoration: none; }
 .pc-warnbox b { font: var(--t-label); color: var(--warn); }
 .pc-dangerbox { border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 6%, transparent); }
 .pc-dangerbox p { margin: 0 0 6px; }
+/* The consent page's first line. */
+.consent-warn {
+  margin: 14px 0; padding: 10px 12px; border-radius: var(--radius-sm); color: var(--soft-white);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+.consent-warn b { font: var(--t-label); color: var(--warn); }
+/* A plugin's address: the URL wraps, its Copy button stays beside it. */
+.paddr-text { margin: 0; color: var(--sage); }
+.paddr-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0; }
+.paddr-line .mono { min-width: 0; overflow-wrap: anywhere; color: var(--soft-white); }
+.paddr-endpoint { display: grid; gap: 8px; justify-items: start; margin-top: 10px; }
+.paddr-choices { display: grid; gap: 10px; }
 /* The journal section a Last call link scrolls to clears the sticky top bar. */
 .pc-anchor { scroll-margin-top: 64px; }
 /* A manifest capability on the install dialog: edged, not filled. */
@@ -4468,6 +4520,12 @@ a.lgtog { text-decoration: none; }
   line-height: 1.5;
   word-break: break-all;
   user-select: all;
+}
+
+/* A text its Copy button could not copy: one click selects all of it. */
+.copy-text {
+  margin: 0; max-height: 240px; overflow: auto; user-select: all;
+  white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -5003,6 +5061,9 @@ code.c { font: var(--t-mono); color: var(--copper); }
    form that fits the window is never cut off at the footer. */
 .dlg-scrim::before { content: ""; flex: 0 1000 calc(10vh - 16px); min-height: 0; }
 @starting-style { .dlg-scrim { opacity: 0; } }
+/* The step-up question: above every other layer, so that nothing hides it. No
+   other rule may use a z-index this high (styles.test.ts). */
+.dlg-scrim.dlg-top { z-index: 2000; }
 /* The three widths. Only Modal's `size` picks one. */
 .dlg-narrow { --dlg-w: 440px; }
 .dlg-standard { --dlg-w: 560px; }
@@ -5094,6 +5155,9 @@ code.c { font: var(--t-mono); color: var(--copper); }
 
 /* A warning on an Environment's page: a wait timer with no approvers. */
 .env-warn { margin: 0 0 12px; }
+
+/* A form that can be switched off whole takes no room of its own. */
+fieldset.as-is { display: contents; }
 
 /* An approver list and who it lets approve: the rule on the left, the people
    on the right, stacked on a narrow window. */
@@ -5190,8 +5254,8 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .repo-disable .repo-unreachable-note { margin: 0; }
 .repo-move { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
 
-/* The Run page's Policies decisions, opened from the notices card. */
-.run-pol-list { padding: 12px 14px; }
+/* The Run page's Policy decisions: under a blocked line, and in their dialog. */
+.run-pol-list { padding: 8px 0 2px; }
 .run-pol-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .run-pol-results li { display: flex; gap: 9px; flex-wrap: wrap; align-items: baseline; }
 .run-pol-outcome { font: var(--t-mono); min-width: 13ch; color: var(--muted-sage); }

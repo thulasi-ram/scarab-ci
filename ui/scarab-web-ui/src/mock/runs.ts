@@ -58,6 +58,8 @@ export const MOCK_PIPELINE_SHA = "7c2e91d4b0a1f6e3c58d92a7b4e0f1c3d2a9b8e7";
 export const MOCK_REFS = [
   { name: "main", kind: "branch", short_sha: MOCK_PIPELINE_SHA.slice(0, 7) },
   { name: "feature/shared-postgres", kind: "branch", short_sha: "4be1f2a" },
+  // The head branch of pull request #131.
+  { name: "feat/shared-postgres", kind: "branch", short_sha: "7c2e91d" },
   { name: "v0.8.0", kind: "tag", short_sha: "c0790f1" },
 ];
 export const mockCatalog = [
@@ -503,7 +505,8 @@ export const runStatus: RunStatusDto = {
   run_number: 142,
   pipeline: "ci",
   trigger_title: "Add exponential backoff to step retries",
-  origin_pr_base: null,
+  origin_pr_base: "main",
+  origin_pr_head: "feature/step-backoff",
   params: {},
   // A live run is not on the retention clock at all (a non-terminal
   // run is never GC-eligible), so no expiry is promised and nothing is pinned.
@@ -548,14 +551,13 @@ export const eventsBody = [
       trigger: {
         event: {
           kind: "pull_request",
-          actor: "a.kim",
-          branch: "main",
-          ref: "refs/heads/feature",
           sha: "3f9a1c2d9e8b7a6c5d4e3f2a1b0c9d8e",
           repo: { owner: "acme", name: "scarab" },
-          pr: 128,
+          number: 128,
+          fork: false,
         },
       },
+      actor: "a.kim",
     },
   }),
   ev(ago(325000), { AttemptStarted: { step: "clone", attempt: "a1" } }),
@@ -787,6 +789,7 @@ export const gatesEventsBody = [
           repo: { owner: "acme", name: "edge-gateway" },
         },
       },
+      actor: "a.kim",
     },
   }),
   ...["bump", "bump-canary", "bump-eu"].flatMap((s) => [
@@ -945,13 +948,13 @@ export const rejectedEventsBody = [
       trigger: {
         event: {
           kind: "push",
-          actor: "m.diaz",
           branch: "main",
           ref: "refs/heads/main",
           sha: "4f1c2a9e0d7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f",
           repo: { owner: "acme", name: "orders-api" },
         },
       },
+      actor: "m.diaz",
     },
   }),
   rjv(ago(32 * min), { AttemptStarted: { step: "build", attempt: "a1" } }),
@@ -1031,6 +1034,7 @@ export const envGateEventsBody = [
           repo: { owner: "acme", name: "scarab" },
         },
       },
+      actor: "a.kim",
     },
   }),
   egv(ago(5 * min), { AttemptStarted: { step: "build", attempt: "a1" } }),
@@ -1247,13 +1251,13 @@ export function fileRunEvents(id: string, at: number): string {
         trigger: {
           event: {
             kind: "push",
-            actor: "a.kim",
             branch: "main",
             ref: "refs/heads/main",
             sha: MOCK_PIPELINE_SHA,
             repo: { owner: "acme", name: "scarab" },
           },
         },
+        actor: "a.kim",
       },
     }),
     e(at, { AttemptStarted: { step: "publish", attempt: "a1" } }),

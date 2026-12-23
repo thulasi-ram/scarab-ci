@@ -166,6 +166,7 @@ impl MemberGroupStore for InMemoryMemberGroups {
         org: &str,
         id: &str,
         name: &str,
+        _confirmed: bool,
         event: &SecurityEvent,
     ) -> Result<(), MemberGroupError> {
         self.get(org, id)?;

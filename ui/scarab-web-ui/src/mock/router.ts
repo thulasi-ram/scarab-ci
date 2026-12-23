@@ -76,6 +76,7 @@ import {
   principals,
   securityEvents,
   sortMockTokens,
+  shellRoute,
   stepUpRequest,
 } from "./identity";
 import {
@@ -91,6 +92,7 @@ import {
 } from "./connections";
 import {
   deleteBlockers,
+  confirmApprover,
   environmentProjects,
   grants,
   orgEnvironments,
@@ -105,6 +107,7 @@ import {
   fetchedArgocdManifest,
   fetchedPluginUpgrade,
   connectionList,
+  pluginAddressRoute,
   pluginConnection,
   pluginConnectionRoute,
   pluginConnections,
@@ -140,6 +143,8 @@ function mockEnvironmentId(name: string): string {
 export function route(pathname: string, search: string, method: string, body = ""): Response | null {
   const p = pathname;
   if (p === "/v1/me") return json(me);
+  const shell = shellRoute(p, method);
+  if (shell) return shell;
   const identityAnswer = cloudIdentityRoute(p, search, method, body);
   if (identityAnswer) return identityAnswer;
   // A try's or a shared service's whole log as a file.
@@ -321,7 +326,7 @@ export function route(pathname: string, search: string, method: string, body = "
   }
   // /v1/repos/{org}/{repo}/refs  (ref picker — not on the shot screens).
   // `q` filters by name, as the server does. The RETRIES run's branch
-  // `fix/flaky-checkout` is not here: it was deleted when its PR merged.
+  // `fix/flaky-checkout` is not here: it was deleted after its Run.
   if (/^\/v1\/repos\/[^/]+\/[^/]+\/refs$/.test(p)) {
     const q = (new URLSearchParams(search).get("q") ?? "").toLowerCase();
     return json({
@@ -475,6 +480,12 @@ export function route(pathname: string, search: string, method: string, body = "
     }
     return found ? json(servedEnvironment(found)) : new Response("not found", { status: 404 });
   }
+  if ((m = p.match(/^\/v1\/orgs\/[^/]+\/environments\/([^/]+)\/approvers\/confirm$/)) && method === "POST") {
+    const env = orgEnvironments.find((e) => e.name === decodeURIComponent(m![1]!));
+    const { name } = JSON.parse(body || "{}") as { name?: string };
+    if (!env || !confirmApprover(env, name ?? "")) return new Response("not found", { status: 404 });
+    return json(servedEnvironment(env));
+  }
   // Governance: baseline, eligibility, projects, overlays,
   // grants. Bodies are not visible here, so writes echo what is stored.
   if ((m = p.match(/^\/v1\/orgs\/[^/]+\/environments\/([^/]+)\/(protection|eligibility|projects)$/))) {
@@ -532,6 +543,8 @@ export function route(pathname: string, search: string, method: string, body = "
   }
 
   // Plugins: manifest review, installations, kill/enable, uninstall.
+  const address = pluginAddressRoute(p, method, body);
+  if (address) return address;
   if (/^\/v1\/orgs\/[^/]+\/plugin-fetch$/.test(p) && method === "POST") {
     // Any source reads as the Argo CD manifest.
     const req = JSON.parse(body || "{}") as { source?: string };

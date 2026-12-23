@@ -14,10 +14,13 @@ use sqlx::PgPool;
 use scarab_db_postgres::PostgresDb;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{
-    Binding, BindingOrigin, LoginKind, Principal, Role, Scope, Session, SessionStore,
+    Binding, BindingOrigin, IdentityStore, LoginKind, Placeholder, Principal, ProviderIdentity,
+    Role, Scope, Session, SessionStore,
 };
+use scarab_org_settings::OrgSettings;
 use scarab_plugin::{PluginConnection, PluginConnectionAuthScheme, PluginStore};
 use scarab_server::plugin::policy::PluginPolicy;
+use scarab_server::serve::boot::apply_org_settings;
 use scarab_server::test_support::{argocd_fetcher, manifest_sha256, ARGOCD_MANIFEST};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
@@ -60,7 +63,7 @@ impl TestDb {
 }
 
 /// A throwaway database (as `validate_plugin_connections.rs`).
-async fn fresh_db() -> Option<TestDb> {
+async fn fresh_db(name: &str) -> Option<TestDb> {
     let Ok(admin_url) = std::env::var("SCARAB_TEST_DATABASE_URL") else {
         if std::env::var("SCARAB_TEST_REQUIRE_PG").is_ok_and(|v| v == "1") {
             panic!("PG-backed test skipped but SCARAB_TEST_REQUIRE_PG=1");
@@ -70,7 +73,7 @@ async fn fresh_db() -> Option<TestDb> {
         );
         return None;
     };
-    let dbname = format!("scarab_cli_export_{}", std::process::id());
+    let dbname = format!("scarab_cli_export_{name}_{}", std::process::id());
     let admin = PgPool::connect(&admin_url).await.expect("connect admin db");
     for sql in [
         format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"),
@@ -106,7 +109,8 @@ async fn serve(st: AppState) -> String {
 }
 
 /// The server behind something that answers `/groups` with a 404 of its own,
-/// and without the route for `/libraries`, as an older server is.
+/// and without the routes for `/libraries` and `/project-policies`, as an
+/// older server is.
 async fn serve_behind_a_proxy(st: AppState) -> String {
     use axum::extract::Request;
     use axum::http::{StatusCode, Uri};
@@ -117,7 +121,9 @@ async fn serve_behind_a_proxy(st: AppState) -> String {
             "/v1/orgs/acme/groups" => {
                 return (StatusCode::NOT_FOUND, "404 page not found\n").into_response()
             }
-            "/v1/orgs/acme/libraries" => *req.uri_mut() = Uri::from_static("/v1/no-such-route"),
+            "/v1/orgs/acme/libraries" | "/v1/orgs/acme/project-policies" => {
+                *req.uri_mut() = Uri::from_static("/v1/no-such-route")
+            }
             _ => {}
         }
         next.run(req).await
@@ -150,6 +156,7 @@ fn state(pg: &Arc<PostgresDb>, secrets: &Arc<FakeSecrets>) -> AppState {
         .with_org_environments(pg.clone())
         .with_environment_governance(pg.clone())
         .with_policies(pg.clone())
+        .with_chart_items(pg.clone())
         .with_libraries(pg.clone())
         .with_member_groups(pg.clone())
         .with_fork_run_approval(pg.clone())
@@ -339,7 +346,7 @@ fn not_read(doc: &Value, reason: &str) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
-    let Some(tdb) = fresh_db().await else {
+    let Some(tdb) = fresh_db("snapshot").await else {
         return;
     };
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
@@ -431,7 +438,15 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
     assert_eq!(code, 3, "{stderr}{yaml}");
     let doc = read(&yaml);
     assert_eq!(doc["complete"], false);
-    assert_eq!(not_read(&doc, "failed"), ["groups"], "{yaml}");
+    // An older server has the Policies of Projects and not the list of them.
+    assert_eq!(
+        not_read(&doc, "failed"),
+        ["project_policies", "groups"],
+        "{yaml}"
+    );
+    let (code, out, stderr) = export(&proxied, None, &["acme", "--chart"]).await;
+    assert_eq!((code, out.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains("older than 0.28.0"), "{stderr}");
     // The server's own two: a feature it lacks, and a route it lacks.
     assert_eq!(
         not_read(&doc, "not_configured"),
@@ -511,14 +526,13 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
         assert!(stderr.contains(part), "{part}: {stderr}");
     }
 
-    // Read on one repository: the list of Projects the server gives holds
-    // that one only, which must not read as all of them.
+    // Read on one repository is not Read on the org.
     let (code, yaml, stderr) = export(&login, Some("sess-paul"), &["acme"]).await;
     assert!(code == 1 || code == 3, "{code}: {stderr}{yaml}");
     assert!(!yaml.contains("web-uses-argo"), "{yaml}");
 
-    // A policy stays when its repository is unbound, and no answer names it
-    // then: the file says that it does not read those.
+    // A Policy stays when its repository is unbound, and so does its place
+    // in the file (git-bug 07e405d).
     pg.unbind_repo(
         "gh",
         &RepoRef {
@@ -531,23 +545,182 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
     let (code, yaml, stderr) = export(&open, None, &["acme"]).await;
     assert_eq!(code, 0, "{stderr}{yaml}");
     let doc = read(&yaml);
-    assert_eq!(doc["project_policies"], json!([]));
-    assert!(
-        doc["not_exported"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|what| what
-                .as_str()
-                .unwrap()
-                .starts_with("policies of a repository")),
-        "{yaml}"
+    assert_eq!(doc["project_policies"][0]["project"], "web", "{yaml}");
+    assert_eq!(
+        doc["project_policies"][0]["policies"][0]["name"],
+        "web-uses-argo"
     );
 
     // No session at all.
     let (code, out, stderr) = export(&login, Some("sess-nobody"), &["acme"]).await;
     assert_eq!((code, out.as_str()), (1, ""), "{stderr}");
     assert!(stderr.contains("not signed in"), "{stderr}");
+
+    tdb.cleanup().await;
+}
+
+/// `--chart` prints values that change nothing: the chart takes every item
+/// over as it is, and compares as equal from then on (ADR-0101 §8). Every
+/// part has a value a new item does not have, since a take-over is refused
+/// over one its entry leaves out. Mutations killed: a list printed sorted; a
+/// grant, a gate rule or `match` left out; the approvers by id.
+#[tokio::test(flavor = "multi_thread")]
+async fn values_for_the_chart_put_back_change_nothing() {
+    use reqwest::Method;
+    let Some(tdb) = fresh_db("chart").await else {
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let amy = pg
+        .sign_in(
+            &ProviderIdentity {
+                provider: "github".into(),
+                external_id: "1001".into(),
+                handle: "amy".into(),
+                email: None,
+                email_verified: false,
+                display_name: None,
+            },
+            "github:amy",
+            Placeholder::Never,
+            T0,
+        )
+        .await
+        .unwrap();
+    let secrets = Arc::new(FakeSecrets::new());
+    // The seed's `amy` is a name nobody signed in with.
+    seed(&pg, &serve(state(&pg, &secrets)).await).await;
+    let server = serve(state(&pg, &secrets).with_identities(pg.clone())).await;
+    let put = |path: &'static str, body: Value| send(&server, Method::PUT, path, body);
+    let post = |path: &'static str, body: Value| send(&server, Method::POST, path, body);
+    let group = post("/v1/orgs/acme/groups", json!({ "name": "on" })).await;
+    put(
+        "/v1/orgs/acme/environments/prod",
+        json!({ "display_name": "Production", "description": DISGUISED }),
+    )
+    .await;
+    put(
+        "/v1/orgs/acme/environments/prod/protection",
+        json!({
+            "approvers": [group["id"], amy.id],
+            "allowed_refs": ["refs/tags/*", "refs/heads/main"],
+            "wait_timer_s": 2_592_000,
+            "require_reason": true,
+            "approval_gate": {
+                "missing_gate_mode": "refuse",
+                "required_approvals": 1,
+                "added_gate_expiry_s": 3600,
+                "max_approval_age_s": 7200,
+                "replace_waiting_runs": "refuse",
+            },
+        }),
+    )
+    .await;
+    put(
+        "/v1/orgs/acme/environments/dev/eligibility",
+        json!({ "all_projects": false, "projects": ["web", "api-*"] }),
+    )
+    .await;
+    let image = |c: &str| format!("sha256:{}", c.repeat(64));
+    put(
+        "/v1/orgs/acme/environments/prod/projects/web/privilege-grant",
+        json!({
+            "permit_k8s_overlay": true,
+            "privileged_images": [
+                { "image_digest": image("b"), "privileged": true, "capabilities": [] },
+                {
+                    "image_digest": image("a"),
+                    "privileged": false,
+                    "capabilities": ["SYS_PTRACE", "NET_ADMIN"],
+                },
+            ],
+        }),
+    )
+    .await;
+    post(
+        "/v1/orgs/acme/policies",
+        json!({ "policy": {
+            "name": "no-latest-images",
+            "checkpoint": "step.admit",
+            "mode": "audit",
+            "match": { "projects": ["web"], "environments": ["prod"] },
+            "rules": [{
+                "when": "step.image.endsWith(':latest')",
+                "effect": "deny",
+                "message": "Pin the image: it's \"latest\"",
+            }],
+        }}),
+    )
+    .await;
+    // Its Policy stays, and belongs in the values.
+    pg.unbind_repo(
+        "gh",
+        &RepoRef {
+            owner: "acme".into(),
+            name: "web".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let (code, yaml, stderr) = export(&server, None, &["acme", "--chart"]).await;
+    assert_eq!((code, stderr.as_str()), (0, ""), "{yaml}");
+    for planted in [SECRET, CONFIG, CA, "DEPLOY_TOKEN"] {
+        assert!(!yaml.contains(planted), "`{planted}` is in {yaml}");
+    }
+
+    // As the chart renders them into the server's file.
+    let file = json!({ "org_settings": read(&yaml)["scarab"]["orgSettings"] });
+    let values = OrgSettings::parse(&scarab_yaml::to_string(&file).unwrap()).unwrap();
+    let plan = pg
+        .plan_chart_items(&values, &[], T0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.check_failures(), [""; 0], "{yaml}");
+    // Both approvers are found again by the names the values have.
+    assert_eq!(plan.waiting, []);
+    let mut taken: Vec<String> = plan.taken_over.iter().map(|c| c.key.to_string()).collect();
+    taken.sort();
+    assert_eq!(
+        taken,
+        [
+            "acme: Environment `dev`",
+            "acme: Environment `prod`",
+            "acme: Policy `argo-may-run`",
+            "acme: Policy `no-latest-images`",
+            "acme: Policy `web-uses-argo` of project `web`",
+        ]
+    );
+    assert_eq!(plan.changes().count(), taken.len());
+    for change in &plan.taken_over {
+        assert_eq!(change.old.as_ref(), Some(&change.new), "{}", change.key);
+    }
+
+    // The chart owns them now. An export says the same, and is no change.
+    apply_org_settings(&pg, Some(&values), "0.28.0", None, T0)
+        .await
+        .unwrap();
+    let (code, again, _) = export(&server, None, &["acme", "--chart"]).await;
+    assert_eq!(code, 0);
+    assert_eq!(yaml, again);
+    let plan = pg
+        .plan_chart_items(&values, &[], T0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(plan.is_empty(), "{plan:?}");
+    // The snapshot says who owns them.
+    let (code, snapshot, stderr) = export(&server, None, &["acme"]).await;
+    assert_eq!(code, 0, "{stderr}");
+    let snapshot = read(&snapshot);
+    assert_eq!(snapshot["environments"][1]["managed_by_chart"], true);
+    assert_eq!(snapshot["policies"][0]["managed_by_chart"], true);
+
+    let (code, out, stderr) = export(&server, None, &["acmee", "--chart"]).await;
+    assert_eq!((code, out.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains("--allow-empty"), "{stderr}");
 
     tdb.cleanup().await;
 }

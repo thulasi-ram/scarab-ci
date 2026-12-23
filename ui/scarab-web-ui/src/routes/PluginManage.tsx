@@ -41,6 +41,9 @@
 // what the server does know, why it cannot read it, Kill and Uninstall:
 // everything else needs its manifest.
 //
+// "Address" is shown for a plugin that registers endpoints: where people
+// connect to it, and a readable address that can outlive this installation.
+//
 // "Upgrade" reads a new manifest (by default the recorded source's file at a
 // new commit), shows what it adds, removes, changes and keeps against the
 // installed one, and applies it with a new image. The installation keeps its
@@ -61,6 +64,7 @@ import {
   getPluginInstallation,
   isReadable,
   killPlugin,
+  listPluginAddresses,
   listPluginConnections,
   listPluginLinks,
   listPluginOpenWaits,
@@ -127,6 +131,7 @@ import { Section } from "./LibraryManage";
 import BusyButton, { useAction } from "../components/BusyButton";
 import Chips from "../components/Chips";
 import Icon from "../components/Icon";
+import { PluginAddressSection } from "../components/PluginAddresses";
 import ConfirmDestructive, { ConfirmAction } from "../components/ConfirmDestructive";
 import { Checkbox, Field, Input, Select, Textarea } from "../components/Field";
 import Modal, { ModalMessage, ModalSection } from "../components/Modal";
@@ -404,6 +409,13 @@ function Installation(props: {
     (k) => listPluginLinks(k.org, k.name),
   );
 
+  // Read for a plugin without endpoints too: an upgrade that drops one leaves
+  // its address in use.
+  const [addresses, { refetch: readAddresses }] = createResource(
+    () => props.org,
+    (o) => listPluginAddresses(o),
+  );
+
   const connectionCount = () =>
     (settled(connections) ?? []).reduce((n, s) => n + s.connections.length, 0);
 
@@ -508,6 +520,19 @@ function Installation(props: {
           <dd class="m">{p().manifest.capabilities.join(", ") || "none"}</dd>
         </dl>
       </Section>
+
+      <Show when={!addresses.error} fallback={<p class="error">Could not load the plugin's addresses.</p>}>
+        <Show when={addresses()}>
+          {(listed) => (
+            <PluginAddressSection
+              org={props.org}
+              plugin={p()}
+              listed={listed()}
+              onReload={() => Promise.resolve(readAddresses())}
+            />
+          )}
+        </Show>
+      </Show>
 
       <Section title="Config">
         <Show
@@ -1449,6 +1474,14 @@ function UpgradeDialog(props: {
                 </p>
                 <OpenWaitList org={props.org} waits={f().open_waits_on_deleted_connections} showChoices />
               </Show>
+            </Show>
+            <Show when={f().addresses_without_endpoint.length > 0}>
+              <div class="pc-dangerbox" data-testid="upgrade-addresses-without-endpoint">
+                <p>These addresses answer nothing after the upgrade: the new manifest has no such endpoint.</p>
+                <ul class="plg-diff-list">
+                  <For each={f().addresses_without_endpoint}>{(url) => <li class="mono">{url}</li>}</For>
+                </ul>
+              </div>
             </Show>
             <PluginChosenValues lines={f().manifest.step_credential_plugin_chosen} />
             <div classList={{ "f-help": true, "plg-warn": f().needs_step_up }} data-testid="upgrade-step-up">

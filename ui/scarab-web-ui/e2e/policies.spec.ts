@@ -24,7 +24,7 @@ test("the Policies page lists CEL policies with their 7-day counts, and each ope
 
   // CEL policies: live ones only, with what they apply to and their counts.
   const cel = page.getByRole("list", { name: "CEL policies" });
-  await expect(cel.getByRole("listitem")).toHaveCount(3);
+  await expect(cel.getByRole("listitem")).toHaveCount(4);
   const forks = cel.getByRole("listitem").filter({ hasText: "no-fork-deploys" });
   await expect(forks).toContainText("all projects");
   await expect(forks).toContainText("denied 1 in 7 days");
@@ -36,6 +36,12 @@ test("the Policies page lists CEL policies with their 7-day counts, and each ope
   await expect(release.getByRole("button", { name: "Enforce" })).toBeVisible();
   await expect(forks.getByRole("button", { name: "Enforce" })).toHaveCount(0);
   await expect(cel).not.toContainText("old-rule");
+  // The Helm chart owns this one: it says so, and is only opened from here.
+  const charted = cel.getByRole("listitem").filter({ hasText: "no-deploys-from-forks" });
+  await expect(charted).toContainText("managed by configuration");
+  await expect(charted.getByRole("link", { name: "Open" })).toBeVisible();
+  await expect(charted.getByRole("link", { name: "Manage" })).toHaveCount(0);
+  await expect(charted.getByRole("button", { name: "Enforce" })).toHaveCount(0);
 
   // The org-wide decision log and the typed settings are not on this page:
   // each is on the page of what it is about.

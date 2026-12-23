@@ -21,6 +21,7 @@ use crate::base::error::ApiError;
 use crate::plugin::api::{
     delegated_caller_handle_hash, DELEGATED_CALLER_HANDLE_HEADER, DELEGATED_CALLER_HANDLE_PREFIX,
 };
+use crate::plugin::endpoint_address::{endpoint_registration, EndpointResource};
 use crate::plugin::gates::api_token_installation;
 use crate::plugin::state::PluginState;
 use crate::step_up::guard::RouteEntry;
@@ -31,23 +32,26 @@ fn unauthorized(why: &str) -> Response {
     ApiError::Unauthorized.into_response()
 }
 
-/// Is `audience` the URL of one of `installation`'s endpoints: byte for
-/// byte the canonical URL under this server's public URL, so a token minted
-/// for another host, a prefixed path, or a URL with a query names nothing.
-fn audience_names_an_endpoint_of(
-    audience: &str,
-    public_url: &str,
+/// Was `token` granted for an endpoint `installation` registers, and does the
+/// URL it names still lead there? The audience must be byte for byte one of
+/// this server's endpoint URLs, so a token minted for another host, a
+/// prefixed path, or a URL with a query names nothing.
+async fn granted_for_an_endpoint_of(
+    st: &PluginState,
+    token: &scarab_identity::PrincipalToken,
     installation: &PluginInstallation,
 ) -> bool {
-    installation.manifest.endpoints().any(|r| {
-        audience
-            == crate::plugin::endpoint_address::canonical_endpoint_url(
-                public_url,
-                &installation.org,
-                &installation.id,
-                &r.path,
-            )
-    })
+    let audience = token.audience.as_deref();
+    let resource = audience.and_then(|a| EndpointResource::parse(&st.public_url, a));
+    let Some(resource) = resource.filter(|r| r.org() == installation.org) else {
+        return false;
+    };
+    crate::plugin::endpoint_address::granted_endpoint(st, &token.id, &resource)
+        .await
+        .is_some_and(|t| {
+            t.installation_id == installation.id
+                && endpoint_registration(installation, &t.endpoint_path).is_some()
+        })
 }
 
 /// A refusal, journaled: the row `journal_id` finishes with its status.
@@ -141,10 +145,7 @@ pub(crate) async fn authenticate_delegated_call(
     };
     if token.kind != scarab_identity::PrincipalTokenKind::Oauth
         || token.scope.org() != installation.org
-        || !token
-            .audience
-            .as_deref()
-            .is_some_and(|a| audience_names_an_endpoint_of(a, &st.public_url, &installation))
+        || !granted_for_an_endpoint_of(&st, &token, &installation).await
     {
         return unauthorized("the handle's token was not granted for this installation's endpoint");
     }

@@ -25,7 +25,8 @@ export const richRunStatus: RunStatusDto = {
   run_number: 147,
   pipeline: "release",
   trigger_title: "Wire shared postgres into the integration suite",
-  origin_pr_base: null,
+  origin_pr_base: "main",
+  origin_pr_head: "feat/shared-postgres",
   // The generated schema types params opaquely; the values are plain JSON.
   // `channel: edge` is an option the pipeline has since removed, so a new run
   // with these inputs starts `channel` from its default.
@@ -97,14 +98,13 @@ export const richEventsBody = [
       trigger: {
         event: {
           kind: "pull_request",
-          actor: "a.kim",
-          branch: "main",
-          ref: "refs/heads/feature/shared-postgres",
           sha: "7c2e91d04b8a3f5e6d1c0b9a87654321",
           repo: { owner: "acme", name: "scarab" },
-          pr: 131,
+          number: 131,
+          fork: false,
         },
       },
+      actor: "a.kim",
     },
   }),
   // ── version 1 (original run) ──
@@ -246,13 +246,13 @@ export const matrixEventsBody = (() => {
         trigger: {
           event: {
             kind: "pull_request",
-            actor: "thulasi",
-            branch: "feature/cluster-module",
             sha: "15f2297b9c0d1e2f3a4b5c6d7e8f9a0b",
             repo: { owner: "acme", name: "scarab" },
-            pr: 2949,
+            number: 2949,
+            fork: false,
           },
         },
+        actor: "thulasi",
       },
     }),
     mxv(ago(MX_T0), { AttemptStarted: { step: "checkout/git", attempt: "a1" } }),
@@ -370,8 +370,7 @@ export const retriesRunStatus: RunStatusDto = {
   run_number: 34,
   pipeline: "ci",
   trigger_title: "Retry the flaky checkout tests",
-  origin_pr_base: "main",
-  origin_pr_head: "fix/flaky-checkout",
+  origin_pr_base: null,
   params: {},
   snapshot_retention: { retention_days: 14, expired: false, pinned: false },
   steps: Object.entries(RT_TRIES).map(([id, tries]) => {
@@ -401,14 +400,14 @@ export const retriesEventsBody = (() => {
         Raw: {
           trigger: {
             event: {
-              kind: "pull_request",
-              actor: "a.kim",
+              kind: "push",
               branch: "fix/flaky-checkout",
+              ref: "refs/heads/fix/flaky-checkout",
               sha: "9e1c4a7b2d3f5e6a7b8c9d0e1f2a3b4c",
               repo: { owner: "acme", name: "scarab" },
-              pr: 162,
             },
           },
+          actor: "a.kim",
         },
       },
     ],

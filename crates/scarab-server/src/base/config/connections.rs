@@ -122,6 +122,29 @@ struct RawCredential {
 pub fn connections_from_env(
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<ConnectionSpec>, ConfigError> {
+    read_connections(env, Material::Required)
+}
+
+/// The same block with its credentials unread, for `scarab-server config
+/// check`: it runs where they are not, and compares names and orgs.
+pub fn connections_without_credentials(
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Vec<ConnectionSpec>, ConfigError> {
+    read_connections(env, Material::NotRead)
+}
+
+/// Whether the material a `credential.env` or `credential.file` names is
+/// read, and required.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Material {
+    Required,
+    NotRead,
+}
+
+fn read_connections(
+    env: &impl Fn(&str) -> Option<String>,
+    material: Material,
+) -> Result<Vec<ConnectionSpec>, ConfigError> {
     let (raw, source) = match env("SCARAB_CONNECTIONS").filter(|v| !v.trim().is_empty()) {
         Some(inline) => (inline, "SCARAB_CONNECTIONS".to_string()),
         None => match env("SCARAB_CONNECTIONS_FILE").filter(|v| !v.is_empty()) {
@@ -178,7 +201,7 @@ pub fn connections_from_env(
     let mut out: Vec<ConnectionSpec> = Vec::with_capacity(doc.connections.len());
     for (n, raw_conn) in doc.connections.into_iter().enumerate() {
         let app_mode = env("SCARAB_GITHUB_APP_ID").is_some_and(|v| !v.is_empty());
-        let spec = resolve_connection(raw_conn, env, app_mode).map_err(|e| {
+        let spec = resolve_connection(raw_conn, env, app_mode, material).map_err(|e| {
             ConfigError::InvalidConnections(format!("{source}: connection {}: {e}", n + 1))
         })?;
         // Duplicate ids would race each other into the same row on every boot,
@@ -202,6 +225,7 @@ fn resolve_connection(
     raw: RawConnection,
     env: &impl Fn(&str) -> Option<String>,
     github_app_mode: bool,
+    material: Material,
 ) -> Result<ConnectionSpec, String> {
     let id = raw.id.trim().to_string();
     if id.is_empty() {
@@ -243,6 +267,12 @@ fn resolve_connection(
         raw.credential.file,
         raw.credential.secret_ref,
     ) {
+        (Some(var), _, _) if material == Material::NotRead => {
+            (id.clone(), None, format!("env {}", var.trim()))
+        }
+        (None, Some(path), _) if material == Material::NotRead => {
+            (id.clone(), None, format!("file {}", path.trim()))
+        }
         // env-override: the deployment supplies the material directly. An empty
         // or absent var is a broken promise, so it refuses the boot rather than
         // authenticating with "" at first use.

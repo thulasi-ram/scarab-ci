@@ -2834,6 +2834,7 @@ dependencies = [
  "scarab-engine",
  "scarab-forge",
  "scarab-identity",
+ "scarab-org-settings",
  "scarab-pipeline",
  "scarab-plugin",
  "scarab-policy",
@@ -2895,6 +2896,7 @@ dependencies = [
  "scarab-engine",
  "scarab-forge",
  "scarab-identity",
+ "scarab-org-settings",
  "scarab-pipeline",
  "scarab-plugin",
  "scarab-policy",
@@ -2906,6 +2908,7 @@ dependencies = [
  "scarab-testkit",
  "serde_json",
  "sqlx",
+ "thiserror",
  "tokio",
  "tracing",
 ]
@@ -3045,6 +3048,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "scarab-org-settings"
+version = "0.27.0"
+dependencies = [
+ "async-trait",
+ "scarab-forge",
+ "scarab-identity",
+ "scarab-policy",
+ "scarab-project",
+ "scarab-yaml",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "scarab-pipeline"
 version = "0.27.0"
 dependencies = [
@@ -3179,6 +3198,7 @@ dependencies = [
  "scarab-forge-forgejo",
  "scarab-forge-github",
  "scarab-identity",
+ "scarab-org-settings",
  "scarab-pipeline",
  "scarab-plugin",
  "scarab-plugin-k8s",

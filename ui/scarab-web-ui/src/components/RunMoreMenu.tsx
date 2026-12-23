@@ -1,17 +1,23 @@
 // The run header's ⋯ menu: New run with these inputs (the run form for this
-// run's pipeline, filled in with this run's inputs) and Keep workspace
-// snapshots (pin or unpin this run's snapshots past the retention window). The
-// run ID is copied from its fact in the header. Keyboard reachable:
+// run's pipeline, filled in with this run's inputs), Keep workspace snapshots
+// (pin or unpin this run's snapshots past the retention window), Policy
+// decisions (every one of the run's, with a count) and Copy run ID, which the CLI and support requests need. Keyboard reachable:
 // Enter or Space opens it on its first enabled item, the arrow keys move
 // between enabled items, Escape closes and returns focus to the button.
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { RetentionInfo } from "../api/client";
+import { copyText } from "../clipboard";
 import { pinLabel, pinTitle } from "../snapshot-retention";
 import Icon from "./Icon";
 
 export default function RunMoreMenu(props: {
+  runId: string;
   /** Opens the run form filled in with this run's inputs. */
   onNewRun: () => void;
+  /** The run's policy decisions; 0 hides the item. */
+  policyDecisions: number;
+  /** Opens the list of them. */
+  onPolicyDecisions: () => void;
   /** The retention promise; null hides the pin item. */
   retention: RetentionInfo | null;
   /** While the pin request runs: the item shows a spinner. Clicking the item
@@ -28,6 +34,16 @@ export default function RunMoreMenu(props: {
   onClosedRefusal: (msg: string) => void;
 }) {
   const [open, setOpen] = createSignal(false);
+  // What the last copy came to, shown in its item for 2 s. The menu stays
+  // open, so it is seen.
+  const [copy, setCopy] = createSignal<"copied" | "failed" | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(copyTimer));
+  async function copyRunId() {
+    setCopy((await copyText(props.runId)) ? "copied" : "failed");
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => setCopy(null), 2000);
+  }
   let button: HTMLButtonElement | undefined;
   let menu: HTMLDivElement | undefined;
 
@@ -151,8 +167,33 @@ export default function RunMoreMenu(props: {
               </button>
             )}
           </Show>
+          <Show when={props.policyDecisions > 0}>
+            <button
+              type="button"
+              role="menuitem"
+              class="rmenu-item"
+              onClick={() => {
+                close();
+                props.onPolicyDecisions();
+              }}
+            >
+              <Icon icon="shield-check" size={14} class="rmenu-ico" />
+              <span class="rmenu-lbl">Policy decisions ({props.policyDecisions})</span>
+              <small>What each Policy decided, and why.</small>
+            </button>
+          </Show>
+          <button type="button" role="menuitem" class="rmenu-item" onClick={() => void copyRunId()}>
+            <Icon icon={copy() === "copied" ? "check" : "copy"} size={14} class="rmenu-ico" />
+            <span class="rmenu-lbl">
+              {copy() === "copied" ? "Run ID copied" : copy() === "failed" ? "Could not copy the run ID" : "Copy run ID"}
+            </span>
+            <small class="rmenu-id">{props.runId}</small>
+          </button>
         </div>
       </Show>
+      <span class="sr-only" role="status">
+        {copy() === "copied" ? "Run ID copied" : copy() === "failed" ? "Could not copy the run ID" : ""}
+      </span>
     </span>
   );
 }

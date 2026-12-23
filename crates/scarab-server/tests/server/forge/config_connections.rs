@@ -26,9 +26,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
+use scarab_forge::{DeclaredRefusal, ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_identity::{Principal, Role};
-use scarab_secrets::{Secret, SecretProvider, SecretScope};
+use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 use scarab_server::config::{connections_from_env, ConnectionSpec};
 use scarab_server::forge::connections_config::{
     provision, resolve_connection_credential, CredentialOverrides, ProvisionError,
@@ -446,12 +446,12 @@ async fn declaring_a_database_owned_connection_in_config_refuses_the_boot() {
         .unwrap_err();
     assert_eq!(
         err,
-        ProvisionError::OwnershipCollision {
+        ProvisionError::Refused(vec![DeclaredRefusal::OwnershipCollision {
             id: "forgejo-main".into()
-        }
+        }])
     );
     let msg = err.to_string();
-    assert!(msg.contains("exactly ONE owner"), "{msg}");
+    assert!(msg.contains("delete it in Settings first"), "{msg}");
 
     // Refused BEFORE any write: the existing connection is untouched, so a
     // failed boot cannot leave a half-applied registry behind.
@@ -520,24 +520,156 @@ connections:
     );
 }
 
-/// A config-declared connection moved to another host gets a new webhook
-/// secret even when the start fails after its row took the new URL
-/// (pre-release review 0.14.0 C-1). The secret was deleted only after the
-/// whole block was applied, so a later spec that refused the start left
-/// the row on the new host and the secret the old host holds; the next
-/// start saw no change of host, and the startup move signed the new host's
-/// hooks with that secret.
+/// A block is applied whole or not at all (git-bug 1231d53): a clash on the
+/// second connection leaves the first one as it was, here a move to another
+/// host, whose webhook secret then still signs the old host's hooks, and a
+/// connection the block no longer declares stays the config's. Every clash
+/// is named at once. Mutation killed: the first connection written, or its
+/// secret deleted, before the second is looked at.
 #[tokio::test]
-async fn a_moved_connections_old_webhook_secret_is_gone_even_when_the_start_fails() {
+async fn a_clash_on_a_later_connection_leaves_the_earlier_ones_as_they_were() {
     let db = Arc::new(InMemoryDb::new());
     let secrets = FakeSecrets::new();
     let scope = SecretScope::Org {
         org: FORGE_CREDENTIALS_ORG.into(),
     };
-    provision(db.as_ref(), &secrets, &specs_from_block(BLOCK))
+    provision(
+        db.as_ref(),
+        &secrets,
+        &specs_from_block(
+            r#"
+connections:
+  - id: forgejo-main
+    kind: forgejo
+    base_url: https://git.example.com
+    credential: { env: FORGEJO_CI_TOKEN }
+    repos: [acme/widgets]
+  - id: forgejo-old
+    kind: forgejo
+    org: acme
+    base_url: https://old.example.com
+    credential: { env: FORGEJO_CI_TOKEN }
+"#,
+        ),
+    )
+    .await
+    .unwrap();
+    // The secret the startup move made and gave the first host.
+    secrets
+        .put(
+            &scope,
+            Secret {
+                key: "forgejo-main-webhook-secret".into(),
+                value: b"the-first-hosts-secret".to_vec(),
+            },
+        )
         .await
         .unwrap();
-    // The secret the startup move made and gave the first host.
+    for id in ["forgejo-y", "forgejo-z"] {
+        db.put_connection(&ForgeConnection {
+            id: id.into(),
+            kind: ForgeKind::Forgejo,
+            base_url: "https://typed-by-hand.example.com".into(),
+            credential_ref: "hand-made".into(),
+            org: None,
+            installation_id: None,
+            account_id: None,
+            account_login: None,
+        })
+        .await
+        .unwrap();
+    }
+    let moved = r#"
+connections:
+  - id: forgejo-main
+    kind: forgejo
+    org: acme
+    base_url: https://git2.example.com
+    credential: { env: FORGEJO_CI_TOKEN }
+  - id: forgejo-y
+    kind: forgejo
+    org: acme
+    base_url: https://typed-by-hand.example.com
+    credential: { env: FORGEJO_CI_TOKEN }
+  - id: forgejo-z
+    kind: forgejo
+    org: acme
+    base_url: https://typed-by-hand.example.com
+    credential: { env: FORGEJO_CI_TOKEN }
+"#;
+    let err = provision(db.as_ref(), &secrets, &specs_from_block(moved))
+        .await
+        .unwrap_err();
+    let collision = |id: &str| DeclaredRefusal::OwnershipCollision { id: id.into() };
+    assert_eq!(
+        err,
+        ProvisionError::Refused(vec![collision("forgejo-y"), collision("forgejo-z")])
+    );
+    assert_eq!(err.to_string().lines().count(), 2, "{err}");
+
+    let main = db.get_connection("forgejo-main").await.unwrap().unwrap();
+    assert_eq!(main.base_url, "https://git.example.com");
+    assert_eq!(
+        db.config_owned_connection_ids().await.unwrap(),
+        ["forgejo-main", "forgejo-old"]
+    );
+    let secret = secrets.get(&scope, "forgejo-main-webhook-secret").await;
+    assert_eq!(secret.unwrap().value, b"the-first-hosts-secret");
+}
+
+/// A secret store that cannot delete.
+struct DeleteFails;
+
+#[async_trait::async_trait]
+impl SecretProvider for DeleteFails {
+    async fn get(&self, _: &SecretScope, _: &str) -> Result<Secret, SecretError> {
+        Err(SecretError::NotFound)
+    }
+    async fn put(&self, _: &SecretScope, _: Secret) -> Result<(), SecretError> {
+        Ok(())
+    }
+    async fn put_if_absent(&self, _: &SecretScope, _: Secret) -> Result<bool, SecretError> {
+        Ok(true)
+    }
+    async fn list_scoped(&self, _: &SecretScope) -> Result<Vec<String>, SecretError> {
+        Ok(Vec::new())
+    }
+    async fn delete(&self, _: &SecretScope, _: &str) -> Result<(), SecretError> {
+        Err(SecretError::Backend("the store is down".into()))
+    }
+}
+
+/// A config-declared connection moved to another host gets a new webhook
+/// secret even when the start fails around the write (pre-release review
+/// 0.14.0 C-1): the secret the old host holds is deleted before the row
+/// takes the new URL. Otherwise the next start would see no change of host,
+/// and the startup move would sign the new host's hooks with it. Mutation
+/// killed: the secret deleted after the block is applied.
+#[tokio::test]
+async fn a_moved_connection_keeps_its_old_url_until_the_old_webhook_secret_is_gone() {
+    let db = Arc::new(InMemoryDb::new());
+    provision(db.as_ref(), &FakeSecrets::new(), &specs_from_block(BLOCK))
+        .await
+        .unwrap();
+    let moved = r#"
+connections:
+  - id: forgejo-main
+    kind: forgejo
+    org: acme
+    base_url: https://git2.example.com
+    credential: { env: FORGEJO_CI_TOKEN }
+"#;
+    let err = provision(db.as_ref(), &DeleteFails, &specs_from_block(moved))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ProvisionError::Secret { .. }), "{err}");
+    let main = db.get_connection("forgejo-main").await.unwrap().unwrap();
+    assert_eq!(main.base_url, "https://git.example.com");
+
+    let secrets = FakeSecrets::new();
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
     secrets
         .put(
             &scope,
@@ -548,42 +680,9 @@ async fn a_moved_connections_old_webhook_secret_is_gone_even_when_the_start_fail
         )
         .await
         .unwrap();
-    // A database-owned connection the next block also declares: that block
-    // refuses the start, after `forgejo-main` is applied.
-    db.put_connection(&ForgeConnection {
-        id: "forgejo-zz".into(),
-        kind: ForgeKind::Forgejo,
-        base_url: "https://typed-by-hand.example.com".into(),
-        credential_ref: "hand-made".into(),
-        org: None,
-        installation_id: None,
-        account_id: None,
-        account_login: None,
-    })
-    .await
-    .unwrap();
-    let moved = r#"
-connections:
-  - id: forgejo-main
-    kind: forgejo
-    org: acme
-    base_url: https://git2.example.com
-    credential:
-      env: FORGEJO_CI_TOKEN
-  - id: forgejo-zz
-    kind: forgejo
-    org: acme
-    base_url: https://typed-by-hand.example.com
-    credential:
-      env: FORGEJO_CI_TOKEN
-"#;
-    let err = provision(db.as_ref(), &secrets, &specs_from_block(moved))
+    provision(db.as_ref(), &secrets, &specs_from_block(moved))
         .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ProvisionError::OwnershipCollision { .. }),
-        "{err}"
-    );
+        .unwrap();
     let gone = secrets.get(&scope, "forgejo-main-webhook-secret").await;
     assert!(
         matches!(gone, Err(scarab_secrets::SecretError::NotFound)),
@@ -754,11 +853,11 @@ connections:
             .unwrap_err();
         assert_eq!(
             err,
-            ProvisionError::OrgChanged {
+            ProvisionError::Refused(vec![DeclaredRefusal::OrgChanged {
                 id: "forgejo-main".into(),
                 from: "acme".into(),
                 to: to.into(),
-            }
+            }])
         );
         assert!(
             err.to_string()
@@ -803,11 +902,11 @@ async fn config_does_not_assign_a_connection_holding_another_owners_repo() {
         .unwrap_err();
     assert_eq!(
         err,
-        ProvisionError::ForeignBinding {
+        ProvisionError::Refused(vec![DeclaredRefusal::ForeignBinding {
             id: "forgejo-main".into(),
             org: "acme".into(),
             repo: "globex/site".into(),
-        }
+        }])
     );
     assert_eq!(
         db.get_connection("forgejo-main")

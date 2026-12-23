@@ -16,6 +16,10 @@
 // copies the Environment, its rules, eligibility, overlays, grants and
 // secrets under the new name, and lists what it did not copy.
 //
+// An Environment the Helm chart owns is shown the same way with every field
+// off and nothing to save, grant or delete: its first panel says where to
+// change it and lists the approvers that were not found. Duplicate stays.
+//
 // It renders inside the settings frame, with Environments marked in the
 // sidebar. The frame shows it only to an admin of the org; the server
 // enforces Administer on every request.
@@ -68,6 +72,7 @@ import { cannotBeMet, knownApprovers, resolveEntries } from "../approvers";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { absTime, relTime } from "../fmt";
+import { actorName } from "../security";
 import { ApproverEntries, ApproverRoster, useApproverGroups } from "../components/ApproverRule";
 import FormSection from "../components/FormSection";
 import BusyButton, { useAction, useBusy } from "../components/BusyButton";
@@ -77,6 +82,7 @@ import Modal, { ModalMessage } from "../components/Modal";
 import { Checkbox, Field, Input, Select } from "../components/Field";
 import { listedGrantTag, sameProjectName, splitList } from "../environment-overlays";
 import Pill from "../components/Pill";
+import { ManagedPanel, WaitingApprovers } from "../components/ManagedByChart";
 
 /**
  * The settings frame around one Environment's page, with the org and name
@@ -211,10 +217,23 @@ function Manage(props: { org: string; name: string }) {
             <Show when={duplicating()}>
               <DuplicateDialog org={props.org} env={e} onClose={() => setDuplicating(false)} />
             </Show>
+            <Show when={e.managed_by_chart}>
+              {(m) => (
+                <ManagedPanel what="environment" managed={m()}>
+                  <WaitingApprovers
+                    org={props.org}
+                    env={e.name}
+                    waiting={m().waiting ?? []}
+                    onSettled={() => void refetch()}
+                  />
+                </ManagedPanel>
+              )}
+            </Show>
             <Show when={unprotectedButOpen(e)}>
               <p class="tok-warn env-warn" role="status">
                 <Icon icon="alert-triangle" size={14} /> Projects may deploy here and no baseline rule
-                protects it: only each project's own overlay does. Set a baseline below.
+                protects it: only each project's own overlay does.
+                {e.managed_by_chart ? "" : " Set a baseline below."}
               </p>
             </Show>
             <EditForm
@@ -235,10 +254,13 @@ function Manage(props: { org: string; name: string }) {
             <GrantsSection
               org={props.org}
               env={e.name}
+              readOnly={!!e.managed_by_chart}
               epoch={grantsEpoch()}
               onChanged={() => setGrantsEpoch((n) => n + 1)}
             />
-            <DeleteSection org={props.org} name={e.name} />
+            <Show when={!e.managed_by_chart}>
+              <DeleteSection org={props.org} name={e.name} />
+            </Show>
           </div>
         )}
       </Guard>
@@ -393,8 +415,9 @@ function EditForm(props: {
     if (writes && writes.length > 0) void saveAction.run(writes);
   };
 
+  const readOnly = !!props.env.managed_by_chart;
   return (
-    <>
+    <fieldset class="as-is" disabled={readOnly}>
       <div class="panel">
         <div class="panel-h">
           <span>Environment</span>
@@ -405,7 +428,7 @@ function EditForm(props: {
               </Pill>
             </Show>
             <span class="subtle" title={absTime(props.env.updated_at)}>
-              changed by <span class="mono">{props.env.updated_by}</span> · {relTime(props.env.updated_at)}
+              changed by <span class="mono">{actorName(props.env.updated_by)}</span> · {relTime(props.env.updated_at)}
             </span>
           </span>
         </div>
@@ -433,7 +456,7 @@ function EditForm(props: {
             <Input
               id="env-description"
               aria-label="description"
-              placeholder="what lands here, who runs it"
+              placeholder={readOnly ? "" : "what lands here, who runs it"}
               value={description()}
               onValue={setDescription}
             />
@@ -475,12 +498,13 @@ function EditForm(props: {
               entries={entries()}
               groups={groups}
               none="No approvers yet."
+              readOnly={readOnly}
               onRefs={(refs) => setRule({ approvers: refs.join(", ") })}
             />
           </div>
           <div class="appr-now">
             <ApproverRoster entries={entries()} />
-            <Show when={requiredProblem() === null && cannotBeMet(requiredCount(), entries())}>
+            <Show when={!readOnly && requiredProblem() === null && cannotBeMet(requiredCount(), entries())}>
               {(why) => (
                 <p class="tok-warn env-warn" role="status">
                   <Icon icon="alert-triangle" size={14} />
@@ -658,36 +682,38 @@ function EditForm(props: {
             </p>
           </FormSection>
         </div>
-        <div class="modal-foot">
-          <Show when={plan().error}>
-            <p class="error">{plan().error}</p>
-          </Show>
-          <Show when={error()}>
-            <p class="error">{error()}</p>
-          </Show>
-          <div class="modal-actions">
-            <BusyButton
-              class="btn btn-primary"
-              busy={saving()}
-              busyLabel="Saving…"
-              disabled={!!plan().error || !pending() || discarding()}
-              onClick={save}
-            >
-              Save
-            </BusyButton>
-            <BusyButton
-              class="btn btn-ghost"
-              busy={discarding()}
-              busyLabel="Reading…"
-              disabled={!pending() || saving()}
-              onClick={() => void discardAction.run()}
-            >
-              Discard changes
-            </BusyButton>
+        <Show when={!readOnly}>
+          <div class="modal-foot">
+            <Show when={plan().error}>
+              <p class="error">{plan().error}</p>
+            </Show>
+            <Show when={error()}>
+              <p class="error">{error()}</p>
+            </Show>
+            <div class="modal-actions">
+              <BusyButton
+                class="btn btn-primary"
+                busy={saving()}
+                busyLabel="Saving…"
+                disabled={!!plan().error || !pending() || discarding()}
+                onClick={save}
+              >
+                Save
+              </BusyButton>
+              <BusyButton
+                class="btn btn-ghost"
+                busy={discarding()}
+                busyLabel="Reading…"
+                disabled={!pending() || saving()}
+                onClick={() => void discardAction.run()}
+              >
+                Discard changes
+              </BusyButton>
+            </div>
           </div>
-        </div>
+        </Show>
       </div>
-    </>
+    </fieldset>
   );
 }
 
@@ -732,7 +758,14 @@ function TypedConfirm(props: {
  *  them read-only; Grant privileges, or a project's edit grant, opens a dialog
  *  that saves that one project's grant. Withdrawing asks for the project's
  *  name. */
-function GrantsSection(props: { org: string; env: string; epoch: number; onChanged: () => void }) {
+function GrantsSection(props: {
+  org: string;
+  env: string;
+  /** The Helm chart owns the grants with the Environment: none is changed here. */
+  readOnly: boolean;
+  epoch: number;
+  onChanged: () => void;
+}) {
   // The dialog's starting point: a new grant (no project yet), or the grant
   // a project holds now, read when its edit grant was clicked.
   const [editing, setEditing] = createSignal<GrantDraft | null>(null);
@@ -785,16 +818,18 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
         env={props.env}
         epoch={props.epoch}
         head={
-          <button
-            class="btn btn-ghost btn-sm"
-            onClick={() => {
-              // A read still in flight for a row is now stale.
-              latest++;
-              open({ project: null, tag: null, permitOverlay: false, rows: [blankGrantRow()] });
-            }}
-          >
-            <Icon icon="plus" size={14} /> Grant privileges
-          </button>
+          <Show when={!props.readOnly}>
+            <button
+              class="btn btn-ghost btn-sm"
+              onClick={() => {
+                // A read still in flight for a row is now stale.
+                latest++;
+                open({ project: null, tag: null, permitOverlay: false, rows: [blankGrantRow()] });
+              }}
+            >
+              <Icon icon="plus" size={14} /> Grant privileges
+            </button>
+          </Show>
         }
         note={
           <Show when={loadError()}>
@@ -802,7 +837,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
           </Show>
         }
         actions={(p) => (
-          <>
+          <Show when={!props.readOnly}>
             <BusyButton
               class="btn btn-ghost btn-sm"
               busy={loading.busy(p.project)}
@@ -825,7 +860,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
                 }}
               />
             </Show>
-          </>
+          </Show>
         )}
       />
       <Show when={editing()} keyed>

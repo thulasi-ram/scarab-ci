@@ -54,6 +54,8 @@ export function ApproverEntries(props: {
   org: string;
   entries: Entry[];
   groups: ApproverGroups;
+  /** Shown, not edited: no entry can be added or removed. */
+  readOnly?: boolean;
   /** Said in place of the list when it is empty. */
   none: string;
   /** Called with the entries as a Save sends them. */
@@ -108,7 +110,7 @@ export function ApproverEntries(props: {
           <For each={props.entries}>
             {(e) => (
               <li class="appr-entry">
-                <Icon icon={namesAGroup(e.ref) ? "users" : "user"} size={14} />
+                <Icon icon={e.kind === "person" ? "user" : "users"} size={14} />
                 <div>
                   <span class="person-name">{e.name}</span>
                   <Show when={namesAGroup(e.ref) && e.size === 0}>
@@ -122,29 +124,33 @@ export function ApproverEntries(props: {
                     <div class="subtle">{e.problem}</div>
                   </Show>
                 </div>
-                <button
-                  type="button"
-                  class="appr-rm"
-                  aria-label={`Remove ${e.name}`}
-                  title="Take off the list"
-                  onClick={() => props.onRefs(refs().filter((r) => r !== e.ref))}
-                >
-                  <Icon icon="x" size={14} />
-                </button>
+                <Show when={!props.readOnly}>
+                  <button
+                    type="button"
+                    class="appr-rm"
+                    aria-label={`Remove ${e.name}`}
+                    title="Take off the list"
+                    onClick={() => props.onRefs(refs().filter((r) => r !== e.ref))}
+                  >
+                    <Icon icon="x" size={14} />
+                  </button>
+                </Show>
               </li>
             )}
           </For>
         </ul>
       </Show>
-      <PrincipalSearch
-        org={props.org}
-        placeholder="Add a person, a group or a forge team"
-        groups={offered()}
-        onPickGroup={pickGroup}
-        onPick={add}
-        onTyping={onTyping}
-        asking={forgeTeams.loading ? "Asking the forge for its teams…" : null}
-      />
+      <Show when={!props.readOnly}>
+        <PrincipalSearch
+          org={props.org}
+          placeholder="Add a person, a group or a forge team"
+          groups={offered()}
+          onPickGroup={pickGroup}
+          onPick={add}
+          onTyping={onTyping}
+          asking={forgeTeams.loading ? "Asking the forge for its teams…" : null}
+        />
+      </Show>
       <Show when={adding.busy()}>
         <p class="fieldnote" role="status">
           <span class="btn-spin" aria-hidden="true" /> Reading who is in the team…

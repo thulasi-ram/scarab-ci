@@ -56,7 +56,7 @@ helm upgrade --install scarab deploy/helm/scarab -n scarab \
 The server gets every key of that Secret. The Data Depot gets only the keys it
 reads: `SCARAB_DATABASE_URL`, `SCARAB_WORKSPACE_TOKEN_SECRET`, the
 `SCARAB_S3_*` ones, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_SESSION_TOKEN`, `AWS_REGION` and the `PG*` ones its Postgres client knows
+`AWS_SESSION_TOKEN` and the `PG*` ones its Postgres client knows
 (listed at `workspace.extraSecretKeys` in `values.yaml`). If its AWS client
 needs another key of the Secret, name it there.
 
@@ -357,6 +357,61 @@ disable those repositories.
 `_forge`-scoped handle at use-time (unregistered ⇒ reported DEGRADED, since only
 the running server can store it). `SCARAB_GITHUB_APP_PEM[_FILE]` above is the same
 mechanism, applied kind-wide to GitHub App-mode connections.
+
+A block that cannot be applied, because one of its connections clashes with the
+database, writes nothing of itself, and the log names every clash.
+
+## Environments and Policies (`scarab.orgSettings`, ADR-0101)
+
+An org's Environments and Policies can be kept in the values instead of the UI.
+The ones listed there are applied at the server's start, all or none, and are
+read-only in the UI. The format, and what each field means, are in
+[Org settings from the Helm chart](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/).
+
+```yaml
+scarab:
+  orgSettings:
+    - org: acme
+      environments:
+        - name: production
+          eligibility: { projects: [web] }
+          approvers: [{ kind: group, name: release-managers }]
+          protection: { allowed_refs: [refs/heads/main] }
+```
+
+The block renders into a ConfigMap that the server mounts, and a change to it
+restarts the server. `orgSettings: []` renders an empty list, which gives every
+item back to the UI. The default, `null`, renders no file, and the server then
+changes nothing: do not delete the key to give the last item back.
+
+**The check before an upgrade.** With an entry in `scarab.orgSettings`, the chart has a
+`pre-upgrade` hook Job, `<fullname>-config-check` (`scarab-config-check` for a
+release named `scarab`), that runs
+`scarab-server config check` from the new image. It compares `scarab.orgSettings`
+and `scarab.connections` with the database and fails the upgrade when one of
+these would refuse the new server's start, while the old servers still run. It
+writes nothing. It does not read the credentials of the connections or any other
+setting, and [What it does not
+see](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/#what-it-does-not-see)
+lists the rest.
+
+- It is a hook, so it runs before the release's own ConfigMaps change. It brings
+  the new values in a ConfigMap of its own, and the database URL in a Secret of
+  its own, or refers to the database keys of `secrets.existingSecret`. All three
+  are deleted when the check passes.
+- When it fails, the Job stays: `kubectl logs job/scarab-config-check`.
+  Helm 4 prints that log itself.
+  When there is no log, the Pod did not start: `kubectl describe job/scarab-config-check`.
+- A `NetworkPolicy` that limits who may reach Postgres must allow the Pods labelled
+  `app.kubernetes.io/name: scarab-config-check`. `helm upgrade` fails when the
+  check cannot reach the database.
+- Argo CD runs it as a `PreSync` hook, before the first sync too. There it passes
+  when it cannot reach the database, and its log says `NOT COMPARED`.
+- `persistentVolumeClaim` and `csi` volumes of `extraVolumes` are not mounted, and
+  `affinity.podAntiAffinity` is left out, so that the Pod can start.
+- It does not run on `helm install`, where no server runs that it could protect,
+  nor with `--no-hooks` or `configCheck.enabled: false`. The server's start makes
+  the same comparison.
 
 ## Where step Pods run (`scarab.namespace`)
 
@@ -1470,6 +1525,8 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `secrets.oauthClientSecret.name` / `.key` | — / `oauth-client-secret` | OAuth client secret by reference from your own Secret (above) |
 | `secrets.githubAppPemSecret.name` / `.key` | — / `github-app.pem` | mount the App PEM from your own Secret (above) |
 | `scarab.connections` | `[]` | declarative, config-owned forge connections (above) |
+| `scarab.orgSettings` | `null` | each org's Environments and Policies that the chart owns (above). Not set: nothing changes. `[]`: every item goes back to the UI |
+| `configCheck` | `enabled: true` | the hook Job that checks `scarab.orgSettings` and `scarab.connections` before an upgrade; `podAnnotations` and `resources` for its Pod. No Job without an entry in `scarab.orgSettings` |
 | `scarab.placement` | `{}` | step Pod baseline + PlacementProfiles (above); required on an all-tainted cluster |
 | `scarab.placement.author_overlay` | nothing listed | label, annotation and toleration keys a step's own `k8s_overlay` may set (above) |
 | `scarab.nodeMetadata.block` / `.allowedOrgs` / `.addresses` | `true` / `[]` / see `values.yaml` | closes the cloud's node metadata service to step Pods with a NetworkPolicy; see [Node metadata](#node-metadata-scarabnodemetadata) |

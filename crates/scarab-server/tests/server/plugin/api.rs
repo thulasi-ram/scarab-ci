@@ -12,7 +12,7 @@
 //! Real Postgres for every store (plugins, tokens, bindings, handles, the
 //! journal, runs). The fakes are the TokenReview verifier and the manifest
 //! source (true externals) and the clock. The caller's `oauth` tokens are
-//! written through the token store, as nothing mints one yet; a few handles
+//! written through the OAuth store, each with its grant; a few handles
 //! are written through the handle store directly, so the middleware is
 //! tested without trusting the mint. Each test gets its own database and
 //! skips when `SCARAB_TEST_DATABASE_URL` is unset (CI sets it).
@@ -158,6 +158,8 @@ fn state(
         .with_library_fetcher(fetcher.clone())
         // The host every `oauth` token's audience below names.
         .with_public_url("https://scarab.example")
+        // Where the grant of each token is read.
+        .with_oauth_server(pg.clone(), b"0123456789abcdef0123456789abcdef".to_vec())
 }
 
 struct World {
@@ -368,8 +370,7 @@ fn oauth_token(
 }
 
 async fn put_token(pg: &PostgresDb, token: &PrincipalToken) {
-    let hash = token.stored_hash(&format!("plaintext-{}", token.id));
-    ApiTokenStore::put(pg, token, &hash).await.unwrap();
+    super::put_granted_token(pg, token, &format!("plaintext-{}", token.id)).await;
 }
 
 /// Mint a handle through the server's own mint, for the endpoint
@@ -585,8 +586,8 @@ async fn a_delegated_call_acts_as_its_caller_and_is_journaled() {
 /// journal row: no installation token, a token that maps to nothing, no
 /// handle, a value without the prefix, an unknown handle, another
 /// installation's handle, a handle row of another org, an issued token, an
-/// `oauth` token for another installation's endpoint or with a query, one of
-/// another org, a revoked one, a stale heartbeat. A gate approve is not
+/// `oauth` token for another installation's endpoint or with a query, one
+/// granted for another installation, one of another org, a revoked one, a stale heartbeat. A gate approve is not
 /// served at all.
 #[tokio::test]
 async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_handler() {
@@ -620,9 +621,24 @@ async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_
     issued.kind = PrincipalTokenKind::Issued;
     issued.audience = None;
     issued.oauth_client = None;
-    for token in [&good, &for_mcp2, &with_query, &other_org, &revoked, &issued] {
+    // Its URL names mcp, and the person agreed to another installation.
+    let granted_elsewhere = oauth_token("t-elsewhere", acme(), &audience(&w.mcp, "mcp"), None);
+    for token in [
+        &good,
+        &for_mcp2,
+        &with_query,
+        &other_org,
+        &revoked,
+        &issued,
+        &granted_elsewhere,
+    ] {
         put_token(&w.pg, token).await;
     }
+    sqlx::query("UPDATE oauth_grants SET installation_id = $1 WHERE id = 'grant-t-elsewhere'")
+        .bind(&mcp2.id)
+        .execute(&w.tdb.pool)
+        .await
+        .unwrap();
     ApiTokenStore::revoke(&*w.pg, "t-revoked", CLOCK_START_MS)
         .await
         .unwrap();
@@ -712,6 +728,12 @@ async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_
             "t-mcp2",
         ),
         ("an audience with a query", "h-query", "acme", "t-query"),
+        (
+            "a token granted for another installation",
+            "h-elsewhere",
+            "acme",
+            "t-elsewhere",
+        ),
         ("a token of another org", "h-globex", "acme", "t-globex"),
         ("a revoked token", "h-revoked", "acme", "t-revoked"),
         ("an unknown token", "h-unknown", "acme", "t-nope"),
@@ -737,6 +759,73 @@ async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_
         vec![("run.read".to_string(), Some(200))],
         "only the call that was made is journaled"
     );
+    w.cleanup().await;
+}
+
+/// A handle minted at a readable address stops with the address: once it
+/// points at another installation, or at nothing, the caller's token was not
+/// granted for what is there, even if the move did not revoke it.
+#[tokio::test]
+async fn a_handle_stops_working_when_its_address_moves() {
+    use scarab_identity::{PluginEndpointAddressChange, PluginEndpointAddressStore};
+    let Some(w) = world().await else {
+        return;
+    };
+    let st = w.st.clone().with_plugin_endpoint_addresses(w.pg.clone());
+    let broker = broker::router(st);
+    install(&w.public, "mcp2", &source('1'), &image('a')).await;
+    let mcp2 = w.installation("mcp2").await;
+    let run = seed_run(&w, "acme").await;
+    let uri = format!("/v1/runs/{}", run.0);
+    let resource = "https://scarab.example/v1/plugins/acme/tools";
+    let point = |id: &str, expected_version: i64| {
+        let (pg, target) = (
+            w.pg.clone(),
+            scarab_identity::PluginEndpointTarget {
+                installation_id: id.to_string(),
+                endpoint_path: "mcp".into(),
+            },
+        );
+        async move {
+            let change = PluginEndpointAddressChange {
+                org: "acme",
+                label: "tools",
+                expected_version,
+                url_path: "/v1/plugins/acme/tools",
+            };
+            let event = super::endpoint::addresses::event(&format!("e{expected_version}"));
+            PluginEndpointAddressStore::set_address(&*pg, change, &target, &event)
+                .await
+                .unwrap();
+        }
+    };
+    point(&w.mcp.id, 0).await;
+    let acme = Scope::Org("acme".into());
+    put_token(&w.pg, &oauth_token("t-address", acme, resource, None)).await;
+    sqlx::query("UPDATE oauth_grants SET installation_id = $1, endpoint_path = 'mcp'")
+        .bind(&w.mcp.id)
+        .execute(&w.tdb.pool)
+        .await
+        .unwrap();
+    let handle = put_handle(&w.pg, "h-address", &w.mcp, "acme", "t-address").await;
+    let call = || async {
+        let req = delegated("GET", &uri, Some(w.mcp.id.as_str()), Some(handle.as_str()));
+        read(send(&broker, req).await).await
+    };
+    let (status, body) = call().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    point(&mcp2.id, 1).await;
+    let (status, body) = call().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "moved: {body}");
+    for table in ["oauth_grants", "api_tokens"] {
+        sqlx::query(&format!("UPDATE {table} SET revoked_at = NULL"))
+            .execute(&w.tdb.pool)
+            .await
+            .unwrap();
+    }
+    let (status, body) = call().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "not revoked: {body}");
     w.cleanup().await;
 }
 

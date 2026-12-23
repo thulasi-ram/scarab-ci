@@ -52,6 +52,7 @@ import ConfirmDestructive from "./ConfirmDestructive";
 import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import { Field, Input, Select, Textarea } from "./Field";
+import { ManagedPill } from "./ManagedByChart";
 import Pill from "./Pill";
 
 type ListRecord = PolicyRecord & { body: PolicyBody; kind: SettingKind };
@@ -145,14 +146,21 @@ export default function PolicyLists(props: {
                             audit
                           </Pill>
                         </Show>
-                        <span class="oenv-actions">
-                          <button class="btn btn-ghost btn-sm" type="button" onClick={() => setEditing(p)}>
-                            Edit
-                          </button>
-                          <button class="btn btn-ghost btn-sm" type="button" onClick={() => setDeleting(p)}>
-                            Delete
-                          </button>
-                        </span>
+                        <Show
+                          when={p.managed_by_chart}
+                          fallback={
+                            <span class="oenv-actions">
+                              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setEditing(p)}>
+                                Edit
+                              </button>
+                              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setDeleting(p)}>
+                                Delete
+                              </button>
+                            </span>
+                          }
+                        >
+                          {(m) => <ManagedPill managed={m()} />}
+                        </Show>
                       </div>
                       <dl class="lib-facts pol-facts">
                         <Show when={level() === "org"}>

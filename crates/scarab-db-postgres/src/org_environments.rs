@@ -5,12 +5,14 @@
 use async_trait::async_trait;
 use sqlx::Row;
 
+use scarab_org_settings::ItemKey;
 use scarab_project::{
     ApprovalGateRules, EnvironmentId, EnvironmentProjectEligibility, EnvironmentProtectionRules,
     MissingGateMode, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, ReplaceWaitingRuns,
     WritePrecondition,
 };
 
+use crate::chart_items::{chart_owns, keep_chart_out};
 use crate::PostgresDb;
 
 /// A store error as an [`OrgEnvironmentError`]. A deadlock (`40P01`, two
@@ -26,6 +28,25 @@ pub(crate) fn org_environment_store_err(e: sqlx::Error) -> OrgEnvironmentError {
         }
         _ => OrgEnvironmentError::Store(e.to_string()),
     }
+}
+
+/// Begin a write of the Environment `name`: refused when the Helm chart owns
+/// it, and the chart cannot come to own it before `tx` ends.
+pub(crate) async fn refuse_chart_environment(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    name: &str,
+) -> Result<(), OrgEnvironmentError> {
+    keep_chart_out(tx)
+        .await
+        .map_err(org_environment_store_err)?;
+    let owned = chart_owns(tx, &ItemKey::environment(org, name))
+        .await
+        .map_err(org_environment_store_err)?;
+    if owned {
+        return Err(OrgEnvironmentError::OwnedByChart(name.to_string()));
+    }
+    Ok(())
 }
 
 /// Build an [`OrgEnvironment`] from its `org_environments` row (selected with
@@ -164,6 +185,7 @@ impl OrgEnvironmentStore for PostgresDb {
             .begin()
             .await
             .map_err(org_environment_store_err)?;
+        refuse_chart_environment(&mut tx, &env.org, &env.name).await?;
         // `If-Match`: the stored Environment, locked, must be the one the
         // caller read; the lock holds until this transaction's write commits.
         if let WritePrecondition::Matches(tags) = precondition {
@@ -302,6 +324,12 @@ impl OrgEnvironmentStore for PostgresDb {
         // stricter rules and its privileges are never dropped as a side
         // effect, so the delete is refused while any exist. The pre-check
         // names them; the RESTRICT is what holds against a racing write.
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(org_environment_store_err)?;
+        refuse_chart_environment(&mut tx, org, name).await?;
         let holders: Vec<String> = sqlx::query_scalar(
             "SELECT project FROM environment_project_overlays WHERE org = $1 AND environment = $2
              UNION
@@ -311,7 +339,7 @@ impl OrgEnvironmentStore for PostgresDb {
         )
         .bind(org)
         .bind(name)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await
         .map_err(org_environment_store_err)?;
         let in_use = |projects: &[String]| {
@@ -327,7 +355,7 @@ impl OrgEnvironmentStore for PostgresDb {
         let deleted = sqlx::query("DELETE FROM org_environments WHERE org = $1 AND name = $2")
             .bind(org)
             .bind(name)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await
             .map_err(|e| match &e {
                 sqlx::Error::Database(d) if d.code().as_deref() == Some("23503") => {
@@ -336,6 +364,7 @@ impl OrgEnvironmentStore for PostgresDb {
                 _ => org_environment_store_err(e),
             })?
             .rows_affected();
+        tx.commit().await.map_err(org_environment_store_err)?;
         Ok(deleted > 0)
     }
 }

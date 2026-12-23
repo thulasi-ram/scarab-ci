@@ -6,6 +6,7 @@ import {
   isCelPolicy,
   newSettingForm,
   runDecisionViews,
+  policyBlocks,
   runPolicySummary,
   settingBody,
   settingFormErrors,
@@ -196,6 +197,59 @@ describe("runDecisionViews", () => {
 
   it("is empty for a Run with no decisions", () => {
     expect(runDecisionViews([])).toEqual([]);
+  });
+
+  it("blocks while a denial holds: no later decision, and the Step did not go on", () => {
+    const deny = [{ policy_id: "p", name: "no-latest", outcome: { kind: "denied", messages: ["Pin the image."] } }];
+    const records = [
+      record("a", 1, deny, { step_id: "build", attempt: 1 }),
+      record("b", 2, deny, { step_id: "deploy", attempt: 1 }),
+      record("c", 3, deny, { step_id: "smoke", attempt: 1 }),
+      record("d", 4, [{ policy_id: "p", outcome: { kind: "would_deny", messages: ["x"] } }]),
+    ];
+    const status: Record<string, string> = { build: "failed", deploy: "failed", smoke: "succeeded" };
+    const stepOf = (s: string) => ({ status: status[s]!, attempts: 1 });
+    const blocks = policyBlocks(runDecisionViews(records), stepOf);
+    expect(blocks).toMatchObject([
+      { policies: ["no-latest"], builtin: false, stopped: "steps", steps: ["build", "deploy"], messages: ["Pin the image."] },
+    ]);
+    // Launched again after the Policy was changed: it matches nothing now.
+    records.push(record("e", 5, [{ policy_id: "p", outcome: { kind: "not_matched" } }], { step_id: "deploy", attempt: 1 }));
+    expect(policyBlocks(runDecisionViews(records), stepOf)[0]!.steps).toEqual(["build"]);
+  });
+
+  it("blocks no longer once the Step's next Attempt failed for its own reason, with no decision recorded", () => {
+    const denied = record("a", 1, [{ policy_id: "p", outcome: { kind: "denied", messages: ["no"] } }], {
+      step_id: "deploy",
+      attempt: 1,
+    });
+    const blocks = (step: { status: string; attempts: number }) =>
+      policyBlocks(runDecisionViews([denied]), () => step).length;
+    expect(blocks({ status: "failed", attempts: 1 })).toBe(1);
+    // Rerun: waiting to launch, running, then failed on its own.
+    for (const status of ["pending", "running", "failed"]) expect(blocks({ status, attempts: 2 })).toBe(0);
+    // Rerun, and the Run cancelled before the launch.
+    for (const status of ["pending", "cancelled"]) expect(blocks({ status, attempts: 1 })).toBe(0);
+    // The dialog of all decisions still has it.
+    expect(runDecisionViews([denied]).map((v) => v.verdict)).toEqual(["denied"]);
+  });
+
+  it("blocks a gate only while it waits: not once a person rejected it, nor when it waits anew", () => {
+    const denied = record("a", 5, [{ policy_id: "p", outcome: { kind: "denied", messages: ["no"] } }], {
+      step_id: "approve",
+    });
+    denied.decision.checkpoint = "gate.resolve";
+    const blocks = (status: string, ended: (number | null)[]) =>
+      policyBlocks(runDecisionViews([denied]), () => ({
+        gate: "manual",
+        status,
+        attempts: ended.length,
+        attempt_list: ended.map((finished_at) => ({ finished_at })),
+      }));
+    // Refused at 5, after an earlier wait that ended at 2.
+    expect(blocks("pending", [2, null])).toMatchObject([{ stopped: "gates", steps: ["approve"] }]);
+    for (const status of ["failed", "succeeded", "skipped", "cancelled"]) expect(blocks(status, [2, 7])).toEqual([]);
+    expect(blocks("pending", [2, 7, null])).toEqual([]);
   });
 
   it("summarises denied decisions and audit-mode would-denies", () => {

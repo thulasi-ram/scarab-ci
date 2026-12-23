@@ -351,6 +351,7 @@ pub const ENVIRONMENT: Shape = Shape {
         ("eligibility", "eligibility", As::One(&ELIGIBILITY)),
         ("approver_details", "approvers", As::Each(&APPROVER)),
         ("protection", "protection", As::One(&PROTECTION)),
+        ("managed_by_chart", "managed_by_chart", As::IsSet),
     ],
     leave: &["org", "created_at", "updated_at", "updated_by"],
 };
@@ -441,6 +442,7 @@ pub const POLICY: Shape = Shape {
     print: &[
         ("name", "name", As::Plain),
         ("policy", "policy", As::Policy),
+        ("managed_by_chart", "managed_by_chart", As::IsSet),
     ],
     leave: &[
         "id",

@@ -14,6 +14,7 @@ import {
   min,
   now,
 } from "./base";
+import type { components } from "../api/schema";
 import type { PluginFrameDto } from "../api/pluginFrames";
 
 // ── Plugins — Settings › Plugins. `argocd` is running; `argocd-us` is
@@ -63,6 +64,7 @@ const argocdManifest: PluginManifestDto = {
       outputs: [{ name: "revision", type: "string", required: true }],
     },
   ],
+  endpoints: [],
   endpoint_operations: [],
   step_credential: [],
   step_credential_plugin_chosen: [],
@@ -121,6 +123,7 @@ export const fetchedPluginUpgrade = (
           open_waits_on_deleted_connections: pluginOpenWaits(installed.name).filter((w) => w.connections.argocd === "qa"),
         }
       : { deleted_connections: [], open_waits_on_deleted_connections: [] }),
+    addresses_without_endpoint: [],
     diff: {
       capabilities: group([], [], [...argocdManifest.capabilities]),
       connections: group([], [], ["argocd"]),
@@ -237,6 +240,7 @@ const awsManifest: PluginManifestDto = {
   connections: [{ name: "rolesanywhere", auth_schemes: ["none"], multiple: false, read_rules: [] }],
   config_keys: [],
   gates: [],
+  endpoints: [],
   endpoint_operations: [],
   step_credential: [
     ...awsSettings.map(
@@ -251,6 +255,27 @@ const awsManifest: PluginManifestDto = {
     "exchange create_session: header authorization",
     "exchange create_session: header x-amz-date",
   ],
+  ui: [],
+  links: [],
+};
+// `mcp-2` registers an endpoint that apps connect to; its readable address is
+// still free (see "Readable addresses" below).
+const MCP_REPO = "ghcr.io/scarab-ci/plugin-mcp";
+const mcpManifest: PluginManifestDto = {
+  plugin: "mcp",
+  image: MCP_REPO,
+  capabilities: [],
+  connections: [],
+  config_keys: [],
+  gates: [],
+  trust_tier: "trusted_service",
+  endpoints: ["mcp"],
+  endpoint_operations: [
+    'mcp/get_run: POST {"method":"tools/call","params":{"name":"get_run"}}; may run.read; writes 0',
+    'mcp/rerun_step: POST {"method":"tools/call","params":{"name":"rerun_step"}}; may step.rerun; writes 1',
+  ],
+  step_credential: [],
+  step_credential_plugin_chosen: [],
   ui: [],
   links: [],
 };
@@ -291,6 +316,15 @@ export const plugins: PluginInstallationDto[] = [
     runtime_message: "",
     approved_at: ago(10 * 24 * 60 * min),
     manifest: awsManifest,
+  }),
+  pluginInstallation("mcp-2", "b20f7d6e31c8", {
+    id: "e07b5a92c6",
+    plugin: "mcp",
+    image: `${MCP_REPO}@sha256:${"b20f7d6e31c8".padEnd(64, "0")}`,
+    manifest_sha256: "c90a".padEnd(64, "6"),
+    source: `github.com/scarab-ci/plugin-mcp//manifest.json@${"7e21".padEnd(40, "4")}`,
+    approved_at: ago(2 * 24 * 60 * min),
+    manifest: mcpManifest,
   }),
 ];
 // Connections: `argocd` is bound over https; `argocd-us` was
@@ -640,7 +674,7 @@ export function connectionList(name: string): Response {
 
 /** The server's `403 step_up_required` for `op`, as the step-up dialog reads
  *  it. */
-function stepUpRefusal(op: string, operation: string, mode: "action" | "window", target: string, changes: string[]) {
+export function stepUpRefusal(op: string, operation: string, mode: "action" | "window", target: string, changes: string[]) {
   return json(
     {
       code: "step_up_required",
@@ -889,4 +923,113 @@ export function pluginFrameRoute(
     expires_at: Date.now() + (k.expiresInMs ?? 10 * 60_000),
     links: k.links ?? { dashboard: "https://argocd.acme.example" },
   });
+}
+
+// ── Readable addresses ─────────────────────────────────────────────────────
+// The readable addresses of `acme`'s plugin endpoints, and the consent page
+// of an app that connects through one. `mcp` is free: the plugin of that name
+// was removed, and `mcp-2` was installed since. Writes are kept until the
+// page reloads.
+type AddressDto = components["schemas"]["PluginEndpointAddressDto"];
+
+const PREFIX = "https://scarab.example.com/v1/plugins/acme/";
+
+const addresses: AddressDto[] = [
+  {
+    label: "mcp",
+    url: `${PREFIX}mcp`,
+    installation_id: "9c41d07ae2",
+    installation_name: "mcp",
+    endpoint_path: "mcp",
+    version: 2,
+    set_by: "a.kim",
+    set_at: ago(40 * 24 * 60 * min),
+    ended_at: ago(3 * 24 * 60 * min),
+    people: 12,
+  },
+];
+
+/** With `?addresses=stepup`, a change asks for a passkey, as on the server. */
+const asksPasskey =
+  typeof window !== "undefined" && new URLSearchParams(window.location.search).get("addresses") === "stepup";
+
+const registering = (id: string, path: string): PluginInstallationDto | undefined =>
+  plugins.find((p) => p.id === id && p.manifest?.endpoints.includes(path));
+
+const refuse = (status: number, why: string) => new Response(why, { status });
+
+function changeAddress(label: string, stop: boolean, body: string): Response {
+  const req = JSON.parse(body || "{}") as { installation_id?: string; endpoint_path?: string; version?: number };
+  const i = addresses.findIndex((a) => a.label === label);
+  const was = addresses[i];
+  if ((was?.version ?? 0) !== req.version) return refuse(409, "the address changed since it was listed");
+  if (asksPasskey) {
+    return stop
+      ? stepUpRefusal("plugin_address.stop", "Stop using a plugin's readable address", "action", `${PREFIX}${label}`, [])
+      : stepUpRefusal("plugin_address.set", "Point a readable address at a plugin", "action", `${PREFIX}${label}`, []);
+  }
+  if (stop) {
+    if (!was) return refuse(404, "not found");
+    addresses[i] = { ...was, version: was.version + 1, ended_at: Date.now() };
+    return json(addresses[i]);
+  }
+  const at = registering(req.installation_id ?? "", req.endpoint_path ?? "");
+  if (!at) return refuse(404, "not found");
+  const made: AddressDto = {
+    label,
+    url: `${PREFIX}${label}`,
+    installation_id: at.id,
+    installation_name: at.name,
+    endpoint_path: req.endpoint_path!,
+    version: (was?.version ?? 0) + 1,
+    set_by: "a.kim",
+    set_at: Date.now(),
+    people: 0,
+  };
+  if (was) addresses[i] = made;
+  else addresses.push(made);
+  return json(made);
+}
+
+/** What the consent page shows for `mcp-2`'s endpoint. A request with state
+ *  `moved` finds, on the first consent, that the address was pointed at
+ *  `mcp-3` since the page was shown. */
+let movedTo: string | null = null;
+function consentRequest(resource: string) {
+  return {
+    client_id: "https://claude.ai/oauth/mcp-client",
+    client_host: "claude.ai",
+    redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+    org: "acme",
+    installation_id: movedTo ?? "e07b5a92c6",
+    installation_name: movedTo ? "mcp-3" : "mcp-2",
+    plugin: "mcp",
+    endpoint_path: "mcp",
+    resource,
+    operations: [
+      { id: "run.read", label: "read Runs and Steps", selected: true },
+      { id: "step.logs.read", label: "read logs", selected: true },
+      { id: "step.rerun", label: "rerun Steps", selected: false },
+    ],
+    role: "member",
+  };
+}
+
+export function pluginAddressRoute(p: string, method: string, body: string): Response | null {
+  if (/^\/v1\/orgs\/[^/]+\/plugin-addresses$/.test(p)) return json({ url_prefix: PREFIX, addresses });
+  const one = p.match(/^\/v1\/orgs\/[^/]+\/plugin-addresses\/([^/]+?)(\/stop)?$/);
+  if (one) return changeAddress(decodeURIComponent(one[1]!), one[2] !== undefined, body);
+  if (method !== "POST") return null;
+  if (p === "/v1/oauth/authorization-requests") {
+    return json(consentRequest((JSON.parse(body) as { resource: string }).resource));
+  }
+  if (p === "/v1/oauth/consent") {
+    const req = JSON.parse(body) as { redirect_uri: string; state?: string; installation_id: string };
+    if (req.state === "moved" && !movedTo) movedTo = "51d8c3f0b7";
+    if (req.installation_id !== (movedTo ?? "e07b5a92c6")) {
+      return refuse(409, "this address points at another plugin now; check what it is and authorize again");
+    }
+    return json({ redirect_to: "/settings/profile?connected=claude.ai" });
+  }
+  return null;
 }

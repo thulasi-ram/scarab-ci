@@ -11,6 +11,7 @@
 // decisions, and the library and plugin list forms (one Policy per list, at
 // the org or one project).
 import type { components } from "./api/schema";
+import { isGateOpen, type GateLike } from "./gates";
 import { orgHref } from "./settings-nav";
 
 type Schemas = components["schemas"];
@@ -129,6 +130,8 @@ export type RunDecisionView = {
   step: string | null;
   attempt: number | null;
   verdict: "denied" | "allowed";
+  /** A later decision was recorded at the same checkpoint for the same Step. */
+  superseded: boolean;
   results: RunPolicyResult[];
   /** The input the rules saw, as recorded; `null` when none was stored. */
   input: unknown;
@@ -181,11 +184,83 @@ export function runDecisionViews(decisions: readonly DecisionRecordLike[]): RunD
       step: d.step_id ?? null,
       attempt: d.attempt ?? null,
       verdict: decisionVerdict(d),
+      superseded: decisions.some(
+        (o) =>
+          o.at > d.at && o.decision.checkpoint === d.decision.checkpoint && (o.step_id ?? null) === (d.step_id ?? null),
+      ),
       results,
       input: d.decision.input ?? null,
     });
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** A denial that still holds, as the Run page says it: the Policies that
+ *  denied, what they stopped, and their messages. Steps the same Policies
+ *  stopped with the same messages are one block. */
+export type PolicyBlock = {
+  policies: string[];
+  /** Only rules built into Scarab denied: no Policy did. */
+  builtin: boolean;
+  stopped: "steps" | "gates" | "run";
+  steps: string[];
+  messages: string[];
+  decisions: RunDecisionView[];
+};
+
+/** What a denial is held against: the Step it is of, as the Run has it now. */
+export type DeniedStepLike = GateLike & {
+  /** How many Attempts it has had: the number of its current one. */
+  attempts: number;
+  attempt_list?: readonly { finished_at?: number | null }[];
+};
+
+/** Whether the denial `v` is why its Step or gate is where it is now. A
+ *  launch: the Step's current Attempt is the one refused, and it failed; a
+ *  later Attempt that fails for its own reason, or before the check, records
+ *  no decision. A gate's release: the gate still waits, and did not end since
+ *  (one that was rejected and then run again waits anew). */
+function denialHolds(v: RunDecisionView, step: DeniedStepLike | undefined): boolean {
+  if (v.verdict !== "denied" || v.superseded) return false;
+  switch (v.checkpoint) {
+    case "step.admit":
+      return step?.status === "failed" && step.attempts === v.attempt;
+    case "gate.resolve":
+      return (
+        step !== undefined && isGateOpen(step) && !step.attempt_list?.some((a) => (a.finished_at ?? 0) > v.at)
+      );
+    default:
+      return true;
+  }
+}
+
+/** The denials that still hold ({@link denialHolds}), for the notice in the
+ *  Run's header. The dialog of all decisions shows the others too. */
+export function policyBlocks(
+  views: readonly RunDecisionView[],
+  stepOf: (step: string) => DeniedStepLike | undefined,
+): PolicyBlock[] {
+  const blocks = new Map<string, PolicyBlock>();
+  for (const v of views) {
+    if (!denialHolds(v, v.step !== null ? stepOf(v.step) : undefined)) continue;
+    const gate = v.checkpoint === "gate.resolve";
+    const denied = v.results.filter((r) => r.outcome === "denied");
+    const policies = denied.map((r) => r.name);
+    const messages = [...new Set(denied.flatMap((r) => r.messages))];
+    const key = JSON.stringify([v.checkpoint, policies, messages]);
+    const block = blocks.get(key) ?? {
+      policies,
+      builtin: denied.every((r) => r.policyId.startsWith("builtin:")),
+      stopped: v.step === null ? "run" : gate ? "gates" : "steps",
+      steps: [],
+      messages,
+      decisions: [],
+    };
+    if (v.step !== null) block.steps.push(v.step);
+    block.decisions.push(v);
+    blocks.set(key, block);
+  }
+  return [...blocks.values()];
 }
 
 // ── One Policy's decisions, on its page ──────────────────────────────────────

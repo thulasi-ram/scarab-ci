@@ -63,6 +63,7 @@ import {
   Upload,
   FileX,
   Users,
+  Star,
 } from "lucide";
 
 // IconNode = Array<[tagName, attributes]>.
@@ -111,6 +112,8 @@ const ICONS: Record<string, IconNode> = {
   // and the cold tier's time bound.
   pin: Pin as IconNode,
   "pin-off": PinOff as IconNode,
+  // A repository pinned to the dashboard.
+  star: Star as IconNode,
   clock: Clock as IconNode,
   // Libraries: yanks, check lists and the invoke chain.
   ban: Ban as IconNode,

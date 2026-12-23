@@ -96,6 +96,8 @@ test("run-detail walkthrough: DAG, versions, activity, gate, tries, artifacts", 
   await expect(page.getByText(/build reran by a\.kim — new version/)).toBeVisible();
   // The trigger reads as a sentence.
   await expect(page.getByText(/^Triggered by PR #131/)).toBeVisible();
+  // The author, which the server records beside the trigger.
+  await expect(page.locator(".rh-fact", { hasText: "Author" })).toContainText("a.kim");
   await page.getByRole("tab", { name: /^Pipeline/ }).click();
 
   // ── (d) the gate step surfaces its pending-approval affordance ───────────
@@ -217,28 +219,36 @@ test("on a phone the run header stacks and keeps the pipeline", async ({ page })
 // A Run a Policy refused a Step of (src/mock/policies.ts).
 const POLICY_RUN_ID = "0190f8a2000071fb8c00b01c7e0a5e11";
 
-test("the Run page lists the Run's policy decisions with the input each rule saw", async ({ page }) => {
+test("a Run a Policy blocked says so, and the ⋯ menu lists every decision", async ({ page }) => {
   await page.goto(`/acme/orders-api/runs/${POLICY_RUN_ID}`);
-  const decisions = page.getByRole("list", { name: "Policy decisions" });
-  // The Policies line in the notices card opens by itself when a decision
-  // denied.
-  await expect(page.locator(".rh-notices .rh-pol-row")).toContainText("3 decisions · 1 denied");
-  await expect(decisions).toBeVisible();
-  await expect(decisions.getByRole("listitem").filter({ hasText: "run.create" })).toContainText(
-    "would deny (audit)",
+  const block = page.locator(".rh-notices .rh-pol");
+  await expect(block).toHaveCount(1);
+  await expect(block.locator(".rh-pol-row")).toHaveText(/Blocked by a Policy\s*no-latest-images/);
+  await expect(block.locator(".rh-pol-why")).toHaveText(
+    "Step deploy was not started: Pin the image by tag or digest, not :latest.",
   );
-  const launch = decisions.locator(":scope > li").filter({ hasText: "deploy · try 1" });
-  await expect(launch).toContainText("denied");
-  await expect(launch).toContainText("no-latest-images");
-  await expect(launch).toContainText("Pin the image by tag or digest, not :latest.");
+  const launch = block.getByRole("listitem").filter({ hasText: "deploy · try 1" }).first();
+  await expect(launch).toBeHidden();
+  await block.getByText("See what the Policy checked").click();
   await launch.getByText("Input the rules saw").click();
   await expect(launch).toContainText("ghcr.io/acme/deployer:latest");
+
+  await page.getByRole("button", { name: "More run actions" }).click();
+  await page.getByRole("menuitem", { name: /^Policy decisions \(3\)/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Policy decisions" });
+  await expect(dialog).toContainText("3 decisions · 1 denied");
+  const decisions = dialog.getByRole("list", { name: "Policy decisions" });
+  await expect(decisions.locator(":scope > li").filter({ hasText: "run.create" })).toContainText("would deny (audit)");
+  await expect(decisions.locator(":scope > li").filter({ hasText: "deploy · try 1" })).toContainText("denied");
 });
 
-test("a Run no Policy applied to shows no Policies line", async ({ page }) => {
+test("a Run no Policy applied to says nothing of Policies", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${RICH_RUN_ID}`);
   await expect(page.getByText("Wire shared postgres into the integration suite")).toBeVisible();
-  await expect(page.getByRole("list", { name: "Policy decisions" })).toHaveCount(0);
+  await expect(page.locator(".rh-pol")).toHaveCount(0);
+  await page.getByRole("button", { name: "More run actions" }).click();
+  await expect(page.getByRole("menuitem", { name: /Copy run ID/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /Policy decisions/ })).toHaveCount(0);
 });
 
 // The MATRIX run in src/mock/rich-runs.ts: a plan over cluster × phase where two cells
@@ -384,19 +394,18 @@ test("a large service log offers Load full log and Download", async ({ page }) =
   await expect(last.locator(".lgln")).toHaveText("30005");
 });
 
-test("the run ID copies from its fact in the header, and the ⋯ menu keeps snapshots", async ({ page, context }) => {
+test("the ⋯ menu copies the run ID and keeps snapshots", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto(`/acme/scarab/runs/${MATRIX_RUN_ID}`);
-  await page.getByRole("button", { name: `Copy run ID ${MATRIX_RUN_ID}` }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Run ID copied" })).toHaveCount(1);
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(MATRIX_RUN_ID);
-
   const more = page.getByRole("button", { name: "More run actions" });
   await more.focus();
   await page.keyboard.press("Enter");
   const menu = page.getByRole("menu", { name: "More run actions" });
   await expect(menu.getByRole("menuitem", { name: /Keep workspace snapshots/ })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /Copy run ID/ })).toHaveCount(0);
+  await menu.getByRole("menuitem", { name: `Copy run ID ${MATRIX_RUN_ID}` }).click();
+  await expect(menu.getByRole("menuitem", { name: /Run ID copied/ })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Run ID copied" })).toHaveCount(1);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(MATRIX_RUN_ID);
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
 });
@@ -414,12 +423,14 @@ test("a run's inputs: the Inputs tab and a new run filled in with them", async (
   await page.getByRole("button", { name: "More run actions" }).click();
   await page.getByRole("menu", { name: "More run actions" }).getByRole("menuitem", { name: /New run with these inputs/ }).click();
   const dialog = page.getByRole("dialog", { name: "Run release" });
-  await expect(dialog).toContainText("at the latest commit on main");
+  // The repository's own pull request: the form is read at its head branch.
+  await expect(dialog).toContainText("at the latest commit on feat/shared-postgres");
+  await expect(dialog).not.toContainText("This run starts at a commit");
   await expect(dialog.getByLabel("version")).toHaveValue("0.8.1");
   await expect(dialog.getByLabel("parallelism")).toHaveValue("8");
   // The run's `channel: edge` is no longer an option: it starts empty, and
   // the dialog says so.
-  await expect(dialog.locator(".rpd-notice")).toContainText("channel");
+  await expect(dialog.locator(".rpd-notice").last()).toContainText("channel");
   await expect(dialog.getByRole("radio", { name: "beta" })).toHaveAttribute("aria-checked", "false");
   await dialog.getByRole("radio", { name: "beta" }).click();
 
@@ -465,8 +476,8 @@ test("Results says which try later steps read, and old Outputs links open it", a
   await expect(page.locator(".res-head")).toContainText("later steps read these");
 });
 
-// The RETRIES run's branch, fix/flaky-checkout, was deleted when its pull
-// request merged (the `/refs` route in src/mock/router.ts lists no such branch). A new run reads the
+// The RETRIES run's branch, fix/flaky-checkout, was deleted after its
+// push (the `/refs` route in src/mock/router.ts lists no such branch). A new run reads the
 // pipeline at the default branch and says why, instead of the forge's 422.
 test("a new run from a Run whose branch was deleted reads the default branch", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${RETRIES_RUN_ID_FOR_NEW_RUN}`);
@@ -509,7 +520,7 @@ test("run tabs: the Activity filter hides cleared Pod conditions, Artifacts show
   await expect(page.locator(".tl-active")).toHaveCount(2);
   await expect(page.locator(".tl-cleared")).toHaveCount(0);
   await expect(page.getByText("6 cleared Pod condition events hidden")).toBeVisible();
-  await expect(page.getByText(/^Triggered by PR #162/)).toBeVisible();
+  await expect(page.getByText(/^Triggered by push · fix\/flaky-checkout/)).toBeVisible();
   // Show switches to the Infrastructure filter, where they appear.
   await page.locator(".rt-hidden").getByRole("button", { name: "Show" }).click();
   await expect(filter.getByRole("button", { name: /^Infrastructure 8/ })).toHaveAttribute("aria-pressed", "true");
@@ -715,4 +726,44 @@ test("Cancel run from the keyboard: the confirm opens on Keep running", async ({
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText("cancelled", { exact: true })).toBeVisible();
   await expect(page.locator(".rh-actions").getByRole("button", { name: /New run/ })).toBeVisible();
+});
+
+// The debug Pod's order: the passkey question alone, then the terminal. The
+// browser's passkey prompt and the WebSocket are stood in for; the mock asks
+// for the confirmation (src/mock/identity.ts).
+test("Debug pod asks for the passkey first and shows the terminal only after it", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.credentials.get = async () =>
+      ({ toJSON: () => ({ id: "x" }) }) as unknown as Credential;
+    window.WebSocket = class {
+      static OPEN = 1;
+      readyState = 1;
+      onopen?: () => void;
+      constructor() {
+        setTimeout(() => this.onopen?.(), 50);
+      }
+      close() {}
+    } as unknown as typeof WebSocket;
+  });
+  await page.goto(`/acme/orders-api/runs/${POLICY_RUN_ID}`);
+  const button = page.getByRole("button", { name: /Debug pod|Opening debug pod/ });
+  const question = page.getByRole("dialog", { name: /Confirm|confirm/ });
+  const terminal = page.locator(".shell-overlay");
+
+  // Cancel opens nothing and reports no error.
+  await button.click();
+  await expect(question).toBeVisible();
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  await expect(terminal).toHaveCount(0);
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(button).not.toHaveAttribute("aria-busy");
+  await expect(terminal).toHaveCount(0);
+  await expect(page.locator(".rd-toast")).toHaveCount(0);
+
+  await button.click();
+  await expect(terminal).toHaveCount(0);
+  await question.getByRole("button", { name: "Confirm with passkey" }).click();
+  await expect(terminal).toContainText("debug pod · deploy");
+  await expect(question).toHaveCount(0);
 });

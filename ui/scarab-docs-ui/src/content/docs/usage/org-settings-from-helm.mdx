@@ -1,0 +1,295 @@
+---
+title: Org settings from the Helm chart
+description: Write an org's Environments and Policies in the Helm values. The chart owns the ones you write there, and they are read-only in the UI.
+---
+
+You can write an org's [Environments](/scarab-ci/usage/environments/) and
+[Policies](/scarab-ci/usage/policies/) in the Helm values. The server applies them when it starts. A
+new install then has its deploy rules before its first Run, and a change to a rule goes through the
+same review as the rest of your deployment.
+
+```yaml
+scarab:
+  orgSettings:
+    - org: acme
+      environments:
+        - name: production
+          eligibility: { projects: [web-api] }
+          approvers:
+            - { kind: person, name: "github:amy" }
+            - { kind: group, name: release-managers }
+            - { kind: forge_group, name: acme/platform }
+          protection:
+            allowed_refs: [refs/heads/main]
+            approval_gate: { required_approvals: 1 }
+      policies:
+        - name: no-latest-images
+          checkpoint: step.admit
+          mode: enforce
+          rules:
+            - when: step.image.endsWith(':latest')
+              effect: deny
+              message: Pin the image to a version.
+```
+
+The chart owns the Environments and Policies you write here. The UI owns every other one, in the same
+org too. An org's admins cannot opt out.
+
+Whoever can change the values can take the approvers off `production`, and nobody is asked for a
+passkey. Protect the repository that holds the values as you protect the Environment.
+
+## What you can write
+
+Each entry of `orgSettings` has an `org`, and any of these:
+
+| Key | What |
+|---|---|
+| `environments` | the org's Environments, in the form below |
+| `policies` | the org's Policies, each with the keys of the [YAML editor](/scarab-ci/usage/policies/#edit-as-yaml) |
+| `project_policies` | Policies of one Project: `- project: web-api` with its own `policies` |
+
+An Environment has these keys. A part you leave out has the value a new Environment has, and the page
+shows it.
+
+| Key | Left out |
+|---|---|
+| `name` | required |
+| `approvers` | required; `[]` is no approvers |
+| `protection.allowed_refs` | required; `[]` is any ref |
+| `protection.wait_timer_s`, `protection.require_reason` | no wait, no reason |
+| `protection.approval_gate`: `missing_gate_mode` (`add` or `refuse`), `added_gate_expiry_s`, `required_approvals`, `max_approval_age_s`, `replace_waiting_runs` (`allow` or `refuse`) | the [defaults of the gate](/scarab-ci/usage/environments/#the-approval-gate) |
+| `eligibility`: `all_projects: true`, or a list of `projects` | no Project may use it |
+| `display_name`, `description` | none |
+| `privileges`: a list with `project`, `permit_k8s_overlay` and `privileged_images` | no grants |
+| `take_over` | `false`, see [below](#take-over-an-item-from-the-ui) |
+
+Without `approvers` or `allowed_refs` the server does not start, so a line deleted by mistake cannot
+open `production`. An unknown key stops the start too.
+
+Secrets, cloud identities and each Project's overlay stay in the UI, also for an Environment the chart
+owns. An overlay can only tighten the rules, and so can another Policy next to the chart's.
+
+## When it is applied
+
+The server reads the settings once, at its start. It checks every item first and then writes them all,
+or none. If one item cannot be written, the start stops and the log says why for each. One wrong entry
+stops the start for every org of the install.
+
+A second replica, or a restart with the same values, changes nothing.
+
+An org or a Project that does not exist yet does not stop the start. Its settings are stored, and do
+nothing until a repository of it is enabled. They are then in force before its first Run. The log names these orgs and Projects at each start, so look there for a misspelt
+name. `Acme` and `acme` are two orgs.
+
+## The check before an upgrade
+
+A server that refuses its settings does not start, and by default the chart stops the old servers before it
+starts the new ones. So `helm upgrade` first runs a Job of the new image, which compares the new values with
+the database while the old servers still run. It writes nothing. For a release named `scarab` the Job is
+`scarab-config-check`.
+
+When the check fails, the upgrade stops and nothing has changed. Helm names the Job, and its log has one line
+for each thing in the way:
+
+```sh
+kubectl -n scarab logs job/scarab-config-check
+```
+
+```
+REFUSED: acme: Environment `production` exists in the UI. Add take_over: true to hand it to the chart, or take it out of the values.
+```
+
+Correct the values and run the upgrade again. An org's admin can cause such a line, by creating an
+Environment or a Policy with a name that your new values add, or as many Policies as an org may have. The
+line names the org and the item. Nothing an admin does refuses a restart with values that were applied
+before.
+
+The usual causes:
+
+| The line says | Do this |
+|---|---|
+| the item exists in the UI | add [`take_over: true`](#take-over-an-item-from-the-ui), or take the entry out |
+| it has settings its entry does not mention | write them into the entry, or reset them in the UI |
+| it was changed since the chart last wrote it | after a rollback, an admin edited it on the older server. Write the change into the values, or add `take_over: true` to drop it |
+| a key is unknown, or a value is not allowed | correct the entry; the line says where it is |
+| nothing was compared: the database refuses the login | correct the URL the check gets, see below |
+| nothing was compared: the database cannot be reached | if the server that runs now reaches it, admit the check's Pod in your NetworkPolicy |
+| a newer Scarab has used this database | upgrade to that version or a later one |
+| nothing was compared: the database is of a Scarab too old | upgrade without `scarab.orgSettings` first, and add it in the next upgrade |
+
+`configCheck.enabled: false` upgrades without the check. The new server then refuses its start for the same
+things, with the old one stopped.
+
+The check also compares `scarab.connections`. It runs only when `scarab.orgSettings` has an entry, so not in
+the upgrade that takes out the last one.
+
+### What the check's Pod needs
+
+- **The network.** The Pod has the label `app.kubernetes.io/name: scarab-config-check`, not the server's. A
+  NetworkPolicy that limits who may reach Postgres has to admit it.
+- **The database URL.** It comes from `secrets.databaseUrl`, `secrets.existingSecret` or `scarab.extraEnv`.
+- **Volumes.** The Pod mounts `extraVolumes`, for example the certificate of the database's CA, but not a
+  `persistentVolumeClaim` or a `csi` volume, which could keep it from starting. If the certificate comes from
+  a `csi` volume, mount a copy of it from a Secret or a ConfigMap too, or set `configCheck.enabled: false`. A
+  Secret that a CSI driver writes for you works as `secrets.existingSecret`.
+
+If the Job failed and has no log, its Pod did not start in the 4 minutes it has. Look at
+`kubectl -n scarab describe job/scarab-config-check` and at the namespace's events: the usual causes are an
+image that cannot be pulled and a Pod that no node has room for.
+
+After a failure the Job stays, and so do the ConfigMap and the Secret `scarab-config-check`, which holds the
+database URL. The next check replaces them. When there is no next check, because the values have no entries
+any more or you turned it off, delete them. `helm uninstall` does not:
+
+```sh
+kubectl -n scarab delete job,configmap,secret scarab-config-check
+```
+
+### What it does not see
+
+- An item somebody creates in the UI after the check and before the start.
+- The rest of the configuration. It does not read the credentials of `scarab.connections`, so one that is
+  missing from the Secret stops the new server. So does another wrong setting, such as in `scarab.placement`.
+- An upgrade with `--no-hooks`, or with `configCheck.enabled: false`.
+- `helm install` over an old database. No server is running then, and the start gives the same lines.
+- With Argo CD, a database it cannot reach. Argo CD does not say whether a sync is the first one, before
+  which there may be no database. The check then reads the values only, its log says `NOT COMPARED`, and it
+  passes. Argo CD runs the Job before each sync, but not in a selective sync.
+
+To run the comparison yourself, start the server's image with the same environment and the arguments
+`config check`. It exits with 0 or 1. With `--must-compare` it also fails when it could compare nothing, as in
+`helm upgrade`.
+
+## Without the chart
+
+An install without the chart can put the same content under the key `org_settings` in a file and name it
+in `SCARAB_ORG_SETTINGS_FILE`, or give the text in `SCARAB_ORG_SETTINGS`.
+
+| What the server finds | What it does |
+|---|---|
+| neither variable is set | it changes nothing. Items it owned from before stay read-only, and the log names them |
+| `org_settings: []` | it gives every item back to the UI |
+| an empty file, or one without the key `org_settings` | it does not start |
+
+With the chart, a `scarab.orgSettings` that is not set is the first row, and `orgSettings: []` is the second.
+So an upgrade in which the file with your entries was forgotten gives nothing back.
+
+## In the UI
+
+The Environment or Policy has the tag **managed by configuration**. Its page shows when the chart last
+changed it, and its fields cannot be edited, by org Owners either. The API answers `409` to a change.
+**Duplicate** still works on an Environment: the copy belongs to the UI.
+
+During an incident you cannot change a chart item in the UI. It takes a deploy.
+
+## Approvers who were not found
+
+On a new install nobody has signed in and no group exists, so the names in `approvers` cannot be found
+yet. A person who has signed in but is not a member of the org is not found either. The server stores each one as an approver that nobody can satisfy: a deploy that needs it waits.
+The Environment's page and the start log list them.
+
+| `kind` | `name` | Counts from when |
+|---|---|---|
+| `group` | a [group](/scarab-ci/usage/groups/) of the org | an admin creates a group with this name, or renames one to it |
+| `forge_group` | a forge team, such as `acme/platform` | an admin adds the team, on this page or as an approver elsewhere |
+| `person` | a login, such as `github:amy` | at once for a member of the org. For anyone else, an org admin chooses **Confirm this person** on the Environment's page |
+
+Each of these asks the admin for a passkey, except creating a group, which has no members yet.
+
+A login alone does not show who a person is: anyone can sign in to the server, and a login can be given up
+and taken by someone else. So a person counts at once only when the server first applies the entry and they
+are a member of the org at that time: they have a role in the org itself, or the forge lists them as a
+member. A role in one Project is not enough, because that Project's admin can give it to anyone. Someone who left the org and came back needs the confirmation too. Someone who is an
+approver of the Environment when the chart takes it over stays one.
+
+After that the entry stands for that person or group, whatever their name becomes, until you change the
+entry's text.
+
+When a person leaves the org, Scarab takes them off the approvers of a chart Environment as well. The
+page says so, and the next start does not put them back. If they return, an admin confirms them again.
+
+## Take over an item from the UI
+
+When `production` already exists in the UI, the start stops:
+
+```
+acme: Environment `production` exists in the UI. Add take_over: true to hand it to the chart, or take it out of the values.
+```
+
+With `take_over: true` the chart owns it from then on. It keeps its id, secrets, overlays and cloud
+identities. If the UI has set a part that your entry does not mention, such as a wait timer or a
+privilege grant, the take-over is refused and the message names the part. Write it in the entry, or
+reset it in the UI first.
+
+You can leave `take_over: true` in the values. It has no effect on an item the chart owns, except after a
+rollback to 0.27 or older.
+
+### Get the entries from the server
+
+`scarab config export` prints an org's Environments and Policies in this form, each with `take_over: true`:
+
+```sh
+scarab config export acme --chart > acme-values.yaml
+```
+
+The server has to be 0.28 already. So upgrade from an older version first, without entries, then export, and
+add the entries in the next upgrade.
+
+Put the entry under `scarab.orgSettings`, remove the items that should stay in the UI, and upgrade. The
+entries say what the server has, so the take-over changes no setting. Descriptions are printed; ids,
+overlays, secrets and cloud identities are not. If a part cannot be read, the command prints nothing and
+exits with 1. See [Exporting an org's settings](/scarab-ci/usage/config-export/).
+
+## Give an item back
+
+Take the entry out of the values. For the last one write `orgSettings: []`. Do not delete the key: without it
+the server changes nothing, the items stay read-only, and the log says so. The item stays in force with its settings and can be edited in the UI
+again. Scarab never deletes an Environment or a Policy this way; delete it in the UI.
+
+An approver who was not found stays in the Environment's list, and nobody can approve through that entry.
+Nothing finds them any more: creating the group or signing in no longer helps. The start log names them.
+Replace each on the Environment's page.
+
+An Environment cannot be renamed. A new name in the values makes a new Environment, without the old one's
+secrets, overlays and id, and gives the old one back to the UI.
+
+## The record
+
+The org's security log has an event for each item a start creates, changes, takes over or releases. It
+holds the old and new settings, the chart's version and the hash of the values, and names the **Helm
+chart** as the one who did it. Who changed the values is in your Git or Helm history.
+
+| Event | When |
+|---|---|
+| `chart_item.applied` | the chart created or changed the item |
+| `chart_item.taken_over` | the chart took it over from the UI |
+| `chart_item.released` | the entry left the values |
+| `chart_item.approver_confirmed` | an admin confirmed a person |
+
+## Roll back
+
+### Between versions with org settings
+
+`helm rollback` runs no check. A revision whose values do not have the key `scarab.orgSettings` changes
+nothing: the items keep the newer settings and stay read-only. A revision with other entries applies those,
+and gives the items it does not list back to the UI, as a revision with `orgSettings: []` does with all of
+them. The next upgrade that lists such an item again is then refused without `take_over: true`. Keep that line
+in the values; it has no effect on an item the chart owns.
+
+### To 0.27
+
+Servers of 0.27 and older do not know which items the chart owns, and let an admin edit them. In an
+upgrade from 0.27 with `RollingUpdate`, the old replicas do so until they stop. The settings themselves
+stay in force, and an approver who was not found still holds the gate.
+
+To roll back to 0.27, scale the servers to zero, back up the database and run
+`rollback/0163_revert.sql`, then `rollback/0162_revert.sql`. With only one of them, 0.27 does not start. The
+first deletes the [readable addresses](/scarab-ci/usage/connected-apps/#a-readable-address) of plugin
+endpoints.
+
+After that:
+
+- An approver who was not found stays in the list and has to be replaced by hand, as when
+  [an item is given back](#give-an-item-back).
+- On the next upgrade each item in the values needs `take_over: true`. The check before the upgrade fails on
+  every item without it.

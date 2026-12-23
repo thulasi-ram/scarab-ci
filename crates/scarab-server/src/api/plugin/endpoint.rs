@@ -10,16 +10,15 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use scarab_identity::{PrincipalToken, PrincipalTokenKind};
+use scarab_identity::{PluginEndpointTarget, PrincipalToken, PrincipalTokenKind};
 use scarab_plugin::InstallationState;
 
 use crate::base::error::ApiError;
 use crate::plugin::endpoint::{
-    matched_endpoint_operations, parse_json_without_duplicate_keys,
-    protected_resource_metadata_url, HANDLE_HEARTBEAT_INTERVAL, MAX_ENDPOINT_REQUEST_BYTES,
-    MAX_ENDPOINT_RESPONSE_BYTES,
+    matched_endpoint_operations, parse_json_without_duplicate_keys, HANDLE_HEARTBEAT_INTERVAL,
+    MAX_ENDPOINT_REQUEST_BYTES, MAX_ENDPOINT_RESPONSE_BYTES,
 };
-use crate::plugin::endpoint_address::{canonical_endpoint_url, endpoint_registration};
+use crate::plugin::endpoint_address::{endpoint_registration, granted_endpoint, EndpointResource};
 use crate::plugin::state::PluginState;
 use crate::plugin::store::installation_of_org;
 
@@ -51,13 +50,13 @@ pub(super) fn refused(
 }
 
 /// The caller's `oauth` token, if the request presents a usable one for
-/// this endpoint.
+/// `resource`, and the endpoint it was granted for. `Err` says whether one
+/// was presented.
 async fn endpoint_token(
     st: &PluginState,
     headers: &HeaderMap,
-    org: &str,
-    audience: &str,
-) -> Result<PrincipalToken, bool> {
+    resource: &EndpointResource,
+) -> Result<(PrincipalToken, PluginEndpointTarget), bool> {
     let presented = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -80,11 +79,14 @@ async fn endpoint_token(
     let now = st.clock.now().await.0;
     let usable = token.is_live(now)
         && token.kind == PrincipalTokenKind::Oauth
-        && token.audience.as_deref() == Some(audience)
-        && token.scope.org() == org;
+        && token.audience.as_deref() == Some(&resource.url(&st.public_url))
+        && token.scope.org() == resource.org();
     if !usable {
         return Err(true);
     }
+    let target = granted_endpoint(st, &token.id, resource)
+        .await
+        .ok_or(true)?;
     // A token's first use is stored at once: the token endpoint refuses a
     // refresh retry, and revokes the grant, once the access token minted by
     // the rotation being retried has been used (oauth_server.rs). Later uses
@@ -94,7 +96,7 @@ async fn endpoint_token(
             tracing::warn!(token = %token.id, error = %e, "plugin endpoint: a token's first use was not stored");
         }
     }
-    Ok(token)
+    Ok((token, target))
 }
 
 /// Delete the handle when the request ends, however it ends (a dropped
@@ -148,7 +150,58 @@ impl Drop for HandleCleanup {
 )]
 pub(crate) async fn plugin_endpoint(
     State(st): State<PluginState>,
-    Path((org, id, endpoint_path)): Path<(String, String, String)>,
+    Path((org, installation_id, endpoint_path)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let target = PluginEndpointTarget {
+        installation_id,
+        endpoint_path,
+    };
+    let resource = EndpointResource::Installation { org, target };
+    serve_endpoint(st, resource, headers, body).await
+}
+
+/// The same at a readable address: forward one outside request to the
+/// endpoint that `label` of `org` points at now. Without a usable token the
+/// answer is the same whether or not the org, the address or a plugin is
+/// there.
+#[utoipa::path(
+    post,
+    path = "/v1/plugins/{org}/{label}",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("label" = String, Path, description = "a label an org admin pointed at a plugin's endpoint")
+    ),
+    summary = "Call a plugin's endpoint at its readable address, with an OAuth token granted for it",
+    responses(
+        (status = 200, description = "the plugin's answer, passed on as data"),
+        (status = 400, description = "a body that is not JSON, repeats a key, or matches no operation or more than one"),
+        (status = 401, description = "no OAuth token for this address, or one that is not usable here, also when the address points nowhere; `WWW-Authenticate` names the protected resource metadata"),
+        (status = 404, description = "an org or label that no address can have, the OAuth authorization server is off, or, with a usable token, the plugin no longer has the endpoint"),
+        (status = 413, description = "the body is too large"),
+        (status = 415, description = "not `application/json`, or a `Content-Encoding`"),
+        (status = 429, description = "the caller or the installation is at its request limit"),
+        (status = 502, description = "the plugin could not be reached, or answered with something the endpoint does not pass on"),
+        (status = 503, description = "the installation is killed, held by the plugin runtime, or its publisher is no longer trusted")
+    )
+)]
+pub(crate) async fn addressed_plugin_endpoint(
+    State(st): State<PluginState>,
+    Path((org, label)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    match EndpointResource::address(&org, &label) {
+        Some(resource) => serve_endpoint(st, resource, headers, body).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Steps 0 to 8 of the module notes, for the endpoint `resource` leads to.
+async fn serve_endpoint(
+    st: PluginState,
+    resource: EndpointResource,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -176,22 +229,23 @@ pub(crate) async fn plugin_endpoint(
             "the endpoint takes `application/json` with no `Content-Encoding`",
         );
     }
-    // 2. The caller's token, for this endpoint and nothing else; its
-    //    audience comes from the path alone.
-    let audience = canonical_endpoint_url(&st.public_url, &org, &id, &endpoint_path);
-    let metadata_url = protected_resource_metadata_url(&st.public_url, &org, &id, &endpoint_path);
-    let token = match endpoint_token(&st, &headers, &org, &audience).await {
-        Ok(t) => t,
-        Err(invalid) => return unauthorized(&metadata_url, invalid),
+    // 2. The caller's token, for this URL and nothing else; its audience
+    //    comes from the path alone, and what a readable address points at is
+    //    read only for a token that names it.
+    let (token, target) = match endpoint_token(&st, &headers, &resource).await {
+        Ok(granted) => granted,
+        Err(invalid) => return unauthorized(&resource.metadata_url(&st.public_url), invalid),
     };
+    let endpoint_path = target.endpoint_path;
     // 3. The installation, read now.
     let Some(plugins) = st.plugins.as_deref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let installation = match installation_of_org(plugins, &org, &id).await {
-        Ok(i) => i,
-        Err(e) => return e.into_response(),
-    };
+    let installation =
+        match installation_of_org(plugins, resource.org(), &target.installation_id).await {
+            Ok(i) => i,
+            Err(e) => return e.into_response(),
+        };
     let Some(registration) = endpoint_registration(&installation, &endpoint_path) else {
         return StatusCode::NOT_FOUND.into_response();
     };

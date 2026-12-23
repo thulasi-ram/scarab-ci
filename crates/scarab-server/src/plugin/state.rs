@@ -46,6 +46,8 @@ pub(crate) struct PluginState {
     pub(crate) frames: Arc<Frames>,
     pub(crate) oauth: Option<Arc<dyn OAuthStore>>,
     pub(crate) oauth_refresh_key: Option<Arc<Vec<u8>>>,
+    pub(crate) plugin_endpoint_addresses:
+        Option<Arc<dyn scarab_identity::PluginEndpointAddressStore>>,
     /// Where a manifest or a client document is read from.
     pub(crate) connections: Option<Arc<dyn ForgeConnectionStore>>,
     pub(crate) forge: Option<Arc<dyn ForgePort>>,

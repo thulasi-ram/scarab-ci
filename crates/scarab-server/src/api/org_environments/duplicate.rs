@@ -341,6 +341,11 @@ async fn duplicate_org_environment_holding(
         )));
     };
     *claim = Some(held);
+    // Under the claim, which the chart's apply takes too: no secret is
+    // copied to an Environment of the chart's.
+    super::chart(&st)
+        .refuse_environment(&org, &new_name)
+        .await?;
     if store.org_environment(&org, &new_name).await?.is_some() {
         return Err(ApiError::from(OrgEnvironmentError::already_exists(
             &org, &new_name,

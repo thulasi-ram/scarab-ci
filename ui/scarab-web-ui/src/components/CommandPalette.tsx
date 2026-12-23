@@ -5,6 +5,7 @@
 import { createResource, createSignal, createMemo, createEffect, For, Show, onCleanup, onMount } from "solid-js";
 import { useLocation, useNavigate } from "@solidjs/router";
 import { listProjects, type Project } from "../api/client";
+import { stepUpPrompt } from "../api/step-up";
 import { paletteOpen as open, setPaletteOpen as setOpen } from "../palette";
 import { me } from "../session";
 import { paletteEntries, settingsMenu } from "../settings-nav";
@@ -85,7 +86,8 @@ export default function CommandPalette() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((v) => !v);
+        // It would open behind a step-up question and take its keys.
+        if (!stepUpPrompt()) setOpen((v) => !v);
         return;
       }
       if (!open()) return;

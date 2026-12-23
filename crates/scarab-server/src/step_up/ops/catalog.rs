@@ -662,8 +662,12 @@ pub static MEMBER_GROUP_CREATE: Op = op(
 pub static MEMBER_GROUP_RENAME: Op = op(
     "member_group.rename",
     "Rename a member group",
-    Class::NotGoverned("a group's name is shown and never compared"),
-    "ADR-0098: an Environment names a group by id",
+    Class::Conditional {
+        mode: W,
+        rule: "the Helm chart names an approver group of the new name that was not found",
+    },
+    "ADR-0101 §4: that name makes the group's people approvers; otherwise ADR-0098, an \
+     Environment names a group by id",
     ADMIN,
     OrgOf::Path("org"),
     &[],
@@ -711,8 +715,12 @@ pub static MEMBER_GROUP_MEMBER_REMOVE: Op = op(
 pub static FORGE_GROUP_ADD: Op = op(
     "forge_group.add",
     "Let approvers name a forge team",
-    Class::NotGoverned("no Environment names the team yet"),
-    "ADR-0098: naming it on an Environment is judged there",
+    Class::Conditional {
+        mode: W,
+        rule: "the Helm chart names the team as an approver and it was not found",
+    },
+    "ADR-0101 §4: that makes the team's people approvers; otherwise ADR-0098, naming it on an \
+     Environment is judged there",
     ADMIN,
     OrgOf::Path("org"),
     &[],
@@ -797,6 +805,22 @@ pub static ENVIRONMENT_DELETE: Op = op(
     OrgOf::Path("org"),
     &[],
     &["path:org", "path:env"],
+);
+
+pub static ENVIRONMENT_APPROVER_CONFIRM: Op = op(
+    "environment.approver.confirm",
+    "Confirm a person the Helm chart names as an approver",
+    // Conditional only so the handler can name the person in the
+    // confirmation: the request has their id.
+    Class::Conditional {
+        mode: W,
+        rule: "always, once the request is checked",
+    },
+    "ADR-0101 §4: the person may approve for the Environment",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:env", "body:/name"],
 );
 
 pub static ENVIRONMENT_DUPLICATE: Op = op(
@@ -1211,6 +1235,37 @@ pub static PLUGIN_INSTALL: Op = op(
     OrgOf::Path("org"),
     &[],
     &["path:org", "body:/name"],
+);
+
+// Always asked, and Conditional only so the handler asks once it has checked
+// the request and can name what the address pointed at before, as
+// `library.install` does.
+pub static PLUGIN_ADDRESS_SET: Op = op(
+    "plugin.address.set",
+    "Point an address at a plugin",
+    Class::Conditional {
+        mode: A,
+        rule: "always, once the request is checked",
+    },
+    "ADR-0102 §1: apps people connected keep the address and get the plugin it points at",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:label"],
+);
+
+pub static PLUGIN_ADDRESS_STOP: Op = op(
+    "plugin.address.stop",
+    "Stop using a plugin's address",
+    Class::Conditional {
+        mode: A,
+        rule: "always, once the request is checked",
+    },
+    "ADR-0102 §1: ends the connection of everybody who uses the address",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:label"],
 );
 
 pub static PLUGIN_CONNECTION_PUT: Op = op(
@@ -1747,7 +1802,7 @@ pub static LIBRARY_IDENTITY_CLEAR: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 135] = [
+pub static ALL: [&Op; 138] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1812,6 +1867,7 @@ pub static ALL: [&Op; 135] = [
     &DIAGNOSIS_REPAIR,
     &DIAGNOSIS_MOVE_CHECK,
     &ENVIRONMENT_DELETE,
+    &ENVIRONMENT_APPROVER_CONFIRM,
     &ENVIRONMENT_DUPLICATE,
     &OVERLAY_DELETE,
     &PLUGIN_ENABLE,
@@ -1845,6 +1901,8 @@ pub static ALL: [&Op; 135] = [
     &PLUGIN_FETCH,
     &PLUGIN_UPGRADE_FETCH,
     &PLUGIN_INSTALL,
+    &PLUGIN_ADDRESS_SET,
+    &PLUGIN_ADDRESS_STOP,
     &PLUGIN_CONNECTION_PUT,
     &IDENTITY_MERGE_CONFIRM,
     &PASSKEY_REMOVE,

@@ -6,10 +6,10 @@
 //! connection (git-bug ea2fa30), which puts the new connection's hook on the
 //! repository before the binding moves.
 
-use scarab_forge::{ForgePort, HookRegistration, RepoRef};
+use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgePort, HookRegistration, RepoRef};
 use scarab_secrets::SecretProvider;
 
-use super::webhook_secrets::ensure_webhook_secret;
+use super::webhook_secrets::{delete_webhook_secret, ensure_webhook_secret, webhook_secret};
 
 /// The shared endpoint hooks posted to before each connection had its own.
 pub(crate) fn shared_webhook_url(public_url: &str) -> String {
@@ -54,24 +54,31 @@ pub(crate) fn is_loopback_callback(url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Put a hook posting to `connection_id`'s own endpoint, signed with its
-/// secret (made now when it has none), on `repo` through `forge` (the
-/// connection's adapter), and remove the repository's hooks posting to a
+/// Put a hook posting to `conn`'s own endpoint, signed with its secret (made
+/// now when it has none), on `repo` through `forge` (the connection's
+/// adapter), and remove the repository's hooks posting to a
 /// URL in `replaces`. The hook is made before any is removed, so a failure
 /// leaves one that delivers. The answer is the reason it failed, for a
 /// person.
+///
+/// A server that starts can move `conn` to another host meanwhile. It
+/// deletes the secret before it commits the new URL, so the secret made here
+/// can be a new one that the old host was just given. The URL is read again
+/// for that, after the hook is made and once the move is committed, and such
+/// a secret is deleted: the new host's hooks are never signed with it.
 pub(crate) async fn put_hook(
+    connections: &dyn ForgeConnectionStore,
     secrets: &dyn SecretProvider,
     forge: &dyn ForgePort,
     public_url: &str,
-    connection_id: &str,
+    conn: &ForgeConnection,
     repo: &RepoRef,
     replaces: Vec<String>,
 ) -> Result<(), String> {
-    let secret = ensure_webhook_secret(secrets, connection_id)
+    let secret = ensure_webhook_secret(secrets, &conn.id)
         .await
         .map_err(|e| format!("the connection's webhook secret could not be read or stored: {e}"))?;
-    let callback = connection_webhook_url(public_url, connection_id);
+    let callback = connection_webhook_url(public_url, &conn.id);
     if is_loopback_callback(&callback) {
         tracing::warn!(
             callback = %callback,
@@ -81,15 +88,33 @@ pub(crate) async fn put_hook(
              the forge reaches Scarab on."
         );
     }
-    forge
+    let registered = forge
         .register_webhook(
             repo,
             &HookRegistration {
                 callback_url: callback,
-                secret: Some(secret),
+                secret: Some(secret.clone()),
                 replaces,
             },
         )
+        .await;
+    // Also after an error: the host may have taken the request.
+    let url = connections
+        .settled_base_url(&conn.id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| format!("whether the connection still has its host is not known: {e}"))?;
+    if url.is_some_and(|url| url != conn.base_url) {
+        let stored = webhook_secret(secrets, &conn.id).await;
+        if stored.map_err(|e| e.to_string())?.as_ref() == Some(&secret) {
+            delete_webhook_secret(secrets, &conn.id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        return Err(
+            "the connection moved to another host while its webhook was registered; register \
+             it again"
+                .into(),
+        );
+    }
+    registered.map_err(|e| e.to_string())
 }

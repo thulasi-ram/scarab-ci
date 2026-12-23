@@ -101,6 +101,8 @@ pub struct PluginManifestDto {
     /// many callers, and runs only from a publisher the operator lists.
     /// Absent otherwise.
     pub trust_tier: Option<String>,
+    /// The path of each endpoint it registers; empty when it registers none.
+    pub endpoints: Vec<String>,
     /// Each request its endpoints take, one line each: `<path>/<operation>:
     /// <method> <JSON checks>; may <operations>; writes <n>`. Empty when it
     /// registers no endpoint.
@@ -244,6 +246,7 @@ impl From<&PluginManifest> for PluginManifestDto {
                 })
                 .collect(),
             trust_tier: m.trust_tier().map(|t| t.as_str().to_string()),
+            endpoints: m.endpoints().map(|e| e.path.clone()).collect(),
             endpoint_operations: m
                 .endpoint_operations()
                 .into_iter()
@@ -847,6 +850,10 @@ pub struct FetchedPluginUpgradeDto {
     /// `deleted_connections`, at most 100: their plugin can
     /// no longer call it. The upgrade does not refuse them.
     pub open_waits_on_deleted_connections: Vec<super::waits::PluginOpenWaitDto>,
+    /// The readable addresses in use whose endpoint the new manifest does not
+    /// register: each would answer nobody until an admin points it at another
+    /// endpoint. The upgrade does not refuse them.
+    pub addresses_without_endpoint: Vec<String>,
     /// Why `…/upgrade` asks for a step-up, each as a sentence: what the new
     /// manifest asks for that the installed one did not, and a new image
     /// (any digest other than the installed one is new code); else a source

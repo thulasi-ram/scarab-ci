@@ -12,7 +12,10 @@ mod leak_checks;
 /// `MemberGroupStore` (ADR-0098): the groups an org's admins manage.
 mod member_groups;
 /// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
-mod oauth;
+pub(crate) mod oauth;
+/// `PluginEndpointAddressStore` (ADR-0102): the readable addresses of Plugin
+/// endpoints.
+mod plugin_endpoint_addresses;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
 /// `StepUpStore` and the append-only `OrgSecurityEventLog`.
 pub(crate) mod step_up;
@@ -651,6 +654,10 @@ async fn merge_principal(
     // is rewritten wherever admission reads approvers — the org Environment
     // baselines and the Project overlays (ADR-0071 §1, §3) — order kept, the
     // survivor not listed twice.
+    // First the record of who the Helm chart's approvers are.
+    crate::chart_items::merge_recorded_approvers(tx, from, into)
+        .await
+        .map_err(identity_err)?;
     for table in ["org_environments", "environment_project_overlays"] {
         sqlx::query(&format!(
             "UPDATE {table} SET approvers = (

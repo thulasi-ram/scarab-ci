@@ -128,3 +128,20 @@ describe("a forge team among the approvers", () => {
     expect(rosterHeading(resolveEntries([PLATFORM], known))).toBe("Nobody can approve now");
   });
 });
+
+describe("an approver the Helm chart names who was not found", () => {
+  it("lets nobody approve, and is kept as it is stored", () => {
+    const ref = "~person:github:amy";
+    const known = knownApprovers(
+      ["alice", ref],
+      [
+        detail({ id: "p_alice", kind: "person", name: "alice", size: 1 }),
+        detail({ id: ref, kind: "person", name: "github:amy", size: 0, problem: "not found" }),
+      ],
+    );
+    const entries = resolveEntries(["alice", ref], known);
+    expect(entries.map((e) => e.ref)).toEqual(["alice", ref]);
+    expect(rosterHeading(entries)).toBe("1 person can approve now");
+    expect(cannotBeMet(null, entries)).toMatch(/through github:amy, so deploys wait/);
+  });
+});

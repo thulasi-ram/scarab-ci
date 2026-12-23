@@ -35,12 +35,18 @@ pub use forge_groups::{
 /// Named sets of people an Environment's approvers may list (ADR-0098).
 mod member_groups;
 pub use member_groups::{
-    group_name, names_a_group, GroupMember, GroupUse, MemberGroup, MemberGroupError, MemberGroupId,
-    MemberGroupKind, MemberGroupStore, MAX_GROUP_MEMBERS, MAX_GROUP_NAME_CHARS,
+    group_name, names_a_group, ApproverKind, GroupMember, GroupUse, MemberGroup, MemberGroupError,
+    MemberGroupId, MemberGroupKind, MemberGroupStore, NamedApproverEntry, MAX_APPROVER_NAME_CHARS,
+    MAX_GROUP_MEMBERS, MAX_GROUP_NAME_CHARS,
 };
 
 /// Step-up confirmation ports (ADR-0073): passkeys, challenges,
 /// confirmations, requests and the OrgSecurityEventLog.
+mod plugin_endpoint_address;
+pub use plugin_endpoint_address::{
+    PluginEndpointAddress, PluginEndpointAddressChange, PluginEndpointAddressError,
+    PluginEndpointAddressStore, PluginEndpointTarget,
+};
 mod oauth;
 pub use oauth::{
     LoopbackRedirectsSet, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,

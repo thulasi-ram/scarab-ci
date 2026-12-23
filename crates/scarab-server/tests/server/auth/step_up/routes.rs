@@ -124,7 +124,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "PUT",
         "/v1/orgs/{org}/groups/{id}",
         "member_group.rename",
-        "NG",
+        "COND-W",
     ),
     (
         "DELETE",
@@ -150,7 +150,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "POST",
         "/v1/orgs/{org}/forge-groups",
         "forge_group.add",
-        "NG",
+        "COND-W",
     ),
     (
         "POST",
@@ -477,6 +477,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "CJ-W",
     ),
     (
+        "POST",
+        "/v1/orgs/{org}/environments/{env}/approvers/confirm",
+        "environment.approver.confirm",
+        "COND-W",
+    ),
+    (
         "PUT",
         "/v1/orgs/{org}/environments/{env}/eligibility",
         "environment.eligibility.put",
@@ -546,6 +552,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     // plugins_allowed setting); an edit or delete of an enforced Policy
     // loosens (the handler decides from the stored mode).
     ("GET", "/v1/orgs/{org}/policies", "settings.read", "READ"),
+    (
+        "GET",
+        "/v1/orgs/{org}/project-policies",
+        "settings.read",
+        "READ",
+    ),
     ("POST", "/v1/orgs/{org}/policies", "policy.create", "COND-W"),
     (
         "GET",
@@ -1013,6 +1025,30 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "POST",
+        "/v1/plugins/{org}/{label}",
+        "plugin.endpoint",
+        "NG",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/plugin-addresses",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/plugin-addresses/{label}",
+        "plugin.address.set",
+        "COND-A",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/plugin-addresses/{label}/stop",
+        "plugin.address.stop",
+        "COND-A",
+    ),
+    (
+        "POST",
         "/v1/runs/{id}/plugin-frames",
         "plugin.frame.mint",
         "NG",
@@ -1038,6 +1074,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     (
         "GET",
         "/.well-known/oauth-protected-resource/v1/orgs/{org}/plugin-installations/{id}/endpoints/{*endpoint_path}",
+        "server.read",
+        "READ",
+    ),
+    (
+        "GET",
+        "/.well-known/oauth-protected-resource/v1/plugins/{org}/{label}",
         "server.read",
         "READ",
     ),

@@ -13,6 +13,8 @@ scarab-identity = { workspace = true }
 scarab-plugin = { workspace = true }
 # ADR-0075: Policies and PolicyDecisions (`PolicyStore`).
 scarab-policy = { workspace = true }
+# ADR-0101: what the Helm chart owns, and the comparison the start writes.
+scarab-org-settings = { workspace = true }
 # ADR-0076: `LibraryStore` hands the compiler `InstalledLibrary` values.
 scarab-pipeline = { workspace = true }
 # ADR-0090: cloud identities (`CloudIdentityStore`), keyed by a `SecretScope`.
@@ -21,6 +23,7 @@ scarab-secrets = { workspace = true }
 async-trait = { workspace = true }
 sqlx = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tracing = { workspace = true }
 # The wait between two tries of the migration lock.
 tokio = { workspace = true }

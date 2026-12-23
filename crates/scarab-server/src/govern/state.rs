@@ -8,6 +8,7 @@ use scarab_cloud_identity::CloudIdentityStore;
 use scarab_engine::{Clock, Db};
 use scarab_forge::{ForgeAdapters, ForgeConnectionStore, ForgePort};
 use scarab_identity::{IdentityStore, MemberGroupStore, OrgSecurityEventLog};
+use scarab_org_settings::ChartItemStore;
 use scarab_policy::library::LibraryStore;
 use scarab_policy::store::PolicyStore;
 use scarab_project::{EnvironmentGovernanceStore, OrgEnvironmentStore};
@@ -35,6 +36,7 @@ pub(crate) struct GovernState {
     pub(crate) org_environments: Option<Arc<dyn OrgEnvironmentStore>>,
     pub(crate) member_groups: Option<Arc<dyn MemberGroupStore>>,
     pub(crate) forge_teams: Option<Arc<ForgeTeams>>,
+    pub(crate) chart_items: Option<Arc<dyn ChartItemStore>>,
     pub(crate) security_events: Option<Arc<dyn OrgSecurityEventLog>>,
     pub(crate) secrets: Option<Arc<dyn SecretProvider>>,
     pub(crate) cloud_identities: Option<Arc<dyn CloudIdentityStore>>,

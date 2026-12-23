@@ -18,6 +18,88 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **To roll back to 0.27**, scale the servers to zero, back up the database and run
+  `rollback/0163_revert.sql`, then `rollback/0162_revert.sql`. Readable addresses of plugin endpoints are
+  deleted, and apps connected through one have to be connected again at the long address. Environments and
+  Policies that came from the Helm values keep their settings, and admins can then edit them in the UI. On
+  the next upgrade each needs `take_over: true` in the values. An approver from the values who was not found
+  yet stays in the Environment's list as an entry nobody can meet: replace it by hand.
+- **Upgrade first and add `scarab.orgSettings` after**, if you upgrade with `RollingUpdate` or want the entries
+  from `scarab config export --chart`. A 0.27 replica that still runs lets an admin edit an Environment or a
+  Policy that the chart owns, and a 0.27 server cannot give the export.
+
+### Features
+
+- **Set Environments and Policies in the Helm values**, under `scarab.orgSettings`. The server applies them
+  at its start, all or none, and they are read-only in the UI and the API. An item that already exists in
+  the UI stops the start until its entry says `take_over: true`. An approver who is not known yet, or is not
+  a member of the org, holds the gate until an admin creates the group or confirms the person; once the item
+  leaves the values, that no longer works and the entry has to be replaced by hand. `orgSettings: []` gives
+  every item back to the UI, and values without the key change nothing. Each change is in the org's security
+  log.
+  See [Org settings from the Helm chart](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/).
+- **`helm upgrade` stops before the old servers do** when the new server would refuse `scarab.orgSettings` or
+  `scarab.connections`. A hook Job of the new image compares them with the database and names each item that
+  is in the way. It runs when `scarab.orgSettings` has an entry; `configCheck.enabled: false` turns it off.
+  It also fails when it cannot reach the database, so a NetworkPolicy in front of Postgres has to admit its
+  Pod, which has the label `app.kubernetes.io/name: scarab-config-check`.
+  `scarab-server config check` runs the same comparison. See
+  [The check before an upgrade](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/#the-check-before-an-upgrade).
+- **`scarab config export <org> --chart` prints Environments and Policies as Helm values**, each with
+  `take_over: true`, to move them from the UI to the chart without a change. See
+  [For the Helm chart](https://thulasi-ram.github.io/scarab-ci/usage/config-export/#for-the-helm-chart).
+- **Give a plugin's endpoint a readable address** that stays when you replace the plugin, such as
+  `https://scarab.example.com/v1/plugins/acme/mcp`. An org admin sets it on the plugin's page, and can later
+  point it at another installation. Everybody connected through it then authorizes again: the new plugin gets
+  nothing that was granted to the old one. After the upgrade, wait until every server replica runs the new
+  version before you set the first address. See
+  [A readable address](https://thulasi-ram.github.io/scarab-ci/usage/connected-apps/#a-readable-address).
+
+### Enhancement
+
+- **The page where you connect an app starts with a warning**: only continue if you started this yourself.
+- **Pin repositories on the dashboard.** Pinned ones have a row of their own, and the recently visited ones
+  keep their place while you are on the page.
+- **The Run header shows its facts in one row**: the trigger, commit, author and start time. **Copy run ID**
+  is in the ⋯ menu.
+- **The Run page speaks of Policies only when one blocked something.** Every decision is under **Policy
+  decisions** in the ⋯ menu.
+- **`scarab config export` marks what the Helm chart owns** with `managed_by_chart: true`.
+
+### Bug Fixes
+
+- **A grant of a connected app belongs to one plugin installation.** Uninstalling a plugin now ends its
+  connections in the same transaction, also while the OAuth server is off.
+- **A quote or a line break in the path of a plugin endpoint no longer changes the 401 challenge.** The URL in
+  it is percent-encoded.
+- **The Run page shows the author of every Run**, not only of one that a person or the API started.
+- **A debug terminal asks for your passkey before it opens.** Before, the terminal covered the question and
+  seemed to wait forever.
+- **"New run with these inputs" starts at the branch or tag again**, not at a bare commit that got no secrets
+  or was refused by an Environment. This holds for a pull request that is not from a fork, a tag push and a
+  release.
+- **`scarab config export` includes the Policies of a repository that is no longer connected.** It named them
+  as left out, though they apply again when the repository is connected again. The server lists the Policies
+  of every Project at `GET /v1/orgs/{org}/project-policies`; from an older server the export is incomplete
+  and says so (git-bug 07e405d).
+- **`scarab.connections` is written whole or not at all.** A connection that clashed with one from the UI
+  stopped the start after the entries before it were written. The log now names every clash
+  (git-bug 1231d53).
+- **The Data Depot's Pod no longer names `AWS_REGION`** from the Secret, which kept EKS from setting it. The
+  Depot takes its region from `SCARAB_S3_REGION` (git-bug ef5a57e).
+- **Depot expiry no longer takes seconds to find nothing** while many old records are still borrowed.
+- **The cloud identity dialog fits a laptop screen**, and its note no longer touches the edges.
+- **A Copy button says "copied" only when it copied.** A browser gives no clipboard to a page on plain HTTP. The
+  JWKS and the CA bundle are then shown, to select.
+
+### Documentation
+
+- **A cloud's trust rule needs only the identity id for an identity at an Environment's scope.** At Org or
+  Project scope it must pin the Environment id too. See
+  [What the trust rule pins](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#what-the-trust-rule-pins).
+
 ## [0.27.0] - 2026-12-23
 
 ### Breaking changes

@@ -96,6 +96,68 @@ pub fn names_a_group(entry: &str) -> bool {
     entry.starts_with(GROUP_MARK)
 }
 
+/// What an approver written by name (in the Helm chart's values) stands for.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ApproverKind {
+    /// A person, by login.
+    Person,
+    /// A Scarab group, by its name.
+    Group,
+    /// A team on the org's forge, by its path (`acme/platform`).
+    ForgeGroup,
+}
+
+impl ApproverKind {
+    const ALL: [Self; 3] = [Self::Person, Self::Group, Self::ForgeGroup];
+
+    /// The wire and column name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Group => "group",
+            Self::ForgeGroup => "forge_group",
+        }
+    }
+
+    /// The kind a wire or column name names; `None` for anything else.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+}
+
+/// The longest name an approver may be written by, in characters.
+pub const MAX_APPROVER_NAME_CHARS: usize = 200;
+
+/// An approver as someone wrote it down: a kind and a name, not yet the id
+/// it stands for (ADR-0101 §4).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NamedApproverEntry {
+    pub kind: ApproverKind,
+    pub name: String,
+}
+
+impl NamedApproverEntry {
+    /// The entry an approver list holds while nobody of that name is known:
+    /// `~person:github:amy`, `~group:release-managers`. It starts as a
+    /// group's id does and is never one, so every gate that needs it holds.
+    pub fn waiting(&self) -> String {
+        format!("{GROUP_MARK}{}:{}", self.kind.as_str(), self.name)
+    }
+
+    /// The approver a [`waiting`](Self::waiting) entry stands for; `None`
+    /// for a person's id, a group's id, or any other text.
+    pub fn parse_waiting(entry: &str) -> Option<Self> {
+        let (kind, name) = entry.strip_prefix(GROUP_MARK)?.split_once(':')?;
+        Some(Self {
+            kind: ApproverKind::parse(kind)?,
+            name: name.to_string(),
+        })
+    }
+}
+
 /// `typed` as a group's name: trimmed, 1 to [`MAX_GROUP_NAME_CHARS`]
 /// characters, no control character, and no `:`, `~` or backtick, so it never
 /// reads as a login or an id. The error says what to change.
@@ -160,6 +222,15 @@ pub enum MemberGroupError {
     InUse(Vec<GroupUse>),
     #[error("a group may have at most {MAX_GROUP_MEMBERS} members")]
     TooManyMembers,
+    /// The Helm chart names an approver by this name, in these Environments:
+    /// the write would let the group's members approve there, and nobody
+    /// confirmed that (ADR-0101 §4).
+    #[error(
+        "the Helm chart names this group as an approver of {}: reload and confirm with a \
+         passkey",
+        .0.iter().map(|e| format!("environment `{e}`")).collect::<Vec<_>>().join(", ")
+    )]
+    ApproverWaits(Vec<String>),
     #[error("member group store: {0}")]
     Store(String),
 }
@@ -196,18 +267,24 @@ pub trait MemberGroupStore: Send + Sync {
         ids: &[String],
     ) -> Result<Vec<MemberGroup>, MemberGroupError>;
 
-    /// Create `group` (its members are ignored: a group starts empty).
+    /// Create `group` (its members are ignored: a group starts empty). Where
+    /// the Helm chart's approvers wait for a group of this name, it is that
+    /// approver from now on.
     async fn create_group(
         &self,
         group: &MemberGroup,
         event: &SecurityEvent,
     ) -> Result<(), MemberGroupError>;
 
+    /// Rename the group. When the Helm chart's approvers wait for the new
+    /// name, its members approve there from now on: only with `confirmed`,
+    /// else [`MemberGroupError::ApproverWaits`].
     async fn rename_group(
         &self,
         org: &str,
         id: &str,
         name: &str,
+        confirmed: bool,
         event: &SecurityEvent,
     ) -> Result<(), MemberGroupError>;
 
@@ -296,6 +373,28 @@ mod tests {
         }
         // Still a group, so never a person: an entry nobody meets.
         assert!(names_a_group("~future"));
+    }
+
+    /// An approver nobody is yet reads back as what was written, and never
+    /// as a group's id or as a person, whatever its name is.
+    #[test]
+    fn a_waiting_approver_is_no_id() {
+        let hex = "ab".repeat(16);
+        for kind in ApproverKind::ALL {
+            for name in ["github:amy", "a:b:c", &format!("g_{hex}"), &hex] {
+                let written = NamedApproverEntry {
+                    kind,
+                    name: name.to_string(),
+                };
+                let entry = written.waiting();
+                assert_eq!(MemberGroupId::parse(&entry), None, "{entry}");
+                assert!(names_a_group(&entry), "{entry}");
+                assert_eq!(NamedApproverEntry::parse_waiting(&entry), Some(written));
+            }
+        }
+        for id in [format!("~g_{hex}"), format!("~t_{hex}"), "p_1".into()] {
+            assert_eq!(NamedApproverEntry::parse_waiting(&id), None, "{id}");
+        }
     }
 
     #[test]

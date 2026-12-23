@@ -3,8 +3,9 @@
 //! and returns its answer.
 //!
 //! `POST /v1/orgs/{org}/plugin-installations/{id}/endpoints/<path>`, where
-//! `<path>` is one the installation's approved manifest registers. For each
-//! request core:
+//! `<path>` is one the installation's approved manifest registers. The same
+//! endpoint is served at `POST /v1/plugins/{org}/{label}` when an org admin
+//! pointed that address at it (ADR-0102). For each request core:
 //!
 //! 0. answers 404 while the OAuth authorization server is off: no token for
 //!    an endpoint can exist then;
@@ -13,9 +14,12 @@
 //!    `application/json`, and one with a `Content-Encoding`;
 //! 2. authenticates the caller's `oauth` PrincipalToken, presented as a
 //!    Bearer: live, scoped to this org, its audience equal byte for byte to
-//!    this endpoint's canonical URL ([`canonical_endpoint_url`]), built from
-//!    the path alone. Nothing about the installation is read before this, so
-//!    a caller without a token learns nothing about it. A cookie is never
+//!    the URL asked for
+//!    ([`EndpointResource::url`](crate::plugin::endpoint_address::EndpointResource::url)),
+//!    built from the path alone, and its grant for the installation and
+//!    endpoint that URL leads to now. Nothing about the address or the
+//!    installation is read before a token that names the URL is found, so a
+//!    caller without one learns nothing about them. A cookie is never
 //!    read, and an issued token is refused. A refusal answers 401 with
 //!    `WWW-Authenticate` naming the protected resource metadata (RFC 9728);
 //! 3. reads the installation by its id: it must be of this org and register
@@ -56,6 +60,8 @@ use serde_json::Value;
 
 use scarab_plugin::{PluginEndpointJsonCheck, PluginEndpointRegistration};
 
+use crate::base::oauth::percent_encode;
+
 /// The most request windows kept at once: past it, a request that needs a
 /// new client-address window is refused (see `admit_all`).
 const MAX_LIVE_WINDOWS: usize = 200_000;
@@ -81,17 +87,22 @@ pub const INSTALLATION_REQUESTS_PER_MINUTE: u32 = 600;
 pub const INSTALLATION_CONCURRENT_REQUESTS: u32 = 16;
 
 /// The URL of the endpoint's protected resource metadata (RFC 9728): the
-/// well-known prefix inserted before the endpoint's path.
+/// well-known prefix inserted before the endpoint's path. Each segment is
+/// percent-encoded: this goes into a quoted header value, and a request may
+/// hold anything in its path.
 pub fn protected_resource_metadata_url(
     public_url: &str,
     org: &str,
     installation_id: &str,
     path: &str,
 ) -> String {
+    let path: Vec<String> = path.split('/').map(percent_encode).collect();
     format!(
-        "{}/.well-known/oauth-protected-resource/v1/orgs/{org}/plugin-installations/\
-         {installation_id}/endpoints/{path}",
-        public_url.trim_end_matches('/')
+        "{}/.well-known/oauth-protected-resource/v1/orgs/{}/plugin-installations/{}/endpoints/{}",
+        public_url.trim_end_matches('/'),
+        percent_encode(org),
+        percent_encode(installation_id),
+        path.join("/")
     )
 }
 

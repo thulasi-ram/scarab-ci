@@ -19,6 +19,5 @@ metadata:
     {{- include "scarab.labels" . | nindent 4 }}
 data:
   connections.yaml: |
-    connections:
-      {{- toYaml .Values.scarab.connections | nindent 6 }}
+    {{- include "scarab.connectionsFile" . | nindent 4 }}
 {{- end }}

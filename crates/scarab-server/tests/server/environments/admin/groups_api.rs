@@ -22,10 +22,10 @@ use scarab_project::{
     OrgEnvironmentStore,
 };
 use scarab_server::forge_teams::ForgeTeams;
-use scarab_testkit::FakeForge;
+use scarab_testkit::{FakeForge, FakeSecrets};
 use scarab_webauthn::soft::SoftPasskey;
 
-const GITHUB: &str = "https://api.github.com";
+pub(super) const GITHUB: &str = "https://api.github.com";
 
 /// Every connection is served by the one fake.
 struct OneForge(Arc<FakeForge>);
@@ -40,21 +40,22 @@ impl ForgeAdapters for OneForge {
     }
 }
 
-struct World {
-    h: Harness,
-    pg: Arc<PostgresDb>,
+pub(super) struct World {
+    pub(super) h: Harness,
+    pub(super) pg: Arc<PostgresDb>,
     /// The forge every connection is on, for its teams.
-    forge: Arc<FakeForge>,
+    pub(super) forge: Arc<FakeForge>,
+    pub(super) secrets: Arc<FakeSecrets>,
     /// acme's admin, with a passkey enrolled.
-    amy: Sess,
-    key: SoftPasskey,
+    pub(super) amy: Sess,
+    pub(super) key: SoftPasskey,
     _tdb: TestDb,
 }
 
 /// acme with `prod`, which every Project may deploy into; amy its Owner,
 /// vic a Viewer of the org and rita a Viewer of Project `web` alone; ada
 /// and bob Scarab users with no role.
-async fn world() -> Option<World> {
+pub(super) async fn world() -> Option<World> {
     let (tdb, pg) = fresh_pg().await?;
     for (i, who) in ["amy", "vic", "rita", "ada", "bob"].iter().enumerate() {
         seed_principal(&pg, "github", &(i + 1).to_string(), who).await;
@@ -91,6 +92,8 @@ async fn world() -> Option<World> {
     let store = pg.clone();
     let forge = Arc::new(FakeForge::new());
     let served = Arc::new(OneForge(forge.clone()));
+    let secrets = Arc::new(FakeSecrets::new());
+    let app_secrets = secrets.clone();
     let h = harness_on(Backend::Pg(pg.clone()), move |st| {
         let teams = ForgeTeams::new(
             store.clone(),
@@ -103,7 +106,10 @@ async fn world() -> Option<World> {
             .with_environment_governance(store.clone())
             .with_identities(store.clone())
             .with_security_events(store.clone())
-            .with_member_groups(store)
+            .with_member_groups(store.clone())
+            .with_chart_items(store.clone())
+            .with_policies(store)
+            .with_secrets(app_secrets)
             .with_forge_teams(Arc::new(teams))
     });
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
@@ -121,6 +127,7 @@ async fn world() -> Option<World> {
         h,
         pg,
         forge,
+        secrets,
         amy,
         key,
         _tdb: tdb,
@@ -128,12 +135,23 @@ async fn world() -> Option<World> {
 }
 
 impl World {
-    async fn amy(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub(super) async fn amy(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         self.h.cookie(method, uri, body, &self.amy).await
     }
 
+    /// Amy confirms with her passkey, for the operations of a window.
+    pub(super) async fn confirms(&mut self) {
+        let s = &self.amy;
+        self.h.open_window(s, &mut self.key).await;
+    }
+
     /// Create a group in acme and answer its id.
-    async fn group(&self, name: &str) -> String {
+    pub(super) async fn group(&self, name: &str) -> String {
         let (st, b) = self
             .amy(
                 "POST",

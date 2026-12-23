@@ -10,10 +10,16 @@
 // A native app (Claude Code, for one) returns to a port on this computer,
 // and the page says so.
 // Approving a gate is never offered.
+//
+// The page's first line is a warning: an outsider can start a connection in
+// an app of their own and send somebody this page's link. A readable address
+// can also be pointed at another plugin while the page is open; the server
+// then grants nothing, and the page shows what it points at now.
 import { For, Show, createResource, createSignal } from "solid-js";
 import {
   consentToAuthorization,
   describeAuthorizationRequest,
+  EndpointMovedError,
   type OAuthAuthorization,
 } from "../api/client";
 import { authorizationParams, deniedRedirect, loopbackLabel } from "../connected-apps";
@@ -23,7 +29,7 @@ import { Checkbox } from "../components/Field";
 
 export default function OAuthAuthorize() {
   const parsed = authorizationParams(window.location.search);
-  const [request] = createResource(
+  const [request, { refetch }] = createResource(
     () => (parsed.ok ? parsed.params : null),
     (params) => describeAuthorizationRequest(params),
   );
@@ -41,8 +47,17 @@ export default function OAuthAuthorize() {
     if (!parsed.ok) return;
     setError(null);
     try {
-      window.location.assign(await consentToAuthorization(parsed.params, selected(r)));
+      window.location.assign(await consentToAuthorization(parsed.params, r, selected(r)));
     } catch (e) {
+      if (e instanceof EndpointMovedError) {
+        setChosen(null);
+        await refetch();
+        setError(
+          "The address was pointed at another plugin while this page was open, so nothing was granted. " +
+            "The page now shows where it leads. Check it before you authorize.",
+        );
+        return;
+      }
       setError(e instanceof Error ? e.message : "Could not connect the app.");
       return;
     }
@@ -51,6 +66,8 @@ export default function OAuthAuthorize() {
     await untilShownAgain();
   });
   const busy = connecting.busy;
+  /** What the server said last, kept while it is asked again. */
+  const shown = () => (request.error ? undefined : request.latest);
 
   const deny = (r: OAuthAuthorization) => {
     if (!parsed.ok) return;
@@ -60,9 +77,16 @@ export default function OAuthAuthorize() {
   return (
     <section class="page">
       <div class="page-head">
-        <h1>Connect an app</h1>
+        <h1>
+          <Show when={shown()} fallback="Connect an app">
+            {(r) => `Connect ${r().client_host} to ${r().org}?`}
+          </Show>
+        </h1>
       </div>
-      <p class="page-sub">an app asks to act for you at one plugin endpoint</p>
+      <p class="consent-warn">
+        <b>Only continue if you started this yourself.</b> If someone sent you this link, you would be
+        giving them your access.
+      </p>
 
       <Show when={!parsed.ok}>
         <div class="panel">
@@ -84,7 +108,7 @@ export default function OAuthAuthorize() {
         </div>
       </Show>
 
-      <Show when={request()}>
+      <Show when={shown()}>
         {(r) => (
           <div class="panel">
             <div class="panel-h">
@@ -93,6 +117,10 @@ export default function OAuthAuthorize() {
               </span>
             </div>
             <div class="secrets-body">
+              <p>
+                It will act as you, through plugin <span class="mono">{r().installation_name}</span> in{" "}
+                <span class="mono">{r().org}</span>.
+              </p>
               <dl class="step-up-summary">
                 <dt>App</dt>
                 <dd>
@@ -144,8 +172,7 @@ export default function OAuthAuthorize() {
                 <small>
                   Logs can hold text outsiders wrote, and may hold the end of a secret that a step
                   printed. The app can never approve a gate. You can
-                  disconnect it under Account settings › Connected apps. Connecting asks for your
-                  passkey.
+                  disconnect it under Account settings › Connected apps.
                 </small>
               </p>
               <Show when={error()}>
@@ -153,16 +180,16 @@ export default function OAuthAuthorize() {
               </Show>
               <div class="secrets-actions">
                 <button class="btn btn-ghost" type="button" disabled={busy()} onClick={() => deny(r())}>
-                  Deny
+                  Cancel
                 </button>
                 <BusyButton
                   class="btn btn-primary"
                   type="button"
                   busy={busy()}
-                  busyLabel="Connecting…"
+                  busyLabel="Authorizing…"
                   onClick={() => void connecting.run(r())}
                 >
-                  Connect
+                  Authorize with passkey
                 </BusyButton>
               </div>
             </div>

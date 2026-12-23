@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use scarab_identity::{
     names_a_group, ForgeGroup, IdentityStore, MemberGroup, MemberGroupError, MemberGroupId,
-    MemberGroupKind, MemberGroupStore, OrgSecurityEventLog,
+    MemberGroupKind, MemberGroupStore, NamedApproverEntry, OrgSecurityEventLog,
 };
 use scarab_project::{ApproverGroup, ApproverRules, EffectiveProtection, UnreadGroup};
 
@@ -283,11 +283,13 @@ impl Approvers<'_> {
     /// stored: each person's id, and each group's. Two entries that name one
     /// approver are one. 400 for an entry that is empty, or names nobody and
     /// no group of the org: a group of another org is refused in the same
-    /// words as one that does not exist.
+    /// words as one that does not exist. An entry the Helm chart left waiting
+    /// is kept while `stored`, the list this one replaces, has it.
     pub(crate) async fn checked(
         &self,
         org: &str,
         typed: &[String],
+        stored: &[String],
     ) -> Result<Vec<String>, ApiError> {
         let ids = group_ids(typed.iter().map(String::as_str));
         let (scarab, teams) = self
@@ -306,7 +308,9 @@ impl Approvers<'_> {
             }
             let id = if !names_a_group(entry) {
                 resolve_typed_subject(self.identities, entry).await?
-            } else if known.contains(entry) {
+            } else if known.contains(entry)
+                || (stored.contains(entry) && NamedApproverEntry::parse_waiting(entry).is_some())
+            {
                 entry.clone()
             } else {
                 return Err(ApiError::BadRequest(format!(

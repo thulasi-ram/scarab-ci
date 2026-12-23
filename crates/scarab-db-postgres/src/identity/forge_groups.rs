@@ -10,10 +10,11 @@ use sqlx::postgres::PgRow;
 use sqlx::Row;
 
 use scarab_identity::{
-    FailedRead, ForgeGroup, ForgeGroupMember, ForgeGroupStore, ForgeLogin, MemberGroupError,
-    MembersChange, MembersEvent, SecurityEvent, CLAIM_MS, READ_EVERY_MS,
+    ApproverKind, FailedRead, ForgeGroup, ForgeGroupMember, ForgeGroupStore, ForgeLogin,
+    MemberGroupError, MembersChange, MembersEvent, SecurityEvent, CLAIM_MS, READ_EVERY_MS,
 };
 
+use super::member_groups::bound_group_event;
 use super::step_up::insert_security_event;
 use crate::PostgresDb;
 
@@ -133,9 +134,13 @@ impl ForgeGroupStore for PostgresDb {
     async fn add_forge_group(
         &self,
         group: &ForgeGroup,
+        confirmed: bool,
         event: &SecurityEvent,
     ) -> Result<String, MemberGroupError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
+        crate::chart_items::keep_chart_out(&mut tx)
+            .await
+            .map_err(store_err)?;
         let id: String = sqlx::query_scalar(
             "INSERT INTO forge_groups (id, org, forge_url, account_id, team_id, path, members,
                                        read_at, tried_at, next_read_at, created_by, created_at)
@@ -159,8 +164,12 @@ impl ForgeGroupStore for PostgresDb {
         .fetch_one(&mut *tx)
         .await
         .map_err(store_err)?;
-        if id == group.id {
-            insert_security_event(&mut *tx, event)
+        let kind = ApproverKind::ForgeGroup;
+        let named = (id.as_str(), group.path.as_str());
+        let bound = bound_group_event(&mut tx, &group.org, kind, named, confirmed, event).await?;
+        // A team the org had already is news only when it became an approver.
+        if id == group.id || bound != *event {
+            insert_security_event(&mut *tx, &bound)
                 .await
                 .map_err(store_err)?;
         }

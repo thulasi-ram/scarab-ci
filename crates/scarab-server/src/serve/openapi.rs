@@ -106,7 +106,7 @@ const TAG_GROUPS: &[(&str, &str)] = &[
     (
         "Plugins",
         "PluginInstallations: fetch a manifest to review, install \
-         and uninstall, the kill switch, the PluginConnections the \
+         and uninstall, the kill switch, the readable addresses of their endpoints, the PluginConnections the \
          CredentialBroker proxies to and its journal of what each plugin \
          asked for, the base URLs of the links a plugin's page may open, and \
          the sessions of plugin pages on the Run page.",
@@ -193,7 +193,10 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "/healthz" | "/livez" | "/readyz" | "/metrics" | "/v1/about"
     ) {
         "System"
-    } else if path.contains("/policies") || path.contains("/policy-") {
+    } else if path.contains("/policies")
+        || path.contains("/project-policies")
+        || path.contains("/policy-")
+    {
         // Before Runs: `/v1/runs/{id}/policy-decisions` is a Policy read.
         "Policies"
     } else if path.contains("/cloud-identities") {
@@ -203,6 +206,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
     } else if path.contains("/plugins")
         || path.contains("/plugin-fetch")
         || path.contains("/plugin-installations")
+        || path.contains("/plugin-addresses")
         || path.contains("/plugin-frames")
         || path == "/v1/orgs/{org}/gates"
     {
@@ -454,6 +458,7 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::tokens::list_api_tokens,
         api::auth::tokens::revoke_api_token,
         api::plugin::endpoint::plugin_endpoint,
+        api::plugin::endpoint::addressed_plugin_endpoint,
         api::plugin::frame::mint_plugin_frame,
         api::plugin::frame::plugin_frame,
         api::plugin::frame::plugin_frame_preflight,
@@ -462,6 +467,10 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::oauth_server::describe_authorization_request,
         api::plugin::oauth_server::consent,
         api::plugin::oauth_server::token,
+        api::plugin::oauth_server::address_protected_resource_metadata,
+        api::plugin::addresses::list_plugin_addresses,
+        api::plugin::addresses::set_plugin_address,
+        api::plugin::addresses::stop_plugin_address,
         api::plugin::oauth_server::list_connected_apps,
         api::plugin::oauth_server::revoke_connected_app,
         api::plugin::oauth_server::list_client_metadata_hosts,
@@ -492,6 +501,7 @@ impl utoipa::Modify for StepUpResponses {
         org_environments::delete::delete_org_environment,
         org_environments::delete::list_orphaned_secrets,
         org_environments::duplicate::duplicate_org_environment,
+        org_environments::chart_approvers::confirm_environment_approver,
         org_environments::governance::get_environment_eligibility,
         org_environments::governance::put_environment_eligibility,
         org_environments::governance::get_environment_protection,
@@ -525,6 +535,7 @@ impl utoipa::Modify for StepUpResponses {
         policies::update_org_policy,
         policies::delete_org_policy,
         policies::list_org_policy_versions,
+        policies::list_org_project_policies,
         policies::list_project_policies,
         policies::create_project_policy,
         policies::get_project_policy,
@@ -821,6 +832,10 @@ impl utoipa::Modify for StepUpResponses {
         ApiTokenDto,
         TokenSort,
         org_environments::OrgEnvironmentDto,
+        org_environments::ConfirmApproverRequest,
+        crate::api::org_environments::chart_items::ManagedByChartDto,
+        crate::api::org_environments::chart_items::WaitingApproverDto,
+        crate::api::org_environments::chart_items::WaitingApproverWhy,
         org_environments::OrphanedSecretsDto,
         org_environments::EnvironmentDeleteBlockersDto,
         org_environments::EnvironmentProjectSecretKeysDto,

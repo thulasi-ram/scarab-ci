@@ -11,6 +11,7 @@
 //! exports of the same settings are the same bytes: no times, no people who
 //! made a change, no runtime state, and every list in its own order.
 
+mod chart;
 mod shape;
 
 use std::collections::BTreeMap;
@@ -38,7 +39,6 @@ const NOT_EXPORTED: &[&str] = &[
     "passkeys and step-up settings",
     "forge connections, GitHub Apps and the list of repositories",
     "the values of secrets, and secrets that only a repository sets",
-    "policies of a repository that is no longer connected (they apply again if it is)",
     "settings of the server, which its Helm values hold",
 ];
 
@@ -50,7 +50,8 @@ pub enum ConfigCommand {
     ///
     /// Reads what you may read: an org admin gets every part. A part that
     /// could not be read is listed under `not_read`, and the exit code is
-    /// then 3. Secrets are printed by name only.
+    /// then 3. Secrets are printed by name only. With `--chart`, prints the
+    /// Environments and Policies as Helm values instead.
     Export(ExportArgs),
 }
 
@@ -72,13 +73,22 @@ pub struct ExportArgs {
     /// server answers the same for an org that does not exist.
     #[arg(long)]
     allow_empty: bool,
+    /// Print the org's Environments and Policies as Helm values, under
+    /// `scarab.orgSettings`, each with `take_over: true`: with them in the
+    /// values the chart owns those items. Descriptions are printed. Prints
+    /// nothing when a part of them cannot be read.
+    #[arg(long, conflicts_with_all = ["include_plugin_config", "include_free_form"])]
+    chart: bool,
     #[command(flatten)]
     conn: Conn,
 }
 
 pub async fn run(cmd: ConfigCommand) -> i32 {
     match cmd {
-        ConfigCommand::Export(args) => export(args).await,
+        ConfigCommand::Export(args) if args.chart => {
+            Export::new(&args).print_for_chart(args.allow_empty).await
+        }
+        ConfigCommand::Export(args) => Export::new(&args).print_snapshot(args.allow_empty).await,
     }
 }
 
@@ -117,6 +127,20 @@ impl NotRead {
     fn is_missing(&self) -> bool {
         !matches!(self, NotRead::NotConfigured)
     }
+
+    /// The reason as a message says it.
+    fn said(&self) -> String {
+        match self {
+            NotRead::Forbidden => "you may not read it".to_string(),
+            NotRead::NotConfigured => "the server does not have it".to_string(),
+            NotRead::UnknownFields(fields) => format!(
+                "the server sent fields this version of the CLI does not know: {}",
+                fields.join(", ")
+            ),
+            NotRead::Failed(why) => why.clone(),
+            NotRead::NotSignedIn(_) => SIGNED_OUT.to_string(),
+        }
+    }
 }
 
 type Read<T> = Result<T, NotRead>;
@@ -148,6 +172,17 @@ struct Export {
 }
 
 impl Export {
+    fn new(args: &ExportArgs) -> Self {
+        Self {
+            api: Api::new(&args.conn.server, &args.conn.token),
+            base: format!("/v1/orgs/{}", url_path_segment(&args.org)),
+            org: args.org.clone(),
+            print: Printer::new(args.include_plugin_config, args.include_free_form),
+            parts: Vec::new(),
+            not_read: Vec::new(),
+        }
+    }
+
     async fn get(&self, path: &str) -> Read<Value> {
         self.api.try_get_json(path).await.map_err(|f| match f {
             GetFailure::Status(401, body) => NotRead::NotSignedIn(body),
@@ -275,42 +310,79 @@ impl Export {
     }
 
     async fn policies(&mut self) {
-        let live = |p: &Value| p["deleted"] != true;
-        let org = self.org_list("/policies").await.map(|mut policies| {
-            policies.retain(live);
-            policies
+        let _ = self.list("policies", "/policies", &shape::POLICY).await;
+        let read = self.project_policies().await.map(|policies| {
+            let mut projects: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+            for p in policies {
+                let project = p["project"].as_str().unwrap_or_default().to_string();
+                projects.entry(project).or_default().push(p);
+            }
+            let projects = projects.into_iter().map(|(project, policies)| {
+                Node::Map(vec![
+                    ("project".to_string(), Node::text(project)),
+                    (
+                        "policies".to_string(),
+                        self.print.each(&shape::POLICY, &Value::Array(policies)),
+                    ),
+                ])
+            });
+            Node::List(projects.collect())
         });
-        let node = org
-            .clone()
-            .map(|p| self.print.each(&shape::POLICY, &Value::Array(p)));
-        self.add("policies", node);
-
-        // The list of Projects holds those the caller may read, so it is all
-        // of them only for someone who may read the org, as `policies` asks.
-        let projects = match org {
-            Ok(_) => self.projects().await,
-            Err(why) => Err(why),
-        };
-        let read = self
-            .per_item(
-                &projects,
-                ("project", "policies"),
-                &shape::POLICY,
-                |project| format!("/projects/{project}/policies"),
-                live,
-            )
-            .await;
         self.add("project_policies", read);
     }
 
-    /// The org's Projects, each as `{name}`.
-    async fn projects(&self) -> Read<Vec<Value>> {
-        let all = rows(self.get("/v1/repos").await?)?;
-        Ok(all
-            .iter()
-            .filter(|p| p["org"] == self.org.as_str())
-            .map(|p| serde_json::json!({ "name": p["project"] }))
-            .collect())
+    /// The Policies of every Project, those of a repository that is no
+    /// longer connected included. The server lists them since 0.28.0; an
+    /// older one has them and not the list, so they are missing then.
+    async fn project_policies(&self) -> Read<Vec<Value>> {
+        self.org_list("/project-policies")
+            .await
+            .map_err(|why| match why {
+                NotRead::NotConfigured => {
+                    NotRead::Failed("the server is older than 0.28.0 and cannot list them".into())
+                }
+                why => why,
+            })
+    }
+
+    /// What `--chart` prints, all of it or why not. A field this version
+    /// does not know could be a setting the values would miss.
+    async fn chart_items(&mut self) -> Result<chart::Items, (&'static str, NotRead)> {
+        let mut items = chart::Items::default();
+        let at = |part: &'static str| move |why: NotRead| (part, why);
+        let environments = self
+            .org_list("/environments")
+            .await
+            .map_err(at("environments"))?;
+        for env in environments {
+            let name = env["name"].as_str().unwrap_or_default();
+            let path = format!("/environments/{}/projects", url_path_segment(name));
+            let projects = match self.get_named(name, &path).await {
+                Ok(answer) => rows(answer),
+                Err(why) => Err(why),
+            }
+            .map_err(at("environment_projects"))?;
+            self.print.object(&shape::ENVIRONMENT, &env);
+            for project in &projects {
+                self.print.object(&shape::ENVIRONMENT_PROJECT, project);
+            }
+            items.environments.push((env, projects));
+        }
+        items.policies = self.org_list("/policies").await.map_err(at("policies"))?;
+        items.project_policies = self
+            .project_policies()
+            .await
+            .map_err(at("project_policies"))?;
+        for policy in items.policies.iter().chain(&items.project_policies) {
+            self.print.object(&shape::POLICY, policy);
+        }
+        let unknown = self.print.take_unknown();
+        if unknown.is_empty() {
+            Ok(items)
+        } else {
+            let fields = unknown.into_iter().collect();
+            Err(("the org's settings", NotRead::UnknownFields(fields)))
+        }
     }
 
     async fn libraries(&mut self) {
@@ -535,108 +607,148 @@ fn object(v: &Value) -> BTreeMap<String, Value> {
         .collect()
 }
 
-async fn export(args: ExportArgs) -> i32 {
-    let mut e = Export {
-        api: Api::new(&args.conn.server, &args.conn.token),
-        base: format!("/v1/orgs/{}", url_path_segment(&args.org)),
-        org: args.org.clone(),
-        print: Printer::new(args.include_plugin_config, args.include_free_form),
-        parts: Vec::new(),
-        not_read: Vec::new(),
-    };
-    e.environments().await;
-    if let Some(body) = e.signed_out() {
-        crate::security::print_failure("config export", e.api.base(), 401, body);
-        return 1;
-    }
-    e.policies().await;
-    e.one(
-        "fork_run_approval",
-        "/security/fork-run-approval",
-        &shape::FORK_RUN_APPROVAL,
-    )
-    .await;
-    let _ = e.list("groups", "/groups", &shape::GROUP).await;
-    let _ = e
-        .list("forge_groups", "/forge-groups", &shape::FORGE_GROUP)
-        .await;
-    e.libraries().await;
-    let _ = e
-        .list(
-            "cloud_identities",
-            "/cloud-identities",
-            &shape::CLOUD_IDENTITY,
-        )
-        .await;
-    e.plugins().await;
-    let _ = e
-        .list(
-            "oauth_client_metadata_hosts",
-            "/oauth/client-metadata-hosts",
-            &shape::METADATA_HOST,
-        )
-        .await;
-    e.one(
-        "oauth_loopback_redirects",
-        "/oauth/loopback-redirects",
-        &shape::LOOPBACK,
-    )
-    .await;
-    e.one(
-        "leak_check_limits",
-        "/security/leak-checks",
-        &shape::LEAK_CHECKS,
-    )
-    .await;
-    e.secrets().await;
+const CHART_HEADER: &str = "\
+# Environments and Policies of one org as Helm values. In your values, each org
+# has one entry under scarab.orgSettings. `take_over: true` hands an item that
+# exists in the UI to the chart.
+";
 
-    let org = sanitize(&args.org);
-    for (part, why) in e.not_read.iter().filter(|(_, why)| why.is_missing()) {
-        let why = match why {
-            NotRead::Forbidden => "you may not read it".to_string(),
-            NotRead::UnknownFields(fields) => format!(
-                "the server sent fields this version of the CLI does not know: {}",
-                fields.join(", ")
-            ),
-            NotRead::Failed(why) => why.clone(),
-            NotRead::NotSignedIn(_) => SIGNED_OUT.to_string(),
-            NotRead::NotConfigured => continue,
-        };
-        eprintln!("warning: {part} is not complete: {}", sanitize(&why));
-    }
-    if e.parts.is_empty() {
-        eprintln!("error: nothing of the org `{org}` could be read");
-        return 1;
-    }
-    if e.nothing_set() && !args.allow_empty {
-        eprintln!(
+impl Export {
+    /// The whole of the command without `--chart`; the exit code.
+    async fn print_snapshot(mut self, allow_empty: bool) -> i32 {
+        self.environments().await;
+        if let Some(body) = self.signed_out() {
+            crate::security::print_failure("config export", self.api.base(), 401, body);
+            return 1;
+        }
+        self.policies().await;
+        self.one(
+            "fork_run_approval",
+            "/security/fork-run-approval",
+            &shape::FORK_RUN_APPROVAL,
+        )
+        .await;
+        let _ = self.list("groups", "/groups", &shape::GROUP).await;
+        let _ = self
+            .list("forge_groups", "/forge-groups", &shape::FORGE_GROUP)
+            .await;
+        self.libraries().await;
+        let _ = self
+            .list(
+                "cloud_identities",
+                "/cloud-identities",
+                &shape::CLOUD_IDENTITY,
+            )
+            .await;
+        self.plugins().await;
+        let _ = self
+            .list(
+                "oauth_client_metadata_hosts",
+                "/oauth/client-metadata-hosts",
+                &shape::METADATA_HOST,
+            )
+            .await;
+        self.one(
+            "oauth_loopback_redirects",
+            "/oauth/loopback-redirects",
+            &shape::LOOPBACK,
+        )
+        .await;
+        self.one(
+            "leak_check_limits",
+            "/security/leak-checks",
+            &shape::LEAK_CHECKS,
+        )
+        .await;
+        self.secrets().await;
+
+        let org = sanitize(&self.org);
+        for (part, why) in self.not_read.iter().filter(|(_, why)| why.is_missing()) {
+            eprintln!("warning: {part} is not complete: {}", sanitize(&why.said()));
+        }
+        if self.parts.is_empty() {
+            eprintln!("error: nothing of the org `{org}` could be read");
+            return 1;
+        }
+        if self.nothing_set() && !allow_empty {
+            eprintln!(
             "error: nothing is set in an org `{org}`: check the name, or pass --allow-empty to \
              export it as it is"
         );
-        return 1;
-    }
-    let missing = e.not_read.iter().any(|(_, why)| why.is_missing());
-    let text = match Node::Map(e.document()).to_yaml() {
-        Ok(text) => text,
-        Err(why) => {
-            eprintln!("error: the snapshot cannot be written as YAML: {why}");
             return 1;
         }
-    };
+        let missing = self.not_read.iter().any(|(_, why)| why.is_missing());
+        let text = match Node::Map(self.document()).to_yaml() {
+            Ok(text) => text,
+            Err(why) => {
+                eprintln!("error: the snapshot cannot be written as YAML: {why}");
+                return 1;
+            }
+        };
+        match print_file(HEADER, &text) {
+            0 if missing => PARTIAL,
+            code => code,
+        }
+    }
+
+    /// The whole of `--chart`; the exit code.
+    async fn print_for_chart(mut self, allow_empty: bool) -> i32 {
+        let items = match self.chart_items().await {
+            Ok(items) => items,
+            Err((_, NotRead::NotSignedIn(body))) => {
+                crate::security::print_failure("config export", self.api.base(), 401, &body);
+                return 1;
+            }
+            Err((part, why)) => {
+                eprintln!(
+                    "error: nothing is printed, because {part} could not be read whole: {}",
+                    sanitize(&why.said())
+                );
+                return 1;
+            }
+        };
+        if items.is_empty() && !allow_empty {
+            eprintln!(
+                "error: an org `{}` has no Environment and no Policy: check the name, or pass \
+             --allow-empty to print its empty entry",
+                sanitize(&self.org)
+            );
+            return 1;
+        }
+        for lost in items.lost_groups() {
+            eprintln!(
+                "warning: an approver of the Environment {} is a group that no longer exists, so \
+             nobody can approve through it; name another in the values",
+                sanitize(&lost)
+            );
+        }
+        match items.values(&self.org) {
+            Ok(text) => print_file(CHART_HEADER, &text),
+            Err(why) => {
+                eprintln!(
+                    "error: the settings cannot be written as values the server accepts: {}",
+                    sanitize(&why)
+                );
+                1
+            }
+        }
+    }
+}
+
+/// The exit code: 0, or 1 when stdout did not take it all.
+fn print_file(header: &str, text: &str) -> i32 {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
-    if let Err(why) = out
-        .write_all(HEADER.as_bytes())
+    match out
+        .write_all(header.as_bytes())
         .and_then(|()| out.write_all(text.as_bytes()))
         .and_then(|()| out.flush())
     {
-        eprintln!("error: writing the snapshot to stdout: {why}");
-        return 1;
-    }
-    if missing {
-        PARTIAL
-    } else {
-        0
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("error: writing the export to stdout: {why}");
+            1
+        }
     }
 }
 

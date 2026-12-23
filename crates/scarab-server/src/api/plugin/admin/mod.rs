@@ -483,8 +483,6 @@ pub(crate) async fn uninstall_plugin(
     if let Some(id) = &installation_id {
         delete_delegated_caller_handles(&st, id, "uninstalled").await;
         st.frames.forget_installation(id).await;
-        // Every connected app's grant for its endpoints goes with it.
-        crate::api::plugin::oauth_server::revoke_installation_grants(&st, id).await;
     }
     // Its connections went with it; their credentials live in another store.
     for credential_ref in &removed.connection_credential_refs {
@@ -723,6 +721,8 @@ pub(crate) async fn fetch_plugin_upgrade(
         .iter()
         .map(|w| w.dto(Some(&current.manifest)))
         .collect();
+    let addresses_without_endpoint =
+        super::addresses::left_without_endpoint(&st, &current, &manifest).await?;
     let deleted_connections = deleted
         .into_iter()
         .map(|(slot, name)| format!("{slot}/{name}"))
@@ -737,6 +737,7 @@ pub(crate) async fn fetch_plugin_upgrade(
     Ok(Json(FetchedPluginUpgradeDto {
         deleted_connections,
         open_waits_on_deleted_connections,
+        addresses_without_endpoint,
         source: src.to_string(),
         connection,
         content,

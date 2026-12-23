@@ -6,7 +6,11 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, OrgAssignView, RepoRef};
+use scarab_forge::{
+    DeclaredConnection, DeclaredConnectionStore, DeclaredPlan, DeclaredRefusal, ForgeConnection,
+    ForgeConnectionStore, ForgeIdRead, ForgeKind, NotApplied, OrgAssignView, RepoRef,
+    WebhookSecretStore,
+};
 
 fn github_conn() -> ForgeConnection {
     ForgeConnection {
@@ -173,50 +177,251 @@ async fn connection_ownership_is_durable_and_defaults_to_the_database() {
     assert!(db.config_owned_connection_ids().await.unwrap().is_empty());
 
     // Boot provisioning claims one.
-    db.set_connection_owned_by_config("codeberg-acme", true)
-        .await
-        .unwrap();
+    let declared = declared("forgejo-cfg", "https://codeberg.org", &[]);
+    let applied = db
+        .apply_declared(std::slice::from_ref(&declared), &NoSecrets)
+        .await;
+    let applied = applied.unwrap().unwrap();
+    assert_eq!(applied.plan.created, ["forgejo-cfg"]);
     assert_eq!(
         db.config_owned_connection_ids().await.unwrap(),
-        vec!["codeberg-acme".to_string()]
+        vec!["forgejo-cfg".to_string()]
     );
 
-    // Re-provisioning (`put_connection` again, as every boot does) must not
-    // clear the claim — otherwise the connection would flip to editable for the
-    // rest of the process's life.
-    let mut moved = forgejo_conn();
-    moved.base_url = "https://codeberg.example".into();
-    db.put_connection(&moved).await.unwrap();
+    // An account refresh (`put_connection`) must not clear the claim:
+    // otherwise the connection would flip to editable for the rest of the
+    // process's life.
+    db.put_connection(&declared.row()).await.unwrap();
     assert_eq!(
         db.config_owned_connection_ids().await.unwrap(),
-        vec!["codeberg-acme".to_string()]
-    );
-    assert_eq!(
-        db.get_connection("codeberg-acme").await.unwrap(),
-        Some(moved)
+        vec!["forgejo-cfg".to_string()]
     );
 
     // Releasing (config stopped declaring it) hands ownership back without
     // touching the connection itself.
-    db.set_connection_owned_by_config("codeberg-acme", false)
-        .await
-        .unwrap();
+    let applied = db.apply_declared(&[], &NoSecrets).await.unwrap().unwrap();
+    assert_eq!(applied.plan.released, ["forgejo-cfg"]);
     assert!(db.config_owned_connection_ids().await.unwrap().is_empty());
-    assert!(db.get_connection("codeberg-acme").await.unwrap().is_some());
-
-    // Marking an absent connection is a no-op, not an insert.
-    db.set_connection_owned_by_config("ghost", true)
-        .await
-        .unwrap();
-    assert!(db.config_owned_connection_ids().await.unwrap().is_empty());
+    assert_eq!(
+        db.get_connection("forgejo-cfg").await.unwrap(),
+        Some(declared.row())
+    );
 
     tdb.cleanup().await;
 }
 
-/// git-bug 19b0a45: a connection serves one Org, and no bind moves a repo
-/// out of the Org it is bound in. A bind through a connection of another
-/// Org is refused by the store itself, so every bind path (manual, re-sync,
-/// installation sync, config) gets the same answer.
+fn declared(id: &str, base_url: &str, repos: &[&str]) -> DeclaredConnection {
+    DeclaredConnection {
+        id: id.into(),
+        kind: ForgeKind::Forgejo,
+        base_url: base_url.into(),
+        credential_ref: format!("{id}-token"),
+        org: "acme".into(),
+        installation_id: None,
+        repos: repos.iter().map(|name| repo("acme", name)).collect(),
+    }
+}
+
+/// A secret store in which there is nothing to delete.
+struct NoSecrets;
+
+#[async_trait::async_trait]
+impl WebhookSecretStore for NoSecrets {
+    async fn delete_webhook_secret(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A block that is refused asks for no delete.
+struct NoDelete;
+
+#[async_trait::async_trait]
+impl WebhookSecretStore for NoDelete {
+    async fn delete_webhook_secret(&self, connection: &str) -> Result<(), String> {
+        panic!("the webhook secret of {connection} was deleted");
+    }
+}
+
+/// Counts the deletes, and holds the first until another session waits for
+/// a lock.
+struct UntilAnotherWaits {
+    pool: sqlx::PgPool,
+    deletes: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl WebhookSecretStore for UntilAnotherWaits {
+    async fn delete_webhook_secret(&self, _: &str) -> Result<(), String> {
+        let before = self
+            .deletes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..500 {
+            let waits: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if waits || before > 0 {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Err("no other session came".into())
+    }
+}
+
+/// Two servers start with a connection that moved to another host. The
+/// second one waits for the first, which has replaced the webhook secret by
+/// then, and does not delete the new one. A delete that fails leaves the old
+/// URL, so the next start does it again. Mutation killed: the moved
+/// connections read before the locks.
+#[tokio::test]
+async fn one_of_two_starting_servers_deletes_a_moved_connections_secret() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let at = |url: &str| [declared("cfg", url, &["app"])];
+    db.apply_declared(&at("https://git.example.com"), &NoSecrets)
+        .await
+        .unwrap()
+        .unwrap();
+    let moved = at("https://git2.example.com");
+
+    struct Down;
+    #[async_trait::async_trait]
+    impl WebhookSecretStore for Down {
+        async fn delete_webhook_secret(&self, _: &str) -> Result<(), String> {
+            Err("down".into())
+        }
+    }
+    let down = db.apply_declared(&moved, &Down).await.unwrap();
+    assert_eq!(
+        down.unwrap_err(),
+        NotApplied::OldSecret {
+            id: "cfg".into(),
+            message: "down".into()
+        }
+    );
+    let cfg = db.get_connection("cfg").await.unwrap().unwrap();
+    assert_eq!(cfg.base_url, "https://git.example.com");
+
+    let secrets = UntilAnotherWaits {
+        pool: tdb.pool.clone(),
+        deletes: Default::default(),
+    };
+    let (one, two) = tokio::join!(
+        db.apply_declared(&moved, &secrets),
+        db.apply_declared(&moved, &secrets)
+    );
+    let mut rehosted = [one, two].map(|done| done.unwrap().unwrap().plan.rehosted.len());
+    rehosted.sort_unstable();
+    assert_eq!(rehosted, [0, 1]);
+    assert_eq!(secrets.deletes.into_inner(), 1);
+    tdb.cleanup().await;
+}
+
+/// git-bug 1231d53: a block is written whole or not at all. The first
+/// connection of a refused block is not made, the one an earlier block made
+/// is not moved or released, and the plan alone changes nothing. Mutation
+/// killed: a commit before the refusal, or a write outside the transaction.
+#[tokio::test]
+async fn a_refused_connections_block_writes_nothing() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let app = repo("acme", "app");
+    let cfg = declared("cfg", "https://git.example.com", &["app"]);
+    let old = declared("old", "https://old.example.com", &[]);
+    let done = db
+        .apply_declared(&[cfg, old], &NoSecrets)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.bound, [app.clone()]);
+    db.record_repo_forge_id("cfg", &app, 7, ForgeIdRead::ByAdmin)
+        .await
+        .unwrap();
+    db.put_connection(&forgejo_conn()).await.unwrap();
+
+    let moved = declared("cfg", "https://git2.example.com", &["app", "web"]);
+    let block = [
+        declared("new", "https://new.example.com", &["site"]),
+        moved.clone(),
+        declared("codeberg-acme", "https://codeberg.org", &[]),
+    ];
+    let collision = DeclaredRefusal::OwnershipCollision {
+        id: "codeberg-acme".into(),
+    };
+    let plan = db.plan_declared(&block).await.unwrap();
+    assert_eq!(
+        plan,
+        DeclaredPlan {
+            refused: vec![collision.clone()],
+            created: vec!["new".into()],
+            rehosted: vec!["cfg".into()],
+            released: vec!["old".into()],
+        }
+    );
+    assert_eq!(
+        db.apply_declared(&block, &NoDelete).await.unwrap(),
+        Err(NotApplied::Refused(vec![collision]))
+    );
+    assert_eq!(db.get_connection("new").await.unwrap(), None);
+    let cfg = db.resolve(&app).await.unwrap().unwrap();
+    assert_eq!(cfg.connection.base_url, "https://git.example.com");
+    assert_eq!(cfg.forge_repo_id, Some(7));
+    assert_eq!(
+        db.config_owned_connection_ids().await.unwrap(),
+        ["cfg", "old"]
+    );
+
+    // Without the clash all of it is written, and the moved connection's
+    // repository forgets the old host's id of it.
+    let done = db
+        .apply_declared(&block[..2], &NoSecrets)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.plan.rehosted, ["cfg"]);
+    assert_eq!(done.bound.len(), 3);
+    let cfg = db.resolve(&app).await.unwrap().unwrap();
+    assert_eq!(cfg.connection.base_url, "https://git2.example.com");
+    assert_eq!(cfg.forge_repo_id, None);
+    assert_eq!(
+        db.config_owned_connection_ids().await.unwrap(),
+        ["cfg", "new"]
+    );
+
+    // A repository bound under another spelling, or through another
+    // connection of the Org, is left as it is and the rest is written.
+    let again = [
+        declared("cfg", "https://git2.example.com", &["App", "api"]),
+        declared("new", "https://new.example.com", &["web"]),
+    ];
+    let done = db
+        .apply_declared(&again, &NoSecrets)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        done.refused_spellings,
+        [("acme/App".into(), "acme/app".into())]
+    );
+    assert_eq!(done.declared_elsewhere, [("acme/web".into(), "cfg".into())]);
+    assert_eq!(done.bound.len(), 1);
+    assert_eq!(db.repos_of("cfg").await.unwrap().len(), 3);
+
+    tdb.cleanup().await;
+}
+
 #[tokio::test]
 async fn a_bind_never_moves_a_repo_across_orgs() {
     let Some(tdb) = fresh_db().await else {

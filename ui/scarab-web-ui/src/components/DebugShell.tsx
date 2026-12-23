@@ -1,18 +1,18 @@
-// Debug shell — an interactive TTY into a RUNNING step's Pod (the debug
-// surface). Opens a WebSocket to the server's attach endpoint (after the
-// step-up check in `openShellSocket`) and bridges it to
-// an xterm terminal: keystrokes → the Pod's shell stdin, shell output → the
-// terminal. Only meaningful while the step is running (a terminal step's Pod is
-// gone). Rendered as a modal overlay.
+// Debug shell — an interactive TTY into a RUNNING step's Pod, or into a fresh
+// debug Pod of a finished step. It bridges an open WebSocket to an xterm
+// terminal: keystrokes → the Pod's shell stdin, shell output → the terminal.
+// The page opens the socket first (`openShellSocket`), which may ask for a
+// passkey, and mounts this once it is open, so the terminal never covers the
+// question. Rendered as a modal overlay; it closes the socket when it goes.
 import { onMount, onCleanup } from "solid-js";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { openShellSocket } from "../api/client";
 
 export default function DebugShell(props: {
-  runId: string;
   step: string;
+  /** Open, and this component's to close. */
+  socket: WebSocket;
   /** "attach" = shell into the live step Pod; "debug-pod" = reproduce a
    * finished step in a fresh ephemeral Pod and shell into that. */
   mode: "attach" | "debug-pod";
@@ -20,8 +20,6 @@ export default function DebugShell(props: {
 }) {
   let host: HTMLDivElement | undefined;
   let term: Terminal | undefined;
-  let ws: WebSocket | undefined;
-  let closed = false;
 
   onMount(() => {
     // xterm draws on a canvas, so it takes colours, not CSS variables: read
@@ -45,33 +43,9 @@ export default function DebugShell(props: {
     fit.fit();
     term = t;
 
-    t.writeln(
-      props.mode === "debug-pod"
-        ? `\x1b[2m reproducing ${props.step} in a fresh pod…\x1b[0m`
-        : `\x1b[2m connecting to ${props.step}…\x1b[0m`,
-    );
-    void connect(t);
-
-    const onResize = () => fit.fit();
-    window.addEventListener("resize", onResize);
-    onCleanup(() => window.removeEventListener("resize", onResize));
-  });
-
-  // The socket opens after the step-up check, which may show a dialog.
-  async function connect(t: Terminal) {
-    const opened = await openShellSocket(props.runId, props.step, props.mode);
-    if (closed) {
-      if (typeof opened !== "string") opened.close();
-      return;
-    }
-    if (typeof opened === "string") {
-      t.writeln(`\r\n\x1b[31m — ${opened} —\x1b[0m`);
-      return;
-    }
-    const sock = opened;
-    sock.binaryType = "arraybuffer";
-    ws = sock;
-    sock.onopen = () => t.writeln("\x1b[2m attached — type below (Ctrl-D to end)\x1b[0m\r\n");
+    if (props.mode === "debug-pod") t.writeln(`\x1b[2m reproducing ${props.step} in a fresh pod…\x1b[0m`);
+    t.writeln("\x1b[2m attached — type below (Ctrl-D to end)\x1b[0m\r\n");
+    const sock = props.socket;
     sock.onmessage = (e) => {
       const data =
         typeof e.data === "string" ? e.data : new TextDecoder().decode(new Uint8Array(e.data));
@@ -80,16 +54,18 @@ export default function DebugShell(props: {
     sock.onclose = () => t.writeln("\r\n\x1b[2m — shell closed —\x1b[0m");
     sock.onerror = () =>
       t.writeln("\r\n\x1b[31m — connection error (is the step still running?) —\x1b[0m");
-
     // Keystrokes → the Pod's shell stdin.
     t.onData((d) => {
       if (sock.readyState === WebSocket.OPEN) sock.send(d);
     });
-  }
+
+    const onResize = () => fit.fit();
+    window.addEventListener("resize", onResize);
+    onCleanup(() => window.removeEventListener("resize", onResize));
+  });
 
   onCleanup(() => {
-    closed = true;
-    ws?.close();
+    props.socket.close();
     term?.dispose();
   });
 

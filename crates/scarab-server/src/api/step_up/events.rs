@@ -94,13 +94,16 @@ pub struct SecurityEventDto {
     /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,
     /// `member_group.created|renamed|deleted|member_removed`,
     /// `forge_group.added|members_changed`,
+    /// `chart_item.applied|taken_over|released|approver_confirmed`,
+    /// `plugin_address.set|stopped`,
     /// `diagnosis.move_requested`, `repair.applied|refused`.
     pub kind: String,
     /// The handle of the human/principal it is about.
     pub subject: String,
     /// `session:cookie`, `session:bearer`, `api_token:<id>`,
-    /// `operator:break-glass`, `operator:grant` or
-    /// `server:forge_membership` (the forge said the person left the org).
+    /// `operator:break-glass`, `operator:grant`,
+    /// `server:forge_membership` (the forge said the person left the org) or
+    /// `server:chart` (the Helm chart's values, at a server's start).
     pub caller: String,
     pub op: Option<String>,
     pub target: Option<String>,

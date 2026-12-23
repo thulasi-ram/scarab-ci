@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/.well-known/oauth-protected-resource/v1/plugins/{org}/{label}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** OAuth protected resource metadata of a readable plugin endpoint address */
+        get: operations["address_protected_resource_metadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -1134,6 +1151,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/environments/{env}/approvers/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm a person the Helm chart names as an approver (step-up) */
+        post: operations["confirm_environment_approver"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/environments/{env}/duplicate": {
         parameters: {
             query?: never;
@@ -1744,6 +1778,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/plugin-addresses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Readable addresses of an org's plugin endpoints */
+        get: operations["list_plugin_addresses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/plugin-addresses/{label}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Point a readable address at a plugin's endpoint */
+        put: operations["set_plugin_address"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/plugin-addresses/{label}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop using a readable address of a plugin's endpoint */
+        post: operations["stop_plugin_address"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/plugin-fetch": {
         parameters: {
             query?: never;
@@ -2346,6 +2431,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/project-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the typed settings of every Project of the org */
+        get: operations["list_org_project_policies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/projects/{project}/policies": {
         parameters: {
             query?: never;
@@ -2619,6 +2721,23 @@ export interface paths {
         delete?: never;
         /** The CORS preflight of a plugin frame's data call */
         options: operations["plugin_frame_preflight"];
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plugins/{org}/{label}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Call a plugin's endpoint at its readable address, with an OAuth token granted for it */
+        post: operations["addressed_plugin_endpoint"];
+        delete?: never;
+        options?: never;
         head?: never;
         patch?: never;
         trace?: never;
@@ -4525,6 +4644,19 @@ export interface components {
             /** @description The commit the Pipeline was read at. */
             sha?: string | null;
         };
+        /** @description `POST /v1/orgs/{org}/environments/{env}/approvers/confirm` body. */
+        ConfirmApproverRequest: {
+            /**
+             * @description The person's name as the chart writes it: the entry's `name` in
+             *     `managed_by_chart.waiting`.
+             */
+            name: string;
+            /**
+             * @description The id of the person the page showed under that name (`person.id`).
+             *     409 when the name stands for somebody else by now.
+             */
+            person: string;
+        };
         /** @description `POST /v1/me/identities/merges/{id}` body. */
         ConfirmIdentityMergeRequest: {
             /**
@@ -5502,6 +5634,12 @@ export interface components {
         };
         /** @description A manifest read for an upgrade, and what it changes. Nothing is stored. */
         FetchedPluginUpgradeDto: {
+            /**
+             * @description The readable addresses in use whose endpoint the new manifest does not
+             *     register: each would answer nobody until an admin points it at another
+             *     endpoint. The upgrade does not refuse them.
+             */
+            addresses_without_endpoint: string[];
             /** @description The connection it was read through: pass it to `…/upgrade`. */
             connection?: string | null;
             /** @description The file as read. */
@@ -6477,6 +6615,19 @@ export interface components {
              */
             allowed: boolean;
         };
+        /** @description Set on an item the Helm chart owns: nobody changes it here. */
+        ManagedByChartDto: {
+            /**
+             * Format: int64
+             * @description When the chart last changed it (unix ms).
+             */
+            changed_at: number;
+            /**
+             * @description The approvers the chart names and nobody can approve as now. Empty
+             *     for a Policy.
+             */
+            waiting?: components["schemas"]["WaitingApproverDto"][];
+        };
         /** @description The installed manifest against the new one, group by group. */
         ManifestDiffDto: {
             /** @description `<slot>: <scheme>`. */
@@ -6916,6 +7067,7 @@ export interface components {
              *     credential names.
              */
             id: string;
+            managed_by_chart?: null | components["schemas"]["ManagedByChartDto"];
             /** @description The key pipeline YAML uses. Fixed once created. */
             name: string;
             org: string;
@@ -7499,6 +7651,51 @@ export interface components {
             updated_at?: number | null;
             updated_by?: string | null;
         };
+        /** @description A readable address of a plugin endpoint. */
+        PluginEndpointAddressDto: {
+            /**
+             * Format: int64
+             * @description Since when it answers nothing (Unix-ms): an admin stopped using it, or
+             *     its plugin was uninstalled. Absent while it is in use.
+             */
+            ended_at?: number | null;
+            endpoint_path: string;
+            /**
+             * @description The installation it points at, or last pointed at once `ended_at` is
+             *     set, by id and by name.
+             */
+            installation_id: string;
+            installation_name: string;
+            label: string;
+            /**
+             * Format: int64
+             * @description How many different people are connected through it; once it ended, how
+             *     many were.
+             */
+            people: number;
+            /**
+             * Format: int64
+             * @description Unix-ms.
+             */
+            set_at: number;
+            /** @description The handle of the admin who pointed it there. */
+            set_by: string;
+            url: string;
+            /**
+             * Format: int64
+             * @description Counts its changes: a change names the version it was judged against.
+             */
+            version: number;
+        };
+        /** @description The addresses of an org. */
+        PluginEndpointAddressesDto: {
+            /** @description By label. */
+            addresses: components["schemas"]["PluginEndpointAddressDto"][];
+            /** @description Why the org cannot have another address. Absent when it can. */
+            no_new_address?: string | null;
+            /** @description What each address starts with; its label follows. */
+            url_prefix: string;
+        };
         /**
          * @description One frame the Run page may show: an enabled installation's page at a
          *     place, for a Run with a gate it releases.
@@ -7698,6 +7895,8 @@ export interface components {
              *     registers no endpoint.
              */
             endpoint_operations: string[];
+            /** @description The path of each endpoint it registers; empty when it registers none. */
+            endpoints: string[];
             /**
              * @description The gates the plugin resolves, by name; empty without
              *     `resolve_gates`.
@@ -8023,6 +8222,7 @@ export interface components {
             id: string;
             /** @description `org` or `project`. */
             level: string;
+            managed_by_chart?: null | components["schemas"]["ManagedByChartDto"];
             name: string;
             org: string;
             /**
@@ -9354,8 +9554,9 @@ export interface components {
             at: number;
             /**
              * @description `session:cookie`, `session:bearer`, `api_token:<id>`,
-             *     `operator:break-glass`, `operator:grant` or
-             *     `server:forge_membership` (the forge said the person left the org).
+             *     `operator:break-glass`, `operator:grant`,
+             *     `server:forge_membership` (the forge said the person left the org) or
+             *     `server:chart` (the Helm chart's values, at a server's start).
              */
             caller: string;
             /** @description The StepUpConfirmation it was authorised by / that it records. */
@@ -9372,6 +9573,8 @@ export interface components {
              *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,
              *     `member_group.created|renamed|deleted|member_removed`,
              *     `forge_group.added|members_changed`,
+             *     `chart_item.applied|taken_over|released|approver_confirmed`,
+             *     `plugin_address.set|stopped`,
              *     `diagnosis.move_requested`, `repair.applied|refused`.
              */
             kind: string;
@@ -9435,6 +9638,18 @@ export interface components {
              *     server's own App.
              */
             app_id?: number | null;
+        };
+        /** @description `PUT /v1/orgs/{org}/plugin-addresses/{label}`. */
+        SetPluginEndpointAddressRequest: {
+            /** @description The endpoint's path, as the plugin's manifest registers it. */
+            endpoint_path: string;
+            installation_id: string;
+            /**
+             * Format: int64
+             * @description The address's `version` as listed; 0 for an address the org does not
+             *     have yet.
+             */
+            version: number;
         };
         /**
          * @description `PUT …/secrets/matrix/silenced` body — and, as a query, the `DELETE`
@@ -9909,6 +10124,14 @@ export interface components {
             /** @description `executed` (the operation answered 2xx) or `failed`. */
             state: string;
         };
+        /** @description `POST /v1/orgs/{org}/plugin-addresses/{label}/stop`. */
+        StopPluginEndpointAddressRequest: {
+            /**
+             * Format: int64
+             * @description The address's `version` as listed.
+             */
+            version: number;
+        };
         /**
          * @description The order of the org's token list.
          * @enum {string}
@@ -10053,6 +10276,16 @@ export interface components {
              */
             size: number;
         };
+        /** @description An approver the chart names who does not count now. */
+        WaitingApproverDto: {
+            kind: components["schemas"]["ApproverKindDto"];
+            /** @description As the chart's values write it. */
+            name: string;
+            person?: null | components["schemas"]["PersonDto"];
+            why: components["schemas"]["WaitingApproverWhy"];
+        };
+        /** @enum {string} */
+        WaitingApproverWhy: "not_found" | "left_org";
         /** @description The gate a suspended Run is held at ([`RunSummaryDto::waiting_for`]). */
         WaitingForDto: {
             /**
@@ -10242,6 +10475,36 @@ export interface operations {
                 content?: never;
             };
             /** @description no such endpoint, or the OAuth authorization server is off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    address_protected_resource_metadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the address's last part */
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the metadata (RFC 9728), the same whether or not the address is in use */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an org or label that no address can have, or the OAuth authorization server is off */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -12063,6 +12326,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description the address does not lead to the plugin the consent page showed: show the request again */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
                 headers: {
@@ -12815,7 +13085,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, or a concurrent write won */
+            /** @description a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, the Helm chart owns the Environment, or a concurrent write won */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12875,7 +13145,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed or its secrets cannot be listed */
+            /** @description project overlays, grants, secrets or cloud identities still pin the Environment (JSON, without `cascade`); or, as text, it is being changed, its secrets cannot be listed, or the Helm chart owns it */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12883,6 +13153,64 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EnvironmentDeleteBlockersDto"];
                 };
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    confirm_environment_approver: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description environment name */
+                env: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmApproverRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgEnvironmentDto"];
+                };
+            };
+            /** @description not an org admin, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such Environment, the chart does not own it, or it has no such approver who waits */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the name stands for somebody else than the person sent, or was confirmed meanwhile */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
@@ -13645,12 +13973,14 @@ export interface operations {
                     "application/json": components["schemas"]["ForgeGroupDto"];
                 };
             };
-            /** @description not an org admin */
+            /** @description not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
             };
             /** @description no such connection in the org, no such team in the account it serves, or groups cannot be stored on this server */
             404: {
@@ -14254,12 +14584,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an org admin */
+            /** @description not an org admin, or `step_up_required` */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
             };
             /** @description no such group in the org */
             404: {
@@ -14270,6 +14602,13 @@ export interface operations {
             };
             /** @description the org has another group of that name */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15347,6 +15686,165 @@ export interface operations {
             };
             /** @description the switch changed, and its security event could not be recorded after three tries */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_plugin_addresses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginEndpointAddressesDto"];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description plugins not configured, or the OAuth authorization server is off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_plugin_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the address's last part: 1 to 63 lowercase letters, digits or `-`, starting and ending with a letter or digit */
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPluginEndpointAddressRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginEndpointAddressDto"];
+                };
+            };
+            /** @description a label that is not one */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such installation or endpoint in this org, or the OAuth authorization server is off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the address changed since it was listed, the endpoint has one already, or the org can have no new address */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    stop_plugin_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description the address's last part */
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopPluginEndpointAddressRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginEndpointAddressDto"];
+                };
+            };
+            /** @description not an org admin, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description the org has no such address, or the OAuth authorization server is off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the address changed since it was listed, or answers nothing already */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17366,6 +17864,42 @@ export interface operations {
             };
         };
     };
+    list_org_project_policies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyDto"][];
+                };
+            };
+            /** @description no Read on the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description policies not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_project_policies: {
         parameters: {
             query?: never;
@@ -18462,6 +18996,85 @@ export interface operations {
         responses: {
             /** @description what a frame's data call may send */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    addressed_plugin_endpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description a label an org admin pointed at a plugin's endpoint */
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the plugin's answer, passed on as data */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a body that is not JSON, repeats a key, or matches no operation or more than one */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no OAuth token for this address, or one that is not usable here, also when the address points nowhere; `WWW-Authenticate` names the protected resource metadata */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an org or label that no address can have, the OAuth authorization server is off, or, with a usable token, the plugin no longer has the endpoint */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the body is too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not `application/json`, or a `Content-Encoding` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the caller or the installation is at its request limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the plugin could not be reached, or answered with something the endpoint does not pass on */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the installation is killed, held by the plugin runtime, or its publisher is no longer trusted */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -26,8 +26,8 @@
 //!    installation and its org, has not expired and was heartbeated
 //!    recently;
 //! 3. re-reads the caller's PrincipalToken: live, an `oauth` token whose
-//!    scope is the installation's org and whose audience is one of this
-//!    installation's endpoint URLs;
+//!    scope is the installation's org, whose audience is one of this
+//!    installation's endpoint URLs and whose grant is for this installation;
 //! 4. journals the call, with a request id the server mints (no journal
 //!    row, no call: 503); every refusal from here on finishes that row with
 //!    its status;
