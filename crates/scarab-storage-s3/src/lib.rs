@@ -515,6 +515,14 @@ impl S3Storage {
         Ok(bytes.to_vec())
     }
 
+    /// How many bytes the object at `key` has. What a reader asks after
+    /// [`Self::get_range`] failed, to tell an object that is too short for the
+    /// range from a store that does not answer.
+    pub async fn object_len(&self, key: &str) -> Result<u64, StorageError> {
+        let meta = self.backend()?.head(&ObjPath::from(key)).await;
+        Ok(meta.map_err(map_err)?.size)
+    }
+
     /// The one `head`-shaped primitive the typed probes and
     /// [`Self::put_if_absent`] share. Private: raw keys are this adapter's
     /// business, and the typed probes are the public surface.

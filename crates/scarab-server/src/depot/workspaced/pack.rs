@@ -899,8 +899,8 @@ async fn pack_copies_of(
 enum BadCopy {
     /// The bucket no longer has the pack.
     Missing,
-    /// The row's range is no range, or the bytes there do not hash to the
-    /// address.
+    /// The row's range is no range or ends after the pack does, or the bytes
+    /// there do not hash to the address.
     Corrupt,
 }
 
@@ -917,15 +917,22 @@ async fn read_copy(
         Ok(bytes) if hash_hex(&bytes) == hex => Ok(Ok(bytes)),
         Ok(_) => Ok(Err(BadCopy::Corrupt)),
         Err(StorageError::NotFound) => Ok(Err(BadCopy::Missing)),
-        Err(e) => Err(e.into()),
+        // A range past the end of the pack is an error like that of a store
+        // that is down. The pack's length tells them apart; a store that does
+        // not say it is down.
+        Err(e) => match state.cold.object_len(pack_key).await {
+            Ok(pack_len) if pack_len < offset.saturating_add(len) => Ok(Err(BadCopy::Corrupt)),
+            Err(StorageError::NotFound) => Ok(Err(BadCopy::Missing)),
+            Ok(_) | Err(_) => Err(e.into()),
+        },
     }
 }
 
 /// Read one member out of a pack by ranged read, verify it against its
 /// address, and backfill warm so the next read is local.
 ///
-/// A copy that is not there or does not hash to its address is logged and
-/// counted (`scarab_workspace_pack_copy_bad_total`), and the next copy is
+/// A copy that is not there, is cut short or does not hash to its address is
+/// logged and counted (`scarab_workspace_pack_copy_bad_total`), and the next copy is
 /// tried: another pack may hold the member. A store that does not answer is an
 /// error at once; it says nothing about the copy.
 ///

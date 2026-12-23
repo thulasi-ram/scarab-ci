@@ -33,12 +33,14 @@ use crate::depot::workspaced::{fence_key, hash_hex, open_state, WorkspaceState};
 ///   finishes: the object store is slow and the client gives up first.
 /// - `before_commit`: the next commit pack is stored only after this work is
 ///   done.
+/// - `down_for`: every read of this key fails as if the store did not answer.
 #[derive(Debug)]
 pub(super) struct StallingStore {
     inner: Arc<dyn OsObjectStore>,
     stall_next_part: Arc<AtomicBool>,
     stalled: Arc<Notify>,
     pub(super) before_commit: Arc<BeforeCommit>,
+    pub(super) down_for: Arc<Mutex<Option<String>>>,
 }
 
 impl StallingStore {
@@ -50,6 +52,7 @@ impl StallingStore {
             stall_next_part: Arc::default(),
             stalled: Arc::default(),
             before_commit: Arc::default(),
+            down_for: Arc::default(),
         }
     }
 }
@@ -113,6 +116,13 @@ impl OsObjectStore for StallingStore {
         location: &Path,
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
+        let down = self.down_for.lock().expect("down_for").clone();
+        if down.as_deref() == Some(location.as_ref()) {
+            return Err(object_store::Error::Generic {
+                store: "test",
+                source: "the store does not answer".into(),
+            });
+        }
         self.inner.get_opts(location, options).await
     }
 

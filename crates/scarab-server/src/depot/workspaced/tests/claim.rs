@@ -2,6 +2,7 @@
 //! its own packs lack, and what that leaves readable once other fences expire.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use rand::rngs::StdRng;
@@ -10,6 +11,7 @@ use serde_json::json;
 
 use scarab_executor_k8s::workspace_token::Fence;
 use scarab_storage::{BlobHash, TreeEntry, TreeHash, TreeTarget};
+use scarab_storage_s3::S3Storage;
 
 use crate::depot::workspaced::drain::read_drain_record;
 use crate::depot::workspaced::have::{claim_closure, Claim};
@@ -21,6 +23,7 @@ use crate::depot::workspaced::{fence_key, hash_hex};
 use crate::depot::workspaced::tests::drain::{drain_record_body, seed_fenced_snapshot};
 use crate::depot::workspaced::tests::expiry::{expire_now, expiry_ttls, seed_run};
 use crate::depot::workspaced::tests::org_scope::{Drain, Tree};
+use crate::depot::workspaced::tests::pack_cut::StallingStore;
 use crate::depot::workspaced::tests::{call_on, DepotHarness};
 
 /// The bytes of the empty tree, and of a file that says `[]`.
@@ -414,13 +417,7 @@ async fn a_read_passes_over_a_missing_and_a_corrupt_copy() {
     }
     // The lookup's own order: whatever it is, the first two copies are bad.
     let blob = hash_hex(b"drained output");
-    let packs: Vec<String> = sqlx::query_scalar(
-        "SELECT pack_key FROM depot_pack_members WHERE address = $1 AND kind = 'blob' LIMIT 4",
-    )
-    .bind(format!("sha256:{blob}"))
-    .fetch_all(&h.state.db)
-    .await
-    .expect("read the copies");
+    let packs = copies_of(&h, &blob).await;
     let [first, second, third] = packs.as_slice() else {
         panic!("three copies, not {packs:?}");
     };
@@ -445,6 +442,73 @@ async fn a_read_passes_over_a_missing_and_a_corrupt_copy() {
     let (_warm, fresh) = replica(&h);
     let (status, body) = read(&h, &fresh, "blob", &blob).await;
     assert_eq!(status, 500, "{body}");
+}
+
+/// The packs that hold a blob, in the order the reader's lookup gives them.
+async fn copies_of(h: &DepotHarness, blob: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT pack_key FROM depot_pack_members WHERE address = $1 AND kind = 'blob' LIMIT 4",
+    )
+    .bind(format!("sha256:{blob}"))
+    .fetch_all(&h.state.db)
+    .await
+    .expect("read the copies")
+}
+
+/// A pack that ends before the member does is a bad copy: the store refuses the
+/// range, or gives fewer bytes, and the next copy is read. A store that does
+/// not answer for the first copy is an error, and the reader does not go on:
+/// it knows nothing about that copy.
+///
+/// Mutations killed: every store error ends the read (a cut pack hides the good
+/// copy); every store error is a bad copy (an outage reads as lost bytes).
+#[tokio::test]
+async fn a_cut_pack_is_a_bad_copy_and_a_silent_store_is_not() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    h.runs_of_one_org(&["r1", "r2"]).await;
+    let content = b"held in two packs";
+    holder(&h, "r1", content, 0).await;
+    holder(&h, "r2", content, 0).await;
+    let blob = hash_hex(content);
+    let packs = copies_of(&h, &blob).await;
+    assert_eq!(packs.len(), 2);
+
+    let backend = StallingStore::over(&h.tmp.path().join("cold"));
+    let down_for = backend.down_for.clone();
+    let warm = tempfile::tempdir().expect("tempdir");
+    let cold = S3Storage::with_backend("cold", Arc::new(backend));
+    let secret = b"export-secret".to_vec();
+    let state = open_state(warm.path(), Arc::new(cold), secret, h.state.db.clone())
+        .expect("open a replica over the store");
+    *down_for.lock().expect("down_for") = Some(packs[0].clone());
+    let (status, body) = read(&h, &state, "blob", &blob).await;
+    assert_eq!(status, 500, "{body}");
+
+    let first = std::fs::OpenOptions::new()
+        .write(true)
+        .open(h.tmp.path().join("cold").join(&packs[0]))
+        .expect("open the first pack");
+    let (offset, len): (i64, i64) = sqlx::query_as(
+        "SELECT byte_offset, byte_len FROM depot_pack_members WHERE address = $1 AND pack_key = $2",
+    )
+    .bind(format!("sha256:{blob}"))
+    .bind(&packs[0])
+    .fetch_one(&h.state.db)
+    .await
+    .expect("the first copy's range");
+    // One byte short, then nothing of the member at all.
+    for left in [offset + len - 1, 0] {
+        first.set_len(left as u64).expect("cut the pack");
+        let (_warm, fresh) = replica(&h);
+        let (status, body) = read(&h, &fresh, "blob", &blob).await;
+        assert_eq!(
+            (status, body.as_bytes()),
+            (200, &content[..]),
+            "{left} left"
+        );
+    }
 }
 
 // --- the rule as a whole --------------------------------------------------------

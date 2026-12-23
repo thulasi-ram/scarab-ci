@@ -26,7 +26,7 @@ release.yml uses that version's section as the GitHub Release text. See
   Rows that are already there stay until their records expire. Records that no other record needs can now
   expire once they are past their retention: on an install where nothing could expire before, that is the
   first deletion (git-bug d34026b).
-- **The Data Depot reads another copy when one is missing or corrupt.** Before, the read failed although
+- **The Data Depot reads another copy when one is missing, cut short or corrupt.** Before, the read failed although
   another pack held the same content. The log names the bad pack, and
   `scarab_workspace_pack_copy_bad_total` counts it.
 - **A Step whose output has both an empty directory and a file that says `[]` can store it** after the Data
