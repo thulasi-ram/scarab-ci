@@ -53,7 +53,9 @@ release.yml uses that version's section as the GitHub Release text. See
   output's top directory cached, the Rerun took the output for whole, and the Step failed at its inputs at
   every try. A Step whose inputs did not change now runs again when its output has expired and a Step behind it
   takes its workspace. Before, it was skipped, and the Step behind it failed. A Step marked `deploy: true` does
-  not run again for this reason: a Step that needs its expired workspace fails before it starts and names it.
+  not run again for this reason: a Step that needs its expired workspace fails before it starts and names the
+  Step whose workspace is missing. A Rerun or Retry started on that failed Step does run the deploy again,
+  behind its gates, and the confirmation lists it.
   A deploy whose inputs changed runs, as before. A Step that deploys without the mark, and hands its workspace
   to a later Step, does run again: mark it `deploy: true`.
   See [Rerunning an old Run](https://thulasi-ram.github.io/scarab-ci/usage/runs/#rerunning-an-old-run).

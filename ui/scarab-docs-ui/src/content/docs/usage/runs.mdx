@@ -239,7 +239,12 @@ skipped step has no workspace left to hand on, and a Rerun does this:
 
 So a marked deploy does not run again because its workspace was deleted. It does run when its inputs
 changed. If a step after it has to run and takes the deleted workspace, that step fails before it
-starts, and its error names the deploy. Rerun the deploy if you want to deploy that commit again.
+starts. Its error names the step whose workspace is missing: the deploy, or a step between the two that
+was skipped for the same reason.
+
+**A Rerun or Retry that you start on the failed step itself runs the deploy again**, behind its gates,
+because the step cannot start without the deploy's workspace. The confirmation lists the deploy among the
+steps whose output has expired, so check that list before you confirm.
 
 A step takes the workspaces of all its `needs`, unless `inputs:` names fewer. So a step that deploys
 without `deploy: true`, and has a later step that needs it, does run again. Mark such a step
