@@ -9,9 +9,12 @@ use scarab_workspace_client::WorkspaceClient;
 use crate::base::config::WorkspaceServiceConfig;
 use run_files::{fail_fast, unix_now, RunFileDepot};
 
+mod bucket;
 pub mod depot_expiry;
 /// Storing a Run's file inputs in the Depot (ADR 0096).
 pub mod run_files;
+/// `scarab-server depot verify`.
+pub mod verify;
 /// `--role workspace`: the ADR-0061 workspace service. Its own router, its own
 /// `/readyz`, and NO durable core — see the module docs.
 pub mod workspaced;

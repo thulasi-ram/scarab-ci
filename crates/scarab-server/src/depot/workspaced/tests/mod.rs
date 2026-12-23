@@ -9,6 +9,7 @@ mod expiry_snapshots;
 mod org_scope;
 mod pack_cut;
 mod reclaim;
+mod verify;
 mod warm;
 
 use std::sync::atomic::Ordering;

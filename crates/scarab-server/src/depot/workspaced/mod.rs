@@ -155,10 +155,9 @@ use scarab_storage::{Cas, ObjectStore, StorageError};
 use scarab_storage_s3::S3Storage;
 use sha2::{Digest, Sha256};
 
-use crate::base::config::{
-    BlobAuthzMode, Config, Role, StoreConfig, DEFAULT_WARM_MIN_FREE_INODES_PERCENT,
-};
+use crate::base::config::{BlobAuthzMode, Config, Role, DEFAULT_WARM_MIN_FREE_INODES_PERCENT};
 
+use crate::depot::bucket::open_bucket;
 use crate::depot::workspaced::blob_authz::BlobAllowlist;
 use crate::depot::workspaced::blobs::{get_blob, head_blob, put_blob};
 use crate::depot::workspaced::drain::{get_drain, post_drain};
@@ -217,7 +216,7 @@ const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// the body (the bytes, the parsed entries and the re-serialised form it
 /// compares), so sharing the 2 GiB blob limit let any token holder make a
 /// replica allocate several GiB per request.
-const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Bytes of blob PUT bodies one replica holds at once: each
 /// `PUT /v1/cas/blobs/{hash}` takes its `Content-Length`, capped at this,
@@ -540,20 +539,7 @@ pub async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     // reaches this role at all. Without the call the knob would be honoured in the
     // control plane (`main.rs`) and silently ignored in the Depot, which is exactly
     // the drift ADR-0048's "one documented place" rule exists to prevent.
-    let cold_store = Arc::new(
-        match &config.store {
-            StoreConfig::S3(s3) => S3Storage::s3(
-                s3.bucket.clone(),
-                &s3.endpoint,
-                &s3.region,
-                s3.static_keys
-                    .as_ref()
-                    .map(|(a, s)| (a.as_str(), s.as_str())),
-            )?,
-            StoreConfig::LocalDir(dir) => S3Storage::local(dir)?,
-        }
-        .with_concurrency(config.cas_concurrency),
-    );
+    let cold_store = Arc::new(open_bucket(config)?);
 
     // Fail-closed boot (ADR-0067 part 1): the object store is a HARD
     // requirement, so prove it reachable AND writable before serving a single

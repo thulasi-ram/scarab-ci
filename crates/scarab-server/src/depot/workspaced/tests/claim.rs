@@ -43,7 +43,7 @@ async fn owners_of(h: &DepotHarness, borrower: &Fence) -> Vec<String> {
 
 /// `run` stores `blob` in its own pack and publishes the one-file tree of it,
 /// `age` seconds ago. Answers its fence key.
-async fn holder(h: &DepotHarness, run: &str, blob: &[u8], age: i64) -> String {
+pub(super) async fn holder(h: &DepotHarness, run: &str, blob: &[u8], age: i64) -> String {
     let drain = Drain::of(h, run, "build");
     drain.blob(blob, None).await;
     let tree = Tree::of_blobs(&[hash_hex(blob)]);
@@ -535,7 +535,7 @@ async fn a_read_passes_over_a_missing_and_a_corrupt_copy() {
 }
 
 /// The packs that hold a blob, in the order the reader's lookup gives them.
-async fn copies_of(h: &DepotHarness, blob: &str) -> Vec<String> {
+pub(super) async fn copies_of(h: &DepotHarness, blob: &str) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT pack_key FROM depot_pack_members WHERE address = $1 ORDER BY pack_key",
     )

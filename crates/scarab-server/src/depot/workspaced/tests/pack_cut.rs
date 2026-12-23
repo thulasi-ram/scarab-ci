@@ -4,7 +4,7 @@
 
 use std::fmt;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use object_store::path::Path;
 use object_store::{
-    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
+    CopyOptions, GetOptions, GetRange, GetResult, ListResult, MultipartUpload, ObjectMeta,
     ObjectStore as OsObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult,
     UploadPart,
 };
@@ -33,13 +33,17 @@ use crate::depot::workspaced::{fence_key, hash_hex, open_state, WorkspaceState};
 ///   finishes: the object store is slow and the client gives up first.
 /// - `before_commit`: the next commit pack is stored only after this work is
 ///   done.
+/// - `before_read`: the next read is answered only after this work is done.
+/// - `largest_read`: the most bytes one ranged read asked for.
 /// - `down_for`: every read of this key fails as if the store did not answer.
 #[derive(Debug)]
 pub(super) struct StallingStore {
     inner: Arc<dyn OsObjectStore>,
     stall_next_part: Arc<AtomicBool>,
     stalled: Arc<Notify>,
-    pub(super) before_commit: Arc<BeforeCommit>,
+    pub(super) before_commit: Arc<OnceBefore>,
+    pub(super) before_read: Arc<OnceBefore>,
+    pub(super) largest_read: Arc<AtomicU64>,
     pub(super) down_for: Arc<Mutex<Option<String>>>,
 }
 
@@ -52,28 +56,31 @@ impl StallingStore {
             stall_next_part: Arc::default(),
             stalled: Arc::default(),
             before_commit: Arc::default(),
+            before_read: Arc::default(),
+            largest_read: Arc::default(),
             down_for: Arc::default(),
         }
     }
 }
 
-/// One-shot work for [`StallingStore::before_commit`].
+/// One-shot work for [`StallingStore::before_commit`] and
+/// [`StallingStore::before_read`].
 #[derive(Default)]
-pub(super) struct BeforeCommit(Mutex<Option<BoxFuture<'static, ()>>>);
+pub(super) struct OnceBefore(Mutex<Option<BoxFuture<'static, ()>>>);
 
-impl BeforeCommit {
+impl OnceBefore {
     pub(super) fn run(&self, work: impl Future<Output = ()> + Send + 'static) {
-        *self.0.lock().expect("before_commit") = Some(Box::pin(work));
+        *self.0.lock().expect("work") = Some(Box::pin(work));
     }
 
     fn take(&self) -> Option<BoxFuture<'static, ()>> {
-        self.0.lock().expect("before_commit").take()
+        self.0.lock().expect("work").take()
     }
 }
 
-impl fmt::Debug for BeforeCommit {
+impl fmt::Debug for OnceBefore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("BeforeCommit")
+        f.write_str("OnceBefore")
     }
 }
 
@@ -116,6 +123,13 @@ impl OsObjectStore for StallingStore {
         location: &Path,
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
+        if let Some(work) = self.before_read.take() {
+            work.await;
+        }
+        if let Some(GetRange::Bounded(range)) = &options.range {
+            let len = range.end - range.start;
+            self.largest_read.fetch_max(len, Ordering::SeqCst);
+        }
         let down = self.down_for.lock().expect("down_for").clone();
         if down.as_deref() == Some(location.as_ref()) {
             return Err(object_store::Error::Generic {

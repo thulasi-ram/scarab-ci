@@ -109,6 +109,16 @@ scarab-server is deployed as release "{{ .Release.Name }}" in namespace "{{ .Rel
 {{- end }}
 {{- end }}{{ end }}
 
+{{- if (.Values.depotVerify | default dict).enabled }}
+
+The check of the Data Depot is on (depotVerify.enabled). Its result:
+
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/name={{ include "scarab.name" . | trunc 50 | trimSuffix "-" }}-depot-verify --tail=-1 -f
+
+Set depotVerify.enabled to false when it is done: a new server version reads
+the whole bucket again.
+{{- end }}
+
 Check health:
 
   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "scarab.fullname" . }}

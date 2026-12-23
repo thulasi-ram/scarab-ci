@@ -667,3 +667,218 @@ true
 {{- fail (printf "scarab: step Pods run in the release namespace %q, where the server's ServiceAccount is %q, and the step Pod admission policy allows step Pods to run as %q (a step Pod that names none runs as `default`; a placement profile or scarab.admissionPolicy.allowServiceAccounts can name others). A step Pod could then run as the server. Give the server its own ServiceAccount (serviceAccount.create=true, or serviceAccount.name), run step Pods in another namespace (scarab.namespace), or set scarab.admissionPolicy.enabled=false." .Release.Namespace $serverSa $serverSa) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* What the server reads: its environment, its volume mounts and its volumes.
+     For the server and for the check of the Data Depot (depot-verify.yaml),
+     which starts with the server's configuration. */}}
+{{- define "scarab.serverEnv" -}}
+# Plain config from the ConfigMap; sensitive vars from the Secret.
+# A missing Secret key simply leaves the env var unset.
+envFrom:
+  - configMapRef:
+      name: {{ include "scarab.fullname" . }}
+  - secretRef:
+      name: {{ include "scarab.secretName" . }}
+      optional: true
+{{- if or .Values.secrets.oauthClientSecret.name .Values.scarab.oauth.providers }}
+# OAuth client secrets (ADR-0049, ADR-0069) come from Secrets you
+# manage out-of-band, by reference — they never pass through Helm
+# values. An explicit `env` entry wins over the `envFrom` above, so
+# this also overrides any same-named key in the referenced Secret.
+env:
+  {{- if .Values.secrets.oauthClientSecret.name }}
+  - name: SCARAB_OAUTH_CLIENT_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.secrets.oauthClientSecret.name | quote }}
+        key: {{ .Values.secrets.oauthClientSecret.key | quote }}
+  {{- end }}
+  {{- range .Values.scarab.oauth.providers }}
+  - name: {{ include "scarab.providerSecretEnv" .id }}
+    valueFrom:
+      secretKeyRef:
+        name: {{ .clientSecret.name | quote }}
+        key: {{ default "client-secret" .clientSecret.key | quote }}
+  {{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "scarab.serverVolumeMounts" -}}
+# Writable scratch for the local object-store fallback + any temp
+# files, since the root filesystem is read-only. Unused when S3 is set.
+- name: scratch
+  mountPath: /home/scarab/.scarab
+# Writable /tmp: with readOnlyRootFilesystem the executor's post-step
+# settle (tar the step's /workspace out, unpack into a tempdir before
+# CAS ingest) would hit EROFS on the default TMPDIR and dead-letter
+# the run. A dedicated emptyDir keeps /tmp writable.
+- name: tmp
+  mountPath: /tmp
+{{- if .Values.secrets.githubAppPemSecret.name }}
+# GitHub App private key projected from a Secret you manage
+# out-of-band (enh 245a99c) — SCARAB_GITHUB_APP_PEM_FILE points at
+# the file inside. Read at boot; a bad path fails the boot loudly.
+- name: github-app-pem
+  mountPath: {{ include "scarab.githubAppPemDir" . | quote }}
+  readOnly: true
+{{- end }}
+{{- if include "scarab.cloudIdentityConfigured" . }}
+# The cloud identity signing keys (ADR-0090), from a Secret you
+# manage. Read at boot; a missing file or a bad key fails the boot.
+- name: cloud-identity-keys
+  mountPath: {{ include "scarab.cloudIdentityDir" . | quote }}
+  readOnly: true
+{{- end }}
+{{- if .Values.scarab.connections }}
+# The declarative connections block (ADR-0060 part D) —
+# SCARAB_CONNECTIONS_FILE points at the file inside. Read at boot; a
+# bad path or an invalid entry fails the boot loudly.
+- name: connections
+  mountPath: {{ include "scarab.connectionsDir" . | quote }}
+  readOnly: true
+{{- end }}
+{{- if include "scarab.orgSettingsSet" . }}
+# The Environments and Policies this chart owns (ADR-0101) —
+# SCARAB_ORG_SETTINGS_FILE points at the file inside. An invalid
+# entry, or one that clashes with the UI, refuses the start.
+- name: org-settings
+  mountPath: {{ include "scarab.orgSettingsDir" . | quote }}
+  readOnly: true
+{{- end }}
+{{- if .Values.scarab.placement }}
+# Operator placement config (ADR-0055) —
+# SCARAB_PLACEMENT_CONFIG_FILE points at the file inside.
+- name: placement
+  mountPath: {{ include "scarab.placementDir" . | quote }}
+  readOnly: true
+{{- end }}
+{{- with .Values.extraVolumeMounts }}
+{{- toYaml . | nindent 0 }}
+{{- end }}
+{{- end -}}
+
+{{- define "scarab.serverVolumes" -}}
+- name: scratch
+  emptyDir: {}
+- name: tmp
+  emptyDir: {}
+{{- if .Values.secrets.githubAppPemSecret.name }}
+- name: github-app-pem
+  secret:
+    secretName: {{ .Values.secrets.githubAppPemSecret.name | quote }}
+    items:
+      - key: {{ .Values.secrets.githubAppPemSecret.key | quote }}
+        path: {{ .Values.secrets.githubAppPemSecret.key | quote }}
+    # Group-readable only: Secret files are owned root:fsGroup, and the
+    # container runs as the unprivileged podSecurityContext.fsGroup.
+    defaultMode: 0440
+{{- end }}
+{{- if include "scarab.cloudIdentityConfigured" . }}
+- name: cloud-identity-keys
+  secret:
+    secretName: {{ .Values.scarab.cloudIdentity.keysSecret | quote }}
+    items:
+      - key: token-key.pem
+        path: token-key.pem
+      - key: ca.pem
+        path: ca.pem
+      - key: ca-key.pem
+        path: ca-key.pem
+    # Group-readable only, as the GitHub App key above.
+    defaultMode: 0440
+{{- end }}
+{{- if .Values.scarab.connections }}
+- name: connections
+  configMap:
+    name: {{ include "scarab.connectionsConfigMapName" . }}
+{{- end }}
+{{- if include "scarab.orgSettingsSet" . }}
+- name: org-settings
+  configMap:
+    name: {{ include "scarab.orgSettingsConfigMapName" . }}
+{{- end }}
+{{- if .Values.scarab.placement }}
+- name: placement
+  configMap:
+    name: {{ include "scarab.placementConfigMapName" . }}
+{{- end }}
+{{- with .Values.extraVolumes }}
+{{- toYaml . | nindent 0 }}
+{{- end }}
+{{- end -}}
+
+{{/* The Pod of the check of the Data Depot, as a template of its own because
+     the Job's name is made from it. */}}
+{{- define "scarab.depotVerifyPod" -}}
+{{- $verify := .Values.depotVerify -}}
+metadata:
+  {{- with $verify.podAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  labels:
+    app.kubernetes.io/name: {{ include "scarab.name" . | trunc 50 | trimSuffix "-" }}-depot-verify
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  restartPolicy: Never
+  # The server's account, for a bucket that is reached through a cloud role.
+  # The check does not talk to Kubernetes.
+  serviceAccountName: {{ include "scarab.serviceAccountName" . }}
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: depot-verify
+      image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      {{- with .Values.command }}
+      command:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      args:
+        {{- /* The server's own flags are part of its configuration. */}}
+        {{- with .Values.args }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        - depot
+        - verify
+        {{- with $verify.maxMbps }}
+        - --max-mbps={{ int64 . }}
+        {{- end }}
+        {{- /* 0 is a limit: the check then says only how much there is to read. */}}
+        {{- if not (has (toString $verify.limit) (list "" "<nil>")) }}
+        - --limit={{ int64 $verify.limit }}
+        {{- end }}
+        {{- with $verify.after }}
+        - {{ printf "--after=%s" . | quote }}
+        {{- end }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      terminationMessagePolicy: FallbackToLogsOnError
+      {{- include "scarab.serverEnv" . | nindent 6 }}
+      {{- with $verify.resources }}
+      resources:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumeMounts:
+        {{- include "scarab.serverVolumeMounts" . | nindent 8 }}
+  volumes:
+    {{- include "scarab.serverVolumes" . | nindent 4 }}
+  {{- with .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- /* Not podAntiAffinity: it keeps servers apart, and this is none. */}}
+  {{- with omit (.Values.affinity | default dict) "podAntiAffinity" }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}

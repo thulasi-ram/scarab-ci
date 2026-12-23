@@ -1,0 +1,26 @@
+{{- /* `--reuse-values` from a chart without depotVerify leaves it nil. */ -}}
+{{- if (.Values.depotVerify | default dict).enabled -}}
+{{- /*
+  `scarab-server depot verify`: reads the Data Depot's stored outputs back,
+  before retention.depotExpiry goes from `report` to `on`. A Pod of its own, so
+  that its memory is not the server's. Nothing selects it: it does not carry
+  the labels of the server or of the Depot.
+
+  A Job cannot be changed, so its name comes from its Pod. An upgrade that
+  changes nothing in the Pod keeps the Job, and a check that runs goes on; it
+  does not run again either. Another image or option is another Job.
+*/ -}}
+{{- $pod := include "scarab.depotVerifyPod" . -}}
+{{- $id := $pod | sha256sum | trunc 8 -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-depot-verify-%s" (include "scarab.fullname" . | trunc 38 | trimSuffix "-") $id }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+spec:
+  # Once: a second Pod would start from the first record again.
+  backoffLimit: 0
+  template:
+    {{- $pod | nindent 4 }}
+{{- end }}
