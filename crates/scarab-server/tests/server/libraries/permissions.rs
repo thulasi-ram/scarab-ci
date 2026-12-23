@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityId, CloudIdentityName, CloudIdentityService,
-    CloudIdentityStore,
+    CloudIdentityStore, LibraryLimit,
 };
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecState, FailureClass, IdentityRefresh};
@@ -24,7 +24,7 @@ use scarab_engine::{Clock, Executor, FailureKind, RunId, Scheduler, StepId, Step
 use scarab_forge::{Event, RepoRef};
 use scarab_policy::library::{
     content_hash, LibraryIdentityChoice, LibraryStore, LibraryVersion, NewInstallation, Replaces,
-    TrustGrant, TrustedSource,
+    RepositoryRead, TrustGrant, TrustedSource,
 };
 use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::SecretScope;
@@ -139,6 +139,7 @@ impl World {
         let (tdb, pg) = crate::common::fresh_pg().await?;
         for (seed, name) in [(1, "ecr-push"), (2, "registry"), (3, "other")] {
             let identity = CloudIdentity {
+                only_library: None,
                 id: CloudIdentityId::from_random_bytes([seed; 24]),
                 scope: SecretScope::Org { org: "acme".into() },
                 name: CloudIdentityName::parse(name).unwrap(),
@@ -241,6 +242,22 @@ impl World {
             .clear_identity("acme", FILE, "registry")
             .await
             .unwrap();
+    }
+
+    /// Limit the org's `ecr-push` to the library `source` in the repository
+    /// `id`; `None` takes the limit off.
+    async fn limit(&self, to: Option<(&str, u64)>) {
+        let name = CloudIdentityName::parse("ecr-push").unwrap();
+        let org = SecretScope::Org { org: "acme".into() };
+        let found = self.pg.cloud_identity_at(&org, &name).await.unwrap();
+        let mut identity = found.expect("defined");
+        let was = identity.only_library.take();
+        identity.only_library = to.map(|(source, repository_id)| LibraryLimit {
+            source: source.into(),
+            repository_id,
+        });
+        let updated = self.pg.update_cloud_identity(&identity, was.as_ref()).await;
+        assert!(updated.unwrap());
     }
 
     fn forge(&self, yaml: &str) -> FakeForge {
@@ -403,15 +420,19 @@ impl World {
 
     /// `image/push`, fenced to its newest Attempt.
     async fn fenced(&self, run: &RunId) -> StepRun {
+        self.fenced_step(run, "image/push").await
+    }
+
+    async fn fenced_step(&self, run: &RunId, id: &str) -> StepRun {
         let mut step = self
             .db
             .steps_of_run(run)
             .await
             .unwrap()
             .into_iter()
-            .find(|s| s.step.0 == "image/push")
+            .find(|s| s.step.0 == id)
             .unwrap();
-        let last = step.attempts.pop().expect("`image/push` was tried");
+        let last = step.attempts.pop().expect("the Step was tried");
         step.attempts = vec![last];
         step
     }
@@ -872,6 +893,137 @@ async fn a_version_from_another_repository_gets_none_of_the_choices() {
     assert!(matches!(refresh().await.unwrap(), IdentityRefresh::Stopped));
     let out = w.trigger(&pipeline("", ""), &push()).await;
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
+}
+
+/// The library invoked, and a Step of the Pipeline's own that asks for the
+/// same identity.
+const BESIDE: &str =
+    "  - { id: mine, image: busybox, command: [\"true\"], identities: [ecr-push] }\n";
+
+/// An identity limited to a library, at Run creation: the library's Step in
+/// that repository has it. The Pipeline's own Step, another library's, and
+/// the same name in another repository are refused, and so is a version whose
+/// repository Scarab does not know.
+/// Kills: a limit matched by the name; a missing id that matches; one answer
+/// for a name, whichever Step asks; a limited identity passed over for a
+/// wider one of its name.
+#[tokio::test]
+async fn an_identity_limited_to_a_library_is_refused_to_every_other_step() {
+    let Some(w) = World::new(&push_only(&["registry"])).await else {
+        return;
+    };
+    w.choose("ecr-push").await;
+    let library = pipeline("", "");
+    let refused = |out: TriggerOutcome| {
+        assert!(out.runs.is_empty());
+        out.refused[0].reason.clone()
+    };
+    const ONLY: &str = "is only for steps of the installed library";
+
+    w.limit(Some((FILE, 100))).await;
+    let why = refused(w.trigger(&library, &push()).await);
+    assert!(why.contains(ONLY), "a version with no id: {why}");
+    let read = RepositoryRead::new(100, None);
+    assert!(w.libs.adopt_repository("acme", FILE, &read).await.unwrap() > 0);
+    let run = w.run(&library, &push()).await;
+    assert_eq!(w.spec(&run, "image/push").await.identities, ["ecr-push"]);
+
+    let both = format!("{library}{BESIDE}");
+    let why = refused(w.trigger(&both, &push()).await);
+    assert!(why.contains("`mine`") && why.contains(ONLY), "{why}");
+
+    for other in [(FILE, 200), ("github.com/acme/libs//other.yaml", 100)] {
+        w.limit(Some(other)).await;
+        let why = refused(w.trigger(&library, &push()).await);
+        assert!(why.contains(ONLY), "{other:?}: {why}");
+    }
+
+    // The Project's own, limited, stands before the org's, which is not.
+    w.limit(None).await;
+    w.run(&both, &push()).await;
+    let name = CloudIdentityName::parse("ecr-push").unwrap();
+    let org = SecretScope::Org { org: "acme".into() };
+    let wide = w.pg.cloud_identity_at(&org, &name).await.unwrap().unwrap();
+    let narrow = CloudIdentity {
+        id: CloudIdentityId::from_random_bytes([9; 24]),
+        scope: SecretScope::Repo {
+            org: "acme".into(),
+            repo: "web".into(),
+        },
+        only_library: Some(LibraryLimit {
+            source: FILE.into(),
+            repository_id: 100,
+        }),
+        ..wide
+    };
+    assert!(w.pg.insert_cloud_identity(&narrow).await.unwrap());
+    let why = refused(w.trigger(&both, &push()).await);
+    assert!(why.contains("`mine`") && why.contains(ONLY), "{why}");
+}
+
+/// The limit is read again at each launch and each refresh, for a Run
+/// created before it was set.
+/// Kills: a limit checked at Run creation only; a refresh that renews what a
+/// launch would refuse.
+#[tokio::test]
+async fn a_limit_set_after_the_run_was_created_holds_at_launch_and_refresh() {
+    let Some(w) = World::new(&push_only(&["registry"])).await else {
+        return;
+    };
+    let read = RepositoryRead::new(100, None);
+    w.libs.adopt_repository("acme", FILE, &read).await.unwrap();
+    // After the ids, so the choice is made for the repository.
+    w.libs
+        .choose_identity(&LibraryIdentityChoice {
+            repository_id: Some(100),
+            org: "acme".into(),
+            source: FILE.into(),
+            request: "registry".into(),
+            identity: "ecr-push".into(),
+            chosen_by: "amy".into(),
+            chosen_at: 1,
+            step_up_ref: None,
+        })
+        .await
+        .unwrap();
+    let both = format!("{}{BESIDE}", pipeline("", ""));
+    let before = w.run(&both, &push()).await;
+    w.ticks(&before, ExecState::Running).await;
+    let queued = w.run(&both, &push()).await;
+    w.limit(Some((FILE, 100))).await;
+
+    w.ticks(&queued, ExecState::Running).await;
+    for (step, given) in [("image/push", 1), ("mine", 0)] {
+        let fenced = w.fenced_step(&queued, step).await;
+        let spec = w.backend.launched_spec(&FakeExecutor::handle_for(&fenced));
+        let spec = spec.unwrap_or_else(|| panic!("`{step}` launches"));
+        assert_eq!(spec.admitted_identities.len(), given, "{step}");
+    }
+    let told = w.withheld(&queued, "mine").await;
+    assert_eq!(told, [("cloud_identity".into(), "other_library".into())]);
+
+    let refresh = |step: &'static str| {
+        let w = &w;
+        let run = &before;
+        async move {
+            let fenced = w.fenced_step(run, step).await;
+            let spec = w.spec(run, step).await;
+            w.executor()
+                .refresh_identity_tokens(&fenced, &spec)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(matches!(refresh("mine").await, IdentityRefresh::Stopped));
+    assert!(matches!(
+        refresh("image/push").await,
+        IdentityRefresh::Replaced { .. }
+    ));
+    w.limit(Some((FILE, 200))).await;
+    assert!(matches!(
+        refresh("image/push").await,
+        IdentityRefresh::Stopped
+    ));
 }
 
 /// A server renews nothing for a Run whose IR version it does not know, and

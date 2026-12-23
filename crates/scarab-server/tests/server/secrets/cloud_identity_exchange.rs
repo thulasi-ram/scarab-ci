@@ -5,13 +5,14 @@
 //! Real servers and fakes: [`super::exchange_stack`], and for the clouds
 //! behind a host template [`super::tls_cloud`].
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use serde_json::{json, Value};
 
-use scarab_cloud_identity::CloudIdentityStore;
+use scarab_cloud_identity::{CloudIdentity, CloudIdentityStore, LibraryLimit};
 use scarab_engine::ports::ExecState;
 use scarab_engine::{RunStatus, MAX_DELIVERY_ATTEMPTS};
 use scarab_plugin::{PluginConnection, PluginStore};
@@ -187,16 +188,17 @@ async fn nothing_during_an_exchange_moves_its_host() {
     stack.launch(&run).await;
     assert_eq!(cloud.received(EU), [signed_for(EU)], "the plugin's `Host`");
 
-    let (seen, pg, id) = (statuses.clone(), stack.pg.clone(), deploy.id.clone());
+    let moved = CloudIdentity {
+        service: service("cloud", settings_in("us-east-1")),
+        updated_at: 2,
+        ..deploy.clone()
+    };
+    let (seen, pg) = (statuses.clone(), stack.pg.clone());
     stack.plugin_does(move |core| {
-        let (seen, pg, id) = (seen.clone(), pg.clone(), id.clone());
+        let (seen, pg, moved) = (seen.clone(), pg.clone(), moved.clone());
         async move {
             let (leaf, _) = core.sign().await;
-            let moved = service("cloud", settings_in("us-east-1"));
-            assert!(pg
-                .update_cloud_identity("acme", &id, &moved, 2)
-                .await
-                .unwrap());
+            assert!(pg.update_cloud_identity(&moved, None).await.unwrap());
             let sent = core.send(&leaf, &signed_body(&core), &[]).await;
             seen.lock().unwrap().push(sent.status());
             refuses(WORDS)
@@ -204,12 +206,11 @@ async fn nothing_during_an_exchange_moves_its_host() {
     });
     let run = stack.push("deploy").await;
     stack.launch(&run).await;
-    let back = service("cloud", settings_in("eu-west-1"));
-    assert!(stack
-        .pg
-        .update_cloud_identity("acme", &deploy.id, &back, 3)
-        .await
-        .unwrap());
+    let back = CloudIdentity {
+        updated_at: 3,
+        ..deploy
+    };
+    assert!(stack.pg.update_cloud_identity(&back, None).await.unwrap());
 
     let (seen, pg) = (statuses.clone(), stack.pg.clone());
     stack.plugin_does(move |core| {
@@ -772,4 +773,40 @@ async fn the_run_page_says_why_in_cores_words_only() {
         assert!(!page.contains(text), "{page}");
     }
     stack.cleanup().await;
+}
+
+/// An identity limited to a library after the Run was created: the
+/// Pipeline's own Step launches without it, and neither its plugin nor the
+/// cloud hears of the Step.
+/// Kills: the limit checked after the exchange.
+#[tokio::test]
+async fn an_identity_limited_to_a_library_asks_its_plugin_nothing_for_another_step() {
+    let cloud = Cloud::new().await;
+    let Some(stack) = Stack::new(BTreeMap::new()).await else {
+        return;
+    };
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, &cloud.url)).await;
+    let deploy = identity(1, "deploy", "cloud", settings());
+    stack.define(&deploy).await;
+    let run = stack.push("deploy").await;
+    let limited = CloudIdentity {
+        only_library: Some(LibraryLimit {
+            source: "github.com/acme/libs//image.yaml".into(),
+            repository_id: 100,
+        }),
+        ..deploy
+    };
+    assert!(stack
+        .pg
+        .update_cloud_identity(&limited, None)
+        .await
+        .unwrap());
+    stack.launch(&run).await;
+    let (_, launched) = stack.launched(&run).await;
+    let spec = launched.expect("`build` launches without it");
+    assert!(spec.admitted_identities.is_empty());
+    assert!(stack.asked().is_empty());
+    assert!(cloud.seen().is_empty());
+    assert!(stack.page(&run).await.contains("other_library"));
 }

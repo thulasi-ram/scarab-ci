@@ -1,4 +1,4 @@
-//! [`CloudIdentityStore`] on Postgres (migration 0136): `scope` is the
+//! [`CloudIdentityStore`] on Postgres (migrations 0136, 0159): `scope` is the
 //! scope's key as the identity was made, `scope_match` the key of its
 //! [`SecretScope::project_folded`] form, which every lookup and the unique
 //! name per scope use.
@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityError, CloudIdentityForm, CloudIdentityId, CloudIdentityName,
-    CloudIdentityService, CloudIdentityStore,
+    CloudIdentityService, CloudIdentityStore, LibraryLimit,
 };
 use scarab_secrets::SecretScope;
 use sqlx::Row;
@@ -14,10 +14,27 @@ use sqlx::Row;
 use crate::PostgresDb;
 
 const COLUMNS: &str =
-    "id, org, scope, name, form, audience, plugin, settings, created_by, created_at, updated_at";
+    "id, org, scope, name, form, audience, plugin, settings, created_by, created_at, updated_at, \
+     library_source, library_repository_id";
 
 fn store_err(e: sqlx::Error) -> CloudIdentityError {
     CloudIdentityError::Backend(e.to_string())
+}
+
+/// A limit's two columns.
+fn limit_columns(
+    limit: Option<&LibraryLimit>,
+) -> Result<(Option<&str>, Option<i64>), CloudIdentityError> {
+    let Some(limit) = limit else {
+        return Ok((None, None));
+    };
+    let id = i64::try_from(limit.repository_id).map_err(|_| {
+        CloudIdentityError::Invalid(format!(
+            "the forge's repository id {} is too large",
+            limit.repository_id
+        ))
+    })?;
+    Ok((Some(&limit.source), Some(id)))
 }
 
 /// The key lookups match `scope` by.
@@ -50,11 +67,25 @@ fn identity_from_row(row: sqlx::postgres::PgRow) -> Result<CloudIdentity, CloudI
         Some(row.try_get("settings").map_err(store_err)?),
     )
     .map_err(unreadable)?;
+    let limit: (Option<String>, Option<i64>) = (
+        row.try_get("library_source").map_err(store_err)?,
+        row.try_get("library_repository_id").map_err(store_err)?,
+    );
+    let only_library = match limit {
+        (None, None) => None,
+        (Some(source), Some(repository_id)) => Some(LibraryLimit {
+            source,
+            repository_id: u64::try_from(repository_id)
+                .map_err(|_| corrupt(format!("`{id}` with a negative repository id")))?,
+        }),
+        _ => return Err(corrupt(format!("`{id}` with half a library limit"))),
+    };
     Ok(CloudIdentity {
         id: CloudIdentityId::parse(&id).map_err(unreadable)?,
         scope,
         name: CloudIdentityName::parse(&name).map_err(unreadable)?,
         service,
+        only_library,
         created_by: row.try_get("created_by").map_err(store_err)?,
         created_at: row.try_get("created_at").map_err(store_err)?,
         updated_at: row.try_get("updated_at").map_err(store_err)?,
@@ -68,11 +99,13 @@ impl CloudIdentityStore for PostgresDb {
         identity: &CloudIdentity,
     ) -> Result<bool, CloudIdentityError> {
         let service = &identity.service;
+        let (library_source, library_repository_id) =
+            limit_columns(identity.only_library.as_ref())?;
         let inserted = sqlx::query(
             "INSERT INTO cloud_identities
                  (id, org, scope, scope_match, name, form, audience, plugin, settings,
-                  created_by, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                  created_by, created_at, updated_at, library_source, library_repository_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
              ON CONFLICT (org, scope_match, name) DO NOTHING",
         )
         .bind(identity.id.as_str())
@@ -87,6 +120,8 @@ impl CloudIdentityStore for PostgresDb {
         .bind(&identity.created_by)
         .bind(identity.created_at)
         .bind(identity.updated_at)
+        .bind(library_source)
+        .bind(library_repository_id)
         .execute(self.pool())
         .await
         .map_err(store_err)?
@@ -167,23 +202,31 @@ impl CloudIdentityStore for PostgresDb {
 
     async fn update_cloud_identity(
         &self,
-        org: &str,
-        id: &CloudIdentityId,
-        service: &CloudIdentityService,
-        updated_at: i64,
+        changed: &CloudIdentity,
+        was: Option<&LibraryLimit>,
     ) -> Result<bool, CloudIdentityError> {
+        let service = &changed.service;
+        let (library_source, library_repository_id) = limit_columns(changed.only_library.as_ref())?;
+        let (was_source, was_repository_id) = limit_columns(was)?;
         let updated = sqlx::query(
             "UPDATE cloud_identities
-             SET audience = $4, plugin = $5, settings = $6, updated_at = $7
-             WHERE org = $1 AND id = $2 AND form = $3",
+             SET audience = $4, plugin = $5, settings = $6, updated_at = $7,
+                 library_source = $8, library_repository_id = $9
+             WHERE org = $1 AND id = $2 AND form = $3
+               AND library_source IS NOT DISTINCT FROM $10
+               AND library_repository_id IS NOT DISTINCT FROM $11",
         )
-        .bind(org)
-        .bind(id.as_str())
+        .bind(changed.scope.org())
+        .bind(changed.id.as_str())
         .bind(service.form().as_str())
         .bind(service.audience())
         .bind(service.plugin())
         .bind(service.settings())
-        .bind(updated_at)
+        .bind(changed.updated_at)
+        .bind(library_source)
+        .bind(library_repository_id)
+        .bind(was_source)
+        .bind(was_repository_id)
         .execute(self.pool())
         .await
         .map_err(store_err)?

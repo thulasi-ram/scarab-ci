@@ -423,6 +423,7 @@ async fn a_cloud_identity_holds_its_environment_and_a_cascade_deletes_it() {
         return;
     };
     let identity = |seed: u8, scope: SecretScope| CloudIdentity {
+        only_library: None,
         id: CloudIdentityId::from_random_bytes([seed; 24]),
         scope,
         name: CloudIdentityName::parse("deploy").unwrap(),

@@ -3,8 +3,8 @@
 use scarab_identity::Role;
 
 use crate::step_up::ops::describe::{
-    describe_generic, describe_library_install, describe_library_trust, describe_library_unyank,
-    describe_secret_match,
+    describe_cloud_identity, describe_generic, describe_library_install, describe_library_trust,
+    describe_library_unyank, describe_secret_match,
 };
 use crate::step_up::ops::{
     Class, Mode, Op, OrgOf, ProjectOf, StepUpMachineUse, DEFAULT_MAX_REQUEST_BODY,
@@ -574,7 +574,8 @@ pub static CLOUD_IDENTITY_CREATE: Op = op(
         "body:/name",
     ],
 )
-.in_project(ProjectOf::Body("/project"));
+.in_project(ProjectOf::Body("/project"))
+.describe_with(describe_cloud_identity);
 
 // The Project of an identity addressed by id is in the stored record, which
 // the guard reads, so a token scoped to that Project may raise a step-up
@@ -589,7 +590,8 @@ pub static CLOUD_IDENTITY_UPDATE: Op = op(
     &[],
     &["path:org", "path:id"],
 )
-.in_project(ProjectOf::CloudIdentity);
+.in_project(ProjectOf::CloudIdentity)
+.describe_with(describe_cloud_identity);
 
 pub static CLOUD_IDENTITY_DELETE: Op = op(
     "cloud_identity.delete",

@@ -143,6 +143,9 @@ pub enum WithheldCause {
     /// The org took back or changed the cloud identity it had chosen for the
     /// entry of the Step's library since the Run was created.
     PermissionRemoved,
+    /// The cloud identity is limited to the Steps of a library, and this Step
+    /// is not one of them.
+    OtherLibrary,
 }
 
 impl WithheldCause {
@@ -172,6 +175,7 @@ impl WithheldCause {
             Self::CloudIdentity => "cloud_identity",
             Self::NotChosen => "not_chosen",
             Self::PermissionRemoved => "permission_removed",
+            Self::OtherLibrary => "other_library",
         }
     }
 
@@ -188,6 +192,7 @@ impl WithheldCause {
                 | Self::NoLongerAdmitted
                 | Self::Changed
                 | Self::PermissionRemoved
+                | Self::OtherLibrary
                 | Self::Skipped
                 | Self::NoMatch
                 | Self::Unreadable
@@ -263,6 +268,7 @@ impl Withheld {
             CloudIdentity,
             NotChosen,
             PermissionRemoved,
+            OtherLibrary,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)

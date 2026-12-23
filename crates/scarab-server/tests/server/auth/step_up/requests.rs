@@ -1795,6 +1795,7 @@ async fn a_project_token_may_ask_to_change_its_project_s_cloud_identity() {
     let h = harness_on(Backend::Memory, move |st| st.with_cloud_identities(wired));
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
     let identity = |seed: u8, scope: SecretScope| CloudIdentity {
+        only_library: None,
         id: CloudIdentityId::from_random_bytes([seed; 24]),
         scope,
         name: CloudIdentityName::parse("deploy").unwrap(),

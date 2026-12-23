@@ -871,7 +871,9 @@ impl SecretInjectingExecutor {
                 let decisions = crate::exec::cloud_identity::decide_cloud_identities(
                     self.cloud_identities.as_ref(),
                     self.db.as_ref(),
+                    self.libraries.as_deref(),
                     step,
+                    &spec.library,
                     &occasion,
                     ctx.as_ref(),
                     admission.before_approval,
@@ -1242,7 +1244,9 @@ impl Executor for SecretInjectingExecutor {
         let decisions = crate::exec::cloud_identity::decide_cloud_identities(
             self.cloud_identities.as_ref(),
             self.db.as_ref(),
+            self.libraries.as_deref(),
             step,
+            &spec.library,
             &occasion,
             ctx.as_ref(),
             admission.before_approval,

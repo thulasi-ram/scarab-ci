@@ -62,7 +62,8 @@ impl World {
         let st = AppState::new(db.clone(), Arc::new(FakeClock::new(NOW)), logs)
             .with_forge(Arc::new(FakeForge::new()))
             .with_forge_connections(db)
-            .with_libraries(pg)
+            .with_libraries(pg.clone())
+            .with_cloud_identities(pg)
             .with_library_fetcher(http.clone());
         let w = Self {
             app: router(st),
@@ -247,4 +248,59 @@ async fn a_repository_newer_than_the_grant_does_not_get_it() {
         .find(|e| e["key"] == "registry_credential")
         .unwrap();
     assert_eq!(held["held"], true, "{page}");
+}
+
+/// A cloud identity is limited to a library the org installed, by the
+/// repository Scarab recorded for it. A request that says nothing of the
+/// limit cannot remove it.
+/// Kills: a limit stored by the name alone; one set from the caller's id; an
+/// older client's change that opens the identity to every Step.
+#[tokio::test]
+async fn a_cloud_identity_is_limited_to_an_installed_library_and_stays_so() {
+    let Some(w) = World::installed_before_ids().await else {
+        return;
+    };
+    let define = |limit: Value| {
+        json!({
+            "name": "ecr-push", "form": "token", "audience": "sts.example",
+            "only_library": limit,
+        })
+    };
+    let ours = json!({ "source": format!("{FILE}@{}", commit('1')) });
+    let (status, b) = w
+        .call("POST", "cloud-identities", define(ours.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{b}");
+    assert!(b.to_string().contains("fetch the library again"), "{b}");
+
+    w.names_repository(100, LONG_BEFORE);
+    w.fetch('2').await;
+    for limit in [
+        json!({ "source": "github.com/acme/libs//other.yaml" }),
+        json!({ "source": FILE, "repository_id": 999 }),
+    ] {
+        let (status, b) = w.call("POST", "cloud-identities", define(limit)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{b}");
+    }
+    let (status, b) = w.call("POST", "cloud-identities", define(ours)).await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    let limited = json!({ "source": FILE, "repository_id": 100 });
+    assert_eq!(b["only_library"], limited, "{b}");
+
+    let one = format!("cloud-identities/{}", b["id"].as_str().unwrap());
+    let (status, b) = w.call("PUT", &one, json!({ "audience": "b" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains(FILE), "{b}");
+    let (_, b) = w.call("GET", &one, Value::Null).await;
+    assert_eq!(b["audience"], "sts.example", "{b}");
+    assert_eq!(b["only_library"], limited, "{b}");
+
+    let kept = json!({ "audience": "b", "only_library": { "source": FILE } });
+    let (status, b) = w.call("PUT", &one, kept).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["only_library"], limited, "{b}");
+    let opened = json!({ "audience": "b", "only_library": null });
+    let (status, b) = w.call("PUT", &one, opened).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["only_library"], Value::Null, "{b}");
 }

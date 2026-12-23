@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use scarab_engine::{DbError, LibraryIdentity, LibraryStep, Withheld, WithheldCause, WithheldKind};
 use scarab_pipeline::{
-    GuardedOff, LibraryRequest, OriginKind, PermissionKey, PermissionKind, PipelineIr,
+    GuardedOff, LibraryRequest, OriginEntry, OriginKind, PermissionKey, PermissionKind, PipelineIr,
 };
 use scarab_policy::library::{trust_key, TrustGrant};
 
@@ -92,7 +92,8 @@ pub(crate) async fn decide<'a>(
         ports.plugins,
         (org, &repo.name),
         gov.environment(),
-    );
+    )
+    .with_libraries(ports.libraries);
     let held = LibrariesHeld::of_steps(
         ports.libraries,
         org,
@@ -121,7 +122,7 @@ pub(crate) async fn decide<'a>(
             let missing = match request.kind {
                 PermissionKind::CloudIdentity if fork => Some(fork_code(&request)),
                 PermissionKind::CloudIdentity => {
-                    identity_missing(&request, link.kind, org, &mut identities)
+                    identity_missing(&request, &link, org, &mut identities)
                         .await
                         .map_err(|e| store(format!("cloud identity store: {e}")))?
                 }
@@ -255,13 +256,14 @@ fn fork_code(request: &LibraryRequest) -> Missing {
 /// the org chose. An entry with no choice is never looked up by its own name.
 async fn identity_missing(
     request: &LibraryRequest,
-    library: OriginKind,
+    link: &OriginEntry,
     org: &str,
     identities: &mut IdentityLookup<'_>,
 ) -> Result<Option<Missing>, String> {
     let kind = WithheldKind::CloudIdentity;
+    let installed = link.kind == OriginKind::Library;
     let Some(identity) = &request.identity else {
-        return Ok(Some(if library == OriginKind::Library {
+        return Ok(Some(if installed {
             Missing {
                 refused: format!(
                     "org `{org}` has not chosen one. An org admin chooses it \
@@ -283,7 +285,8 @@ async fn identity_missing(
             }
         }));
     };
-    Ok(identities.missing(identity).await?.map(|m| {
+    let version = installed.then_some(link.content_hash.as_str());
+    Ok(identities.missing(identity, version).await?.map(|m| {
         let why = identities.why(identity, &m);
         Missing {
             // The other causes say themselves what is wrong and where.

@@ -11,6 +11,7 @@ use scarab_secrets::SecretScope;
 use sqlx::PgPool;
 
 const REVERT: &str = include_str!("../../../../rollback/0136_revert.sql");
+const REVERT_0159: &str = include_str!("../../../../rollback/0159_revert.sql");
 
 async fn has_cloud_identities(pool: &PgPool) -> bool {
     sqlx::query_scalar::<_, i64>(
@@ -68,6 +69,7 @@ async fn the_0136_revert_refuses_identities_runs_twice_and_0136_runs_again() {
     let id = CloudIdentityId::from_random_bytes([0; 24]);
     let inserted = db
         .insert_cloud_identity(&CloudIdentity {
+            only_library: None,
             id: id.clone(),
             scope: SecretScope::Org { org: "acme".into() },
             name: CloudIdentityName::parse("deploy").unwrap(),
@@ -98,6 +100,8 @@ async fn the_0136_revert_refuses_identities_runs_twice_and_0136_runs_again() {
     assert!(has_cloud_identities(&pool).await, "nothing dropped");
 
     assert!(db.delete_cloud_identity("acme", &id).await.unwrap());
+    // The latest migration of the table is reverted first.
+    sqlx::raw_sql(REVERT_0159).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT)
         .execute(&pool)

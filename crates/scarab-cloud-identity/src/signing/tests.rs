@@ -32,6 +32,7 @@ fn identity(form: CloudIdentityForm) -> CloudIdentity {
     }
     .unwrap();
     CloudIdentity {
+        only_library: None,
         id: CloudIdentityId::from_random_bytes([7; 24]),
         scope: SecretScope::Org { org: "acme".into() },
         name: CloudIdentityName::parse("deploy").unwrap(),

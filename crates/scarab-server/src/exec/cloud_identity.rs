@@ -20,13 +20,14 @@ use std::sync::Arc;
 
 use scarab_cloud_identity::signing::{CloudIdentitySigner, CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
-    CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore,
+    CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore, LibraryLimit,
 };
 use scarab_engine::{
     AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, EventKind, EventPayload,
-    ExecError, StepRun, Timestamp, Withheld, WithheldCause as Cause, EVENT_VERSION,
+    ExecError, LibraryStep, StepRun, Timestamp, Withheld, WithheldCause as Cause, EVENT_VERSION,
 };
 use scarab_plugin::PluginInstallation;
+use scarab_policy::library::LibraryStore;
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
@@ -38,6 +39,37 @@ use crate::logs::HeldIdentity;
 /// any.
 const NOT_SET_UP: &str = "cloud identities are not set up on this server";
 
+/// The one check of an identity's library limit (git-bug 488444c), at Run
+/// creation, launch and refresh: whether `limit` lets a Step have the
+/// identity. `version` is the content hash of `org`'s installed library
+/// version that wrote the Step, which must be that library in that
+/// repository. `None` is a Step of the Pipeline or of a file of the
+/// repository, whose author would choose what runs with the identity.
+async fn within(
+    limit: &LibraryLimit,
+    libraries: Option<&dyn LibraryStore>,
+    org: &str,
+    version: Option<&str>,
+) -> Result<bool, String> {
+    let (Some(store), Some(version)) = (libraries, version) else {
+        return Ok(false);
+    };
+    store
+        .held_by_version(org, version)
+        .await
+        .map(|v| v.is_from(&limit.source, limit.repository_id))
+        .map_err(|e| format!("library store: {e}"))
+}
+
+/// Why a Step outside the limit does not get the identity `name`.
+fn outside_limit(name: &str, limit: &LibraryLimit) -> String {
+    format!(
+        "cloud identity `{name}` is only for steps of the installed library `{}` (repository \
+         id {}), and this step is not one of them",
+        limit.source, limit.repository_id
+    )
+}
+
 /// What Run creation refuses in `ir`'s cloud identities, each message naming
 /// its Step, for the Steps that will run: those in `guarded_off` (the Steps
 /// a `when:` leaves out of this Run, ADR 0093) are not checked. A Step that asks for one
@@ -46,8 +78,9 @@ const NOT_SET_UP: &str = "cloud identities are not set up on this server";
 /// Project and Environment (`tenant` and `environment`), and a `certificate`
 /// identity whose plugin does not serve it now ([`serving`]; `plugins`
 /// `None`: no plugin is installed). An identity defined at an
-/// Environment scope resolves to nothing in a Run with no Environment. The
-/// identities a library's list gives a Step are not checked here:
+/// Environment scope resolves to nothing in a Run with no Environment. One
+/// limited to a library is refused: a Step checked here is the Pipeline's own.
+/// The identities a library's list gives a Step are not checked here:
 /// [`library_permissions::decide`](crate::launch::library_permissions::decide)
 /// did, with the same [`IdentityLookup`]. A store failure is an `Err`.
 pub(crate) async fn cloud_identity_refusals(
@@ -65,7 +98,7 @@ pub(crate) async fn cloud_identity_refusals(
         !s.identities.is_empty() && !s.asks_library_identity() && !guarded_off.contains(&s.id)
     }) {
         for name in step.identities.iter().map(|i| &i.name) {
-            match lookup.missing(name).await? {
+            match lookup.missing(name, None).await? {
                 None => {}
                 Some(IdentityMissing::NotSetUp) => {
                     refusals.push(format!(
@@ -98,6 +131,8 @@ pub(crate) enum IdentityMissing {
     NotDefined,
     /// A `certificate` identity whose plugin does not serve it now.
     NotServed { plugin: String, why: String },
+    /// It is limited to a library the Step is not from.
+    OtherLibrary(LibraryLimit),
 }
 
 impl IdentityMissing {
@@ -107,6 +142,24 @@ impl IdentityMissing {
             IdentityMissing::NotSetUp => Cause::NotSetUp,
             IdentityMissing::NotAName(_) | IdentityMissing::NotDefined => Cause::NotSet,
             IdentityMissing::NotServed { .. } => Cause::FormNotServed,
+            IdentityMissing::OtherLibrary(_) => Cause::OtherLibrary,
+        }
+    }
+}
+
+/// What a Run's lookup of one name found, whichever Step asks.
+#[derive(Default)]
+struct LookedUp {
+    /// The limit of the identity it resolved to.
+    limit: Option<LibraryLimit>,
+    missing: Option<IdentityMissing>,
+}
+
+impl From<IdentityMissing> for LookedUp {
+    fn from(missing: IdentityMissing) -> Self {
+        Self {
+            limit: None,
+            missing: Some(missing),
         }
     }
 }
@@ -119,7 +172,8 @@ pub(crate) struct IdentityLookup<'a> {
     org: &'a str,
     project: &'a str,
     environment: Option<&'a str>,
-    seen: BTreeMap<String, Option<IdentityMissing>>,
+    seen: BTreeMap<String, LookedUp>,
+    libraries: Option<&'a dyn LibraryStore>,
 }
 
 impl<'a> IdentityLookup<'a> {
@@ -138,36 +192,59 @@ impl<'a> IdentityLookup<'a> {
             project,
             environment,
             seen: BTreeMap::new(),
+            libraries: None,
         }
     }
 
-    /// Why the Run cannot have the identity `name`; `None` when it can.
-    pub(crate) async fn missing(&mut self, name: &str) -> Result<Option<IdentityMissing>, String> {
-        if let Some(seen) = self.seen.get(name) {
-            return Ok(seen.clone());
-        }
-        let missing = self.look_up(name).await?;
-        self.seen.insert(name.to_string(), missing.clone());
-        Ok(missing)
+    /// Read what wrote a Step from `libraries`, for an identity limited to a
+    /// library; without them, none has one.
+    pub(crate) fn with_libraries(mut self, libraries: Option<&'a dyn LibraryStore>) -> Self {
+        self.libraries = libraries;
+        self
     }
 
-    async fn look_up(&self, name: &str) -> Result<Option<IdentityMissing>, String> {
+    /// Why a Step of the Run cannot have the identity `name`; `None` when it
+    /// can. `version` is the installed library version that wrote the Step
+    /// ([`within`]).
+    pub(crate) async fn missing(
+        &mut self,
+        name: &str,
+        version: Option<&str>,
+    ) -> Result<Option<IdentityMissing>, String> {
+        if !self.seen.contains_key(name) {
+            let found = self.look_up(name).await?;
+            self.seen.insert(name.to_string(), found);
+        }
+        let found = &self.seen[name];
+        if let Some(limit) = &found.limit {
+            if !within(limit, self.libraries, self.org, version).await? {
+                return Ok(Some(IdentityMissing::OtherLibrary(limit.clone())));
+            }
+        }
+        Ok(found.missing.clone())
+    }
+
+    async fn look_up(&self, name: &str) -> Result<LookedUp, String> {
         let Some(store) = self.store else {
-            return Ok(Some(IdentityMissing::NotSetUp));
+            return Ok(IdentityMissing::NotSetUp.into());
         };
         let parsed = match CloudIdentityName::parse(name) {
             Ok(parsed) => parsed,
-            Err(e) => return Ok(Some(IdentityMissing::NotAName(e.to_string()))),
+            Err(e) => return Ok(IdentityMissing::NotAName(e.to_string()).into()),
         };
         let Some(identity) = store
             .resolve_cloud_identity(self.org, self.project, self.environment, &parsed)
             .await
             .map_err(|e| e.to_string())?
         else {
-            return Ok(Some(IdentityMissing::NotDefined));
+            return Ok(IdentityMissing::NotDefined.into());
         };
+        let limit = identity.only_library.clone();
         if identity.form() != CloudIdentityForm::Certificate {
-            return Ok(None);
+            return Ok(LookedUp {
+                limit,
+                missing: None,
+            });
         }
         let plugin = identity.service.plugin().unwrap_or_default().to_string();
         let served = match self.plugins {
@@ -177,9 +254,12 @@ impl<'a> IdentityLookup<'a> {
                 .map_err(|why| why.to_string()),
             None => Err(format!("plugin `{plugin}` is not installed in the org")),
         };
-        Ok(served
-            .err()
-            .map(|why| IdentityMissing::NotServed { plugin, why }))
+        Ok(LookedUp {
+            limit,
+            missing: served
+                .err()
+                .map(|why| IdentityMissing::NotServed { plugin, why }),
+        })
     }
 
     /// `missing` as a sentence naming the identity `name`.
@@ -203,6 +283,7 @@ impl<'a> IdentityLookup<'a> {
                 "cloud identity `{name}` is served by plugin `{plugin}`, and it cannot serve it \
                  in org `{org}`: {why}"
             ),
+            IdentityMissing::OtherLibrary(limit) => outside_limit(name, limit),
         }
     }
 }
@@ -342,6 +423,12 @@ pub(crate) enum CloudIdentityDecision {
 /// - In a Run with no Environment, each is admitted only when the Run builds
 ///   the repository's own code ([`own_code_run`]), naming no Environment.
 ///
+/// An identity limited to a library ([`within`]) is withheld from a Step of
+/// anything else, before its plugin is asked for anything. What wrote the
+/// Step is the version Run creation stored in `library` for the entry the
+/// name stands for: the Pipeline's own Step has none, nor has one from
+/// before 0.27.0, whose Run has to be created again.
+///
 /// Each name is resolved again, for the Run's org, Project and Environment:
 /// one deleted since Run creation is withheld, and so is a `certificate`
 /// identity whose plugin does not serve it now ([`serving`]).
@@ -351,10 +438,13 @@ pub(crate) enum CloudIdentityDecision {
 /// withheld as `changed`: renewing it would sign for another subject, or
 /// write a key the Pod does not mount. A failed read is an error, which
 /// fails the launch.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn decide_cloud_identities(
     launch: Option<&CloudIdentityLaunch>,
     db: &dyn Db,
+    libraries: Option<&dyn LibraryStore>,
     step: &StepRun,
+    library: &LibraryStep,
     occasion: &Occasion<'_>,
     ctx: Option<&DeployContext>,
     before_approval: bool,
@@ -503,6 +593,28 @@ pub(crate) async fn decide_cloud_identities(
             .launched_id(name)
             .zip(found.as_ref())
             .is_some_and(|(launched, now)| now.id.to_string() != launched);
+        let limit = found.as_ref().and_then(|i| i.only_library.as_ref());
+        let refused = match limit {
+            Some(limit) => {
+                let entry = library.identities.iter().find(|i| i.identity == *name);
+                let version = entry.map(|i| i.version.as_str()).filter(|v| !v.is_empty());
+                let within = within(limit, libraries, &org, version)
+                    .await
+                    .map_err(ExecError::Other)?;
+                (!within).then_some(limit)
+            }
+            None => None,
+        };
+        if let Some(limit) = refused {
+            decisions.push(CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                Cause::OtherLibrary,
+                format!(
+                    "{}, so it gets no credential for it",
+                    outside_limit(name, limit)
+                ),
+            )));
+            continue;
+        }
         decisions.push(match found {
             Some(_) if changed => CloudIdentityDecision::Withheld(withheld::cloud_identity(
                 Cause::Changed,

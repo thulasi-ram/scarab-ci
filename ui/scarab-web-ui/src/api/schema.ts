@@ -989,7 +989,7 @@ export interface paths {
         get: operations["get_cloud_identity"];
         /**
          * Change a cloud identity
-         * @description Only these three change. Its scope, name and form are fixed: to move
+         * @description Only these four change. Its scope, name and form are fixed: to move
          *     it to another scope, create a new identity there, which gets a new id,
          *     so the cloud's trust rule has to be changed on purpose to trust it.
          */
@@ -4400,6 +4400,7 @@ export interface components {
              */
             id: string;
             name: string;
+            only_library?: null | components["schemas"]["LibraryLimitDto"];
             org: string;
             plugin?: string | null;
             /** @description The Project of a Project or Environment+Project identity. */
@@ -4755,6 +4756,7 @@ export interface components {
              *     its scope.
              */
             name: string;
+            only_library?: null | components["schemas"]["LibraryLimitRequest"];
             /**
              * @description The name of the org's plugin installation that serves the
              *     certificate. Required for `certificate`, refused for `token`.
@@ -6283,6 +6285,34 @@ export interface components {
              */
             source: string;
             yanked?: null | components["schemas"]["LibraryYankDto"];
+        };
+        /**
+         * @description The library an identity is limited to: only Steps written by a version of
+         *     this file, fetched from this repository, get a credential for it.
+         */
+        LibraryLimitDto: {
+            /**
+             * Format: int64
+             * @description The forge's id of the repository.
+             */
+            repository_id: number;
+            /** @description `<host>/<owner>/<repo>//<path>`, without a commit. */
+            source: string;
+        };
+        /** @description The library an identity is limited to. Another key is 400, naming it. */
+        LibraryLimitRequest: {
+            /**
+             * Format: int64
+             * @description The forge's id of the library's repository. Omitted: the installed
+             *     version's. Refused with 409 when no version from that repository is
+             *     installed.
+             */
+            repository_id?: number | null;
+            /**
+             * @description The library's source, `<host>/<owner>/<repo>//<path>`; an `@<commit>`
+             *     is dropped. The org must have it installed.
+             */
+            source: string;
         };
         /** @description One entry of a library's list. */
         LibraryPermissionDto: {
@@ -9958,11 +9988,12 @@ export interface components {
         };
         /**
          * @description `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
-         *     audience, plugin and settings, under the rules of its form. Another key
+         *     audience, plugin, settings and library limit, under the rules of its form. Another key
          *     (`name`, `form`, `project`, `environment`) is 400, naming it.
          */
         UpdateCloudIdentityRequest: {
             audience?: string | null;
+            only_library?: null | components["schemas"]["LibraryLimitRequest"];
             plugin?: string | null;
             settings?: Record<string, never> | null;
         };
@@ -12258,7 +12289,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description no such Project or Environment, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials */
+            /** @description no such Project or Environment, the library in `only_library` is not installed or its repository's id is not recorded, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12373,7 +12404,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
+            /** @description no `only_library` for an identity that has a limit, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12396,7 +12427,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the plugin is not installed or does not provide step credentials */
+            /** @description the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or the limit was changed by someone else since */
             409: {
                 headers: {
                     [name: string]: unknown;

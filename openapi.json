@@ -2390,7 +2390,7 @@
             "description": "cloud identities not configured"
           },
           "409": {
-            "description": "no such Project or Environment, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials"
+            "description": "no such Project or Environment, the library in `only_library` is not installed or its repository's id is not recorded, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -2529,7 +2529,7 @@
           "Cloud Identities"
         ],
         "summary": "Change a cloud identity",
-        "description": "Only these three change. Its scope, name and form are fixed: to move\nit to another scope, create a new identity there, which gets a new id,\nso the cloud's trust rule has to be changed on purpose to trust it.",
+        "description": "Only these four change. Its scope, name and form are fixed: to move\nit to another scope, create a new identity there, which gets a new id,\nso the cloud's trust rule has to be changed on purpose to trust it.",
         "operationId": "update_cloud_identity",
         "parameters": [
           {
@@ -2573,7 +2573,7 @@
             }
           },
           "400": {
-            "description": "an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"
+            "description": "no `only_library` for an identity that has a limit, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"
           },
           "403": {
             "description": "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2589,7 +2589,7 @@
             "description": "no such identity, or not configured"
           },
           "409": {
-            "description": "the plugin is not installed or does not provide step credentials"
+            "description": "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or the limit was changed by someone else since"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -15062,6 +15062,17 @@
           "name": {
             "type": "string"
           },
+          "only_library": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryLimitDto",
+                "description": "The one library whose Steps may have it; `null` for any Step."
+              }
+            ]
+          },
           "org": {
             "type": "string"
           },
@@ -15637,6 +15648,17 @@
           "name": {
             "type": "string",
             "description": "The name a Step asks for it by: `[a-z0-9][a-z0-9-]{0,62}`, unique in\nits scope."
+          },
+          "only_library": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryLimitRequest",
+                "description": "Limit the identity to the Steps of one installed library. `null` or\nleft out: any Step that asks for it may have it."
+              }
+            ]
           },
           "plugin": {
             "type": [
@@ -18482,6 +18504,49 @@
             ]
           }
         }
+      },
+      "LibraryLimitDto": {
+        "type": "object",
+        "description": "The library an identity is limited to: only Steps written by a version of\nthis file, fetched from this repository, get a credential for it.",
+        "required": [
+          "source",
+          "repository_id"
+        ],
+        "properties": {
+          "repository_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The forge's id of the repository.",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "`<host>/<owner>/<repo>//<path>`, without a commit."
+          }
+        }
+      },
+      "LibraryLimitRequest": {
+        "type": "object",
+        "description": "The library an identity is limited to. Another key is 400, naming it.",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "repository_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The forge's id of the library's repository. Omitted: the installed\nversion's. Refused with 409 when no version from that repository is\ninstalled.",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "The library's source, `<host>/<owner>/<repo>//<path>`; an `@<commit>`\nis dropped. The org must have it installed."
+          }
+        },
+        "additionalProperties": false
       },
       "LibraryPermissionDto": {
         "type": "object",
@@ -25177,12 +25242,23 @@
       },
       "UpdateCloudIdentityRequest": {
         "type": "object",
-        "description": "`PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new\naudience, plugin and settings, under the rules of its form. Another key\n(`name`, `form`, `project`, `environment`) is 400, naming it.",
+        "description": "`PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new\naudience, plugin, settings and library limit, under the rules of its form. Another key\n(`name`, `form`, `project`, `environment`) is 400, naming it.",
         "properties": {
           "audience": {
             "type": [
               "string",
               "null"
+            ]
+          },
+          "only_library": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryLimitRequest",
+                "description": "The one library whose Steps may have the identity, or `null` for any\nStep. An identity that has a limit is changed only by a request that\nhas this field: left out, the request is refused with 400, so a client\nthat does not know of the limit cannot remove it."
+              }
             ]
           },
           "plugin": {

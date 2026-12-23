@@ -959,6 +959,7 @@ async fn which_runs_get_a_cloud_identity() {
     };
     assert!(pg
         .insert_cloud_identity(&CloudIdentity {
+            only_library: None,
             id: CloudIdentityId::from_random_bytes([1; 24]),
             scope: SecretScope::Org { org: "acme".into() },
             name: CloudIdentityName::parse("sccache").unwrap(),

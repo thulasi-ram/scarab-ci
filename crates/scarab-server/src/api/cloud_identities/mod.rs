@@ -14,18 +14,22 @@
 
 pub(crate) mod plugins;
 
+use std::collections::BTreeSet;
+
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityError, CloudIdentityForm, CloudIdentityId, CloudIdentityName,
-    CloudIdentityService,
+    CloudIdentityService, LibraryLimit,
 };
 use scarab_engine::DbError;
 use scarab_identity::{Action, Principal};
+use scarab_policy::library::trust_match_key;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::api::libraries::trust_source_key;
 use crate::api::org_environments::while_environment_exists;
 use crate::api::secrets::secret_scope;
 use crate::auth::{authenticate, authorize_scoped};
@@ -94,6 +98,34 @@ pub struct CreateCloudIdentityRequest {
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub settings: Option<serde_json::Value>,
+    /// Limit the identity to the Steps of one installed library. `null` or
+    /// left out: any Step that asks for it may have it.
+    #[serde(default)]
+    pub only_library: Option<LibraryLimitRequest>,
+}
+
+/// The library an identity is limited to. Another key is 400, naming it.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryLimitRequest {
+    /// The library's source, `<host>/<owner>/<repo>//<path>`; an `@<commit>`
+    /// is dropped. The org must have it installed.
+    pub source: String,
+    /// The forge's id of the library's repository. Omitted: the installed
+    /// version's. Refused with 409 when no version from that repository is
+    /// installed.
+    #[serde(default)]
+    pub repository_id: Option<u64>,
+}
+
+/// The library an identity is limited to: only Steps written by a version of
+/// this file, fetched from this repository, get a credential for it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LibraryLimitDto {
+    /// `<host>/<owner>/<repo>//<path>`, without a commit.
+    pub source: String,
+    /// The forge's id of the repository.
+    pub repository_id: u64,
 }
 
 /// The name and form rules, which the step-up guard also applies before it
@@ -126,7 +158,7 @@ impl CreateCloudIdentityRequest {
 }
 
 /// `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
-/// audience, plugin and settings, under the rules of its form. Another key
+/// audience, plugin, settings and library limit, under the rules of its form. Another key
 /// (`name`, `form`, `project`, `environment`) is 400, naming it.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +170,22 @@ pub struct UpdateCloudIdentityRequest {
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub settings: Option<serde_json::Value>,
+    /// The one library whose Steps may have the identity, or `null` for any
+    /// Step. An identity that has a limit is changed only by a request that
+    /// has this field: left out, the request is refused with 400, so a client
+    /// that does not know of the limit cannot remove it.
+    #[serde(default, deserialize_with = "sent")]
+    #[schema(value_type = Option<LibraryLimitRequest>)]
+    pub only_library: Option<Option<LibraryLimitRequest>>,
+}
+
+/// `Some` of a field the request has, `null` included.
+fn sent<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// The form rules need the stored identity's form, so the handler alone
@@ -182,6 +230,8 @@ pub struct CloudIdentityDto {
     pub plugin: Option<String>,
     #[schema(value_type = Object)]
     pub settings: serde_json::Value,
+    /// The one library whose Steps may have it; `null` for any Step.
+    pub only_library: Option<LibraryLimitDto>,
     /// Unix ms.
     pub created_at: i64,
     /// Unix ms.
@@ -210,6 +260,10 @@ impl CloudIdentityDto {
             audience: service.audience().map(str::to_string),
             plugin: service.plugin().map(str::to_string),
             settings: service.settings(),
+            only_library: identity.only_library.as_ref().map(|l| LibraryLimitDto {
+                source: l.source.clone(),
+                repository_id: l.repository_id,
+            }),
             created_at: identity.created_at,
             updated_at: identity.updated_at,
             created_by: identity.created_by.clone(),
@@ -270,6 +324,68 @@ async fn check_plugin_settings(
     registration
         .check_identity_settings(&settings)
         .map_err(|e| ApiError::BadRequest(format!("settings: {e}")))
+}
+
+/// The limit `asked` sets: its repository is the one the org's installed
+/// versions of the library are from, so a limit always names one, and never
+/// holds by the source's name alone. `was`, the identity's limit now, may be
+/// kept after the library was removed.
+async fn library_limit(
+    st: &AppState,
+    org: &str,
+    asked: LibraryLimitRequest,
+    was: Option<&LibraryLimit>,
+) -> Result<LibraryLimit, ApiError> {
+    let source = trust_source_key(&asked.source)?;
+    if let Some(was) = was {
+        if trust_match_key(&was.source) == trust_match_key(&source)
+            && asked.repository_id.is_none_or(|id| id == was.repository_id)
+        {
+            return Ok(was.clone());
+        }
+    }
+    let conflict = |why: String| Err(ApiError::Conflict(why));
+    let installed: BTreeSet<Option<u64>> = match st.libraries.as_deref() {
+        Some(libraries) => libraries
+            .stored_repositories(org, &source)
+            .await?
+            .into_iter()
+            .filter(|r| r.version.is_some_and(|v| v.installed))
+            .map(|r| r.repository_id)
+            .collect(),
+        None => BTreeSet::new(),
+    };
+    if installed.is_empty() {
+        return conflict(format!(
+            "`{org}` has no library installed from `{source}`; install it first"
+        ));
+    }
+    let known: Vec<u64> = installed.iter().copied().flatten().collect();
+    let repository_id = match (asked.repository_id, known.as_slice()) {
+        (Some(id), _) if known.contains(&id) => id,
+        (Some(id), _) => {
+            return conflict(format!(
+                "no version of `{source}` from repository id {id} is installed in `{org}`"
+            ))
+        }
+        (None, [id]) if installed.len() == 1 => *id,
+        (None, []) => {
+            return conflict(format!(
+                "Scarab has not recorded which repository `{source}` was installed from; fetch \
+                 the library again first"
+            ))
+        }
+        (None, _) => {
+            return conflict(format!(
+                "`{source}` is installed from more than one repository; name the one you mean \
+                 with `repository_id`"
+            ))
+        }
+    };
+    Ok(LibraryLimit {
+        source,
+        repository_id,
+    })
 }
 
 fn identity_err(e: CloudIdentityError) -> ApiError {
@@ -444,7 +560,7 @@ pub(crate) async fn list_cloud_identities(
         (status = 400, description = "a name, form, audience, plugin or settings that break their rules, or settings the plugin does not declare or accept"),
         (status = 403, description = "no Administer on the Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "cloud identities not configured"),
-        (status = 409, description = "no such Project or Environment, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials")
+        (status = 409, description = "no such Project or Environment, the library in `only_library` is not installed or its repository's id is not recorded, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials")
     )
 )]
 pub(crate) async fn create_cloud_identity(
@@ -482,6 +598,10 @@ pub(crate) async fn create_cloud_identity(
     let store = st.cloud_identities.as_ref().ok_or(ApiError::NotFound)?;
     let (name, service) = req.parts().map_err(identity_err)?;
     check_plugin_settings(&st, &org, &service).await?;
+    let only_library = match req.only_library {
+        Some(asked) => Some(library_limit(&st, &org, asked, None).await?),
+        None => None,
+    };
     note_org(st.connections.as_deref(), &org).await?;
     let scope = secret_scope(org, project, req.environment)?;
     let now = st.clock.now().await.0;
@@ -490,6 +610,7 @@ pub(crate) async fn create_cloud_identity(
         scope,
         name,
         service,
+        only_library,
         created_at: now,
         updated_at: now,
         created_by: principal.subject,
@@ -546,11 +667,11 @@ pub(crate) async fn get_cloud_identity(
     Ok(Json(CloudIdentityDto::read(&st, &identity).await?))
 }
 
-/// Change a cloud identity's audience, plugin and settings, under the rules
-/// of its form. Needs a step-up, and Administer on its Project for Project
+/// Change a cloud identity's audience, plugin, settings and library limit,
+/// under the rules of its form. Needs a step-up, and Administer on its Project for Project
 /// scope or on the Org for any other.
 ///
-/// Only these three change. Its scope, name and form are fixed: to move
+/// Only these four change. Its scope, name and form are fixed: to move
 /// it to another scope, create a new identity there, which gets a new id,
 /// so the cloud's trust rule has to be changed on purpose to trust it.
 #[utoipa::path(
@@ -564,10 +685,10 @@ pub(crate) async fn get_cloud_identity(
     summary = "Change a cloud identity",
     responses(
         (status = 200, body = CloudIdentityDto, description = "changed"),
-        (status = 400, description = "an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"),
+        (status = 400, description = "no `only_library` for an identity that has a limit, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"),
         (status = 403, description = "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up"),
         (status = 404, description = "no such identity, or not configured"),
-        (status = 409, description = "the plugin is not installed or does not provide step credentials")
+        (status = 409, description = "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or the limit was changed by someone else since")
     )
 )]
 pub(crate) async fn update_cloud_identity(
@@ -583,14 +704,35 @@ pub(crate) async fn update_cloud_identity(
         CloudIdentityService::new(identity.form(), req.audience, req.plugin, req.settings)
             .map_err(identity_err)?;
     check_plugin_settings(&st, &org, &identity.service).await?;
+    let was = identity.only_library.take();
+    identity.only_library = match (req.only_library, &was) {
+        (Some(Some(asked)), was) => Some(library_limit(&st, &org, asked, was.as_ref()).await?),
+        (Some(None), _) | (None, None) => None,
+        (None, Some(limit)) => {
+            return Err(ApiError::BadRequest(format!(
+                "this identity is limited to steps of the library `{}`; send `only_library` with \
+                 that `source` to keep the limit, or `null` to remove it",
+                limit.source
+            )))
+        }
+    };
     identity.updated_at = st.clock.now().await.0;
     let updated = store
-        .update_cloud_identity(&org, &identity.id, &identity.service, identity.updated_at)
+        .update_cloud_identity(&identity, was.as_ref())
         .await
         .map_err(identity_err)?;
     if !updated {
-        // Deleted since it was read.
-        return Err(ApiError::NotFound);
+        // Deleted, or its limit changed, since it was read.
+        let now = store
+            .cloud_identity(&org, &identity.id)
+            .await
+            .map_err(identity_err)?;
+        return Err(match now {
+            Some(_) => ApiError::Conflict(
+                "the library this identity is limited to changed since; read it again".into(),
+            ),
+            None => ApiError::NotFound,
+        });
     }
     Ok(Json(CloudIdentityDto::read(&st, &identity).await?))
 }

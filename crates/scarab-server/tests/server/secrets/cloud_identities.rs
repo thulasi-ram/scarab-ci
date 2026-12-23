@@ -173,6 +173,7 @@ async fn scoped_app() -> Option<(crate::common::TestDb, axum::Router, String)> {
     };
     db.bind_repo("gh", &web, "acme", "web").await.unwrap();
     let prod_deploy = CloudIdentity {
+        only_library: None,
         id: CloudIdentityId::from_random_bytes([7; 24]),
         scope: scarab_secrets::SecretScope::OrgEnvironment {
             org: "acme".into(),

@@ -1316,7 +1316,8 @@ pub struct LibraryIdentity {
     pub source: String,
     /// The content hash of the library version the Step is from, whose
     /// repository the choice must be for. Empty in a spec stored before
-    /// 0.27.0, whose choice is looked up by the source alone.
+    /// 0.27.0, whose choice is looked up by the source alone and which no
+    /// identity limited to a library lets have it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
     /// The entry's name in the library.
