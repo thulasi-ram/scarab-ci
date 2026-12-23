@@ -80,9 +80,12 @@ export function connectedAppState(
   return app.ends_at <= now ? "ended" : "connected";
 }
 
-/** The endpoint a connected app is for, as a person reads it: the part of
- * its resource URL after `/plugin-installations/`. */
+/** The endpoint a connected app is for, as a person reads it: the last part
+ * of a readable address, or the part of a long one after
+ * `/plugin-installations/`. */
 export function endpointLabel(resource: string): string {
+  const readable = resource.match(/\/v1\/plugins\/[^/]+\/([^/]+)$/);
+  if (readable) return readable[1]!;
   const i = resource.indexOf("/plugin-installations/");
   return i < 0 ? resource : resource.slice(i + "/plugin-installations/".length);
 }

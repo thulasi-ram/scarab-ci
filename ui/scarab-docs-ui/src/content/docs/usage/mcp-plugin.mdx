@@ -118,13 +118,21 @@ The endpoint's URL is:
 https://scarab.example.com/v1/orgs/<org>/plugin-installations/<id>/endpoints/mcp
 ```
 
-Give it to the people who will connect.
+It changes if you remove the plugin and install it again. To give people an address that stays, open
+the plugin's page and choose **Set a readable address**. With the name `mcp` it is:
+
+```
+https://scarab.example.com/v1/plugins/<org>/mcp
+```
+
+See [A readable address](/scarab-ci/usage/connected-apps/#a-readable-address). Give one of the two to
+the people who will connect.
 
 ## Connect from claude.ai
 
 1. In claude.ai, add a custom connector and give it the endpoint URL above.
 2. claude.ai sends you to Scarab's consent page. Check the plugin and endpoint it names, tick the
-   operations you want Claude to have, and confirm with your passkey.
+   operations you want Claude to have, and choose **Authorize with passkey**.
 3. Ask Claude about your Runs: "why did the last Run on main fail?" calls `list_runs`, `get_run`
    and `get_step_logs`.
 

@@ -142,6 +142,16 @@ export function csrfToken(): string | undefined {
     ?.slice("scarab_csrf=".length);
 }
 
+/** A request [`send`] made that the server refused, with its status. */
+export class RefusedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 /**
  * `fetch` with the CSRF header and a JSON body, throwing the SERVER's own
  * message on failure. Several of these endpoints refuse with an explanation
@@ -170,7 +180,7 @@ export async function send(
   if (res.status === 401) setUnauthenticated(true);
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(errorMessage(text, `${method} ${path} failed (${res.status})`));
+    throw new RefusedError(errorMessage(text, `${method} ${path} failed (${res.status})`), res.status);
   }
   return res;
 }

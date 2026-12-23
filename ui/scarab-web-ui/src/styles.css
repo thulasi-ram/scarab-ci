@@ -4473,6 +4473,19 @@ a.lgtog { text-decoration: none; }
 .pc-warnbox b { font: var(--t-label); color: var(--warn); }
 .pc-dangerbox { border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 6%, transparent); }
 .pc-dangerbox p { margin: 0 0 6px; }
+/* The consent page's first line. */
+.consent-warn {
+  margin: 14px 0; padding: 10px 12px; border-radius: var(--radius-sm); color: var(--soft-white);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+.consent-warn b { font: var(--t-label); color: var(--warn); }
+/* A plugin's address: the URL wraps, its Copy button stays beside it. */
+.paddr-text { margin: 0; color: var(--sage); }
+.paddr-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0; }
+.paddr-line .mono { min-width: 0; overflow-wrap: anywhere; color: var(--soft-white); }
+.paddr-endpoint { display: grid; gap: 8px; justify-items: start; margin-top: 10px; }
+.paddr-choices { display: grid; gap: 10px; }
 /* The journal section a Last call link scrolls to clears the sticky top bar. */
 .pc-anchor { scroll-margin-top: 64px; }
 /* A manifest capability on the install dialog: edged, not filled. */

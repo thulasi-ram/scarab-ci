@@ -30,8 +30,12 @@ There is no settings page for this list yet; use the API.
 The app sends you to `/oauth/authorize`. The page names the host the app's description came from,
 the plugin and its endpoint, the role the app is capped at (yours in the org, and never above what
 you hold at each call), and the operations it may use. Reads of Runs, Steps and logs are ticked;
-everything else starts unticked. Connecting asks for your passkey every time. No app can approve a
-gate.
+everything else starts unticked. **Authorize with passkey** asks for your passkey every time. No app
+can approve a gate.
+
+Only continue if you started this yourself. Anyone can start a connection in an app of their own and
+send you the link to this page. The page is real, and if you confirm, their app gets your access.
+Your passkey does not protect you from this.
 
 An app's redirect must be an https URL its description lists exactly, or, for a native app such
 as Claude Code, an http URL on `localhost`, `127.0.0.1` or `[::1]`. A native app listens on a port
@@ -72,6 +76,50 @@ use, or at most 90 days after you approved it.
 While the plugin is killed, held by the plugin runtime, or its publisher is no longer trusted,
 its endpoint and Scarab's token endpoint answer 503 and the connection stays. Uninstalling the
 plugin ends it.
+
+## A readable address
+
+The endpoint's URL has the installation's id in it, so it changes when you remove the plugin and
+install it again. An org admin can give the endpoint a second address that stays:
+
+```
+https://scarab.example.com/v1/plugins/<org>/<name>
+```
+
+On the plugin's page (**Organization settings › Plugins › Manage**), under **Address**, choose **Set
+a readable address** and type a name: 1 to 63 lowercase letters, digits or `-`. An endpoint has one
+readable address at a time. The long address keeps working, and a connection made at one address does
+not work at the other.
+
+**To replace a plugin**, remove the old installation and install the new one. The address is then
+listed under **Free addresses** on the Plugins page. Choose **Point at a plugin** there and pick the
+new installation. Apps keep the address they have. The people who use them have to authorize again:
+the new plugin gets nothing that was granted to the old one, also when you point the address back
+later. An app may keep its own settings for the address, such as "always allow this tool", and the new
+plugin then gets them. Scarab cannot see or reset those.
+
+**Stop using this address** ends every connection made through it. The address then answers nothing,
+stays the org's, and can point at a plugin again.
+
+Each of these changes asks an org admin for a passkey and is in the org's security events
+(`plugin_address.set`, `plugin_address.stopped`). When two admins change an address at once, the
+second change is refused. An upgrade never moves an address. If the new version has no such endpoint,
+the review before the upgrade names the address.
+
+Without a token, an address answers the same whether or not the org, the name or the plugin exists.
+
+An org gets no new address when its name has a character other than letters, digits, `.`, `_` and `-`,
+or when another org on the server has the same name in other upper or lower case. Addresses it already
+has keep working.
+
+After an upgrade from 0.27, set the first address once every server replica runs the new version: an
+older one answers 404 there.
+
+| Call | What it does |
+|------|--------------|
+| `GET /v1/orgs/{org}/plugin-addresses` | list the org's addresses, with how many people are connected through each |
+| `PUT /v1/orgs/{org}/plugin-addresses/{name}` | point an address at `installation_id` and `endpoint_path`; `version` is the one you listed, or 0 for a new address |
+| `POST /v1/orgs/{org}/plugin-addresses/{name}/stop` | stop using it, at the `version` you listed |
 
 ## Disconnecting
 

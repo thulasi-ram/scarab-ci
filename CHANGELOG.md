@@ -21,8 +21,10 @@ release.yml uses that version's section as the GitHub Release text. See
 ### Breaking changes
 
 - **To roll back to 0.27**, scale the servers to zero, back up the database and run
-  `rollback/0162_revert.sql`. Environments and Policies that came from the Helm values keep their settings,
-  and admins can then edit them in the UI. On the next upgrade each needs `take_over: true` in the values.
+  `rollback/0163_revert.sql`, then `rollback/0162_revert.sql`. Readable addresses of plugin endpoints are
+  deleted, and apps connected through one have to be connected again at the long address. Environments and
+  Policies that came from the Helm values keep their settings, and admins can then edit them in the UI. On
+  the next upgrade each needs `take_over: true` in the values.
 - **If you upgrade with `RollingUpdate`, upgrade first and add `scarab.orgSettings` after.** A 0.27 replica
   that still runs lets an admin edit an Environment or a Policy that the chart owns.
 
@@ -33,9 +35,16 @@ release.yml uses that version's section as the GitHub Release text. See
   the UI stops the start until its entry says `take_over: true`. An approver who is not known yet holds the
   gate until an admin creates the group or confirms the person. Each change is in the org's security log.
   See [Org settings from the Helm chart](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/).
+- **Give a plugin's endpoint a readable address** that stays when you replace the plugin, such as
+  `https://scarab.example.com/v1/plugins/acme/mcp`. An org admin sets it on the plugin's page, and can later
+  point it at another installation. Everybody connected through it then authorizes again: the new plugin gets
+  nothing that was granted to the old one. After the upgrade, wait until every server replica runs the new
+  version before you set the first address. See
+  [A readable address](https://thulasi-ram.github.io/scarab-ci/usage/connected-apps/#a-readable-address).
 
 ### Enhancement
 
+- **The page where you connect an app starts with a warning**: only continue if you started this yourself.
 - **Pin repositories on the dashboard.** Pinned ones have a row of their own, and the recently visited ones
   keep their place while you are on the page.
 - **The Run header shows its facts in one row**: the trigger, commit, author and start time. **Copy run ID**

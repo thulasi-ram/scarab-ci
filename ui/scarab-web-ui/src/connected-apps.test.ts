@@ -53,5 +53,6 @@ describe("connectedAppState and endpointLabel", () => {
     expect(endpointLabel("https://ci/v1/orgs/acme/plugin-installations/0a1b/endpoints/mcp")).toBe(
       "0a1b/endpoints/mcp",
     );
+    expect(endpointLabel("https://ci/v1/plugins/acme/mcp")).toBe("mcp");
   });
 });

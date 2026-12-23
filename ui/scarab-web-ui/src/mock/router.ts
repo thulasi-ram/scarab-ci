@@ -107,6 +107,7 @@ import {
   fetchedArgocdManifest,
   fetchedPluginUpgrade,
   connectionList,
+  pluginAddressRoute,
   pluginConnection,
   pluginConnectionRoute,
   pluginConnections,
@@ -542,6 +543,8 @@ export function route(pathname: string, search: string, method: string, body = "
   }
 
   // Plugins: manifest review, installations, kill/enable, uninstall.
+  const address = pluginAddressRoute(p, method, body);
+  if (address) return address;
   if (/^\/v1\/orgs\/[^/]+\/plugin-fetch$/.test(p) && method === "POST") {
     // Any source reads as the Argo CD manifest.
     const req = JSON.parse(body || "{}") as { source?: string };

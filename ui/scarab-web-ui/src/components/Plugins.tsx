@@ -18,6 +18,7 @@ import {
   fetchPluginManifest,
   installPlugin,
   listConnections,
+  listPluginAddresses,
   listPlugins,
   type FetchedPluginManifest,
   type PluginInstallation,
@@ -44,6 +45,7 @@ import {
 import { relTime, absTime } from "../fmt";
 import Chips from "./Chips";
 import Icon from "./Icon";
+import { FreePluginAddresses } from "./PluginAddresses";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import { Field, Input, Select } from "./Field";
 
@@ -53,6 +55,10 @@ export default function Plugins(props: { org: string }) {
     () => props.org,
     (o) => listPlugins(o),
   );
+  const [addresses, { refetch: readAddresses }] = createResource(
+    () => props.org,
+    (o) => listPluginAddresses(o),
+  );
   const [installing, setInstalling] = createSignal(false);
 
   const data = () => (plugins.error ? undefined : plugins());
@@ -60,107 +66,122 @@ export default function Plugins(props: { org: string }) {
   const rows = () => data() ?? [];
 
   return (
-    <div class="panel">
-      <div class="panel-h">
-        <span>
-          Plugins · {props.org} <span class="tok-count">{rows().length}</span>
-        </span>
-        <Show when={!unavailable()}>
-          <button class="btn btn-primary btn-sm" onClick={() => setInstalling(true)}>
-            <Icon icon="plus" size={14} /> Install plugin
-          </button>
-        </Show>
-      </div>
-      <div class="secrets-body">
-        <Show when={plugins.error}>
-          <p class="error">Could not load the org's plugins.</p>
-        </Show>
-
-        <Show when={!plugins.loading || data()} fallback={<p class="empty">loading…</p>}>
-          <Show when={!unavailable()} fallback={<p class="empty">This server does not run plugins.</p>}>
-            <Show
-              when={rows().length > 0}
-              fallback={
-                <p class="empty">
-                  No plugins installed. A plugin connects Scarab to a vendor tool, such as Argo CD.
-                  To install one, choose Install plugin and enter the git source of its manifest and
-                  the image to run.
-                </p>
-              }
-            >
-              <div class="table-scroll">
-                <table class="table lib-table" aria-label="Installed plugins">
-                  <thead>
-                    <tr>
-                      <th>Installation</th>
-                      <th>Image</th>
-                      <th>State</th>
-                      <th>Approved</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <For each={rows()}>
-                      {(p) => (
-                        <tr classList={{ dead: p.state === "killed" }}>
-                          <td>
-                            <A class="mono oenv-link" href={pluginManageHref(props.org, p)}>
-                              {p.name}
-                            </A>{" "}
-                            <span class="subtle mono" title="The plugin's name, from its manifest">
-                              · {p.plugin}
-                            </span>
-                          </td>
-                          <td class="mono" title={p.image}>
-                            {imageRepository(p.image).split("/").pop()} · {shortDigest(p.image)}
-                          </td>
-                          <td class="keep">
-                            <Chips chips={pluginChips(p)} />
-                            <Show when={p.unreadable}>{(u) => <div class="plg-warn">{u().reason}</div>}</Show>
-                          </td>
-                          <td title={absTime(p.approved_at)}>
-                            <span class="mono">{p.approved_by}</span>{" "}
-                            <span class="subtle">· {relTime(p.approved_at)}</span>
-                          </td>
-                          <td class="acts keep">
-                            <A class="btn btn-ghost btn-sm" href={pluginManageHref(props.org, p)}>
-                              Manage
-                            </A>
-                          </td>
-                        </tr>
-                      )}
-                    </For>
-                  </tbody>
-                </table>
-              </div>
-            </Show>
-
-            <p class="subtle">
-              <small>
-                <Icon icon="shield-check" size={12} /> An installation approves one image digest
-                and exactly what its manifest asks for. An upgrade to a new digest is new code and is
-                confirmed like an install; only narrowing the manifest on the installed digest is one
-                click. A plugin acts
-                as <span class="mono">plugin:&lt;name&gt;</span>, never as a person. Installing asks
-                you to confirm with your passkey.
-              </small>
-            </p>
+    <>
+      <div class="panel">
+        <div class="panel-h">
+          <span>
+            Plugins · {props.org} <span class="tok-count">{rows().length}</span>
+          </span>
+          <Show when={!unavailable()}>
+            <button class="btn btn-primary btn-sm" onClick={() => setInstalling(true)}>
+              <Icon icon="plus" size={14} /> Install plugin
+            </button>
           </Show>
+        </div>
+        <div class="secrets-body">
+          <Show when={plugins.error}>
+            <p class="error">Could not load the org's plugins.</p>
+          </Show>
+
+          <Show when={!plugins.loading || data()} fallback={<p class="empty">loading…</p>}>
+            <Show when={!unavailable()} fallback={<p class="empty">This server does not run plugins.</p>}>
+              <Show
+                when={rows().length > 0}
+                fallback={
+                  <p class="empty">
+                    No plugins installed. A plugin connects Scarab to a vendor tool, such as Argo CD.
+                    To install one, choose Install plugin and enter the git source of its manifest and
+                    the image to run.
+                  </p>
+                }
+              >
+                <div class="table-scroll">
+                  <table class="table lib-table" aria-label="Installed plugins">
+                    <thead>
+                      <tr>
+                        <th>Installation</th>
+                        <th>Image</th>
+                        <th>State</th>
+                        <th>Approved</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={rows()}>
+                        {(p) => (
+                          <tr classList={{ dead: p.state === "killed" }}>
+                            <td>
+                              <A class="mono oenv-link" href={pluginManageHref(props.org, p)}>
+                                {p.name}
+                              </A>{" "}
+                              <span class="subtle mono" title="The plugin's name, from its manifest">
+                                · {p.plugin}
+                              </span>
+                            </td>
+                            <td class="mono" title={p.image}>
+                              {imageRepository(p.image).split("/").pop()} · {shortDigest(p.image)}
+                            </td>
+                            <td class="keep">
+                              <Chips chips={pluginChips(p)} />
+                              <Show when={p.unreadable}>{(u) => <div class="plg-warn">{u().reason}</div>}</Show>
+                            </td>
+                            <td title={absTime(p.approved_at)}>
+                              <span class="mono">{p.approved_by}</span>{" "}
+                              <span class="subtle">· {relTime(p.approved_at)}</span>
+                            </td>
+                            <td class="acts keep">
+                              <A class="btn btn-ghost btn-sm" href={pluginManageHref(props.org, p)}>
+                                Manage
+                              </A>
+                            </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </div>
+              </Show>
+
+              <p class="subtle">
+                <small>
+                  <Icon icon="shield-check" size={12} /> An installation approves one image digest
+                  and exactly what its manifest asks for. An upgrade to a new digest is new code and is
+                  confirmed like an install; only narrowing the manifest on the installed digest is one
+                  click. A plugin acts
+                  as <span class="mono">plugin:&lt;name&gt;</span>, never as a person. Installing asks
+                  you to confirm with your passkey.
+                </small>
+              </p>
+            </Show>
+          </Show>
+        </div>
+
+        <Show when={installing()}>
+          <InstallDialog
+            org={props.org}
+            taken={rows().map((p) => p.name)}
+            onClose={() => setInstalling(false)}
+            onInstalled={(p: PluginInstallation) => {
+              setInstalling(false);
+              nav(pluginManageHref(props.org, p));
+            }}
+          />
         </Show>
       </div>
-
-      <Show when={installing()}>
-        <InstallDialog
-          org={props.org}
-          taken={rows().map((p) => p.name)}
-          onClose={() => setInstalling(false)}
-          onInstalled={(p: PluginInstallation) => {
-            setInstalling(false);
-            nav(pluginManageHref(props.org, p));
-          }}
-        />
+      <Show when={addresses.error}>
+        <p class="error">Could not load the org's plugin addresses.</p>
       </Show>
-    </div>
+      <Show when={addresses.error ? undefined : addresses()}>
+        {(listed) => (
+          <FreePluginAddresses
+            org={props.org}
+            plugins={rows()}
+            listed={listed()}
+            onReload={() => Promise.resolve(readAddresses())}
+          />
+        )}
+      </Show>
+    </>
   );
 }
 
