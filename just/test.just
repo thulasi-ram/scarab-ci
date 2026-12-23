@@ -117,6 +117,18 @@ chaos what="all" seed="1":
 record-compare:
     bash deploy/kind/record-compare.sh
 
+# Re-record what Forgejo says of a pull request opened by a push to
+# refs/for/main by someone who may only read the repository (git-bug 14a694f):
+# runs that one live test of crates/scarab-forge-forgejo against the in-cluster
+# Forgejo, and writes the webhook delivery and the API's answer to
+# crates/scarab-forge-forgejo/tests/fixtures, without the stack's URLs, emails
+# and tokens. Needs the kind stack (`just stack up`), and a stack brought up
+# after the seed gained verify-org/team-repo's Pipeline. Review the diff and
+# commit it. See deploy/kind/record-agit.sh.
+[doc('Record the Forgejo AGit pull request fixtures from the kind stack')]
+record-agit:
+    bash deploy/kind/record-agit.sh
+
 # Re-record the denials Kubernetes' built-in admission gives a Pod create, which
 # the k8s_overlay classifier tests of crates/scarab-executor-k8s read (git-bug
 # 1d983fd): a ValidatingAdmissionPolicy (with and without `reason: Forbidden`),

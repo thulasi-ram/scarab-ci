@@ -445,3 +445,199 @@ async fn an_installed_library_runs_and_a_yank_refuses_its_rerun() {
     )
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// git-bug 14a694f: a pull request opened by a push to refs/for (AGit). Read
+// access is enough for that push, and the head is in the base repository.
+// ---------------------------------------------------------------------------
+
+/// Commit a file on `main`'s tip and push it to `refspec` as `user`.
+fn push_as(forgejo: &str, repo: &str, user: &str, password: &str, stamp: u128, refspec: &str) {
+    let dir = std::env::temp_dir().join(format!("scarab-e2e-agit-{stamp}"));
+    std::fs::create_dir_all(&dir).expect("create the clone dir");
+    // The password goes to git through its environment, not its arguments.
+    let helper = "!f() { echo username=$AGIT_USER; echo password=$AGIT_PASSWORD; }; f";
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .env("AGIT_USER", user)
+            .env("AGIT_PASSWORD", password)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // An empty helper first: none of the machine's own is asked.
+            .args(["-c", "credential.helper="])
+            .args(["-c", &format!("credential.helper={helper}")])
+            .args(["-c", "user.name=scarab-test"])
+            .args(["-c", "user.email=test@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} as {user}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["clone", "-q", &format!("{forgejo}/{repo}.git"), "."]);
+    std::fs::write(dir.join("agit.txt"), format!("{stamp}\n")).expect("write a file");
+    git(&["add", "agit.txt"]);
+    git(&["commit", "-q", "-m", "agit: a change"]);
+    git(&["push", "-q", "origin", refspec]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The next Run of the Project that is not in `seen`, which a pull request
+/// must have started, as its detail reads.
+async fn next_pull_request_run(
+    http: &reqwest::Client,
+    base: &str,
+    org: &str,
+    project: &str,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let run = loop {
+        let listed = json_ok(
+            http.get(format!("{base}/v1/repos/{org}/{project}/runs"))
+                .send()
+                .await
+                .expect("GET project runs"),
+            "project runs",
+        )
+        .await;
+        let fresh = listed["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["id"].as_str().is_some_and(|id| !seen.contains(id)));
+        if let Some(run) = fresh {
+            break run.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no new Run on {org}/{project}; its refused Runs: {:?}",
+            refused_ids(http, base, org, project).await
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
+    assert_eq!(run["trigger_kind"], "pull_request", "{run:#}");
+    let id = run["id"].as_str().expect("run id").to_string();
+    let detail = json_ok(
+        http.get(format!("{base}/v1/runs/{id}"))
+            .send()
+            .await
+            .expect("GET run"),
+        "run detail",
+    )
+    .await;
+    seen.insert(id);
+    detail
+}
+
+/// `colin` may only read the repository. His pull request, pushed to
+/// `refs/for/main/<topic>`, starts a Run that gets no secret, and the Run says
+/// why. The control is a pull request from a branch of the repository: the
+/// same Pipeline gets the secret.
+///
+/// Mutation killed: a pull request is the repository's own code whenever its
+/// head repository is the base one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the kind release and a seeded Forgejo; run `just test e2e`"]
+async fn an_agit_pull_request_from_a_reader_gets_no_secret() {
+    enter_tier();
+    let base = base_url();
+    let http = client();
+    let forgejo = env("SCARAB_TEST_FORGEJO_URL");
+    let token = env("SCARAB_TEST_FORGEJO_TOKEN");
+    let owner = env("SCARAB_TEST_FORGEJO_TEAM_ORG");
+    let name = env("SCARAB_TEST_FORGEJO_TEAM_REPO");
+    let reader = env("SCARAB_TEST_FORGEJO_COLLABORATOR");
+    let admin = env("SCARAB_TEST_FORGEJO_OWNER");
+    // forgejo.sh gives every user it creates the admin's password.
+    let password = env("SCARAB_TEST_FORGEJO_ADMIN_PASSWORD");
+    let repo = format!("{owner}/{name}");
+
+    let (org, project) = connect_and_bind(
+        &http,
+        &base,
+        &env("SCARAB_TEST_FORGEJO_SERVER_URL"),
+        &token,
+        &owner,
+        &name,
+    )
+    .await;
+    // The Environment the Pipeline names, and the secret its Step declares.
+    let put = |path: &str, body: serde_json::Value| {
+        let req = http
+            .put(format!("{base}/v1/orgs/{org}/environments/agit{path}"))
+            .json(&body);
+        async move { json_ok(req.send().await.expect("PUT"), "the Environment").await }
+    };
+    put("", serde_json::json!({})).await;
+    put("/eligibility", serde_json::json!({ "all_projects": true })).await;
+    let stored = http
+        .post(format!("{base}/v1/secrets"))
+        .json(&serde_json::json!({
+            "org": org, "environment": "agit", "name": "AGIT_TOKEN", "value": "e2e-agit-value",
+        }))
+        .send()
+        .await
+        .expect("POST /v1/secrets");
+    assert!(stored.status().is_success(), "{}", stored.status());
+
+    let mut seen = run_ids(&http, &base, &org, &project).await;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis();
+
+    push_as(
+        &forgejo,
+        &repo,
+        &reader,
+        &password,
+        stamp,
+        &format!("HEAD:refs/for/main/topic-{stamp}"),
+    );
+    let run = next_pull_request_run(&http, &base, &org, &project, &mut seen).await;
+    assert_eq!(run["secrets_withheld"], true, "{run:#}");
+    let withheld = run["steps"][0]["withheld"].as_array().expect("withheld");
+    assert!(
+        withheld
+            .iter()
+            .any(|w| w["kind"] == "secrets" && w["cause"] == "fork_code"),
+        "{run:#}"
+    );
+    let id = run["id"].as_str().expect("run id");
+    wait_for_terminal(&http, &base, id, Duration::from_secs(180)).await;
+    let log = logs(&http, &base, id).await;
+    assert!(log.contains("token=withheld"), "{log}");
+
+    // The control: the same change on a branch, by someone who may push one.
+    let branch = format!("own-{stamp}");
+    push_as(
+        &forgejo,
+        &repo,
+        &admin,
+        &password,
+        stamp + 1,
+        &format!("HEAD:refs/heads/{branch}"),
+    );
+    json_ok(
+        http.post(format!("{forgejo}/api/v1/repos/{repo}/pulls"))
+            .header("authorization", format!("token {token}"))
+            .json(&serde_json::json!({ "title": "own branch", "head": branch, "base": "main" }))
+            .send()
+            .await
+            .expect("POST pulls"),
+        "open the pull request",
+    )
+    .await;
+    let run = next_pull_request_run(&http, &base, &org, &project, &mut seen).await;
+    assert_ne!(run["secrets_withheld"], true, "{run:#}");
+    let id = run["id"].as_str().expect("run id");
+    wait_for_terminal(&http, &base, id, Duration::from_secs(180)).await;
+    let log = logs(&http, &base, id).await;
+    assert!(log.contains("token=given"), "{log}");
+}

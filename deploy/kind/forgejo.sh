@@ -264,6 +264,24 @@ api -o /dev/null -X PUT "$base/api/v1/teams/$team_id/members/$team_member"
 api -o /dev/null -X PUT "$base/api/v1/teams/$team_id/repos/$team_org/$team_repo"
 api -o /dev/null -X PUT -d '{"permission":"read"}' \
   "$base/api/v1/repos/$team_org/$team_repo/collaborators/$collaborator"
+# The Pipeline of the AGit cases (git-bug 14a694f): `colin`, who may only read
+# this repo, opens a pull request on it with a push to refs/for/main. The Step
+# says whether it got the secret it declares. The test creates the Environment.
+REPO_OWNER="$team_org" put_file "$team_repo" ".scarab/agit.yaml" "$(cat <<'YAML'
+on:
+  pull_request: {}
+environment: agit
+steps:
+  - id: show
+    image: busybox:latest
+    security:
+      run_as_user: 1000
+    secrets: [AGIT_TOKEN]
+    command: ["sh", "-c", "if [ -n \"$AGIT_TOKEN\" ]; then echo token=given; else echo token=withheld; fi"]
+YAML
+)"
+api "$base/api/v1/repos/$team_org/$team_repo/contents/.scarab/agit.yaml?ref=main" | grep -q '"sha"' \
+  || die "could not seed $team_org/$team_repo/.scarab/agit.yaml"
 
 # The private repos exist in every mode, so the repo count the pagination case
 # expects does not depend on the mode.
