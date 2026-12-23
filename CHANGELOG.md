@@ -18,12 +18,24 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **The Data Depot can delete old step outputs that it could not delete before.** On many installs nothing
+  ever expired, because nearly every record held all the earlier ones. There the first deletion comes about
+  one retention after this upgrade (`SCARAB_RETENTION_PACK_DAYS`, 14 days by default). To look first, set
+  `retention.depotExpiry: report` in the same upgrade, read the hourly line in the server's log, and set `on`
+  when you agree with it.
+  See [Upgrading to 0.28.1](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#upgrading-to-0281).
+- **A rollback to 0.28.0 turns deletion on again.** It ignores `retention.depotExpiry`, so `report` and `off`
+  no longer hold. If you rely on them, raise `SCARAB_RETENTION_PACK_DAYS` before you roll back. There is no
+  migration to revert.
+
 ### Features
 
 - **See what the Data Depot would delete before it does.** `retention.depotExpiry` (`SCARAB_DEPOT_EXPIRY`)
   is `on`, `report` or `off`. `on` is the default and what earlier versions did. `report` deletes nothing and
-  logs once an hour how many records of finished Steps are past their retention and how many of them could go
-  now, with their packs and bytes. The server refuses to start on another word.
+  logs once an hour how many stored Step outputs are past their retention and how many of them could go
+  now, with their packs and bytes. The chart and the server refuse another word.
   See [What the Data Depot keeps](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#what-the-data-depot-keeps).
 
 ### Bug Fixes
@@ -31,15 +43,20 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The table `depot_fence_borrows` no longer grows with the square of the number of Steps.** Each Step's
   record borrowed from every earlier Step that had stored any of the same content, and nearly all of them
   store the empty directory. A record now borrows only what its own packs lack, from one Step for each file.
-  Rows that are already there stay until their records expire. Records that no other record needs can now
-  expire once they are past their retention: on an install where nothing could expire before, that is the
-  first deletion (git-bug d34026b).
+  Rows that are already there stay until their records expire, which can take weeks: the old records hold each
+  other, so often one goes every 5 minutes. Postgres keeps the freed space for new rows, so the database's
+  files do not get smaller (git-bug d34026b).
 - **The Data Depot reads another copy when one is missing, cut short or corrupt.** Before, the read failed although
-  another pack held the same content. The log names the bad pack, and
+  another pack held the same content. The log names the bad pack once an hour, and
   `scarab_workspace_pack_copy_bad_total` counts it.
 - **A Rerun of an old Run runs the Steps whose output has expired again.** While the Data Depot still had the
   output's top directory cached, the Rerun took the output for whole, and the Step failed at its inputs at
-  every try. Outputs that expired under an earlier version are not marked: rerun the Step that made them.
+  every try. A Step whose inputs did not change now runs as well when its own output has expired; before, it
+  was skipped, and the Step behind it failed. So a Rerun of an expired Run from its first Step runs every Step
+  after it, deploys among them. Outputs that expired under an earlier version are not marked: rerun the Step
+  that made them.
+- **One stored output that cannot be deleted no longer holds up the others.** The expiry pass goes on and
+  reports the error. `scarab_depot_expiry_lock_busy_total` counts the passes that found another session at work.
 - **A Step whose output has both an empty directory and a file that says `[]` can store it** after the Data
   Depot restarted during its upload. The Depot refused it at every retry.
 

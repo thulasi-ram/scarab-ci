@@ -664,8 +664,8 @@ retention profile says). `retention.depotExpiry` says what the server does after
 | `report` | deletes nothing, and logs what `on` could delete when the server starts and then once an hour |
 | `off` | deletes nothing and logs nothing |
 
-The server refuses to start on any other word. With `report` and `off` the database and the bucket
-keep growing.
+The chart refuses any other word, and so does the server at its start. With `report` and `off` the
+database and the bucket keep growing.
 
 `on` deletes rows in Postgres. The Depot deletes a pack from the bucket once two of its scans have
 found no row for it. After that the output is gone: a Rerun that needs it runs the step that made it
@@ -674,27 +674,47 @@ again.
 `report` logs one line per server replica:
 
 ```
-depot expiry (report): 906 records are past their retention; 12 could go now (31 packs, 48211034 bytes); 894 are held, 890 of them by a newer record. Nothing was deleted. More can go after these: what only they needed.
+depot expiry (report): 240 stored outputs are past their retention; 12 could go now (31 packs, 48211034 bytes); 228 are held, 225 of them by a newer output. Nothing was deleted. More can go after these: what only they needed.
 ```
 
-- **past their retention**: the records of steps whose Run ended longer ago than its retention.
+- **past their retention**: the outputs of steps whose Run ended longer ago than its retention, and
+  packs without a record that are older than Scarab's record of who needs which pack.
 - **could go now**: those that nothing holds. This is what `on` deletes first. More follow: a held
-  record can go once the records that need it are gone.
-- **held**: a newer step published the same file without storing it again, so its record needs the
-  older one. The rest are held by a Run from before Scarab recorded this, until that Run is past its
+  output can go once the ones that need it are gone.
+- **held**: a newer step published a file that the older one had stored, and did not store it again.
+  The records of versions before 0.28.1 also hold every older output that has any file in common with
+  theirs. The rest are held by a Run from before Scarab recorded this, until that Run is past its
   retention.
 
-The same numbers are the metrics `scarab_depot_expiry_past_ttl_records` and
-`scarab_depot_expiry_ready_records`; `scarab_depot_expiry_mode` names the mode in its `mode` label.
+In `report` mode the first two numbers are also the metrics `scarab_depot_expiry_past_ttl_records` and
+`scarab_depot_expiry_ready_records`. `scarab_depot_expiry_mode` names the mode in its `mode` label.
 
-To look before the server deletes anything:
+`report` counts rows. It does not read the packs, so it does not say whether their content is good.
 
-1. Set `retention.depotExpiry: report` and upgrade. During the rollout a server of the old version,
-   or with the old value, still works as it did.
+#### Upgrading to 0.28.1
+
+Before 0.28.1, nearly every step's record held all the earlier ones, so on many installs nothing
+could be deleted. From 0.28.1 on, records hold only what they need. The first deletion on such an
+install comes about one retention after the upgrade: 14 days by default. To look before that:
+
+1. Set `retention.depotExpiry: report` in the same upgrade. During the rollout a server of the old
+   version still deletes what it can, as it did.
 2. Read the line in the server's log. Runs you want to keep longer than their retention can be
    pinned, one by one, before the next step; a pinned Run is not in the counts.
-3. Set `retention.depotExpiry: on` and upgrade. The server deletes at most 100 records every 5
-   minutes, so a long backlog takes hours. `scarab_depot_expired_fences_total` counts them.
+3. Set `retention.depotExpiry: on` and upgrade. `scarab_depot_expired_fences_total` counts what is
+   deleted.
+
+How long the backlog takes: each server replica looks every 5 minutes and deletes at most 100 outputs
+at a time. The records from before 0.28.1 hold each other in a row, newest first, so of those often
+only one goes each time. That is about 288 a day for one server, and 17 days for 5,000.
+
+The database's files do not get smaller. Postgres keeps the space of deleted rows and uses it for new
+ones.
+
+**A rollback to 0.28.0 or older turns deletion on.** Those servers do not know
+`retention.depotExpiry` and always delete, also outputs that `report` or `off` had kept. If you rely
+on `report` or `off`, raise `SCARAB_RETENTION_PACK_DAYS` (and the pack days of your retention
+profiles) before you roll back.
 
 ### Where step Pods run
 
