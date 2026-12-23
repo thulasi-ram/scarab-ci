@@ -25,8 +25,8 @@ interface:
       type: string
       required: false
       default: "1"
-      validate: 'value == "full" || value.matches("^[0-9]+$")'
-      description: '"1" for the commit alone, a number for that much history, or "full"'
+      validate: 'value == "full" || value.matches("^0*[1-9][0-9]*$")'
+      description: '"1" for the commit alone, a number from 1 for that much history, or "full"'
     - name: submodules
       type: boolean
       required: false
@@ -39,7 +39,7 @@ interface:
       description: pull Git LFS objects
 steps:
   - id: git
-    image: ghcr.io/scarab-ci/clone:sha-76272542d528e5083166438ea68e01c43eefacc0@sha256:9f2826c918c62ec1e875aa53b69c75a6f9c83b8267c06f38195c636922b307f4
+    image: ghcr.io/scarab-ci/clone:sha-4d9c3917dc358734390fe6df0e58b13e04a7a996@sha256:9177a066046ae19a435da0d7334e070178cb49715292daa7e4a6b79ce1071667
     forge_token: read
     env:
       - [SCARAB_CLONE_URL, "${{ event.repo.clone_url }}"]
