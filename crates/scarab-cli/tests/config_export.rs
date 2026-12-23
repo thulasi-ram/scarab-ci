@@ -459,6 +459,33 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
     assert!(code == 1 || code == 3, "{code}: {stderr}{yaml}");
     assert!(!yaml.contains("web-uses-argo"), "{yaml}");
 
+    // A policy stays when its repository is unbound, and no answer names it
+    // then: the file says that it does not read those.
+    pg.unbind_repo(
+        "gh",
+        &RepoRef {
+            owner: "acme".into(),
+            name: "web".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let (code, yaml, stderr) = export(&open, None, &["acme"]).await;
+    assert_eq!(code, 0, "{stderr}{yaml}");
+    let doc = read(&yaml);
+    assert_eq!(doc["project_policies"], json!([]));
+    assert!(
+        doc["not_exported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|what| what
+                .as_str()
+                .unwrap()
+                .starts_with("policies of a repository")),
+        "{yaml}"
+    );
+
     // No session at all.
     let (code, out, stderr) = export(&login, Some("sess-nobody"), &["acme"]).await;
     assert_eq!((code, out.as_str()), (1, ""), "{stderr}");

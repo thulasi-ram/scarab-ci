@@ -335,17 +335,31 @@ true
      its secrets, the object store settings an existingSecret may hold beside
      them, what the AWS and Postgres clients read by name, then
      workspace.extraSecretKeys. The chart cannot see which of them an
-     existingSecret has, so each is an optional secretKeyRef. The names the
-     Pod sets itself are refused: one name twice in `env` fails the apply. */}}
+     existingSecret has, so each is an optional secretKeyRef. The PG* ones are
+     every variable sqlx 0.8 reads: without PGSSLMODE a `verify-full` becomes
+     sqlx's default, `prefer`, which checks no certificate. Of the extra keys,
+     the names the Pod sets itself are refused (one name twice in `env` fails
+     the apply), and so are the server's: a SCARAB_* name the Depot does not
+     read, and the credential of a forge connection. */}}
 {{- define "scarab.depotSecretKeys" -}}
-{{- $keys := list "SCARAB_DATABASE_URL" "SCARAB_WORKSPACE_TOKEN_SECRET" "SCARAB_S3_ACCESS_KEY" "SCARAB_S3_SECRET_KEY" "SCARAB_S3_BUCKET" "SCARAB_S3_ENDPOINT" "SCARAB_S3_REGION" "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" "AWS_REGION" "PGPASSWORD" -}}
+{{- $keys := list "SCARAB_DATABASE_URL" "SCARAB_WORKSPACE_TOKEN_SECRET" "SCARAB_S3_ACCESS_KEY" "SCARAB_S3_SECRET_KEY" "SCARAB_S3_BUCKET" "SCARAB_S3_ENDPOINT" "SCARAB_S3_REGION" "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" "AWS_REGION" "PGHOST" "PGHOSTADDR" "PGPORT" "PGUSER" "PGPASSWORD" "PGPASSFILE" "PGDATABASE" "PGSSLMODE" "PGSSLROOTCERT" "PGSSLCERT" "PGSSLKEY" "PGAPPNAME" "PGOPTIONS" -}}
 {{- $extra := .Values.workspace.extraSecretKeys | default list -}}
 {{- if not (kindIs "slice" $extra) -}}
-{{- fail "workspace.extraSecretKeys is a list of key names, e.g. [PGSSLMODE]" -}}
+{{- fail "workspace.extraSecretKeys is a list of key names, e.g. [AWS_ENDPOINT_URL_S3]" -}}
+{{- end -}}
+{{- $forge := list -}}
+{{- range (.Values.scarab.connections | default list) -}}
+{{- with (.credential | default dict).env -}}{{- $forge = append $forge . -}}{{- end -}}
 {{- end -}}
 {{- range $extra -}}
 {{- if has . (list "SCARAB_ROLE" "SCARAB_ADDR" "SCARAB_WORKSPACE_DATA_DIR") -}}
 {{- fail (printf "workspace.extraSecretKeys: the chart sets %s for the Data Depot itself" .) -}}
+{{- end -}}
+{{- if and (hasPrefix "SCARAB_" .) (not (regexMatch (include "scarab.depotExtraEnv" $) .)) -}}
+{{- fail (printf "workspace.extraSecretKeys: the Data Depot does not read %s, and must not hold a secret of the server" .) -}}
+{{- end -}}
+{{- if has . $forge -}}
+{{- fail (printf "workspace.extraSecretKeys: %s is the credential of a forge connection (scarab.connections), which only the server uses" .) -}}
 {{- end -}}
 {{- end -}}
 {{- join " " (concat $keys $extra | uniq) -}}

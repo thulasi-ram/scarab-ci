@@ -41,8 +41,10 @@ release.yml uses that version's section as the GitHub Release text. See
   library, or `null` to remove the limit. For an identity with none, nothing changes.
 
 - **The Data Depot no longer gets every key of `secrets.existingSecret`, nor every `scarab.extraEnv`
-  entry.** If its AWS or Postgres client needs a key that is not in the chart's list, name it in
-  `workspace.extraSecretKeys` before you upgrade, or the Depot can fail to start. The list, and which
+  entry.** If its AWS client needs a key that is not in the chart's list, name it in
+  `workspace.extraSecretKeys` before you upgrade, or the Depot can fail to start. A Depot setting kept in
+  that Secret (`SCARAB_CAS_CONCURRENCY`, `SCARAB_DEPOT_BLOB_AUTHZ`, `RUST_LOG`) falls back to the chart's
+  value or the default; for blob reads that is `enforce`, the strictest. The list, and which
   `scarab.extraEnv` entries still reach the Depot, are in
   [Upgrading from 0.26](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md#upgrading-from-026-what-the-data-depots-pod-gets)
   in the chart's README.
@@ -89,6 +91,10 @@ release.yml uses that version's section as the GitHub Release text. See
   read the JSON of each record, even with nothing to expire: 1.4 to 4 s with 60,000 records, and under
   1 ms now. The Depot's sweep of error records, every two minutes, did the same and went from 1.7 s to
   0.04 s. Two small indexes are built at the first start while drains go on (git-bug 06f4c08).
+- **Servers that start together no longer fail with `deadlock detected`** when an upgrade builds an index.
+  The ones that waited for the migrations blocked the build. A 0.26 server that starts during the build
+  still does
+  ([Upgrading from 0.26](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md#upgrading-from-026-what-the-data-depots-pod-gets)).
 
 ## [0.26.1] - 2026-12-23
 

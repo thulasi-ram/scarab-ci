@@ -220,7 +220,7 @@ pub fn sanitize(s: &str) -> String {
 /// code points. The same set as the server's
 /// `scarab_server::step_up::ops::is_invisible` (the CLI does not link the
 /// server), enumerated by hand (Unicode 15.1).
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

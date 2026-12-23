@@ -69,7 +69,8 @@
 #      none, and gets only optional references to the keys listed in 14, its
 #      own ConfigMap, and no SCARAB_* name outside DEPOT_SETTINGS
 #      (crates/scarab-server/src/base/config/depot_settings.rs). Every
-#      DEPOT_SETTINGS name can reach it. workspace.extraSecretKeys adds a key.
+#      DEPOT_SETTINGS name can reach it. workspace.extraSecretKeys adds a key,
+#      and refuses what only the server uses.
 #      A setting of the server alone does not change the Pod template, so it
 #      does not restart the Depot; the Depot's own secrets do.
 #
@@ -496,7 +497,7 @@ done
 
 # 14. The Depot Pod's environment. Everything the server can be given is set;
 # what must not reach the Depot says so in its value or its name.
-depot_keys="AWS_ACCESS_KEY_ID AWS_REGION AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN PGPASSWORD SCARAB_DATABASE_URL SCARAB_S3_ACCESS_KEY SCARAB_S3_BUCKET SCARAB_S3_ENDPOINT SCARAB_S3_REGION SCARAB_S3_SECRET_KEY SCARAB_WORKSPACE_TOKEN_SECRET"
+depot_keys="AWS_ACCESS_KEY_ID AWS_REGION AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN PGAPPNAME PGDATABASE PGHOST PGHOSTADDR PGOPTIONS PGPASSFILE PGPASSWORD PGPORT PGSSLCERT PGSSLKEY PGSSLMODE PGSSLROOTCERT PGUSER SCARAB_DATABASE_URL SCARAB_S3_ACCESS_KEY SCARAB_S3_BUCKET SCARAB_S3_ENDPOINT SCARAB_S3_REGION SCARAB_S3_SECRET_KEY SCARAB_WORKSPACE_TOKEN_SECRET"
 everything=("${login[@]}"
   --set scarab.s3.bucket=b --set scarab.s3.endpoint=http://minio --set scarab.casConcurrency=8
   --set secrets.oauthClientSecret.name=not-for-the-depot
@@ -507,7 +508,7 @@ everything=("${login[@]}"
   --set-json 'scarab.connections=[{"org":"acme","kind":"forgejo","base_url":"https://git.example.com","credential":{"env":"FORGE_TOKEN"}}]'
   --set plugins.enabled=true
   --set workspace.warmBudgetBytes=1000 --set workspace.warmMinFreeInodesPercent=5 --set workspace.blobAuthz=log
-  --set-json 'scarab.extraEnv={"RUST_LOG":"info","FORGE_TOKEN":"not-for-the-depot","SCARAB_OAUTH_ALLOW_HTTP":"0","SCARAB_OBJECT_DIR":"/o","SCARAB_LOG_FORMAT":"text","HTTPS_PROXY":"http://p","PGSSLMODE":"require"}')
+  --set-json 'scarab.extraEnv={"RUST_LOG":"info","FORGE_TOKEN":"not-for-the-depot","SCARAB_OAUTH_ALLOW_HTTP":"0","SCARAB_OBJECT_DIR":"/o","SCARAB_LOG_FORMAT":"text","HTTPS_PROXY":"http://p","PGTZ":"UTC"}')
 own_secret=(--set secrets.databaseUrl=postgres://d --set secrets.s3AccessKey=a --set secrets.s3SecretKey=s)
 for key in masterKey githubWebhookSecret forgejoWebhookSecret gateTokenSecret oauthRefreshKey resultsTokenSecret githubAppPem; do
   own_secret+=(--set "secrets.$key=not-for-the-depot")
@@ -516,19 +517,21 @@ settings=$(sed -n '/^pub const DEPOT_SETTINGS/,/^\];/s/^ *"\(SCARAB_[A-Z0-9_]*\)
   "$(dirname "$0")/../crates/scarab-server/src/base/config/depot_settings.rs" | sort)
 [ -n "$settings" ] || fail "no names read from DEPOT_SETTINGS in depot_settings.rs"
 depot_pod() { yq 'select(.kind == "StatefulSet") | .spec.template' <<<"$1"; }
+# Every container of the Depot's Pod, init containers included.
+all='(.spec.containers[], .spec.initContainers[])'
 check_depot() { # <case> <secret name> <want keys> <helm args...>
   local case=$1 secret=$2 want=$3; shift 3
   local out pod names got
   out=$(helm template t "$chart" "${everything[@]}" "$@")
   pod=$(depot_pod "$out")
-  got=$(yq -o=json -I=0 '.spec.containers[0].envFrom' <<<"$pod")
+  got=$(yq -o=json -I=0 "[$all | .envFrom[]] | unique" <<<"$pod")
   [ "$got" = '[{"configMapRef":{"name":"t-scarab-workspace"}}]' ] || fail "$case: the Depot's envFrom is $got"
-  got=$(yq -N '.spec.containers[0].env[] | select(.valueFrom) | .valueFrom.secretKeyRef
+  got=$(yq -N "$all"' | .env[] | select(.valueFrom) | .valueFrom.secretKeyRef
     | (.name + " " + (.optional | tostring))' <<<"$pod" | sort -u)
   [ "$got" = "$secret true" ] || fail "$case: the Depot's Secret references are to
 $got
 want only optional ones to $secret"
-  got=$(yq -N '.spec.containers[0].env[] | select(.valueFrom) | .name + "=" + .valueFrom.secretKeyRef.key' <<<"$pod" \
+  got=$(yq -N "$all"' | .env[] | select(.valueFrom) | .name + "=" + .valueFrom.secretKeyRef.key' <<<"$pod" \
     | awk -F= '$1 != $2 { print "MISMATCH:" $0; next } { print $1 }' | sort | xargs)
   [ "$got" = "$want" ] || fail "$case: the Depot gets the Secret keys
 $got
@@ -536,16 +539,16 @@ want
 $want"
   got=$(yq -N '[.spec.volumes[] | select(.secret or .projected or .csi) | .name] | join(" ")' <<<"$pod")
   [ -z "$got" ] || fail "$case: the Depot mounts the volumes $got"
-  names=$( { yq -N '.spec.containers[0].env[].name' <<<"$pod"
+  names=$( { yq -N "$all"' | .env[].name' <<<"$pod"
     yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-workspace") | .data | keys | .[]' <<<"$out"; } | sort)
   got=$(grep '^SCARAB_' <<<"$names" | sort -u)
   [ "$got" = "$settings" ] || fail "$case: the Depot's SCARAB_* names and DEPOT_SETTINGS differ (< Pod, > DEPOT_SETTINGS):
 $(diff <(echo "$got") <(echo "$settings"))"
-  got=$(yq -N '.spec.containers[0].env[].name' <<<"$pod" | sort | uniq -d)
+  got=$(yq -N "$all"' | .name as $c | .env[] | $c + " " + .name' <<<"$pod" | sort | uniq -d)
   [ -z "$got" ] || fail "$case: the Depot's env names twice: $got"
   # The names that are not SCARAB_*: the listed keys and what extraEnv passes on.
   got=$(grep -v '^SCARAB_' <<<"$names" | grep -vxF "$(tr ' ' '\n' <<<"$want")" | xargs)
-  [ "$got" = "HTTPS_PROXY PGSSLMODE RUST_LOG" ] || fail "$case: the Depot's other variables are: $got"
+  [ "$got" = "HTTPS_PROXY PGTZ RUST_LOG" ] || fail "$case: the Depot's other variables are: $got"
   if { echo "$pod"; yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-workspace")' <<<"$out"; } | grep -q not-for-the-depot; then
     fail "$case: a value of the server reached the Depot"
   fi
@@ -554,9 +557,14 @@ check_depot "the chart's Secret" t-scarab "$depot_keys" "${own_secret[@]}"
 check_depot "existingSecret" mine "$depot_keys" --set secrets.workspaceTokenSecret= --set secrets.existingSecret=mine
 check_depot "extraSecretKeys" mine "$(tr ' ' '\n' <<<"$depot_keys EXTRA_KEY" | sort | xargs)" \
   --set secrets.workspaceTokenSecret= --set secrets.existingSecret=mine --set 'workspace.extraSecretKeys={EXTRA_KEY,PGPASSWORD}'
-if helm template t "$chart" "${login[@]}" --set 'workspace.extraSecretKeys={SCARAB_ROLE}' >/dev/null 2>&1; then
-  fail "workspace.extraSecretKeys={SCARAB_ROLE} rendered; want a failure"
-fi
+# What the Pod sets itself, a secret of the server, and a forge connection's.
+for key in SCARAB_ROLE SCARAB_MASTER_KEY SCARAB_NEW_SETTING FORGE_TOKEN; do
+  if helm template t "$chart" "${everything[@]}" --set "workspace.extraSecretKeys={$key}" >/dev/null 2>&1; then
+    fail "workspace.extraSecretKeys={$key} rendered; want a failure"
+  fi
+done
+helm template t "$chart" "${everything[@]}" --set 'workspace.extraSecretKeys={SCARAB_CAS_CONCURRENCY,RUST_LOG}' >/dev/null \
+  || fail "workspace.extraSecretKeys refuses a setting the Depot reads"
 before=$(depot_pod "$(helm template t "$chart" "${login[@]}")")
 [ "$before" = "$(depot_pod "$(helm template t "$chart" "${login[@]}" --set scarab.projectRunCap=7 --set secrets.masterKey=k)")" ] \
   || fail "a setting and a secret of the server alone change the Depot's Pod template"

@@ -56,8 +56,9 @@ helm upgrade --install scarab deploy/helm/scarab -n scarab \
 The server gets every key of that Secret. The Data Depot gets only the keys it
 reads: `SCARAB_DATABASE_URL`, `SCARAB_WORKSPACE_TOKEN_SECRET`, the
 `SCARAB_S3_*` ones, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_SESSION_TOKEN`, `AWS_REGION` and `PGPASSWORD`. If its AWS or Postgres
-client needs another key of the Secret, name it in `workspace.extraSecretKeys`.
+`AWS_SESSION_TOKEN`, `AWS_REGION` and the `PG*` ones its Postgres client knows
+(listed at `workspace.extraSecretKeys` in `values.yaml`). If its AWS client
+needs another key of the Secret, name it there.
 
 On EKS you can drop the S3 keys: leave `SCARAB_S3_ACCESS_KEY` /
 `SCARAB_S3_SECRET_KEY` unset and Scarab uses AWS's ambient credential chain
@@ -837,7 +838,11 @@ move rarer or shorter:
   start, which takes about a minute on a large one.
 - `workspace.podAnnotations` puts annotations on the Depot Pods only, for
   example `karpenter.sh/do-not-disrupt: "true"` to keep a node autoscaler from
-  moving it by choice. The shared `podAnnotations` also reach the server.
+  moving it by choice. The shared `podAnnotations` reach the server and the
+  Depot: one that makes an injector (Vault's, for example) put the server's
+  secrets into the Pod does so in the Depot's Pod too. Turn it off there, for
+  example with `vault.hashicorp.com/agent-inject: "false"` in
+  `workspace.podAnnotations`, which wins.
 - `workspace.podDisruptionBudget.enabled` renders a PodDisruptionBudget for
   the StatefulSet. It is off by default because at one replica a budget of
   `minAvailable: 1` blocks `kubectl drain` of the Depot's node until the
@@ -847,20 +852,43 @@ move rarer or shorter:
 
 ### Upgrading from 0.26: what the Data Depot's Pod gets
 
-The Depot no longer gets the server's whole Secret and ConfigMap. Check two
+The Depot no longer gets the server's whole Secret and ConfigMap. Check three
 things before you upgrade the chart:
 
-- **`secrets.existingSecret`.** If the Depot's AWS or Postgres client needs a
-  key that is not in the list at `workspace.extraSecretKeys` in `values.yaml`,
-  add its name there. Without it the Depot can fail to reach the bucket or the
-  database: it stays unready, and Steps wait for it.
+- **`secrets.existingSecret`.** If the Depot's AWS client needs a key that is
+  not in the list at `workspace.extraSecretKeys` in `values.yaml`, add its name
+  there. Without it the Depot can fail to reach the bucket: it stays unready,
+  and Steps wait for it. Every `PG*` variable the Postgres client reads is in
+  the list. `PGSSLMODE` matters most: if it does not reach the Depot, a
+  `verify-full` becomes `prefer`, which checks no certificate, and nothing
+  fails. If you set it another way than in the Secret or `scarab.extraEnv`,
+  check that the Depot's Pod has it.
 - **`scarab.extraEnv`.** The Depot gets its own settings, `RUST_*`, `MALLOC_*`,
   `GLIBC_TUNABLES`, `AWS_*`, `PG*`, `SSL_CERT_*`, `TZ` and the proxy variables.
   Other entries reach the server only.
+- **Depot settings kept in the Secret.** The Depot no longer reads
+  `SCARAB_CAS_CONCURRENCY`, `SCARAB_DEPOT_BLOB_AUTHZ`, `RUST_LOG` or any other
+  setting from there, only the keys in the list, and uses the chart's value or
+  its default. Set `scarab.casConcurrency`, `workspace.blobAuthz` and
+  `scarab.extraEnv.RUST_LOG`, or add the names to `workspace.extraSecretKeys`.
+  For `SCARAB_DEPOT_BLOB_AUTHZ` the default is `enforce`, the strictest mode; a
+  value of `workspace.blobAuthz` already won over the Secret.
 
-The upgrade restarts the Depot once, as a new image does. After it, a change to
-a server setting no longer restarts the Depot. `helm rollback` to 0.26 needs
-nothing more.
+The Depot logs once, at its start, the names of the `SCARAB_*` variables it got
+and does not read. The upgrade restarts it once, as a new image does. After it,
+a change to a server setting no longer restarts it.
+
+**Several servers.** The servers build two indexes on `depot_drain_records` at
+their start. One builds and the others wait. With `strategy.type: RollingUpdate`,
+a 0.26 server that starts during the build (after an eviction, for example)
+waits in a way that Postgres ends with `deadlock detected`: the building server
+or the 0.26 one exits, Kubernetes starts it again, and the next start builds an
+index that was left invalid. The default, `Recreate`, does not have this.
+
+**Rollback.** For the Depot's Pod, `helm rollback` to 0.26 is enough. The
+database needs the scripts in the
+[changelog's "To roll back to 0.26"](https://github.com/thulasi-ram/scarab-ci/blob/main/CHANGELOG.md)
+entry first.
 
 ### Upgrading from 0.25.0: stored content per organization
 

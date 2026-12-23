@@ -125,7 +125,7 @@ pub use cloud_identity::{
 };
 pub(crate) use connections::forge_base_url;
 pub use connections::{connections_from_env, ConnectionSpec};
-pub use depot_settings::DEPOT_SETTINGS;
+pub use depot_settings::{ignored_by_the_depot, DEPOT_SETTINGS};
 pub use error::ConfigError;
 pub use node_metadata::NodeMetadata;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
@@ -482,6 +482,8 @@ impl Config {
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
         // Each role is asked for what it uses: the Depot for its own settings.
+        // A new `env(..)` read that the Depot needs also needs an entry in
+        // `DEPOT_SETTINGS`; without one it is always unset there.
         let env = depot_settings::settings_of(cli.role, env);
 
         // Postgres first: mandatory for EVERY role, and deliberately NOT

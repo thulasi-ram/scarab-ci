@@ -42,7 +42,9 @@ export SCARAB_TEST_FORGEJO_URL="http://127.0.0.1:$fwd_port"
 probe_pod_host
 export SCARAB_TEST_FORGEJO_CALLBACK_HOST="$pod_host"
 
-version="$(curl -sf -H "authorization: token $SCARAB_TEST_FORGEJO_TOKEN" "$SCARAB_TEST_FORGEJO_URL/api/v1/version" \
+# The header from stdin: a command line shows in `ps`.
+version="$(curl -sf -H @- "$SCARAB_TEST_FORGEJO_URL/api/v1/version" \
+  <<<"authorization: token $SCARAB_TEST_FORGEJO_TOKEN" \
   | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["version"])')"
 echo "==> Forgejo $version at $SCARAB_TEST_FORGEJO_URL"
 

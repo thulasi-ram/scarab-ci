@@ -38,6 +38,7 @@ const NOT_EXPORTED: &[&str] = &[
     "passkeys and step-up settings",
     "forge connections, GitHub Apps and the list of repositories",
     "the values of secrets, and secrets that only a repository sets",
+    "policies of a repository that is no longer connected (they apply again if it is)",
     "settings of the server, which its Helm values hold",
 ];
 
@@ -62,8 +63,9 @@ pub struct ExportArgs {
     #[arg(long)]
     include_plugin_config: bool,
     /// Print the other values an admin writes freely: cloud identities'
-    /// settings, Environments' descriptions and the reasons of library
-    /// yanks. Nothing checks that they hold no secret.
+    /// settings, Environments' descriptions, the reasons of library yanks,
+    /// and the paths of plugins' base URLs. Nothing checks that they hold no
+    /// secret.
     #[arg(long)]
     include_free_form: bool,
     /// Export an org with nothing set. Without it that is an error, since a
@@ -119,6 +121,15 @@ impl NotRead {
 
 type Read<T> = Result<T, NotRead>;
 
+/// Whether a 404 with this body is the server's: a handler's `not found`, or
+/// the JSON it answers for a path it has no route for (an older server). Any
+/// other one, such as a proxy's page, says nothing about the setting.
+fn is_the_servers_not_found(body: &str) -> bool {
+    body == "not found"
+        || serde_json::from_str::<Value>(body)
+            .is_ok_and(|v| v["code"] == "not_found" && v["message"].is_string())
+}
+
 fn rows(answer: Value) -> Read<Vec<Value>> {
     match answer {
         Value::Array(rows) => Ok(rows),
@@ -141,7 +152,14 @@ impl Export {
         self.api.try_get_json(path).await.map_err(|f| match f {
             GetFailure::Status(401, body) => NotRead::NotSignedIn(body),
             GetFailure::Status(403, _) => NotRead::Forbidden,
-            GetFailure::Status(404, _) => NotRead::NotConfigured,
+            GetFailure::Status(404, body) if is_the_servers_not_found(&body) => {
+                NotRead::NotConfigured
+            }
+            GetFailure::Status(404, _) => NotRead::Failed(
+                "a 404 that is not Scarab's own: something in front of the server may have \
+                 answered"
+                    .into(),
+            ),
             // The status only: an answer can carry anything.
             GetFailure::Status(status, _) => {
                 NotRead::Failed(format!("the server answered {status}"))
@@ -175,10 +193,10 @@ impl Export {
     }
 
     /// Put `part` in the file, or say why it is not there. One value that
-    /// YAML cannot hold costs its part, not the file.
+    /// does not read back from the YAML costs its part, not the file.
     fn add(&mut self, part: &'static str, read: Read<Node>) {
         let unknown = self.print.take_unknown();
-        let read = read.and_then(|node| match scarab_yaml::to_string(&node) {
+        let read = read.and_then(|node| match node.to_yaml() {
             Ok(_) => Ok(node),
             Err(_) => Err(NotRead::Failed("a value cannot be written as YAML".into())),
         });
@@ -598,7 +616,7 @@ async fn export(args: ExportArgs) -> i32 {
         return 1;
     }
     let missing = e.not_read.iter().any(|(_, why)| why.is_missing());
-    let text = match scarab_yaml::to_string(&Node::Map(e.document())) {
+    let text = match Node::Map(e.document()).to_yaml() {
         Ok(text) => text,
         Err(why) => {
             eprintln!("error: the snapshot cannot be written as YAML: {why}");
@@ -619,5 +637,31 @@ async fn export(args: ExportArgs) -> i32 {
         PARTIAL
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the server's own 404 means that it lacks the setting. Mutation
+    /// killed: any 404 read as `not_configured`, which keeps `complete: true`.
+    #[test]
+    fn only_the_servers_own_404_is_not_configured() {
+        for body in [
+            "not found",
+            r#"{"code":"not_found","message":"no API route for GET /v1/orgs/acme/groups"}"#,
+        ] {
+            assert!(is_the_servers_not_found(body), "{body}");
+        }
+        for body in [
+            "",
+            "404 page not found\n",
+            "default backend - 404",
+            "<html><head><title>404 Not Found</title></head></html>",
+            r#"{"message":"no Route matched with those values"}"#,
+        ] {
+            assert!(!is_the_servers_not_found(body), "{body}");
+        }
     }
 }

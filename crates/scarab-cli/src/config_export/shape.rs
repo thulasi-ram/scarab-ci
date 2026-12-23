@@ -13,6 +13,8 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::security::is_invisible;
+
 /// One value of the snapshot. A map keeps the order it was built in.
 #[derive(Debug, Clone)]
 pub enum Node {
@@ -57,6 +59,82 @@ impl Node {
     pub fn is_empty_list(&self) -> bool {
         matches!(self, Node::List(items) if items.is_empty())
     }
+
+    /// The YAML of this node, with each character a reader cannot see, or
+    /// that reorders the text around it, as an escape in a double-quoted
+    /// string (`"\u202E"`). It reads back as the same node.
+    ///
+    /// The YAML writer escapes only control characters, so each such
+    /// character goes to it as a mark that starts with one (U+0001), and the
+    /// mark becomes the escape afterwards. The number in the mark is one that
+    /// no text of the node holds.
+    pub fn to_yaml(&self) -> Result<String, String> {
+        let json = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        let texts = json.to_string();
+        let mut n = 0u32;
+        let written = loop {
+            let written = format!("\\x01{n}_");
+            if !texts.contains(&written) {
+                break written;
+            }
+            n += 1;
+        };
+        let marked = self.map_text(&|text| {
+            let mut out = String::with_capacity(text.len());
+            for c in text.chars() {
+                if needs_an_escape(c) {
+                    out.push_str(&format!("\u{1}{n}_{:X}_", u32::from(c)));
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        });
+        let marked = scarab_yaml::to_string(&marked)?;
+        let mut parts = marked.split(&written);
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let (code, rest) = part.split_once('_').ok_or("a mark without its end")?;
+            if code.len() <= 4 {
+                out.push_str(&format!("\\u{code:0>4}"));
+            } else {
+                out.push_str(&format!("\\U{code:0>8}"));
+            }
+            out.push_str(rest);
+        }
+        match scarab_yaml::from_str::<Value>(&out) {
+            Ok(read) if read == json => Ok(out),
+            Ok(_) => Err("the value does not read back as written in YAML".into()),
+            Err(e) => Err(format!("the value does not read back in YAML: {e}")),
+        }
+    }
+
+    /// This node with `f` applied to every text, the keys included.
+    fn map_text(&self, f: &dyn Fn(&str) -> String) -> Node {
+        fn value(v: &Value, f: &dyn Fn(&str) -> String) -> Value {
+            match v {
+                Value::String(s) => Value::String(f(s)),
+                Value::Array(items) => items.iter().map(|v| value(v, f)).collect(),
+                Value::Object(o) => o.iter().map(|(k, v)| (f(k), value(v, f))).collect(),
+                v => v.clone(),
+            }
+        }
+        match self {
+            Node::Json(v) => Node::Json(value(v, f)),
+            Node::Map(fields) => {
+                Node::Map(fields.iter().map(|(k, v)| (f(k), v.map_text(f))).collect())
+            }
+            Node::List(items) => Node::List(items.iter().map(|v| v.map_text(f)).collect()),
+        }
+    }
+}
+
+/// Whether [`Node::to_yaml`] escapes `c` itself: what a reader cannot see or
+/// tell from a space, and U+FFFE and U+FFFF, which YAML does not allow raw.
+/// The YAML writer escapes the ASCII controls; U+0001 starts a mark.
+fn needs_an_escape(c: char) -> bool {
+    matches!(c, '\u{1}' | '\u{FFFE}' | '\u{FFFF}')
+        || (!c.is_ascii() && (is_invisible(c) || c.is_whitespace()))
 }
 
 /// In place of a value the snapshot does not print.
@@ -84,6 +162,9 @@ pub enum As {
     /// A URL, or a library's source: withheld when it holds a user, a query
     /// or a fragment.
     Url,
+    /// An address an admin wrote: as [`Url`](Self::Url), and its path, which
+    /// may be a token (a chat webhook's is), only with the other free text.
+    BaseUrl,
     /// Certificates: their SHA-256.
     Sha256,
     /// `true` when the field is set.
@@ -215,6 +296,16 @@ impl Printer {
                 url if carries_more_than_an_address(url) => withheld(),
                 url => Node::text(url),
             },
+            As::BaseUrl => match v.as_str()? {
+                url if carries_more_than_an_address(url) => withheld(),
+                url => match origin_before_a_path(url).filter(|_| !self.free_form) {
+                    Some(origin) => Node::Map(vec![
+                        ("origin".into(), Node::text(origin)),
+                        ("withheld".into(), Node::Json(Value::Bool(true))),
+                    ]),
+                    None => Node::text(url),
+                },
+            },
             As::Sha256 => {
                 let digest = Sha256::digest(v.as_str()?.as_bytes());
                 let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -231,6 +322,13 @@ fn carries_more_than_an_address(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = rest.split('/').next().unwrap_or_default();
     host.contains('@') || url.contains(['?', '#'])
+}
+
+/// The scheme and host of `url`, when a path follows them.
+fn origin_before_a_path(url: &str) -> Option<&str> {
+    let host = url.find("://").map_or(0, |at| at + 3);
+    let path = host + url[host..].find('/')?;
+    (path + 1 < url.len()).then(|| &url[..path])
 }
 
 const APPROVER: Shape = Shape {
@@ -591,7 +689,7 @@ const PLUGIN_CONNECTION: Shape = Shape {
     dto: "PluginSlotConnectionDto",
     print: &[
         ("name", "name", As::Plain),
-        ("base_url", "base_url", As::Url),
+        ("base_url", "base_url", As::BaseUrl),
         ("auth_scheme", "auth_scheme", As::Plain),
         ("credential_set", "credential_set", As::Plain),
         ("ca_pem", "ca_pem", As::Sha256),
@@ -636,7 +734,7 @@ const PLUGIN_LINK_CONNECTION: Shape = Shape {
 
 const PLUGIN_LINK_BINDING: Shape = Shape {
     dto: "PluginLinkBindingDto",
-    print: &[("base_url", "base_url", As::Url)],
+    print: &[("base_url", "base_url", As::BaseUrl)],
     leave: &["updated_at", "updated_by"],
 };
 
@@ -861,6 +959,79 @@ mod tests {
                 format!(r#"{{"name":"argo","config":{{"region":{hidden}}}}}"#),
                 r#"{"name":"prod","description":"v"}"#.to_string(),
             ]
+        );
+    }
+
+    /// A base URL's path can be a token, so only the host prints by default.
+    #[test]
+    fn a_base_urls_path_prints_only_when_asked_for() {
+        let print = |free_form: bool, url: &str| {
+            let link = serde_json::json!({ "base_url": url });
+            let node = Printer::new(false, free_form).object(&PLUGIN_LINK_BINDING, &link);
+            serde_json::to_value(&node).unwrap()["base_url"].clone()
+        };
+        let hook = "https://hooks.example.com/services/T/B/tok";
+        assert_eq!(
+            print(false, hook),
+            serde_json::json!({ "origin": "https://hooks.example.com", "withheld": true })
+        );
+        assert_eq!(print(true, hook), hook);
+        for url in [
+            "https://argocd.example.com:8443",
+            "https://argocd.example.com/",
+        ] {
+            assert_eq!(print(false, url), url);
+        }
+        assert_eq!(
+            print(true, "https://hooks.example.com/x?token=t"),
+            serde_json::json!({ "withheld": true })
+        );
+    }
+
+    /// Text that hides or reorders what a reader sees is written as escapes,
+    /// in keys too, and reads back the same. Mutation killed: the YAML
+    /// writer's text printed as it is.
+    #[test]
+    fn invisible_characters_print_as_escapes_and_read_back() {
+        let texts = [
+            "a\u{202E}b",
+            "\u{2066}x\u{2069}",
+            "zero\u{200B}width",
+            "tag\u{E0041}",
+            "\u{A0}1",
+            "\u{FFFE}",
+            "esc\u{1b}[31m",
+            "two\nlines",
+            "back\\\u{202E}slash",
+            // Text that looks like the mark, and the mark itself.
+            r"\x010_202E_",
+            "\u{1}0_202E_",
+            r"\u202E",
+            "plain é 日本",
+        ];
+        let node = Node::Map(vec![
+            (
+                "texts".into(),
+                Node::List(texts.iter().copied().map(Node::text).collect()),
+            ),
+            (
+                "keys".into(),
+                Node::Json(serde_json::json!({ "k\u{202E}y": { "in\u{200B}ner": 1 } })),
+            ),
+        ]);
+        let yaml = node.to_yaml().unwrap();
+        assert!(
+            !yaml
+                .chars()
+                .any(|c| c != '\n' && (is_invisible(c) || needs_an_escape(c))),
+            "{yaml:?}"
+        );
+        assert!(yaml.contains(r#""a\u202Eb""#), "{yaml}");
+        assert!(yaml.contains(r#""tag\U000E0041""#), "{yaml}");
+        assert!(yaml.contains("- plain é 日本\n"), "{yaml}");
+        assert_eq!(
+            scarab_yaml::from_str::<Value>(&yaml).unwrap(),
+            serde_json::to_value(&node).unwrap()
         );
     }
 

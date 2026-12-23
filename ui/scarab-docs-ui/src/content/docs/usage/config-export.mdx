@@ -74,7 +74,8 @@ exports of the same settings are the same bytes.
 
 `not_exported` lists what an org has and this command never reads: members, roles and API tokens;
 passkeys and step-up settings; forge connections, GitHub Apps and the list of repositories; secrets
-that only a repository sets; and the server's own settings, which are in your Helm values.
+that only a repository sets; policies of a repository that is no longer connected, which stay and
+apply again if it is connected again; and the server's own settings, which are in your Helm values.
 
 ## When something is missing
 
@@ -87,7 +88,7 @@ are missing are listed under `not_read`, with one of these reasons:
 | `reason` | Meaning | `complete` |
 |----------|---------|------------|
 | `forbidden` | you may not read it | `false` |
-| `failed` | the server did not answer, or answered with an error; `detail` says which | `false` |
+| `failed` | the server did not answer, or answered with an error, or something in front of it answered a 404 of its own; `detail` says which | `false` |
 | `unknown_fields` | the server is newer than the CLI and sent fields it does not know. `detail` names them, and their values are not printed. Update the CLI | `false` |
 | `not_configured` | the server does not have the feature: it is off, or the server is older than the CLI | stays `true` |
 
@@ -113,9 +114,13 @@ The export prints `withheld: true` in their place:
 |-------|--------------|
 | the values of a plugin's `config` | `--include-plugin-config` |
 | the settings of a cloud identity, an Environment's description, the reason of a library yank | `--include-free-form` |
+| the path of the URL a plugin connection or link points at, which can be a token. The scheme and host are printed as `origin` | `--include-free-form` |
 | a URL with a user, a query or a fragment in it | never |
 
 A plugin connection's CA certificates are printed as their SHA-256.
+
+Characters that do not show, or that reorder the text around them, are printed as escapes in a
+double-quoted string (`"\u202E"`). A YAML reader gives the original text.
 
 A policy is printed whole, its messages included, as every Viewer of the org can read it. Do not
 write a secret in one.

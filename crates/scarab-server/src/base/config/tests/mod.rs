@@ -341,6 +341,33 @@ fn the_workspace_role_ignores_the_servers_settings() {
     assert!(!report.contains("EPHEMERAL"), "{report}");
 }
 
+/// The Depot names, at its start, the `SCARAB_*` variables it ignores: not
+/// its own, not what the image sets, and not the addresses Kubernetes adds
+/// for a Service.
+#[test]
+fn the_depot_names_the_variables_it_ignores() {
+    let set = [
+        "SCARAB_S3_BUCKET",
+        "SCARAB_STEP_UP",
+        "SCARAB_MASTER_KEY",
+        "SCARAB_UI_DIR",
+        "RUST_LOG",
+        "SCARAB_WORKSPACE_SERVICE_HOST",
+        "SCARAB_WORKSPACE_SERVICE_PORT_HTTP",
+        "SCARAB_WORKSPACE_PORT",
+        "SCARAB_WORKSPACE_PORT_8080_TCP_ADDR",
+        "SCARAB_WORKSPACE_URL",
+    ];
+    assert_eq!(
+        ignored_by_the_depot(set.map(String::from)),
+        [
+            "SCARAB_MASTER_KEY",
+            "SCARAB_STEP_UP",
+            "SCARAB_WORKSPACE_URL"
+        ]
+    );
+}
+
 /// Every role requires Postgres — the workspace role included since
 /// ADR-0067 part 2. If `Api` ever passes without one, the ADR-0048
 /// "no API-only mode" rule has been quietly repealed.

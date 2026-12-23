@@ -756,9 +756,13 @@ workspace:
   # Secret, only these keys, each when it is there: SCARAB_DATABASE_URL,
   # SCARAB_WORKSPACE_TOKEN_SECRET, SCARAB_S3_ACCESS_KEY, SCARAB_S3_SECRET_KEY,
   # SCARAB_S3_BUCKET, SCARAB_S3_ENDPOINT, SCARAB_S3_REGION, AWS_ACCESS_KEY_ID,
-  # AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_REGION and PGPASSWORD.
-  # List here any other key that its AWS or Postgres client reads, for example
-  # [PGUSER, AWS_ENDPOINT_URL_S3].
+  # AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_REGION, and what its Postgres
+  # client reads: PGHOST, PGHOSTADDR, PGPORT, PGUSER, PGPASSWORD, PGPASSFILE,
+  # PGDATABASE, PGSSLMODE, PGSSLROOTCERT, PGSSLCERT, PGSSLKEY, PGAPPNAME and
+  # PGOPTIONS. List here any other key that its AWS client reads, for example
+  # [AWS_ENDPOINT_URL_S3], or a setting of the Depot that you keep in the
+  # Secret (SCARAB_CAS_CONCURRENCY). A SCARAB_* key that only the server reads
+  # fails the render, and so does the `credential.env` of a forge connection.
   extraSecretKeys: []
   # The scarab-wsfetch image, and it is ONE knob for TWO containers in every
   # workspace Step Pod (ADR-0061):

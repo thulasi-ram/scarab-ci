@@ -239,6 +239,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // below it to make the role a branch: a branch is something a future edit
     // can fall through.
     if matches!(config.role, Role::Workspace) {
+        // Names only: the values can be the server's secrets.
+        let ignored = scarab_server::config::ignored_by_the_depot(
+            std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()),
+        );
+        if !ignored.is_empty() {
+            tracing::warn!(
+                names = %ignored.join(", "),
+                "the Data Depot does not read these variables of its environment"
+            );
+        }
         return scarab_server::workspaced::serve(&config).await;
     }
 
