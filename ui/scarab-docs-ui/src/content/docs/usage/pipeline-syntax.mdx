@@ -1481,7 +1481,8 @@ by newest-wins. It does not mark them as deploys; for that, see
 `secrets: [KEY, ...]`; each key is resolved against the run's scope (a run from a fork's pull
 request is locked out and receives none). Only a run an environment governs is given secrets, so
 a pipeline with a step that lists `secrets:` must name an `environment:`. `scarab validate` and
-Run creation refuse one that does not, naming the step.
+Run creation refuse one that does not, naming the step. The exception is a library's step whose secrets
+are all [optional](/scarab-ci/usage/libraries/#when-something-is-missing): it runs without them.
 
 Each secret is a file, `/scarab/secrets/KEY`, on a read-only in-memory volume in the step's
 container; `$SCARAB_SECRETS` names the directory. The values come from a Kubernetes Secret for the

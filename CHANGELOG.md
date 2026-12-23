@@ -18,6 +18,51 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Upgrade every server before you install or trust a library, or limit a cloud identity.** A 0.26
+  server does not check a library's repository id and ignores an identity's limit.
+- **To roll back to 0.26**, first take the limit off every cloud identity that has one, or delete it: the
+  0159 script stops while one is left, because an older server would give it to any step. Then scale the
+  servers to zero, back up the database and run these scripts in `rollback/`, in this order: 0159, 0158
+  (`<n>_revert.sql`). The 0158 script deletes the grants and identity choices that belong to another
+  repository than the installed version of the same source; an org admin gives those again. The others
+  stay. Put back a library that requires Scarab 0.27.0 before you roll back.
+- **A Run is refused when a secret that an installed library requires is not set.** Before, the Run
+  started and the step failed at its launch. This is for libraries with a `permissions:` list. It
+  counts a step that a `skip_when` might skip later. Libraries without a list, `file:` libraries
+  and a Pipeline's own steps do not change.
+- **A fetch of a library can be refused because the forge gave no repository id**, once the org has an id
+  for that repository. Each fetch asks the forge one more question. Without credentials github.com
+  answers 60 an hour for each address; pick a connection if you fetch more often.
+- **`PUT /v1/orgs/{org}/cloud-identities/{id}` needs `only_library` when the identity has a limit**: the
+  library, or `null` to remove the limit. For an identity with none, nothing changes.
+
+### Security
+
+- **What an org gives a library belongs to the repository, by the forge's id.** Grants and cloud identity
+  choices were kept by the repository's name. A new repository that took over a name that was given up
+  had them too, once an admin installed its version. It now starts with none, and the upgrade must accept
+  every entry of its permissions list. Grants given before keep working: the next fetch saves the id on
+  them, and nobody approves again unless the repository was created after the grant was given. The id
+  cannot tell that a name was taken over before that first fetch by a repository older than the grant,
+  nor that a repository changed owners
+  ([what the id does not detect](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#what-the-id-does-not-detect);
+  git-bug 221ee73).
+
+### Features
+
+- **A cloud identity can be limited to one library.** Only steps that the installed library wrote get it.
+  Scarab checks this when it creates the Run, when the step starts and at each renewal. A library step
+  that runs the repository's scripts or builds its Dockerfile still runs the author's code with the
+  identity. See
+  [Limit an identity to one library](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#limit-an-identity-to-one-library)
+  (git-bug 488444c).
+- **A library can list a secret as optional** (`optional: true`, with `requires: { scarab: ">=0.27.0" }`).
+  When it is not set, the step runs without it and the Run page says so. See
+  [When something is missing](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#when-something-is-missing)
+  (git-bug b321f04).
+
 ## [0.26.1] - 2026-12-23
 
 ### Bug Fixes

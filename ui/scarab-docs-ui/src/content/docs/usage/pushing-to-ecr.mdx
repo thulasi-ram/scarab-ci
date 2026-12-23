@@ -483,7 +483,11 @@ Project:
 To keep the profile everywhere, choose **None** for `registry`.
 
 Choosing `ecr-push` for the library does not keep it from others: any Pipeline in the Projects it
-is defined for can list it on a step of its own. This Policy leaves it to the build library:
+is defined for can list it on a step of its own. From 0.27.0, set **Given to** on the identity to the
+build library
+([Limit an identity to one library](/scarab-ci/usage/cloud-identities/#limit-an-identity-to-one-library)).
+Before that, or to add other conditions such as the branch, use a Policy. This one leaves the identity to
+the build library, which it knows by name only:
 
 ```yaml
 kind: policy
