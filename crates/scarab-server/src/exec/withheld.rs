@@ -315,6 +315,19 @@ pub(crate) fn secret_not_set(name: &str, environment: &str) -> Withheld {
     )
 }
 
+/// A secret the Step's library lists as optional was set when the Run was
+/// created and is set in no scope now.
+pub(crate) fn optional_secret_not_set(name: &str, environment: &str) -> Withheld {
+    Withheld::new(
+        Kind::Secrets,
+        Cause::NotSet,
+        format!(
+            "this step runs without the secret `{name}`, which its library lists as optional: it \
+             is no longer set for Environment `{environment}`, this repository or its org"
+        ),
+    )
+}
+
 /// A cloud identity the Step asks for withheld.
 pub(crate) fn cloud_identity(cause: Cause, reason: impl Into<String>) -> Withheld {
     Withheld::new(Kind::CloudIdentity, cause, reason)

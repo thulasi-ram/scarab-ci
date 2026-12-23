@@ -182,6 +182,7 @@ impl MultiWorld {
 
     pub(super) fn ports(&self) -> AdmissionPorts<'_> {
         AdmissionPorts {
+            secrets: None,
             plugins: Some(self.pg.as_ref()),
             governance: Some(self.pg.as_ref()),
             ..Default::default()

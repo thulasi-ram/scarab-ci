@@ -71,13 +71,15 @@ fn sidecar_separator_errors(ir: &PipelineIr) -> Vec<String> {
 /// names no `environment:` (flow audit S2): only a Run an Environment
 /// governs is given secrets, so the Step would run without them. A
 /// matrix's copies of one Step, and a library's Step, are named as the
-/// compiled Pipeline names them, once.
+/// compiled Pipeline names them, once. A secret its library lists as optional
+/// is not one: Run creation takes it off the Step.
 fn secrets_without_environment(ir: &PipelineIr) -> Vec<String> {
     if ir.environment.is_some() {
         return Vec::new();
     }
     let mut out: Vec<String> = Vec::new();
-    for step in ir.steps.iter().filter(|s| !s.secrets.is_empty()) {
+    let needs_one = |s: &&StepSpec| s.secrets.iter().any(|x| !s.secret_is_optional(&x.name));
+    for step in ir.steps.iter().filter(needs_one) {
         let id = if step.matrix_values.is_empty() {
             step.id.as_str()
         } else {

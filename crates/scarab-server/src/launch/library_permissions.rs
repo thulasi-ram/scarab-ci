@@ -9,13 +9,14 @@
 //! here changes it.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_engine::{DbError, LibraryIdentity, LibraryStep, Withheld, WithheldCause, WithheldKind};
 use scarab_pipeline::{
     GuardedOff, LibraryRequest, OriginEntry, OriginKind, PermissionKey, PermissionKind, PipelineIr,
 };
 use scarab_policy::library::{trust_key, TrustGrant};
+use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
 use crate::exec::cloud_identity::{IdentityLookup, IdentityMissing};
 use crate::govern::libraries::LibrariesHeld;
@@ -63,8 +64,18 @@ pub(crate) struct Decided<'a> {
 /// - code from a fork is given no identity, and no required identity or
 ///   registry credential refuses its Run: that is about what the org set up.
 ///
-/// The sandbox and the secrets are not here: a sandbox is refused for every
-/// library alike, and a secret is looked up when the Step launches. A store
+/// - a secret is missing in a Run with no Environment, and one an installed
+///   library lists also when no scope the Step reads has it. Only its name is
+///   looked for ([`SecretNames`]), and not for a fork's Run, which gets none.
+///   The secrets a library file of the repository lists are not looked for: its
+///   author would read from the answer which names are set before anyone
+///   approved the Run.
+///
+/// What a missing optional secret leaves is final for the Run: the Step no
+/// longer declares it, so it may need no approval gate, and one set later is
+/// not given to it.
+///
+/// The sandbox is not here: it is refused for every library alike. A store
 /// failure is an `Err`.
 pub(crate) async fn decide<'a>(
     forge: Option<&dyn scarab_forge::ForgePort>,
@@ -101,6 +112,7 @@ pub(crate) async fn decide<'a>(
     )
     .await
     .map_err(store)?;
+    let mut secrets = SecretNames::new(ports.secrets, org, &repo.name, gov.environment());
     let mut mints: Option<bool> = None;
     let mut ir = ir.into_owned();
     let mut refusals = Vec::new();
@@ -147,8 +159,15 @@ pub(crate) async fn decide<'a>(
                         Some(grant_missing(&request, link.kind, org))
                     }
                 }
+                PermissionKind::Secret => {
+                    let look = !fork && link.kind == OriginKind::Library;
+                    secrets
+                        .missing(&request, look)
+                        .await
+                        .map_err(|e| store(format!("secret store: {e}")))?
+                }
                 // Not written by the compiler.
-                PermissionKind::Secret | PermissionKind::BuildSandbox => None,
+                PermissionKind::BuildSandbox => None,
             };
             let Some(missing) = missing else {
                 if let (PermissionKind::CloudIdentity, Some(entry), Some(identity)) =
@@ -162,6 +181,11 @@ pub(crate) async fn decide<'a>(
                         identity: identity.clone(),
                         optional: request.optional,
                     });
+                }
+                if let (PermissionKind::Secret, true, Some(name)) =
+                    (request.kind, request.optional, &request.name)
+                {
+                    decided.optional_secrets.push(name.clone());
                 }
                 continue;
             };
@@ -216,6 +240,7 @@ fn asked_for(request: &LibraryRequest) -> String {
         (PermissionKind::CloudIdentity, Some(entry), None) => {
             format!("a cloud identity for `{entry}`")
         }
+        (PermissionKind::Secret, Some(name), _) => format!("the secret `{name}`"),
         (PermissionKind::RegistryCredential, _, _) => "the registry credential".to_string(),
         (PermissionKind::ForgeCredentials, _, _) => "the forge credentials".to_string(),
         (kind, _, _) => format!("`{}`", kind.as_str()),
@@ -249,6 +274,79 @@ fn fork_code(request: &LibraryRequest) -> Missing {
             WithheldCause::ForkCode,
             why,
         ),
+    }
+}
+
+/// The names of the secrets that are set in the scopes a Run's Steps read,
+/// read at most once per Run and never a value.
+struct SecretNames<'a> {
+    provider: Option<&'a dyn SecretProvider>,
+    /// `None`: no Environment governs the Run, so no Step is given a secret.
+    scope: Option<(SecretScope, &'a str)>,
+    set: Option<BTreeSet<String>>,
+}
+
+impl<'a> SecretNames<'a> {
+    fn new(
+        provider: Option<&'a dyn SecretProvider>,
+        org: &str,
+        project: &str,
+        environment: Option<&'a str>,
+    ) -> Self {
+        let scope = environment.map(|environment| {
+            let scope = SecretScope::EnvironmentProject {
+                org: org.to_string(),
+                project: project.to_string(),
+                environment: environment.to_string(),
+            };
+            (scope, environment)
+        });
+        Self {
+            provider,
+            scope,
+            set: None,
+        }
+    }
+
+    /// Why the Step has no secret for `request`; `None` when it has one, and
+    /// when `look` is false in a Run an Environment governs: its launch
+    /// decides.
+    async fn missing(
+        &mut self,
+        request: &LibraryRequest,
+        look: bool,
+    ) -> Result<Option<Missing>, SecretError> {
+        let missing = |cause, why: String| Missing {
+            withheld: withheld(request, WithheldKind::Secrets, cause, &why),
+            refused: why,
+        };
+        let Some((scope, environment)) = &self.scope else {
+            return Ok(Some(missing(
+                WithheldCause::NoEnvironment,
+                "the run names no Environment, and only a run an Environment governs is given \
+                 secrets"
+                    .to_string(),
+            )));
+        };
+        let (Some(provider), Some(name), true) = (self.provider, &request.name, look) else {
+            return Ok(None);
+        };
+        if self.set.is_none() {
+            let mut set = BTreeSet::new();
+            for s in scope.resolution_chain() {
+                set.extend(provider.list_scoped(&s).await?);
+            }
+            self.set = Some(set);
+        }
+        if self.set.iter().any(|set| set.contains(name)) {
+            return Ok(None);
+        }
+        let unset =
+            format!("it is not set for Environment `{environment}`, this repository or its org");
+        Ok(Some(Missing {
+            refused: format!("{unset}. Set it, then start a new run"),
+            ..missing(WithheldCause::NotSet, unset)
+        }))
     }
 }
 

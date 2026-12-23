@@ -104,7 +104,8 @@ pub use scheduler::{
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 pub use withheld::{
-    SkippedResults, StepWithheld, Withheld, WithheldCause, WithheldKind, WithheldLog,
+    LibraryIdentity, LibraryStep, SkippedResults, StepWithheld, Withheld, WithheldCause,
+    WithheldKind, WithheldLog,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1283,51 +1284,6 @@ pub struct StepSpec {
     /// as compiled. `None` for a spec stored before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_failure: Option<scarab_pipeline::AllowFailure>,
-}
-
-/// The permissions of a Step from a library with a `permissions:` list, as
-/// Run creation decided them (ADR 0099).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LibraryStep {
-    /// The entries of the library's `cloud_identities` the Step has an
-    /// identity for. Each launch and refresh checks that the org's choice is
-    /// still that identity.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub identities: Vec<LibraryIdentity>,
-    /// What the Step runs without for the whole Run, each with why: an
-    /// optional entry that was missing, or what a fork's Run is not given.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub withheld: Vec<withheld::Withheld>,
-}
-
-impl LibraryStep {
-    pub fn is_empty(&self) -> bool {
-        self.identities.is_empty() && self.withheld.is_empty()
-    }
-}
-
-/// One entry of a library's `cloud_identities` a Step has an identity for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LibraryIdentity {
-    /// The org that chose it.
-    pub org: String,
-    /// The library's source, without its commit: what the choice is kept
-    /// against.
-    pub source: String,
-    /// The content hash of the library version the Step is from, whose
-    /// repository the choice must be for. Empty in a spec stored before
-    /// 0.27.0, whose choice is looked up by the source alone and which no
-    /// identity limited to a library lets have it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub version: String,
-    /// The entry's name in the library.
-    pub request: String,
-    /// The identity the org had chosen when the Run was created.
-    pub identity: String,
-    /// The Step runs without it when the choice is taken back; a required
-    /// one refuses the launch.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub optional: bool,
 }
 
 /// A step's secret values for one launch, `(name, value)` in declared order.

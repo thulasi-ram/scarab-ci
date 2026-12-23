@@ -158,7 +158,8 @@ impl LibraryPermissions {
 }
 
 /// One entry of its library's list that a Step uses and Run creation decides
-/// on: a cloud identity, the registry credential or the forge credentials.
+/// on: a cloud identity, a secret, the registry credential or the forge
+/// credentials.
 /// Written by the compiler on a Step of a library with `permissions:`; an
 /// authored one is a compile error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,9 +203,18 @@ impl StepSpec {
             .any(|r| r.kind == PermissionKind::CloudIdentity)
     }
 
+    /// Whether the secret `name` is one this Step's library lists as
+    /// optional.
+    pub(crate) fn secret_is_optional(&self, name: &str) -> bool {
+        self.library_requests.iter().any(|r| {
+            r.kind == PermissionKind::Secret && r.optional && r.name.as_deref() == Some(name)
+        })
+    }
+
     /// Mark the entry `key` of this Step's library as not given: the Step
     /// runs without it. A cloud identity leaves `identities` and its env
-    /// name goes; the forge credential is no longer asked for. A Step
+    /// name goes, and a secret leaves `secrets`; the forge credential is no
+    /// longer asked for. A Step
     /// without the registry credential keeps `registry_auth`: it may still
     /// name a placement profile that carries a push role.
     pub fn run_without(&mut self, key: &PermissionKey) {
@@ -215,8 +225,9 @@ impl StepSpec {
         }
         match key.kind {
             PermissionKind::CloudIdentity => self.sync_library_identities(),
+            PermissionKind::Secret => self.secrets.retain(|s| Some(&s.name) != key.name.as_ref()),
             PermissionKind::ForgeCredentials => self.forge_token = None,
-            _ => {}
+            PermissionKind::RegistryCredential | PermissionKind::BuildSandbox => {}
         }
     }
 

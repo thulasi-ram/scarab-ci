@@ -27,14 +27,15 @@ use scarab_policy::library::{
     RepositoryRead, TrustGrant, TrustedSource,
 };
 use scarab_project::EnvironmentGovernanceStore;
-use scarab_secrets::SecretScope;
+use scarab_secrets::{Secret, SecretProvider, SecretScope};
+use scarab_secrets_postgres::PostgresSecrets;
 use scarab_server::forge_token::ForgeCredentialExecutor;
 use scarab_server::{
     build_executor_stack, router, trigger_runs_from_event, AdmissionPorts, AppState, LogService,
     SecretInjectingExecutor, TriggerOutcome,
 };
 use scarab_testkit::{
-    FakeClock, FakeExecutor, FakeForge, FakeSecrets, InMemoryDb, InMemoryEnvironmentGovernance,
+    FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryEnvironmentGovernance,
     InMemoryLibraries, InMemoryObjectStore,
 };
 
@@ -124,6 +125,7 @@ struct World {
     db: Arc<InMemoryDb>,
     pg: Arc<PostgresDb>,
     libs: Arc<PostgresDb>,
+    secrets: Arc<PostgresSecrets>,
     clock: Arc<FakeClock>,
     backend: Arc<FakeExecutor>,
     logs: Arc<LogService>,
@@ -199,6 +201,8 @@ impl World {
             .await
             .unwrap();
         }
+        let secrets = Arc::new(PostgresSecrets::with_master(tdb.pool.clone(), [7; 32]));
+        secrets.migrate().await.unwrap();
         let db = Arc::new(InMemoryDb::new());
         let clock = Arc::new(FakeClock::new(1_000));
         Some(Self {
@@ -209,6 +213,7 @@ impl World {
             db,
             pg,
             libs,
+            secrets,
             clock,
             backend: Arc::new(FakeExecutor::new()),
             governance: Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
@@ -240,6 +245,41 @@ impl World {
     async fn clear(&self) {
         self.libs
             .clear_identity("acme", FILE, "registry")
+            .await
+            .unwrap();
+    }
+
+    /// Set the org's secret `name`.
+    async fn set(&self, name: &str) {
+        let secret = Secret {
+            key: name.into(),
+            value: format!("{name}-value").into_bytes(),
+        };
+        let org = SecretScope::Org { org: "acme".into() };
+        self.secrets.put(&org, secret).await.unwrap();
+    }
+
+    async fn unset(&self, name: &str) {
+        let org = SecretScope::Org { org: "acme".into() };
+        self.secrets.delete(&org, name).await.unwrap();
+    }
+
+    /// Require an approver for `prod`.
+    async fn approvers_of_prod(&self) {
+        self.governance
+            .change_environment_governance(
+                scarab_project::EnvironmentGovernanceChange::Baseline {
+                    org: "acme",
+                    environment: "prod",
+                    rules: &scarab_project::EnvironmentProtectionRules {
+                        approvers: vec!["amy".into()],
+                        ..Default::default()
+                    },
+                    expected: None,
+                },
+                "seed",
+                0,
+            )
             .await
             .unwrap();
     }
@@ -287,6 +327,7 @@ impl World {
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = Some(signer.as_ref());
         ports.placement = Some(&placement);
+        ports.secrets = Some(self.secrets.as_ref());
         trigger_runs_from_event(forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
             .await
             .unwrap()
@@ -312,6 +353,7 @@ impl World {
             AppState::new(self.db.clone(), self.clock.clone(), self.logs.clone())
                 .with_forge(Arc::new(self.forge(yaml)))
                 .with_libraries(self.libs.clone())
+                .with_secrets(self.secrets.clone())
                 .with_cloud_identities(self.pg.clone())
                 .with_cloud_identity_signer(crate::common::cloud_identity::signer())
                 .with_policies(Arc::new(scarab_testkit::InMemoryPolicies::new())),
@@ -370,7 +412,7 @@ impl World {
     /// The production executor stack over the fake backend. No scope sets
     /// `REGISTRY_AUTH`.
     fn executor(&self) -> Arc<dyn Executor> {
-        let secrets = Arc::new(FakeSecrets::new());
+        let secrets = self.secrets.clone();
         build_executor_stack(
             self.backend.clone(),
             self.logs.clone(),
@@ -628,23 +670,7 @@ async fn a_step_that_does_not_push_brings_no_gate_and_a_forks_run_is_created() {
         "{told:?}"
     );
 
-    // An Environment with approvers.
-    w.governance
-        .change_environment_governance(
-            scarab_project::EnvironmentGovernanceChange::Baseline {
-                org: "acme",
-                environment: "prod",
-                rules: &scarab_project::EnvironmentProtectionRules {
-                    approvers: vec!["amy".into()],
-                    ..Default::default()
-                },
-                expected: None,
-            },
-            "seed",
-            0,
-        )
-        .await
-        .unwrap();
+    w.approvers_of_prod().await;
     for (pushes, gates) in [(false, 0), (true, 1)] {
         let yaml = pipeline(
             "environment: prod\n",
@@ -1061,6 +1087,164 @@ async fn a_run_of_an_unknown_ir_version_is_not_renewed() {
     w.db.store_run_ir(&run, &known).await.unwrap();
     refresher("new").pass().await.unwrap();
     assert_eq!(w.backend.identity_refreshes(&handle).len(), 1);
+}
+
+/// A library whose Step reads `sentry`, which it lists as optional, and
+/// `npm_token`, which is optional only when asked.
+fn reads_secrets(npm_token_optional: bool) -> String {
+    format!(
+        "kind: library\nrequires: {{ scarab: \">=0.27.0\" }}\npermissions:\n  secrets:\n    - {{ \
+         name: npm_token, reason: Reads the packages, optional: {npm_token_optional} }}\n    - {{ \
+         name: sentry, reason: Uploads the maps, optional: true }}\nsteps:\n  - {{ id: push, \
+         image: \"node:22\", secrets: [npm_token, sentry] }}\n"
+    )
+}
+
+fn secret_names(spec: &StepSpec) -> Vec<&str> {
+    spec.secrets.iter().map(|s| s.name.as_str()).collect()
+}
+
+/// A secret an installed library lists, looked for when the Run is created: a
+/// required one that is not set refuses the Run, and an optional one leaves
+/// the Step, for good. One deleted after that is left out at the launch when
+/// it is optional, and stops the launch when it is required.
+/// Kills: a Run that fails only at its Step's launch; a notice with the secret
+/// still declared, which a value set later reaches with no approval; an
+/// optional secret that fails the launch.
+#[tokio::test]
+async fn an_unset_secret_refuses_the_run_or_is_left_out() {
+    let Some(w) = World::new(&reads_secrets(false)).await else {
+        return;
+    };
+    let yaml = pipeline("environment: prod\n", "");
+    let out = w.trigger(&yaml, &push()).await;
+    assert!(out.runs.is_empty());
+    let why = &out.refused[0].reason;
+    for expected in [
+        "step `image/push`",
+        "`lib:image`",
+        "`npm_token` (Reads the packages)",
+        "Environment `prod`",
+    ] {
+        assert!(why.contains(expected), "`{expected}` in {why}");
+    }
+    assert!(!why.contains("sentry"), "{why}");
+
+    w.set("npm_token").await;
+    let without = w.run(&yaml, &push()).await;
+    let spec = w.spec(&without, "image/push").await;
+    assert_eq!(secret_names(&spec), ["npm_token"]);
+    let told = w.told(&without, "image/push").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (told[0].0.as_str(), told[0].1.as_str()),
+        ("secrets", "not_set")
+    );
+    assert!(
+        told[0].2.contains("`sentry` (Uploads the maps)"),
+        "{told:?}"
+    );
+
+    w.set("sentry").await;
+    w.ticks(&without, ExecState::Succeeded).await;
+    let launched = w.launched(&without).await.expect("launched");
+    assert_eq!(launched.resolved_secrets.0.len(), 1, "set too late for it");
+
+    let both = w.run(&yaml, &push()).await;
+    let stopped = w.run(&yaml, &push()).await;
+    assert_eq!(
+        secret_names(&w.spec(&both, "image/push").await),
+        ["npm_token", "sentry"]
+    );
+    w.unset("sentry").await;
+    w.ticks(&both, ExecState::Succeeded).await;
+    let launched = w.launched(&both).await.expect("launched");
+    assert_eq!(secret_names(&launched), ["npm_token"]);
+    assert_eq!(launched.resolved_secrets.0[0].0, "npm_token");
+    assert_eq!(
+        w.withheld(&both, "image/push").await,
+        [("secrets".into(), "not_set".into())]
+    );
+    w.unset("npm_token").await;
+    w.ticks(&stopped, ExecState::Succeeded).await;
+    assert!(w.launched(&stopped).await.is_none());
+}
+
+/// What is said of a secret is the same whether it is set or not, to anyone
+/// who could ask without an admin or an approver: the author of a library file
+/// in the repository, a fork's pull request, and the policy test, which needs
+/// Read. With no Environment there is nothing to look for.
+/// Kills: a lookup made for each of them, whose answer lists the names set in
+/// an Environment.
+#[tokio::test]
+async fn nobody_learns_which_secrets_are_set_by_asking() {
+    let Some(w) = World::new(&reads_secrets(true)).await else {
+        return;
+    };
+    let prod = pipeline("environment: prod\n", "");
+    let file = "on: { push: {} }\nenvironment: prod\nsteps:\n  - { id: image, invoke: \
+                file:.scarab/lib/npm.yaml }\n";
+    let from_file = w
+        .forge(file)
+        .with_file(".scarab/lib/npm.yaml", reads_secrets(false));
+    let ask = || {
+        Request::post("/v1/orgs/acme/policy-test")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "pipeline": {
+                    "yaml": prod,
+                    "path": ".scarab/ci.yaml",
+                    "project": "web",
+                    "trigger": { "kind": "push", "ref": "refs/heads/main", "sha": SHA }
+                } })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+    let mut answers = Vec::new();
+    for set in [false, true] {
+        if set {
+            w.set("npm_token").await;
+            w.set("sentry").await;
+        }
+        let mut told = Vec::new();
+        let out = w.trigger_on(&from_file, &push()).await;
+        assert_eq!(out.runs.len(), 1, "set={set}: {:?}", out.refused);
+        let fork = w.run(&prod, &fork_pr()).await;
+        let bare = w.run(&pipeline("", ""), &push()).await;
+        for run in [&out.runs[0], &fork, &bare] {
+            let spec = w.spec(run, "image/push").await;
+            let names = secret_names(&spec).join(",");
+            told.push((names, w.told(run, "image/push").await));
+        }
+        assert_eq!(told[0], ("npm_token,sentry".into(), vec![]), "set={set}");
+        assert_eq!(told[1].1[0].1, "fork_code", "set={set}: {told:?}");
+        assert_eq!(told[2].0, "", "set={set}");
+        assert!(told[2].1.iter().all(|t| t.1 == "no_environment"));
+        assert_eq!(told[2].1.len(), 2, "set={set}: {told:?}");
+        let tested = w.call(&prod, ask()).await;
+        assert_eq!(tested["decision"]["outcome"]["kind"], "allow", "{tested}");
+        assert!(!tested.to_string().contains("not set"), "{tested}");
+        answers.push((told, tested["decision"]["outcome"].clone()));
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// A Step left without its optional secret holds no authority of the
+/// Environment, so it waits for no approval; one that has it does.
+/// Kills: the secrets decided after the approval gate is added.
+#[tokio::test]
+async fn a_step_without_its_optional_secrets_waits_for_no_approval() {
+    let Some(w) = World::new(&reads_secrets(true)).await else {
+        return;
+    };
+    w.approvers_of_prod().await;
+    let yaml = pipeline("environment: prod\n", "");
+    let run = w.run(&yaml, &push()).await;
+    assert_eq!(w.db.steps_of_run(&run).await.unwrap().len(), 1);
+    w.set("sentry").await;
+    let run = w.run(&yaml, &push()).await;
+    assert_eq!(w.db.steps_of_run(&run).await.unwrap().len(), 2);
 }
 
 const REVIEWED: &str = r#"

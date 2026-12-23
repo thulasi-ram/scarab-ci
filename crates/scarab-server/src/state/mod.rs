@@ -707,6 +707,7 @@ impl AppState {
             fork_run_approval: self.fork_run_approval.as_deref(),
             cloud_identities: self.cloud_identities.as_deref(),
             cloud_identity_signer: self.cloud_identity_signer.as_deref(),
+            secrets: self.secrets.as_deref(),
             file_storage: self.file_storage(),
         }
     }
@@ -794,6 +795,7 @@ impl AppState {
             fork_run_approval: self.fork_run_approval.clone(),
             cloud_identities: self.cloud_identities.clone(),
             cloud_identity_signer: self.cloud_identity_signer.clone(),
+            secrets: self.secrets.clone(),
             diagnoses: self.diagnoses.clone(),
         }
     }

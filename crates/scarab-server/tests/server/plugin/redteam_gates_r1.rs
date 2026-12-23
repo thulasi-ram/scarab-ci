@@ -250,6 +250,7 @@ async fn world(
         .with_file(".scarab/ci.yaml", pipeline)
         .with_commit("refs/heads/main", SHA);
     let mut ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };
@@ -1061,6 +1062,7 @@ steps:
         .with_file(".scarab/ci.yaml", pipeline)
         .with_commit("refs/heads/main", SHA);
     let ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };
@@ -1128,6 +1130,7 @@ steps:
         .with_file(".scarab/ci.yaml", pipeline)
         .with_commit("refs/heads/main", SHA);
     let ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };

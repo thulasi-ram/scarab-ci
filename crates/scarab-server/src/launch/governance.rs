@@ -55,6 +55,10 @@ pub struct AdmissionPorts<'a> {
     /// The cloud identity signer. `None` (no signing keys on this server):
     /// a Run whose Steps ask for an identity is refused.
     pub cloud_identity_signer: Option<&'a scarab_cloud_identity::signing::CloudIdentitySigner>,
+    /// Where the names of the secrets that are set are read, for those an
+    /// installed library lists; never a value. `None`: not checked, and the
+    /// launch finds one that is not set.
+    pub secrets: Option<&'a dyn scarab_secrets::SecretProvider>,
     /// Where a dispatch's file inputs are read from and stored (ADR 0096
     /// §3). `None` (no object storage or no Data Depot): a dispatch that
     /// names an Upload is refused with 503 before any row.
@@ -168,6 +172,7 @@ impl<'a> AdmissionPorts<'a> {
             fork_run_approval: None,
             cloud_identities: None,
             cloud_identity_signer: None,
+            secrets: None,
             file_storage: None,
         }
     }

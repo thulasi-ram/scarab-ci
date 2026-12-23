@@ -524,6 +524,7 @@ async fn world() -> Option<World> {
         .with_file(".scarab/ci.yaml", PIPELINE)
         .with_commit("refs/heads/main", SHA);
     let ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };
