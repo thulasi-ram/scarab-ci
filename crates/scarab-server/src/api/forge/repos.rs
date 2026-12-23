@@ -15,7 +15,7 @@ use crate::api::forge::hooks::{try_register_webhook, HookOutcome};
 use crate::api::forge::repo_identity::identity_ports;
 use crate::auth::authenticate;
 use crate::base::error::{ApiError, StrictJson};
-use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::connections_config::{adapter_or_reason, connection_adapter};
 use crate::base::forge::logged_call;
 use crate::base::orgs::refuse_reserved_org;
 use crate::launch::repo_identity::pin_repo_identity;
@@ -555,12 +555,12 @@ pub(crate) async fn org_repos(
         .filter(|c| c.org.as_deref() == Some(org.as_str()) && only.is_none_or(|id| c.id == id))
     {
         let reported =
-            match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await {
+            match adapter_or_reason(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await {
                 Ok(forge) => forge.list_accessible_repos().await,
-                Err(_) => {
+                Err(reason) => {
                     unlisted.push(UnlistedConnectionDto {
                         connection_id: conn.id.clone(),
-                        reason: "no forge adapter is wired for this connection".into(),
+                        reason,
                     });
                     continue;
                 }
@@ -812,15 +812,17 @@ async fn index_schedules(
     repo: &scarab_forge::RepoRef,
 ) -> Option<String> {
     let store = st.schedules.as_deref()?;
-    let Ok(forge) = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
-    else {
-        let why = "no forge adapter is wired for this connection";
-        tracing::warn!(
-            org = %repo.owner,
-            project = %repo.name,
-            "cron: the schedules of an enabled repository could not be read: {why}"
-        );
-        return Some(why.into());
+    let forge = match adapter_or_reason(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
+    {
+        Ok(forge) => forge,
+        Err(why) => {
+            tracing::warn!(
+                org = %repo.owner,
+                project = %repo.name,
+                "cron: the schedules of an enabled repository could not be read: {why}"
+            );
+            return Some(why);
+        }
     };
     index_enabled_repo(identity_ports(st, connections), forge.as_ref(), store, repo)
         .await

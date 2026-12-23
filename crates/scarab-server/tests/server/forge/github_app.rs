@@ -446,3 +446,36 @@ async fn a_refused_credential_is_named_and_the_forges_body_is_not_shown() {
         assert!(!body.contains("internal-body-marker"), "{uri}: {body}");
     }
 }
+
+/// An org admin whose connection has no credential reads that, not that the
+/// server has no adapter. Kills: the adapter's own reason dropped.
+#[tokio::test]
+async fn a_connection_with_no_credential_says_so_on_the_org_page() {
+    let adapters = scarab_server::forge::router::RegistryForge::new(
+        Arc::new(scarab_testkit::InMemoryDb::new()),
+        Arc::new(scarab_testkit::FakeSecrets::new()),
+        None,
+        None,
+    );
+    let h = harness_with_adapters(
+        DEV_PUBLIC_URL,
+        &[],
+        Arc::new(FakeForge::new()),
+        false,
+        Some(Arc::new(adapters)),
+    )
+    .await;
+    let root = login(&h.app, "root-code").await;
+    let resp = h
+        .app
+        .clone()
+        .oneshot(authed("GET", "/v1/orgs/acme/repos", &root))
+        .await
+        .unwrap();
+    let page: serde_json::Value = serde_json::from_str(&body_bytes(resp).await).unwrap();
+    let reason = page["unlisted"][0]["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("credential of connection `gh` is unavailable"),
+        "{page}"
+    );
+}

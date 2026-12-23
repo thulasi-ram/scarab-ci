@@ -18,7 +18,7 @@ use scarab_forge::{
 };
 use scarab_secrets::SecretProvider;
 
-use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::connections_config::adapter_or_reason;
 use crate::launch::repo_identity::{
     pin_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
 };
@@ -153,9 +153,10 @@ pub(crate) async fn try_register_webhook(
     repo: &scarab_forge::RepoRef,
     replaces: Vec<String>,
 ) -> HookOutcome {
-    let Ok(forge) = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
-    else {
-        return HookOutcome::Failed("no forge adapter is wired for this connection".into());
+    let forge = match adapter_or_reason(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
+    {
+        Ok(forge) => forge,
+        Err(why) => return HookOutcome::Failed(why),
     };
     if conn.kind != scarab_forge::ForgeKind::Forgejo {
         if let Err(e) = forge

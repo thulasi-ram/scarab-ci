@@ -19,7 +19,7 @@ use crate::auth::{authenticate, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connections_config;
 use crate::base::forge::connections_config::{
-    connection_adapter, remove_connection_secrets, resolve_connection_credential,
+    adapter_or_reason, connection_adapter, remove_connection_secrets, resolve_connection_credential,
 };
 use crate::base::forge::installation_check::{
     self, minted_installation, InstallationCheck, InstallationReach,
@@ -664,15 +664,9 @@ pub(crate) async fn connection_preflight(
     // a connection-scoped fact, and a connection with nothing bound yet has no
     // repo to route through.
     let forge =
-        match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await {
+        match adapter_or_reason(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await {
             Ok(forge) => forge,
-            Err(_) => {
-                return Ok(Json(preflight_unknown(
-                    &conn,
-                    required,
-                    "no forge adapter is wired for this connection".into(),
-                )))
-            }
+            Err(why) => return Ok(Json(preflight_unknown(&conn, required, why))),
         };
 
     let granted = match forge.describe_capabilities().await {

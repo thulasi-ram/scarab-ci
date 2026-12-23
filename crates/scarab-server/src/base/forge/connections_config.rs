@@ -361,12 +361,29 @@ pub(crate) async fn connection_adapter(
     forge_adapters: Option<&dyn scarab_forge::ForgeAdapters>,
     conn: &scarab_forge::ForgeConnection,
 ) -> Result<Arc<dyn scarab_forge::ForgePort>, ApiError> {
+    if forge.is_none() && forge_adapters.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    adapter_or_reason(forge, forge_adapters, conn)
+        .await
+        .map_err(ApiError::BadRequest)
+}
+
+/// [`connection_adapter`] for an answer that carries on without the adapter
+/// and shows a person why there is none.
+pub(crate) async fn adapter_or_reason(
+    forge: Option<&Arc<dyn scarab_forge::ForgePort>>,
+    forge_adapters: Option<&dyn scarab_forge::ForgeAdapters>,
+    conn: &scarab_forge::ForgeConnection,
+) -> Result<Arc<dyn scarab_forge::ForgePort>, String> {
     match forge_adapters {
         Some(factory) => factory
             .adapter_for_connection(conn)
             .await
-            .map_err(|e| ApiError::BadRequest(super::logged_call(&e, "use the connection"))),
-        None => forge.cloned().ok_or(ApiError::NotFound),
+            .map_err(|e| super::logged_call(&e, "use the connection")),
+        None => forge
+            .cloned()
+            .ok_or_else(|| "no forge adapter is wired for this connection".to_string()),
     }
 }
 

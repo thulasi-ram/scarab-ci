@@ -12,7 +12,7 @@ use scarab_project::repair::{
 
 use super::{conflict, refusal, store_err, DiagnosisReviewDto, Repairing};
 use crate::base::error::ApiError;
-use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::connections_config::{adapter_or_reason, connection_adapter};
 use crate::base::forge::logged_words;
 use crate::state::AppState;
 
@@ -187,14 +187,11 @@ async fn live_check(st: &AppState, f: &RepositoryRecreated) -> LiveCheck {
         };
     };
     let forge =
-        match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await {
+        match adapter_or_reason(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await {
             Ok(forge) => forge,
-            Err(_) => {
+            Err(why) => {
                 return LiveCheck {
-                    answer: Err(Unread::Because(format!(
-                        "no forge adapter for connection `{}`",
-                        conn.id
-                    ))),
+                    answer: Err(Unread::Because(why)),
                     renamed_to: None,
                     rename_unread: None,
                 }
