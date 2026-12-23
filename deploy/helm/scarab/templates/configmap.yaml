@@ -160,6 +160,14 @@ data:
          fails the boot loudly, never a degraded start. */}}
   SCARAB_CONNECTIONS_FILE: {{ include "scarab.connectionsPath" . | quote }}
   {{- end }}
+  {{- /* Recorded with each change the chart makes to an org's settings, a
+         release of the last of them included. */}}
+  SCARAB_CHART_VERSION: {{ .Chart.Version | quote }}
+  {{- if .Values.scarab.orgSettings }}
+  {{- /* The Environments and Policies this chart owns (ADR-0101): a mounted
+         ConfigMap, only its path is env. */}}
+  SCARAB_ORG_SETTINGS_FILE: {{ include "scarab.orgSettingsPath" . | quote }}
+  {{- end }}
   {{- if .Values.scarab.placement }}
   {{- /* Operator placement config (ADR-0055): a mounted ConfigMap, only its
          path is env. A bad path/parse fails the boot loudly. */}}

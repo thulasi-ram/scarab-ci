@@ -73,6 +73,16 @@
 #      and refuses what only the server uses.
 #      A setting of the server alone does not change the Pod template, so it
 #      does not restart the Depot; the Depot's own secrets do.
+#  15. scarab.orgSettings (ADR-0101). Without it: no hook, no ConfigMap and no
+#      path. With it the server reads the file, a change of it alone changes
+#      the server's Pod template, and the check before an upgrade renders as
+#      `pre-upgrade` hooks only. The check reads the same bytes as the server,
+#      from objects that are hooks themselves and come first; it carries none
+#      of the labels a Service selects, no ServiceAccount and no token; it
+#      gets the database settings of the Secret and nothing else, from the
+#      chart's values or by optional references into secrets.existingSecret;
+#      a volume that does not exist yet does not hold it up, and a claim is
+#      left out. configCheck.enabled=false leaves it out.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
@@ -576,4 +586,75 @@ got=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x -f "$tmpv" \
 rm -f "$tmpv"
 [ "$got" = 100000000000 ] || fail "warmBudgetBytes of 100000000000 renders as '$got'"
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies and the Depot's environment render as expected"
+# 15. The org settings and the check before an upgrade.
+org=(
+  --set secrets.workspaceTokenSecret=x
+  --set secrets.masterKey=not-for-the-check
+  --set secrets.databaseUrl=postgres://db/scarab
+  --set scarab.githubAppId=7
+  --set scarab.extraEnv.PGSSLMODE=verify-full
+  --set scarab.extraEnv.FORGE_TOKEN=not-for-the-check
+  --set-json 'scarab.connections=[{"id":"f","kind":"forgejo","org":"acme","base_url":"https://g","credential":{"env":"FORGE_TOKEN"}}]'
+  --set-json 'scarab.orgSettings=[{"org":"acme","environments":[{"name":"on","approvers":[],"protection":{"allowed_refs":[],"wait_timer_s":2592000}}]}]'
+  --set-json 'extraVolumes=[{"name":"ca","secret":{"secretName":"db-ca"}},{"name":"claim","persistentVolumeClaim":{"claimName":"c"}}]'
+  --set-json 'extraVolumeMounts=[{"name":"ca","mountPath":"/db"},{"name":"claim","mountPath":"/claim"}]'
+)
+hooks() { yq -N 'select(.metadata.annotations["helm.sh/hook"]) | .kind + " " + .metadata.name + " " + .metadata.annotations["helm.sh/hook"] + " " + .metadata.annotations["helm.sh/hook-weight"]' <<<"$1" | sort; }
+job() { yq -N 'select(.kind == "Job")' <<<"$1"; }
+server_pod() { yq -N 'select(.kind == "Deployment") | .spec.template' <<<"$1"; }
+
+[ -z "$(hooks "$plain")" ] || fail "hooks render with scarab.orgSettings empty: $(hooks "$plain")"
+! grep -q 'SCARAB_ORG_SETTINGS_FILE\|org-settings' <<<"$plain" || fail "scarab.orgSettings renders with it empty"
+out=$(helm template t "$chart" "${org[@]}")
+got=$(hooks "$out")
+[ "$got" = "ConfigMap t-scarab-config-check pre-upgrade -5
+Job t-scarab-config-check pre-upgrade 0
+Secret t-scarab-config-check pre-upgrade -5" ] || fail "the check's hooks are
+$got"
+dir=/etc/scarab/org-settings
+got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_ORG_SETTINGS_FILE' <<<"$out")
+[ "$got" = "$dir/org-settings.yaml" ] || fail "SCARAB_ORG_SETTINGS_FILE is '$got'"
+got=$(yq -N ".spec.containers[0].volumeMounts[] | select(.mountPath == \"$dir\") | .name" <<<"$(server_pod "$out")")
+[ "$got" = org-settings ] || fail "the server mounts '$got' at $dir"
+file() { yq -N "select(.kind == \"ConfigMap\" and .metadata.name == \"$1\") | .data[\"$2\"]" <<<"$out"; }
+for f in org-settings connections; do
+  [ -n "$(file "t-scarab-$f" "$f.yaml")" ] || fail "the server's $f.yaml is empty"
+  [ "$(file "t-scarab-$f" "$f.yaml")" = "$(file t-scarab-config-check "$f.yaml")" ] \
+    || fail "the check and the server read another $f.yaml"
+done
+got=$(yq -o=json -I0 '.' <<<"$(file t-scarab-org-settings org-settings.yaml)")
+[ "$got" = '{"org_settings":[{"environments":[{"approvers":[],"name":"on","protection":{"allowed_refs":[],"wait_timer_s":2592000}}],"org":"acme"}]}' ] \
+  || fail "the org settings read back as $got"
+got=$(yq -N 'select(.kind == "Secret" and .metadata.name == "t-scarab-config-check") | .stringData | to_entries | .[] | .key + "=" + .value' <<<"$out" | sort | xargs)
+[ "$got" = "PGSSLMODE=verify-full SCARAB_DATABASE_URL=postgres://db/scarab SCARAB_GITHUB_APP_ID=7" ] \
+  || fail "the check's Secret holds $got"
+pod=$(yq -N '.spec.template' <<<"$(job "$out")")
+got=$(yq -N '[.metadata.labels["app.kubernetes.io/name"], .spec.serviceAccountName // "none", .spec.automountServiceAccountToken, .spec.restartPolicy, (.spec.containers[0].args | join(" "))] | join(" ")' <<<"$pod")
+[ "$got" = "scarab-config-check none false Never config check" ] || fail "the check's Pod is: $got"
+got=$(yq -N '[.spec.volumes[] | .name + ":" + ((.secret.optional // .configMap.optional // "required") | tostring)] | join(" ")' <<<"$pod")
+[ "$got" = "config-check:required ca:true" ] || fail "the check's volumes are: $got"
+got=$(yq -N '[.spec.containers[0].volumeMounts[].name] | join(" ")' <<<"$pod")
+[ "$got" = "config-check ca" ] || fail "the check mounts: $got"
+
+before=$(server_pod "$out")
+[ "$before" != "$(server_pod "$(helm template t "$chart" "${org[@]}" --set 'scarab.orgSettings[0].org=globex')")" ] \
+  || fail "a change of scarab.orgSettings does not change the server's Pod template"
+[ -z "$(hooks "$(helm template t "$chart" "${org[@]}" --set configCheck.enabled=false)")" ] || fail "configCheck.enabled=false renders hooks"
+if helm template t "$chart" "${org[@]}" --set-json 'scarab.orgSettings={"acme":{}}' >/dev/null 2>&1; then
+  fail "scarab.orgSettings as a map rendered; want a failure"
+fi
+
+# With a Secret of your own the check refers to its database keys, each
+# optional, and copies none of them.
+out=$(helm template t "$chart" "${org[@]}" --set secrets.masterKey= --set secrets.databaseUrl= --set secrets.workspaceTokenSecret= --set secrets.existingSecret=mine)
+got=$(yq -N '[.spec.template.spec.containers[0].env[] | select(.valueFrom) | .name + ":" + .valueFrom.secretKeyRef.name + ":" + (.valueFrom.secretKeyRef.optional | tostring)] | sort | join(" ")' <<<"$(job "$out")")
+want=$(tr ' ' '\n' <<<"$depot_keys" | grep -E '^(SCARAB_DATABASE_URL|PG.*)$' | sed 's/$/:mine:true/' | sort | xargs)
+[ "$got" = "$want" ] || fail "the check's references into existingSecret are
+$got
+want
+$want"
+if yq 'select(.metadata.annotations["helm.sh/hook"])' <<<"$out" | grep -q not-for-the-check; then
+  fail "a value of the server reached the check"
+fi
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings and the check before an upgrade render as expected"

@@ -249,6 +249,42 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- printf "%s-connections" (include "scarab.fullname" .) -}}
 {{- end -}}
 
+{{/* The file scarab.connections renders to, for the server and for the check
+     before an upgrade. */}}
+{{- define "scarab.connectionsFile" -}}
+connections:
+  {{- toYaml .Values.scarab.connections | nindent 2 }}
+{{- end -}}
+
+{{/* Directory the org settings the chart owns (ADR-0101) are projected into. */}}
+{{- define "scarab.orgSettingsDir" -}}
+/etc/scarab/org-settings
+{{- end -}}
+
+{{- define "scarab.orgSettingsPath" -}}
+{{- printf "%s/org-settings.yaml" (include "scarab.orgSettingsDir" .) -}}
+{{- end -}}
+
+{{- define "scarab.orgSettingsConfigMapName" -}}
+{{- printf "%s-org-settings" (include "scarab.fullname" .) -}}
+{{- end -}}
+
+{{/* The file scarab.orgSettings renders to, for the server and for the check
+     before an upgrade. The values are the server's own format, snake_case. */}}
+{{- define "scarab.orgSettingsFile" -}}
+{{- if not (kindIs "slice" .Values.scarab.orgSettings) -}}
+{{- fail "scarab.orgSettings is a list with one entry for each org: [{org: acme, environments: [...]}]" -}}
+{{- end -}}
+org_settings:
+  {{- toYaml .Values.scarab.orgSettings | nindent 2 }}
+{{- end -}}
+
+{{/* The name of the check before an upgrade (config-check.yaml) and of what
+     it reads, short enough for the Pod's own suffix. */}}
+{{- define "scarab.configCheckName" -}}
+{{- printf "%s-config-check" (include "scarab.fullname" . | trunc 48 | trimSuffix "-") -}}
+{{- end -}}
+
 {{/* Directory the operator placement config (ADR-0055) is projected into. */}}
 {{- define "scarab.placementDir" -}}
 /etc/scarab/placement
@@ -330,24 +366,30 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* The keys of a Secret that say which database to use and how, space-separated:
+     the URL, and every PG* variable sqlx 0.8 reads. */}}
+{{- define "scarab.databaseSecretKeys" -}}
+SCARAB_DATABASE_URL PGHOST PGHOSTADDR PGPORT PGUSER PGPASSWORD PGPASSFILE PGDATABASE PGSSLMODE PGSSLROOTCERT PGSSLCERT PGSSLKEY PGAPPNAME PGOPTIONS
+{{- end -}}
+
 {{/* The keys of the Secret (the chart's own or secrets.existingSecret) the
      Data Depot's Pod gets, and no other (git-bug 9615349), space-separated:
      its secrets, the object store settings an existingSecret may hold beside
      them, what the AWS and Postgres clients read by name, then
      workspace.extraSecretKeys. The chart cannot see which of them an
-     existingSecret has, so each is an optional secretKeyRef. The PG* ones are
-     every variable sqlx 0.8 reads: without PGSSLMODE a `verify-full` becomes
-     sqlx's default, `prefer`, which checks no certificate. AWS_REGION is not
-     one: the Depot takes its region from SCARAB_S3_REGION, and a name listed
-     here is in the Pod's spec even when the Secret lacks it, which keeps a
-     cloud's identity webhook from setting it (git-bug ef5a57e). For the same
-     reason the list never names AWS_ROLE_ARN or AWS_WEB_IDENTITY_TOKEN_FILE.
-     Of the extra keys,
+     existingSecret has, so each is an optional secretKeyRef. Without PGSSLMODE
+     a `verify-full` becomes sqlx's default, `prefer`, which checks no
+     certificate. AWS_REGION is not one: the Depot takes its region from
+     SCARAB_S3_REGION, and a name listed here is in the Pod's spec even when
+     the Secret lacks it, which keeps a cloud's identity webhook from setting
+     it (git-bug ef5a57e). For the same reason the list never names
+     AWS_ROLE_ARN or AWS_WEB_IDENTITY_TOKEN_FILE. Of the extra keys,
      the names the Pod sets itself are refused (one name twice in `env` fails
      the apply), and so are the server's: a SCARAB_* name the Depot does not
      read, and the credential of a forge connection. */}}
 {{- define "scarab.depotSecretKeys" -}}
-{{- $keys := list "SCARAB_DATABASE_URL" "SCARAB_WORKSPACE_TOKEN_SECRET" "SCARAB_S3_ACCESS_KEY" "SCARAB_S3_SECRET_KEY" "SCARAB_S3_BUCKET" "SCARAB_S3_ENDPOINT" "SCARAB_S3_REGION" "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" "PGHOST" "PGHOSTADDR" "PGPORT" "PGUSER" "PGPASSWORD" "PGPASSFILE" "PGDATABASE" "PGSSLMODE" "PGSSLROOTCERT" "PGSSLCERT" "PGSSLKEY" "PGAPPNAME" "PGOPTIONS" -}}
+{{- $keys := list "SCARAB_WORKSPACE_TOKEN_SECRET" "SCARAB_S3_ACCESS_KEY" "SCARAB_S3_SECRET_KEY" "SCARAB_S3_BUCKET" "SCARAB_S3_ENDPOINT" "SCARAB_S3_REGION" "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" -}}
+{{- $keys = concat (splitList " " (include "scarab.databaseSecretKeys" .)) $keys -}}
 {{- $extra := .Values.workspace.extraSecretKeys | default list -}}
 {{- if not (kindIs "slice" $extra) -}}
 {{- fail "workspace.extraSecretKeys is a list of key names, e.g. [AWS_ENDPOINT_URL_S3]" -}}

@@ -1,0 +1,14 @@
+{{- if .Values.scarab.orgSettings -}}
+{{- /* The Environments and Policies this chart owns (ADR-0101), rendered as
+       written in `scarab.orgSettings`: the server's own format, in which an
+       unknown key refuses the start. No secret belongs here. */ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "scarab.orgSettingsConfigMapName" . }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+data:
+  org-settings.yaml: |
+    {{- include "scarab.orgSettingsFile" . | nindent 4 }}
+{{- end }}
