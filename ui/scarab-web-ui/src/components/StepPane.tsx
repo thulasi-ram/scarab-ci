@@ -83,6 +83,7 @@ import {
 import { shortHash } from "../libraries";
 import { idSegments } from "../dag-layout";
 import { waitApprovers, type WaitResolution } from "../run-tabs";
+import { copyText } from "../clipboard";
 import { absTime, clockTime, duration, relTime } from "../fmt";
 import ClockTime from "./ClockTime";
 import { resultView } from "../result-value";
@@ -115,13 +116,10 @@ function ResultRow(props: { name: string; expr: string; type: string; value: unk
   const [open, setOpen] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const copy = async (json: string) => {
-    try {
-      await navigator.clipboard?.writeText(json);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* the clipboard refused; the JSON is on screen to select */
-    }
+    // Not copied: the JSON is on screen to select.
+    if (!(await copyText(json))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
   return (
     <div class="res-row">

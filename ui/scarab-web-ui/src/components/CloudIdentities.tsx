@@ -348,12 +348,12 @@ export function TrustMaterial() {
                     <dt>JWKS</dt>
                     <dd>
                       For clouds that take tokens (a GCP workload identity provider, Vault).{" "}
-                      <CopyButton text={jwksText(t().jwks)} label="Copy JWKS" />
+                      <CopyButton text={jwksText(t().jwks)} label="Copy JWKS" reveal />
                     </dd>
                     <dt>CA bundle</dt>
                     <dd>
                       For clouds that take certificates (an AWS Roles Anywhere trust anchor).{" "}
-                      <CopyButton text={t().ca_bundle_pem} label="Copy CA bundle" />
+                      <CopyButton text={t().ca_bundle_pem} label="Copy CA bundle" reveal />
                     </dd>
                   </dl>
                 </>

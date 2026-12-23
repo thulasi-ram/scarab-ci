@@ -1,32 +1,49 @@
 import { createSignal, onCleanup, Show } from "solid-js";
+import { copyText } from "../clipboard";
 import Icon from "./Icon";
 
-/** A button that copies `text`, and says so for two seconds. With no
- *  `label` it is the icon alone, named by `aria-label`. */
-export default function CopyButton(props: { text: string; label?: string; "aria-label"?: string }) {
-  const [copied, setCopied] = createSignal(false);
+/** A button that copies `text`, and says for two seconds whether it did.
+ *  With no `label` it is the icon alone, named by `aria-label`. The text is
+ *  on the page beside it, to select when the browser does not copy; with
+ *  `reveal` it is not, and a copy that fails shows it under the button. */
+export default function CopyButton(props: {
+  text: string;
+  label?: string;
+  "aria-label"?: string;
+  reveal?: boolean;
+}) {
+  const [copy, setCopy] = createSignal<"copied" | "failed" | null>(null);
+  const [revealed, setRevealed] = createSignal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(timer));
-  const copy = async () => {
-    try {
-      await navigator.clipboard?.writeText(props.text);
-      setCopied(true);
-      clearTimeout(timer);
-      timer = setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* the clipboard refused; the text is on screen to select */
-    }
+  const onCopy = async () => {
+    const copied = await copyText(props.text);
+    setCopy(copied ? "copied" : "failed");
+    setRevealed(!copied && !!props.reveal);
+    clearTimeout(timer);
+    timer = setTimeout(() => setCopy(null), 2000);
   };
+  const said = () => (copy() === "copied" ? "copied" : copy() === "failed" ? "could not copy" : null);
   return (
-    <button
-      class="btn btn-ghost btn-sm"
-      type="button"
-      aria-label={props["aria-label"]}
-      title={props.label ? undefined : props["aria-label"]}
-      onClick={() => void copy()}
-    >
-      <Icon icon={copied() ? "check" : "copy"} size={12} />
-      <Show when={props.label}>{copied() ? " copied" : ` ${props.label}`}</Show>
-    </button>
+    <>
+      <button
+        class="btn btn-ghost btn-sm"
+        type="button"
+        aria-label={props["aria-label"]}
+        title={props.label ? undefined : props["aria-label"]}
+        onClick={() => void onCopy()}
+      >
+        <Icon icon={copy() === "copied" ? "check" : "copy"} size={12} />
+        {/* The icon alone says "copied"; a failure needs words. */}
+        <Show when={props.label || copy() === "failed"}>{` ${said() ?? props.label}`}</Show>
+      </button>
+      <span class="sr-only" role="status">
+        {said()}
+      </span>
+      <Show when={revealed()}>
+        <p>The browser did not copy it. Select it here:</p>
+        <pre class="copy-text">{props.text}</pre>
+      </Show>
+    </>
   );
 }

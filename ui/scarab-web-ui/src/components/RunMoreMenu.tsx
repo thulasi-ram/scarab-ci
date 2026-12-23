@@ -6,6 +6,7 @@
 // between enabled items, Escape closes and returns focus to the button.
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { RetentionInfo } from "../api/client";
+import { copyText } from "../clipboard";
 import { pinLabel, pinTitle } from "../snapshot-retention";
 import Icon from "./Icon";
 
@@ -39,12 +40,7 @@ export default function RunMoreMenu(props: {
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(copyTimer));
   async function copyRunId() {
-    // Browsers offer the clipboard only on https and localhost.
-    const copied = await (navigator.clipboard?.writeText(props.runId) ?? Promise.reject()).then(
-      () => true,
-      () => false,
-    );
-    setCopy(copied ? "copied" : "failed");
+    setCopy((await copyText(props.runId)) ? "copied" : "failed");
     clearTimeout(copyTimer);
     copyTimer = setTimeout(() => setCopy(null), 2000);
   }

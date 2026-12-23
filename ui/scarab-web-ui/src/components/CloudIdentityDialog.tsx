@@ -80,7 +80,7 @@ export default function CloudIdentityDialog(props: {
 
   // Read at the identity's scope, or for a new one at the page's level: a
   // repository's admin may read them for its Project.
-  const [installs] = createResource(
+  const [installs, { refetch: readInstalls }] = createResource(
     () => (form() === "certificate" ? props.org : null),
     (org) =>
       listCloudIdentityPlugins(
@@ -322,11 +322,20 @@ export default function CloudIdentityDialog(props: {
         }
       >
         <ModalSection n={3} title="Settings">
-          <Show when={!installs.loading} fallback={<p class="f-help">loading plugins…</p>}>
+          {/* The error stays while they are read again. */}
+          <Show when={!installs.loading || installs.error} fallback={<p class="f-help">loading plugins…</p>}>
             <Show when={installs.error}>
-              <p class="error">
+              <p class="error" role="alert">
                 Could not load the plugins ({String(installs.error?.message ?? installs.error)}), so their
-                settings are unknown. {editing() ? "Save" : "Create"} stays off until they load.
+                settings are unknown. {editing() ? "Save" : "Create"} stays off until they load.{" "}
+                <BusyButton
+                  class="btn btn-ghost btn-sm"
+                  busy={installs.loading}
+                  busyLabel="Retrying…"
+                  onClick={() => void readInstalls()}
+                >
+                  Retry
+                </BusyButton>
               </p>
             </Show>
             <Show

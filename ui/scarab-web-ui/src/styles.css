@@ -4522,6 +4522,12 @@ a.lgtog { text-decoration: none; }
   user-select: all;
 }
 
+/* A text its Copy button could not copy: one click selects all of it. */
+.copy-text {
+  margin: 0; max-height: 240px; overflow: auto; user-select: all;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
 /* ════════════════════════════════════════════════════════════════════════
    Identity links — sign-in choices, Account, Members, user search
    ════════════════════════════════════════════════════════════════════════ */
