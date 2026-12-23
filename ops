@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798023021,"nonce":"pxClZri4dYKFUN8W8EUl1/21Un4=","message":"Released in v0.27.0 (PR 355, 155632e1a, 157638257, 9fa0d352e, d8fda0864; ADR 0100).","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798023021,"nonce":"HX0XlyOfd8GmE5urcbZjAnSL8QE=","status":2}]}
