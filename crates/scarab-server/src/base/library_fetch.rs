@@ -276,6 +276,34 @@ pub fn anonymous_commit_url(
     Err(unknown_host(src))
 }
 
+/// The forge API URL that describes `src`'s repository, read anonymously, or
+/// why there is none. [`scarab_forge::repository_identity_from`] reads the
+/// answer.
+pub fn anonymous_repository_url(
+    src: &LibrarySource,
+    known: &KnownForges,
+) -> Result<String, String> {
+    if src.host == "github.com" {
+        return Ok(format!(
+            "https://api.github.com/repos/{}/{}",
+            src.owner, src.repo
+        ));
+    }
+    known
+        .forgejo_bases
+        .iter()
+        .find(|base| https_host(base).as_deref() == Some(src.host.as_str()))
+        .map(|base| {
+            format!(
+                "{}/api/v1/repos/{}/{}",
+                base.trim_end_matches('/'),
+                src.owner,
+                src.repo
+            )
+        })
+        .ok_or_else(|| unknown_host(src))
+}
+
 /// The commit a commits-list answer names first, or why there is none.
 pub fn commit_from_list(body: &[u8], git_ref: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_slice(body)
@@ -633,6 +661,11 @@ mod tests {
         );
         let other = LibrarySource::parse_unpinned("metadata.google.internal/a/b//x.yaml").unwrap();
         assert!(anonymous_commit_url(&other, "main", &known).is_err());
+        assert_eq!(
+            anonymous_repository_url(&fj, &known).unwrap(),
+            "https://git.example.com/api/v1/repos/acme/libs"
+        );
+        assert!(anonymous_repository_url(&other, &known).is_err());
         assert!(
             LibrarySource::parse_unpinned(&format!("git.example.com/a/b//x.yaml@{C40}")).is_err()
         );

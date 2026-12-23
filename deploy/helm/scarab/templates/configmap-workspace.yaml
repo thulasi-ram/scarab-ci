@@ -1,0 +1,43 @@
+{{- if include "scarab.workspaceEnabled" . -}}
+{{- /* The Data Depot's own plain settings (git-bug 9615349). Its Pod does not
+       read the server's ConfigMap or Secret: it gets this and the keys of
+       scarab.depotSecretKeys. The settings are DEPOT_SETTINGS in
+       crates/scarab-server/src/base/config/depot_settings.rs. */ -}}
+{{- $d := dict -}}
+{{- with .Values.scarab.s3.bucket }}
+{{- $_ := set $d "SCARAB_S3_BUCKET" . }}
+{{- $_ := set $d "SCARAB_S3_REGION" $.Values.scarab.s3.region }}
+{{- end }}
+{{- with .Values.scarab.s3.endpoint }}{{- $_ := set $d "SCARAB_S3_ENDPOINT" . }}{{- end }}
+{{- with .Values.scarab.casConcurrency }}{{- $_ := set $d "SCARAB_CAS_CONCURRENCY" . }}{{- end }}
+{{- /* scarab.extraEnv reaches the server whole and the Depot in part: what
+       the Depot or a library in it reads. */}}
+{{- range $k, $v := .Values.scarab.extraEnv }}
+{{- if regexMatch (include "scarab.depotExtraEnv" $) $k }}{{- $_ := set $d $k $v }}{{- end }}
+{{- end }}
+{{- /* Warm space bound (git-bug cba7165). Unset renders nothing and the
+       service defaults to 90% of the PVC's statvfs capacity. int64: Helm
+       reads a large YAML number as a float, which would render as 1e+11. */}}
+{{- with .Values.workspace.warmBudgetBytes }}{{- $_ := set $d "SCARAB_WORKSPACE_WARM_BUDGET_BYTES" (kindIs "float64" . | ternary (int64 .) .) }}{{- end }}
+{{- /* Inode floor (git-bug 6daae1d). `if`, not `with`: 0 turns the floor off
+       and must still render. Unset, "" or null renders nothing and the
+       service keeps 10% of the volume's inodes free. */}}
+{{- $inodeFloor := .Values.workspace.warmMinFreeInodesPercent }}
+{{- if and (not (kindIs "invalid" $inodeFloor)) (ne (toString $inodeFloor) "") }}
+{{- $_ := set $d "SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT" $inodeFloor }}
+{{- end }}
+{{- /* Blob-read authorization mode (ticket 52ef3aa). Unset renders nothing
+       and the service defaults to `enforce`. */}}
+{{- with .Values.workspace.blobAuthz }}{{- $_ := set $d "SCARAB_DEPOT_BLOB_AUTHZ" . }}{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "scarab.fullname" . }}-workspace
+  labels:
+    {{- include "scarab.workspaceLabels" . | nindent 4 }}
+data:
+  {{- range $k, $v := $d }}
+  {{ $k }}: {{ $v | quote }}
+  {{- else }} {}
+  {{- end }}
+{{- end }}

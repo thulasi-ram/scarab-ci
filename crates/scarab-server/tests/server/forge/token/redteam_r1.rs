@@ -89,6 +89,7 @@ fn minting(files: &[(&str, &str)]) -> FakeForge {
 
 async fn install_in(libs: &InMemoryLibraries, org: &str, name: &str, content: &str, source: &str) {
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: org.into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -135,6 +136,7 @@ async fn trust(libs: &InMemoryLibraries, source: &str) {
 /// `org` trusts `source` (its commit, if any, stripped).
 async fn trust_in(libs: &InMemoryLibraries, org: &str, source: &str) {
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: org.into(),
         source: scarab_policy::library::trust_key(source).into(),
         grant: scarab_policy::library::TrustGrant::ForgeCredentials,

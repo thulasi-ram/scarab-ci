@@ -498,9 +498,14 @@ async fn pipeline_input(
     // What each library Step gets of its library's permissions, as Run
     // creation decides it. Its refusal is answered as a deny, like the
     // library and credential refusals below, for the Run as it was asked for.
+    // The secrets are not looked up: this needs only Read on the Project, and
+    // the answer would say which names are set in an Environment.
     let decided = match crate::launch::library_permissions::decide(
         st.forge.as_deref(),
-        st.admission_ports(),
+        crate::launch::governance::AdmissionPorts {
+            secrets: None,
+            ..st.admission_ports()
+        },
         &event,
         &repo,
         std::borrow::Cow::Borrowed(&ir),

@@ -389,6 +389,7 @@ fn lib_harness() -> LibHarness {
 /// Installs `content` in `org` as `lib:acme/<name>`; the installation's id.
 async fn seed(libs: &InMemoryLibraries, org: &str, name: &str, content: &str) -> String {
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: org.into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -480,6 +481,7 @@ async fn rbac_an_admin_of_one_org_cannot_read_or_change_anothers_libraries() {
         .await
         .unwrap();
     let globex_trust = scarab_policy::library::TrustedSource {
+        repository_id: None,
         org: "globex".into(),
         source: "github.com/globex/libs//deploy.yaml".into(),
         grant: scarab_policy::library::TrustGrant::ForgeCredentials,
@@ -552,6 +554,11 @@ async fn stepup_loosening_library_routes_need_a_step_up_and_tightening_ones_do_n
     lh.http.serve(
         &format!("https://raw.githubusercontent.com/acme/libs/{C1}/deploy.yaml"),
         DEPLOY,
+    );
+    lh.http.serve(
+        "https://api.github.com/repos/acme/libs",
+        &json!({ "id": 100, "full_name": "acme/libs", "created_at": "1970-01-01T00:00:00Z" })
+            .to_string(),
     );
     h.grant("bob", Scope::Org("acme".into()), Role::Owner).await;
     let s = h.browser_session(scoped("bob")).await;
@@ -1064,6 +1071,7 @@ async fn race_a_second_first_install_does_not_overwrite_the_first() {
     const B: &str = "kind: library\nsteps:\n  - { id: b, image: alpine@sha256:bbbb }\n";
     for c in [A, B] {
         pg.put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(c),
             content: c.into(),

@@ -163,7 +163,8 @@ export default function CloudIdentities(props: {
             <p class="subtle">
               <small>
                 A Step gets an identity only when it lists its name under <code>identities:</code>,
-                from the most specific scope that defines it. The cloud's trust rule pins the id.
+                from the most specific scope that defines it. One given to a library is refused to every
+                other Step. The cloud's trust rule pins the id.
               </small>
             </p>
           </Show>
@@ -220,7 +221,8 @@ export default function CloudIdentities(props: {
   );
 }
 
-/** One row per identity: name, form, what it serves, scope, id, last change.
+/** One row per identity: name, form, what it serves, scope, who may have it,
+ *  id, last change.
  *  A row in an Environment offers edit and delete to an org admin only. */
 function IdentityTable(props: {
   label: string;
@@ -239,6 +241,7 @@ function IdentityTable(props: {
             <th>Name</th>
             <th>Audience or plugin</th>
             <th>Scope</th>
+            <th>Given to</th>
             <th>Id</th>
             <th>Updated</th>
             <th />
@@ -275,6 +278,18 @@ function IdentityTable(props: {
                       <div class="subtle">
                         <small>{why()}</small>
                       </div>
+                    )}
+                  </Show>
+                </td>
+                <td>
+                  <Show when={i.only_library} fallback="any step that asks">
+                    {(l) => (
+                      <span
+                        class="mono ci-library"
+                        title={`Only steps of the library ${l().source}, repository id ${l().repository_id}`}
+                      >
+                        {l().source}
+                      </span>
                     )}
                   </Show>
                 </td>

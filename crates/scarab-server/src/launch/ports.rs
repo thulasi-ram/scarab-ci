@@ -14,6 +14,7 @@ use scarab_plugin::PluginStore;
 use scarab_policy::library::LibraryStore;
 use scarab_policy::store::PolicyStore;
 use scarab_project::EnvironmentGovernanceStore;
+use scarab_secrets::SecretProvider;
 
 use crate::base::oauth::OAuthAuthenticator;
 use crate::launch::governance::{ActorLinks, AdmissionPorts};
@@ -42,6 +43,7 @@ pub struct LaunchPorts {
     pub(crate) fork_run_approval: Option<Arc<dyn ForkRunApprovalStore>>,
     pub(crate) cloud_identities: Option<Arc<dyn CloudIdentityStore>>,
     pub(crate) cloud_identity_signer: Option<Arc<CloudIdentitySigner>>,
+    pub(crate) secrets: Option<Arc<dyn SecretProvider>>,
     /// Where a repository created again on the forge is recorded as a
     /// Diagnosis when a cron check finds it; `None` records none.
     pub(crate) diagnoses: Option<Arc<dyn scarab_project::repair::DiagnosisStore>>,
@@ -66,6 +68,7 @@ impl LaunchPorts {
             fork_run_approval: self.fork_run_approval.as_deref(),
             cloud_identities: self.cloud_identities.as_deref(),
             cloud_identity_signer: self.cloud_identity_signer.as_deref(),
+            secrets: self.secrets.as_deref(),
             // A cron or follow-up Run takes no file (a Pipeline with a file
             // input starts on `manual` or `api` only).
             file_storage: None,

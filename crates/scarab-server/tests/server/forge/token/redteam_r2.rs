@@ -82,6 +82,7 @@ async fn install_in(
     trusted: bool,
 ) {
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: org.into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -111,6 +112,7 @@ async fn install_in(
     .unwrap();
     if trusted {
         libs.trust_source(&TrustedSource {
+            repository_id: None,
             org: org.into(),
             source: scarab_policy::library::trust_key(source).into(),
             grant: scarab_policy::library::TrustGrant::ForgeCredentials,

@@ -437,12 +437,36 @@ mod tests {
         ));
     }
 
+    /// What Forgejo sent for a pull request that a read collaborator opened
+    /// with a push to `refs/for/main` (git-bug 14a694f): the head repository is
+    /// the base one, so only `head.ref` says that it is fork code. The API
+    /// answers the same.
+    #[test]
+    fn a_recorded_agit_pull_request_is_fork_code() {
+        let sent: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/agit_pull_request_webhook.json"
+        ))
+        .unwrap();
+        let read: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/agit_pull.json")).unwrap();
+        let base = &sent["repository"]["full_name"];
+        for pr in [&sent["pull_request"], &read] {
+            assert_eq!(&pr["head"]["repo"]["full_name"], base);
+            assert_eq!(
+                pr["head"]["ref"],
+                format!("refs/pull/{}/head", sent["number"])
+            );
+        }
+        assert!(normalize(&delivery("pull_request", sent))
+            .unwrap()
+            .is_fork_code());
+    }
+
     /// A pull request whose head is in this repository is its own code only
     /// when `head.ref` names a branch. An AGit-flow pull request (pushed to
     /// `refs/for/<branch>` with read access) has its head here on no branch.
-    /// The `head.ref` values below are the shapes the code refuses; what a
-    /// live Forgejo sends for an AGit pull request is not recorded in this
-    /// repository (git-bug 14a694f).
+    /// The `head.ref` values below are the shapes the code refuses;
+    /// [`a_recorded_agit_pull_request_is_fork_code`] reads what a Forgejo sends.
     #[test]
     fn a_same_repository_pull_request_is_fork_code_unless_its_head_is_a_branch() {
         let pr = |head: Value| {

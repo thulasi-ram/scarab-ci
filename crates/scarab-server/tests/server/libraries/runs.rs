@@ -73,6 +73,7 @@ fn source() -> String {
 async fn installed(org: &str, content: &str) -> InMemoryLibraries {
     let libs = InMemoryLibraries::new();
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: org.into(),
         content_hash: content_hash(content),
         content: content.into(),

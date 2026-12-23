@@ -191,8 +191,8 @@ steps:
 ```
 
 `build_sandbox` and `forge_credentials` are written like `registry_credential`. A `reason` is
-required, up to 200 characters. A cloud identity, the registry credential and the forge credentials
-may be `optional: true`; a secret and the build sandbox may not.
+required, up to 200 characters. Every entry but the build sandbox may be `optional: true`. An optional
+secret needs `requires: { scarab: ">=0.27.0" }`: an earlier server refuses the library.
 
 The review page and the library's own page show the list, with the steps that use each entry. A
 library with no `permissions:` works as before: the pages show what its steps use, and its grants
@@ -206,12 +206,15 @@ refuses a Pipeline that invokes one, and a step of it that an older server launc
 Before you roll the servers back, put each of these libraries back to a version with no list. Take an
 identity choice back only when every server runs 0.26.0, or cancel the Runs that hold it: an older
 server goes on renewing the identity of a step that runs.
+
+From 0.27.0 a grant also belongs to one repository, by [its id](#the-repositorys-id). A 0.26 server does
+not check that id. While you upgrade the servers, install and trust nothing until every one runs 0.27.0.
 :::
 
 ### What an install gives
 
-- **Secrets** are allowed by the install. They are looked up when the step starts, as for any step
-  with `secrets:`.
+- **Secrets** are allowed by the install. Scarab checks that each one is set when it creates a Run
+  ([below](#when-something-is-missing)), and reads its value when the step starts.
 - **The build sandbox, the registry credential and the forge credentials** are given to the
   library's source, as the trust below is. Installing gives the required ones. An optional one has a
   box you can leave off.
@@ -220,7 +223,8 @@ server goes on renewing the identity of a step that runs.
 
 Grants and choices are kept for the source, without its commit. Every library installed from the
 same file gets them, and a library that is removed and installed again still has them. An upgrade to
-a file in another repository starts with none.
+a file in another repository starts with none, and so does a new repository that took over the name
+([The repository's id](#the-repositorys-id)).
 
 On the library's page an admin can later **Allow** or **Stop** a grant, and **Choose**, **Change** or
 **Clear** an identity. Allowing and choosing ask for a passkey; stopping and clearing do not.
@@ -283,9 +287,9 @@ Environment, Project and org. So `web` and `api` can each define their own `ecr-
 that pushes to one repository, and neither Pipeline mentions it.
 
 A choice does not keep the identity to the library. Any Pipeline in a Project `ecr-push` is defined
-for can list it on a step of its own. Define it for the Projects or the Environment that need it, not
-for the org, and add a Policy such as
-[the one for `ecr-push`](/scarab-ci/usage/pushing-to-ecr/#a-cloud-identity-instead-of-the-profile).
+for can list it on a step of its own. To prevent that,
+[limit the identity to the library](/scarab-ci/usage/cloud-identities/#limit-an-identity-to-one-library).
+When the chosen identity is limited to another library, the entry counts as missing.
 
 A Run keeps the identity it was created with. When the choice is changed or cleared after that, a
 step that requires it is refused at launch, and one that does not runs without it. A Retry or Rerun
@@ -300,10 +304,28 @@ Scarab decides this when it creates the Run, for the steps that will run:
 | no cloud identity chosen, or the chosen one is not defined for this Project | the Run is refused | the step runs without it, and the Run page says so |
 | the registry credential or the forge credentials not given to the source | the Run is refused | the step runs without it, and the Run page says so |
 | the build sandbox not given to the source | the Run is refused | cannot be optional |
+| a secret that is not set for the Run's Environment, the Project or the org | the Run is refused | the step runs without it, and the Run page says so |
+| any secret, when the Pipeline names no `environment:` | the Run is refused | the step runs without it, and the Run page says so |
 
-The refusal names the step, the library and the entry, and says that an org admin can fix it on the
-library's page. A fork pull request's Run is still created. As for any step, it gets no secret and no
-identity.
+The refusal names the step, the library and the entry with its reason, and for a secret the
+Environment. A fork pull request's Run is still created. As for any step, it gets no secret and no
+identity, and the Run page does not say which of the secrets are set.
+
+When an optional secret is not set at the time the Run is created, the step stays without it for that
+Run, Retries and Reruns included, also when someone sets the secret later: start a new Run. If that
+secret was the only reason for the step to wait for an approval, it does not wait.
+
+A required secret is checked for every step that will run when the Run is created. A step with a
+`skip_when` counts: it may be skipped later, and the Run is still refused.
+
+When a secret is deleted after the Run was created, a step that lists it as optional starts without it,
+and one that requires it fails when it starts. The step still asks for the secret: set it again, and a
+Retry or a Rerun gets it.
+
+Scarab does not look for the secrets of a library file in the repository (`invoke: file:`) when it
+creates the Run, and the policy test looks for none. Whoever writes that file or runs that test could
+otherwise find out which secrets an Environment has. For a `file:` library the step's start decides,
+after any approval.
 
 ### For library authors
 
@@ -328,6 +350,53 @@ identity.
   installed.
 - An org chooses identities only for installed libraries. In a library file of the repository
   (`invoke: file:`), an optional identity is left out and a required one refuses the Run.
+
+## The repository's id
+
+A name can change hands. When `acme/scarab-libs` is renamed or deleted, someone else can create a
+repository of that name. GitHub and Forgejo give each repository an id that a rename or a transfer does
+not change, and a new repository gets another one. From 0.27.0, Scarab asks for the id at each fetch and
+keeps it with the version, and with every grant and identity choice given to it. A version gets only
+what was given to the repository with its id.
+
+The review page shows the repository's id, its owner and when it was created. When the source now names
+another repository than the installed version's, the page says so, and the new version is treated as a
+library you never had: it has no grant and no cloud identity, and the upgrade must accept every entry of
+the list. Giving it a grant takes that grant from the earlier repository.
+
+**Libraries installed before 0.27.0** keep their grants, and nobody has to approve them again. They have
+no id until the next fetch of any file of that repository, which saves the id on what the org has from
+it. One case asks again: when the repository was created after the grant was given, or the forge does not
+say when it was created, Scarab cannot take it for the one the grant was for. The grant stays with the
+installed version, and the new version starts with none.
+
+In that case the installed version keeps having no id, also when you fetch the same content again: a
+fetch does not take grants from a library that is installed. To give it the id, install a version with
+other content, or remove the library, fetch it again and install it. Between the removal and the new
+install, Pipelines that invoke the library do not compile, so no Run of them starts. You accept
+everything it asks for, as for a first install.
+
+**When the forge gives no id** (a rate limit, an outage), the fetch is refused if the org has anything
+from that repository: an installed library, a grant, a cloud identity choice or an id. Without
+credentials github.com answers 60 such requests an hour for each address, so try again when the limit
+resets. For the org's own repositories you can pick a connection of the org, which has its own limit. A
+repository that was renamed gives no id under its old name: use the new one, which is another source
+with its own grants. If the org has nothing from the repository, the version is stored without an id,
+and the page says so.
+
+### What the id does not detect
+
+- **A name taken over before your first fetch on 0.27.0.** If the repository that has the name now is
+  older than your grant, Scarab cannot tell it from the one you trusted, and saves its id. Check the
+  owner and the date on the review page the first time.
+- **The same repository under other people**: an account that was sold or taken over, or a repository
+  transferred to someone else. The id stays the same.
+- **A push by anyone who may write to the repository.**
+- **A forge that gives a wrong id**, or a Forgejo set up again under the same host name. Its ids start
+  from 1 again, so another repository can get an id that you trusted.
+
+In each of these cases the diff on the review page is the check: nothing new runs until an admin
+installs it. A Policy at `run.create` that names a library's source still matches by name only.
 
 ## Remove
 
@@ -556,7 +625,9 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
 `grant` is `forge_credentials` when you leave it out. A source given with `https://` is stored
 without it. The host, owner and repository match ignoring ASCII case, as the forges name a
 repository, so a trust in `github.com/Acme/Libs//x.yaml` covers a library fetched from
-`github.com/acme/libs//x.yaml`; the file path keeps its case.
+`github.com/acme/libs//x.yaml`; the file path keeps its case. The trust is for the repository with
+[the id](#the-repositorys-id) of the installed version. When versions from two repositories of that name
+are installed, name the one you mean with `repository_id`.
 
 Trust is for the source without a commit, so it holds when you upgrade the library from the same
 source, and each upgrade still shows you its diff and asks you to confirm the grants it carries

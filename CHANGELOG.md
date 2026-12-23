@@ -18,6 +18,85 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-23
+
+### Breaking changes
+
+- **Upgrade every server before you install or trust a library, or limit a cloud identity.** A 0.26
+  server does not check a library's repository id and ignores an identity's limit.
+- **To roll back to 0.26**, first take the limit off every cloud identity that has one, or delete it: the
+  0159 script stops while one is left, because an older server would give it to any step. Then scale the
+  servers to zero, back up the database and run these scripts in `rollback/`, in this order: 0161, 0160,
+  0159, 0158 (`<n>_revert.sql`). The 0158 script deletes the grants and identity choices that belong to
+  another repository than the installed version of the same source; an org admin gives those again. The
+  others stay. Put back a library that requires Scarab 0.27.0 before you roll back.
+- **A Run is refused when a secret that an installed library requires is not set.** Before, the Run
+  started and the step failed at its launch. This is for libraries with a `permissions:` list. It
+  counts a step that a `skip_when` might skip later. Libraries without a list, `file:` libraries
+  and a Pipeline's own steps do not change.
+- **A fetch of a library can be refused because the forge gave no repository id**, when the org has an
+  installed library, a grant or a cloud identity choice from that repository. Each fetch asks the forge
+  one more question. Without credentials github.com answers 60 an hour for each address: try again when
+  the limit resets, or, for one of the org's own repositories, pick a connection of the org. For a
+  repository that was renamed, use its new name.
+- **`PUT /v1/orgs/{org}/cloud-identities/{id}` needs `only_library` when the identity has a limit**: the
+  library, or `null` to remove the limit. For an identity with none, nothing changes.
+- **The Data Depot no longer gets every key of `secrets.existingSecret`, nor every `scarab.extraEnv`
+  entry.** If its AWS client needs a key that is not in the chart's list, name it in
+  `workspace.extraSecretKeys` before you upgrade, or the Depot can fail to start. A Depot setting kept in
+  that Secret (`SCARAB_CAS_CONCURRENCY`, `SCARAB_DEPOT_BLOB_AUTHZ`, `RUST_LOG`) falls back to the chart's
+  value or the default; for blob reads that is `enforce`, the strictest. The list, and which
+  `scarab.extraEnv` entries still reach the Depot, are in
+  [Upgrading from 0.26](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md#upgrading-from-026-what-the-data-depots-pod-gets)
+  in the chart's README.
+
+### Security
+
+- **The Data Depot's Pod holds only its own secrets.** It got the server's whole Secret: the master keys,
+  the webhook, results and gate secrets, login client secrets and the GitHub App key. It now gets the
+  database URL, the workspace token secret and the object store keys, and it ignores any other `SCARAB_*`
+  setting. A half-set login provider no longer stops it, and a change to a server setting no longer
+  restarts it. Its database URL is still the server's, with rights on every table (git-bug 9615349).
+- **What an org gives a library belongs to the repository, by the forge's id.** Grants and cloud identity
+  choices were kept by the repository's name. A new repository that took over a name that was given up
+  had them too, once an admin installed its version. It now starts with none, and the upgrade must accept
+  every entry of its permissions list. Grants given before keep working: the next fetch saves the id on
+  them, and nobody approves again unless the repository was created after the grant was given, or the
+  forge does not say when. The id
+  cannot tell that a name was taken over before that first fetch by a repository older than the grant,
+  nor that a repository changed owners
+  ([what the id does not detect](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#what-the-id-does-not-detect);
+  git-bug 221ee73).
+
+### Features
+
+- **A cloud identity can be limited to one library.** Only steps that the installed library wrote get it.
+  Scarab checks this when it creates the Run, when the step starts and at each renewal. A library step
+  that runs the repository's scripts or builds its Dockerfile still runs the author's code with the
+  identity. See
+  [Limit an identity to one library](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#limit-an-identity-to-one-library)
+  (git-bug 488444c).
+- **A library can list a secret as optional** (`optional: true`, with `requires: { scarab: ">=0.27.0" }`).
+  When it is not set, the step runs without it and the Run page says so. See
+  [When something is missing](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#when-something-is-missing)
+  (git-bug b321f04).
+- **`scarab config export <org>` prints an org's settings as YAML**, to keep in git and compare:
+  Environments, policies, groups, libraries, cloud identities, plugins and the names of secrets. It reads
+  what the caller may read, and lists what it could not. There is no import. See
+  [Exporting an org's settings](https://thulasi-ram.github.io/scarab-ci/usage/config-export/)
+  (git-bug 6eab080).
+
+### Bug Fixes
+
+- **Looking for expired Depot packs no longer reads every drain record.** Every five minutes the server
+  read the JSON of each record, even with nothing to expire: 1.4 to 4 s with 60,000 records, and under
+  1 ms now. The Depot's sweep of error records, every two minutes, did the same and went from 1.7 s to
+  0.04 s. Two small indexes are built at the first start while drains go on (git-bug 06f4c08).
+- **Servers that start together no longer fail with `deadlock detected`** when an upgrade builds an index.
+  The ones that waited for the migrations blocked the build. A 0.26 server that starts during the build
+  still does
+  ([Upgrading from 0.26](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md#upgrading-from-026-what-the-data-depots-pod-gets)).
+
 ## [0.26.1] - 2026-12-23
 
 ### Bug Fixes
@@ -5641,7 +5720,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...v0.25.0

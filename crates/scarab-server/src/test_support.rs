@@ -14,7 +14,7 @@ use crate::base::library_fetch::{AnonymousFetcher, FetchError, LibrarySource};
 /// records every URL asked. An unknown URL fails as a refused connection.
 #[derive(Default)]
 pub struct StaticFetcher {
-    files: Mutex<BTreeMap<String, Vec<u8>>>,
+    files: Mutex<BTreeMap<String, Result<Vec<u8>, String>>>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -28,7 +28,15 @@ impl StaticFetcher {
         self.files
             .lock()
             .unwrap()
-            .insert(url.to_string(), body.as_bytes().to_vec());
+            .insert(url.to_string(), Ok(body.as_bytes().to_vec()));
+    }
+
+    /// Fails `url` with `status` ("403 Forbidden"), as the https fetcher does.
+    pub fn fail_url(&self, url: &str, status: &str) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(url.to_string(), Err(format!("{url} answered {status}")));
     }
 
     /// Serves `body` at the URL a github.com `source`
@@ -62,7 +70,8 @@ impl AnonymousFetcher for StaticFetcher {
             .unwrap()
             .get(url)
             .cloned()
-            .ok_or_else(|| FetchError::Failed(format!("fetching {url}: connection refused")))
+            .unwrap_or_else(|| Err(format!("fetching {url}: connection refused")))
+            .map_err(FetchError::Failed)
     }
 }
 

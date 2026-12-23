@@ -633,6 +633,7 @@ impl Stack {
         };
         self.libraries
             .put_version(&LibraryVersion {
+                repository_id: None,
                 org: "acme".into(),
                 content_hash: content_hash(BUILD),
                 content: BUILD.into(),
@@ -664,6 +665,7 @@ impl Stack {
         for &grant in grants {
             self.libraries
                 .trust_source(&scarab_policy::library::TrustedSource {
+                    repository_id: None,
                     org: "acme".into(),
                     source: trust_key(BUILD_SOURCE).into(),
                     grant,
@@ -854,6 +856,7 @@ async fn an_untrusted_librarys_registry_step_runs_without_a_credential_and_a_ski
         .unwrap();
     s.libraries
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(LIB),
             content: LIB.into(),

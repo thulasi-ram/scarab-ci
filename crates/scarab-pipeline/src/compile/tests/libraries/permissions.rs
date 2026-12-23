@@ -123,7 +123,7 @@ fn the_check_names_what_a_library_list_gets_wrong() {
                 "Private packages in the Dockerfile }",
                 "Private packages, optional: true }",
             ),
-            &["secret:npm_token", "always required"],
+            &["`permissions.secrets`", "needs Scarab 0.27.0"],
         ),
         (
             with(
@@ -395,6 +395,32 @@ steps:
     );
     assert!(ir.steps[0].library_requests.is_empty());
     assert!(ir.ir_version < IR_VERSION_LIBRARY_PERMISSIONS);
+}
+
+/// A Pipeline with no Environment gets no secrets: it may invoke a library
+/// whose secret is optional, and not one whose secret is required.
+/// Kills: `optional` read off the Step's name alone, which lets a required
+/// secret of the same Step through.
+#[test]
+fn a_pipeline_with_no_environment_may_leave_an_optional_secret_out() {
+    let lib = |second: &str| {
+        let content = format!(
+            "kind: library\nrequires: {{ scarab: \">=0.27.0\" }}\npermissions:\n  secrets:\n    \
+             - {{ name: sentry, reason: Uploads maps, optional: true }}\n    - {{ name: \
+             npm_token, reason: Reads packages{second} }}\nsteps:\n  - {{ id: a, image: node, \
+             secrets: [sentry, npm_token] }}\n"
+        );
+        let mut libraries = Libraries::default();
+        libraries.installed.insert(
+            "web".into(),
+            library("github.com/acme/web//web.yaml@1", &content, &[]),
+        );
+        compile_with_libraries("steps: [{ id: app, invoke: lib:web }]", &libraries)
+    };
+    let ir = lib(", optional: true").expect("both are optional");
+    assert_eq!(ir.steps[0].secrets.len(), 2, "Run creation takes them off");
+    let refused = lib("").expect_err("`npm_token` is required").to_string();
+    assert!(refused.contains("names no `environment:`"), "{refused}");
 }
 
 /// `if` is decided from the library's input when the Run is created: `false`

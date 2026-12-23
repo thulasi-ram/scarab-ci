@@ -48,6 +48,7 @@ use scarab_pipeline::{ForgeToken, PipelineIr};
 use scarab_policy::library::{LibraryStore, TrustGrant};
 
 use crate::exec::withheld::{self, NoRegistryCredential};
+use crate::govern::libraries::LibrariesHeld;
 
 /// Derive the credential-free clone URL for a repo from its connection
 /// (ADR-0045 §Token delivery: the URL NEVER carries a credential).
@@ -196,10 +197,7 @@ pub async fn forge_token_refusals(
         Some(f) => f.mints_repo_tokens(repo).await.unwrap_or(false),
         None => false,
     };
-    let trusted_sources = match libraries {
-        Some(l) => trusted_sources(l, org, TrustGrant::ForgeCredentials).await?,
-        None => BTreeSet::new(),
-    };
+    let held = LibrariesHeld::of_steps(libraries, org, asking.iter().copied()).await?;
     for step in asking {
         let asked = step.forge_token.unwrap_or(ForgeToken::Read);
         let access = if fork { ForgeToken::Read } else { asked };
@@ -213,8 +211,7 @@ pub async fn forge_token_refusals(
             continue;
         }
         if !mints {
-            let Some(hash) = trusted_library_step(step, libraries, org, &trusted_sources).await?
-            else {
+            let Some(hash) = held.trusted(step, TrustGrant::ForgeCredentials) else {
                 out.refusals.push(format!(
                     "step `{}` asks for `forge_token`, and this repository's forge connection hands \
                      out one long-lived token, which only a Step from a library installed from a \
@@ -242,72 +239,6 @@ pub async fn forge_token_refusals(
         }
     }
     Ok(out)
-}
-
-/// The content hash of the library version `step` was written in, when the
-/// org trusts that library with what `trusted_sources` were read for: the
-/// library that defines it (the last link of its `origin`) is stored in the
-/// org, and was fetched from a source in `trusted_sources`. A library that
-/// invokes another passes on none of its trust. A Step written in the
-/// Pipeline file, or in a `file:` library, is the repository's own code:
-/// `None`.
-async fn trusted_library_step(
-    step: &scarab_pipeline::StepSpec,
-    libraries: Option<&dyn LibraryStore>,
-    org: &str,
-    trusted_sources: &BTreeSet<String>,
-) -> Result<Option<String>, String> {
-    let Some(link) = step.origin.last() else {
-        return Ok(None);
-    };
-    if link.kind != scarab_pipeline::OriginKind::Library {
-        return Ok(None);
-    }
-    let Some(libraries) = libraries else {
-        return Ok(None);
-    };
-    Ok(
-        library_trusted(libraries, org, &link.content_hash, trusted_sources)
-            .await?
-            .then(|| link.content_hash.clone()),
-    )
-}
-
-/// Whether the org trusts the library version `hash` with what
-/// `trusted_sources` were read for: it is stored in the org, and was fetched
-/// from a source in `trusted_sources`.
-async fn library_trusted(
-    libraries: &dyn LibraryStore,
-    org: &str,
-    hash: &str,
-    trusted_sources: &BTreeSet<String>,
-) -> Result<bool, String> {
-    let Some(version) = libraries
-        .version(org, hash)
-        .await
-        .map_err(|e| format!("library store: {e}"))?
-    else {
-        return Ok(false);
-    };
-    Ok(trusted_sources.contains(&scarab_policy::library::trust_match_key(&version.source)))
-}
-
-/// The sources the org trusts with `grant`, as [`library_trusted`] reads
-/// them: each by its match key, so a trust names its source's owner and
-/// repository ignoring ASCII case (flow audit 0.14.0 L40).
-async fn trusted_sources(
-    libraries: &dyn LibraryStore,
-    org: &str,
-    grant: TrustGrant,
-) -> Result<BTreeSet<String>, String> {
-    Ok(libraries
-        .trusted_sources(org)
-        .await
-        .map_err(|e| format!("library store: {e}"))?
-        .into_iter()
-        .filter(|t| t.grant == grant)
-        .map(|t| scarab_policy::library::trust_match_key(&t.source))
-        .collect())
 }
 
 /// What Run creation decided about a Run's sandboxed Steps (ADR-0018,
@@ -344,13 +275,10 @@ pub async fn sandbox_refusals(
     if asking.is_empty() {
         return Ok(out);
     }
-    let trusted = match libraries {
-        Some(l) => trusted_sources(l, org, TrustGrant::BuildSandbox).await?,
-        None => BTreeSet::new(),
-    };
+    let held = LibrariesHeld::of_steps(libraries, org, asking.iter().copied()).await?;
     for step in asking {
         let sandbox = step.sandbox().map(|s| s.as_str()).unwrap_or_default();
-        match trusted_library_step(step, libraries, org, &trusted).await? {
+        match held.trusted(step, TrustGrant::BuildSandbox) {
             Some(hash) => {
                 out.trusted.insert(step.id.clone(), hash);
             }
@@ -419,13 +347,7 @@ pub async fn registry_libraries(
     if asking.is_empty() {
         return Ok(out);
     }
-    let (registry, forge) = match libraries {
-        Some(l) => (
-            trusted_sources(l, org, TrustGrant::RegistryCredential).await?,
-            trusted_sources(l, org, TrustGrant::ForgeCredentials).await?,
-        ),
-        None => (BTreeSet::new(), BTreeSet::new()),
-    };
+    let held = LibrariesHeld::of_steps(libraries, org, asking.iter().copied()).await?;
     for step in asking {
         let from_library = step
             .origin
@@ -440,13 +362,10 @@ pub async fn registry_libraries(
             ));
             continue;
         }
-        let Some(hash) = trusted_library_step(step, libraries, org, &registry).await? else {
+        let Some(hash) = held.trusted(step, TrustGrant::RegistryCredential) else {
             continue;
         };
-        if trusted_library_step(step, libraries, org, &forge)
-            .await?
-            .is_some()
-        {
+        if held.trusted(step, TrustGrant::ForgeCredentials).is_some() {
             out.forge.insert(step.id.clone(), hash.clone());
         }
         out.library.insert(step.id.clone(), hash);
@@ -630,13 +549,12 @@ impl ForgeCredentialExecutor {
             ));
         };
         let org = &config.owner;
-        let trusted = async {
-            let sources =
-                trusted_sources(libraries.as_ref(), org, TrustGrant::ForgeCredentials).await?;
-            library_trusted(libraries.as_ref(), org, hash, &sources).await
-        }
-        .await
-        .map_err(ExecError::Other)?;
+        let trusted = libraries
+            .held_by_version(org, hash)
+            .await
+            .map_err(|e| ExecError::Other(format!("library store: {e}")))?
+            .grants
+            .contains(&TrustGrant::ForgeCredentials);
         Ok((!trusted).then(|| {
             format!(
                 "the step's forge token would be the connection's long-lived token, and the \
@@ -956,13 +874,11 @@ impl ForgeCredentialExecutor {
         let Some((_, libraries)) = &self.libraries else {
             return Ok(None);
         };
-        async {
-            let sources = trusted_sources(libraries.as_ref(), org, grant).await?;
-            library_trusted(libraries.as_ref(), org, hash, &sources).await
-        }
-        .await
-        .map(Some)
-        .map_err(ExecError::Other)
+        let held = libraries
+            .held_by_version(org, hash)
+            .await
+            .map_err(|e| ExecError::Other(format!("library store: {e}")))?;
+        Ok(Some(held.grants.contains(&grant)))
     }
 
     /// Why a Step may not launch in its sandbox (ADR-0018, amendment of

@@ -137,9 +137,9 @@ data:
   SCARAB_FILE_PARAM_MAX_BYTES: {{ .Values.scarab.fileParams.maxBytes | int64 | quote }}
   {{- end }}
   {{- with .Values.scarab.casConcurrency }}
-  {{- /* ADR-0061 s2. Read by BOTH workloads that touch the CAS: the server's
-         ingest/materialize legs and the workspace StatefulSet sharing this
-         ConfigMap. Peak memory scales with it — see values.yaml. */}}
+  {{- /* ADR-0061 s2. The server's ingest/materialize legs; the workspace
+         StatefulSet gets it in its own ConfigMap. Peak memory scales with it
+         — see values.yaml. */}}
   SCARAB_CAS_CONCURRENCY: {{ . | quote }}
   {{- end }}
   {{- if not (kindIs "invalid" .Values.retention.webhookDeliveryDays) }}
@@ -162,18 +162,13 @@ data:
   {{- end }}
   {{- if .Values.scarab.placement }}
   {{- /* Operator placement config (ADR-0055): a mounted ConfigMap, only its
-         path is env. A bad path/parse fails the boot loudly. The workspace
-         StatefulSet sees this key too (shared ConfigMap) but never reads it —
-         its role returns before the placement load in main.rs. */}}
+         path is env. A bad path/parse fails the boot loudly. */}}
   SCARAB_PLACEMENT_CONFIG_FILE: {{ include "scarab.placementPath" . | quote }}
   {{- end }}
   {{- if include "scarab.workspaceEnabled" . }}
-  {{- /* The workspace service (ADR-0061). This key is read by BOTH workloads:
-         the server dials the URL, and the workspace StatefulSet — which consumes
-         the same ConfigMap — reads the data dir. The StatefulSet overrides
-         SCARAB_ROLE with an explicit `env` entry, which wins over envFrom. */}}
+  {{- /* The workspace service (ADR-0061), which the server dials. Its own
+         settings are in configmap-workspace.yaml. */}}
   SCARAB_WORKSPACE_URL: {{ include "scarab.workspaceUrl" . | quote }}
-  SCARAB_WORKSPACE_DATA_DIR: {{ .Values.workspace.dataDir | quote }}
   {{- if gt (int .Values.workspace.replicaCount) 1 }}
   {{- /* Each Cache's home replica (git-bug 12e2f6b): the executor picks one
          ordinal per cache key and gives the Step Pod that replica's URL for
@@ -222,9 +217,7 @@ data:
          The NetworkPolicy peer is this release's server Pods (their selector
          labels — the workspace Pods carry a different name label, so they
          are not it); it holds for the ClusterIP, being evaluated after the
-         Service's translation.
-         The workspace StatefulSet reads this ConfigMap too and ignores
-         these: only api/converged roles serve the broker. */}}
+         Service's translation. */}}
   SCARAB_PLUGINS: "on"
   SCARAB_BROKER_ADDR: {{ printf "0.0.0.0:%d" (int .Values.plugins.brokerPort) | quote }}
   SCARAB_PLUGIN_NAMESPACE: {{ .Values.plugins.namespace | quote }}

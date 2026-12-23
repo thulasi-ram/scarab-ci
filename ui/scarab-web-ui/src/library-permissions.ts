@@ -2,12 +2,10 @@
 // page show it, and what an install sends for the state of each row. Pure, so
 // the no-DOM vitest tier covers it. The server checks everything again and
 // its answer wins.
+import { trustCovers, type FromRepository } from "./libraries";
 import type { CloudIdentity, LibraryPermission, LibraryPermissions, TrustGrant } from "./api/client";
 
 export const LIBRARIES_DOCS = "https://thulasi-ram.github.io/scarab-ci/usage/libraries/#permissions";
-/** The docs' Policy that leaves an identity to one library. */
-export const IDENTITY_POLICY_DOCS =
-  "https://thulasi-ram.github.io/scarab-ci/usage/pushing-to-ecr/#a-cloud-identity-instead-of-the-profile";
 
 const GRANTS: readonly string[] = ["build_sandbox", "registry_credential", "forge_credentials"];
 
@@ -166,9 +164,23 @@ export function identityNames(identities: readonly CloudIdentity[]): { name: str
   });
 }
 
-/** Who else can use `name`, which choosing it for a library does not change:
- *  "Any Pipeline in Projects api, web". `null` when it is not defined. */
-export function whoElse(name: string, identities: readonly CloudIdentity[]): string | null {
-  const found = identityNames(identities).find((i) => i.name === name);
-  return found ? `Any Pipeline in ${found.where}` : null;
+/** Who can use the identity `name` when it is chosen for `library`:
+ *  - `undefined`: no scope defines it.
+ *  - `other`: every scope limits it to another library, so a Run is refused;
+ *    `some_other`: some scopes do.
+ *  - `only`: every scope limits it to this library.
+ *  - else who else can, which choosing it does not change: "Any Pipeline in
+ *    Projects api, web". */
+export function identityUse(
+  name: string,
+  identities: readonly CloudIdentity[],
+  library: FromRepository,
+): "undefined" | "other" | "some_other" | "only" | { others: string } {
+  const named = identities.filter((i) => i.name === name);
+  if (named.length === 0) return "undefined";
+  const other = named.filter((i) => i.only_library && !trustCovers(i.only_library, library));
+  if (other.length > 0) return other.length === named.length ? "other" : "some_other";
+  const open = named.filter((i) => !i.only_library);
+  if (open.length === 0) return "only";
+  return { others: `Any Pipeline in ${identityNames(open)[0]!.where}` };
 }

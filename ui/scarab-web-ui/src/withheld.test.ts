@@ -122,6 +122,7 @@ describe("wording", () => {
       "environment_replaced",
       "not_chosen",
       "permission_removed",
+      "other_library",
     ];
     for (const cause of causes) {
       const text = withheldEntryText({ kind: "cloud_identity", cause });

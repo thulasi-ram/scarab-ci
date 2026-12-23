@@ -96,6 +96,55 @@ created once you confirm it with your passkey. Then `GET /v1/orgs/acme/cloud-ide
 it with its `id`. The id is the token's subject (`sub`): it reveals no repository or ref and cannot
 be guessed. The cloud's trust rule pins it.
 
+### Limit an identity to one library
+
+By default any step that asks for an identity may have it, in the Runs its scope covers. An identity can
+instead be limited to the steps of one installed library. Under **Given to**, choose the library, or send
+`only_library`:
+
+```sh
+curl -sf -X POST "$SCARAB_SERVER/v1/orgs/acme/cloud-identities" \
+  -H "Authorization: Bearer $SCARAB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "push-gcp", "project": "web", "form": "token",
+       "audience": "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/scarab/providers/push",
+       "only_library": {"source": "github.com/acme/scarab-libs//push.yaml"}}'
+```
+
+A step gets the identity only when that library wrote it: a step in a Pipeline file does not, nor does a
+step of a library file in the repository (`invoke: file:`), of another library, or of a library that the
+named one invokes. Scarab compares the file and
+[the repository's id](/scarab-ci/usage/libraries/#the-repositorys-id), so a new repository under the same
+name does not get it. The library must be installed, with its id recorded; for one installed before
+0.27.0, fetch it again first. If its page still shows no id after that, see
+[The repository's id](/scarab-ci/usage/libraries/#the-repositorys-id).
+
+Scarab checks the limit when it creates the Run, when the step starts and each time it renews the
+credential:
+
+- A Run with a step that may not have the identity is refused. A library step that lists it as optional
+  runs without it.
+- When you set the limit while a Run is under way, a step that starts after that runs without the
+  identity, and the Run page says so. A running step's credential is not renewed; the one it has works
+  until it expires.
+- A Run created before 0.27.0 does not get an identity that you limit after the upgrade. Start a new Run.
+
+To change the limit, send the whole identity with `PUT …/cloud-identities/<id>`. `"only_library": null`
+removes it. A `PUT` that leaves the field out is refused while the identity has a limit, so a script
+written before 0.27.0 cannot remove it by accident. Setting and removing it need a passkey, as every write
+does.
+
+What the limit does not do:
+
+- **It is only as strict as the library.** A library step that runs a script from the workspace, or builds
+  the repository's Dockerfile, runs code that the repository's author wrote, and that code can use the
+  identity. Limit an identity to a library whose steps with an identity run only what the library names.
+- **It covers every version of the file.** A Rerun can use an older version that was installed before.
+  [Yank a version](/scarab-ci/usage/libraries/#yank-a-version) that must not have the identity.
+- **It covers this identity, not its name.** A Project admin can create another one of the same name for
+  the Project, without a limit. It has its own id, so a trust rule in the cloud that pins the id does not
+  accept it.
+- **A 0.26 server ignores it.** Set a limit only when every server runs 0.27.0.
+
 ## 4. Ask for it in a step
 
 ```yaml

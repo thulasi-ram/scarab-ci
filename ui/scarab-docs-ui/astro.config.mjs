@@ -126,6 +126,7 @@ export default defineConfig({
             { label: 'Cloud identities', slug: 'usage/cloud-identities' },
             { label: 'Policies', slug: 'usage/policies' },
             { label: 'Fork Run approval', slug: 'usage/fork-run-approval' },
+            { label: 'Exporting settings', slug: 'usage/config-export' },
             { label: 'Repairs', slug: 'usage/repairs' },
             { label: 'Your own GitHub App', slug: 'usage/github-apps' },
             { label: 'Deploying with Argo CD', slug: 'usage/deploying-with-argo-cd' },

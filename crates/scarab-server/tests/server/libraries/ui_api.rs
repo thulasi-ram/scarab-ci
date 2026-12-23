@@ -81,6 +81,7 @@ fn source() -> String {
 async fn installed(content: &str) -> InMemoryLibraries {
     let libs = InMemoryLibraries::new();
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -495,6 +496,7 @@ async fn an_installation_is_read_by_its_id_in_its_own_org_only() {
     // The same library installed in a second org gets its own id.
     h.libs
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "globex".into(),
             content_hash: content_hash(DEPLOY),
             content: DEPLOY.into(),

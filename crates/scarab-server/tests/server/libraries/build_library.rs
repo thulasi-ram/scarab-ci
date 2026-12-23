@@ -104,6 +104,7 @@ fn forge() -> FakeForge {
 async fn build_library(grants: &[TrustGrant]) -> InMemoryLibraries {
     let libs = InMemoryLibraries::new();
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(BUILD),
         content: BUILD.into(),
@@ -139,6 +140,7 @@ async fn build_library(grants: &[TrustGrant]) -> InMemoryLibraries {
 
 async fn trust(libs: &InMemoryLibraries, grant: TrustGrant) {
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: trust_key(BUILD_SOURCE).into(),
         grant,
@@ -189,6 +191,7 @@ async fn a_trust_in_another_case_of_the_owner_and_repository_admits_the_library(
     let libs = build_library(&[]).await;
     for grant in [TrustGrant::BuildSandbox, TrustGrant::RegistryCredential] {
         libs.trust_source(&TrustedSource {
+            repository_id: None,
             org: "acme".into(),
             source: "github.com/Scarab-CI/Image//build.yaml".into(),
             grant,
@@ -207,6 +210,7 @@ async fn a_trust_in_another_case_of_the_owner_and_repository_admits_the_library(
     let libs = build_library(&[]).await;
     for grant in [TrustGrant::BuildSandbox, TrustGrant::RegistryCredential] {
         libs.trust_source(&TrustedSource {
+            repository_id: None,
             org: "acme".into(),
             source: "github.com/scarab-ci/image//Build.yaml".into(),
             grant,
@@ -1034,6 +1038,7 @@ async fn a_non_utf8_registry_auth_is_refused() {
 /// `source`.
 async fn install(libs: &InMemoryLibraries, name: &str, source: &str, content: &str) {
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -1065,6 +1070,7 @@ async fn install(libs: &InMemoryLibraries, name: &str, source: &str, content: &s
 
 async fn trust_sandbox(libs: &InMemoryLibraries, source: &str) {
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: trust_key(source).into(),
         grant: TrustGrant::BuildSandbox,

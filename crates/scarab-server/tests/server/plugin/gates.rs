@@ -204,6 +204,7 @@ async fn world(
         .with_file(".scarab/ci.yaml", pipeline)
         .with_commit("refs/heads/main", SHA);
     let mut ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };
@@ -745,6 +746,7 @@ const GATED_LIB: &str = "kind: library\nsteps:\n  - id: live\n    invoke: plugin
 async fn a_gate_from_a_yanked_library_version_does_not_release() {
     let libs = Arc::new(InMemoryLibraries::new());
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(GATED_LIB),
         content: GATED_LIB.into(),
@@ -1047,6 +1049,7 @@ steps:
         .with_file(".scarab/ci.yaml", FILE_PIPELINE)
         .with_commit("refs/heads/main", SHA);
     let ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };

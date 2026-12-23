@@ -13,11 +13,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scarab_engine::{DbError, LibraryIdentity, LibraryStep, Withheld, WithheldCause, WithheldKind};
 use scarab_pipeline::{
-    GuardedOff, LibraryRequest, OriginKind, PermissionKey, PermissionKind, PipelineIr,
+    GuardedOff, LibraryRequest, OriginEntry, OriginKind, PermissionKey, PermissionKind, PipelineIr,
 };
-use scarab_policy::library::{trust_key, trust_match_key, TrustGrant};
+use scarab_policy::library::{trust_key, TrustGrant, VersionHolds};
+use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
 use crate::exec::cloud_identity::{IdentityLookup, IdentityMissing};
+use crate::govern::libraries::LibrariesHeld;
 use crate::launch::governance::{AdmissionPorts, AdmissionRefusal, RunGovernance};
 use crate::launch::origin::TriggerError;
 
@@ -62,8 +64,18 @@ pub(crate) struct Decided<'a> {
 /// - code from a fork is given no identity, and no required identity or
 ///   registry credential refuses its Run: that is about what the org set up.
 ///
-/// The sandbox and the secrets are not here: a sandbox is refused for every
-/// library alike, and a secret is looked up when the Step launches. A store
+/// - a secret is missing in a Run with no Environment, and one an installed
+///   library lists also when no scope the Step reads has it. Only its name is
+///   looked for ([`SecretNames`]), and not for a fork's Run, which gets none.
+///   The secrets a library file of the repository lists are not looked for: its
+///   author would read from the answer which names are set before anyone
+///   approved the Run.
+///
+/// What a missing optional secret leaves is final for the Run: the Step no
+/// longer declares it, so it may need no approval gate, and one set later is
+/// not given to it.
+///
+/// The sandbox is not here: it is refused for every library alike. A store
 /// failure is an `Err`.
 pub(crate) async fn decide<'a>(
     forge: Option<&dyn scarab_forge::ForgePort>,
@@ -92,7 +104,14 @@ pub(crate) async fn decide<'a>(
         (org, &repo.name),
         gov.environment(),
     );
-    let mut trusted: Option<BTreeSet<(String, TrustGrant)>> = None;
+    let held = LibrariesHeld::of_steps(
+        ports.libraries,
+        org,
+        ir.steps.iter().filter(|s| !s.library_requests.is_empty()),
+    )
+    .await
+    .map_err(store)?;
+    let mut secrets = SecretNames::new(ports.secrets, org, &repo.name, gov.environment());
     let mut mints: Option<bool> = None;
     let mut ir = ir.into_owned();
     let mut refusals = Vec::new();
@@ -114,23 +133,17 @@ pub(crate) async fn decide<'a>(
             let missing = match request.kind {
                 PermissionKind::CloudIdentity if fork => Some(fork_code(&request)),
                 PermissionKind::CloudIdentity => {
-                    identity_missing(&request, link.kind, org, &mut identities)
+                    identity_missing(&request, &link, org, held.step(step), &mut identities)
                         .await
                         .map_err(|e| store(format!("cloud identity store: {e}")))?
                 }
                 PermissionKind::RegistryCredential | PermissionKind::ForgeCredentials => {
-                    if trusted.is_none() {
-                        trusted = Some(trusted_with(ports, org).await.map_err(store)?);
-                    }
                     let grant = if request.kind == PermissionKind::ForgeCredentials {
                         TrustGrant::ForgeCredentials
                     } else {
                         TrustGrant::RegistryCredential
                     };
-                    let held = trusted
-                        .as_ref()
-                        .is_some_and(|t| t.contains(&(trust_match_key(source), grant)));
-                    if held {
+                    if held.trusted(step, grant).is_some() {
                         None
                     } else if grant == TrustGrant::ForgeCredentials {
                         // A minted token needs no grant.
@@ -145,8 +158,15 @@ pub(crate) async fn decide<'a>(
                         Some(grant_missing(&request, link.kind, org))
                     }
                 }
+                PermissionKind::Secret => {
+                    let look = !fork && link.kind == OriginKind::Library;
+                    secrets
+                        .missing(&request, look)
+                        .await
+                        .map_err(|e| store(format!("secret store: {e}")))?
+                }
                 // Not written by the compiler.
-                PermissionKind::Secret | PermissionKind::BuildSandbox => None,
+                PermissionKind::BuildSandbox => None,
             };
             let Some(missing) = missing else {
                 if let (PermissionKind::CloudIdentity, Some(entry), Some(identity)) =
@@ -155,10 +175,16 @@ pub(crate) async fn decide<'a>(
                     decided.identities.push(LibraryIdentity {
                         org: org.to_string(),
                         source: source.to_string(),
+                        version: link.content_hash.clone(),
                         request: entry.clone(),
                         identity: identity.clone(),
                         optional: request.optional,
                     });
+                }
+                if let (PermissionKind::Secret, true, Some(name)) =
+                    (request.kind, request.optional, &request.name)
+                {
+                    decided.optional_secrets.push(name.clone());
                 }
                 continue;
             };
@@ -213,6 +239,7 @@ fn asked_for(request: &LibraryRequest) -> String {
         (PermissionKind::CloudIdentity, Some(entry), None) => {
             format!("a cloud identity for `{entry}`")
         }
+        (PermissionKind::Secret, Some(name), _) => format!("the secret `{name}`"),
         (PermissionKind::RegistryCredential, _, _) => "the registry credential".to_string(),
         (PermissionKind::ForgeCredentials, _, _) => "the forge credentials".to_string(),
         (kind, _, _) => format!("`{}`", kind.as_str()),
@@ -249,17 +276,94 @@ fn fork_code(request: &LibraryRequest) -> Missing {
     }
 }
 
+/// The names of the secrets that are set in the scopes a Run's Steps read,
+/// read at most once per Run and never a value.
+struct SecretNames<'a> {
+    provider: Option<&'a dyn SecretProvider>,
+    /// `None`: no Environment governs the Run, so no Step is given a secret.
+    scope: Option<(SecretScope, &'a str)>,
+    set: Option<BTreeSet<String>>,
+}
+
+impl<'a> SecretNames<'a> {
+    fn new(
+        provider: Option<&'a dyn SecretProvider>,
+        org: &str,
+        project: &str,
+        environment: Option<&'a str>,
+    ) -> Self {
+        let scope = environment.map(|environment| {
+            let scope = SecretScope::EnvironmentProject {
+                org: org.to_string(),
+                project: project.to_string(),
+                environment: environment.to_string(),
+            };
+            (scope, environment)
+        });
+        Self {
+            provider,
+            scope,
+            set: None,
+        }
+    }
+
+    /// Why the Step has no secret for `request`; `None` when it has one, and
+    /// when `look` is false in a Run an Environment governs: its launch
+    /// decides.
+    async fn missing(
+        &mut self,
+        request: &LibraryRequest,
+        look: bool,
+    ) -> Result<Option<Missing>, SecretError> {
+        let missing = |cause, why: String| Missing {
+            withheld: withheld(request, WithheldKind::Secrets, cause, &why),
+            refused: why,
+        };
+        let Some((scope, environment)) = &self.scope else {
+            return Ok(Some(missing(
+                WithheldCause::NoEnvironment,
+                "the run names no Environment, and only a run an Environment governs is given \
+                 secrets"
+                    .to_string(),
+            )));
+        };
+        let (Some(provider), Some(name), true) = (self.provider, &request.name, look) else {
+            return Ok(None);
+        };
+        if self.set.is_none() {
+            let mut set = BTreeSet::new();
+            for s in scope.resolution_chain() {
+                set.extend(provider.list_scoped(&s).await?);
+            }
+            self.set = Some(set);
+        }
+        if self.set.iter().any(|set| set.contains(name)) {
+            return Ok(None);
+        }
+        let unset =
+            format!("it is not set for Environment `{environment}`, this repository or its org");
+        Ok(Some(Missing {
+            refused: format!("{unset}. Set it, then start a new run"),
+            ..missing(WithheldCause::NotSet, unset)
+        }))
+    }
+}
+
 /// Why the Step has no identity for `request`, or `None` when it has the one
 /// the org chose. An entry with no choice is never looked up by its own name.
+/// `written_by` is the installed version that wrote the Step, for an identity
+/// limited to a library.
 async fn identity_missing(
     request: &LibraryRequest,
-    library: OriginKind,
+    link: &OriginEntry,
     org: &str,
+    written_by: Option<&VersionHolds>,
     identities: &mut IdentityLookup<'_>,
 ) -> Result<Option<Missing>, String> {
     let kind = WithheldKind::CloudIdentity;
+    let installed = link.kind == OriginKind::Library;
     let Some(identity) = &request.identity else {
-        return Ok(Some(if library == OriginKind::Library {
+        return Ok(Some(if installed {
             Missing {
                 refused: format!(
                     "org `{org}` has not chosen one. An org admin chooses it \
@@ -281,7 +385,7 @@ async fn identity_missing(
             }
         }));
     };
-    Ok(identities.missing(identity).await?.map(|m| {
+    Ok(identities.missing(identity, written_by).await?.map(|m| {
         let why = identities.why(identity, &m);
         Missing {
             // The other causes say themselves what is wrong and where.
@@ -325,21 +429,4 @@ fn grant_missing(request: &LibraryRequest, library: OriginKind, org: &str) -> Mi
             })
             .flatten(),
     }
-}
-
-/// The sources `org` trusts, each with a grant, by their match key.
-async fn trusted_with(
-    ports: AdmissionPorts<'_>,
-    org: &str,
-) -> Result<BTreeSet<(String, TrustGrant)>, String> {
-    let Some(libraries) = ports.libraries else {
-        return Ok(BTreeSet::new());
-    };
-    Ok(libraries
-        .trusted_sources(org)
-        .await
-        .map_err(|e| format!("library store: {e}"))?
-        .into_iter()
-        .map(|t| (trust_match_key(&t.source), t.grant))
-        .collect())
 }

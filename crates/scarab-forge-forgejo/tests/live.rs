@@ -2,7 +2,7 @@
 //! (git-bug 3863d5e).
 //!
 //! `contract_live.rs` next door runs the shared port contract; this file exists
-//! for the three things that contract cannot answer, because they are guesses
+//! for the things that contract cannot answer, because they are guesses
 //! about Forgejo's own wire format rather than about the port:
 //!
 //! 1. **`/user/repos` and its pagination** — the bind pick-list is built from it,
@@ -15,6 +15,9 @@
 //!    while registration reported success.
 //! 3. **The push payload spelling** — normalization was written from docs, never
 //!    from a delivery.
+//! 4. **An AGit pull request** — one opened by pushing to `refs/for/<branch>`,
+//!    which read access allows, so its head is in this repository although
+//!    its author may not write there. It must be fork code (git-bug 14a694f).
 //!
 //! Env-gated (`SCARAB_TEST_FORGEJO=1`) exactly like the `SCARAB_TEST_KUBE` tier,
 //! so a plain `cargo test` / CI run never needs a Forgejo. The lifecycle is
@@ -810,4 +813,220 @@ fn push_orphan_commit(base: &str, token: &str, owner: &str, name: &str, branch: 
     git(&["push", "-q", &remote, &format!("HEAD:refs/heads/{branch}")]);
     let _ = std::fs::remove_dir_all(&dir);
     sha
+}
+
+// --- 6. a pull request opened by a push to refs/for (AGit) -----------------------
+
+/// Run `git` in `dir`, as `user` with `password` for a remote.
+fn git_as(
+    dir: &std::path::Path,
+    user: &str,
+    password: &str,
+    args: &[&str],
+) -> std::process::Output {
+    use base64::Engine as _;
+    let basic = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        // In the environment, not in the arguments that `ps` shows.
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+        .env(
+            "GIT_CONFIG_VALUE_0",
+            format!("Authorization: Basic {basic}"),
+        )
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "user.name=scarab-test"])
+        .args(["-c", "user.email=test@example.invalid"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("run git")
+}
+
+/// The first delivery of `event` with `action`.
+async fn await_event(inbox: &Inbox, event: &str, action: &str) -> Delivery {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let found = inbox.lock().expect("inbox lock").iter().find_map(|d| {
+            let named = d
+                .header("x-forgejo-event")
+                .or_else(|| d.header("x-gitea-event"))
+                == Some(event);
+            let body: serde_json::Value = serde_json::from_slice(&d.body).ok()?;
+            (named && body["action"] == action).then(|| d.clone())
+        });
+        if let Some(d) = found {
+            return d;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no `{event}` delivery with action `{action}` within 90s"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// `colin` may only read `verify-org/team-repo`: Forgejo refuses his push to
+/// a branch, and takes his push to `refs/for/main/<topic>`, which opens a
+/// pull request whose head repository is this one. The adapter must call it
+/// fork code, from the delivery a real Forgejo sends (git-bug 14a694f).
+/// `just test record-agit` keeps the two answers as fixtures.
+///
+/// Mutation killed: own code whenever the head repository is the base one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agit_pull_request_from_a_reader_is_fork_code() {
+    require_forgejo!();
+    let base = env("SCARAB_TEST_FORGEJO_URL");
+    let token = env("SCARAB_TEST_FORGEJO_TOKEN");
+    let secret = env("SCARAB_TEST_FORGEJO_WEBHOOK_SECRET");
+    let owner = env("SCARAB_TEST_FORGEJO_TEAM_ORG");
+    let name = env("SCARAB_TEST_FORGEJO_TEAM_REPO");
+    let reader = env("SCARAB_TEST_FORGEJO_COLLABORATOR");
+    // forgejo.sh gives every user it creates the admin's password.
+    let password = env("SCARAB_TEST_FORGEJO_ADMIN_PASSWORD");
+    let callback_host = env_or("SCARAB_TEST_FORGEJO_CALLBACK_HOST", "host.docker.internal");
+    let repo = RepoRef {
+        owner: owner.clone(),
+        name: name.clone(),
+    };
+    let client = http();
+    let api = format!("{base}/api/v1/repos/{owner}/{name}");
+
+    let (port, inbox) = capture_listener().await;
+    let callback = format!("http://{callback_host}:{port}/webhooks/forgejo");
+    ForgejoForge::new(&base, &token)
+        .register_webhook(
+            &repo,
+            &HookRegistration {
+                callback_url: callback.clone(),
+                secret: Some(secret.clone()),
+                replaces: Vec::new(),
+            },
+        )
+        .await
+        .expect("register the hook");
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis();
+    let dir = std::env::temp_dir().join(format!("scarab-agit-{stamp}"));
+    std::fs::create_dir_all(&dir).expect("create the clone dir");
+    let git = |args: &[&str]| git_as(&dir, &reader, &password, args);
+    let ok = |args: &[&str]| {
+        let out = git(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?}: {err}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    ok(&["clone", "-q", &format!("{base}/{owner}/{name}.git"), "."]);
+    std::fs::write(dir.join("agit.txt"), format!("{stamp}\n")).expect("write a file");
+    ok(&["add", "agit.txt"]);
+    ok(&["commit", "-q", "-m", "agit: a change from a reader"]);
+    let head = ok(&["rev-parse", "HEAD"]);
+
+    let branch = git(&[
+        "push",
+        "-q",
+        "origin",
+        &format!("HEAD:refs/heads/agit-{stamp}"),
+    ]);
+    assert!(
+        !branch.status.success(),
+        "{reader} pushed a branch, so has write access and this case shows nothing"
+    );
+    ok(&[
+        "push",
+        "-q",
+        "origin",
+        &format!("HEAD:refs/for/main/topic-{stamp}"),
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let delivery = await_event(&inbox, "pull_request", "opened").await;
+    let payload: serde_json::Value =
+        serde_json::from_slice(&delivery.body).expect("the delivery is JSON");
+    capture(
+        "agit-pull-request-webhook.json",
+        &serde_json::to_string_pretty(&payload).unwrap(),
+    );
+    let number = payload["number"].as_u64().expect("the pull request number");
+    let pull: serde_json::Value = client
+        .get(format!("{api}/pulls/{number}"))
+        .header("authorization", format!("token {token}"))
+        .send()
+        .await
+        .expect("GET the pull request")
+        .json()
+        .await
+        .expect("pull request JSON");
+    capture(
+        "agit-pull.json",
+        &serde_json::to_string_pretty(&pull).unwrap(),
+    );
+
+    let full_name = format!("{owner}/{name}");
+    for (what, pr) in [("delivery", &payload["pull_request"]), ("API", &pull)] {
+        assert_eq!(pr["head"]["sha"], head.as_str(), "{what}: {pr:#}");
+        assert_eq!(
+            pr["head"]["repo"]["full_name"],
+            full_name.as_str(),
+            "{what}: the head repository is the base one: {pr:#}"
+        );
+        assert_eq!(
+            pr["head"]["ref"],
+            format!("refs/pull/{number}/head"),
+            "{what}: {pr:#}"
+        );
+        assert_eq!(pr["user"]["login"], reader.as_str(), "{what}: {pr:#}");
+    }
+
+    let signature = delivery
+        .header("x-forgejo-signature")
+        .or_else(|| delivery.header("x-gitea-signature"))
+        .map(str::to_string);
+    verify_signature(secret.as_bytes(), &delivery.body, signature.as_deref())
+        .expect("the delivery is signed");
+    let event = normalize(&WebhookDelivery {
+        id: String::new(),
+        event: "pull_request".into(),
+        signature,
+        payload,
+    })
+    .expect("the delivery normalizes");
+    assert!(event.is_fork_code(), "{event:?}");
+
+    // Leave the repository as it was: the hook points at this process.
+    let hooks: serde_json::Value = client
+        .get(format!("{api}/hooks"))
+        .header("authorization", format!("token {token}"))
+        .send()
+        .await
+        .expect("GET hooks")
+        .json()
+        .await
+        .expect("hooks JSON");
+    for hook in hooks.as_array().into_iter().flatten() {
+        if hook["url"] != callback.as_str() && hook["config"]["url"] != callback.as_str() {
+            continue;
+        }
+        let id = hook["id"].as_i64().expect("hook id");
+        let gone = client
+            .delete(format!("{api}/hooks/{id}"))
+            .header("authorization", format!("token {token}"))
+            .send()
+            .await
+            .expect("DELETE the hook");
+        assert!(gone.status().is_success(), "{}", gone.status());
+    }
+    let closed = client
+        .patch(format!("{api}/pulls/{number}"))
+        .header("authorization", format!("token {token}"))
+        .json(&serde_json::json!({ "state": "closed" }))
+        .send()
+        .await
+        .expect("close the pull request");
+    assert!(closed.status().is_success(), "{}", closed.status());
 }

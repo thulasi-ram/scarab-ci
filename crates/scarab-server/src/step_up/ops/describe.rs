@@ -145,6 +145,23 @@ pub fn describe_library_trust(op: &Op, input: &OpInput) -> OpSummary {
     }
 }
 
+/// `cloud_identity.create` and `.update`: first, in words, whether the
+/// request limits the identity to a library's Steps. A request without the
+/// field says nothing of it; the handler refuses one that would drop a limit.
+pub fn describe_cloud_identity(op: &Op, input: &OpInput) -> OpSummary {
+    let mut summary = describe_generic(op, input);
+    let line = match input.body.pointer("/only_library") {
+        None => return summary,
+        Some(Value::Null) => "given to = any step that asks for it".to_string(),
+        Some(limit) => format!(
+            "given to = only steps of the library {}",
+            limit.get("source").and_then(Value::as_str).unwrap_or("?")
+        ),
+    };
+    summary.changes.insert(0, escape_invisible(&line));
+    summary
+}
+
 /// `secret.match`: the org only. The pasted text is never part of a
 /// summary, not even redacted: nothing about it is shown, stored with the
 /// request or written to an event.

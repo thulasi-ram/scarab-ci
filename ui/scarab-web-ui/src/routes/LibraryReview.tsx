@@ -41,6 +41,7 @@ import {
   numberDiff,
   reviewAction,
   reviewActionLabel,
+  repositoryLines,
   reviewChecks,
   isFullCommit,
   shortHash,
@@ -312,6 +313,26 @@ function Review(props: { org: string }) {
                   </>
                 )}
               </Show>
+              <Show when={fetched()}>
+                {(f) => (
+                  <>
+                    <dt>Repository</dt>
+                    <dd data-testid="review-repository">
+                      {repositoryLines(f()).facts}
+                      <ul class="lib-checks">
+                        <For each={repositoryLines(f()).notes}>
+                          {(n) => (
+                            <li class={n.warn ? "warn" : "info"}>
+                              <Icon icon={n.warn ? "alert-triangle" : "search"} size={12} />
+                              <span>{n.text}</span>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </dd>
+                  </>
+                )}
+              </Show>
               <dt>Connection</dt>
               <dd>{connectionLabel()}</dd>
               <Show when={fetched()}>
@@ -440,6 +461,7 @@ function Review(props: { org: string }) {
                         onValue={(v) => choose(e.name ?? "", v)}
                         identities={identities()?.list}
                         failure={identities()?.failure}
+                        library={f()}
                       />
                       <Show when={needsTick(f().permissions, e, review(), upgrade())}>
                         <Checkbox

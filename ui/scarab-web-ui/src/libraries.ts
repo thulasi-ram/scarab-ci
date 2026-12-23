@@ -217,19 +217,72 @@ export function trustMatchKey(source: string): string {
   return key.slice(0, i).replace(/[A-Z]/g, (c) => c.toLowerCase()) + key.slice(i);
 }
 
-/** Whether trust `t` is kept for the source `source` was fetched from. */
-export function trustCovers(t: { source: string }, source: string): boolean {
-  return trustMatchKey(t.source) === trustMatchKey(source);
+/** A source as a grant or an installation names it, with the forge's id of its
+ *  repository when a fetch recorded one. */
+export type FromRepository = { source: string; repository_id?: number | null };
+
+/** Whether trust `t` is kept for what the installation `l` was fetched from:
+ *  the same file in the same repository. Another repository can take the
+ *  name of the first, and has another id. */
+export function trustCovers(t: FromRepository, l: FromRepository): boolean {
+  return trustMatchKey(t.source) === trustMatchKey(l.source) && (t.repository_id ?? null) === (l.repository_id ?? null);
+}
+
+/** What a review says of the repository the version was fetched from. */
+export function repositoryLines(f: {
+  repository?: { id: number; owner?: string | null; created_at?: string | null } | null;
+  repository_id?: number | null;
+  repository_unread?: string | null;
+  repository_recorded: boolean;
+  repository_changed: boolean;
+}): { facts: string; notes: { text: string; warn: boolean }[] } {
+  const r = f.repository;
+  if (!r) {
+    const why = f.repository_unread ? ` (${f.repository_unread})` : "";
+    return {
+      facts: `The forge gave no repository id${why}.`,
+      notes: [
+        {
+          text: "Until a fetch records one, Scarab cannot tell this repository from another one that takes its name.",
+          warn: true,
+        },
+      ],
+    };
+  }
+  const facts = [
+    `${f.repository_recorded ? "Recorded repository id" : "Repository id"} ${r.id}`,
+    ...(r.owner ? [`owner ${r.owner}`] : []),
+    ...(r.created_at ? [`created ${r.created_at.slice(0, 10)}`] : []),
+  ].join(", ");
+  const notes = [];
+  if (f.repository_changed) {
+    notes.push({
+      text: "The org has this library from another repository, which had this name before. This version has none of the permissions given to that one, and everything it asks for counts as new.",
+      warn: true,
+    });
+  }
+  if (f.repository_id == null) {
+    notes.push({
+      text: `This version is stored without a repository id, and a fetch does not change that while it is installed. To record id ${r.id}, install a version with other content, or remove the library, fetch it again and install it (pipelines that invoke it do not compile in between). An admin then accepts everything it asks for.`,
+      warn: true,
+    });
+  } else if (f.repository_id !== r.id) {
+    notes.push({
+      text: `Scarab stored the same content before, from repository id ${f.repository_id}, and installing it uses that version.`,
+      warn: false,
+    });
+  }
+  return { facts, notes };
 }
 
 /** Why an installation may receive a long-lived forge credential: its
  *  source is one the org trusts. `null` = it may not. No library is trusted
  *  by default, whoever publishes it. */
 export function trustNote(
-  l: { source: string },
-  trusted: { source: string; trusted_by: string; grant?: string }[],
+  l: FromRepository,
+  trusted: (FromRepository & { trusted_by: string; grant?: string })[],
 ): string | null {
-  const t = trusted.find((t) => trustCovers(t, l.source) && isForgeTrust(t));
+  const t = trusted.find((t) => trustCovers(t, l) && isForgeTrust(t));
   return t ? `Source trusted with forge credentials by ${t.trusted_by}.` : null;
 }
 
@@ -506,8 +559,8 @@ export type Chip = { label: string; tone: ChipTone; title: string };
  *  holds no grant at all; a source trusted with the build sandbox or the
  *  registry credential alone shows those grants. */
 export function libraryChips(
-  l: { source: string; yanked?: { reason: string; yanked_by: string } | null },
-  trusted: { source: string; trusted_by: string; grant?: string }[],
+  l: FromRepository & { yanked?: { reason: string; yanked_by: string } | null },
+  trusted: (FromRepository & { trusted_by: string; grant?: string })[],
 ): Chip[] {
   const out: Chip[] = [];
   if (l.yanked) {
@@ -516,14 +569,14 @@ export function libraryChips(
   const trust = trustNote(l, trusted);
   if (trust) {
     out.push({ label: "trusted source", tone: "ok", title: trust });
-  } else if (!trusted.some((t) => trustCovers(t, l.source))) {
+  } else if (!trusted.some((t) => trustCovers(t, l))) {
     out.push({
       label: "untrusted source",
       tone: "muted",
       title: "The org trusts this source with nothing: no Step from it receives a long-lived forge token, the build sandbox or the registry credential.",
     });
   }
-  const sandbox = trusted.find((t) => trustCovers(t, l.source) && t.grant === "build_sandbox");
+  const sandbox = trusted.find((t) => trustCovers(t, l) && t.grant === "build_sandbox");
   if (sandbox) {
     out.push({
       label: "build sandbox",
@@ -531,7 +584,7 @@ export function libraryChips(
       title: `Source trusted with the build sandbox by ${sandbox.trusted_by}.`,
     });
   }
-  const registry = trusted.find((t) => trustCovers(t, l.source) && t.grant === "registry_credential");
+  const registry = trusted.find((t) => trustCovers(t, l) && t.grant === "registry_credential");
   if (registry) {
     out.push({
       label: "registry credential",
@@ -631,19 +684,19 @@ export function versionLabel(source: string): string {
 
 /** Trusted sources no installation comes from now: the list page keeps
  *  them, since no manage page does. */
-export function strayTrust<T extends { source: string }>(
+export function strayTrust<T extends FromRepository>(
   trusted: readonly T[],
-  installed: readonly { source: string }[],
+  installed: readonly FromRepository[],
 ): T[] {
-  return trusted.filter((t) => !installed.some((i) => trustCovers(t, i.source)));
+  return trusted.filter((t) => !installed.some((i) => trustCovers(t, i)));
 }
 
 /** Each trusted source with the installations that come from it now, for
  *  the read-only list under Library policies. An empty `libraries`: no
  *  installation comes from the source. */
-export function trustedSourceRows<T extends { source: string }, I extends { source: string }>(
+export function trustedSourceRows<T extends FromRepository, I extends FromRepository>(
   trusted: readonly T[],
   installed: readonly I[],
 ): (T & { libraries: I[] })[] {
-  return trusted.map((t) => ({ ...t, libraries: installed.filter((i) => trustCovers(t, i.source)) }));
+  return trusted.map((t) => ({ ...t, libraries: installed.filter((i) => trustCovers(t, i)) }));
 }

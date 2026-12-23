@@ -2,8 +2,15 @@
 // lists, how a row reads, the settings a certificate plugin declares, and the
 // checks the forms make before sending. The server checks everything again
 // and its answer wins. Pure functions, so the no-DOM vitest tier covers them.
-import type { CloudIdentity, CloudIdentityPlugin, CloudIdentityScope } from "./api/client";
+import type {
+  CloudIdentity,
+  CloudIdentityPlugin,
+  CloudIdentityScope,
+  LibraryInstallation,
+  LibraryLimit,
+} from "./api/client";
 import { REPO_DEFAULT_COLUMN } from "./api/client";
+import { trustCovers, trustKey, trustMatchKey } from "./libraries";
 import { scopeLabel } from "./secret-keys";
 
 export const CLOUD_IDENTITIES_DOCS = "https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/";
@@ -67,6 +74,41 @@ export function sortIdentities(list: readonly CloudIdentity[]): CloudIdentity[] 
     (a, b) =>
       identityColumn(a).localeCompare(identityColumn(b)) || a.name.localeCompare(b.name),
   );
+}
+
+/** One library the form can limit an identity to. `limit` is `null` for one
+ *  whose repository id no fetch recorded, which the server refuses. */
+export type LimitChoice = { key: string; label: string; limit: LibraryLimit | null };
+
+const limitChoice = (source: string, id: number | null | undefined, label: string): LimitChoice => ({
+  key: `${trustMatchKey(source)}#${id ?? ""}`,
+  label,
+  limit: id == null ? null : { source: trustKey(source), repository_id: id },
+});
+
+/** The key [`limitChoices`] gives `limit`; `""` for none. */
+export const limitKey = (limit: LibraryLimit | null | undefined) =>
+  limit ? limitChoice(limit.source, limit.repository_id, "").key : "";
+
+/** The libraries the form offers: each installed file once per repository,
+ *  and the one the identity is limited to (`held`) when it is no longer
+ *  installed or the list could not be read. */
+export function limitChoices(
+  installed: readonly Pick<LibraryInstallation, "name" | "source" | "repository_id">[],
+  held: LibraryLimit | null | undefined,
+): LimitChoice[] {
+  const out: LimitChoice[] = [];
+  const add = (c: LimitChoice) => {
+    if (!out.some((o) => o.key === c.key)) out.push(c);
+  };
+  for (const l of installed) {
+    const file = trustKey(l.source);
+    add(limitChoice(l.source, l.repository_id, l.repository_id == null ? `${file} · no repository id, see the library's page` : file));
+  }
+  if (held && !installed.some((l) => trustCovers(held, l))) {
+    add(limitChoice(held.source, held.repository_id, `${held.source} · not installed from this repository`));
+  }
+  return out;
 }
 
 /** One setting a certificate plugin declares. */

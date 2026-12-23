@@ -39,7 +39,11 @@ helm upgrade --install scarab deploy/helm/scarab \
 ```
 
 For production, keep credentials out of `--set`: create a Secret whose keys are the `SCARAB_*`
-environment-variable names and reference it with `secrets.existingSecret`.
+environment-variable names and reference it with `secrets.existingSecret`. The server gets every key
+of it. The Data Depot gets only the ones it reads: the database URL, the workspace token secret, the
+object store settings, and `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+`AWS_REGION` and `PGPASSWORD`. If its AWS or Postgres client needs another key, name it in
+`workspace.extraSecretKeys`.
 
 The GitHub App private key is the one credential with a bootstrap problem: storing it through the
 API needs a server that is already running, and a stored key is lost if the database is recreated.

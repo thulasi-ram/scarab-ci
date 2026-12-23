@@ -143,6 +143,9 @@ pub enum WithheldCause {
     /// The org took back or changed the cloud identity it had chosen for the
     /// entry of the Step's library since the Run was created.
     PermissionRemoved,
+    /// The cloud identity is limited to the Steps of a library, and this Step
+    /// is not one of them.
+    OtherLibrary,
 }
 
 impl WithheldCause {
@@ -172,6 +175,7 @@ impl WithheldCause {
             Self::CloudIdentity => "cloud_identity",
             Self::NotChosen => "not_chosen",
             Self::PermissionRemoved => "permission_removed",
+            Self::OtherLibrary => "other_library",
         }
     }
 
@@ -188,6 +192,7 @@ impl WithheldCause {
                 | Self::NoLongerAdmitted
                 | Self::Changed
                 | Self::PermissionRemoved
+                | Self::OtherLibrary
                 | Self::Skipped
                 | Self::NoMatch
                 | Self::Unreadable
@@ -263,10 +268,61 @@ impl Withheld {
             CloudIdentity,
             NotChosen,
             PermissionRemoved,
+            OtherLibrary,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)
     }
+}
+
+/// The permissions of a Step from a library with a `permissions:` list, as
+/// Run creation decided them (ADR 0099).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryStep {
+    /// The entries of the library's `cloud_identities` the Step has an
+    /// identity for. Each launch and refresh checks that the org's choice is
+    /// still that identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<LibraryIdentity>,
+    /// Of the secrets the Step declares, those its library lists as
+    /// optional: one no longer set when the Step launches is left out,
+    /// where another fails the launch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional_secrets: Vec<String>,
+    /// What the Step runs without for the whole Run, each with why: an
+    /// optional entry that was missing, or what a fork's Run is not given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<Withheld>,
+}
+
+impl LibraryStep {
+    pub fn is_empty(&self) -> bool {
+        self.identities.is_empty() && self.optional_secrets.is_empty() && self.withheld.is_empty()
+    }
+}
+
+/// One entry of a library's `cloud_identities` a Step has an identity for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryIdentity {
+    /// The org that chose it.
+    pub org: String,
+    /// The library's source, without its commit: what the choice is kept
+    /// against.
+    pub source: String,
+    /// The content hash of the library version the Step is from, whose
+    /// repository the choice must be for. Empty in a spec stored before
+    /// 0.27.0, whose choice is looked up by the source alone and which no
+    /// identity limited to a library lets have it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    /// The entry's name in the library.
+    pub request: String,
+    /// The identity the org had chosen when the Run was created.
+    pub identity: String,
+    /// The Step runs without it when the choice is taken back; a required
+    /// one refuses the launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 /// The most file names of each kind a [`SkippedResults`] keeps; the rest

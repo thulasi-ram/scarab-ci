@@ -666,7 +666,9 @@ async fn a_reused_file_is_stored_under_the_new_runs_fence_and_records_its_origin
 }
 
 /// Insert the `runs` row the Depot's expiry pass reads for `run`: its
-/// status, last changed `age_secs` ago.
+/// status, last changed `age_secs` ago. The records its drains left are aged
+/// with it: a pass looks only at records posted before the shortest TTL. Call
+/// it after the drain.
 async fn expiry_run(pool: &sqlx::PgPool, run: &RunId, status: &str, age_secs: i64) {
     let updated_ms = (std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -684,6 +686,12 @@ async fn expiry_run(pool: &sqlx::PgPool, run: &RunId, status: &str, age_secs: i6
     .execute(pool)
     .await
     .unwrap();
+    sqlx::query("UPDATE depot_drain_records SET posted_at = LEAST(posted_at, $2) WHERE run = $1")
+        .bind(&run.0)
+        .bind(updated_ms / 1000)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// The fence `run`'s file was drained under.

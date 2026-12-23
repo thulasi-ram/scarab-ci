@@ -29,9 +29,10 @@ use axum::{Extension, Json};
 use scarab_engine::DbError;
 use scarab_identity::Action;
 use scarab_policy::library::{
-    content_hash, fetched_as, library_name_error, LibraryIdentityChoice, LibraryInstallation,
-    LibraryStore, LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces,
-    TrustGrant, TrustedSource,
+    content_hash, fetched_as, library_name_error, needs_repository_id, repository_given_to,
+    trust_match_key, LibraryIdentityChoice, LibraryInstallation, LibraryStore, LibraryStoreError,
+    LibraryVersion, LibraryYank, NewInstallation, Replaces, RepositoryRead, TrustGrant,
+    TrustedSource,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -44,9 +45,7 @@ use crate::auth::authorize_scoped;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
-use crate::govern::libraries::{
-    check_compiles, read_source, resolve_ref, yank_impact, YankImpactDto,
-};
+use crate::govern::libraries::{yank_impact, YankImpactDto};
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
@@ -87,6 +86,9 @@ pub struct LibraryInstallationDto {
     /// content fetched at another commit moves the installation to that
     /// commit.
     pub resolved_commit: String,
+    /// The forge's id of the repository the installed version was fetched
+    /// from. `null` until a fetch records one.
+    pub repository_id: Option<u64>,
     pub installed_by: String,
     pub installed_at: i64,
     /// The installed version is yanked in this org.
@@ -154,6 +156,10 @@ pub struct TrustedSourceDto {
     pub source: String,
     /// What the trust grants.
     pub grant: TrustGrantDto,
+    /// The forge's id of the repository the grant was given to: only versions
+    /// fetched from it have the grant. `null` until a fetch records one, and
+    /// then only versions with none have it.
+    pub repository_id: Option<u64>,
     pub trusted_by: String,
     pub trusted_at: i64,
 }
@@ -230,6 +236,12 @@ pub struct TrustSourceRequest {
     /// What the trust grants; `forge_credentials` when omitted.
     #[serde(default)]
     pub grant: TrustGrantDto,
+    /// The forge's id of the repository, one that a version fetched from the
+    /// source has. Omitted: the installed version's, or the last fetched
+    /// one's when none is installed. Refused with 409 when versions from more
+    /// than one repository are installed.
+    #[serde(default)]
+    pub repository_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -296,13 +308,41 @@ pub struct FetchedLibraryDto {
     pub content_unchanged: bool,
     /// The grants (`forge_credentials`, `registry_credential`,
     /// `build_sandbox`) the org trusts this version's source with. Trust is
-    /// kept per source, not per commit, so installing this version gives it
-    /// these grants: the install must name them, exactly, in
+    /// kept per source and repository, not per commit, so installing this
+    /// version gives it these grants: the install must name them, exactly, in
     /// `carry_grants`. Empty when the source holds none.
     pub carried_grants: Vec<TrustGrantDto>,
     /// What this version asks the org for, compared with `current`: the
     /// install names in `accept` every entry with a `change`.
     pub permissions: LibraryPermissionsDto,
+    /// The forge's id of the repository the stored version is from: what an
+    /// install gives is given to that repository. It differs from
+    /// `repository.id` when this content was stored already from another
+    /// repository, whose version it stays. `null` when the forge gave no id.
+    pub repository_id: Option<u64>,
+    /// The repository the source names now, as its forge describes it.
+    /// `null` when the forge gave no id; `repository_unread` says why.
+    pub repository: Option<LibraryRepositoryDto>,
+    pub repository_unread: Option<String>,
+    /// This fetch recorded the repository's id on versions, grants or cloud
+    /// identity choices the org kept for the source from before ids were
+    /// kept.
+    pub repository_recorded: bool,
+    /// What the org installed, or gave the source, is another repository's
+    /// that had this name. This version has none of what that one was given,
+    /// and an upgrade accepts every entry of `permissions`.
+    pub repository_changed: bool,
+}
+
+/// A repository, as its forge describes it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LibraryRepositoryDto {
+    /// The forge's id of it, which a rename or a transfer does not change.
+    pub id: u64,
+    /// The account that owns it.
+    pub owner: Option<String>,
+    /// When it was created, as the forge writes it (RFC 3339).
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -497,7 +537,11 @@ fn yank_dto(y: &LibraryYank, name: &str, source: &str) -> LibraryYankDto {
     }
 }
 
-fn installation_dto(i: &LibraryInstallation, yanks: &[LibraryYank]) -> LibraryInstallationDto {
+fn installation_dto(
+    i: &LibraryInstallation,
+    repository_id: Option<u64>,
+    yanks: &[LibraryYank],
+) -> LibraryInstallationDto {
     LibraryInstallationDto {
         id: i.id.clone(),
         name: i.name.clone(),
@@ -505,6 +549,7 @@ fn installation_dto(i: &LibraryInstallation, yanks: &[LibraryYank]) -> LibraryIn
         source: i.source.clone(),
         requested_ref: i.requested_ref.clone(),
         resolved_commit: i.resolved_commit.clone(),
+        repository_id,
         installed_by: i.installed_by.clone(),
         installed_at: i.installed_at,
         yanked: yanks
@@ -557,6 +602,11 @@ pub(crate) async fn list_libraries(
     let installations = store.installations(&org).await?;
     let yanks = store.yanks(&org).await?;
     let trusted = store.trusted_sources(&org).await?;
+    let hashes = installations
+        .iter()
+        .map(|i| i.content_hash.clone())
+        .collect();
+    let versions = store.held_by_versions(&org, &hashes).await?;
     let mut described = Vec::with_capacity(yanks.len());
     for y in &yanks {
         described.push(described_yank(store, y).await?);
@@ -564,7 +614,10 @@ pub(crate) async fn list_libraries(
     let dto = OrgLibrariesDto {
         installations: installations
             .iter()
-            .map(|i| installation_dto(i, &yanks))
+            .map(|i| {
+                let repository_id = versions.get(&i.content_hash).and_then(|v| v.repository_id);
+                installation_dto(i, repository_id, &yanks)
+            })
             .collect(),
         yanks: described,
         trusted_sources: trusted.iter().map(trusted_dto).collect(),
@@ -602,14 +655,15 @@ pub(crate) async fn get_library_installation(
         .await?
         .ok_or(ApiError::NotFound)?;
     let yanks = store.yanks(&org).await?;
-    let mut dto = installation_dto(&installation, &yanks);
-    if let Some(version) = store.version(&org, &installation.content_hash).await? {
+    let version = store.version(&org, &installation.content_hash).await?;
+    let repository_id = version.as_ref().and_then(|v| v.repository_id);
+    let mut dto = installation_dto(&installation, repository_id, &yanks);
+    if let Some(version) = version {
         let permissions = describe(
             store,
             &org,
             &installation.name,
-            &installation.source,
-            version.content,
+            version,
             ComparedWith::Nothing,
         )
         .await;
@@ -632,28 +686,10 @@ fn trusted_dto(t: &TrustedSource) -> TrustedSourceDto {
     TrustedSourceDto {
         source: t.source.clone(),
         grant: t.grant.into(),
+        repository_id: t.repository_id,
         trusted_by: t.trusted_by.clone(),
         trusted_at: t.trusted_at,
     }
-}
-
-/// The grants `org` trusts `source`'s trust key with: what a version from
-/// `source` receives once installed. Trust is kept per source, not per
-/// commit, so an upgrade carries these to code nobody trusted by name; the
-/// install names them in `carry_grants` to confirm it (8c62098).
-async fn carried_grants(
-    store: &dyn LibraryStore,
-    org: &str,
-    source: &str,
-) -> Result<BTreeSet<TrustGrant>, ApiError> {
-    let key = scarab_policy::library::trust_match_key(source);
-    Ok(store
-        .trusted_sources(org)
-        .await?
-        .into_iter()
-        .filter(|t| scarab_policy::library::trust_match_key(&t.source) == key)
-        .map(|t| t.grant)
-        .collect())
 }
 
 fn grant_names(grants: &BTreeSet<TrustGrant>) -> String {
@@ -707,7 +743,7 @@ fn carry_refusal(
 /// parse reads it: `https://github.com/...` is `github.com/...`, the form
 /// an installed library's source has, so the trust applies to it (flow
 /// audit 0.14.0 L39).
-fn trust_source_key(source: &str) -> Result<String, ApiError> {
+pub(crate) fn trust_source_key(source: &str) -> Result<String, ApiError> {
     let key = scarab_policy::library::trust_key(source.trim());
     let parsed = LibrarySource::parse(&format!("{key}@{}", "0".repeat(40))).map_err(|e| {
         ApiError::BadRequest(format!(
@@ -736,7 +772,8 @@ fn trust_source_key(source: &str) -> Result<String, ApiError> {
         (status = 200, body = TrustedSourceDto),
         (status = 400, description = "not a library source"),
         (status = 403, description = "not an org admin, or no step-up"),
-        (status = 404, description = "libraries not configured")
+        (status = 404, description = "libraries not configured"),
+        (status = 409, description = "no version was fetched from `repository_id`, or it is left out and versions from more than one repository are installed")
     )
 )]
 pub(crate) async fn trust_library_source(
@@ -749,12 +786,14 @@ pub(crate) async fn trust_library_source(
     let by = org_caller(&st, &headers, &org, Action::Administer).await?;
     crate::base::orgs::refuse_reserved_org(&org, "trust a library source")?;
     let source = trust_source_key(&body.source)?;
+    let store = store(&st)?;
     crate::base::orgs::note_org(st.connections.as_deref(), &org).await?;
     let now = st.clock.now().await.0;
-    let t = store(&st)?
+    let t = store
         .trust_source(&TrustedSource {
             org,
             source,
+            repository_id: body.repository_id,
             grant: body.grant.into(),
             trusted_by: by.clone(),
             trusted_at: now,
@@ -764,6 +803,7 @@ pub(crate) async fn trust_library_source(
     tracing::warn!(
         org = %t.org,
         source = %t.source,
+        repository_id = ?t.repository_id,
         grant = t.grant.as_str(),
         by = %by,
         "library source trusted with {}",
@@ -835,6 +875,9 @@ pub struct LibraryCloudIdentityDto {
     /// The cloud identity's name, looked up for the Run's Environment, then
     /// its Project, then the org.
     pub identity: String,
+    /// The forge's id of the repository it was chosen for: only versions
+    /// fetched from it get the identity.
+    pub repository_id: Option<u64>,
     pub chosen_by: String,
     pub chosen_at: i64,
 }
@@ -857,6 +900,12 @@ pub struct ChooseLibraryIdentityRequest {
     pub request: String,
     /// The name of the cloud identity it gets.
     pub identity: String,
+    /// The forge's id of the repository, one that a version fetched from the
+    /// source has. Omitted: the installed version's, or the last fetched
+    /// one's when none is installed. Refused with 409 when versions from more
+    /// than one repository are installed.
+    #[serde(default)]
+    pub repository_id: Option<u64>,
 }
 
 /// `DELETE …/library-cloud-identities?source=…&request=…`.
@@ -886,7 +935,8 @@ pub struct ClearLibraryIdentityQuery {
         (status = 200, body = LibraryCloudIdentityDto),
         (status = 400, description = "not a library source, not a cloud identity name, or no installed library from the source asks for the entry"),
         (status = 403, description = "not an org admin, or no step-up"),
-        (status = 404, description = "libraries not configured")
+        (status = 404, description = "libraries not configured"),
+        (status = 409, description = "no version was fetched from `repository_id`, or it is left out and versions from more than one repository are installed")
     )
 )]
 pub(crate) async fn choose_library_identity(
@@ -901,7 +951,9 @@ pub(crate) async fn choose_library_identity(
     let source = trust_source_key(&body.source)?;
     check_identity_name(&body.identity)?;
     let store = store(&st)?;
-    if !is_requested(store, &org, &source, &body.request).await? {
+    let stored = store.stored_repositories(&org, &source).await?;
+    let repository_id = repository_given_to(&source, &stored, body.repository_id)?;
+    if !is_requested(store, &org, &source, repository_id, &body.request).await? {
         return Err(ApiError::BadRequest(format!(
             "no library installed from `{source}` asks for a cloud identity `{}`",
             body.request.escape_debug()
@@ -912,6 +964,7 @@ pub(crate) async fn choose_library_identity(
         .choose_identity(&LibraryIdentityChoice {
             org,
             source,
+            repository_id: body.repository_id,
             request: body.request,
             identity: body.identity,
             chosen_by: by.clone(),
@@ -931,6 +984,7 @@ pub(crate) async fn choose_library_identity(
         source: choice.source,
         request: choice.request,
         identity: choice.identity,
+        repository_id: choice.repository_id,
         chosen_by: choice.chosen_by,
         chosen_at: choice.chosen_at,
     };
@@ -976,7 +1030,10 @@ pub const MAX_NEVER_INSTALLED_VERSIONS: usize = 50;
 
 /// Fetch a library from a git source pinned to a commit, check it compiles
 /// as a closed library, store it, and return it with the diff from the
-/// version installed under the same name. Installs nothing. The org keeps
+/// version installed under the same name. Installs nothing. The version keeps
+/// the forge's id of its repository. When the forge gives none, the fetch is
+/// refused if the org has an installation, a grant or a cloud identity choice
+/// from the repository's name, or has recorded an id for it. The org keeps
 /// the [`MAX_NEVER_INSTALLED_VERSIONS`] most recent fetches that were never
 /// installed; an older one has to be fetched again. Administer on the org.
 #[utoipa::path(
@@ -987,7 +1044,7 @@ pub const MAX_NEVER_INSTALLED_VERSIONS: usize = 50;
     summary = "Fetch a library version to review before installing",
     responses(
         (status = 200, body = FetchedLibraryDto),
-        (status = 400, description = "a bad source or name, a fetch that failed, or a file that does not compile as a closed library"),
+        (status = 400, description = "a bad source or name, a fetch that failed, a repository whose id could not be read while the org has an installation, a grant or an id for its name, or a file that does not compile as a closed library"),
         (status = 403, description = "not an org admin, a host Scarab does not fetch from, or a private repository outside the org"),
         (status = 404, description = "libraries not configured")
     )
@@ -1007,14 +1064,10 @@ pub(crate) async fn fetch_library(
         Some(git_ref) => {
             let unpinned =
                 LibrarySource::parse_unpinned(&body.source).map_err(ApiError::BadRequest)?;
-            let commit = resolve_ref(
-                &st.library_sources(),
-                &org,
-                &unpinned,
-                git_ref,
-                body.connection.as_deref(),
-            )
-            .await?;
+            let commit = st
+                .library_sources()
+                .resolve_ref(&org, &unpinned, git_ref, body.connection.as_deref())
+                .await?;
             unpinned.at(&commit).map_err(ApiError::BadRequest)?
         }
     };
@@ -1034,16 +1087,15 @@ pub(crate) async fn fetch_library(
             name
         }
     };
-    let content = read_source(
-        &st.library_sources(),
-        &org,
-        &src,
-        body.connection.as_deref(),
-    )
-    .await?;
+    let content = st
+        .library_sources()
+        .read_source(&org, &src, body.connection.as_deref())
+        .await?;
     crate::base::orgs::note_org(st.connections.as_deref(), &org).await?;
     let hash = content_hash(&content);
     check_compiles(store, &org, &name, &content).await?;
+    let repository = fetched_repository(&st, store, &org, &src, body.connection.as_deref()).await?;
+    let repository_id = repository.dto.as_ref().ok().map(|r| r.id);
     let now = st.clock.now().await.0;
     let stored = store
         .put_version(&LibraryVersion {
@@ -1056,6 +1108,7 @@ pub(crate) async fn fetch_library(
             fetched_at: now,
             requested_ref: requested_ref.map(str::to_string),
             resolved_commit: src.commit.clone(),
+            repository_id,
         })
         .await?;
     // Bound what fetches store: an org keeps its most recent fetched
@@ -1073,22 +1126,27 @@ pub(crate) async fn fetch_library(
             let old = store
                 .version(&org, &c.content_hash)
                 .await?
-                .map(|v| v.content)
-                .unwrap_or_default();
-            (line_diff(&old, &content), ComparedWith::Installed(old))
+                .ok_or(LibraryStoreError::Conflict)?;
+            (
+                line_diff(&old.content, &content),
+                ComparedWith::installed(old, stored.repository_id),
+            )
         }
         None => (String::new(), ComparedWith::FirstInstall),
     };
-    let carried = carried_grants(store, &org, &stored.source).await?;
-    let permissions = describe(
-        store,
-        &org,
-        &name,
-        &stored.source,
-        content.clone(),
-        compared,
-    )
-    .await?;
+    let carried = store
+        .held_by_version(&org, &stored.content_hash)
+        .await?
+        .grants;
+    let from_another = matches!(compared, ComparedWith::AnotherRepository(_));
+    let permissions = describe(store, &org, &name, stored.clone(), compared).await?;
+    let repository_changed = from_another
+        || !permissions.installed_from_another_repository.is_empty()
+        || (current.is_none() && given_to_another(store, &stored).await?);
+    if repository_changed {
+        tracing::warn!(org = %org, source = %stored.source, repository_id = ?stored.repository_id,
+            "a library was fetched from another repository than the org's grants name");
+    }
     let content_unchanged = current
         .as_ref()
         .is_some_and(|c| c.content_hash == stored.content_hash);
@@ -1109,7 +1167,114 @@ pub(crate) async fn fetch_library(
         content_unchanged,
         carried_grants: carried.into_iter().map(Into::into).collect(),
         permissions,
+        repository_id: stored.repository_id,
+        repository_unread: repository.dto.as_ref().err().cloned(),
+        repository: repository.dto.ok(),
+        repository_recorded: repository.recorded,
+        repository_changed,
     }))
+}
+
+/// The repository a fetch reads from.
+struct FetchedRepository {
+    /// `Err` is why the forge gave no id.
+    dto: Result<LibraryRepositoryDto, String>,
+    recorded: bool,
+}
+
+/// Checks `content` compiles as `lib:<name>` in `org`, in place of whatever
+/// is installed under that name.
+async fn check_compiles(
+    store: &dyn LibraryStore,
+    org: &str,
+    name: &str,
+    content: &str,
+) -> Result<(), ApiError> {
+    let mut installed = store.installed_for_compile(org).await?;
+    installed.remove(name);
+    let content = content.to_string();
+    let owned_name = name.to_string();
+    let checked = tokio::task::spawn_blocking(move || {
+        scarab_pipeline::check_installed_library(&owned_name, &content, &installed)
+    })
+    .await
+    .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
+    checked.map_err(|d| {
+        ApiError::BadRequest(format!(
+            "the file cannot be installed as `lib:{name}`:\n  - {}",
+            d.join("\n  - ")
+        ))
+    })
+}
+
+/// Which repository `src` names now, its id recorded on what the org kept for
+/// the name before ids were ([`LibraryStore::adopt_repository`]). With no id
+/// from the forge, a version could not be told from another repository's:
+/// refused when the org relies on anything from the name
+/// ([`needs_repository_id`]), with an id or without.
+async fn fetched_repository(
+    st: &GovernState,
+    store: &dyn LibraryStore,
+    org: &str,
+    src: &LibrarySource,
+    connection: Option<&str>,
+) -> Result<FetchedRepository, ApiError> {
+    let read = st
+        .library_sources()
+        .read_repository(org, src, connection)
+        .await;
+    let source = src.to_string();
+    let read = match read {
+        Ok(read) => read,
+        Err(why) => {
+            let stored = store.stored_repositories(org, &source).await?;
+            if !needs_repository_id(&stored) {
+                return Ok(FetchedRepository {
+                    dto: Err(why),
+                    recorded: false,
+                });
+            }
+            return Err(ApiError::BadRequest(format!(
+                "Scarab could not read the repository id of {}/{}/{}, so it cannot tell whether \
+                 this is the repository the org's libraries and grants are from: {why}. If the \
+                 repository was renamed, use its new name; otherwise fetch again later",
+                src.host, src.owner, src.repo
+            )));
+        }
+    };
+    let repository = RepositoryRead::new(read.id, read.created_at.as_deref());
+    let recorded = store.adopt_repository(org, &source, &repository).await? > 0;
+    if recorded {
+        tracing::info!(org = %org, source = %source, repository_id = read.id,
+            "repository id recorded on a library's versions and grants");
+    }
+    Ok(FetchedRepository {
+        dto: Ok(LibraryRepositoryDto {
+            id: read.id,
+            owner: read.owner_login,
+            created_at: read.created_at,
+        }),
+        recorded,
+    })
+}
+
+/// Whether the org has a grant or a cloud identity choice for `version`'s
+/// source that was given to another repository.
+async fn given_to_another(
+    store: &dyn LibraryStore,
+    version: &LibraryVersion,
+) -> Result<bool, ApiError> {
+    let key = trust_match_key(&version.source);
+    let trusted = store.trusted_sources(&version.org).await?;
+    let chosen = store
+        .identity_choices(&version.org, &version.source)
+        .await?;
+    Ok(trusted
+        .iter()
+        .filter(|t| trust_match_key(&t.source) == key)
+        .map(|t| t.repository_id)
+        .chain(chosen.values().map(|c| c.repository_id))
+        .any(|id| id != version.repository_id))
 }
 
 /// Install or upgrade `lib:<name>` to a fetched version. Needs a step-up:
@@ -1166,7 +1331,8 @@ pub(crate) async fn install_library(
     // Checked before the step-up, so a request that names the wrong grants
     // is refused without asking for a confirmation (git-bug 9c54b46). The
     // store checks again in the install's own transaction.
-    let carried = carried_grants(store, &org, &version.source).await?;
+    let held = store.held_by_version(&org, &version.content_hash).await?;
+    let carried = held.grants;
     let acked: BTreeSet<TrustGrant> = body.carry_grants.iter().map(|&g| g.into()).collect();
     if let Some(why) = carry_refusal(&version.source, &carried, &acked) {
         return Err(ApiError::BadRequest(why));
@@ -1177,7 +1343,7 @@ pub(crate) async fn install_library(
     let compared = match &body.replaces {
         None => ComparedWith::FirstInstall,
         Some(h) => match store.version(&org, h).await? {
-            Some(old) => ComparedWith::Installed(old.content),
+            Some(old) => ComparedWith::installed(old, version.repository_id),
             None => return Err(LibraryStoreError::Conflict.into()),
         },
     };
@@ -1192,9 +1358,7 @@ pub(crate) async fn install_library(
             accept: body.accept.into_iter().collect(),
         },
     )?;
-    if !gives.cloud_identities.is_empty() {
-        gives.check_shown(&store.identity_choices(&org, &version.source).await?)?;
-    }
+    gives.check_shown(&held.cloud_identities)?;
     // What the admin fetched, and what it replaces: the step-up names them,
     // and the installation records the ones confirmed here, whatever a
     // fetch after this read changes on the version. A client that names
@@ -1346,7 +1510,7 @@ pub(crate) async fn install_library(
     Ok(Json(
         crate::base::people::shown(
             st.identities.as_deref(),
-            installation_dto(&installed, &yanks),
+            installation_dto(&installed, version.repository_id, &yanks),
         )
         .await,
     ))

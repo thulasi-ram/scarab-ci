@@ -1,0 +1,283 @@
+//! [`PostgresDb::migrate`]: an index a failed `CONCURRENTLY` build left
+//! invalid is built again, and servers that start at once take turns. Of
+//! Postgres alone, so not a contract.
+
+use super::{attempt, seed_run_and_step};
+use crate::common::fresh_db;
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
+use scarab_engine::{ConcurrencyPolicy, RunId, StepId, Timestamp};
+
+/// An index a `CONCURRENTLY` migration builds, as Postgres holds it:
+/// `(valid, unique)`, or `None` with no index of that name.
+async fn index_state(pool: &sqlx::PgPool, name: &str) -> Option<(bool, bool)> {
+    sqlx::query_as(
+        "SELECT i.indisvalid, i.indisunique FROM pg_index i
+         WHERE i.indexrelid = to_regclass($1)",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+/// Leave index `name` on `table (column)` invalid the way a failed
+/// `CONCURRENTLY` build does: a unique build over two rows with one value
+/// fails.
+async fn break_index(pool: &sqlx::PgPool, name: &str, table: &str, column: &str) {
+    sqlx::raw_sql(&format!("DROP INDEX IF EXISTS {name}"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&format!(
+        "CREATE UNIQUE INDEX CONCURRENTLY {name} ON {table} ({column})"
+    ))
+    .execute(pool)
+    .await
+    .unwrap_err();
+    assert_eq!(index_state(pool, name).await, Some((false, true)));
+}
+
+/// A migration's `CONCURRENTLY` index: a build that fails or is killed
+/// leaves an invalid index of its name, which `IF NOT EXISTS` passes over;
+/// `migrate` builds it again, when the migration runs again (the failed run
+/// was not recorded) and when it is recorded already. `seed` writes two rows
+/// with one value of the column. Kills: an invalid index left in place,
+/// which the planner never uses; an index left out of `CONCURRENT_INDEXES`.
+async fn rebuilds_an_invalid_concurrent_index(
+    name: &str,
+    table: &str,
+    column: &str,
+    version: i64,
+    seed: impl for<'a> Fn(
+        &'a PostgresDb,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>,
+) {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+    seed(&db).await;
+
+    // The build failed, so the migration was not recorded: it runs again.
+    break_index(&tdb.pool, name, table, column).await;
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(version)
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+
+    // The migration recorded with the index invalid.
+    break_index(&tdb.pool, name, table, column).await;
+    db.migrate().await.unwrap();
+    assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+    tdb.cleanup().await;
+}
+
+/// 0100's `attempts_started_at_idx`.
+#[tokio::test]
+async fn migrate_builds_again_an_index_a_failed_concurrent_build_left_invalid() {
+    rebuilds_an_invalid_concurrent_index(
+        "attempts_started_at_idx",
+        "attempts",
+        "started_at",
+        100,
+        |db| {
+            Box::pin(async move {
+                let (run, step) = (RunId("r-idx".into()), StepId("build".into()));
+                seed_run_and_step(db, &run, &step).await;
+                for a in ["a1", "a2"] {
+                    db.record_attempt(&run, &step, &attempt(a, 7))
+                        .await
+                        .unwrap();
+                }
+            })
+        },
+    )
+    .await;
+}
+
+/// M3: 0105's `webhook_deliveries_at_idx` (ADR-0083 §9).
+#[tokio::test]
+async fn migrate_builds_webhook_deliveries_at_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index(
+        "webhook_deliveries_at_idx",
+        "webhook_deliveries",
+        "at",
+        105,
+        |db| {
+            Box::pin(async move {
+                for id in ["d1", "d2"] {
+                    sqlx::query(
+                        "INSERT INTO webhook_deliveries (forge, id, at) VALUES ('github', $1, 7)",
+                    )
+                    .bind(id)
+                    .execute(db.pool_for_tests())
+                    .await
+                    .unwrap();
+                }
+            })
+        },
+    )
+    .await;
+}
+
+/// 0132's `runs_tenant_project_key_idx`, the repository runs list's index
+/// by the folded Project name.
+#[tokio::test]
+async fn migrate_builds_runs_tenant_project_key_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index(
+        "runs_tenant_project_key_idx",
+        "runs",
+        "tenant_org",
+        132,
+        |db| {
+            Box::pin(async move {
+                for id in ["r1", "r2"] {
+                    let run = RunId(id.into());
+                    db.create_run(&run, 1, 1, Timestamp(7)).await.unwrap();
+                    db.set_run_tenant(&run, "acme", "web").await.unwrap();
+                }
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn migrate_builds_runs_replace_waiting_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index(
+        "runs_replace_waiting_idx",
+        "runs",
+        "concurrency_group",
+        141,
+        |db| {
+            Box::pin(async move {
+                for id in ["r1", "r2"] {
+                    let run = RunId(id.into());
+                    db.create_run(&run, 1, 1, Timestamp(7)).await.unwrap();
+                    db.set_run_concurrency(
+                        &run,
+                        "acme/web:deploy",
+                        ConcurrencyPolicy::ReplaceWaiting,
+                    )
+                    .await
+                    .unwrap();
+                }
+            })
+        },
+    )
+    .await;
+}
+
+/// 0160's and 0161's indexes on drain records, by error (git-bug 06f4c08).
+#[tokio::test]
+async fn migrate_builds_the_drain_record_indexes_again_when_they_are_invalid() {
+    for (name, version) in [
+        ("depot_drain_records_error_idx", 160),
+        ("depot_drain_records_success_idx", 161),
+    ] {
+        rebuilds_an_invalid_concurrent_index(
+            name,
+            "depot_drain_records",
+            "posted_at",
+            version,
+            |db| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO depot_drain_records
+                             (fence_key, run, step, attempt, version, posted_at, record)
+                         VALUES ('f1', 'r', 's', 'a1', 1, 7, '{}'), ('f2', 'r', 's', 'a2', 1, 7, '{}')",
+                    )
+                    .execute(db.pool_for_tests())
+                    .await
+                    .unwrap();
+                })
+            },
+        )
+        .await;
+    }
+}
+
+/// Two servers start at once with one index to build and one that an earlier
+/// build left invalid: both come up, and both indexes are valid. The test
+/// holds the migration lock until both have asked for it, so one is still
+/// waiting while the other builds. Kills: a wait inside
+/// `SELECT pg_advisory_lock(..)`, whose snapshot the `CONCURRENTLY` build
+/// waits for ("deadlock detected"); an invalid index accepted as present.
+#[tokio::test]
+async fn two_servers_that_migrate_at_once_build_the_indexes() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let (missing, invalid) = (
+        "depot_drain_records_error_idx",
+        "depot_drain_records_success_idx",
+    );
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    sqlx::query(
+        "INSERT INTO depot_drain_records (fence_key, run, step, attempt, version, posted_at, record)
+         VALUES ('f1', 'r', 's', 'a1', 1, 7, '{}'), ('f2', 'r', 's', 'a2', 1, 7, '{}')",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(&format!("DROP INDEX {missing}"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    break_index(&tdb.pool, invalid, "depot_drain_records", "posted_at").await;
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version IN (160, 161)")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let mut holder = tdb.pool.acquire().await.unwrap();
+    // Named here, not read from the crate: servers of two versions meet on it.
+    let key = "SELECT pg_advisory_lock(hashtextextended('scarab:migrate', 0))";
+    sqlx::query(key).execute(&mut *holder).await.unwrap();
+    let start = || async {
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        db.migrate().await
+    };
+    let release = async {
+        let both_asked = async {
+            loop {
+                let asked: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()
+                   AND query LIKE 'SELECT pg_%advisory_lock(%'",
+                )
+                .fetch_one(&mut *holder)
+                .await
+                .unwrap();
+                if asked == 2 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), both_asked)
+            .await
+            .expect("both servers ask for the migration lock");
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('scarab:migrate', 0))")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+    };
+    // Joined, not spawned: the future of `migrate` is not `Send`.
+    let (one, two, ()) = tokio::join!(start(), start(), release);
+    drop(holder);
+    assert!(one.is_ok() && two.is_ok(), "one: {one:?}, two: {two:?}");
+    for name in [missing, invalid] {
+        assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+    }
+    tdb.cleanup().await;
+}

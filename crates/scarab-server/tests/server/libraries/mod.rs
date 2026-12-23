@@ -5,6 +5,7 @@ mod permissions;
 mod redteam_install_r1;
 mod redteam_install_r2;
 mod redteam_render_r1;
+mod repository_id;
 mod runs;
 mod scopes;
 mod ui_api;

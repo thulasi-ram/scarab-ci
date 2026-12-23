@@ -853,8 +853,13 @@ impl SecretInjectingExecutor {
             Ok(admission) => {
                 // A library's identity the org took back or changed is not
                 // renewed (ADR 0099 §7), required or not.
-                let lost =
-                    library_identity::taken_back(self.libraries.as_deref(), &spec.library).await?;
+                let lost = library_identity::taken_back(
+                    self.libraries.as_deref(),
+                    self.db.as_ref(),
+                    step,
+                    &spec.library,
+                )
+                .await?;
                 withheld.extend(lost.iter().map(|l| library_identity::withheld(l)));
                 let lost = library_identity::names_lost(&spec.library, &lost);
                 let held: Vec<crate::logs::HeldIdentity> = held
@@ -871,7 +876,9 @@ impl SecretInjectingExecutor {
                 let decisions = crate::exec::cloud_identity::decide_cloud_identities(
                     self.cloud_identities.as_ref(),
                     self.db.as_ref(),
+                    self.libraries.as_deref(),
                     step,
+                    &spec.library,
                     &occasion,
                     ctx.as_ref(),
                     admission.before_approval,
@@ -1214,7 +1221,13 @@ impl Executor for SecretInjectingExecutor {
         // since the Run was created (ADR 0099 §7): a required one refuses the
         // launch, before an identity's credential is made, and an optional one is not
         // asked for.
-        let lost = library_identity::taken_back(self.libraries.as_deref(), &spec.library).await?;
+        let lost = library_identity::taken_back(
+            self.libraries.as_deref(),
+            self.db.as_ref(),
+            step,
+            &spec.library,
+        )
+        .await?;
         if let Some(required) = lost.iter().find(|l| !l.optional) {
             return Err(ExecError::Refused(library_identity::refusal(required)));
         }
@@ -1242,7 +1255,9 @@ impl Executor for SecretInjectingExecutor {
         let decisions = crate::exec::cloud_identity::decide_cloud_identities(
             self.cloud_identities.as_ref(),
             self.db.as_ref(),
+            self.libraries.as_deref(),
             step,
+            &spec.library,
             &occasion,
             ctx.as_ref(),
             admission.before_approval,
@@ -1328,26 +1343,39 @@ impl Executor for SecretInjectingExecutor {
         // Resolve (with inheritance), register each value with the redactor, and
         // honor the fork-PR lockout — all inside `resolve_step_secrets`.
         let keys: Vec<String> = spec.secrets.iter().map(|s| s.name.clone()).collect();
-        let resolved =
-            match resolve_each(self.secrets.as_ref(), &scope, &keys, ctx.locked_out).await {
-                Ok(resolved) => resolved,
-                // A secret set in no scope the Step reads: the launch fails
-                // as before (the scheduler retries it, then dead-letters the
-                // Run), and the Step says which secret is missing.
-                Err((key, e)) => {
-                    if matches!(e, scarab_secrets::SecretError::NotFound) {
-                        withheld.push(withheld::secret_not_set(&key, &environment));
-                    }
-                    withheld::record(
-                        Some(self.db.as_ref()),
-                        step,
-                        withheld,
-                        self.clock.now().await,
-                    )
-                    .await;
-                    return Err(ExecError::Other(e.to_string()));
+        let optional = &spec.library.optional_secrets;
+        let (resolved, unset) = match resolve_each(
+            self.secrets.as_ref(),
+            &scope,
+            &keys,
+            optional,
+            ctx.locked_out,
+        )
+        .await
+        {
+            Ok(resolved) => resolved,
+            // A secret set in no scope the Step reads: the launch fails
+            // as before (the scheduler retries it, then dead-letters the
+            // Run), and the Step says which secret is missing.
+            Err((key, e)) => {
+                if matches!(e, scarab_secrets::SecretError::NotFound) {
+                    withheld.push(withheld::secret_not_set(&key, &environment));
                 }
-            };
+                withheld::record(
+                    Some(self.db.as_ref()),
+                    step,
+                    withheld,
+                    self.clock.now().await,
+                )
+                .await;
+                return Err(ExecError::Other(e.to_string()));
+            }
+        };
+        withheld.extend(
+            unset
+                .iter()
+                .map(|key| withheld::optional_secret_not_set(key, &environment)),
+        );
         withheld::record(
             Some(self.db.as_ref()),
             step,
@@ -1359,6 +1387,7 @@ impl Executor for SecretInjectingExecutor {
         // The values ride the launch copy only. The executor mounts each one
         // as a file and never writes a value into the Pod spec (ADR-0014).
         let mut spec = spec.clone();
+        spec.secrets.retain(|s| !unset.contains(&s.name));
         spec.resolved_secrets = scarab_engine::ResolvedSecrets(resolved);
         if let Some(name) = spec.resolved_secrets.first_non_text_env(&spec.secrets) {
             return Err(ExecError::Refused(format!(
@@ -1713,34 +1742,44 @@ pub async fn resolve_step_secrets(
     keys: &[String],
     locked_out: bool,
 ) -> Result<Vec<(String, Vec<u8>)>, scarab_secrets::SecretError> {
-    resolve_each(provider, scope, keys, locked_out)
+    resolve_each(provider, scope, keys, &[], locked_out)
         .await
+        .map(|(values, _)| values)
         .map_err(|(_, e)| e)
 }
 
-/// [`resolve_step_secrets`], its error naming the key it failed on.
+/// The values of a Step's secrets, and the names that are set in no scope.
+type ResolvedSecrets = (Vec<(String, Vec<u8>)>, Vec<String>);
+
+/// [`resolve_step_secrets`], its error naming the key it failed on. One of
+/// `optional` that is set in no scope is no error: its name is returned beside
+/// the values.
 async fn resolve_each(
     provider: &dyn scarab_secrets::SecretProvider,
     scope: &scarab_secrets::SecretScope,
     keys: &[String],
+    optional: &[String],
     locked_out: bool,
-) -> Result<Vec<(String, Vec<u8>)>, (String, scarab_secrets::SecretError)> {
+) -> Result<ResolvedSecrets, (String, scarab_secrets::SecretError)> {
     // Fork-PR lockout (ADR-0015): untrusted runs get NO secrets, so we never
     // even read them from the provider.
     if locked_out {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let mut env = Vec::with_capacity(keys.len());
+    let mut unset = Vec::new();
     for key in keys {
         // `resolve` (not `get`) so an env-scoped run inherits repo/org secrets
         // (ADR-0037); the exact scope is tried first, so exact hits are unchanged.
-        let secret = provider
-            .resolve(scope, key)
-            .await
-            .map_err(|e| (key.clone(), e))?;
-        env.push((key.clone(), secret.value));
+        match provider.resolve(scope, key).await {
+            Ok(secret) => env.push((key.clone(), secret.value)),
+            Err(scarab_secrets::SecretError::NotFound) if optional.contains(key) => {
+                unset.push(key.clone())
+            }
+            Err(e) => return Err((key.clone(), e)),
+        }
     }
-    Ok(env)
+    Ok((env, unset))
 }
 
 #[cfg(test)]

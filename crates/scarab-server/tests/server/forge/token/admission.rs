@@ -143,6 +143,7 @@ fn minting(files: &[(&str, &str)]) -> FakeForge {
 /// `content` installed in `acme` as `<name>` from `source`.
 async fn install(libs: &InMemoryLibraries, name: &str, content: &str, source: &str) {
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -181,6 +182,7 @@ async fn install(libs: &InMemoryLibraries, name: &str, content: &str, source: &s
 /// Trusts `source` (its commit stripped) in `acme`.
 async fn trust(libs: &InMemoryLibraries, source: &str) {
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: scarab_policy::library::trust_key(source).into(),
         grant: scarab_policy::library::TrustGrant::ForgeCredentials,
@@ -485,6 +487,7 @@ async fn trust_follows_the_source_across_upgrades() {
     );
 
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: "github.com/acme/libs//pusher.yaml".into(),
         grant: scarab_policy::library::TrustGrant::ForgeCredentials,

@@ -152,8 +152,8 @@ impl Api {
     }
 
     /// GET `path` and parse the JSON answer; a failure comes back unprinted,
-    /// so a caller that retries can decide what is worth giving up on.
-    async fn try_get_json(&self, path: &str) -> Result<Value, GetFailure> {
+    /// so a caller that retries, or goes on without the answer, can decide.
+    pub async fn try_get_json(&self, path: &str) -> Result<Value, GetFailure> {
         let url = self.url(path);
         let mut req = self.client.get(&url);
         if let Some(t) = &self.token {
@@ -174,7 +174,7 @@ impl Api {
 }
 
 /// Why a GET did not produce JSON.
-enum GetFailure {
+pub enum GetFailure {
     /// No answer, or an unreadable one.
     Transport(String),
     /// A non-2xx answer: its status and body.
@@ -220,7 +220,7 @@ pub fn sanitize(s: &str) -> String {
 /// code points. The same set as the server's
 /// `scarab_server::step_up::ops::is_invisible` (the CLI does not link the
 /// server), enumerated by hand (Unicode 15.1).
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

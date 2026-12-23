@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { CloudIdentity, CloudIdentityPlugin } from "./api/client";
 import {
   identityScopeLabel,
+  limitChoices,
+  limitKey,
   mayChange,
   nameError,
   notUsedReason,
@@ -34,6 +36,31 @@ describe("settings", () => {
 
   it("leaves a pattern JavaScript cannot compile to the server", () => {
     expect(settingError({ name: "x", optional: false, pattern: "(?P<n>a)" }, "b")).toBeNull();
+  });
+});
+
+describe("the library an identity is limited to", () => {
+  const file = "github.com/acme/libs//image.yaml";
+  const lib = (name: string, repository_id: number | null, commit = "1") => ({
+    name,
+    source: `${file}@${commit.repeat(40)}`,
+    repository_id,
+  });
+
+  // Kills: an edit that loses the limit because the library is gone or its
+  // name now belongs to another repository; a choice with no id, which the
+  // server refuses.
+  it("offers each installed file once per repository, and keeps the one held", () => {
+    const held = { source: file, repository_id: 100 };
+    const same = limitChoices([lib("image", 100), lib("image-old", 100, "2")], held);
+    expect(same.map((c) => c.limit)).toEqual([held]);
+    expect(same[0]!.key).toBe(limitKey(held));
+    const taken = limitChoices([lib("image", 200)], held);
+    expect(taken.map((c) => c.limit?.repository_id)).toEqual([200, 100]);
+    expect(taken[1]!.label).toMatch(/not installed/);
+    expect(limitChoices([], held).map((c) => c.limit)).toEqual([held]);
+    expect(limitChoices([lib("image", null)], null)[0]!.limit).toBeNull();
+    expect(limitKey(null)).toBe("");
   });
 });
 

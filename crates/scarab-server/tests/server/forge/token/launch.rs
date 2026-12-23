@@ -504,6 +504,7 @@ async fn a_launch_that_returns_late_does_not_revoke_a_newer_launchs_token() {
 async fn trusted_library(libs: &InMemoryLibraries) -> String {
     let content = "kind: library\nsteps: [{ id: git, image: alpine/git, forge_token: read }]\n";
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(content),
         content: content.into(),
@@ -517,6 +518,7 @@ async fn trusted_library(libs: &InMemoryLibraries) -> String {
     .await
     .unwrap();
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: TRUSTED.into(),
         grant: scarab_policy::library::TrustGrant::ForgeCredentials,
@@ -647,6 +649,7 @@ async fn a_clone_library_launch_gets_the_long_lived_token_only_once_its_source_i
     let forge = Arc::new(FakeForge::new());
     let libs = Arc::new(InMemoryLibraries::new());
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(CLONE_LIBRARY),
         content: CLONE_LIBRARY.into(),
@@ -671,6 +674,7 @@ async fn a_clone_library_launch_gets_the_long_lived_token_only_once_its_source_i
     assert!(err.to_string().contains("no longer trusts"), "{err}");
 
     libs.trust_source(&TrustedSource {
+        repository_id: None,
         org: "acme".into(),
         source: scarab_policy::library::trust_key(CLONE_LIBRARY_SOURCE).into(),
         grant: scarab_policy::library::TrustGrant::ForgeCredentials,

@@ -95,6 +95,7 @@ fn pipeline(environment: &str, identities: &str) -> String {
 /// A token identity named `name` at `scope`.
 fn token_identity(seed: u8, name: &str, scope: SecretScope) -> CloudIdentity {
     CloudIdentity {
+        only_library: None,
         id: CloudIdentityId::from_random_bytes([seed; 24]),
         scope,
         name: CloudIdentityName::parse(name).unwrap(),

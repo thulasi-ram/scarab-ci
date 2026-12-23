@@ -250,6 +250,7 @@ async fn world(
         .with_file(".scarab/ci.yaml", pipeline)
         .with_commit("refs/heads/main", SHA);
     let mut ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };
@@ -561,6 +562,7 @@ const MIXED_LIB: &str = "kind: library\nsteps:\n  - id: live\n    invoke: plugin
 async fn yanked_world() -> Option<World> {
     let libs = Arc::new(InMemoryLibraries::new());
     libs.put_version(&LibraryVersion {
+        repository_id: None,
         org: "acme".into(),
         content_hash: content_hash(MIXED_LIB),
         content: MIXED_LIB.into(),
@@ -1060,6 +1062,7 @@ steps:
         .with_file(".scarab/ci.yaml", pipeline)
         .with_commit("refs/heads/main", SHA);
     let ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };
@@ -1127,6 +1130,7 @@ steps:
         .with_file(".scarab/ci.yaml", pipeline)
         .with_commit("refs/heads/main", SHA);
     let ports = AdmissionPorts {
+        secrets: None,
         plugins: Some(pg.as_ref()),
         ..Default::default()
     };

@@ -7,13 +7,14 @@
 use crate::common::fresh_db;
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityId, CloudIdentityName, CloudIdentityService,
-    CloudIdentityStore,
+    CloudIdentityStore, LibraryLimit,
 };
 use scarab_db_postgres::PostgresDb;
 use scarab_secrets::SecretScope;
 
 fn identity(seed: u8, scope: SecretScope, audience: &str) -> CloudIdentity {
     CloudIdentity {
+        only_library: None,
         id: CloudIdentityId::from_random_bytes([seed; 24]),
         scope,
         name: CloudIdentityName::parse("deploy").unwrap(),
@@ -91,5 +92,36 @@ async fn a_project_is_matched_ignoring_case_and_the_most_specific_scope_wins() {
     assert_eq!(audience(resolve("web-api", Some("prod")).await), "orgenv");
     assert_eq!(audience(resolve("web-api", Some("staging")).await), "repo");
     assert_eq!(audience(resolve("other", None).await), "org");
+    tdb.cleanup().await;
+}
+
+/// A library limit is kept with the identity, and a change made without
+/// seeing it is refused: the limit stays.
+/// Kills: an update by id alone, which removes a limit set a moment before.
+#[tokio::test]
+async fn a_change_that_did_not_see_the_limit_does_not_remove_it() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let open = identity(1, SecretScope::Org { org: "acme".into() }, "one");
+    assert!(db.insert_cloud_identity(&open).await.unwrap());
+    let limited = CloudIdentity {
+        only_library: Some(LibraryLimit {
+            source: "github.com/acme/libs//image.yaml".into(),
+            repository_id: 100,
+        }),
+        ..open.clone()
+    };
+    assert!(db.update_cloud_identity(&limited, None).await.unwrap());
+    assert!(!db.update_cloud_identity(&open, None).await.unwrap());
+    let read = db.cloud_identity("acme", &open.id).await.unwrap();
+    assert_eq!(read.unwrap().only_library, limited.only_library);
+    let seen = limited.only_library.as_ref();
+    assert!(db.update_cloud_identity(&open, seen).await.unwrap());
+    let read = db.cloud_identity("acme", &open.id).await.unwrap();
+    assert_eq!(read.unwrap().only_library, None);
     tdb.cleanup().await;
 }

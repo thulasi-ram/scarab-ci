@@ -8,6 +8,7 @@
 import type { components } from "../api/schema";
 import { ago, json, min } from "./base";
 import { leakCheckLimits } from "./identity";
+import { SCARAB_LIBS } from "./libraries";
 import { orgEnvironments } from "./environments";
 import { cloudIdentityPlugins } from "./plugins";
 
@@ -204,6 +205,7 @@ export const cloudIdentities: CloudIdentityDto[] = [
     created_at: ago(20 * day),
     created_by: "a.kim",
     updated_at: ago(6 * day),
+    only_library: null,
   },
   {
     id: "cia3d5f7h2j4l6n3p5r7t2v4x6",
@@ -224,6 +226,7 @@ export const cloudIdentities: CloudIdentityDto[] = [
     created_at: ago(9 * day),
     created_by: "j.lee",
     updated_at: ago(2 * day),
+    only_library: { source: "github.com/acme/scarab-libs//deploy-helm.yaml", repository_id: SCARAB_LIBS },
   },
   {
     id: "cim4n6p2r3s5t7u2v4w6x3y5z7",
@@ -238,6 +241,7 @@ export const cloudIdentities: CloudIdentityDto[] = [
     created_at: ago(4 * day),
     created_by: "a.kim",
     updated_at: ago(4 * day),
+    only_library: null,
   },
 ];
 
@@ -298,6 +302,7 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
         created_at: at,
         created_by: "a.kim",
         updated_at: at,
+        only_library: req.only_library ?? null,
       };
       cloudIdentities.push(made);
       return json(made, { status: 201 });
@@ -335,6 +340,7 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
         audience: req.audience ?? null,
         plugin: req.plugin ?? null,
         settings: req.settings ?? {},
+        only_library: req.only_library ?? null,
         updated_at: Date.now(),
       };
     }

@@ -2,8 +2,8 @@
 //! when the Run is created, when its Step launches and when its identity is
 //! refreshed, and that the policy test answers as Run creation does.
 //!
-//! Real admission, router, launch decorator and scheduler; cloud identities
-//! in a real Postgres (`fresh_pg`; skipped without
+//! Real admission, router, launch decorator and scheduler; libraries and
+//! cloud identities in a real Postgres (`fresh_pg`; skipped without
 //! `SCARAB_TEST_DATABASE_URL`), the rest in memory.
 
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityId, CloudIdentityName, CloudIdentityService,
-    CloudIdentityStore,
+    CloudIdentityStore, LibraryLimit,
 };
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecState, FailureClass, IdentityRefresh};
@@ -24,17 +24,18 @@ use scarab_engine::{Clock, Executor, FailureKind, RunId, Scheduler, StepId, Step
 use scarab_forge::{Event, RepoRef};
 use scarab_policy::library::{
     content_hash, LibraryIdentityChoice, LibraryStore, LibraryVersion, NewInstallation, Replaces,
-    TrustGrant, TrustedSource,
+    RepositoryRead, TrustGrant, TrustedSource,
 };
 use scarab_project::EnvironmentGovernanceStore;
-use scarab_secrets::SecretScope;
+use scarab_secrets::{Secret, SecretProvider, SecretScope};
+use scarab_secrets_postgres::PostgresSecrets;
 use scarab_server::forge_token::ForgeCredentialExecutor;
 use scarab_server::{
     build_executor_stack, router, trigger_runs_from_event, AdmissionPorts, AppState, LogService,
     SecretInjectingExecutor, TriggerOutcome,
 };
 use scarab_testkit::{
-    FakeClock, FakeExecutor, FakeForge, FakeSecrets, InMemoryDb, InMemoryEnvironmentGovernance,
+    FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryEnvironmentGovernance,
     InMemoryLibraries, InMemoryObjectStore,
 };
 
@@ -123,7 +124,8 @@ fn pipeline(top: &str, extra: &str) -> String {
 struct World {
     db: Arc<InMemoryDb>,
     pg: Arc<PostgresDb>,
-    libs: Arc<InMemoryLibraries>,
+    libs: Arc<PostgresDb>,
+    secrets: Arc<PostgresSecrets>,
     clock: Arc<FakeClock>,
     backend: Arc<FakeExecutor>,
     logs: Arc<LogService>,
@@ -139,6 +141,7 @@ impl World {
         let (tdb, pg) = crate::common::fresh_pg().await?;
         for (seed, name) in [(1, "ecr-push"), (2, "registry"), (3, "other")] {
             let identity = CloudIdentity {
+                only_library: None,
                 id: CloudIdentityId::from_random_bytes([seed; 24]),
                 scope: SecretScope::Org { org: "acme".into() },
                 name: CloudIdentityName::parse(name).unwrap(),
@@ -155,8 +158,9 @@ impl World {
             };
             assert!(pg.insert_cloud_identity(&identity).await.unwrap());
         }
-        let libs = Arc::new(InMemoryLibraries::new());
+        let libs = pg.clone();
         libs.put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(content),
             content: content.into(),
@@ -186,6 +190,7 @@ impl World {
         .unwrap();
         for grant in [TrustGrant::RegistryCredential, TrustGrant::ForgeCredentials] {
             libs.trust_source(&TrustedSource {
+                repository_id: None,
                 org: "acme".into(),
                 source: FILE.into(),
                 grant,
@@ -196,6 +201,8 @@ impl World {
             .await
             .unwrap();
         }
+        let secrets = Arc::new(PostgresSecrets::with_master(tdb.pool.clone(), [7; 32]));
+        secrets.migrate().await.unwrap();
         let db = Arc::new(InMemoryDb::new());
         let clock = Arc::new(FakeClock::new(1_000));
         Some(Self {
@@ -206,6 +213,7 @@ impl World {
             db,
             pg,
             libs,
+            secrets,
             clock,
             backend: Arc::new(FakeExecutor::new()),
             governance: Arc::new(InMemoryEnvironmentGovernance::new().with_project_overlay(
@@ -221,6 +229,7 @@ impl World {
     async fn choose(&self, identity: &str) {
         self.libs
             .choose_identity(&LibraryIdentityChoice {
+                repository_id: None,
                 org: "acme".into(),
                 source: FILE.into(),
                 request: "registry".into(),
@@ -238,6 +247,57 @@ impl World {
             .clear_identity("acme", FILE, "registry")
             .await
             .unwrap();
+    }
+
+    /// Set the org's secret `name`.
+    async fn set(&self, name: &str) {
+        let secret = Secret {
+            key: name.into(),
+            value: format!("{name}-value").into_bytes(),
+        };
+        let org = SecretScope::Org { org: "acme".into() };
+        self.secrets.put(&org, secret).await.unwrap();
+    }
+
+    async fn unset(&self, name: &str) {
+        let org = SecretScope::Org { org: "acme".into() };
+        self.secrets.delete(&org, name).await.unwrap();
+    }
+
+    /// Require an approver for `prod`.
+    async fn approvers_of_prod(&self) {
+        self.governance
+            .change_environment_governance(
+                scarab_project::EnvironmentGovernanceChange::Baseline {
+                    org: "acme",
+                    environment: "prod",
+                    rules: &scarab_project::EnvironmentProtectionRules {
+                        approvers: vec!["amy".into()],
+                        ..Default::default()
+                    },
+                    expected: None,
+                },
+                "seed",
+                0,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Limit the org's `ecr-push` to the library `source` in the repository
+    /// `id`; `None` takes the limit off.
+    async fn limit(&self, to: Option<(&str, u64)>) {
+        let name = CloudIdentityName::parse("ecr-push").unwrap();
+        let org = SecretScope::Org { org: "acme".into() };
+        let found = self.pg.cloud_identity_at(&org, &name).await.unwrap();
+        let mut identity = found.expect("defined");
+        let was = identity.only_library.take();
+        identity.only_library = to.map(|(source, repository_id)| LibraryLimit {
+            source: source.into(),
+            repository_id,
+        });
+        let updated = self.pg.update_cloud_identity(&identity, was.as_ref()).await;
+        assert!(updated.unwrap());
     }
 
     fn forge(&self, yaml: &str) -> FakeForge {
@@ -267,6 +327,7 @@ impl World {
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = Some(signer.as_ref());
         ports.placement = Some(&placement);
+        ports.secrets = Some(self.secrets.as_ref());
         trigger_runs_from_event(forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
             .await
             .unwrap()
@@ -292,6 +353,7 @@ impl World {
             AppState::new(self.db.clone(), self.clock.clone(), self.logs.clone())
                 .with_forge(Arc::new(self.forge(yaml)))
                 .with_libraries(self.libs.clone())
+                .with_secrets(self.secrets.clone())
                 .with_cloud_identities(self.pg.clone())
                 .with_cloud_identity_signer(crate::common::cloud_identity::signer())
                 .with_policies(Arc::new(scarab_testkit::InMemoryPolicies::new())),
@@ -350,7 +412,7 @@ impl World {
     /// The production executor stack over the fake backend. No scope sets
     /// `REGISTRY_AUTH`.
     fn executor(&self) -> Arc<dyn Executor> {
-        let secrets = Arc::new(FakeSecrets::new());
+        let secrets = self.secrets.clone();
         build_executor_stack(
             self.backend.clone(),
             self.logs.clone(),
@@ -400,15 +462,19 @@ impl World {
 
     /// `image/push`, fenced to its newest Attempt.
     async fn fenced(&self, run: &RunId) -> StepRun {
+        self.fenced_step(run, "image/push").await
+    }
+
+    async fn fenced_step(&self, run: &RunId, id: &str) -> StepRun {
         let mut step = self
             .db
             .steps_of_run(run)
             .await
             .unwrap()
             .into_iter()
-            .find(|s| s.step.0 == "image/push")
+            .find(|s| s.step.0 == id)
             .unwrap();
-        let last = step.attempts.pop().expect("`image/push` was tried");
+        let last = step.attempts.pop().expect("the Step was tried");
         step.attempts = vec![last];
         step
     }
@@ -604,23 +670,7 @@ async fn a_step_that_does_not_push_brings_no_gate_and_a_forks_run_is_created() {
         "{told:?}"
     );
 
-    // An Environment with approvers.
-    w.governance
-        .change_environment_governance(
-            scarab_project::EnvironmentGovernanceChange::Baseline {
-                org: "acme",
-                environment: "prod",
-                rules: &scarab_project::EnvironmentProtectionRules {
-                    approvers: vec!["amy".into()],
-                    ..Default::default()
-                },
-                expected: None,
-            },
-            "seed",
-            0,
-        )
-        .await
-        .unwrap();
+    w.approvers_of_prod().await;
     for (pushes, gates) in [(false, 0), (true, 1)] {
         let yaml = pipeline(
             "environment: prod\n",
@@ -794,6 +844,304 @@ async fn a_refresh_after_the_choice_was_taken_back_renews_nothing() {
     );
 }
 
+/// The library's name passes to another repository, whose version is
+/// installed: a new Run gets none of what the first one was given, and the
+/// Run created before keeps its identity until the choice is given to the
+/// second repository.
+/// Kills: a Run creation or a launch that finds the choice by the source's
+/// name alone.
+#[tokio::test]
+async fn a_version_from_another_repository_gets_none_of_the_choices() {
+    let content = push_only(&["registry"]);
+    let Some(w) = World::new(&content).await else {
+        return;
+    };
+    w.choose("ecr-push").await;
+    let run = w.run(&pipeline("", ""), &push()).await;
+    w.ticks(&run, ExecState::Running).await;
+    let step = w.fenced(&run).await;
+    let spec = w.spec(&run, "image/push").await;
+
+    let taken = format!("{content}\n# from another repository\n");
+    w.libs
+        .put_version(&LibraryVersion {
+            repository_id: Some(200),
+            org: "acme".into(),
+            content_hash: content_hash(&taken),
+            content: taken.clone(),
+            source: format!("{FILE}@{}", "2".repeat(40)),
+            name: "image".into(),
+            fetched_by: "amy".into(),
+            fetched_at: 2,
+            requested_ref: None,
+            resolved_commit: String::new(),
+        })
+        .await
+        .unwrap();
+    let new = NewInstallation {
+        org: "acme".into(),
+        name: "image".into(),
+        content_hash: content_hash(&taken),
+        installed_by: "amy".into(),
+        installed_at: 2,
+        step_up_ref: None,
+        requested_ref: None,
+        resolved_commit: String::new(),
+    };
+    let replaces = Replaces::Version(content_hash(&content));
+    w.libs.install(&new, &replaces).await.unwrap();
+    let out = w.trigger(&pipeline("", ""), &push()).await;
+    assert!(
+        out.refused[0].reason.contains("has not chosen one"),
+        "{:?}",
+        out.refused
+    );
+
+    let executor = w.executor();
+    let refresh = || executor.refresh_identity_tokens(&step, &spec);
+    assert!(matches!(
+        refresh().await.unwrap(),
+        IdentityRefresh::Replaced { .. }
+    ));
+    w.libs
+        .choose_identity(&LibraryIdentityChoice {
+            repository_id: Some(200),
+            org: "acme".into(),
+            source: FILE.into(),
+            request: "registry".into(),
+            identity: "ecr-push".into(),
+            chosen_by: "amy".into(),
+            chosen_at: 3,
+            step_up_ref: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(refresh().await.unwrap(), IdentityRefresh::Stopped));
+    let out = w.trigger(&pipeline("", ""), &push()).await;
+    assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
+}
+
+/// The library invoked, and a Step of the Pipeline's own that asks for the
+/// same identity.
+const BESIDE: &str =
+    "  - { id: mine, image: busybox, command: [\"true\"], identities: [ecr-push] }\n";
+
+/// An identity limited to a library, at Run creation: the library's Step in
+/// that repository has it. The Pipeline's own Step, another library's, and
+/// the same name in another repository are refused, and so is a version whose
+/// repository Scarab does not know.
+/// Kills: a limit matched by the name; a missing id that matches; one answer
+/// for a name, whichever Step asks; a limited identity passed over for a
+/// wider one of its name.
+#[tokio::test]
+async fn an_identity_limited_to_a_library_is_refused_to_every_other_step() {
+    let Some(w) = World::new(&push_only(&["registry"])).await else {
+        return;
+    };
+    w.choose("ecr-push").await;
+    let library = pipeline("", "");
+    let refused = |out: TriggerOutcome| {
+        assert!(out.runs.is_empty());
+        out.refused[0].reason.clone()
+    };
+    const ONLY: &str = "is only for steps of the installed library";
+
+    w.limit(Some((FILE, 100))).await;
+    let why = refused(w.trigger(&library, &push()).await);
+    assert!(why.contains(ONLY), "a version with no id: {why}");
+    let read = RepositoryRead::new(100, Some("1970-01-01T00:00:00Z"));
+    assert!(w.libs.adopt_repository("acme", FILE, &read).await.unwrap() > 0);
+    let run = w.run(&library, &push()).await;
+    assert_eq!(w.spec(&run, "image/push").await.identities, ["ecr-push"]);
+
+    let both = format!("{library}{BESIDE}");
+    let why = refused(w.trigger(&both, &push()).await);
+    assert!(why.contains("`mine`") && why.contains(ONLY), "{why}");
+
+    for other in [(FILE, 200), ("github.com/acme/libs//other.yaml", 100)] {
+        w.limit(Some(other)).await;
+        let why = refused(w.trigger(&library, &push()).await);
+        assert!(why.contains(ONLY), "{other:?}: {why}");
+    }
+
+    // The Project's own, limited, stands before the org's, which is not.
+    w.limit(None).await;
+    w.run(&both, &push()).await;
+    let name = CloudIdentityName::parse("ecr-push").unwrap();
+    let org = SecretScope::Org { org: "acme".into() };
+    let wide = w.pg.cloud_identity_at(&org, &name).await.unwrap().unwrap();
+    let narrow = CloudIdentity {
+        id: CloudIdentityId::from_random_bytes([9; 24]),
+        scope: SecretScope::Repo {
+            org: "acme".into(),
+            repo: "web".into(),
+        },
+        only_library: Some(LibraryLimit {
+            source: FILE.into(),
+            repository_id: 100,
+        }),
+        ..wide
+    };
+    assert!(w.pg.insert_cloud_identity(&narrow).await.unwrap());
+    let why = refused(w.trigger(&both, &push()).await);
+    assert!(why.contains("`mine`") && why.contains(ONLY), "{why}");
+}
+
+/// The limit is read again at each launch and each refresh, for a Run
+/// created before it was set.
+/// Kills: a limit checked at Run creation only; a refresh that renews what a
+/// launch would refuse.
+#[tokio::test]
+async fn a_limit_set_after_the_run_was_created_holds_at_launch_and_refresh() {
+    let Some(w) = World::new(&push_only(&["registry"])).await else {
+        return;
+    };
+    let read = RepositoryRead::new(100, Some("1970-01-01T00:00:00Z"));
+    w.libs.adopt_repository("acme", FILE, &read).await.unwrap();
+    // After the ids, so the choice is made for the repository.
+    w.libs
+        .choose_identity(&LibraryIdentityChoice {
+            repository_id: Some(100),
+            org: "acme".into(),
+            source: FILE.into(),
+            request: "registry".into(),
+            identity: "ecr-push".into(),
+            chosen_by: "amy".into(),
+            chosen_at: 1,
+            step_up_ref: None,
+        })
+        .await
+        .unwrap();
+    let both = format!("{}{BESIDE}", pipeline("", ""));
+    let before = w.run(&both, &push()).await;
+    w.ticks(&before, ExecState::Running).await;
+    let queued = w.run(&both, &push()).await;
+    w.limit(Some((FILE, 100))).await;
+
+    w.ticks(&queued, ExecState::Running).await;
+    for (step, given) in [("image/push", 1), ("mine", 0)] {
+        let fenced = w.fenced_step(&queued, step).await;
+        let spec = w.backend.launched_spec(&FakeExecutor::handle_for(&fenced));
+        let spec = spec.unwrap_or_else(|| panic!("`{step}` launches"));
+        assert_eq!(spec.admitted_identities.len(), given, "{step}");
+    }
+    let told = w.withheld(&queued, "mine").await;
+    assert_eq!(told, [("cloud_identity".into(), "other_library".into())]);
+
+    let refresh = |step: &'static str| {
+        let w = &w;
+        let run = &before;
+        async move {
+            let fenced = w.fenced_step(run, step).await;
+            let spec = w.spec(run, step).await;
+            w.executor()
+                .refresh_identity_tokens(&fenced, &spec)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(matches!(refresh("mine").await, IdentityRefresh::Stopped));
+    assert!(matches!(
+        refresh("image/push").await,
+        IdentityRefresh::Replaced { .. }
+    ));
+    w.limit(Some((FILE, 200))).await;
+    assert!(matches!(
+        refresh("image/push").await,
+        IdentityRefresh::Stopped
+    ));
+}
+
+/// A Run a 0.26 server created does not say which version wrote its Step. Its
+/// choice stands for the version in its stored Pipeline, and not once the
+/// name's new repository has it; an identity that is limited is not given.
+/// Kills: the choice of such a Run found by the source's name; one that
+/// stands when nothing says what wrote the Step; a reason that says the Step
+/// is from another library.
+#[tokio::test]
+async fn a_run_from_before_versions_were_stored_is_checked_by_its_stored_pipeline() {
+    let Some(w) = World::new(&push_only(&["registry"])).await else {
+        return;
+    };
+    w.choose("ecr-push").await;
+    // One Run per case: a renewal that stops is not tried again.
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        let run = w.run(&pipeline("", ""), &push()).await;
+        w.ticks(&run, ExecState::Running).await;
+        runs.push(run);
+    }
+    let [moved, unknown, limited] = &runs[..] else {
+        unreachable!()
+    };
+    let refresh = |run: &RunId| {
+        let (w, run) = (&w, run.clone());
+        async move {
+            let step = w.fenced(&run).await;
+            let mut spec = w.spec(&run, "image/push").await;
+            for entry in &mut spec.library.identities {
+                entry.version.clear();
+            }
+            w.executor()
+                .refresh_identity_tokens(&step, &spec)
+                .await
+                .unwrap()
+        }
+    };
+    let renewed = refresh(moved).await;
+    assert!(matches!(renewed, IdentityRefresh::Replaced { .. }));
+
+    let mut stored = w.db.run_ir(unknown).await.unwrap().expect("a stored IR");
+    stored["steps"] = json!([]);
+    w.db.store_run_ir(unknown, &stored).await.unwrap();
+    assert!(matches!(refresh(unknown).await, IdentityRefresh::Stopped));
+
+    // The version has the id the limit names, and the Run still does not
+    // say that it wrote the Step.
+    let read = RepositoryRead::new(100, Some("1970-01-01T00:00:00Z"));
+    w.libs.adopt_repository("acme", FILE, &read).await.unwrap();
+    w.limit(Some((FILE, 100))).await;
+    assert!(matches!(refresh(limited).await, IdentityRefresh::Stopped));
+    let told = w.told(limited, "image/push").await;
+    let why = &told.iter().find(|t| t.1 == "other_library").unwrap().2;
+    assert!(why.contains("created before 0.27.0"), "{why}");
+    w.limit(None).await;
+    let renewed = refresh(moved).await;
+    assert!(matches!(renewed, IdentityRefresh::Replaced { .. }));
+
+    // The same entry and identity, chosen for the name's next repository.
+    let theirs = format!("{}\n# theirs\n", push_only(&["registry"]));
+    w.libs
+        .put_version(&LibraryVersion {
+            repository_id: Some(200),
+            org: "acme".into(),
+            content_hash: content_hash(&theirs),
+            content: theirs,
+            source: format!("{FILE}@{}", "2".repeat(40)),
+            name: "image".into(),
+            fetched_by: "amy".into(),
+            fetched_at: 2,
+            requested_ref: None,
+            resolved_commit: String::new(),
+        })
+        .await
+        .unwrap();
+    w.libs
+        .choose_identity(&LibraryIdentityChoice {
+            repository_id: Some(200),
+            org: "acme".into(),
+            source: FILE.into(),
+            request: "registry".into(),
+            identity: "ecr-push".into(),
+            chosen_by: "amy".into(),
+            chosen_at: 3,
+            step_up_ref: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(refresh(moved).await, IdentityRefresh::Stopped));
+}
+
 /// A server renews nothing for a Run whose IR version it does not know, and
 /// leaves the Attempt's lease free for a replica that does.
 /// Kills: the version checked at launch only, which lets a server renew past
@@ -831,6 +1179,164 @@ async fn a_run_of_an_unknown_ir_version_is_not_renewed() {
     assert_eq!(w.backend.identity_refreshes(&handle).len(), 1);
 }
 
+/// A library whose Step reads `sentry`, which it lists as optional, and
+/// `npm_token`, which is optional only when asked.
+fn reads_secrets(npm_token_optional: bool) -> String {
+    format!(
+        "kind: library\nrequires: {{ scarab: \">=0.27.0\" }}\npermissions:\n  secrets:\n    - {{ \
+         name: npm_token, reason: Reads the packages, optional: {npm_token_optional} }}\n    - {{ \
+         name: sentry, reason: Uploads the maps, optional: true }}\nsteps:\n  - {{ id: push, \
+         image: \"node:22\", secrets: [npm_token, sentry] }}\n"
+    )
+}
+
+fn secret_names(spec: &StepSpec) -> Vec<&str> {
+    spec.secrets.iter().map(|s| s.name.as_str()).collect()
+}
+
+/// A secret an installed library lists, looked for when the Run is created: a
+/// required one that is not set refuses the Run, and an optional one leaves
+/// the Step, for good. One deleted after that is left out at the launch when
+/// it is optional, and stops the launch when it is required.
+/// Kills: a Run that fails only at its Step's launch; a notice with the secret
+/// still declared, which a value set later reaches with no approval; an
+/// optional secret that fails the launch.
+#[tokio::test]
+async fn an_unset_secret_refuses_the_run_or_is_left_out() {
+    let Some(w) = World::new(&reads_secrets(false)).await else {
+        return;
+    };
+    let yaml = pipeline("environment: prod\n", "");
+    let out = w.trigger(&yaml, &push()).await;
+    assert!(out.runs.is_empty());
+    let why = &out.refused[0].reason;
+    for expected in [
+        "step `image/push`",
+        "`lib:image`",
+        "`npm_token` (Reads the packages)",
+        "Environment `prod`",
+    ] {
+        assert!(why.contains(expected), "`{expected}` in {why}");
+    }
+    assert!(!why.contains("sentry"), "{why}");
+
+    w.set("npm_token").await;
+    let without = w.run(&yaml, &push()).await;
+    let spec = w.spec(&without, "image/push").await;
+    assert_eq!(secret_names(&spec), ["npm_token"]);
+    let told = w.told(&without, "image/push").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (told[0].0.as_str(), told[0].1.as_str()),
+        ("secrets", "not_set")
+    );
+    assert!(
+        told[0].2.contains("`sentry` (Uploads the maps)"),
+        "{told:?}"
+    );
+
+    w.set("sentry").await;
+    w.ticks(&without, ExecState::Succeeded).await;
+    let launched = w.launched(&without).await.expect("launched");
+    assert_eq!(launched.resolved_secrets.0.len(), 1, "set too late for it");
+
+    let both = w.run(&yaml, &push()).await;
+    let stopped = w.run(&yaml, &push()).await;
+    assert_eq!(
+        secret_names(&w.spec(&both, "image/push").await),
+        ["npm_token", "sentry"]
+    );
+    w.unset("sentry").await;
+    w.ticks(&both, ExecState::Succeeded).await;
+    let launched = w.launched(&both).await.expect("launched");
+    assert_eq!(secret_names(&launched), ["npm_token"]);
+    assert_eq!(launched.resolved_secrets.0[0].0, "npm_token");
+    assert_eq!(
+        w.withheld(&both, "image/push").await,
+        [("secrets".into(), "not_set".into())]
+    );
+    w.unset("npm_token").await;
+    w.ticks(&stopped, ExecState::Succeeded).await;
+    assert!(w.launched(&stopped).await.is_none());
+}
+
+/// What is said of a secret is the same whether it is set or not, to anyone
+/// who could ask without an admin or an approver: the author of a library file
+/// in the repository, a fork's pull request, and the policy test, which needs
+/// Read. With no Environment there is nothing to look for.
+/// Kills: a lookup made for each of them, whose answer lists the names set in
+/// an Environment.
+#[tokio::test]
+async fn nobody_learns_which_secrets_are_set_by_asking() {
+    let Some(w) = World::new(&reads_secrets(true)).await else {
+        return;
+    };
+    let prod = pipeline("environment: prod\n", "");
+    let file = "on: { push: {} }\nenvironment: prod\nsteps:\n  - { id: image, invoke: \
+                file:.scarab/lib/npm.yaml }\n";
+    let from_file = w
+        .forge(file)
+        .with_file(".scarab/lib/npm.yaml", reads_secrets(false));
+    let ask = || {
+        Request::post("/v1/orgs/acme/policy-test")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "pipeline": {
+                    "yaml": prod,
+                    "path": ".scarab/ci.yaml",
+                    "project": "web",
+                    "trigger": { "kind": "push", "ref": "refs/heads/main", "sha": SHA }
+                } })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+    let mut answers = Vec::new();
+    for set in [false, true] {
+        if set {
+            w.set("npm_token").await;
+            w.set("sentry").await;
+        }
+        let mut told = Vec::new();
+        let out = w.trigger_on(&from_file, &push()).await;
+        assert_eq!(out.runs.len(), 1, "set={set}: {:?}", out.refused);
+        let fork = w.run(&prod, &fork_pr()).await;
+        let bare = w.run(&pipeline("", ""), &push()).await;
+        for run in [&out.runs[0], &fork, &bare] {
+            let spec = w.spec(run, "image/push").await;
+            let names = secret_names(&spec).join(",");
+            told.push((names, w.told(run, "image/push").await));
+        }
+        assert_eq!(told[0], ("npm_token,sentry".into(), vec![]), "set={set}");
+        assert_eq!(told[1].1[0].1, "fork_code", "set={set}: {told:?}");
+        assert_eq!(told[2].0, "", "set={set}");
+        assert!(told[2].1.iter().all(|t| t.1 == "no_environment"));
+        assert_eq!(told[2].1.len(), 2, "set={set}: {told:?}");
+        let tested = w.call(&prod, ask()).await;
+        assert_eq!(tested["decision"]["outcome"]["kind"], "allow", "{tested}");
+        assert!(!tested.to_string().contains("not set"), "{tested}");
+        answers.push((told, tested["decision"]["outcome"].clone()));
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// A Step left without its optional secret holds no authority of the
+/// Environment, so it waits for no approval; one that has it does.
+/// Kills: the secrets decided after the approval gate is added.
+#[tokio::test]
+async fn a_step_without_its_optional_secrets_waits_for_no_approval() {
+    let Some(w) = World::new(&reads_secrets(true)).await else {
+        return;
+    };
+    w.approvers_of_prod().await;
+    let yaml = pipeline("environment: prod\n", "");
+    let run = w.run(&yaml, &push()).await;
+    assert_eq!(w.db.steps_of_run(&run).await.unwrap().len(), 1);
+    w.set("sentry").await;
+    let run = w.run(&yaml, &push()).await;
+    assert_eq!(w.db.steps_of_run(&run).await.unwrap().len(), 2);
+}
+
 const REVIEWED: &str = r#"
 kind: library
 requires: { scarab: ">=0.26.0" }
@@ -862,6 +1368,7 @@ async fn an_install_names_what_the_file_asks_for_and_the_page_changes_it() {
     for (content, commit) in [(REVIEWED, "1"), (dropped, "2")] {
         store
             .put_version(&LibraryVersion {
+                repository_id: None,
                 org: "acme".into(),
                 content_hash: content_hash(content),
                 content: content.into(),

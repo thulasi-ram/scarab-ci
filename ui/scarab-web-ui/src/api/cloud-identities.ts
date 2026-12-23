@@ -15,6 +15,10 @@ export type CloudIdentityPlugin = components["schemas"]["CloudIdentityPluginDto"
 /** A scope below the org: none is the Org scope. */
 export type CloudIdentityScope = { project?: string; environment?: string };
 
+/** The one library whose Steps may have an identity: its file and the forge's
+ *  id of its repository. */
+export type LibraryLimit = components["schemas"]["LibraryLimitDto"];
+
 /** What an identity serves: an audience (`token`) or a plugin and its
  *  settings (`certificate`). The only part an edit changes. */
 export type CloudIdentityService =
@@ -80,10 +84,11 @@ export async function createCloudIdentity(
   scope: CloudIdentityScope,
   name: string,
   service: CloudIdentityService,
+  onlyLibrary: LibraryLimit | null,
 ): Promise<CloudIdentity> {
   const { data, error, response } = await api.POST("/v1/orgs/{org}/cloud-identities", {
     params: { path: { org } },
-    body: { ...scope, name, form: service.form, ...serviceBody(service) },
+    body: { ...scope, name, form: service.form, ...serviceBody(service), only_library: onlyLibrary },
   });
   if (error !== undefined || !data) {
     throw new Error(errorText(error) || `could not create the cloud identity (${response.status})`);
@@ -91,16 +96,19 @@ export async function createCloudIdentity(
   return data;
 }
 
-/** Replace an identity's audience, or its plugin and settings
- *  (`PUT …/cloud-identities/{id}`). Scope, name and form stay. */
+/** Replace an identity's audience, or its plugin and settings, and the
+ *  library it is limited to (`PUT …/cloud-identities/{id}`). Scope, name and
+ *  form stay. The limit is always sent: the server refuses a change to a
+ *  limited identity that does not name it. */
 export async function updateCloudIdentity(
   org: string,
   id: string,
   service: CloudIdentityService,
+  onlyLibrary: LibraryLimit | null,
 ): Promise<CloudIdentity> {
   const { data, error, response } = await api.PUT("/v1/orgs/{org}/cloud-identities/{id}", {
     params: { path: { org, id } },
-    body: serviceBody(service),
+    body: { ...serviceBody(service), only_library: onlyLibrary },
   });
   if (error !== undefined || !data) {
     throw new Error(errorText(error) || `could not save the cloud identity (${response.status})`);

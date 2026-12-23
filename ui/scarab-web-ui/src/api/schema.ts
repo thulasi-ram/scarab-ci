@@ -989,7 +989,7 @@ export interface paths {
         get: operations["get_cloud_identity"];
         /**
          * Change a cloud identity
-         * @description Only these three change. Its scope, name and form are fixed: to move
+         * @description Only these four change. Its scope, name and form are fixed: to move
          *     it to another scope, create a new identity there, which gets a new id,
          *     so the cloud's trust rule has to be changed on purpose to trust it.
          */
@@ -4369,6 +4369,14 @@ export interface components {
         ChooseLibraryIdentityRequest: {
             /** @description The name of the cloud identity it gets. */
             identity: string;
+            /**
+             * Format: int64
+             * @description The forge's id of the repository, one that a version fetched from the
+             *     source has. Omitted: the installed version's, or the last fetched
+             *     one's when none is installed. Refused with 409 when versions from more
+             *     than one repository are installed.
+             */
+            repository_id?: number | null;
             /** @description The entry's name in the library's `permissions.cloud_identities`. */
             request: string;
             /** @description `<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped. */
@@ -4392,6 +4400,7 @@ export interface components {
              */
             id: string;
             name: string;
+            only_library?: null | components["schemas"]["LibraryLimitDto"];
             org: string;
             plugin?: string | null;
             /** @description The Project of a Project or Environment+Project identity. */
@@ -4747,6 +4756,7 @@ export interface components {
              *     its scope.
              */
             name: string;
+            only_library?: null | components["schemas"]["LibraryLimitRequest"];
             /**
              * @description The name of the org's plugin installation that serves the
              *     certificate. Required for `certificate`, refused for `token`.
@@ -5405,8 +5415,8 @@ export interface components {
             /**
              * @description The grants (`forge_credentials`, `registry_credential`,
              *     `build_sandbox`) the org trusts this version's source with. Trust is
-             *     kept per source, not per commit, so installing this version gives it
-             *     these grants: the install must name them, exactly, in
+             *     kept per source and repository, not per commit, so installing this
+             *     version gives it these grants: the install must name them, exactly, in
              *     `carry_grants`. Empty when the source holds none.
              */
             carried_grants: components["schemas"]["TrustGrantDto"][];
@@ -5432,6 +5442,28 @@ export interface components {
              *     install names in `accept` every entry with a `change`.
              */
             permissions: components["schemas"]["LibraryPermissionsDto"];
+            repository?: null | components["schemas"]["LibraryRepositoryDto"];
+            /**
+             * @description What the org installed, or gave the source, is another repository's
+             *     that had this name. This version has none of what that one was given,
+             *     and an upgrade accepts every entry of `permissions`.
+             */
+            repository_changed: boolean;
+            /**
+             * Format: int64
+             * @description The forge's id of the repository the stored version is from: what an
+             *     install gives is given to that repository. It differs from
+             *     `repository.id` when this content was stored already from another
+             *     repository, whose version it stays. `null` when the forge gave no id.
+             */
+            repository_id?: number | null;
+            /**
+             * @description This fetch recorded the repository's id on versions, grants or cloud
+             *     identity choices the org kept for the source from before ids were
+             *     kept.
+             */
+            repository_recorded: boolean;
+            repository_unread?: string | null;
             /**
              * @description The `ref` of the request, trimmed; `null` when the source named the
              *     commit. When this content was stored already from another file, the
@@ -6202,6 +6234,12 @@ export interface components {
              *     its Project, then the org.
              */
             identity: string;
+            /**
+             * Format: int64
+             * @description The forge's id of the repository it was chosen for: only versions
+             *     fetched from it get the identity.
+             */
+            repository_id?: number | null;
             /** @description The entry's name in the library. */
             request: string;
             /**
@@ -6224,6 +6262,12 @@ export interface components {
             name: string;
             permissions?: null | components["schemas"]["LibraryPermissionsDto"];
             /**
+             * Format: int64
+             * @description The forge's id of the repository the installed version was fetched
+             *     from. `null` until a fetch records one.
+             */
+            repository_id?: number | null;
+            /**
              * @description The branch, tag or commit the admin fetched the installed version
              *     at, as typed. `null` when the fetch named the commit in the source
              *     (`…@<commit>`), and for an install from before Scarab kept it.
@@ -6241,6 +6285,34 @@ export interface components {
              */
             source: string;
             yanked?: null | components["schemas"]["LibraryYankDto"];
+        };
+        /**
+         * @description The library an identity is limited to: only Steps written by a version of
+         *     this file, fetched from this repository, get a credential for it.
+         */
+        LibraryLimitDto: {
+            /**
+             * Format: int64
+             * @description The forge's id of the repository.
+             */
+            repository_id: number;
+            /** @description `<host>/<owner>/<repo>//<path>`, without a commit. */
+            source: string;
+        };
+        /** @description The library an identity is limited to. Another key is 400, naming it. */
+        LibraryLimitRequest: {
+            /**
+             * Format: int64
+             * @description The forge's id of the library's repository. Omitted: the installed
+             *     version's. Refused with 409 when no version from that repository is
+             *     installed.
+             */
+            repository_id?: number | null;
+            /**
+             * @description The library's source, `<host>/<owner>/<repo>//<path>`; an `@<commit>`
+             *     is dropped. The org must have it installed.
+             */
+            source: string;
         };
         /** @description One entry of a library's list. */
         LibraryPermissionDto: {
@@ -6278,7 +6350,8 @@ export interface components {
         LibraryPermissionsDto: {
             /**
              * @description The other names this file is installed under in the org, at any
-             *     commit. They receive the same grants and cloud identities.
+             *     commit, from the same repository. They receive the same grants and
+             *     cloud identities.
              */
             also_installed_as: string[];
             /**
@@ -6297,6 +6370,24 @@ export interface components {
              *     each with its own list. Its grants and identities are its source's.
              */
             inner: components["schemas"]["InnerLibraryDto"][];
+            /**
+             * @description The names this file is installed under from another repository that
+             *     had the same name. None of them has what this version is given, and
+             *     each loses what this version is given in its place.
+             */
+            installed_from_another_repository: string[];
+        };
+        /** @description A repository, as its forge describes it. */
+        LibraryRepositoryDto: {
+            /** @description When it was created, as the forge writes it (RFC 3339). */
+            created_at?: string | null;
+            /**
+             * Format: int64
+             * @description The forge's id of it, which a rename or a transfer does not change.
+             */
+            id: number;
+            /** @description The account that owns it. */
+            owner?: string | null;
         };
         LibraryYankDto: {
             /** @description The Runs a yank with `cancel_runs` cancelled. Omitted otherwise. */
@@ -9837,6 +9928,14 @@ export interface components {
             /** @description What the trust grants; `forge_credentials` when omitted. */
             grant?: components["schemas"]["TrustGrantDto"];
             /**
+             * Format: int64
+             * @description The forge's id of the repository, one that a version fetched from the
+             *     source has. Omitted: the installed version's, or the last fetched
+             *     one's when none is installed. Refused with 409 when versions from more
+             *     than one repository are installed.
+             */
+            repository_id?: number | null;
+            /**
              * @description `<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped, since
              *     trust is for every version from the source.
              */
@@ -9850,6 +9949,13 @@ export interface components {
         TrustedSourceDto: {
             /** @description What the trust grants. */
             grant: components["schemas"]["TrustGrantDto"];
+            /**
+             * Format: int64
+             * @description The forge's id of the repository the grant was given to: only versions
+             *     fetched from it have the grant. `null` until a fetch records one, and
+             *     then only versions with none have it.
+             */
+            repository_id?: number | null;
             /** @description `<host>/<owner>/<repo>//<path>`, without a commit. */
             source: string;
             /** Format: int64 */
@@ -9882,11 +9988,12 @@ export interface components {
         };
         /**
          * @description `PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new
-         *     audience, plugin and settings, under the rules of its form. Another key
+         *     audience, plugin, settings and library limit, under the rules of its form. Another key
          *     (`name`, `form`, `project`, `environment`) is 400, naming it.
          */
         UpdateCloudIdentityRequest: {
             audience?: string | null;
+            only_library?: null | components["schemas"]["LibraryLimitRequest"];
             plugin?: string | null;
             settings?: Record<string, never> | null;
         };
@@ -12182,7 +12289,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description no such Project or Environment, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials */
+            /** @description no such Project or Environment, the library in `only_library` is not installed or its repository's id is not recorded, the scope holds an identity of that name, or the plugin is not installed or does not provide step credentials */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12297,7 +12404,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudIdentityDto"];
                 };
             };
-            /** @description an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
+            /** @description no `only_library` for an identity that has a limit, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12320,7 +12427,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the plugin is not installed or does not provide step credentials */
+            /** @description the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or the limit was changed by someone else since */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14378,7 +14485,7 @@ export interface operations {
                     "application/json": components["schemas"]["FetchedLibraryDto"];
                 };
             };
-            /** @description a bad source or name, a fetch that failed, or a file that does not compile as a closed library */
+            /** @description a bad source or name, a fetch that failed, a repository whose id could not be read while the org has an installation, a grant or an id for its name, or a file that does not compile as a closed library */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14443,6 +14550,13 @@ export interface operations {
             };
             /** @description libraries not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no version was fetched from `repository_id`, or it is left out and versions from more than one repository are installed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14684,6 +14798,13 @@ export interface operations {
             };
             /** @description libraries not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no version was fetched from `repository_id`, or it is left out and versions from more than one repository are installed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

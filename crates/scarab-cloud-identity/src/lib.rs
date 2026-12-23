@@ -296,6 +296,16 @@ impl CloudIdentityService {
     }
 }
 
+/// The one library whose Steps may have an identity (git-bug 488444c).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryLimit {
+    /// The library's source without its commit,
+    /// `<host>/<owner>/<repo>//<path>`.
+    pub source: String,
+    /// The forge's id of its repository: another repository can take the name.
+    pub repository_id: u64,
+}
+
 /// A cloud identity (ADR-0090). Its scope, name and form never change once
 /// it is made: an identity elsewhere is a new identity with a new id, and
 /// the cloud's trust rule has to be changed to trust it.
@@ -307,6 +317,10 @@ pub struct CloudIdentity {
     pub scope: SecretScope,
     pub name: CloudIdentityName,
     pub service: CloudIdentityService,
+    /// `Some`: only Steps written by this library may have it. A rule of the
+    /// identity: resolution picks the identity first, and one whose limit
+    /// refuses a Step gives way to no other of its name.
+    pub only_library: Option<LibraryLimit>,
     /// Unix ms.
     pub created_at: i64,
     /// Unix ms; `created_at` until the first change.
@@ -372,15 +386,14 @@ pub trait CloudIdentityStore: Send + Sync {
         scope: &SecretScope,
     ) -> Result<Vec<CloudIdentity>, CloudIdentityError>;
 
-    /// Replace the service of identity `id` of `org`, which must keep its
-    /// form, and stamp `updated_at`. `Ok(false)` when there is no such
-    /// identity, or its form is not `service`'s.
+    /// Store the service, the library limit and `updated_at` of `changed`
+    /// over the identity with its org, id and form. `false`, and nothing
+    /// changed, when there is none now, or its limit is no longer `was`: a
+    /// limit set since is never written over by a change that did not see it.
     async fn update_cloud_identity(
         &self,
-        org: &str,
-        id: &CloudIdentityId,
-        service: &CloudIdentityService,
-        updated_at: i64,
+        changed: &CloudIdentity,
+        was: Option<&LibraryLimit>,
     ) -> Result<bool, CloudIdentityError>;
 
     /// Delete identity `id` of `org`. `Ok(false)` when there is none.

@@ -117,12 +117,26 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY plugin_broker_journal_connection_idx \
          ON plugin_broker_journal (installation_id, slot, connection, id DESC)",
     ),
+    (
+        "depot_drain_records_error_idx",
+        "CREATE INDEX CONCURRENTLY depot_drain_records_error_idx \
+         ON depot_drain_records (posted_at) WHERE (record->>'error') IS NOT NULL",
+    ),
+    (
+        "depot_drain_records_success_idx",
+        "CREATE INDEX CONCURRENTLY depot_drain_records_success_idx \
+         ON depot_drain_records (posted_at) WHERE (record->>'error') IS NULL",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]
 /// holds: two replicas starting at once neither run the migrations nor
 /// rebuild an index together, and none drops an index another is building.
+/// Taken by [`take_migrate_lock`] only.
 const MIGRATE_LOCK: &str = "scarab:migrate";
+
+/// How long a replica waits between two tries of [`MIGRATE_LOCK`].
+const MIGRATE_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A Postgres-backed [`Db`](scarab_engine::Db). Always connected: Postgres is mandatory for
 /// every serving role (ADR-0048) — the unconnected/API-only construction was
@@ -380,11 +394,7 @@ impl PostgresDb {
 
     async fn apply_migrations(&self) -> Result<(), DbError> {
         let mut conn = self.pool().acquire().await.map_err(db_err)?;
-        sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
-            .bind(MIGRATE_LOCK)
-            .execute(&mut *conn)
-            .await
-            .map_err(db_err)?;
+        take_migrate_lock(&mut conn).await?;
         let result = async {
             MIGRATOR
                 .run(&mut *conn)
@@ -1354,6 +1364,34 @@ async fn latest_attempt_on(
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)
+}
+
+/// Take [`MIGRATE_LOCK`] on `conn`, however long another replica holds it.
+///
+/// It asks again and again and never waits inside Postgres. A waiting
+/// `SELECT pg_advisory_lock(..)` is a running statement with a snapshot, and
+/// `CREATE INDEX CONCURRENTLY` waits for every older snapshot to end: the
+/// builder waits for the waiter, the waiter for the builder's lock, and
+/// Postgres ends one of them with `deadlock detected`. Between two tries this
+/// connection has no statement and no snapshot.
+async fn take_migrate_lock(conn: &mut sqlx::PgConnection) -> Result<(), DbError> {
+    let mut waiting = false;
+    loop {
+        let taken: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+                .bind(MIGRATE_LOCK)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(db_err)?;
+        if taken {
+            return Ok(());
+        }
+        if !waiting {
+            waiting = true;
+            tracing::info!("another server is migrating the database: waiting for it to finish");
+        }
+        tokio::time::sleep(MIGRATE_LOCK_POLL).await;
+    }
 }
 
 /// Drop and build again each index of [`CONCURRENT_INDEXES`] that is

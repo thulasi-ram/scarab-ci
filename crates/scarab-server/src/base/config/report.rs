@@ -222,9 +222,13 @@ impl Config {
                     None => "token mode (dev; set SCARAB_GITHUB_APP_ID for App auth)".into(),
                 },
             ),
-            format!(
+            match &self.master_keys {
+                None if matches!(self.role, Role::Workspace) => {
+                    "secrets store: not opened (workspace role)".to_string()
+                }
+                keys => format!(
                 "secrets store: enabled (envelope encryption, ADR-0014; KEK {})",
-                match &self.master_keys {
+                match keys {
                     Some(keys) => {
                         let fps: Vec<String> =
                             keys.iter().map(scarab_secrets_postgres::fingerprint).collect();
@@ -236,10 +240,12 @@ impl Config {
                     }
                     None => "EPHEMERAL".to_string(),
                 },
-            ),
+            )},
             format!(
                 "auth: {}",
                 match (self.oauth.as_slice(), self.dev_insecure) {
+                    _ if matches!(self.role, Role::Workspace) =>
+                        "the workspace token of each step (workspace role)".to_string(),
                     ([], true) =>
                         "DISABLED — SCARAB_DEV_INSECURE (all callers are Owner)".to_string(),
                     ([], false) => "enabled".to_string(),

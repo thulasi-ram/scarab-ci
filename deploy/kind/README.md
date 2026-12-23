@@ -549,7 +549,8 @@ password in `.state/forgejo-admin-password`), a fresh API token (the earlier
 `scarab-kind-*` tokens are revoked first), the working repos with a
 `.scarab/ci.yaml` (a seed file whose content changed is updated in place), 55 filler repos (more than the adapter's page
 size of 50, so the pick-list must page), an org repo reached by a team member
-and a collaborator, and the private repos of the forge_token cases. It writes
+and a collaborator (with a Pipeline for the case where that collaborator, who
+may only read, opens a pull request by a push to `refs/for/main`), and the private repos of the forge_token cases. It writes
 `.state/forgejo.env` (mode 600), the `SCARAB_TEST_FORGEJO_*` values the tests
 read. Its hooks are stamped with `.state/forgejo-webhook-secret`, which the
 release gets as `secrets.forgejoWebhookSecret`.

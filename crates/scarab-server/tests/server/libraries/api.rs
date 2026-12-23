@@ -16,7 +16,8 @@ use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
     content_hash, trust_key, InstallGives, LibraryInstallation, LibraryStore, LibraryStoreError,
-    LibraryVersion, LibraryYank, NewInstallation, Replaces, TrustGrant, TrustedSource,
+    LibraryVersion, LibraryYank, NewInstallation, Replaces, RepositoryRead, StoredRepository,
+    TrustGrant, TrustedSource, VersionHolds,
 };
 use scarab_server::test_support::{StaticFetcher, CLONE_LIBRARY, CLONE_LIBRARY_SOURCE};
 use scarab_server::{router, AppState, LogService};
@@ -27,6 +28,9 @@ const C2: &str = "2222222222222222222222222222222222222222";
 
 const V1: &str = "kind: library\nsteps:\n  - id: helm\n    image: alpine/helm@sha256:aaaa\n";
 const V2: &str = "kind: library\nsteps:\n  - id: helm\n    image: alpine/helm@sha256:bbbb\n";
+
+/// Where an anonymous fetch from `acme/libs` reads which repository it is.
+const REPOSITORY: &str = "https://api.github.com/repos/acme/libs";
 
 fn raw(owner: &str, repo: &str, commit: &str, path: &str) -> String {
     format!("https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{path}")
@@ -46,6 +50,17 @@ fn harness_with(forge: FakeForge, store: InMemoryLibraries) -> H {
         db.clone(),
     ));
     let http = Arc::new(StaticFetcher::new());
+    // Created before anything the tests write (their clock starts at 1970).
+    http.serve_url(
+        REPOSITORY,
+        &json!({
+            "id": 100,
+            "full_name": "acme/libs",
+            "owner": { "id": 1, "login": "acme" },
+            "created_at": "1970-01-01T00:00:00Z",
+        })
+        .to_string(),
+    );
     let store = Arc::new(store);
     let st = AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
         .with_forge(Arc::new(forge))
@@ -539,6 +554,7 @@ async fn a_library_for_another_scarab_version_is_refused_at_fetch_and_install() 
     // refused at install.
     h.store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(newer),
             content: newer.into(),
@@ -626,13 +642,13 @@ async fn the_orgs_own_connection_reads_only_the_orgs_repositories() {
 /// The org rule for private installs (git-bug 19b0a45): a private source is
 /// read only through a connection of the installing org. Another org's
 /// connection, or an unassigned one, is refused before the forge is asked,
-/// whatever the source's owner is called or wherever it is bound.
+/// whatever the source's owner is called or wherever it is bound. The file and
+/// the repository's id both come through the org's connection.
 #[tokio::test]
 async fn a_private_source_must_belong_to_the_org() {
-    let h = harness_with(
-        FakeForge::new().with_file("deploy.yaml", V1),
-        InMemoryLibraries::new(),
-    );
+    let forge = FakeForge::new().with_file("deploy.yaml", V1);
+    forge.set_repo_id("acme", "private-libs", 700);
+    let h = harness_with(forge, InMemoryLibraries::new());
     github_connection(&h.db, "gh-globex", Some("globex")).await;
     github_connection(&h.db, "gh-legacy", None).await;
     github_connection(&h.db, "gh", Some("acme")).await;
@@ -674,6 +690,7 @@ async fn a_private_source_must_belong_to_the_org() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["repository_id"], 700, "read through the connection: {b}");
 
     // A connection to one forge does not read from another.
     let (st, _) = fetch(
@@ -741,7 +758,11 @@ async fn a_branch_or_tag_is_pinned_to_its_commit_when_fetched() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{b}");
-    assert_eq!(h.http.asked().len(), asked + 1, "only the file is read");
+    assert_eq!(b["repository_id"], 100, "{b}");
+    // No commit is looked up. The file comes before the repository: the
+    // other order gives a file read after a takeover the first one's id.
+    let file = raw("acme", "libs", C1, "deploy.yaml");
+    assert_eq!(h.http.asked()[asked..], [file.as_str(), REPOSITORY]);
 
     // A ref in the source and another as `ref`: refused, nothing read.
     let (st, b) = fetch(
@@ -1405,6 +1426,7 @@ async fn each_install_asks_for_its_own_confirmation_with_a_window_open() {
     for (content, commit, at) in [(V1, C1, 1), (V2, C2, 2)] {
         store
             .put_version(&LibraryVersion {
+                repository_id: None,
                 org: "acme".into(),
                 content_hash: content_hash(content),
                 content: content.into(),
@@ -1480,6 +1502,7 @@ async fn a_stepped_up_install_records_the_grants_it_carried() {
     let store = Arc::new(InMemoryLibraries::new());
     store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(V1),
             content: V1.into(),
@@ -1494,6 +1517,7 @@ async fn a_stepped_up_install_records_the_grants_it_carried() {
         .unwrap();
     store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(V2),
             content: V2.into(),
@@ -1508,6 +1532,7 @@ async fn a_stepped_up_install_records_the_grants_it_carried() {
         .unwrap();
     store
         .trust_source(&TrustedSource {
+            repository_id: None,
             org: "acme".into(),
             source: trust_key(&source).into(),
             grant: TrustGrant::ForgeCredentials,
@@ -1604,6 +1629,7 @@ async fn trusted_version(store: &dyn LibraryStore) -> String {
     let source = format!("github.com/acme/libs//deploy.yaml@{C1}");
     store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(V1),
             content: V1.into(),
@@ -1618,6 +1644,7 @@ async fn trusted_version(store: &dyn LibraryStore) -> String {
         .unwrap();
     store
         .trust_source(&TrustedSource {
+            repository_id: None,
             org: "acme".into(),
             source: trust_key(&source).into(),
             grant: TrustGrant::ForgeCredentials,
@@ -1717,6 +1744,7 @@ async fn moving_to_another_commit_carries_grants_and_names_both_commits() {
     // The same file fetched at v1.2.0, which points to C2.
     store
         .put_version(&LibraryVersion {
+            repository_id: None,
             org: "acme".into(),
             content_hash: content_hash(V1),
             content: V1.into(),
@@ -1827,6 +1855,7 @@ impl LibraryStore for GrantMidInstall {
     ) -> Result<LibraryInstallation, LibraryStoreError> {
         self.0
             .trust_source(&TrustedSource {
+                repository_id: None,
                 org: "acme".into(),
                 source: "github.com/acme/libs//deploy.yaml".into(),
                 grant: TrustGrant::BuildSandbox,
@@ -1871,6 +1900,28 @@ impl LibraryStore for GrantMidInstall {
     }
     async fn yanked(&self, o: &str, h: &[String]) -> Result<Vec<LibraryYank>, LibraryStoreError> {
         self.0.yanked(o, h).await
+    }
+    async fn adopt_repository(
+        &self,
+        o: &str,
+        s: &str,
+        r: &RepositoryRead,
+    ) -> Result<u64, LibraryStoreError> {
+        self.0.adopt_repository(o, s, r).await
+    }
+    async fn stored_repositories(
+        &self,
+        o: &str,
+        s: &str,
+    ) -> Result<Vec<StoredRepository>, LibraryStoreError> {
+        self.0.stored_repositories(o, s).await
+    }
+    async fn held_by_versions(
+        &self,
+        o: &str,
+        h: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, VersionHolds>, LibraryStoreError> {
+        self.0.held_by_versions(o, h).await
     }
     async fn prune_never_installed(
         &self,

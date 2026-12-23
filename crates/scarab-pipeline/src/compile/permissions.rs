@@ -23,6 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// what makes it say so by version.
 const SINCE: semver::Version = semver::Version::new(0, 26, 0);
 
+/// The first version that reads `optional: true` on a listed secret: an older
+/// one refuses the file.
+const SINCE_OPTIONAL_SECRET: semver::Version = semver::Version::new(0, 27, 0);
+
 /// The longest `reason`, in characters.
 const MAX_REASON_CHARS: usize = 200;
 
@@ -261,6 +265,17 @@ pub(crate) fn check(lib: &PipelineIr) -> Vec<String> {
              \">={SINCE}\" }}`, so an older server refuses the library by its version"
         ));
     }
+    if list.secrets.iter().any(|s| s.optional)
+        && !lib
+            .requires
+            .as_ref()
+            .is_some_and(|r| r.excludes_before(&SINCE_OPTIONAL_SECRET))
+    {
+        out.push(format!(
+            "`permissions.secrets` with `optional: true` needs Scarab {SINCE_OPTIONAL_SECRET} or \
+             later; write `requires: {{ scarab: \">={SINCE_OPTIONAL_SECRET}\" }}`"
+        ));
+    }
     for (what, len, max) in [
         (
             "cloud_identities",
@@ -339,10 +354,6 @@ fn entry_problems(key: &PermissionKey, reason: &str, optional: bool) -> Vec<Stri
                  with a letter or digit"
             ));
         }
-        (PermissionKind::Secret, _) if optional => out.push(format!(
-            "`permissions` entry `{at}` says `optional: true`; a secret a library lists is \
-             always required"
-        )),
         (PermissionKind::BuildSandbox, _) if optional => out.push(
             "`permissions.build_sandbox` says `optional: true`; a step written for the sandbox \
              does not work without it"
@@ -424,13 +435,8 @@ pub(crate) fn resolve_requests(
         .collect();
     let mut requests = Vec::new();
     for (key, reason, optional) in list.entries() {
-        // A secret is looked up when the Step launches, and the sandbox is
-        // refused at Run creation for every library alike.
-        if matches!(
-            key.kind,
-            PermissionKind::Secret | PermissionKind::BuildSandbox
-        ) || !keys.contains(&key)
-        {
+        // The sandbox is refused at Run creation for every library alike.
+        if key.kind == PermissionKind::BuildSandbox || !keys.contains(&key) {
             continue;
         }
         let is_identity = key.kind == PermissionKind::CloudIdentity;
