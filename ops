@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798023021,"nonce":"fglTXfE3I/QWxKT6RQKd1RvtCZc=","message":"Released in v0.27.0 (PR 355, ddb17ec1d, 23e8b4d30). Checked on the kind stack: the running Depot holds none of the server's credentials. Its database URL is f45d596.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798023021,"nonce":"he0hhIRMCtKLVUr1L5bPjdcutU4=","status":2}]}
