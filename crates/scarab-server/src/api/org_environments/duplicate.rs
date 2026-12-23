@@ -20,6 +20,7 @@ use crate::base::orgs::rbac_scope;
 use crate::govern::state::GovernState;
 
 use crate::api::org_environments::governance::{governance_store, stored_environment};
+use crate::api::org_environments::maintainers::maintainer_handles;
 use crate::api::org_environments::release_claim;
 use crate::api::org_environments::OrgEnvironmentDto;
 
@@ -388,6 +389,7 @@ async fn duplicate_org_environment_holding(
         None => Vec::new(),
     };
     let projects_with_runs = st.db.projects_with_runs_in(&org, &env).await?;
+    let maintainers = maintainer_handles(&st, &org, &env).await?;
 
     // The secrets first (a separate store), then the Environment in one
     // transaction; either failing removes the copied secrets.
@@ -464,20 +466,27 @@ async fn duplicate_org_environment_holding(
         secrets: secrets_by_project,
         org_secrets,
     };
+    let mut notes = vec![
+        format!(
+            "Run history, approvals included, and the Cache stay with {env}, which is not \
+             changed and stays until an admin deletes it."
+        ),
+        "PluginConnections are not scoped to an Environment yet, so none is copied or \
+         listed."
+            .to_string(),
+    ];
+    if !maintainers.is_empty() {
+        notes.push(format!(
+            "The maintainers of {env} ({}) do not maintain the copy.",
+            maintainers.join(", ")
+        ));
+    }
     let not_copied = DuplicateNotCopiedDto {
         policies,
         projects_with_runs,
         old_environment_id: source.id.as_str().to_string(),
         new_environment_id: created.id.as_str().to_string(),
-        notes: vec![
-            format!(
-                "Run history, approvals included, and the Cache stay with {env}, which is not \
-                 changed and stays until an admin deletes it."
-            ),
-            "PluginConnections are not scoped to an Environment yet, so none is copied or \
-             listed."
-                .to_string(),
-        ],
+        notes,
     };
     Ok((
         StatusCode::CREATED,

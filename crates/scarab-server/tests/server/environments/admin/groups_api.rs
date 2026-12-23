@@ -104,6 +104,7 @@ pub(super) async fn world() -> Option<World> {
         );
         st.with_org_environments(store.clone())
             .with_environment_governance(store.clone())
+            .with_environment_maintainers(store.clone())
             .with_identities(store.clone())
             .with_security_events(store.clone())
             .with_member_groups(store.clone())
@@ -164,7 +165,7 @@ impl World {
     }
 
     /// Put `who` in acme's group `id`, past the API.
-    async fn has(&self, id: &str, who: &[&str]) {
+    pub(super) async fn has(&self, id: &str, who: &[&str]) {
         let event = scarab_identity::SecurityEvent {
             seq: 0,
             id: format!("added-to-{id}"),

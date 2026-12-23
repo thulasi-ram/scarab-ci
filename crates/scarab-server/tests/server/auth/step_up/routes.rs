@@ -483,6 +483,24 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "COND-W",
     ),
     (
+        "GET",
+        "/v1/orgs/{org}/environments/{env}/maintainers",
+        "access.read",
+        "READ",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/environments/{env}/maintainers",
+        "environment.maintainer.grant",
+        "COND-W",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/environments/{env}/maintainers/{principal}",
+        "environment.maintainer.revoke",
+        "EX",
+    ),
+    (
         "PUT",
         "/v1/orgs/{org}/environments/{env}/eligibility",
         "environment.eligibility.put",

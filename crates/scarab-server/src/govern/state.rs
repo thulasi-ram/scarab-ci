@@ -11,7 +11,7 @@ use scarab_identity::{IdentityStore, MemberGroupStore, OrgSecurityEventLog};
 use scarab_org_settings::ChartItemStore;
 use scarab_policy::library::LibraryStore;
 use scarab_policy::store::PolicyStore;
-use scarab_project::{EnvironmentGovernanceStore, OrgEnvironmentStore};
+use scarab_project::{EnvironmentGovernanceStore, EnvironmentMaintainerStore, OrgEnvironmentStore};
 use scarab_secrets::SecretProvider;
 
 use crate::auth::{AuthPorts, AuthState, AuthStores};
@@ -33,6 +33,7 @@ pub(crate) struct GovernState {
     pub(crate) libraries: Option<Arc<dyn LibraryStore>>,
     pub(crate) library_fetcher: Option<Arc<dyn AnonymousFetcher>>,
     pub(crate) environment_governance: Option<Arc<dyn EnvironmentGovernanceStore>>,
+    pub(crate) environment_maintainers: Option<Arc<dyn EnvironmentMaintainerStore>>,
     pub(crate) org_environments: Option<Arc<dyn OrgEnvironmentStore>>,
     pub(crate) member_groups: Option<Arc<dyn MemberGroupStore>>,
     pub(crate) forge_teams: Option<Arc<ForgeTeams>>,

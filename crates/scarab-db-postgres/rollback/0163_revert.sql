@@ -4,6 +4,9 @@
 -- migration it does not know. Not a migration: the migrator never runs this
 -- file. A second run changes nothing.
 --
+-- Run 0164_revert.sql first: with row 164 left, a server before 0163 still
+-- does not start.
+--
 -- What is lost: every org's readable addresses of Plugin endpoints. A server
 -- before 0163 answers 404 at them, and an app connected through one has to
 -- be connected again at the endpoint's long address. Its grants are refused

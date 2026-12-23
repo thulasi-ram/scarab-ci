@@ -34,7 +34,10 @@ use scarab_identity::{
     ApiTokenStore, Binding, BindingOrigin, IdentityStore, OrgSecurityEventLog, Principal,
     PrincipalToken, RbacStore, Role, Scope, SecurityEventFilter,
 };
-use scarab_project::{EnvironmentGovernanceChange, EnvironmentGovernanceStore};
+use scarab_project::{
+    EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentMaintainer,
+    EnvironmentMaintainerStore,
+};
 use scarab_server::forge::router::RegistryForge;
 use scarab_server::oauth::{LeftOrg, ListingPass, OAuthAuthenticator, OrgMemberListing};
 use scarab_server::{router, AppState, LogService};
@@ -553,13 +556,30 @@ async fn an_approver_who_left_stays_while_removing_them_lowers_the_required_coun
 /// Ada is an approver of `prod` by name and the only member of the group
 /// beside her, and two approvals are required. She leaves: she is out of
 /// the group though that empties it, and off the list though one entry is
-/// left, since the group may supply both people. Another org's group is
-/// not touched.
+/// left, since the group may supply both people. She maintained `prod` too,
+/// and does not any more, though her own role on the org stays. Another
+/// org's group is not touched.
 /// Kills: a group that keeps its last member, and a leaver kept on a list
 /// for a count the group can meet.
 #[tokio::test]
 async fn someone_who_left_is_out_of_the_orgs_groups_also_as_the_last_member() {
     use scarab_identity::{MemberGroup, MemberGroupStore, SecurityEvent};
+    let group_event = |org: &str| SecurityEvent {
+        seq: 0,
+        id: format!("created-{org}"),
+        org: Some(org.into()),
+        at: 0,
+        kind: scarab_identity::security_event_kind::MEMBER_GROUP_CREATED.into(),
+        subject: "bob".into(),
+        caller: "test".into(),
+        op: None,
+        target: None,
+        confirmation_id: None,
+        request_id: None,
+        passkey_id: None,
+        session_hash: None,
+        detail: serde_json::json!({}),
+    };
     let (ours, theirs) = (
         "~g_00000000000000000000000000000001",
         "~g_00000000000000000000000000000002",
@@ -578,22 +598,7 @@ async fn someone_who_left_is_out_of_the_orgs_groups_also_as_the_last_member() {
             created_at: 0,
             members: vec![],
         };
-        let created = SecurityEvent {
-            seq: 0,
-            id: format!("created-{org}"),
-            org: Some(org.into()),
-            at: 0,
-            kind: scarab_identity::security_event_kind::MEMBER_GROUP_CREATED.into(),
-            subject: "bob".into(),
-            caller: "test".into(),
-            op: None,
-            target: None,
-            confirmation_id: None,
-            request_id: None,
-            passkey_id: None,
-            session_hash: None,
-            detail: serde_json::json!({}),
-        };
+        let created = group_event(org);
         w.pg.create_group(&group, &created).await.unwrap();
         let added = scarab_identity::SecurityEvent {
             id: format!("added-{id}"),
@@ -604,11 +609,38 @@ async fn someone_who_left_is_out_of_the_orgs_groups_also_as_the_last_member() {
             .await
             .unwrap();
     }
+    // She also maintains `prod`, with a role on the org an admin gave her,
+    // which stays.
+    let viewer = Binding {
+        subject: "ada".into(),
+        scope: Scope::Org("acme".into()),
+        role: Role::Viewer,
+    };
+    w.pg.grant(&viewer, BindingOrigin::Native).await.unwrap();
+    let maintainer = EnvironmentMaintainer {
+        principal: "ada".into(),
+        granted_by: "bob".into(),
+        granted_at: 0,
+    };
+    let granted = SecurityEvent {
+        id: "maintainer-ada".into(),
+        kind: scarab_identity::security_event_kind::ENVIRONMENT_MAINTAINER_GRANTED.into(),
+        ..group_event("acme")
+    };
+    w.pg.grant_maintainer("acme", "prod", &maintainer, &granted)
+        .await
+        .unwrap();
     w.acme_lists(vec![ADA, BOB]);
     assert_eq!(w.pass().await.failed, 0);
+    assert!(w.pg.maintains("acme", "prod", "ada").await.unwrap());
     w.acme_lists(vec![BOB]);
     assert_eq!(w.pass().await.failed, 0);
 
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM environment_maintainers")
+        .fetch_one(w.pg.pool_for_tests())
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "the grant is gone, not only idle");
     let members = |org: &'static str, id: &'static str| {
         let pg = w.pg.clone();
         async move {
@@ -626,6 +658,10 @@ async fn someone_who_left_is_out_of_the_orgs_groups_also_as_the_last_member() {
         events,
         vec![
             ("left_org.approver_removed".to_string(), "prod".to_string()),
+            (
+                "left_org.environment_maintainer_removed".to_string(),
+                "prod".to_string()
+            ),
             (
                 "left_org.group_member_removed".to_string(),
                 "deployers".to_string()

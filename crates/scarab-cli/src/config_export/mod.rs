@@ -36,6 +36,7 @@ const HEADER: &str = "\
 /// What an org has beside the parts below, and where it is instead.
 const NOT_EXPORTED: &[&str] = &[
     "members, roles and API tokens",
+    "environment maintainers",
     "passkeys and step-up settings",
     "forge connections, GitHub Apps and the list of repositories",
     "the values of secrets, and secrets that only a repository sets",

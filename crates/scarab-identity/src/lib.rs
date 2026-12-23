@@ -226,6 +226,8 @@ pub struct RoleChange {
     /// The role to hold at `scope` from now on; `None` revokes.
     pub to: Option<Role>,
     pub by: RoleChanger,
+    /// Unix ms, for the security events of what ends with the role.
+    pub at: i64,
 }
 
 /// Whoever asks for a [`RoleChange`]: what the role they act with is made of,
@@ -237,6 +239,8 @@ pub struct RoleChanger {
     pub global: Option<Role>,
     /// The most their credential allows: an API token's own role.
     pub ceiling: Option<Role>,
+    /// The `caller` of the security events the change writes.
+    pub caller: String,
 }
 
 impl RoleChanger {
@@ -353,6 +357,9 @@ pub trait RbacStore: Send + Sync {
     /// cannot both succeed, and an Owner demoted a moment ago changes nothing
     /// as one. A native row always wins over an import; a revoke is a durable
     /// tombstone, which later imports cannot resurrect.
+    ///
+    /// Whoever ends up with no role on the Org itself maintains none of its
+    /// Environments (ADR-0103): the grants are deleted, each with an event.
     async fn change_role(&self, change: &RoleChange) -> Result<RoleChangeOutcome, IdentityError>;
     /// The highest role `subject` holds in `scope`, Org inheritance applied.
     async fn role_of(&self, subject: &str, scope: &Scope) -> Result<Option<Role>, IdentityError>;

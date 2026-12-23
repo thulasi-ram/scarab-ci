@@ -204,6 +204,7 @@ async fn change_role(
         scope,
         to,
         by,
+        at: st.clock.now().await.0,
     };
     let place = match &change.scope {
         scarab_identity::Scope::Org(org) => org.clone(),

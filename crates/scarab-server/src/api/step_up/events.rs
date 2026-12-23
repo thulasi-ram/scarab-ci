@@ -91,8 +91,9 @@ pub struct SecurityEventDto {
     /// `guard.not_consulted`, `binding.operator_grant`,
     /// `secret.match_checked`, `secret.match_limits_changed`,
     /// `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
-    /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed`,
+    /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,
     /// `member_group.created|renamed|deleted|member_removed`,
+    /// `environment_maintainer.granted|moved|revoked|rules_changed`,
     /// `forge_group.added|members_changed`,
     /// `chart_item.applied|taken_over|released|approver_confirmed`,
     /// `plugin_address.set|stopped`,
@@ -102,8 +103,9 @@ pub struct SecurityEventDto {
     pub subject: String,
     /// `session:cookie`, `session:bearer`, `api_token:<id>`,
     /// `operator:break-glass`, `operator:grant`,
-    /// `server:forge_membership` (the forge said the person left the org) or
-    /// `server:chart` (the Helm chart's values, at a server's start).
+    /// `server:forge_membership` (the forge said the person left the org),
+    /// `server:identity_link` (two accounts became one) or `server:chart` (the
+    /// Helm chart's values, at a server's start).
     pub caller: String,
     pub op: Option<String>,
     pub target: Option<String>,

@@ -36,6 +36,12 @@ pub use environment_governance::{
     EnvironmentProjectRecord, RunRefusal,
 };
 
+/// Who may change an Environment's rules without being an org admin.
+mod environment_maintainers;
+pub use environment_maintainers::{
+    EnvironmentMaintainer, EnvironmentMaintainerStore, MaintainerGrant,
+};
+
 /// Whose approvals an Environment's rules count, once each approver entry's
 /// people are known (ADR-0098): the only code that counts approvals.
 mod approvers;
