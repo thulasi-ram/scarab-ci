@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-23
+
 ### Breaking changes
 
 - **Upgrade every server before you install or trust a library, or limit a cloud identity.** A 0.26
@@ -39,7 +41,6 @@ release.yml uses that version's section as the GitHub Release text. See
   repository that was renamed, use its new name.
 - **`PUT /v1/orgs/{org}/cloud-identities/{id}` needs `only_library` when the identity has a limit**: the
   library, or `null` to remove the limit. For an identity with none, nothing changes.
-
 - **The Data Depot no longer gets every key of `secrets.existingSecret`, nor every `scarab.extraEnv`
   entry.** If its AWS client needs a key that is not in the chart's list, name it in
   `workspace.extraSecretKeys` before you upgrade, or the Depot can fail to start. A Depot setting kept in
@@ -5719,7 +5720,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.24.0...v0.25.0
