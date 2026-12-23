@@ -53,6 +53,12 @@ helm upgrade --install scarab deploy/helm/scarab -n scarab \
   --set secrets.existingSecret=scarab-env --set scarab.s3.bucket=scarab-logs
 ```
 
+The server gets every key of that Secret. The Data Depot gets only the keys it
+reads: `SCARAB_DATABASE_URL`, `SCARAB_WORKSPACE_TOKEN_SECRET`, the
+`SCARAB_S3_*` ones, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_SESSION_TOKEN`, `AWS_REGION` and `PGPASSWORD`. If its AWS or Postgres
+client needs another key of the Secret, name it in `workspace.extraSecretKeys`.
+
 On EKS you can drop the S3 keys: leave `SCARAB_S3_ACCESS_KEY` /
 `SCARAB_S3_SECRET_KEY` unset and Scarab uses AWS's ambient credential chain
 (IRSA, Pod Identity, instance role). Annotate both ServiceAccounts with the
@@ -662,9 +668,13 @@ Why it is built this way:
 - **Same image, one release.** That makes version skew between server and
   service impossible. It is also why this is a *role* on the converged binary
   rather than a fourth published artifact.
-- **`SCARAB_ROLE=workspace` is set as an explicit `env` entry**, which wins over
-  the ConfigMap arriving via `envFrom`. That one line matters: if the precedence
-  is wrong, this StatefulSet silently runs a second converged control plane,
+- **Its environment is its own.** The Pod reads the ConfigMap
+  `<fullname>-workspace` and, one by one, the Secret keys it uses. The master
+  keys, the webhook, results and gate secrets, login client secrets, the GitHub
+  App key and the server's `scarab.extraEnv` entries are not in it. It still
+  gets the server's database URL, which can read and write every table.
+- **`SCARAB_ROLE=workspace` is set as an explicit `env` entry.** That one line
+  matters: without it this StatefulSet runs a second converged control plane,
   driver loop included. Confirm it after any edit:
   ```sh
   helm template scarab deploy/helm/scarab -n scarab \
@@ -834,6 +844,23 @@ move rarer or shorter:
   budget or the Pod is deleted.
 
 > **Unverified in this chart version:** per-availability-zone placement.
+
+### Upgrading from 0.26: what the Data Depot's Pod gets
+
+The Depot no longer gets the server's whole Secret and ConfigMap. Check two
+things before you upgrade the chart:
+
+- **`secrets.existingSecret`.** If the Depot's AWS or Postgres client needs a
+  key that is not in the list at `workspace.extraSecretKeys` in `values.yaml`,
+  add its name there. Without it the Depot can fail to reach the bucket or the
+  database: it stays unready, and Steps wait for it.
+- **`scarab.extraEnv`.** The Depot gets its own settings, `RUST_*`, `MALLOC_*`,
+  `GLIBC_TUNABLES`, `AWS_*`, `PG*`, `SSL_CERT_*`, `TZ` and the proxy variables.
+  Other entries reach the server only.
+
+The upgrade restarts the Depot once, as a new image does. After it, a change to
+a server setting no longer restarts the Depot. `helm rollback` to 0.26 needs
+nothing more.
 
 ### Upgrading from 0.25.0: stored content per organization
 
@@ -1421,6 +1448,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `scarab.build.processSandbox` | `"on"` | `"on"`: the build library's build steps run in a Pod with its own user namespace (`hostUsers: false`, `procMount: Unmasked`), so BuildKit runs each Dockerfile `RUN` in its own PID namespace. Needs user namespaces for Pods: Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on), containerd 2.0 or later with runc 1.2 or later, Linux 6.3 or later. On a cluster without them every build step fails with a message naming this value, at once when the server can read the node's events, otherwise after the step's start deadline. Build Pods are made for the sandbox; Scarab's build library from scarab-ci/image@cf12cc9 fails rather than build without it there and confirms it in a `process_sandbox` result, and a build step whose library does not confirm it (an older one, or another publisher's) is named on its Run. At start the server checks with a dry-run create and warns in its log and to org admins; the check changes nothing. A placement that sets `hostNetwork`, `hostPID`, `hostIPC` or `volumeDevices` (none of which Kubernetes allows with `hostUsers: false`) fails build steps before their Pod is created. Ids inside BuildKit run 0 to 65534, so a layer with files owned by 65535 is expected to fail. An org's build library from before scarab-ci/image@de22864 keeps BuildKit's no-sandbox flag in this Pod; move each org's to cf12cc9 or later. `"off"`: the build Pod of 0.11.1. Quote both: YAML reads a bare `on`/`off` as `true`/`false`, which mean the same (`SCARAB_BUILDKIT_PROCESS_SANDBOX`). See the docs page *Build steps and user namespaces* |
 | `workspace.enabled` | `true` | the ADR-0061 workspace service; renders only when a workspace token secret exists (above) |
 | `workspace.dataDir` | `/var/lib/scarab/cas` | where the warm tier's PVC is mounted (`SCARAB_WORKSPACE_DATA_DIR`) |
+| `workspace.extraSecretKeys` | `[]` | keys of the Secret the Depot gets besides the ones it reads (above) |
 | `workspace.persistence.size` / `.storageClass` | `20Gi` / cluster default | the warm tier's volume — bounded by SPACE via the LRU sweep (git-bug cba7165); prefer local disk (above); must keep `user.*` extended attributes (ext4 and xfs usually do, NFS and EFS usually do not), without which a Cache restore is a miss unless the Org also published all of that Cache (above) |
 | `workspace.warmBudgetBytes` | `""` = 90% of the volume | warm space bound in plain bytes on disk (`SCARAB_WORKSPACE_WARM_BUDGET_BYTES`); the sweep evicts to 80% of it, committed-durable content first |
 | `workspace.warmMinFreeInodesPercent` | `""` = 10 | share of the warm volume's inodes the sweep keeps free (`SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT`, 0 to 99); under it the sweep evicts even with bytes under budget. Dedicated volume only (it counts the whole filesystem); `0` turns it off, as on a shared disk; a filesystem with no fixed inode table has no floor |

@@ -107,6 +107,7 @@ mod cli;
 mod client_address;
 mod cloud_identity;
 mod connections;
+mod depot_settings;
 mod error;
 mod node_metadata;
 mod oauth;
@@ -124,6 +125,7 @@ pub use cloud_identity::{
 };
 pub(crate) use connections::forge_base_url;
 pub use connections::{connections_from_env, ConnectionSpec};
+pub use depot_settings::DEPOT_SETTINGS;
 pub use error::ConfigError;
 pub use node_metadata::NodeMetadata;
 pub(crate) use oauth::{is_email_owner_entry, is_plain_http_off_loopback, owner_entry_email};
@@ -479,6 +481,9 @@ impl Config {
         cli: &Cli,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
+        // Each role is asked for what it uses: the Depot for its own settings.
+        let env = depot_settings::settings_of(cli.role, env);
+
         // Postgres first: mandatory for EVERY role, and deliberately NOT
         // relaxed by the dev escape hatch (ADR-0048). The ADR-0061 workspace
         // carve-out ended with ADR-0067 part 2 — the Depot now connects to the
@@ -678,7 +683,7 @@ impl Config {
         // surface: the workspace role's authenticator is the fence-scoped
         // workspace token (SCARAB_WORKSPACE_TOKEN_SECRET — its own refusal
         // below, so this is not "authenticates no one"), it mounts no OAuth
-        // login route, and an OAuth config there would configure nothing.
+        // login route, and no OAuth setting is read for it.
         if oauth.is_empty() && !dev_insecure && !matches!(cli.role, Role::Workspace) {
             return Err(ConfigError::NoAuthenticator);
         }
@@ -917,11 +922,7 @@ impl Config {
         // Passkeys are bound to the UI URL's origin: with login wired, an
         // origin browsers will not run WebAuthn on would make every crown
         // jewel unconfirmable.
-        if step_up == StepUpMode::Enforce
-            && !oauth.is_empty()
-            && !matches!(cli.role, Role::Workspace)
-            && !step_up_public_url_ok(&ui_url)
-        {
+        if step_up == StepUpMode::Enforce && !oauth.is_empty() && !step_up_public_url_ok(&ui_url) {
             return Err(ConfigError::StepUpNeedsHttpsUiUrl(ui_url));
         }
 

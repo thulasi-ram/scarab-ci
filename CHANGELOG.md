@@ -38,8 +38,20 @@ release.yml uses that version's section as the GitHub Release text. See
 - **`PUT /v1/orgs/{org}/cloud-identities/{id}` needs `only_library` when the identity has a limit**: the
   library, or `null` to remove the limit. For an identity with none, nothing changes.
 
+- **The Data Depot no longer gets every key of `secrets.existingSecret`, nor every `scarab.extraEnv`
+  entry.** If its AWS or Postgres client needs a key that is not in the chart's list, name it in
+  `workspace.extraSecretKeys` before you upgrade, or the Depot can fail to start. The list, and which
+  `scarab.extraEnv` entries still reach the Depot, are in
+  [Upgrading from 0.26](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md#upgrading-from-026-what-the-data-depots-pod-gets)
+  in the chart's README.
+
 ### Security
 
+- **The Data Depot's Pod holds only its own secrets.** It got the server's whole Secret: the master keys,
+  the webhook, results and gate secrets, login client secrets and the GitHub App key. It now gets the
+  database URL, the workspace token secret and the object store keys, and it ignores any other `SCARAB_*`
+  setting. A half-set login provider no longer stops it, and a change to a server setting no longer
+  restarts it. Its database URL is still the server's, with rights on every table (git-bug 9615349).
 - **What an org gives a library belongs to the repository, by the forge's id.** Grants and cloud identity
   choices were kept by the repository's name. A new repository that took over a name that was given up
   had them too, once an admin installed its version. It now starts with none, and the upgrade must accept

@@ -140,8 +140,10 @@ image_credential_server:
 
 # The Helm chart (`image.yml`'s `chart` job): lint + render on a PR that touches
 # it, so a template that only fails at render time cannot first fail in a
-# release tag. Its rendered defaults read nothing outside `deploy/helm/`.
+# release tag. Its rendered defaults read nothing outside `deploy/helm/`; the
+# render check compares the Depot's environment with the server's own list.
 chart:
+  - "crates/scarab-server/src/base/config/depot_settings.rs"
   - "deploy/helm/**"
   - "scripts/chart_render_check.sh"
   - "scripts/chart_statefulset_immutable.sh"

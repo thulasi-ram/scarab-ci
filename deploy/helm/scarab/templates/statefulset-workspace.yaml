@@ -25,8 +25,9 @@
   message in the container log.
 
   Note the boundaries this Pod keeps:
-    * SCARAB_DATABASE_URL arrives via envFrom (the Secret is shared) and since
-      ADR-0067 part 2 the role USES it: the fence rows — drain records and
+    * its environment is its own (git-bug 9615349): the ConfigMap
+      `<fullname>-workspace` and the Secret keys of scarab.depotSecretKeys.
+      SCARAB_DATABASE_URL is one of them: since ADR-0067 part 2 the fence rows — drain records and
       write ledgers — are Postgres rows, so any replica can answer for any
       fence. It connects lazily and NEVER runs a migration (the control plane
       owns every table's DDL; deploy it first). In Kubernetes, capability
@@ -57,8 +58,12 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
-        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        # Over what this Pod reads: a change to a setting of the server alone
+        # does not restart the Depot.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap-workspace.yaml") . | sha256sum }}
+        {{- with .Values.secrets }}
+        checksum/secret: {{ list .existingSecret .databaseUrl .workspaceTokenSecret .s3AccessKey .s3SecretKey | toJson | sha256sum }}
+        {{- end }}
         {{- with (mergeOverwrite (deepCopy (default (dict) .Values.podAnnotations)) (default (dict) .Values.workspace.podAnnotations)) }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -88,23 +93,16 @@ spec:
           {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+          # The Depot's own ConfigMap and the keys it reads, one by one: not
+          # the server's ConfigMap or Secret (git-bug 9615349). The master
+          # keys, webhook, results and gate secrets, login client secrets and
+          # the GitHub App key stay out of this Pod.
           envFrom:
             - configMapRef:
-                name: {{ include "scarab.fullname" . }}
-            - secretRef:
-                name: {{ include "scarab.secretName" . }}
-                optional: true
-          # THE LOAD-BEARING LINES. An explicit `env` entry WINS over `envFrom`,
-          # so these override the ConfigMap's SCARAB_ROLE (`converged`) and
-          # SCARAB_ADDR for this Pod only. Get the precedence wrong and this
-          # StatefulSet silently runs a second converged control plane — with a
-          # PVC, a database connection and a driver loop — which is a far worse
-          # failure than refusing to start.
-          #
-          # NOT assumed. Verified twice: `helm template` shows `env` rendered
-          # after `envFrom` (see the chart README), and a real kubelet on colima
-          # was given a ConfigMap with SCARAB_ROLE=converged plus this exact
-          # `env` entry and printed `workspace`.
+                name: {{ include "scarab.fullname" . }}-workspace
+          # SCARAB_ROLE is what makes this Pod a Depot: without it the process
+          # is a second control plane, with a PVC, a database connection and a
+          # driver loop. An `env` entry wins over the ConfigMap above.
           env:
             - name: SCARAB_ROLE
               value: workspace
@@ -112,77 +110,17 @@ spec:
               value: "0.0.0.0:8080"
             - name: SCARAB_WORKSPACE_DATA_DIR
               value: {{ .Values.workspace.dataDir | quote }}
-            {{- with .Values.workspace.warmBudgetBytes }}
-            # Warm space bound (git-bug cba7165). Unset renders nothing and the
-            # service defaults to 90% of the PVC's statvfs capacity.
-            - name: SCARAB_WORKSPACE_WARM_BUDGET_BYTES
-              value: {{ . | quote }}
-            {{- end }}
-            {{- $inodeFloor := .Values.workspace.warmMinFreeInodesPercent }}
-            {{- if and (not (kindIs "invalid" $inodeFloor)) (ne (toString $inodeFloor) "") }}
-            # Inode floor (git-bug 6daae1d). `if`, not `with`: 0 turns the
-            # floor off and must still render. Unset, "" or null renders
-            # nothing and the service keeps 10% of the volume's inodes free.
-            - name: SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT
-              value: {{ $inodeFloor | toString | quote }}
-            {{- end }}
-            {{- with .Values.workspace.blobAuthz }}
-            # Blob-read authorization mode (ticket 52ef3aa). Unset renders
-            # nothing and the service defaults to `enforce` (403 for a blob
-            # outside the token's roots closure).
-            - name: SCARAB_DEPOT_BLOB_AUTHZ
-              value: {{ . | quote }}
-            {{- end }}
-            {{- if .Values.secrets.oauthClientSecret.name }}
-            # The OAuth client secret, exactly as deployment.yaml wires it — and
-            # yes, this Pod needs it even though the workspace role has no login
-            # surface at all (no Postgres, no RBAC, no session store; callers
-            # present a workspace token).
-            #
-            # ADR-0048's fail-closed validation runs on the CONFIG, before the
-            # role is dispatched, and ADR-0049 makes an OAuth provider all-five-
-            # or-none. The four SCARAB_OAUTH_* knobs arrive here through the
-            # shared ConfigMap in `envFrom` above, while the secret is a
-            # by-reference Secret that only deployment.yaml used to project — so
-            # this Pod saw four of five and refused to boot:
-            #
-            #   refusing to start: OAuth login is partially configured
-            #   (ADR-0049) — missing: SCARAB_OAUTH_CLIENT_SECRET
-            #
-            # CrashLoopBackOff, and because readiness gates the deploy, the
-            # install fails at `rollout status` with the cause three layers
-            # down in a Pod log. Only reachable with real OAuth configured,
-            # which is why the dev-insecure local stacks never hit it and
-            # deploy/demo-oracle did, on its first deploy.
-            - name: SCARAB_OAUTH_CLIENT_SECRET
+            # `optional`, so a key the Secret does not have is left out, and
+            # the ConfigMap's value of that name stays. The Depot's start
+            # check names a missing one; a required key would only show as
+            # CreateContainerConfigError.
+            {{- range (splitList " " (include "scarab.depotSecretKeys" .)) }}
+            - name: {{ . }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.oauthClientSecret.name | quote }}
-                  key: {{ .Values.secrets.oauthClientSecret.key | quote }}
-            {{- end }}
-            {{- range .Values.scarab.oauth.providers }}
-            # The same trap for each named login provider (ADR-0069): the
-            # shared ConfigMap's SCARAB_OAUTH_PROVIDERS names the env var its
-            # client secret is read from, and the config gate refuses the boot
-            # when that variable is unset. Wired as deployment.yaml wires it.
-            - name: {{ include "scarab.providerSecretEnv" .id }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .clientSecret.name | quote }}
-                  key: {{ default "client-secret" .clientSecret.key | quote }}
-            {{- end }}
-            {{- if .Values.scarab.connections }}
-            # The same trap, opposite fix. SCARAB_CONNECTIONS_FILE arrives via
-            # the shared ConfigMap, and the config gate reads + credential-
-            # resolves that file for EVERY role, before dispatch
-            # (base/config/connections.rs `connections_from_env`). This Pod does not mount the
-            # connections ConfigMap, so it would refuse to boot with "cannot
-            # read SCARAB_CONNECTIONS_FILE". Mounting it is the wrong cure — the
-            # workspace role never provisions connections, and an `env:`
-            # credential would then have to be projected here too. Blank it:
-            # an empty value is "unset" to the gate.
-            - name: SCARAB_CONNECTIONS_FILE
-              value: ""
+                  name: {{ include "scarab.secretName" $ }}
+                  key: {{ . }}
+                  optional: true
             {{- end }}
           ports:
             - name: http

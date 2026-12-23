@@ -59,7 +59,9 @@ scarab:
   createNamespace: true
   # Address scarab-server binds inside the container.
   addr: "0.0.0.0:8080"
-  # Extra plain (non-secret) env vars, e.g. RUST_LOG.
+  # Extra plain (non-secret) env vars, e.g. RUST_LOG. The server gets all of
+  # them; the Data Depot gets its own settings, RUST_*, MALLOC_*,
+  # GLIBC_TUNABLES, AWS_*, PG*, SSL_CERT_*, TZ and the proxy variables.
   extraEnv:
     RUST_LOG: "info"
 
@@ -514,7 +516,7 @@ scarab:
   # refuses boot. For a test install on a network you trust, set
   # `SCARAB_OAUTH_ALLOW_HTTP: "1"` under scarab.extraEnv (`1`, `true`, `yes`
   # or `on` allow it; `0`, `false`, `no`, `off` or empty refuse; any other
-  # value refuses boot, the Depot's included).
+  # value refuses boot).
   oauth:
     clientId: ""
     authorizeUrl: ""    # e.g. https://github.com/login/oauth/authorize
@@ -604,7 +606,9 @@ scarab:
 
 # Sensitive config. Two modes:
 #   1. existingSecret: reference a Secret you manage out-of-band (recommended
-#      for production). Keys must match the env var names below.
+#      for production). Keys must match the env var names below. The server
+#      gets every key; the Data Depot gets only the ones it reads (see
+#      workspace.extraSecretKeys).
 #   2. Inline values here => the chart renders a Secret. Fine for dev; do NOT
 #      commit real values.
 secrets:
@@ -664,7 +668,8 @@ secrets:
   # GitHub App private-key PEM (enh 245a99c): supplies the App credential at
   # boot, GitOps-style — no PUT /v1/secrets reseed, and it survives DB recreate.
   # Overrides any DB-stored `_forge` credential. For existingSecret mode, add a
-  # SCARAB_GITHUB_APP_PEM key to your Secret instead (both arrive via envFrom).
+  # SCARAB_GITHUB_APP_PEM key to your Secret instead (the server reads both
+  # through envFrom).
   # NB: connection/installation registration is separate state — still seeded
   # via reseed.sh's synthetic webhook or a real GitHub delivery.
   githubAppPem: ""
@@ -746,6 +751,15 @@ workspace:
   # Where the warm tier lives inside the container — the PVC's mount point, and
   # the value of SCARAB_WORKSPACE_DATA_DIR.
   dataDir: /var/lib/scarab/cas
+  # Keys of the Secret (secrets.existingSecret, or the chart's own) to give
+  # the Data Depot besides the ones it gets already. It does not get the whole
+  # Secret, only these keys, each when it is there: SCARAB_DATABASE_URL,
+  # SCARAB_WORKSPACE_TOKEN_SECRET, SCARAB_S3_ACCESS_KEY, SCARAB_S3_SECRET_KEY,
+  # SCARAB_S3_BUCKET, SCARAB_S3_ENDPOINT, SCARAB_S3_REGION, AWS_ACCESS_KEY_ID,
+  # AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_REGION and PGPASSWORD.
+  # List here any other key that its AWS or Postgres client reads, for example
+  # [PGUSER, AWS_ENDPOINT_URL_S3].
+  extraSecretKeys: []
   # The scarab-wsfetch image, and it is ONE knob for TWO containers in every
   # workspace Step Pod (ADR-0061):
   #   - the FETCHER init container (s3-feed): pulls a Step's input snapshots

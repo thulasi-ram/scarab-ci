@@ -6,12 +6,8 @@
 #   1. scarab.uiUrl reaches the ConfigMap as SCARAB_UI_URL, and nothing named
 #      SCARAB_UI_URL renders when it is empty (the server then uses the
 #      public URL).
-#   2. Each scarab.oauth.providers entry's client secret reaches BOTH the
-#      server Deployment and the Depot StatefulSet. The Depot reads the shared
-#      ConfigMap, whose SCARAB_OAUTH_PROVIDERS names the variable each secret
-#      is read from, and its config gate refuses the boot when one is unset.
-#      Only the Deployment used to get them, so a login-on install's Depot
-#      crash-looped.
+#   2. Each scarab.oauth.providers entry's client secret reaches the server
+#      Deployment. The Depot gets none (14).
 #   3. The step namespace. Default values: `<release namespace>-steps`, a
 #      Namespace kept on uninstall, the executor's Role and RoleBinding in it
 #      bound to the server's ServiceAccount in the release namespace, and
@@ -67,6 +63,16 @@
 #      that selects the label the server puts on those orgs' Pods. The
 #      ConfigMap tells the server which. The local executor renders neither.
 #
+#  14. The Depot Pod's environment (git-bug 9615349). With every secret and
+#      server setting the chart takes, for the chart's own Secret and for
+#      secrets.existingSecret, the StatefulSet reads no Secret whole, mounts
+#      none, and gets only optional references to the keys listed in 14, its
+#      own ConfigMap, and no SCARAB_* name outside DEPOT_SETTINGS
+#      (crates/scarab-server/src/base/config/depot_settings.rs). Every
+#      DEPOT_SETTINGS name can reach it. workspace.extraSecretKeys adds a key.
+#      A setting of the server alone does not change the Pod template, so it
+#      does not restart the Depot; the Depot's own secrets do.
+#
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
 set -euo pipefail
@@ -92,18 +98,16 @@ plain=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x)
 [ "$(yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data | has("SCARAB_UI_URL")' <<<"$plain")" = false ] \
   || fail "SCARAB_UI_URL renders with scarab.uiUrl empty"
 
-# 2. Each provider's secret, in both workloads: "<env>=<secret>/<key>".
+# 2. Each provider's secret, in the server: "<env>=<secret>/<key>".
 want="SCARAB_OAUTH_SECRET_GITHUB=scarab-oauth-github/client-secret
 SCARAB_OAUTH_SECRET_MY_IDP=idp/client-secret"
-for kind in Deployment StatefulSet; do
-  got=$(yq "select(.kind == \"$kind\") | .spec.template.spec.containers[0].env[]
-    | select(.name | test(\"^SCARAB_OAUTH_SECRET_\"))
-    | .name + \"=\" + .valueFrom.secretKeyRef.name + \"/\" + .valueFrom.secretKeyRef.key" <<<"$out")
-  [ "$got" = "$want" ] || fail "the $kind's provider secrets are
+got=$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[]
+  | select(.name | test("^SCARAB_OAUTH_SECRET_"))
+  | .name + "=" + .valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key' <<<"$out")
+[ "$got" = "$want" ] || fail "the server's provider secrets are
 $got
 want
 $want"
-done
 
 # 3. The step namespace. `ns_objects` prints "<kind> <name> <namespace>" for
 # each Namespace, Role and RoleBinding the chart renders, sorted.
@@ -392,7 +396,7 @@ done
 
 # 12. The inode floor: 0 renders, null and "" render nothing.
 floor_env() {
-  yq 'select(.kind == "StatefulSet") | .spec.template.spec.containers[0].env[] | select(.name == "SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT") | .value' \
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-workspace") | .data.SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT // ""' \
     <<<"$(helm template t "$chart" --set secrets.workspaceTokenSecret=x "$@")"
 }
 [ "$(floor_env --set workspace.warmMinFreeInodesPercent=0)" = "0" ] \
@@ -490,4 +494,78 @@ for bad in scarab.nodeMetadata.block=off scarab.nodeMetadata.addresses= \
   fi
 done
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor and the node metadata policies render as expected"
+# 14. The Depot Pod's environment. Everything the server can be given is set;
+# what must not reach the Depot says so in its value or its name.
+depot_keys="AWS_ACCESS_KEY_ID AWS_REGION AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN PGPASSWORD SCARAB_DATABASE_URL SCARAB_S3_ACCESS_KEY SCARAB_S3_BUCKET SCARAB_S3_ENDPOINT SCARAB_S3_REGION SCARAB_S3_SECRET_KEY SCARAB_WORKSPACE_TOKEN_SECRET"
+everything=("${login[@]}"
+  --set scarab.s3.bucket=b --set scarab.s3.endpoint=http://minio --set scarab.casConcurrency=8
+  --set secrets.oauthClientSecret.name=not-for-the-depot
+  --set scarab.oauth.clientId=c --set scarab.oauth.authorizeUrl=https://i/a
+  --set scarab.oauth.tokenUrl=https://i/t --set scarab.oauth.userinfoUrl=https://i/u
+  --set scarab.githubAppId=1 --set secrets.githubAppPemSecret.name=not-for-the-depot
+  --set scarab.cloudIdentity.issuer=https://ci.example.com --set scarab.cloudIdentity.keysSecret=not-for-the-depot
+  --set-json 'scarab.connections=[{"org":"acme","kind":"forgejo","base_url":"https://git.example.com","credential":{"env":"FORGE_TOKEN"}}]'
+  --set plugins.enabled=true
+  --set workspace.warmBudgetBytes=1000 --set workspace.warmMinFreeInodesPercent=5 --set workspace.blobAuthz=log
+  --set-json 'scarab.extraEnv={"RUST_LOG":"info","FORGE_TOKEN":"not-for-the-depot","SCARAB_OAUTH_ALLOW_HTTP":"0","SCARAB_OBJECT_DIR":"/o","SCARAB_LOG_FORMAT":"text","HTTPS_PROXY":"http://p","PGSSLMODE":"require"}')
+own_secret=(--set secrets.databaseUrl=postgres://d --set secrets.s3AccessKey=a --set secrets.s3SecretKey=s)
+for key in masterKey githubWebhookSecret forgejoWebhookSecret gateTokenSecret oauthRefreshKey resultsTokenSecret githubAppPem; do
+  own_secret+=(--set "secrets.$key=not-for-the-depot")
+done
+settings=$(sed -n '/^pub const DEPOT_SETTINGS/,/^\];/s/^ *"\(SCARAB_[A-Z0-9_]*\)",$/\1/p' \
+  "$(dirname "$0")/../crates/scarab-server/src/base/config/depot_settings.rs" | sort)
+[ -n "$settings" ] || fail "no names read from DEPOT_SETTINGS in depot_settings.rs"
+depot_pod() { yq 'select(.kind == "StatefulSet") | .spec.template' <<<"$1"; }
+check_depot() { # <case> <secret name> <want keys> <helm args...>
+  local case=$1 secret=$2 want=$3; shift 3
+  local out pod names got
+  out=$(helm template t "$chart" "${everything[@]}" "$@")
+  pod=$(depot_pod "$out")
+  got=$(yq -o=json -I=0 '.spec.containers[0].envFrom' <<<"$pod")
+  [ "$got" = '[{"configMapRef":{"name":"t-scarab-workspace"}}]' ] || fail "$case: the Depot's envFrom is $got"
+  got=$(yq -N '.spec.containers[0].env[] | select(.valueFrom) | .valueFrom.secretKeyRef
+    | (.name + " " + (.optional | tostring))' <<<"$pod" | sort -u)
+  [ "$got" = "$secret true" ] || fail "$case: the Depot's Secret references are to
+$got
+want only optional ones to $secret"
+  got=$(yq -N '.spec.containers[0].env[] | select(.valueFrom) | .name + "=" + .valueFrom.secretKeyRef.key' <<<"$pod" \
+    | awk -F= '$1 != $2 { print "MISMATCH:" $0; next } { print $1 }' | sort | xargs)
+  [ "$got" = "$want" ] || fail "$case: the Depot gets the Secret keys
+$got
+want
+$want"
+  got=$(yq -N '[.spec.volumes[] | select(.secret or .projected or .csi) | .name] | join(" ")' <<<"$pod")
+  [ -z "$got" ] || fail "$case: the Depot mounts the volumes $got"
+  names=$( { yq -N '.spec.containers[0].env[].name' <<<"$pod"
+    yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-workspace") | .data | keys | .[]' <<<"$out"; } | sort)
+  got=$(grep '^SCARAB_' <<<"$names" | sort -u)
+  [ "$got" = "$settings" ] || fail "$case: the Depot's SCARAB_* names and DEPOT_SETTINGS differ (< Pod, > DEPOT_SETTINGS):
+$(diff <(echo "$got") <(echo "$settings"))"
+  got=$(yq -N '.spec.containers[0].env[].name' <<<"$pod" | sort | uniq -d)
+  [ -z "$got" ] || fail "$case: the Depot's env names twice: $got"
+  # The names that are not SCARAB_*: the listed keys and what extraEnv passes on.
+  got=$(grep -v '^SCARAB_' <<<"$names" | grep -vxF "$(tr ' ' '\n' <<<"$want")" | xargs)
+  [ "$got" = "HTTPS_PROXY PGSSLMODE RUST_LOG" ] || fail "$case: the Depot's other variables are: $got"
+  if { echo "$pod"; yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-workspace")' <<<"$out"; } | grep -q not-for-the-depot; then
+    fail "$case: a value of the server reached the Depot"
+  fi
+}
+check_depot "the chart's Secret" t-scarab "$depot_keys" "${own_secret[@]}"
+check_depot "existingSecret" mine "$depot_keys" --set secrets.workspaceTokenSecret= --set secrets.existingSecret=mine
+check_depot "extraSecretKeys" mine "$(tr ' ' '\n' <<<"$depot_keys EXTRA_KEY" | sort | xargs)" \
+  --set secrets.workspaceTokenSecret= --set secrets.existingSecret=mine --set 'workspace.extraSecretKeys={EXTRA_KEY,PGPASSWORD}'
+if helm template t "$chart" "${login[@]}" --set 'workspace.extraSecretKeys={SCARAB_ROLE}' >/dev/null 2>&1; then
+  fail "workspace.extraSecretKeys={SCARAB_ROLE} rendered; want a failure"
+fi
+before=$(depot_pod "$(helm template t "$chart" "${login[@]}")")
+[ "$before" = "$(depot_pod "$(helm template t "$chart" "${login[@]}" --set scarab.projectRunCap=7 --set secrets.masterKey=k)")" ] \
+  || fail "a setting and a secret of the server alone change the Depot's Pod template"
+[ "$before" != "$(depot_pod "$(helm template t "$chart" "${login[@]}" --set secrets.databaseUrl=postgres://other)")" ] \
+  || fail "a new database URL does not change the Depot's Pod template"
+printf 'workspace: {warmBudgetBytes: 100000000000}\n' > "${tmpv:=$(mktemp)}"
+got=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x -f "$tmpv" \
+  | yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-workspace") | .data.SCARAB_WORKSPACE_WARM_BUDGET_BYTES')
+rm -f "$tmpv"
+[ "$got" = 100000000000 ] || fail "warmBudgetBytes of 100000000000 renders as '$got'"
+
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies and the Depot's environment render as expected"

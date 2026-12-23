@@ -330,6 +330,35 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* The keys of the Secret (the chart's own or secrets.existingSecret) the
+     Data Depot's Pod gets, and no other (git-bug 9615349), space-separated:
+     its secrets, the object store settings an existingSecret may hold beside
+     them, what the AWS and Postgres clients read by name, then
+     workspace.extraSecretKeys. The chart cannot see which of them an
+     existingSecret has, so each is an optional secretKeyRef. The names the
+     Pod sets itself are refused: one name twice in `env` fails the apply. */}}
+{{- define "scarab.depotSecretKeys" -}}
+{{- $keys := list "SCARAB_DATABASE_URL" "SCARAB_WORKSPACE_TOKEN_SECRET" "SCARAB_S3_ACCESS_KEY" "SCARAB_S3_SECRET_KEY" "SCARAB_S3_BUCKET" "SCARAB_S3_ENDPOINT" "SCARAB_S3_REGION" "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" "AWS_REGION" "PGPASSWORD" -}}
+{{- $extra := .Values.workspace.extraSecretKeys | default list -}}
+{{- if not (kindIs "slice" $extra) -}}
+{{- fail "workspace.extraSecretKeys is a list of key names, e.g. [PGSSLMODE]" -}}
+{{- end -}}
+{{- range $extra -}}
+{{- if has . (list "SCARAB_ROLE" "SCARAB_ADDR" "SCARAB_WORKSPACE_DATA_DIR") -}}
+{{- fail (printf "workspace.extraSecretKeys: the chart sets %s for the Data Depot itself" .) -}}
+{{- end -}}
+{{- end -}}
+{{- join " " (concat $keys $extra | uniq) -}}
+{{- end -}}
+
+{{/* The scarab.extraEnv names that reach the Data Depot, as a regular
+     expression: its own settings (but the three its Pod sets), the logging
+     filter, the allocator, and what the AWS, Postgres, TLS and HTTP clients
+     read by name. Anything else is the server's, a forge token among them. */}}
+{{- define "scarab.depotExtraEnv" -}}
+^(SCARAB_(DATABASE_URL|OBJECT_DIR|LOG_FORMAT|S3_(BUCKET|ENDPOINT|REGION|ACCESS_KEY|SECRET_KEY)|CAS_CONCURRENCY|WORKSPACE_(TOKEN_SECRET|WARM_BUDGET_BYTES|WARM_MIN_FREE_INODES_PERCENT)|DEPOT_BLOB_AUTHZ)|RUST_[A-Z_]+|MALLOC_[A-Z_]+|GLIBC_TUNABLES|AWS_[A-Z0-9_]+|PG[A-Z]+|SSL_CERT_(FILE|DIR)|(HTTP|HTTPS|ALL|NO)_PROXY|(http|https|all|no)_proxy|TZ)$
+{{- end -}}
+
 {{/* Whether the values ask for the step Pod admission policy
      (admission-policy.yaml, git-bug 07f0de3), with the k8s executor.
      scarab.admissionPolicy.enabled is `auto` (default), `true` or `false`.

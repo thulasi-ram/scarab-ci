@@ -286,6 +286,61 @@ fn the_workspace_role_requires_postgres_but_not_a_kek() {
         .any(|l| l.contains("never migrates")));
 }
 
+/// The Depot is asked for what it uses (git-bug 9615349): settings of the
+/// server that are half set or wrong, each of which stops a server, do not
+/// stop it, and none of them reaches its config. Its own are still checked.
+///
+/// Mutation killed: read the environment unfiltered for the workspace role.
+#[test]
+fn the_workspace_role_ignores_the_servers_settings() {
+    const WRONG: &[(&str, &str)] = &[
+        ("SCARAB_MASTER_KEY", "not base64"),
+        ("SCARAB_OAUTH_CLIENT_ID", "only-the-id"),
+        ("SCARAB_OAUTH_PROVIDERS", "not json"),
+        ("SCARAB_CONNECTIONS_FILE", "/nonexistent/connections.yaml"),
+        ("SCARAB_CLOUD_IDENTITY_ISSUER", "https://ci.example.com"),
+        ("SCARAB_NODE_METADATA", "maybe"),
+        ("SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS", "1"),
+        ("SCARAB_STEP_UP", "sometimes"),
+    ];
+    let with = |bad: (&'static str, &'static str)| {
+        move |k: &str| match k {
+            "SCARAB_WORKSPACE_TOKEN_SECRET" => Some("ws-secret".to_string()),
+            "SCARAB_S3_BUCKET" => Some("b".to_string()),
+            _ if k == bad.0 => Some(bad.1.to_string()),
+            _ => None,
+        }
+    };
+    let mut depot = cli(Some("postgres://l/scarab"));
+    depot.role = Role::Workspace;
+    for bad in WRONG {
+        assert!(
+            Config::resolve_from(&depot, with(*bad)).is_ok(),
+            "{} stops the Depot",
+            bad.0
+        );
+        // The value does stop a server, so ignoring it means something.
+        let server = |k: &str| match k {
+            "SCARAB_DEV_INSECURE" => Some("1".to_string()),
+            _ => with(*bad)(k),
+        };
+        assert!(
+            Config::resolve_from(&cli(Some("postgres://l/scarab")), server).is_err(),
+            "{} does not stop a server",
+            bad.0
+        );
+    }
+    assert_eq!(
+        Config::resolve_from(&depot, with(("SCARAB_DEPOT_BLOB_AUTHZ", "maybe"))).unwrap_err(),
+        ConfigError::InvalidBlobAuthzMode("maybe".into())
+    );
+    let report = Config::resolve_from(&depot, with(("", "")))
+        .unwrap()
+        .startup_report()
+        .join("\n");
+    assert!(!report.contains("EPHEMERAL"), "{report}");
+}
+
 /// Every role requires Postgres — the workspace role included since
 /// ADR-0067 part 2. If `Api` ever passes without one, the ADR-0048
 /// "no API-only mode" rule has been quietly repealed.
