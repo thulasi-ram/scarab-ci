@@ -192,7 +192,8 @@ async fn a_member_without_a_copy_that_stays_is_named() {
 ///
 /// Mutations killed: a pack is trusted because it is there; only the first piece
 /// is hashed; a copy is read whole after a bad one; the first good copy anywhere
-/// ends the search; every bad copy is damage; loose objects are not looked at.
+/// ends the search; a bad own copy is named only if its pack sorts before the
+/// good one; every bad copy is damage; loose objects are not looked at.
 #[tokio::test]
 async fn a_corrupt_copy_is_judged_by_what_else_stays() {
     let Some(h) = DepotHarness::start().await else {
@@ -237,25 +238,39 @@ async fn a_corrupt_copy_is_judged_by_what_else_stays() {
 
     sqlx::query(
         "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
-         VALUES ($1, $2, 'mine', 0)",
+         VALUES ($1, $2, 'mine', 0), ($2, $1, 'other', 0)",
     )
     .bind(&mine)
     .bind(&other)
     .execute(&h.state.db)
     .await
-    .expect("an edge");
-    let (verified, text) = check(&h, &bucket, Options::default()).await;
-    let want = Totals {
-        checked: 2,
-        bad_packs: 1,
-        bad_copies: 1,
-        ..Totals::default()
-    };
-    assert_eq!(
-        (verified.exit_code(), &verified.totals),
-        (0, &want),
-        "{text}"
-    );
+    .expect("an edge each way");
+    // Then the other way round, so that in one of the two the good pack's name
+    // sorts first.
+    let theirs = pack_of(&h, &other, &blob).await;
+    for (run, bad) in [("mine", &pack), ("other", &theirs)] {
+        if run == "other" {
+            corrupt(&h, &pack, &blob, content.len() - 1).await;
+            corrupt(&h, &theirs, &blob, content.len() - 1).await;
+        }
+        let (verified, text) = check(&h, &bucket, Options::default()).await;
+        let want = Totals {
+            checked: 2,
+            bad_packs: 1,
+            bad_copies: 1,
+            ..Totals::default()
+        };
+        assert_eq!(
+            (verified.exit_code(), &verified.totals),
+            (0, &want),
+            "{text}"
+        );
+        let named = format!(
+            "BAD COPY of its own, another one stays. Run {run}, Step build, Attempt a1: \
+             blob {blob} ({bad}: corrupt)"
+        );
+        assert!(text.contains(&named), "{named}\n{text}");
+    }
     assert_eq!(largest_read.load(Ordering::SeqCst), PIECE_BYTES);
 }
 

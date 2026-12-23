@@ -761,7 +761,8 @@ kubectl get pods -n scarab -l app.kubernetes.io/name=scarab-depot-verify \
   pack, or as an object from before there were packs (`blobs/…`, `trees/…`). Those are deleted when no Run
   needs them, whatever `retention.depotExpiry` says. Stay on `report`
   until you have rerun the step, or have decided that you do not need the output.
-- **`BAD COPY`**: one copy is bad and another good one stays. This alone is no damage.
+- **`BAD COPY`**: the copy this step stored itself is bad, and another good one stays. This alone is no
+  damage. A bad copy that the step only shares has no line of its own; its pack has a `BAD PACK` line.
 - **`BAD PACK`**: a pack is missing or has bad content. A line above says so if a record needs what is bad.
   If none does, this is no damage yet, but a new step can still share a file from that pack. And the Depot
   stops looking for a good copy of a file after 64 bad ones.

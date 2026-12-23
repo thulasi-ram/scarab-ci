@@ -126,7 +126,8 @@ pub(crate) struct Totals {
     /// Members whose good copies are all where nothing keeps them for the
     /// record.
     pub at_risk: u64,
-    /// Members with a bad copy beside a good one that stays.
+    /// Members with a bad copy in the record's own packs beside a good one that
+    /// stays.
     pub bad_copies: u64,
 }
 
@@ -187,7 +188,8 @@ impl Verified {
         }
         if t.bad_copies > 0 {
             lines.push(format!(
-                "{} members have a bad copy, and a good one that stays.",
+                "{} members have a bad copy in their record's own packs, and a good one that \
+                 stays.",
                 t.bad_copies
             ));
         }
@@ -609,12 +611,25 @@ enum Place {
     Nowhere,
 }
 
+/// How a record holds a copy. The numbers are those of [`Check::copies`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// In its own packs.
+    Own = 0,
+    /// In a pack of another fence that stays while the record lives.
+    Borrowed = 1,
+    Not = 2,
+}
+
 /// What reading the copies of one member one by one said.
 struct Search {
     place: Place,
-    /// The first bad copy and why, and how many there are.
+    /// The first bad copy of those that stay and why, and how many there are.
+    /// The own ones come first, and all of those are read, so what is said does
+    /// not depend on the names of the packs.
     first_bad: Option<String>,
     bad: u64,
+    own_bad: u64,
     /// The entries of a tree whose good copy was found.
     entries: Option<Vec<Member>>,
 }
@@ -637,7 +652,7 @@ struct Findings {
 impl Findings {
     fn add(&mut self, member: Member, search: Search) {
         let shown = match search.place {
-            Place::Kept if search.bad == 0 => return,
+            Place::Kept if search.own_bad == 0 => return,
             Place::Kept => {
                 self.bad_copies += 1;
                 self.bad_copies <= FINDINGS_MAX
@@ -647,12 +662,16 @@ impl Findings {
                 true
             }
         };
+        let bad = match search.place {
+            Place::Kept => search.own_bad,
+            _ => search.bad,
+        };
         if shown {
             self.listed.push(Finding {
                 member,
                 place: search.place,
                 first_bad: search.first_bad,
-                bad: search.bad,
+                bad,
             });
         }
     }
@@ -674,7 +693,7 @@ impl Findings {
                     totals.at_risk += 1;
                     format!("AT RISK: the good copy in {object} is not kept for this record")
                 }
-                Place::Kept => "BAD COPY, another one stays".to_string(),
+                Place::Kept => "BAD COPY of its own, another one stays".to_string(),
             };
             let bad = match (&finding.first_bad, finding.bad) {
                 (None, _) => "no pack kept for this record holds it".to_string(),
@@ -690,7 +709,7 @@ impl Findings {
         }
         if self.bad_copies > FINDINGS_MAX {
             out(format!(
-                "{record}: {} members have a bad copy and a good one that stays; the first \
+                "{record}: {} members have a bad own copy and a good one that stays; the first \
                  {FINDINGS_MAX} are named.",
                 self.bad_copies
             ));
@@ -818,13 +837,16 @@ impl Check<'_> {
         members: &[Member],
         findings: &mut Findings,
     ) -> Result<Option<HashSet<Sha>>, Halt> {
-        let pack_of = self.one_kept_pack_each(record, members).await?;
-        self.read_packs(pack_of.iter().flatten().cloned()).await?;
+        let packs_of = self.kept_packs(record, members).await?;
+        self.read_packs(packs_of.iter().flatten().cloned()).await?;
 
         let mut lost = HashSet::new();
-        for (member, pack) in members.iter().zip(pack_of) {
-            let state = pack.and_then(|pack| self.packs.get(&pack));
-            if matches!(state, Some(PackState::Read { bad }) if !bad.contains(&member.sha)) {
+        for (member, packs) in members.iter().zip(packs_of) {
+            let good = |pack| {
+                matches!(self.packs.get(pack),
+                         Some(PackState::Read { bad }) if !bad.contains(&member.sha))
+            };
+            if !packs.is_empty() && packs.iter().all(good) {
                 continue;
             }
             if findings.enough() {
@@ -879,13 +901,14 @@ impl Check<'_> {
         Ok(())
     }
 
-    /// For each member one pack that has it and stays while the record lives.
-    /// The own packs first; a member may be in thousands of others.
-    async fn one_kept_pack_each(
+    /// For each member the own packs that have it, or without one another pack
+    /// that has it and stays while the record lives. One of those is enough: a
+    /// member may be in thousands.
+    async fn kept_packs(
         &self,
         record: &Record,
         members: &[Member],
-    ) -> Result<Vec<Option<String>>, Halt> {
+    ) -> Result<Vec<Vec<String>>, Halt> {
         // `$2` and `$3` in the first one too: both take the same values.
         let own = "SELECT m.pack_key FROM depot_packs p \
                    JOIN depot_pack_members m \
@@ -896,17 +919,19 @@ impl Check<'_> {
         let others = format!(
             "SELECT m.pack_key FROM depot_pack_members m \
              JOIN depot_packs p ON p.pack_key = m.pack_key \
-             WHERE m.address = w.address AND p.committed AND {}",
+             WHERE m.address = w.address AND p.committed AND {} LIMIT 1",
             kept_sql("w.kind")
         );
-        let mut packs = vec![None; members.len()];
-        for one in [own, others] {
+        let mut packs: Vec<Vec<String>> = vec![Vec::new(); members.len()];
+        for some in [own, others] {
             let sql = format!(
                 "SELECT w.at, o.pack_key \
                  FROM unnest($4::bigint[], $5::text[], $6::text[]) AS w(at, address, kind) \
-                 CROSS JOIN LATERAL ({one} LIMIT 1) o"
+                 CROSS JOIN LATERAL ({some}) o"
             );
-            let without: Vec<usize> = (0..members.len()).filter(|&n| packs[n].is_none()).collect();
+            let without: Vec<usize> = (0..members.len())
+                .filter(|&n| packs[n].is_empty())
+                .collect();
             for chunk in without.chunks(LOOKUP_PAGE) {
                 let at: Vec<i64> = chunk.iter().map(|&n| n as i64).collect();
                 let addresses: Vec<String> = chunk.iter().map(|&n| members[n].address()).collect();
@@ -921,15 +946,15 @@ impl Check<'_> {
                     .fetch_all(self.db)
                     .await?;
                 for (at, pack) in found {
-                    packs[at as usize] = Some(pack);
+                    packs[at as usize].push(pack);
                 }
             }
         }
         Ok(packs)
     }
 
-    /// Read the copies of `member` one by one until one is good: first those
-    /// that stay, then the others, and last the loose object from before there
+    /// Read the copies of `member` one by one: all in the own packs, then until
+    /// one is good the others that stay, those that nothing keeps, and last the loose object from before there
     /// were packs, as the Depot's reader does. `None` when the record expired
     /// meanwhile.
     async fn search(&self, record: &Record, member: &Member) -> Result<Option<Search>, Halt> {
@@ -937,17 +962,19 @@ impl Check<'_> {
             place: Place::Nowhere,
             first_bad: None,
             bad: 0,
+            own_bad: 0,
             entries: None,
         };
-        for kept in [true, false] {
+        for held in [Held::Own, Held::Borrowed, Held::Not] {
             // Asked after the copies that stay turned out bad: a record that
             // is still here was here all the time.
-            if !kept && !self.lives(record).await? {
+            if held == Held::Not && !self.lives(record).await? {
                 return Ok(None);
             }
+            let mut found = false;
             let mut after = String::new();
-            loop {
-                let page = self.copies(record, member, kept, &after).await?;
+            'copies: loop {
+                let page = self.copies(record, member, held, &after).await?;
                 let Some((last, _, _)) = page.last() else {
                     break;
                 };
@@ -956,19 +983,29 @@ impl Check<'_> {
                     let range = u64::try_from(offset).ok().zip(u64::try_from(len).ok());
                     match self.read_copy(member, &pack, range).await? {
                         CopyRead::Good(entries) => {
+                            found = true;
                             search.entries = entries;
-                            search.place = match kept {
-                                true => Place::Kept,
-                                false => Place::Elsewhere(pack),
+                            search.place = match held {
+                                Held::Own | Held::Borrowed => Place::Kept,
+                                Held::Not => Place::Elsewhere(pack),
                             };
-                            return Ok(Some(search));
+                            if held != Held::Own {
+                                break 'copies;
+                            }
                         }
-                        CopyRead::Bad(why) => {
+                        CopyRead::Bad(why) if held != Held::Not => {
                             search.bad += 1;
                             search.first_bad.get_or_insert(format!("{pack}: {why}"));
                         }
+                        CopyRead::Bad(_) => {}
                     }
                 }
+            }
+            if held == Held::Own {
+                search.own_bad = search.bad;
+            }
+            if found {
+                return Ok(Some(search));
             }
         }
         // Nothing keeps it for the record: the server's garbage collection of
@@ -1022,19 +1059,19 @@ impl Check<'_> {
         }
     }
 
-    /// The committed copies of `member` that stay while the record lives, or
-    /// the others, a page of them after the pack `after`: pack, offset, length.
+    /// The committed copies of `member` that are `held` so, a page of them after the pack `after`: pack, offset, length.
     async fn copies(
         &self,
         record: &Record,
         member: &Member,
-        kept: bool,
+        held: Held,
         after: &str,
     ) -> Result<Vec<(String, i64, i64)>, sqlx::Error> {
         sqlx::query_as(&format!(
             "SELECT m.pack_key, m.byte_offset, m.byte_len FROM depot_pack_members m \
              JOIN depot_packs p ON p.pack_key = m.pack_key \
-             WHERE m.address = $4 AND p.committed AND {} = $6 AND m.pack_key > $7 \
+             WHERE m.address = $4 AND p.committed AND m.pack_key > $7 \
+               AND CASE WHEN p.fence_key = $1 THEN 0 WHEN {} THEN 1 ELSE 2 END = $6 \
              ORDER BY m.pack_key LIMIT $8",
             kept_sql("$5::text")
         ))
@@ -1043,7 +1080,7 @@ impl Check<'_> {
         .bind(self.epoch)
         .bind(member.address())
         .bind(member.kind())
-        .bind(kept)
+        .bind(held as i32)
         .bind(after)
         .bind(COPIES_PAGE)
         .fetch_all(self.db)
