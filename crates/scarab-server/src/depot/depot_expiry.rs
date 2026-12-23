@@ -679,8 +679,10 @@ struct Tally {
     /// VISIBLE, never silent (git-bug a543fef). The drop-guard records on every
     /// exit path.
     skipped: SkippedCandidates,
-    /// The first error that belonged to one victim.
+    /// The first error of a victim that Postgres refused.
     failed: Option<sqlx::Error>,
+    /// How many victims it refused.
+    refused: u32,
 }
 
 impl Tally {
@@ -693,7 +695,13 @@ impl Tally {
     }
 }
 
-/// Expire `candidates` one after another. `false` = a deadlock ended the pass.
+/// How many victims Postgres may refuse in one pass, over both arms, before the
+/// pass ends. So many are not each victim's own fault but one of the database
+/// (a full disk, a read-only standby), which every further one would meet too.
+const REFUSED_VICTIMS_MAX: u32 = 5;
+
+/// Expire `candidates` one after another. `false` = the pass is over: a
+/// deadlock, or [`REFUSED_VICTIMS_MAX`].
 ///
 /// A victim whose transaction Postgres refuses is logged and passed over: the
 /// next pass nominates it first again, and stopping there would keep every
@@ -723,10 +731,19 @@ async fn expire_candidates(
                 tracing::error!(
                     fence_key = %fence,
                     error = %e,
-                    "depot expiry: this fence could not be expired and keeps its rows; \
-                     going on with the next one"
+                    "depot expiry: this fence could not be expired and keeps its rows"
                 );
                 tally.failed.get_or_insert(e);
+                tally.refused += 1;
+                if tally.refused >= REFUSED_VICTIMS_MAX {
+                    tracing::error!(
+                        refused = tally.refused,
+                        expired = tally.expired,
+                        "depot expiry: Postgres refused this many fences in one pass, so \
+                         the pass ends here; the next cadence retries"
+                    );
+                    return Ok(false);
+                }
             }
             Err(e) => return Err(e),
         }

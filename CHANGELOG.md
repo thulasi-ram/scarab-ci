@@ -56,7 +56,7 @@ release.yml uses that version's section as the GitHub Release text. See
   after it, deploys among them. Outputs that expired under an earlier version are not marked: rerun the Step
   that made them.
 - **One stored output that cannot be deleted no longer holds up the others.** The expiry pass goes on and
-  reports the error. `scarab_depot_expiry_lock_busy_total` counts the passes that found another session at work.
+  reports the error, and ends after 5 such outputs. `scarab_depot_expiry_lock_busy_total` counts the passes that found another session at work.
 - **A Step whose output has both an empty directory and a file that says `[]` can store it** after the Data
   Depot restarted during its upload. The Depot refused it at every retry.
 
