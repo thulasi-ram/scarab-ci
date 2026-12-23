@@ -2,6 +2,8 @@
 //! copies of an event Forgejo sends while a repository has a hook on both
 //! endpoints: each event starts one Run.
 
+use scarab_forge::DeclaredConnectionStore;
+
 use super::*;
 
 /// A connection from before (no secret of its own, its repository's hook
@@ -726,5 +728,120 @@ async fn a_start_registers_a_config_connections_missing_hook_again() {
     stub.lock().unwrap().hooks.remove("acme/app");
     s.move_hooks_report().await;
     assert_eq!(urls(&stub), vec![own]);
+    s.tdb.cleanup().await;
+}
+
+/// Deletes a webhook secret while the block that moves its connection is
+/// applied, says so, and holds the block until another session waits for a
+/// lock of it.
+struct DeletesThenHolds<'a> {
+    s: &'a Stack,
+    deleted: &'a tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl scarab_forge::WebhookSecretStore for DeletesThenHolds<'_> {
+    async fn delete_webhook_secret(&self, connection: &str) -> Result<(), String> {
+        let scope = SecretScope::Org {
+            org: FORGE_CREDENTIALS_ORG.into(),
+        };
+        let key = format!("{connection}-webhook-secret");
+        self.s.secrets.delete(&scope, &key).await.unwrap();
+        self.deleted.notify_one();
+        for _ in 0..500 {
+            let waits: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(&self.s.tdb.pool)
+            .await
+            .unwrap();
+            if waits {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Err("no other session came".into())
+    }
+}
+
+/// A server that serves registers a hook while another one starts and moves
+/// the connection to another host, between the delete of the old webhook
+/// secret and the commit. The secret it makes is given to the old host, so
+/// it does not stay: the new host's hooks are signed with one the old host
+/// never saw. The gate holds the serving server at its read of the secret,
+/// past its writes to the repository's row, which would wait for the block.
+/// Mutation killed: the URL not read again, or read without waiting for the
+/// commit.
+#[tokio::test]
+async fn a_secret_made_while_the_connection_moves_does_not_reach_the_new_host() {
+    let Some(s) = stack().await else {
+        return;
+    };
+    let (old, old_stub) = stub_forgejo(&[]).await;
+    let (new, new_stub) = stub_forgejo(&[]).await;
+    for stub in [&old_stub, &new_stub] {
+        let mut st = stub.lock().unwrap();
+        st.repo_ids.insert("acme/app".into(), 41);
+    }
+    let credential = Secret {
+        key: "forgejo-cfg".into(),
+        value: b"tok".to_vec(),
+    };
+    let scope = SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.into(),
+    };
+    s.secrets.put(&scope, credential).await.unwrap();
+    let block = |base: &str| -> Vec<scarab_forge::DeclaredConnection> {
+        config_specs(base, &["acme/app"])
+            .iter()
+            .map(scarab_server::forge::connections_config::declared_connection)
+            .collect()
+    };
+    // The first read is the one that finds the secret there is.
+    let gate = Arc::new(ReadGate {
+        at: 2,
+        reached: Default::default(),
+        go: Default::default(),
+    });
+    let gated = Arc::new(CountingSecrets {
+        inner: s.secrets.clone(),
+        hook_secret_reads: Default::default(),
+        race: Default::default(),
+        gate: Some(gate.clone()),
+    });
+    let at_start = DeletesThenHolds {
+        s: &s,
+        deleted: &gate.go,
+    };
+    let first = s.pg.apply_declared(&block(&old), &at_start).await;
+    first.unwrap().unwrap();
+    s.move_hooks_report().await;
+    let before = s.stored_secret("forgejo-cfg").await.unwrap();
+    // Gone on the forge, so the next hook move registers it again.
+    old_stub.lock().unwrap().hooks.clear();
+
+    let (moved, ()) = tokio::join!(
+        async {
+            gate.reached.notified().await;
+            s.pg.apply_declared(&block(&new), &at_start).await
+        },
+        async {
+            s.move_hooks_with(gated).await;
+        }
+    );
+    assert_eq!(moved.unwrap().unwrap().plan.rehosted, ["forgejo-cfg"]);
+    let given = hooks_of(&old_stub, "acme/app");
+    assert_eq!(given.len(), 1, "the window was reached");
+    let given = given[0].secret.clone().unwrap();
+    assert_ne!(given, before);
+    assert_eq!(s.stored_secret("forgejo-cfg").await, None);
+
+    s.move_hooks_report().await;
+    let on_new = hooks_of(&new_stub, "acme/app");
+    assert_eq!(on_new.len(), 1);
+    let signed_with = on_new[0].secret.clone();
+    assert_eq!(signed_with, s.stored_secret("forgejo-cfg").await);
+    assert_ne!(signed_with, Some(given));
     s.tdb.cleanup().await;
 }

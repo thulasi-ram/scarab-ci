@@ -445,6 +445,11 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// Fetch a connection by id.
     async fn get_connection(&self, id: &str) -> Result<Option<ForgeConnection>, RegistryError>;
 
+    /// The base URL of connection `id`, once no change of it is under way: a
+    /// block that is being applied ([`DeclaredConnectionStore`](
+    /// declared::DeclaredConnectionStore::apply_declared)) is waited for.
+    async fn settled_base_url(&self, id: &str) -> Result<Option<String>, RegistryError>;
+
     /// All configured connections.
     async fn list_connections(&self) -> Result<Vec<ForgeConnection>, RegistryError>;
 

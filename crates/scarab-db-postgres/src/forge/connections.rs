@@ -30,6 +30,15 @@ impl ForgeConnectionStore for PostgresDb {
         row.map(connection_from_row).transpose()
     }
 
+    async fn settled_base_url(&self, id: &str) -> Result<Option<String>, RegistryError> {
+        // A writer of the row holds it to its commit, and this waits for it.
+        sqlx::query_scalar("SELECT base_url FROM forge_connections WHERE id = $1 FOR SHARE")
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(reg_err)
+    }
+
     async fn list_connections(&self) -> Result<Vec<ForgeConnection>, RegistryError> {
         let rows = sqlx::query(
             "SELECT id, kind, base_url, credential_ref, org, installation_id, account_id, account_login

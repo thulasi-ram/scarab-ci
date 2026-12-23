@@ -271,20 +271,22 @@ connections:
 
 {{/* "true" when scarab.orgSettings is in the values, an empty list included.
      Without it the server gets no file and changes nothing: values that lost
-     the key must not hand every item back to the UI. */}}
+     the key must not hand every item back to the UI. A value that is neither
+     (`{}`, "", false) is a mistake, so it must not read as an empty list. */}}
 {{- define "scarab.orgSettingsSet" -}}
-{{- if not (kindIs "invalid" .Values.scarab.orgSettings) -}}true{{- end -}}
+{{- $orgs := .Values.scarab.orgSettings -}}
+{{- if kindIs "slice" $orgs -}}
+true
+{{- else if not (kindIs "invalid" $orgs) -}}
+{{- fail (printf "scarab.orgSettings is a list with one entry for each org, [{org: acme, environments: [...]}], and not a %s. [] hands every item back to the UI; leave the key out to change nothing" (kindOf $orgs)) -}}
+{{- end -}}
 {{- end -}}
 
 {{/* The file scarab.orgSettings renders to, for the server and for the check
      before an upgrade. The values are the server's own format, snake_case. */}}
 {{- define "scarab.orgSettingsFile" -}}
-{{- $orgs := .Values.scarab.orgSettings | default list -}}
-{{- if not (kindIs "slice" $orgs) -}}
-{{- fail "scarab.orgSettings is a list with one entry for each org: [{org: acme, environments: [...]}]" -}}
-{{- end -}}
 org_settings:
-  {{- toYaml $orgs | nindent 2 }}
+  {{- toYaml .Values.scarab.orgSettings | nindent 2 }}
 {{- end -}}
 
 {{/* The name of the check before an upgrade (config-check.yaml) and of what

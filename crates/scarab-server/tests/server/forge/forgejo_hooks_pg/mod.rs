@@ -282,6 +282,14 @@ struct CountingSecrets {
     inner: Arc<scarab_secrets_postgres::PostgresSecrets>,
     hook_secret_reads: Arc<AtomicUsize>,
     race: Arc<SecretRace>,
+    gate: Option<Arc<ReadGate>>,
+}
+
+/// Holds one read of a webhook secret, the `at`th from 1, before it happens.
+struct ReadGate {
+    at: usize,
+    reached: tokio::sync::Notify,
+    go: tokio::sync::Notify,
 }
 
 /// Puts two first writes of a connection's webhook secret in the order
@@ -329,7 +337,11 @@ impl SecretProvider for CountingSecrets {
     ) -> Result<Secret, scarab_secrets::SecretError> {
         let hook_secret = key.ends_with("-webhook-secret");
         if hook_secret {
-            self.hook_secret_reads.fetch_add(1, Ordering::SeqCst);
+            let read = self.hook_secret_reads.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some(gate) = self.gate.as_ref().filter(|g| g.at == read) {
+                gate.reached.notify_one();
+                gate.go.notified().await;
+            }
         }
         let read = self.inner.get(scope, key).await;
         if hook_secret {
@@ -455,10 +467,14 @@ impl Stack {
 
     /// The server's startup move, run to its end, as `replica-a`.
     async fn move_hooks_report(&self) -> HookMoveReport {
+        self.move_hooks_with(self.secrets.clone()).await
+    }
+
+    async fn move_hooks_with(&self, secrets: Arc<dyn SecretProvider>) -> HookMoveReport {
         spawn_hook_move(HookMove {
             db: self.pg.clone(),
             connections: self.pg.clone(),
-            secrets: self.secrets.clone(),
+            secrets,
             adapters: self.registry.clone(),
             public_url: PUBLIC_URL.into(),
             owner: "replica-a".into(),
@@ -515,6 +531,7 @@ async fn stack() -> Option<Stack> {
         inner: secrets.clone(),
         hook_secret_reads: hook_secret_reads.clone(),
         race: secret_race.clone(),
+        gate: None,
     });
     let app = router(state(&pg, counted, &registry).with_diagnoses(pg.clone()));
     Some(Stack {

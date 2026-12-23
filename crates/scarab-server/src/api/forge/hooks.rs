@@ -112,10 +112,11 @@ pub(crate) async fn register_hook(
     }
     replaces.push(shared_webhook_url(ports.public_url));
     if let Err(e) = crate::base::forge::hooks::put_hook(
+        ports.connections,
         ports.secrets,
         ports.forge,
         ports.public_url,
-        &conn.id,
+        conn,
         repo,
         replaces,
     )

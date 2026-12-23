@@ -543,10 +543,11 @@ pub async fn confirm(
     };
     let forge = adapter(ports, &to).await?;
     if let Err(why) = put_hook(
+        ports.connections,
         secrets,
         forge.as_ref(),
         ports.public_url,
-        &to.id,
+        &to,
         &repo,
         Vec::new(),
     )
@@ -804,10 +805,11 @@ pub async fn prove_moved_reach(ports: MovePorts<'_>, u: &UnprovenReach) -> Resul
                 shared_webhook_url(ports.public_url),
             ];
             put_hook(
+                ports.connections,
                 secrets,
                 forge.as_ref(),
                 ports.public_url,
-                &conn.id,
+                &conn,
                 &u.repo,
                 old,
             )

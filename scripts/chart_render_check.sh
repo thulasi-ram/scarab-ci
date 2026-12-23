@@ -663,9 +663,16 @@ before=$(server_pod "$out")
 [ "$before" != "$(server_pod "$(helm template t "$chart" "${org[@]}" --set 'scarab.orgSettings[0].org=globex')")" ] \
   || fail "a change of scarab.orgSettings does not change the server's Pod template"
 [ -z "$(hooks "$(helm template t "$chart" "${org[@]}" --set configCheck.enabled=false)")" ] || fail "configCheck.enabled=false renders hooks"
-if helm template t "$chart" "${org[@]}" --set-json 'scarab.orgSettings={"acme":{}}' >/dev/null 2>&1; then
-  fail "scarab.orgSettings as a map rendered; want a failure"
-fi
+# Neither list reads another kind of value as an empty list, which would hand
+# back what the chart owns.
+for key in orgSettings connections; do
+  for value in '{"acme":{}}' '{}' '""' false 0; do
+    if out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json "scarab.$key=$value" 2>&1); then
+      fail "scarab.$key=$value rendered; want a failure"
+    fi
+    grep -q "scarab.$key is a list" <<<"$out" || fail "scarab.$key=$value fails with: $out"
+  done
+done
 
 # With a Secret of your own the check refers to its database keys, each
 # optional, and copies none of them.

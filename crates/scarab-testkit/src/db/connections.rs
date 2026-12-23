@@ -597,6 +597,13 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         self.state().get_connection(id)
     }
 
+    async fn settled_base_url(
+        &self,
+        id: &str,
+    ) -> Result<Option<String>, scarab_forge::RegistryError> {
+        Ok(self.state().get_connection(id)?.map(|c| c.base_url))
+    }
+
     async fn list_connections(
         &self,
     ) -> Result<Vec<scarab_forge::ForgeConnection>, scarab_forge::RegistryError> {
