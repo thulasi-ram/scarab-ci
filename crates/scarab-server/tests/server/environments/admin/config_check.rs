@@ -4,7 +4,7 @@
 use scarab_db_postgres::PostgresDb;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_server::config::{connections_from_env, org_settings_from_env};
-use scarab_server::forge::connections_config::{provision, ProvisionError};
+use scarab_server::forge::connections_config::{keep, provision, ProvisionError};
 use scarab_server::serve::boot::apply_org_settings;
 use scarab_server::serve::config_check::{check, Checked, Database};
 use scarab_testkit::FakeSecrets;
@@ -57,9 +57,11 @@ impl Values {
             k => self.env(k),
         };
         let connections = connections_from_env(&env).unwrap();
-        provision(db, &FakeSecrets::new(), &connections)
-            .await
-            .map_err(|e: ProvisionError| e.to_string())?;
+        match &connections {
+            Some(declared) => provision(db, &FakeSecrets::new(), declared).await,
+            None => keep(db).await,
+        }
+        .map_err(|e: ProvisionError| e.to_string())?;
         let settings = org_settings_from_env(&env).unwrap();
         apply_org_settings(db, settings.as_ref(), "0.28.0", None, NOW).await
     }
@@ -162,7 +164,20 @@ async fn the_check_says_what_the_start_does() {
         says(&got.notes, "Environment `live` is taken over"),
         "{got:?}"
     );
+    // These values have no list of connections, so the one from before stays.
+    let connections_kept = "They are: forgejo-main";
+    assert!(says(&got.notes, connections_kept), "{got:?}");
     both.start(&db).await.unwrap();
+    let owned = db.config_owned_connection_ids().await.unwrap();
+    assert_eq!(owned, ["forgejo-main"]);
+    let mut none = Values::environments(&format!("{PROD}, {live}"));
+    none.connections = "connections: []".into();
+    let got = none.check(url).await;
+    assert!(!says(&got.notes, connections_kept), "{got:?}");
+    assert!(
+        says(&got.notes, "`forgejo-main` is no longer in the config"),
+        "{got:?}"
+    );
 
     // A server of an older version let someone edit it; the start would undo
     // that, so the check fails until the entry accepts it.

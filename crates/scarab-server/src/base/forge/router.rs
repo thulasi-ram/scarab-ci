@@ -85,7 +85,7 @@ impl RegistryForge {
             (None, None) => None,
         };
         let overrides = Arc::new(
-            CredentialOverrides::from_specs(&config.connections)
+            CredentialOverrides::from_specs(config.connections.as_deref().unwrap_or_default())
                 .with_github_app_pem(pem.clone(), config.github_app_id.is_some()),
         );
         let forge = Self::new(connections, secrets, config.github_app_id.clone(), pem)

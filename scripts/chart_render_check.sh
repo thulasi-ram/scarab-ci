@@ -78,7 +78,8 @@
 #      does not restart the Depot; the Depot's own secrets do.
 #  15. scarab.orgSettings (ADR-0101). Without it: no hook, no file and no path,
 #      so the server changes nothing. With []: no hook, and a file with an
-#      empty list, which hands the last items back. With entries the server reads the file, a change of it alone changes
+#      empty list, which hands the last items back. The same holds for the file
+#      of scarab.connections. With entries the server reads the file, a change of it alone changes
 #      the server's Pod template, and the check before an upgrade renders as
 #      `pre-upgrade` hooks only. The check reads the same bytes as the server,
 #      from objects that are hooks themselves and come first; it carries none
@@ -620,6 +621,13 @@ server_pod() { yq -N 'select(.kind == "Deployment") | .spec.template' <<<"$1"; }
 [ -z "$(hooks "$plain")" ] || fail "hooks render with scarab.orgSettings empty: $(hooks "$plain")"
 org_file='select(.kind == "ConfigMap" and .metadata.name == "t-scarab-org-settings") | .data["org-settings.yaml"]'
 ! grep -q 'SCARAB_ORG_SETTINGS_FILE\|org-settings' <<<"$plain" || fail "scarab.orgSettings renders when it is not set"
+! grep -q 'SCARAB_CONNECTIONS_FILE\|connections.yaml' <<<"$plain" || fail "scarab.connections renders when it is not set"
+out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json 'scarab.connections=[]')
+got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-connections") | .data["connections.yaml"]' <<<"$out" | yq -o=json -I0 '.')
+[ "$got" = '{"connections":[]}' ] || fail "with scarab.connections=[] the server's file is '$got'"
+got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_CONNECTIONS_FILE' <<<"$out")
+[ -n "$got" ] || fail "SCARAB_CONNECTIONS_FILE is not set with scarab.connections=[]"
+grep -q 'checksum/connections' <<<"$(server_pod "$out")" || fail "scarab.connections=[] does not restart the server"
 out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json 'scarab.orgSettings=[]')
 [ -z "$(hooks "$out")" ] || fail "hooks render with scarab.orgSettings=[]"
 got=$(yq -N "$org_file" <<<"$out" | yq -o=json -I0 '.')

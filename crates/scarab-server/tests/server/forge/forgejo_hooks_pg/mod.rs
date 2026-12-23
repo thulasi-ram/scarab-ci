@@ -584,6 +584,7 @@ fn config_specs(base: &str, repos: &[&str]) -> Vec<scarab_server::config::Connec
         _ => None,
     })
     .expect("the block is valid")
+    .expect("the block has a list")
 }
 
 /// A delivery of Forgejo event `event` with `body`, posted to `uri` and

@@ -1,4 +1,4 @@
-{{- if .Values.scarab.connections -}}
+{{- if include "scarab.connectionsSet" . -}}
 {{- /* The declarative `connections:` block (ADR-0060 part D): config-owned forge
        connections, provisioned at boot, authoritative, and read-only in the UI.
 

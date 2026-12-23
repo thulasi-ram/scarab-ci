@@ -25,6 +25,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Servers of 0.28 do not know maintainers.** If someone lost their role or left the org while old and new servers
   ran together, or if an old server took an Environment over for the Helm chart or gave it back, check
   **Maintainers** on the Environment's page: grants that should have ended there can still count.
+- **To hand the last forge connection back to the UI, write `scarab.connections: []`.** Removing the key no
+  longer does it. Values without the key, as in a `helm upgrade` that forgot a `-f` file, now change nothing:
+  the connections stay managed by configuration, and the server's log names them and says how to release them.
+  Before, such an upgrade released every connection the chart owned. Without the chart, the same holds for
+  `SCARAB_CONNECTIONS` and a file that is empty or has no `connections:`.
 
 ### Features
 

@@ -265,6 +265,20 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- printf "%s-connections" (include "scarab.fullname" .) -}}
 {{- end -}}
 
+{{/* "true" when scarab.connections is in the values, an empty list included.
+     Without it the server gets no file and changes nothing: values that lost
+     the key must not hand every connection back to the UI. A value that is
+     neither (`{}`, "", false) is a mistake, so it must not read as an empty
+     list. */}}
+{{- define "scarab.connectionsSet" -}}
+{{- $connections := .Values.scarab.connections -}}
+{{- if kindIs "slice" $connections -}}
+true
+{{- else if not (kindIs "invalid" $connections) -}}
+{{- fail (printf "scarab.connections is a list with one entry for each connection, and not a %s. [] hands every connection back to the UI; leave the key out to change nothing" (kindOf $connections)) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* The file scarab.connections renders to, for the server and for the check
      before an upgrade. */}}
 {{- define "scarab.connectionsFile" -}}

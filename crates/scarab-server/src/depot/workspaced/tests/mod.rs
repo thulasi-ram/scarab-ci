@@ -583,7 +583,7 @@ fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
         retention_webhook_delivery_days: 30,
         retention_config_file: None,
         cas_concurrency: 4,
-        connections: vec![],
+        connections: None,
         org_settings: Default::default(),
         chart_version: String::new(),
         plugins: crate::base::config::PluginsConfig::off(),

@@ -19,7 +19,7 @@ spec:
         # Roll pods when the rendered config/secret changes.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- if .Values.scarab.connections }}
+        {{- if include "scarab.connectionsSet" . }}
         # Roll pods when the declarative connections block changes — config is
         # authoritative for the connections it declares (ADR-0060 part D), so a
         # values edit must reach a running server.
@@ -142,7 +142,7 @@ spec:
               mountPath: {{ include "scarab.cloudIdentityDir" . | quote }}
               readOnly: true
             {{- end }}
-            {{- if .Values.scarab.connections }}
+            {{- if include "scarab.connectionsSet" . }}
             # The declarative connections block (ADR-0060 part D) —
             # SCARAB_CONNECTIONS_FILE points at the file inside. Read at boot; a
             # bad path or an invalid entry fails the boot loudly.
@@ -198,7 +198,7 @@ spec:
             # Group-readable only, as the GitHub App key above.
             defaultMode: 0440
         {{- end }}
-        {{- if .Values.scarab.connections }}
+        {{- if include "scarab.connectionsSet" . }}
         - name: connections
           configMap:
             name: {{ include "scarab.connectionsConfigMapName" . }}
