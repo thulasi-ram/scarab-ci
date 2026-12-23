@@ -45,7 +45,9 @@ release.yml uses that version's section as the GitHub Release text. See
   the rows that only repeat others and gives the space back to the disk; what expires stays the same.
   `--mode report` changes nothing and prints the sizes now and after. `--mode on` checks its result before it
   uses it, locks the table for a moment, and refuses when an older Scarab may be connected or the disk is too
-  full. The chart runs it as a Job: `depotBorrows.mode`, off by default. It handles up to 20,000 outputs.
+  full. The chart runs it as a Job: `depotBorrows.mode`, off by default;
+  `on` also needs `depotBorrows.forVersion`, so that it does not run again at a later upgrade. It handles up to
+  20,000 outputs.
   See [Space from before 0.28.1](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#space-from-before-0281).
 
 ### Enhancement

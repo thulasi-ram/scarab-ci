@@ -907,19 +907,42 @@ spec:
 {{- end -}}
 {{- end -}}
 
+{{/* A number of megabytes in depotBorrows, as digits; empty when it is not set.
+     Dict: borrows (.Values.depotBorrows), key. Not `int64` alone: it reads
+     "3GB" as 0. A number in a values file reaches this as a float. */}}
+{{- define "scarab.depotBorrowsMb" -}}
+{{- $value := get .borrows .key -}}
+{{- if not (has (toString $value) (list "" "<nil>")) -}}
+{{- $digits := toString $value -}}
+{{- if and (kindIs "float64" $value) (eq (floor $value) $value) -}}
+{{- $digits = printf "%.0f" $value -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}$" $digits) -}}
+{{- fail (printf "depotBorrows.%s is %q: it takes a whole number of megabytes, such as 3000, without a unit" .key (toString $value)) -}}
+{{- end -}}
+{{- $digits -}}
+{{- end -}}
+{{- end -}}
+
 {{/* The Pod that makes the Data Depot's table of borrows small again. */}}
 {{- define "scarab.depotBorrowsPod" -}}
 {{- $borrows := .Values.depotBorrows -}}
 {{- $mode := include "scarab.depotBorrowsMode" . -}}
 {{- $args := list "borrows" (printf "--mode=%s" $mode) -}}
-{{- with $borrows.maxWalMb -}}
-{{- $args = append $args (printf "--max-wal-mb=%d" (int64 .)) -}}
+{{- with include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "maxWalMb") -}}
+{{- $args = append $args (printf "--max-wal-mb=%s" .) -}}
 {{- end -}}
+{{- $free := include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "freeDiskMb") -}}
 {{- if eq $mode "on" -}}
-{{- if not $borrows.freeDiskMb -}}
-{{- fail "depotBorrows.mode is on: set depotBorrows.freeDiskMb to the megabytes that are free on the database's disk. Postgres does not tell, and the command does not guess" -}}
+{{- $version := .Values.image.tag | default .Chart.AppVersion | toString -}}
+{{- $for := $borrows.forVersion | default "" | toString -}}
+{{- if ne $for $version -}}
+{{- fail (printf "depotBorrows.mode is on for the version %q (depotBorrows.forVersion), and this chart runs %q. If `on` is done, set depotBorrows.mode to off. If you want it now, look at the free disk and at the connected servers again, and set depotBorrows.forVersion to %q" $for $version $version) -}}
 {{- end -}}
-{{- $args = append $args (printf "--free-disk-mb=%d" (int64 $borrows.freeDiskMb)) -}}
+{{- if not $free -}}
+{{- fail "depotBorrows.mode is on: set depotBorrows.freeDiskMb to the megabytes that are free on the database's volume with pg_wal. Postgres does not tell, and the command does not guess" -}}
+{{- end -}}
+{{- $args = append $args (printf "--free-disk-mb=%s" $free) -}}
 {{- if $borrows.serversChecked -}}
 {{- $args = append $args "--servers-checked" -}}
 {{- end -}}

@@ -100,10 +100,16 @@ depotBorrows:
   # `off`: no Job. `report`: changes nothing and prints what `on` would do.
   # `on`: does it; it locks the table for a moment, and Steps that end then wait.
   mode: "off"
-  # Megabytes free on the database's disk. `on` needs it.
+  # The version `on` is for: image.tag, else the chart's appVersion. With another
+  # one the render fails, so that `on`, left in your values, does not run again
+  # at the next upgrade while nobody looks. It cannot tell for a tag that moves,
+  # such as `latest`: set mode to off when it is done.
+  forVersion: ""
+  # Megabytes free on the database's volume with pg_wal, or on that of its data
+  # if that is less: a whole number, no unit. `on` needs it.
   freeDiskMb: ""
-  # `report` could not tell whether an older Scarab is connected, and you have
-  # looked: none is.
+  # `report` says that an older Scarab may be connected, and you have looked:
+  # none is.
   serversChecked: false
   # End when the database has written so many megabytes of WAL during the read.
   maxWalMb: 512

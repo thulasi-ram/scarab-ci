@@ -755,12 +755,35 @@ want="0|scarab-depot-borrows|512Mi|--flag depot borrows --mode=report --max-wal-
 $got
 want
 $want"
+version=$(yq -r .appVersion "$chart/Chart.yaml")
 for on_as in '"on"' true; do
-  out=$(helm template t "$chart" "${verify[@]}" --set-json "depotBorrows.mode=$on_as" --set depotBorrows.freeDiskMb=3000 --set depotBorrows.serversChecked=true)
+  out=$(helm template t "$chart" "${verify[@]}" --set-json "depotBorrows.mode=$on_as" --set-string "depotBorrows.forVersion=$version" --set depotBorrows.freeDiskMb=3000 --set depotBorrows.serversChecked=true)
   got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
   [ "$got" = "--flag depot borrows --mode=on --max-wal-mb=512 --free-disk-mb=3000 --servers-checked" ] || fail "depotBorrows.mode=$on_as renders as: $got"
 done
-if out=$(helm template t "$chart" "${verify[@]}" --set-json 'depotBorrows.mode="on"' 2>&1); then
+# `on` is for one version: that of the chart, or image.tag.
+borrows_on=("${verify[@]}" --set-json 'depotBorrows.mode="on"' --set depotBorrows.freeDiskMb=3000)
+for wrong in "" --set-string=depotBorrows.forVersion=0.0.1 "--set-string=depotBorrows.forVersion=$version,image.tag=other"; do
+  if out=$(helm template t "$chart" "${borrows_on[@]}" ${wrong:+"$wrong"} 2>&1); then
+    fail "depotBorrows.mode=on renders for another version ($wrong)"
+  fi
+  grep -q 'depotBorrows.forVersion' <<<"$out" || fail "depotBorrows.mode=on for another version fails with: $out"
+done
+helm template t "$chart" "${borrows_on[@]}" --set-string depotBorrows.forVersion=other,image.tag=other >/dev/null || fail "depotBorrows.forVersion does not follow image.tag"
+# Megabytes are whole numbers. In a values file they are floats.
+borrows_on=("${verify[@]}" --set-json 'depotBorrows.mode="on"' --set-string "depotBorrows.forVersion=$version")
+for key in freeDiskMb maxWalMb; do
+  for wrong in '"3GB"' '"3e3"' 0.5 '"-1"' 0; do
+    if out=$(helm template t "$chart" "${borrows_on[@]}" --set-json depotBorrows.freeDiskMb=3000 --set-json "depotBorrows.$key=$wrong" 2>&1); then
+      fail "depotBorrows.$key=$wrong renders"
+    fi
+    grep -q "depotBorrows.$key is" <<<"$out" || fail "depotBorrows.$key=$wrong fails with: $out"
+  done
+done
+out=$(helm template t "$chart" "${borrows_on[@]}" -f <(printf 'depotBorrows: {freeDiskMb: 3000000, maxWalMb: 1000000}'))
+got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
+[ "$got" = "--flag depot borrows --mode=on --max-wal-mb=1000000 --free-disk-mb=3000000" ] || fail "large numbers of depotBorrows render as: $got"
+if out=$(helm template t "$chart" "${borrows_on[@]}" 2>&1); then
   fail "depotBorrows.mode=on renders without freeDiskMb"
 fi
 grep -q 'depotBorrows.freeDiskMb' <<<"$out" || fail "depotBorrows.mode=on without freeDiskMb fails with: $out"

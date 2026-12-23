@@ -125,7 +125,8 @@ the whole bucket again.
 
   kubectl -n {{ $.Release.Namespace }} logs -l app.kubernetes.io/name={{ include "scarab.name" $ | trunc 50 | trimSuffix "-" }}-depot-borrows --tail=-1 -f
 
-Set depotBorrows.mode to off when it is done.
+Set depotBorrows.mode to off when it is done.{{ if eq . "on" }} Until then an upgrade to another
+version fails: `on` is for {{ $.Values.depotBorrows.forVersion }} only (depotBorrows.forVersion).{{ end }}
 {{- end }}
 
 Check health:
