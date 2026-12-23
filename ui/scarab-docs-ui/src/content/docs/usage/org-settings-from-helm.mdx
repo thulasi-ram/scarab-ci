@@ -219,7 +219,9 @@ acme: Environment `production` exists in the UI. Add take_over: true to hand it 
 With `take_over: true` the chart owns it from then on. It keeps its id, secrets, overlays and cloud
 identities. If the UI has set a part that your entry does not mention, such as a wait timer or a
 privilege grant, the take-over is refused and the message names the part. Write it in the entry, or
-reset it in the UI first.
+reset it in the UI first. The Environment's
+[maintainers](/scarab-ci/usage/environments/#maintainers) are removed, since nobody edits it in the UI any
+more. They do not come back if the chart gives it back.
 
 You can leave `take_over: true` in the values. It has no effect on an item the chart owns, except after a
 rollback to 0.27 or older.
@@ -283,9 +285,10 @@ upgrade from 0.27 with `RollingUpdate`, the old replicas do so until they stop. 
 stay in force, and an approver who was not found still holds the gate.
 
 To roll back to 0.27, scale the servers to zero, back up the database and run
-`rollback/0163_revert.sql`, then `rollback/0162_revert.sql`. With only one of them, 0.27 does not start. The
-first deletes the [readable addresses](/scarab-ci/usage/connected-apps/#a-readable-address) of plugin
-endpoints.
+`rollback/0164_revert.sql`, `rollback/0163_revert.sql` and `rollback/0162_revert.sql`, in this order. With
+one of them left out, 0.27 does not start. The first deletes the list of
+[maintainers](/scarab-ci/usage/environments/#maintainers), and the second the
+[readable addresses](/scarab-ci/usage/connected-apps/#a-readable-address) of plugin endpoints.
 
 After that:
 

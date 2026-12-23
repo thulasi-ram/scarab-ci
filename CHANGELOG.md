@@ -18,6 +18,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **To roll back to 0.28**, scale the servers to zero, back up the database and run `rollback/0164_revert.sql`.
+  It deletes the list of Environment maintainers. The rules they wrote stay.
+- **Servers of 0.28 do not know maintainers.** If someone lost their role or left the org while old and new servers
+  ran together, or if an old server took an Environment over for the Helm chart or gave it back, check
+  **Maintainers** on the Environment's page: grants that should have ended there can still count.
+
+### Features
+
+- **Let someone change one Environment's rules without making them an org admin.** An org admin adds them under
+  **Maintainers** on the Environment's page. They can change who approves and the other protection rules there,
+  and nothing else. Each change asks for their passkey and is in the org's security log. A maintainer can name
+  themselves an approver, so add only people you trust with the Environment.
+  See [Maintainers](https://thulasi-ram.github.io/scarab-ci/usage/environments/#maintainers).
+
 ## [0.28.1] - 2026-12-24
 
 ### Breaking changes

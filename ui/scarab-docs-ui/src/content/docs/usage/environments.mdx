@@ -46,7 +46,8 @@ pipeline is refused this way, Scarab posts a `failure` commit status under the p
 Environment settings. A push from a branch the Environment's `allowed_refs` leave out posts no
 status.
 
-Org admins create Environments and change their eligibility and rules, under the org's
+Org admins create Environments and change their eligibility and rules (its
+[maintainers](#maintainers) can change the rules too), under the org's
 **Settings › Environments** (`/orgs/<org>/settings/environments`). **New environment**, at the
 right of the list's header, asks for the name, a display name and a description; the new
 Environment has no baseline rule and admits no project until you set both on its page.
@@ -67,6 +68,33 @@ refused and the dialog lists them; its button then deletes them with the Environ
 An Environment can also come from the
 [Helm values](/scarab-ci/usage/org-settings-from-helm/). It is then tagged **managed by
 configuration**, and its page is read-only except for its overlays.
+
+## Maintainers
+
+An org admin can let someone change one Environment's rules without making them an admin. On the
+Environment's page, under **Maintainers**, **Add a maintainer** asks for the person and for your passkey.
+The person needs a role on the org itself; Viewer is enough.
+
+Say Bob maintains `prod`. He finds it under **Settings › Environments**, and changes who approves and
+the other baseline rules there. He cannot change its description or the projects that may use it, or
+delete it, and he does not see its secrets. He adds a person as approver by their full handle, for
+example `github:carol`, or picks a group.
+
+**Make someone a maintainer only if you trust them with the Environment.** Bob can name himself an
+approver and remove the others. If he has Write on a project that may use `prod`, he can then deploy
+there alone, and a Step he writes can read the secrets that project gets in `prod`. These still hold him:
+
+- An approval counts only from someone with Write on the project the Run belongs to. If Bob only reads
+  `web`, naming himself does not let him approve its Runs.
+- A project's own overlay, and the org's [policies](/scarab-ci/usage/policies/), still apply.
+- Every change asks for his passkey, also one that tightens the rules, and the prompt lists what changes.
+  Each is in the org's security log as `environment_maintainer.rules_changed`, with the rules before and after.
+- It works in his browser only. His API tokens, connected apps and CLI cannot do it.
+
+**Remove** takes effect at his next request; the rules he wrote stay. The grant also ends when his role on
+the org is taken away, when he leaves the org, and when the
+[Helm chart](/scarab-ci/usage/org-settings-from-helm/) takes the Environment over. It does not come back by
+itself: an admin adds him again. A copy made with **Duplicate** has no maintainers.
 
 ## Name and display name
 
@@ -304,7 +332,8 @@ approval is checked again at each launch too (see [The approval gate](#the-appro
 
 ## API endpoints
 
-Org Environments live under `/v1/orgs/{org}/environments` (writes need org admin):
+Org Environments live under `/v1/orgs/{org}/environments` (writes need org admin, except that a
+[maintainer](#maintainers) can replace the baseline):
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -313,6 +342,8 @@ Org Environments live under `/v1/orgs/{org}/environments` (writes need org admin
 | `POST` | `/v1/orgs/{org}/environments/{env}/duplicate` | Copy it under a new name; the answer lists what was not copied |
 | `PUT` / `GET` | `/v1/orgs/{org}/environments/{env}/protection` | The baseline protection rules |
 | `POST` | `/v1/orgs/{org}/environments/{env}/approvers/confirm` | Confirm a person the Helm chart names as an approver |
+| `GET` / `POST` | `/v1/orgs/{org}/environments/{env}/maintainers` | Its maintainers; add one (`{"person": "github:bob"}`) |
+| `DELETE` | `/v1/orgs/{org}/environments/{env}/maintainers/{principal}` | Remove one, by id |
 | `PUT` / `GET` | `/v1/orgs/{org}/environments/{env}/eligibility` | Which Projects may run in it |
 | `PUT` / `GET` / `DELETE` | `/v1/orgs/{org}/environments/{env}/projects/{project}/overlay` | One Project's tighten-only overlay |
 | `PUT` / `GET` / `DELETE` | `/v1/orgs/{org}/environments/{env}/projects/{project}/privilege-grant` | One Project's privilege grant |
@@ -325,6 +356,7 @@ To list one Environment's Runs, filter the Project's Runs:
 
 - [ADR-0037: Environment governance: scoped secrets, approval-as-gate, admission at point-of-use](/scarab-ci/tech/adr/0037-environment-governance/)
 - [ADR-0071: Org-level Environments](/scarab-ci/tech/adr/0071-org-level-environments/)
+- [ADR-0103: An Environment can have maintainers who edit its rules](/scarab-ci/tech/adr/0103-an-environment-can-have-maintainers-who-edit-its-rules/)
 - [ADR-0074: Deployments leave core](/scarab-ci/tech/adr/0074-deployments-leave-core/)
 - [ADR-0014: Secrets: envelope-encrypted Postgres + pluggable providers](/scarab-ci/tech/adr/0014-secrets/)
 - [ADR-0057: Run provenance: trigger context and origin details](/scarab-ci/tech/adr/0057-run-provenance-trigger-context/)
