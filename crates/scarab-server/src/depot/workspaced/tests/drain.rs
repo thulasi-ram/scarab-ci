@@ -1059,8 +1059,7 @@ async fn a_restart_that_lost_the_pack_session_refuses_the_success_record() {
 /// deletes exactly those rows before the record transaction begins. The
 /// pre-slice-0 outcome was a 200 over a success record backed by zero
 /// member rows — silent committed loss once the bytes go. The in-txn
-/// re-check (strictly after the committed-flip UPDATE, same
-/// committed-OR-own-fence predicate) must catch the absence: 422
+/// claim (strictly after the committed-flip UPDATE) must catch the absence: 422
 /// re-drive, NOTHING persisted.
 ///
 /// The window is a few queries wide, so the interleaving is CONSTRUCTED,
@@ -1068,7 +1067,7 @@ async fn a_restart_that_lost_the_pack_session_refuses_the_success_record() {
 /// one-shot hook in `post_drain` runs the reclaimer's DELETE shape inside
 /// the exact window between the gate and `begin()`.
 ///
-/// Mutations killed: delete the in-txn re-check and this POST answers 200 —
+/// Mutations killed: ignore what the claim finds missing and this POST answers 200 —
 /// with a drain record on disk and zero member rows behind it; keep the commit
 /// pack of the rolled-back POST, and the store holds a receipt no row names.
 #[tokio::test]
@@ -1176,7 +1175,7 @@ async fn a_reclaim_between_the_gate_and_the_record_txn_is_caught_inside_the_txn(
         status,
         StatusCode::UNPROCESSABLE_ENTITY,
         "a reclaim inside the gate→txn window must be caught by the in-txn \
-             re-check: {body}"
+             claim: {body}"
     );
     assert!(
         body.contains(DRAIN_STATE_INCOMPLETE_CODE),
