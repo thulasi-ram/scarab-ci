@@ -4253,6 +4253,8 @@ a.lgtog { text-decoration: none; }
 .access-panel .panel-h .btn { white-space: nowrap; }
 /* A button in a panel heading: its icon and label on one centre line. */
 .panel-h .btn { display: inline-flex; align-items: center; gap: 6px; }
+/* The same space around the button on every side. */
+.panel-h:has(.btn) { padding-block: 14px; }
 .access-panel .panel-h .oenv-actions { flex-wrap: wrap; }
 .access-note { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Access that comes from an org role: listed under its own group row for the
