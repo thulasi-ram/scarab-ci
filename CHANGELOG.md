@@ -33,9 +33,10 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **Set Environments and Policies in the Helm values**, under `scarab.orgSettings`. The server applies them
   at its start, all or none, and they are read-only in the UI and the API. An item that already exists in
-  the UI stops the start until its entry says `take_over: true`. An approver who is not known yet holds the
-  gate until an admin creates the group or confirms the person; once the item leaves the values, that no
-  longer works and the entry has to be replaced by hand. Each change is in the org's security log.
+  the UI stops the start until its entry says `take_over: true`. An approver who is not known yet, or is not
+  a member of the org, holds the gate until an admin creates the group or confirms the person; once the item
+  leaves the values, that no longer works and the entry has to be replaced by hand. `orgSettings: []` gives
+  every item back to the UI. Each change is in the org's security log.
   See [Org settings from the Helm chart](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/).
 - **`helm upgrade` stops before the old servers do** when the new server would refuse `scarab.orgSettings` or
   `scarab.connections`. A hook Job of the new image compares them with the database and names each item that

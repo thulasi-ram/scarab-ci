@@ -2,7 +2,7 @@
 //! (ADR-0101): the start's apply, the read-only plan `config check` prints,
 //! and the `ChartItemStore` the server reads them through.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use async_trait::async_trait;
 use scarab_forge::{project_name_key, DeclaredConnection, RepoRef};
@@ -147,6 +147,32 @@ async fn group_named(
     })
 }
 
+/// Which of `people` are members of which of `orgs`: they hold a role in it
+/// or in one of its Projects, or the forge lists them. The rows of an org's
+/// Members page. A role stored under a login and not an id does not count
+/// here, since the login may be someone else's by now.
+async fn members_among(
+    ex: &mut PgConnection,
+    orgs: &[String],
+    people: &[String],
+) -> Result<HashSet<(String, String)>, sqlx::Error> {
+    if people.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT org, subject FROM rbac_bindings
+          WHERE org = ANY($1) AND subject = ANY($2) AND role IS NOT NULL
+         UNION
+         SELECT org, principal_id FROM forge_org_memberships
+          WHERE org = ANY($1) AND principal_id = ANY($2)",
+    )
+    .bind(orgs)
+    .bind(people)
+    .fetch_all(ex)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Everything [`compare`] reads. With `lock`, the Environments' rows are
 /// locked: the server's own removal of someone who left waits for `tx`, or
 /// is read here.
@@ -215,11 +241,16 @@ async fn chart_state(
         .cloned()
         .collect();
     let left = left_times(tx, &orgs, &people).await?;
+    let members = members_among(tx, &orgs, &people).await?;
     Ok(ChartState {
         environments,
         policies,
         records,
-        approvers: KnownApprovers { found, left },
+        approvers: KnownApprovers {
+            found,
+            members,
+            left,
+        },
         orgs: sqlx::query_scalar(
             "SELECT name FROM orgs UNION SELECT DISTINCT org FROM forge_repos",
         )

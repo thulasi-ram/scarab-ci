@@ -52,7 +52,7 @@ impl Values {
             .await
             .map_err(|e: ProvisionError| e.to_string())?;
         let settings = org_settings_from_env(&env).unwrap();
-        apply_org_settings(db, &settings, "0.28.0", None, NOW).await
+        apply_org_settings(db, settings.as_ref(), "0.28.0", None, NOW).await
     }
 }
 
@@ -183,6 +183,54 @@ async fn the_check_says_what_the_start_does() {
         ),
         "{got:?}"
     );
+    tdb.cleanup().await;
+}
+
+/// No variable is not an empty list: a server or a check without org
+/// settings changes nothing and says what is left, a file without the list
+/// refuses, and only an empty list hands the items back.
+#[tokio::test]
+async fn only_an_empty_list_releases() {
+    let Some((tdb, db)) = fresh_pg().await else {
+        return;
+    };
+    let url = tdb.url();
+    let url = Some(url.as_str());
+    let text = |org_settings: &str| Values {
+        org_settings: org_settings.into(),
+        connections: String::new(),
+    };
+    let owned = || async {
+        let items = scarab_org_settings::ChartItemStore::chart_items(&*db, "acme").await;
+        items.unwrap().len()
+    };
+    let got = text("").check(url).await;
+    assert!(!says(&got.notes, "is set"), "nothing to say yet: {got:?}");
+    Values::environments(PROD).start(&db).await.unwrap();
+
+    let got = text("").check(url).await;
+    assert_eq!(got.failures, [""; 0], "{got:?}");
+    assert!(
+        says(&got.notes, "They are: acme: Environment `prod`"),
+        "{got:?}"
+    );
+    text("").start(&db).await.unwrap();
+    assert_eq!(owned().await, 1);
+
+    for bad in ["# no list\n", "org_settings:"] {
+        let got = text(bad).check(url).await;
+        assert_eq!(got.failures.len(), 1, "{bad:?}: {got:?}");
+        assert!(org_settings_from_env(&|k: &str| text(bad).env(k)).is_err());
+    }
+
+    let empty = text("org_settings: []");
+    let got = empty.check(url).await;
+    assert!(
+        says(&got.notes, "`prod` is no longer in the configuration"),
+        "{got:?}"
+    );
+    empty.start(&db).await.unwrap();
+    assert_eq!(owned().await, 0);
     tdb.cleanup().await;
 }
 

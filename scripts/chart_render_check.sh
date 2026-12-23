@@ -73,8 +73,8 @@
 #      and refuses what only the server uses.
 #      A setting of the server alone does not change the Pod template, so it
 #      does not restart the Depot; the Depot's own secrets do.
-#  15. scarab.orgSettings (ADR-0101). Without it: no hook, no ConfigMap and no
-#      path. With it the server reads the file, a change of it alone changes
+#  15. scarab.orgSettings (ADR-0101). Without it: no hook, and the server
+#      reads a file with an empty list, which hands the last items back. With it the server reads the file, a change of it alone changes
 #      the server's Pod template, and the check before an upgrade renders as
 #      `pre-upgrade` hooks only. The check reads the same bytes as the server,
 #      from objects that are hooks themselves and come first; it carries none
@@ -604,7 +604,14 @@ job() { yq -N 'select(.kind == "Job")' <<<"$1"; }
 server_pod() { yq -N 'select(.kind == "Deployment") | .spec.template' <<<"$1"; }
 
 [ -z "$(hooks "$plain")" ] || fail "hooks render with scarab.orgSettings empty: $(hooks "$plain")"
-! grep -q 'SCARAB_ORG_SETTINGS_FILE\|org-settings' <<<"$plain" || fail "scarab.orgSettings renders with it empty"
+org_file='select(.kind == "ConfigMap" and .metadata.name == "t-scarab-org-settings") | .data["org-settings.yaml"]'
+for none in '[]' null; do
+  out=$(helm template t "$chart" --set secrets.workspaceTokenSecret=x --set-json "scarab.orgSettings=$none")
+  got=$(yq -N "$org_file" <<<"$out" | yq -o=json -I0 '.')
+  [ "$got" = '{"org_settings":[]}' ] || fail "with scarab.orgSettings=$none the server's file is '$got'"
+  got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_ORG_SETTINGS_FILE' <<<"$out")
+  [ -n "$got" ] || fail "SCARAB_ORG_SETTINGS_FILE is not set with scarab.orgSettings=$none"
+done
 out=$(helm template t "$chart" "${org[@]}")
 got=$(hooks "$out")
 [ "$got" = "ConfigMap t-scarab-config-check pre-upgrade -5

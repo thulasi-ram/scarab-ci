@@ -342,15 +342,27 @@ pub async fn wire_login(
 }
 
 /// Write the Environments and Policies the Helm chart owns (ADR-0101), all or
-/// none, before the server serves anything, and log what an operator has to know. An error is why
-/// the server does not start.
+/// none, before the server serves anything, and log what an operator has to
+/// know. With no settings at all nothing is written, and what the chart owns
+/// stays its own. An error is why the server does not start.
 pub async fn apply_org_settings(
     pg: &PostgresDb,
-    settings: &OrgSettings,
+    settings: Option<&OrgSettings>,
     chart_version: &str,
     pod: Option<&str>,
     now_ms: i64,
 ) -> Result<(), String> {
+    let Some(settings) = settings else {
+        // What an empty list would release is what the chart owns.
+        let plan = pg
+            .plan_chart_items(&OrgSettings::default(), &[], now_ms)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(line) = plan.as_ref().and_then(without_settings) {
+            tracing::warn!("startup: {line}");
+        }
+        return Ok(());
+    };
     let apply = ChartApply {
         now_ms,
         chart_version,
@@ -378,6 +390,24 @@ pub async fn apply_org_settings(
         }
         Err(e @ ChartApplyError::Store(_)) => Err(e.to_string()),
     }
+}
+
+/// What a start without org settings leaves as it is: `released` is what an
+/// empty list would release. `None` when the chart owns nothing.
+pub(crate) fn without_settings(released: &Comparison) -> Option<String> {
+    let owned: Vec<String> = released
+        .released
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .collect();
+    (!owned.is_empty()).then(|| {
+        format!(
+            "neither SCARAB_ORG_SETTINGS nor SCARAB_ORG_SETTINGS_FILE is set, and the \
+             configuration owns items from before. They keep their settings and stay read-only. \
+             To hand them back to the UI, start with `org_settings: []`. They are: {}",
+            owned.join("; ")
+        )
+    })
 }
 
 /// What an apply did, and what an operator has to do after it.
@@ -410,9 +440,9 @@ fn log_applied(did: &Comparison) {
             environment = %w.environment,
             approver = %w.approver.name,
             kind = w.approver.kind.as_str(),
-            "startup: this approver was not found, so nobody can approve through it. A group is \
-             found when an admin creates it; a person is confirmed on the Environment's page \
-             after they sign in"
+            "startup: nobody can approve through this approver yet. A group is found when an \
+             admin creates it. A person who was not a member of the org is confirmed on the \
+             Environment's page after they sign in"
         );
     }
     for line in &did.missing {

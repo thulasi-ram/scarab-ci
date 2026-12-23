@@ -16,6 +16,7 @@ use crate::base::config::{
     connections_without_credentials, org_settings_from_env, Cli, ConfigError,
 };
 use crate::base::forge::connections_config::declared_connection;
+use crate::serve::boot::without_settings;
 
 /// How long the database is tried: a short restart is waited out. The
 /// chart's Job allows more.
@@ -70,17 +71,23 @@ pub async fn check(
     };
     let connections: Vec<DeclaredConnection> =
         connections.iter().map(declared_connection).collect();
-    out.notes.push(format!(
-        "The configuration has {}, {} and {}.",
-        count(settings.environments.len(), "Environment", "Environments"),
-        count(settings.policies.len(), "Policy", "Policies"),
-        count(connections.len(), "forge connection", "forge connections"),
-    ));
+    let connected = count(connections.len(), "forge connection", "forge connections");
+    out.notes.push(match &settings {
+        Some(settings) => format!(
+            "The configuration has {}, {} and {connected}.",
+            count(settings.environments.len(), "Environment", "Environments"),
+            count(settings.policies.len(), "Policy", "Policies"),
+        ),
+        None => format!("The configuration has no org settings, and {connected}."),
+    });
     match open(database_url, reach).await {
         Err(Unopened::NotCompared(why)) => out.not_compared(&why),
         Err(Unopened::Refused(why)) => out.failures.push(why),
         Ok(db) => {
-            if let Err(why) = out.compare(&db, &settings, &connections, now_ms).await {
+            if let Err(why) = out
+                .compare(&db, settings.as_ref(), &connections, now_ms)
+                .await
+            {
                 out.failures.push(format!(
                     "the database could not be read: {}",
                     one_line(&why)
@@ -152,12 +159,13 @@ impl Checked {
     async fn compare(
         &mut self,
         db: &PostgresDb,
-        settings: &OrgSettings,
+        settings: Option<&OrgSettings>,
         connections: &[DeclaredConnection],
         now_ms: i64,
     ) -> Result<(), String> {
+        let nothing = OrgSettings::default();
         let Some(items) = db
-            .plan_chart_items(settings, connections, now_ms)
+            .plan_chart_items(settings.unwrap_or(&nothing), connections, now_ms)
             .await
             .map_err(|e| e.to_string())?
         else {
@@ -171,7 +179,10 @@ impl Checked {
             .await
             .map_err(|e| e.to_string())?;
         self.connections(&plan);
-        self.items(&items);
+        match settings {
+            Some(_) => self.items(&items),
+            None => self.notes.extend(without_settings(&items)),
+        }
         Ok(())
     }
 
@@ -219,8 +230,8 @@ impl Checked {
         }
         for w in &items.waiting {
             self.notes.push(format!(
-                "{}: the approver `{}` ({}) of Environment `{}` is not known yet, so nobody can \
-                 approve through it.",
+                "{}: the approver `{}` ({}) of Environment `{}` is not known in the org yet, so \
+                 nobody can approve through it.",
                 w.org,
                 w.approver.name,
                 w.approver.kind.as_str().replace('_', " "),

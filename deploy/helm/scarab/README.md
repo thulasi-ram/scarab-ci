@@ -380,7 +380,8 @@ scarab:
 ```
 
 The block renders into a ConfigMap that the server mounts, and a change to it
-restarts the server.
+restarts the server. `orgSettings: []` renders an empty list, which gives every
+item back to the UI. A server started without the file changes nothing.
 
 **The check before an upgrade.** With `scarab.orgSettings` set, the chart has a
 `pre-upgrade` hook Job, `<fullname>-config-check` (`scarab-config-check` for a

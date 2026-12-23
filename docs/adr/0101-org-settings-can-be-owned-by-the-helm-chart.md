@@ -101,8 +101,17 @@ item keeps its id, so cloud trust rules that name the Environment's id still mat
 part set that the entry does not mention, such as a wait timer, the take-over is refused and names the part.
 Once the chart owns the item the flag has no effect, except after a rollback (§7).
 
+Nothing an Org's admin does in the UI can refuse a restart with values that were applied before. An admin can
+cause a clash only while new values are rolled out, and then the check stops the upgrade or, with
+`RollingUpdate`, the old Pods go on.
+
 **An item taken out is released** to the UI with its settings, and a line in the log says so. An Environment
 is never deleted this way.
+
+**Only a list that is there and empty releases everything.** So the chart always mounts the file, with
+`org_settings: []` when there are no entries. A server that is given no file changes nothing: what the chart
+owned stays read-only, and the log says how to release it. A file with no document, or without the key
+`org_settings`, refuses the start, because a template that rendered nothing looks the same.
 
 **A rename is a removal and a new entry.** The old item stays in force, now in the UI, and the new one starts
 without the old one's secrets, overlays and id. An Environment's name cannot be changed in the UI either,
@@ -131,9 +140,11 @@ page and the start log list it.
 - **A group** is found when an admin creates it under that name, or picks the forge team of that name.
   Picking a team, or renaming an existing group, to a name that waits gives its members the approval, so it
   needs a passkey. Neither does today.
-- **A person** who was not known when the entry was first applied is confirmed on the page by an org admin,
-  with a passkey: "`github:amy` has signed in. Is this the person?" It is not done by name alone, because a
-  login can be given up and taken by someone else before the first sign-in (0080).
+- **A person** is found at once only when they are a member of that Org at that moment (a role in it or in one
+  of its Projects, or listed by the forge) and never left it, or when they are an approver of the Environment
+  already. Anyone else is confirmed on the page by an org admin, with a passkey: "`github:amy` has signed in.
+  Is this the person?" It is not done by name alone. A login is one name for the whole install, and whoever
+  signs in with it first has it; it can also be given up and taken by someone else (0080).
 
 After that the entry keeps the id. Renaming the group or the login changes nothing, until the entry's own
 text changes.

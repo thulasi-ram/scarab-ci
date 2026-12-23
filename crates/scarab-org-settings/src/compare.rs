@@ -265,7 +265,7 @@ pub fn compare(values: &OrgSettings, state: &ChartState, now_ms: i64) -> Compari
         policy(entry, state, records.get(&key).copied(), &mut out);
         kept.insert(key);
     }
-    too_many_policies(values, state, &mut out);
+    too_many_policies(values, state, &records, &mut out);
     for record in &state.records {
         if !kept.contains(&record.key) {
             let settings = stored_settings(&record.key, state);
@@ -501,12 +501,18 @@ fn policy(
 }
 
 /// Refuse a scope that would hold more Policies than the API lets it: each
-/// is compiled again at every Run admission.
-fn too_many_policies(values: &OrgSettings, state: &ChartState, out: &mut Comparison) {
+/// is compiled again at every Run admission. One the chart had before is not
+/// new, so what the UI holds never refuses a restart with the same values.
+fn too_many_policies(
+    values: &OrgSettings,
+    state: &ChartState,
+    records: &HashMap<&ItemKey, &ItemRecord>,
+    out: &mut Comparison,
+) {
     let mut scopes: HashMap<(String, Option<String>), (usize, ItemKey)> = HashMap::new();
     for entry in &values.policies {
         let key = entry.key();
-        if stored_policy(&key, state).is_none() {
+        if stored_policy(&key, state).is_none() && !records.contains_key(&key) {
             let scope = (key.org.clone(), key.project.clone());
             scopes.entry(scope).or_insert((0, key)).0 += 1;
         }

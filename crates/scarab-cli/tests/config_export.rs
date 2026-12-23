@@ -699,7 +699,7 @@ async fn values_for_the_chart_put_back_change_nothing() {
     }
 
     // The chart owns them now. An export says the same, and is no change.
-    apply_org_settings(&pg, &values, "0.28.0", None, T0)
+    apply_org_settings(&pg, Some(&values), "0.28.0", None, T0)
         .await
         .unwrap();
     let (code, again, _) = export(&server, None, &["acme", "--chart"]).await;

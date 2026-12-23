@@ -1,8 +1,7 @@
 //! Confirming a person the Helm chart names as an approver (ADR-0101 §4).
-//! Someone who had not signed in when the chart first named them, or who
-//! left the org since, does not count by their name alone: a login can be
-//! given up and taken by someone else. An org admin says that this is the
-//! person.
+//! Someone who was not a member of the org when the chart first named them,
+//! or who left it since, does not count by their name alone: whoever signs
+//! in with a login first has it. An org admin says that this is the person.
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;

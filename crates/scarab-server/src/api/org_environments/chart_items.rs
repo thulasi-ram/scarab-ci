@@ -55,7 +55,8 @@ pub struct WaitingApproverDto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitingApproverWhy {
-    /// Nobody of that name was known when the chart first named them.
+    /// Nobody of that name was known when the chart first named them, or a
+    /// person of that name was not a member of the org.
     NotFound,
     /// They left the org, which took them off the approvers.
     LeftOrg,

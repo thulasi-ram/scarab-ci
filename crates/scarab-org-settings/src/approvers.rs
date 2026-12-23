@@ -3,7 +3,7 @@
 //! renamed later. Not found, it waits: an admin's act binds it, never a
 //! later start, because the name may be someone else's by then.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use scarab_identity::{ApproverKind, NamedApproverEntry};
 use scarab_project::ApprovalGateRules;
@@ -45,6 +45,9 @@ pub struct KnownApprovers {
     /// The one id each name stands for, by Org. A name that stands for
     /// nobody, or for more than one, is not in it.
     pub found: HashMap<(String, NamedApproverEntry), String>,
+    /// The people among them who are members of the Org now, by Org and id:
+    /// they hold a role in it, or the forge lists them.
+    pub members: HashSet<(String, String)>,
     /// When each person last left each Org, by Org and id (unix ms).
     pub left: HashMap<(String, String), i64>,
 }
@@ -54,10 +57,15 @@ impl KnownApprovers {
         move |id| self.left.get(&(org.to_string(), id.to_string())).copied()
     }
 
+    fn is_a_member(&self, org: &str, id: &str) -> bool {
+        self.members.contains(&(org.to_string(), id.to_string())) && self.left_at(org)(id).is_none()
+    }
+
     /// `named`'s record, with what `before` knows kept as it is and only
-    /// the new names looked up. A person who left the Org once is found
-    /// only when `list` (what is stored now) has them: otherwise an admin
-    /// confirms them.
+    /// the new names looked up. A login is one name for the whole install,
+    /// and whoever signs in first has it. So a person is bound only when
+    /// `list` (what is stored now) has them, or when they are a member of
+    /// the Org and never left it: otherwise an admin confirms them.
     pub(crate) fn bind(
         &self,
         org: &str,
@@ -75,7 +83,11 @@ impl KnownApprovers {
                 let id = self
                     .found
                     .get(&(org.to_string(), n.clone()))
-                    .filter(|id| list.contains(id) || self.left_at(org)(id).is_none())
+                    .filter(|id| {
+                        n.kind != ApproverKind::Person
+                            || list.contains(id)
+                            || self.is_a_member(org, id)
+                    })
                     .cloned();
                 RecordedApprover {
                     kind: n.kind,

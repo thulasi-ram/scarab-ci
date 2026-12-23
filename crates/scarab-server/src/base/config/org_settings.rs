@@ -7,11 +7,12 @@ use scarab_org_settings::OrgSettings;
 use crate::base::config::error::ConfigError;
 use crate::base::orgs::org_name_problem;
 
-/// The chart's org settings; none when neither variable is set, so what the
-/// chart owned before is released.
+/// The chart's org settings; `None` when neither variable is set, which
+/// changes nothing: only a list that is there and empty releases what the
+/// chart owned.
 pub fn org_settings_from_env(
     env: &impl Fn(&str) -> Option<String>,
-) -> Result<OrgSettings, ConfigError> {
+) -> Result<Option<OrgSettings>, ConfigError> {
     let (raw, source) = match env("SCARAB_ORG_SETTINGS").filter(|v| !v.trim().is_empty()) {
         Some(inline) => (inline, "SCARAB_ORG_SETTINGS".to_string()),
         None => match env("SCARAB_ORG_SETTINGS_FILE").filter(|v| !v.is_empty()) {
@@ -23,7 +24,7 @@ pub fn org_settings_from_env(
                 })?;
                 (raw, format!("SCARAB_ORG_SETTINGS_FILE {path}"))
             }
-            None => return Ok(OrgSettings::default()),
+            None => return Ok(None),
         },
     };
     let invalid = |why: String| ConfigError::InvalidOrgSettings(format!("{source}: {why}"));
@@ -33,5 +34,5 @@ pub fn org_settings_from_env(
             return Err(invalid(format!("org_settings[{i}]: {problem}")));
         }
     }
-    Ok(settings)
+    Ok(Some(settings))
 }

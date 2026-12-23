@@ -16,7 +16,7 @@ use scarab_project::{
     DEFAULT_MAX_APPROVAL_AGE_S, ENVIRONMENT_ID_RANDOM_CHARS,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::settings::{ENVIRONMENT_PARTS, POLICY_PARTS};
@@ -133,7 +133,7 @@ pub struct OrgSettings {
     pub policies: Vec<PolicyEntry>,
     /// Every Org with an entry.
     pub orgs: Vec<String>,
-    /// SHA-256 of the text, in hex; empty for no values.
+    /// SHA-256 of the text, in hex.
     pub hash: String,
 }
 
@@ -141,8 +141,11 @@ pub struct OrgSettings {
 #[serde(deny_unknown_fields)]
 struct RawDoc {
     #[serde(default)]
-    org_settings: Vec<RawOrg>,
+    org_settings: Option<Vec<RawOrg>>,
 }
+
+/// The file whose items all go back to the UI.
+const EMPTY: &str = "write `org_settings: []` to hand every item back to the UI";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -248,16 +251,31 @@ struct RawImage {
 }
 
 impl OrgSettings {
-    /// Read `text`, the file the chart mounts. Text with no document holds
-    /// no items, so everything the chart owned is released.
+    /// Read `text`, the file the chart mounts. An empty list has no items,
+    /// so everything the chart owned is released. Text without the list is
+    /// refused: a template that rendered nothing must not release it.
     pub fn parse(text: &str) -> Result<Self, SettingsError> {
         if scarab_yaml::holds_no_document(text) {
-            return Ok(Self::default());
+            return Err(SettingsError::Invalid(format!(
+                "the YAML holds no document; {EMPTY}"
+            )));
         }
         // Read twice: into the types, whose errors name the line, and as
         // JSON, which still says which keys were written.
-        let doc: RawDoc = scarab_yaml::from_str(text)?;
         let written: Value = scarab_yaml::from_str(text)?;
+        let empty_map = Value::Object(Default::default());
+        let doc = if written == json!({ "org_settings": empty_map }) {
+            RawDoc {
+                org_settings: Some(Vec::new()),
+            }
+        } else {
+            scarab_yaml::from_str(text)?
+        };
+        let Some(orgs) = doc.org_settings else {
+            return Err(SettingsError::Invalid(format!(
+                "`org_settings` is missing or has no value; {EMPTY}"
+            )));
+        };
         if holds_nul(&written) {
             return Err(SettingsError::Invalid(
                 "org_settings: text may not hold the NUL character".into(),
@@ -267,7 +285,7 @@ impl OrgSettings {
             hash: hex(&Sha256::digest(text.as_bytes())),
             ..Self::default()
         };
-        for (i, org) in doc.org_settings.into_iter().enumerate() {
+        for (i, org) in orgs.into_iter().enumerate() {
             let at = format!("org_settings[{i}]");
             if settings.orgs.contains(&org.org) {
                 return Err(invalid(&at, "this org has another entry above"));
@@ -609,6 +627,26 @@ org_settings:
         assert!(OrgSettings::parse(&open).unwrap().environments[0]
             .approvers
             .is_empty());
+    }
+
+    /// Only a list that is there and empty hands everything back. A file a
+    /// template left empty, or a list without a value, is a mistake.
+    #[test]
+    fn nothing_written_is_not_an_empty_list() {
+        for text in [
+            "",
+            "# scarab.orgSettings\n",
+            "{}",
+            "org_settings:",
+            "org_settings: null",
+        ] {
+            let why = refused(text);
+            assert!(why.contains("`org_settings: []`"), "{text:?}: {why}");
+        }
+        for text in ["org_settings: []", "org_settings: {}"] {
+            let settings = OrgSettings::parse(text).unwrap();
+            assert!(settings.orgs.is_empty(), "{text}");
+        }
     }
 
     /// More approvals than people could give would hold every gate, also

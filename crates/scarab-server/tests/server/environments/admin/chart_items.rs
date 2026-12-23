@@ -5,8 +5,10 @@
 
 use axum::http::StatusCode;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
+use scarab_identity::{Binding, BindingOrigin, Role, Scope};
 use scarab_org_settings::OrgSettings;
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
+use scarab_testkit::SeedRoles;
 use serde_json::{json, Value};
 
 use super::groups_api::{world, World, GITHUB};
@@ -26,7 +28,7 @@ async fn chart(w: &World, approvers: &str) {
     ))
     .unwrap();
     let now = w.h.now().await;
-    scarab_server::serve::boot::apply_org_settings(&w.pg, &settings, "0.28.0", None, now)
+    scarab_server::serve::boot::apply_org_settings(&w.pg, Some(&settings), "0.28.0", None, now)
         .await
         .unwrap();
 }
@@ -123,6 +125,13 @@ async fn an_admin_confirms_the_person_the_chart_names() {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
     };
+    // ada is a member of acme, so she counts at once.
+    let member = Binding {
+        subject: "ada".into(),
+        scope: Scope::Org("acme".into()),
+        role: Role::Viewer,
+    };
+    w.pg.grant(&member, BindingOrigin::Native).await.unwrap();
     chart(&w, "{kind: person, name: zoe}, {kind: person, name: ada}").await;
     seed_principal(&w.pg, "github", "9", "zoe").await;
     chart(&w, "{kind: person, name: zoe}, {kind: person, name: ada}").await;

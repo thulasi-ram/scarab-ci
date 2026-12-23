@@ -25,11 +25,9 @@ spec:
         # values edit must reach a running server.
         checksum/connections: {{ include (print $.Template.BasePath "/configmap-connections.yaml") . | sha256sum }}
         {{- end }}
-        {{- if .Values.scarab.orgSettings }}
         # Roll pods when the org settings change: they are applied at boot
         # (ADR-0101).
         checksum/org-settings: {{ include (print $.Template.BasePath "/configmap-org-settings.yaml") . | sha256sum }}
-        {{- end }}
         {{- if .Values.scarab.placement }}
         # Roll pods when the placement config changes — it is read once at boot.
         checksum/placement: {{ include (print $.Template.BasePath "/configmap-placement.yaml") . | sha256sum }}
@@ -150,14 +148,12 @@ spec:
               mountPath: {{ include "scarab.connectionsDir" . | quote }}
               readOnly: true
             {{- end }}
-            {{- if .Values.scarab.orgSettings }}
             # The Environments and Policies this chart owns (ADR-0101) —
             # SCARAB_ORG_SETTINGS_FILE points at the file inside. An invalid
             # entry, or one that clashes with the UI, refuses the start.
             - name: org-settings
               mountPath: {{ include "scarab.orgSettingsDir" . | quote }}
               readOnly: true
-            {{- end }}
             {{- if .Values.scarab.placement }}
             # Operator placement config (ADR-0055) —
             # SCARAB_PLACEMENT_CONFIG_FILE points at the file inside.
@@ -203,11 +199,9 @@ spec:
           configMap:
             name: {{ include "scarab.connectionsConfigMapName" . }}
         {{- end }}
-        {{- if .Values.scarab.orgSettings }}
         - name: org-settings
           configMap:
             name: {{ include "scarab.orgSettingsConfigMapName" . }}
-        {{- end }}
         {{- if .Values.scarab.placement }}
         - name: placement
           configMap:

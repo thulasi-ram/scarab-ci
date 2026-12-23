@@ -654,7 +654,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     scarab_server::serve::boot::apply_org_settings(
         &pg,
-        &config.org_settings,
+        config.org_settings.as_ref(),
         &config.chart_version,
         std::env::var("HOSTNAME")
             .ok()

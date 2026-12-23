@@ -272,11 +272,12 @@ connections:
 {{/* The file scarab.orgSettings renders to, for the server and for the check
      before an upgrade. The values are the server's own format, snake_case. */}}
 {{- define "scarab.orgSettingsFile" -}}
-{{- if not (kindIs "slice" .Values.scarab.orgSettings) -}}
+{{- $orgs := .Values.scarab.orgSettings | default list -}}
+{{- if not (kindIs "slice" $orgs) -}}
 {{- fail "scarab.orgSettings is a list with one entry for each org: [{org: acme, environments: [...]}]" -}}
 {{- end -}}
 org_settings:
-  {{- toYaml .Values.scarab.orgSettings | nindent 2 }}
+  {{- toYaml $orgs | nindent 2 }}
 {{- end -}}
 
 {{/* The name of the check before an upgrade (config-check.yaml) and of what

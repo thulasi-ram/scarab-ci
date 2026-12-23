@@ -99,7 +99,12 @@ kubectl -n scarab logs job/scarab-config-check
 REFUSED: acme: Environment `production` exists in the UI. Add take_over: true to hand it to the chart, or take it out of the values.
 ```
 
-Correct the values and run the upgrade again. The usual causes:
+Correct the values and run the upgrade again. An org's admin can cause such a line, by creating an
+Environment or a Policy with a name that your new values add, or as many Policies as an org may have. The
+line names the org and the item. Nothing an admin does refuses a restart with values that were applied
+before.
+
+The usual causes:
 
 | The line says | Do this |
 |---|---|
@@ -108,7 +113,8 @@ Correct the values and run the upgrade again. The usual causes:
 | it was changed since the chart last wrote it | after a rollback, an admin edited it on the older server. Write the change into the values, or add `take_over: true` to drop it |
 | a key is unknown, or a value is not allowed | correct the entry; the line says where it is |
 
-The check also compares `scarab.connections`. It runs only when `scarab.orgSettings` has an entry.
+The check also compares `scarab.connections`. It runs only when `scarab.orgSettings` has an entry, so not in
+the upgrade that takes out the last one.
 
 It does not catch everything:
 
@@ -127,6 +133,14 @@ yourself, start the server's image with the same environment and the arguments `
 An install without the chart can put the same content under the key `org_settings` in a file and name it
 in `SCARAB_ORG_SETTINGS_FILE`, or give the text in `SCARAB_ORG_SETTINGS`.
 
+| What the server finds | What it does |
+|---|---|
+| neither variable is set | it changes nothing. Items it owned from before stay read-only, and the log names them |
+| `org_settings: []` | it gives every item back to the UI |
+| an empty file, or one without the key `org_settings` | it does not start |
+
+The chart always sets the variable, and writes `org_settings: []` when `scarab.orgSettings` is empty.
+
 ## In the UI
 
 The Environment or Policy has the tag **managed by configuration**. Its page shows when the chart last
@@ -138,20 +152,22 @@ During an incident you cannot change a chart item in the UI. It takes a deploy.
 ## Approvers who were not found
 
 On a new install nobody has signed in and no group exists, so the names in `approvers` cannot be found
-yet. The server stores each one as an approver that nobody can satisfy: a deploy that needs it waits.
+yet. A person who has signed in but is not a member of the org is not found either. The server stores each one as an approver that nobody can satisfy: a deploy that needs it waits.
 The Environment's page and the start log list them.
 
 | `kind` | `name` | Counts from when |
 |---|---|---|
 | `group` | a [group](/scarab-ci/usage/groups/) of the org | an admin creates a group with this name, or renames one to it |
 | `forge_group` | a forge team, such as `acme/platform` | an admin adds the team, on this page or as an approver elsewhere |
-| `person` | a login, such as `github:amy` | an org admin chooses **Confirm this person** on the Environment's page |
+| `person` | a login, such as `github:amy` | at once for a member of the org. For anyone else, an org admin chooses **Confirm this person** on the Environment's page |
 
 Each of these asks the admin for a passkey, except creating a group, which has no members yet.
 
-A person needs the confirmation because a login can be given up and taken by someone else before the
-first sign-in. Someone who had already signed in when the server first applied the entry counts at once,
-unless they left the org at some time and are not an approver now: then an admin confirms them too.
+A login alone does not show who a person is: anyone can sign in to the server, and a login can be given up
+and taken by someone else. So a person counts at once only when the server first applies the entry and they
+are a member of the org at that time: they have a role in it or in one of its Projects, or the forge lists
+them as a member. Someone who left the org and came back needs the confirmation too. Someone who is an
+approver of the Environment when the chart takes it over stays one.
 
 After that the entry stands for that person or group, whatever their name becomes, until you change the
 entry's text.
@@ -190,7 +206,7 @@ exits with 1. See [Exporting an org's settings](/scarab-ci/usage/config-export/)
 
 ## Give an item back
 
-Take the entry out of the values. The item stays in force with its settings and can be edited in the UI
+Take the entry out of the values. For the last one, set `orgSettings: []`. The item stays in force with its settings and can be edited in the UI
 again. Scarab never deletes an Environment or a Policy this way; delete it in the UI.
 
 An approver who was not found stays in the Environment's list, and nobody can approve through that entry.

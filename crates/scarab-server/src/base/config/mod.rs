@@ -82,7 +82,7 @@
 //! | `SCARAB_OAUTH_LOGIN` | env | `true` (default) or `false`: whether people sign in with the legacy single provider. `false` makes it link-only. Setting it without the five above is partial config and refuses boot |
 //! | `SCARAB_CONNECTIONS` | env | the declarative `connections:` block inline (YAML/JSON, ADR-0060 part D): config-owned forge connections, provisioned at boot and read-only in the UI. Wins over `_FILE` |
 //! | `SCARAB_CONNECTIONS_FILE` | env | path to a file holding the same `connections:` block (the GitOps shape: a ConfigMap mount). A bad path/parse/validation is a boot failure |
-//! | `SCARAB_ORG_SETTINGS` | env | the Environments and Policies the Helm chart owns, inline (YAML/JSON, `org_settings:`; ADR-0101): written at boot, read-only in the UI. Wins over `_FILE` |
+//! | `SCARAB_ORG_SETTINGS` | env | the Environments and Policies the Helm chart owns, inline (YAML/JSON, `org_settings:`; ADR-0101): written at boot, read-only in the UI. `org_settings: []` hands them all back; with neither variable set nothing changes. Wins over `_FILE` |
 //! | `SCARAB_ORG_SETTINGS_FILE` | env | path to a file holding the same `org_settings:` list (a ConfigMap mount). A bad path/parse/validation, or an item the UI owns, is a boot failure |
 //! | `SCARAB_CHART_VERSION` | env | the Helm chart's version, which the org's security log names beside each change the chart makes; default: this server's version |
 //! | `SCARAB_PLUGINS` | env | `on`/`off` (default `off`): the plugin runtime (ADR-0072) — the CredentialBroker listener and plugin installs. The registry, the kill switch and the read views work either way; anything else refuses boot |
@@ -404,7 +404,7 @@ pub struct Config {
     pub connections: Vec<ConnectionSpec>,
     /// The Environments and Policies the Helm chart owns (ADR-0101), from
     /// `SCARAB_ORG_SETTINGS[_FILE]`.
-    pub org_settings: scarab_org_settings::OrgSettings,
+    pub org_settings: Option<scarab_org_settings::OrgSettings>,
     /// The Helm chart's version (`SCARAB_CHART_VERSION`), as the security
     /// log names it.
     pub chart_version: String,

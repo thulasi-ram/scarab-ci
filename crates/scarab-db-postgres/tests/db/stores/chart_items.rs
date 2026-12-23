@@ -6,11 +6,13 @@
 use crate::common::{fresh_db, TestDb};
 use scarab_db_postgres::{ApproverList, ChartApplied, ChartApply, ChartApplyError, PostgresDb};
 use scarab_identity::{
-    ApproverKind, FoldedPasskey, ForgeGroup, ForgeGroupStore, IdentityStore, MemberGroup,
-    MemberGroupError, MemberGroupStore, NamedApproverEntry, Placeholder, ProviderIdentity,
-    SecurityEvent,
+    ApproverKind, Binding, BindingOrigin, FoldedPasskey, ForgeGroup, ForgeGroupStore,
+    IdentityStore, MemberGroup, MemberGroupError, MemberGroupStore, NamedApproverEntry,
+    Placeholder, ProviderIdentity, Role, Scope, SecurityEvent,
 };
-use scarab_org_settings::{ChartItemError, ChartItemStore, Comparison, OrgSettings};
+use scarab_org_settings::{
+    ChartItemError, ChartItemStore, Comparison, OrgSettings, MAX_POLICIES_PER_SCOPE,
+};
 use scarab_policy::policy::Policy;
 use scarab_policy::store::{
     NewPolicy, PolicyChange, PolicyScope, PolicyStore, PolicyStoreError, StoredPolicy,
@@ -21,6 +23,7 @@ use scarab_project::{
     EnvironmentProtectionRules, NewEnvironmentProjectEligibility, NewOrgEnvironmentName,
     OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore,
 };
+use scarab_testkit::SeedRoles;
 use sqlx::Row;
 
 const RULES: &str = "checkpoint: run.create, rules: [{when: 'false', effect: deny, message: no}]";
@@ -129,6 +132,19 @@ async fn sign_in(db: &PostgresDb, account: &str, login: &str) -> String {
         .sign_in(&identity(account, login), &handle, Placeholder::Never, 1)
         .await;
     person.unwrap().id
+}
+
+/// `person` gets a role on a repository of `org`.
+async fn join(db: &PostgresDb, person: &str, org: &str) {
+    let binding = Binding {
+        subject: person.into(),
+        scope: Scope::Project {
+            org: org.into(),
+            name: "web".into(),
+        },
+        role: Role::Viewer,
+    };
+    db.grant(&binding, BindingOrigin::Native).await.unwrap();
 }
 
 async fn events(tdb: &TestDb) -> Vec<(String, String)> {
@@ -542,29 +558,46 @@ async fn a_waiting_group_is_bound_by_an_admins_act_and_not_by_a_start() {
     tdb.cleanup().await;
 }
 
-/// A login nobody had when the chart named it is not approved by name: the
-/// account that signs in with it later may be someone else's. An admin says
-/// who it is, and the person they were shown is the one that is bound.
+/// A login is not approved by name unless its person is a member of the org:
+/// nobody may have had it when the chart named it, or somebody else signed in
+/// with it first. An admin says who it is, and the person they were shown is
+/// the one that is bound.
 #[tokio::test]
 async fn a_reused_login_is_not_approved_by_name() {
     let Some((tdb, db)) = migrated().await else {
         return;
     };
     let known = sign_in(&db, "1", "known").await;
-    let chart = values(&[acme(
-        &production(
-            "{kind: person, name: github:known}, {kind: person, name: github:amy}",
-            "",
-        ),
-        "",
-    )]);
-    written(&db, &chart, 10).await;
-    assert_eq!(approvers(&db).await, [&known[..], "~person:github:amy"]);
+    join(&db, &known, "acme").await;
+    let listed = sign_in(&db, "3", "listed").await;
+    db.replace_forge_org_memberships(&listed, "github", &["acme".into()], &[], 1)
+        .await
+        .unwrap();
+    // Signed in before the chart named them, with no role in acme: one has
+    // one in another org, and one role is stored under the login alone.
+    let elsewhere = sign_in(&db, "4", "elsewhere").await;
+    join(&db, &elsewhere, "globex").await;
+    sign_in(&db, "5", "impostor").await;
+    join(&db, "github:impostor", "acme").await;
+    let people = ["known", "listed", "elsewhere", "impostor", "amy"]
+        .map(|who| format!("{{kind: person, name: github:{who}}}"))
+        .join(", ");
+    let chart = values(&[acme(&production(&people, ""), "")]);
+    let first = written(&db, &chart, 10).await;
+    assert_eq!(first.waiting.len(), 3);
+    let bound = [
+        &known[..],
+        &listed,
+        "~person:github:elsewhere",
+        "~person:github:impostor",
+    ];
+    let with = |last: &str| [&bound[..], &[last]].concat().join(" ");
+    assert_eq!(approvers(&db).await.join(" "), with("~person:github:amy"));
 
     let someone = sign_in(&db, "2", "amy").await;
     let next = written(&db, &chart, 20).await;
-    assert_eq!((next.is_empty(), next.waiting.len()), (true, 1));
-    assert_eq!(approvers(&db).await, [&known[..], "~person:github:amy"]);
+    assert_eq!((next.is_empty(), next.waiting.len()), (true, 3));
+    assert_eq!(approvers(&db).await.join(" "), with("~person:github:amy"));
 
     let amy = NamedApproverEntry {
         kind: ApproverKind::Person,
@@ -581,7 +614,7 @@ async fn a_reused_login_is_not_approved_by_name() {
     let shown_another = confirm(known.clone()).await;
     assert!(matches!(shown_another, Err(ChartItemError::Conflict(_))));
     confirm(someone.clone()).await.unwrap();
-    assert_eq!(approvers(&db).await, [&known[..], &someone]);
+    assert_eq!(approvers(&db).await.join(" "), with(&someone));
     assert!(matches!(
         confirm(someone.clone()).await,
         Err(ChartItemError::Conflict(_))
@@ -604,6 +637,8 @@ async fn a_leaver_stays_off_until_confirmed_again() {
         sign_in(&db, "1", "amy").await,
         sign_in(&db, "2", "bob").await,
     );
+    join(&db, &amy, "acme").await;
+    join(&db, &bob, "acme").await;
     let people = "{kind: person, name: github:amy}, {kind: person, name: github:bob}";
     let chart = values(&[acme(&production(people, ""), "")]);
     written(&db, &chart, 10).await;
@@ -650,5 +685,71 @@ async fn a_leaver_stays_off_until_confirmed_again() {
         .await
         .unwrap();
     assert_eq!(approvers(&db).await, [&carol[..], &bob]);
+    tdb.cleanup().await;
+}
+
+/// A clash is for values that are new. Once they are applied, nothing an
+/// org admin does in the UI refuses a restart with them (a Policy of every
+/// other name there is room for, a group renamed or deleted), nor does an
+/// item an older server let someone delete.
+#[tokio::test]
+async fn nothing_in_the_ui_refuses_a_restart_with_applied_values() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let group_id = format!("~g_{}", "a".repeat(32));
+    db.create_group(&group(&group_id, "ops"), &event("created", "amy", 1))
+        .await
+        .unwrap();
+    let policy = format!("{{name: no-prod, {RULES}}}");
+    let chart = values(&[acme(&production("{kind: group, name: ops}", ""), &policy)]);
+    written(&db, &chart, 10).await;
+
+    let scope = PolicyScope::Org { org: "acme".into() };
+    let owned = db.list(&scope).await.unwrap().remove(0);
+    for i in 0..MAX_POLICIES_PER_SCOPE {
+        db.create(&NewPolicy {
+            id: format!("ui-{i}"),
+            scope: scope.clone(),
+            body: Policy {
+                name: format!("ui-{i}"),
+                ..owned.body.clone()
+            },
+            source: None,
+            author: "amy".into(),
+            reason: String::new(),
+            step_up_ref: None,
+            at: 11,
+        })
+        .await
+        .unwrap();
+    }
+    db.put_org_environment(&ui_environment("staging"))
+        .await
+        .unwrap();
+    db.rename_group(
+        "acme",
+        &group_id,
+        "old",
+        false,
+        &event("renamed", "amy", 12),
+    )
+    .await
+    .unwrap();
+    assert!(written(&db, &chart, 20).await.is_empty());
+    // Refused while an Environment names it, and no matter to a restart.
+    let _ = db
+        .delete_group("acme", &group_id, &event("deleted", "amy", 13))
+        .await;
+    assert!(written(&db, &chart, 30).await.is_empty());
+
+    for sql in [
+        "DELETE FROM org_environments WHERE name = 'production'",
+        "UPDATE policies SET deleted = true WHERE name = 'no-prod'",
+    ] {
+        sqlx::query(sql).execute(&tdb.pool).await.unwrap();
+    }
+    let back = written(&db, &chart, 40).await;
+    assert_eq!(back.changed.len(), 2, "{back:?}");
     tdb.cleanup().await;
 }
