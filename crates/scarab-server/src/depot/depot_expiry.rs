@@ -73,6 +73,7 @@ use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool};
 
 use crate::base::config::{Config, DepotExpiry};
+use crate::depot::edges::{incomplete, IS_COMPLETE_SQL};
 use crate::depot::workspaced::{is_deadlock, PACK_RECLAIM_ADVISORY_LOCK};
 
 /// Victim fences processed per arm per pass — bounds one pass's work; the
@@ -354,7 +355,8 @@ fn spawn_passes(
                         passes = busy_in_a_row,
                         "depot expiry: another database session has held the pass lock at \
                          every one of the last passes, so this server expires nothing. That \
-                         is right while another server or the Depot is at work; if \
+                         is right while another server, the Depot or `depot borrows` is at \
+                         work; if \
                          scarab_depot_expired_fences_total stands still on every server, \
                          look for the holder in pg_locks (locktype advisory)"
                     );
@@ -611,11 +613,21 @@ pub(crate) async fn report_pass(
     db: &PgPool,
     registry: &RetentionRegistry,
 ) -> Result<ExpiryReport, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Seen {
+        #[sqlx(flatten)]
+        report: ExpiryReport,
+        complete: bool,
+    }
     let window = Window::read(db, registry).await?;
-    sqlx::query_as_with(&report_sql(window.profiles()), window.binds(None)?)
+    let seen: Seen = sqlx::query_as_with(&report_sql(window.profiles()), window.binds(None)?)
         .persistent(false)
         .fetch_one(db)
-        .await
+        .await?;
+    if !seen.complete {
+        return Err(incomplete());
+    }
+    Ok(seen.report)
 }
 
 /// The pass body, under the advisory lock: the floor, then the recorded arm,
@@ -811,16 +823,20 @@ pub(crate) async fn ready_among(
     let mut binds = window.binds(None)?;
     binds.add(fences).map_err(sqlx::Error::Encode)?;
     let sql = format!(
-        "SELECT r.fence_key {} AND {OFF_FLOOR_SQL} AND {} AND r.fence_key = ANY(${}) LIMIT $1",
+        "SELECT r.fence_key, {IS_COMPLETE_SQL} {} AND {OFF_FLOOR_SQL} AND {} \
+         AND r.fence_key = ANY(${}) LIMIT $1",
         past_ttl_sql(window.profiles()),
         no_live_borrower_sql("r.fence_key"),
         6 + 2 * window.profiles(),
     );
-    let ready: Vec<(String,)> = sqlx::query_as_with(&sql, binds)
+    let ready: Vec<(String, bool)> = sqlx::query_as_with(&sql, binds)
         .persistent(false)
         .fetch_all(db)
         .await?;
-    Ok(ready.into_iter().map(|(fence,)| fence).collect())
+    if ready.iter().any(|(_, complete)| !complete) {
+        return Err(incomplete());
+    }
+    Ok(ready.into_iter().map(|(fence, _)| fence).collect())
 }
 
 /// Whether the recorded fence `r` is free of the pre-epoch floor.
@@ -895,7 +911,8 @@ fn report_sql(profiles: usize) -> String {
                 count(*) FILTER (WHERE off_floor AND unborrowed) AS ready, \
                 (SELECT count(*) FROM ready) AS ready_packs, \
                 (SELECT COALESCE(sum(bytes), 0)::bigint FROM ready) AS ready_bytes, \
-                count(*) FILTER (WHERE NOT unborrowed) AS borrowed \
+                count(*) FILTER (WHERE NOT unborrowed) AS borrowed, \
+                {IS_COMPLETE_SQL} AS complete \
          FROM past"
     )
 }
@@ -947,6 +964,44 @@ const FORGET_SNAPSHOT_SQL: [&str; 2] = [
      WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3 \
        AND output_identity IS NOT NULL",
 ];
+
+/// Whether a living record borrows from `fence_key`. An error, which ends the
+/// pass, when this statement does not see `depot_fence_borrows` whole: an empty
+/// table would say that nothing is borrowed. The pass lock alone does not
+/// exclude that, because it is held by another session than the victims'.
+pub(crate) async fn is_borrowed(
+    db: &mut sqlx::PgConnection,
+    fence_key: &str,
+) -> Result<bool, sqlx::Error> {
+    let (borrowed, complete): (bool, bool) = sqlx::query_as(&format!(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM depot_fence_borrows b \
+             JOIN depot_drain_records dr ON dr.fence_key = b.borrower_fence \
+             WHERE b.owner_fence = $1), \
+         {IS_COMPLETE_SQL}"
+    ))
+    .bind(fence_key)
+    .fetch_one(db)
+    .await?;
+    if complete {
+        Ok(borrowed)
+    } else {
+        Err(incomplete())
+    }
+}
+
+/// [`expire_one_fence`] of a recorded fence, as a pass does it whose session
+/// with the pass lock is gone.
+#[cfg(test)]
+pub(crate) async fn expire_without_the_pass_lock(
+    db: &PgPool,
+    fence_key: &str,
+    registry: &RetentionRegistry,
+) -> Result<bool, sqlx::Error> {
+    let window = Window::read(db, registry).await?;
+    let now_secs = window.now_secs;
+    expire_one_fence(db, fence_key, Victim::Recorded { now_secs }, registry).await
+}
 
 /// One victim fence, one transaction (audit A7): `FOR UPDATE` the fence's
 /// packs FIRST, re-read the full candidate predicate (audit A2 — a rerun may
@@ -1053,16 +1108,7 @@ async fn expire_one_fence(
     // borrower whose drain record still lives. F's own outbound edges do not
     // pin F — they die with F below, transitively freeing F's owners on a
     // later pass.
-    let borrowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS ( \
-             SELECT 1 FROM depot_fence_borrows b \
-             JOIN depot_drain_records dr ON dr.fence_key = b.borrower_fence \
-             WHERE b.owner_fence = $1)",
-    )
-    .bind(fence_key)
-    .fetch_one(&mut *tx)
-    .await?;
-    if borrowed {
+    if is_borrowed(&mut tx, fence_key).await? {
         tx.rollback().await?;
         return Ok(false);
     }

@@ -2,9 +2,11 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use scarab_storage_s3::S3Storage;
 
+use crate::depot::edges::MigrationWait;
 use crate::depot::verify::{read_only_pool, verify, End, Options, Totals, Verified, PIECE_BYTES};
 use crate::depot::workspaced::tests::claim::{copies_of, holder};
 use crate::depot::workspaced::tests::expiry::{expire_now, expiry_ttls, seed_run};
@@ -20,6 +22,10 @@ async fn check(h: &DepotHarness, bucket: &S3Storage, options: Options) -> (Verif
         .expect("a read-only pool");
     let options = Options {
         max_mbps: 1_000,
+        migration: MigrationWait {
+            at_most: Duration::ZERO,
+            ..MigrationWait::default()
+        },
         ..options
     };
     let mut lines = Vec::new();
@@ -396,6 +402,81 @@ async fn a_record_that_cannot_be_checked_does_not_stop_the_others() {
     let (verified, text) = check(&h, &h.cold, Options::default()).await;
     assert!(matches!(verified.end, End::Stopped(_)), "{text}");
     assert_eq!((verified.exit_code(), verified.last), (2, None), "{text}");
+}
+
+/// The record needs a file of `far`, and its only edge is to `near`, which has
+/// one to `middle`, and that one to `far`. When `depot borrows` marked the edge,
+/// the way counts, although the others have no mark. Without a mark on its own
+/// edge the file is at risk, whatever mark is further on.
+///
+/// Mutations killed: only direct owners count; an unmarked edge leads further,
+/// which hides a lost edge; the way ends at the first unmarked one (red team F7).
+#[tokio::test]
+async fn a_marked_edge_leads_to_what_its_owner_borrows() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    h.runs_of_one_org(&["far", "middle", "near", "borrower"])
+        .await;
+    let far = holder(&h, "far", b"shared", 0).await;
+    let middle = holder(&h, "middle", b"middle", 0).await;
+    let near = holder(&h, "near", b"near", 0).await;
+    let mine = borrower(&h, "borrower", b"shared").await;
+    // Whatever the clocks of the Depot and of Postgres say, none is older.
+    sqlx::query("UPDATE depot_borrow_tracking_epoch SET epoch = 0")
+        .execute(db)
+        .await
+        .expect("an early epoch");
+    let clear = "DELETE FROM depot_fence_borrows WHERE borrower_fence <> '#complete'";
+    for (marked, exit) in [(&mine, 0), (&near, 1)] {
+        sqlx::query(clear).execute(db).await.expect("clear");
+        for (from, to) in [(&mine, &near), (&near, &middle), (&middle, &far)] {
+            sqlx::query(
+                "INSERT INTO depot_fence_borrows \
+                     (borrower_fence, owner_fence, run, created_at, via_chain) \
+                 VALUES ($1, $2, 'r', 0, $3)",
+            )
+            .bind(from)
+            .bind(to)
+            .bind(from == marked)
+            .execute(db)
+            .await
+            .expect("an edge");
+        }
+        let (verified, text) = check_all(&h).await;
+        assert_eq!(verified.exit_code(), exit, "{text}");
+        assert_eq!(verified.totals.at_risk, exit as u64, "{text}");
+    }
+}
+
+/// A table that is not whole says nothing about what stays: the check ends
+/// instead of calling files good or at risk.
+#[tokio::test]
+async fn without_the_mark_nothing_is_judged() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    h.runs_of_one_org(&["one"]).await;
+    holder(&h, "one", b"one", 0).await;
+    sqlx::query("TRUNCATE depot_fence_borrows")
+        .execute(&h.state.db)
+        .await
+        .expect("empty the table");
+    let (verified, text) = check_all(&h).await;
+    assert_eq!(verified.exit_code(), 2, "{text}");
+    assert_eq!(verified.totals.at_risk, 0, "{text}");
+    assert!(text.contains("#complete"), "{text}");
+
+    // Before a server of this version migrated the database (red team C6).
+    sqlx::query("ALTER TABLE depot_fence_borrows DROP COLUMN via_chain")
+        .execute(&h.state.db)
+        .await
+        .expect("as before the migration");
+    let (verified, text) = check_all(&h).await;
+    assert_eq!(verified.exit_code(), 2, "{text}");
+    assert!(text.contains("no server of this version"), "{text}");
+    assert!(!text.contains("NOT CHECKED"), "{text}");
 }
 
 /// Three Runs that share nothing: fence key, blob and Run, in the order of the

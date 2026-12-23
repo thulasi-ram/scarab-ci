@@ -821,78 +821,145 @@ env:
 {{- end }}
 {{- end -}}
 
-{{/* The Pod of the check of the Data Depot, as a template of its own because
-     the Job's name is made from it. */}}
-{{- define "scarab.depotVerifyPod" -}}
-{{- $verify := .Values.depotVerify -}}
+{{/* The Pod of a `scarab-server depot` command, as a template of its own because
+     the Job's name is made from it. Takes root, job (the last part of the
+     names), args (after `depot`) and values (podAnnotations, resources). */}}
+{{- define "scarab.depotJobPod" -}}
+{{- $root := .root -}}
 metadata:
-  {{- with $verify.podAnnotations }}
+  {{- with .values.podAnnotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   labels:
-    app.kubernetes.io/name: {{ include "scarab.name" . | trunc 50 | trimSuffix "-" }}-depot-verify
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/name: {{ include "scarab.name" $root | trunc 50 | trimSuffix "-" }}-{{ .job }}
+    app.kubernetes.io/instance: {{ $root.Release.Name }}
 spec:
   restartPolicy: Never
   # The server's account, for a bucket that is reached through a cloud role.
-  # The check does not talk to Kubernetes.
-  serviceAccountName: {{ include "scarab.serviceAccountName" . }}
+  # The command does not talk to Kubernetes.
+  serviceAccountName: {{ include "scarab.serviceAccountName" $root }}
   automountServiceAccountToken: false
-  {{- with .Values.imagePullSecrets }}
+  {{- with $root.Values.imagePullSecrets }}
   imagePullSecrets:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   securityContext:
-    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+    {{- toYaml $root.Values.podSecurityContext | nindent 4 }}
   containers:
-    - name: depot-verify
-      image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
-      imagePullPolicy: {{ .Values.image.pullPolicy }}
-      {{- with .Values.command }}
+    - name: {{ .job }}
+      image: "{{ $root.Values.image.repository }}:{{ $root.Values.image.tag | default $root.Chart.AppVersion }}"
+      imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+      {{- with $root.Values.command }}
       command:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       args:
         {{- /* The server's own flags are part of its configuration. */}}
-        {{- with .Values.args }}
+        {{- with $root.Values.args }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
         - depot
-        - verify
-        {{- with $verify.maxMbps }}
-        - --max-mbps={{ int64 . }}
-        {{- end }}
-        {{- /* 0 is a limit: the check then says only how much there is to read. */}}
-        {{- if not (has (toString $verify.limit) (list "" "<nil>")) }}
-        - --limit={{ int64 $verify.limit }}
-        {{- end }}
-        {{- with $verify.after }}
-        - {{ printf "--after=%s" . | quote }}
-        {{- end }}
+        {{- toYaml .args | nindent 8 }}
       securityContext:
-        {{- toYaml .Values.securityContext | nindent 8 }}
+        {{- toYaml $root.Values.securityContext | nindent 8 }}
       terminationMessagePolicy: FallbackToLogsOnError
-      {{- include "scarab.serverEnv" . | nindent 6 }}
-      {{- with $verify.resources }}
+      {{- include "scarab.serverEnv" $root | nindent 6 }}
+      {{- with .values.resources }}
       resources:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumeMounts:
-        {{- include "scarab.serverVolumeMounts" . | nindent 8 }}
+        {{- include "scarab.serverVolumeMounts" $root | nindent 8 }}
   volumes:
-    {{- include "scarab.serverVolumes" . | nindent 4 }}
-  {{- with .Values.nodeSelector }}
+    {{- include "scarab.serverVolumes" $root | nindent 4 }}
+  {{- with $root.Values.nodeSelector }}
   nodeSelector:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   {{- /* Not podAntiAffinity: it keeps servers apart, and this is none. */}}
-  {{- with omit (.Values.affinity | default dict) "podAntiAffinity" }}
+  {{- with omit ($root.Values.affinity | default dict) "podAntiAffinity" }}
   affinity:
     {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- with .Values.tolerations }}
+  {{- with $root.Values.tolerations }}
   tolerations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+{{- end -}}
+
+{{/* The Pod of the check of the Data Depot. */}}
+{{- define "scarab.depotVerifyPod" -}}
+{{- $verify := .Values.depotVerify -}}
+{{- $args := list "verify" -}}
+{{- with $verify.maxMbps -}}
+{{- $args = append $args (printf "--max-mbps=%d" (int64 .)) -}}
+{{- end -}}
+{{- /* 0 is a limit: the check then says only how much there is to read. */ -}}
+{{- if not (has (toString $verify.limit) (list "" "<nil>")) -}}
+{{- $args = append $args (printf "--limit=%d" (int64 $verify.limit)) -}}
+{{- end -}}
+{{- with $verify.after -}}
+{{- $args = append $args (printf "--after=%s" .) -}}
+{{- end -}}
+{{- include "scarab.depotJobPod" (dict "root" . "job" "depot-verify" "args" $args "values" $verify) -}}
+{{- end -}}
+
+{{/* depotBorrows.mode as written; empty when it is off. YAML reads an unquoted
+     `on` or `off` as a boolean. `--reuse-values` from a chart without
+     depotBorrows leaves it nil. */}}
+{{- define "scarab.depotBorrowsMode" -}}
+{{- $mode := (.Values.depotBorrows | default dict).mode -}}
+{{- if kindIs "bool" $mode -}}
+{{- $mode = ternary "on" "off" $mode -}}
+{{- end -}}
+{{- if not (has (toString $mode) (list "" "<nil>" "off" "report" "on")) -}}
+{{- fail (printf "depotBorrows.mode is %q: it takes off, report or on" (toString $mode)) -}}
+{{- end -}}
+{{- if has (toString $mode) (list "report" "on") -}}
+{{- $mode -}}
+{{- end -}}
+{{- end -}}
+
+{{/* A number of megabytes in depotBorrows, as digits; empty when it is not set.
+     Dict: borrows (.Values.depotBorrows), key. Not `int64` alone: it reads
+     "3GB" as 0. A number in a values file reaches this as a float. */}}
+{{- define "scarab.depotBorrowsMb" -}}
+{{- $value := get .borrows .key -}}
+{{- if not (has (toString $value) (list "" "<nil>")) -}}
+{{- $digits := toString $value -}}
+{{- if and (kindIs "float64" $value) (eq (floor $value) $value) -}}
+{{- $digits = printf "%.0f" $value -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}$" $digits) -}}
+{{- fail (printf "depotBorrows.%s is %q: it takes a whole number of megabytes, such as 3000, without a unit" .key (toString $value)) -}}
+{{- end -}}
+{{- $digits -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The Pod that makes the Data Depot's table of borrows small again. */}}
+{{- define "scarab.depotBorrowsPod" -}}
+{{- $borrows := .Values.depotBorrows -}}
+{{- $mode := include "scarab.depotBorrowsMode" . -}}
+{{- $args := list "borrows" (printf "--mode=%s" $mode) -}}
+{{- with include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "maxWalMb") -}}
+{{- $args = append $args (printf "--max-wal-mb=%s" .) -}}
+{{- end -}}
+{{- $free := include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "freeDiskMb") -}}
+{{- if eq $mode "on" -}}
+{{- $version := .Values.image.tag | default .Chart.AppVersion | toString -}}
+{{- $for := $borrows.forVersion | default "" | toString -}}
+{{- if ne $for $version -}}
+{{- fail (printf "depotBorrows.mode is on for the version %q (depotBorrows.forVersion), and this chart runs %q. If `on` is done, set depotBorrows.mode to off. If you want it now, look at the free disk and at the connected servers again, and set depotBorrows.forVersion to %q" $for $version $version) -}}
+{{- end -}}
+{{- if not $free -}}
+{{- fail "depotBorrows.mode is on: set depotBorrows.freeDiskMb to the megabytes that are free on the database's volume with pg_wal. Postgres does not tell, and the command does not guess" -}}
+{{- end -}}
+{{- $args = append $args (printf "--free-disk-mb=%s" $free) -}}
+{{- if $borrows.serversChecked -}}
+{{- $args = append $args "--servers-checked" -}}
+{{- end -}}
+{{- end -}}
+{{- include "scarab.depotJobPod" (dict "root" . "job" "depot-borrows" "args" $args "values" $borrows) -}}
 {{- end -}}

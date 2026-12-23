@@ -285,9 +285,9 @@ upgrade from 0.27 with `RollingUpdate`, the old replicas do so until they stop. 
 stay in force, and an approver who was not found still holds the gate.
 
 To roll back to 0.27, scale the servers to zero, back up the database and run
-`rollback/0164_revert.sql`, `rollback/0163_revert.sql` and `rollback/0162_revert.sql`, in this order. With
-one of them left out, 0.27 does not start. The first deletes the list of
-[maintainers](/scarab-ci/usage/environments/#maintainers), and the second the
+`rollback/0165_revert.sql`, `rollback/0164_revert.sql`, `rollback/0163_revert.sql` and
+`rollback/0162_revert.sql`, in this order. With one of them left out, 0.27 does not start. 0164 deletes the
+list of [maintainers](/scarab-ci/usage/environments/#maintainers), and 0163 the
 [readable addresses](/scarab-ci/usage/connected-apps/#a-readable-address) of plugin endpoints.
 
 After that:

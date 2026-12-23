@@ -60,7 +60,8 @@ configCheck:
 # back and says whether every file a living record needs has a good copy that
 # stays once retention.depotExpiry is `on`. It writes nothing. It runs once for
 # each set of these values and each server image; an upgrade that changes
-# neither leaves it alone. Set `enabled` to false afterwards, or the next new
+# neither leaves it alone. In an upgrade to a new version it waits up to 10
+# minutes for the server to migrate the database. Set `enabled` to false afterwards, or the next new
 # version reads everything again. The Job fails unless the check ends with 0,
 # so do not use `helm upgrade --wait-for-jobs` with it. Its
 # Pod has the server's image, configuration, credentials and ServiceAccount,
@@ -86,6 +87,40 @@ depotVerify:
       memory: 256Mi
     limits:
       memory: 1Gi
+
+# `scarab-server depot borrows` as a Job, for an install that ran a version
+# before 0.28.1: makes the table that says which stored output needs which other
+# one small again, and gives the space back to the disk. It removes only rows
+# that repeat others, so expiry deletes neither more nor less. Set `report` in
+# one upgrade and `on` in a later one, when every server and Depot Pod runs the
+# new version. It runs once for each set of these values and each server image.
+# The Job fails when it refuses, so do not use `helm upgrade --wait-for-jobs`
+# with it. Its Pod is like that of depotVerify, with the label
+# app.kubernetes.io/name: scarab-depot-borrows.
+depotBorrows:
+  # `off`: no Job. `report`: changes nothing and prints what `on` would do.
+  # `on`: does it; it locks the table for a moment, and Steps that end then wait.
+  mode: "off"
+  # The version `on` is for: image.tag, else the chart's appVersion. With another
+  # one the render fails, so that `on`, left in your values, does not run again
+  # at the next upgrade while nobody looks. It cannot tell for a tag that moves,
+  # such as `latest`: set mode to off when it is done.
+  forVersion: ""
+  # Megabytes free on the database's volume with pg_wal, or on that of its data
+  # if that is less: a whole number, no unit. `on` needs it.
+  freeDiskMb: ""
+  # `report` says that an older Scarab may be connected, and you have looked:
+  # none is.
+  serversChecked: false
+  # End when the database has written so many megabytes of WAL during the read.
+  maxWalMb: 512
+  podAnnotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
 
 scarab:
   # api | scheduler | executor | webhook | converged (ADR-0016).
