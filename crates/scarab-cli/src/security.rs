@@ -152,8 +152,8 @@ impl Api {
     }
 
     /// GET `path` and parse the JSON answer; a failure comes back unprinted,
-    /// so a caller that retries can decide what is worth giving up on.
-    async fn try_get_json(&self, path: &str) -> Result<Value, GetFailure> {
+    /// so a caller that retries, or goes on without the answer, can decide.
+    pub async fn try_get_json(&self, path: &str) -> Result<Value, GetFailure> {
         let url = self.url(path);
         let mut req = self.client.get(&url);
         if let Some(t) = &self.token {
@@ -174,7 +174,7 @@ impl Api {
 }
 
 /// Why a GET did not produce JSON.
-enum GetFailure {
+pub enum GetFailure {
     /// No answer, or an unreadable one.
     Transport(String),
     /// A non-2xx answer: its status and body.

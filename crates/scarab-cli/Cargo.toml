@@ -16,7 +16,10 @@ scarab-pipeline = { workspace = true }
 # `validate` names the Environment approval gates (ADR-0078) with the
 # server's own definition.
 scarab-policy = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+# `config export` writes YAML that reads back as written.
+scarab-yaml = { workspace = true }
 # `run --file` checks the server's sha256 of an upload against the bytes sent.
 sha2 = { workspace = true }
 

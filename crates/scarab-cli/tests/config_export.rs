@@ -1,0 +1,468 @@
+//! git-bug 6eab080: `scarab config export <org>`, the real binary against the
+//! REAL server router (in process, on an ephemeral port) on a real Postgres,
+//! with an org seeded through the API.
+//!
+//! Skips when `SCARAB_TEST_DATABASE_URL` is unset, and panics then under
+//! `SCARAB_TEST_REQUIRE_PG=1`, as CI sets it.
+
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use sqlx::PgPool;
+
+use scarab_db_postgres::PostgresDb;
+use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
+use scarab_identity::{
+    Binding, BindingOrigin, LoginKind, Principal, Role, Scope, Session, SessionStore,
+};
+use scarab_plugin::{PluginConnection, PluginConnectionAuthScheme, PluginStore};
+use scarab_server::plugin::policy::PluginPolicy;
+use scarab_server::test_support::{argocd_fetcher, manifest_sha256, ARGOCD_MANIFEST};
+use scarab_server::{router, AppState, LogService};
+use scarab_testkit::{
+    FakeAuthenticator, FakeClock, FakeSecrets, InMemoryObjectStore, InMemoryRbac, InMemorySessions,
+    SeedRoles,
+};
+
+const SOURCE: &str =
+    "github.com/acme/plugins//argocd/manifest.json@1111111111111111111111111111111111111111";
+const T0: i64 = 1_000_000_000;
+
+// Values that must not reach a snapshot.
+const SECRET: &str = "planted-secret-value";
+const CONFIG: &str = "planted-config-value";
+const DESCRIPTION: &str = "planted-description";
+const CA: &str = "planted-ca-pem";
+
+struct TestDb {
+    pool: PgPool,
+    admin_url: String,
+    dbname: String,
+}
+
+impl TestDb {
+    async fn cleanup(self) {
+        self.pool.close().await;
+        if let Ok(admin) = PgPool::connect(&self.admin_url).await {
+            let _ = sqlx::query(&format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                self.dbname
+            ))
+            .execute(&admin)
+            .await;
+            admin.close().await;
+        }
+    }
+}
+
+/// A throwaway database (as `validate_plugin_connections.rs`).
+async fn fresh_db() -> Option<TestDb> {
+    let Ok(admin_url) = std::env::var("SCARAB_TEST_DATABASE_URL") else {
+        if std::env::var("SCARAB_TEST_REQUIRE_PG").is_ok_and(|v| v == "1") {
+            panic!("PG-backed test skipped but SCARAB_TEST_REQUIRE_PG=1");
+        }
+        eprintln!(
+            "SKIPPED (PG-backed test): set SCARAB_TEST_DATABASE_URL to run — `just test` wires it up"
+        );
+        return None;
+    };
+    let dbname = format!("scarab_cli_export_{}", std::process::id());
+    let admin = PgPool::connect(&admin_url).await.expect("connect admin db");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"),
+        format!("CREATE DATABASE {dbname}"),
+    ] {
+        sqlx::query(&sql).execute(&admin).await.expect("test db");
+    }
+    admin.close().await;
+    let (base, query) = match admin_url.split_once('?') {
+        Some((b, q)) => (b, format!("?{q}")),
+        None => (admin_url.as_str(), String::new()),
+    };
+    let head = base.rsplit_once('/').map_or(base, |(h, _)| h);
+    let pool = PgPool::connect(&format!("{head}/{dbname}{query}"))
+        .await
+        .expect("connect test db");
+    Some(TestDb {
+        pool,
+        admin_url,
+        dbname,
+    })
+}
+
+/// The Argo CD manifest with one config key.
+fn manifest() -> String {
+    let mut m: Value = serde_json::from_str(ARGOCD_MANIFEST).unwrap();
+    m["config_keys"] = json!(["region"]);
+    m.to_string()
+}
+
+async fn serve(st: AppState) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(st);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// Every store the export reads but forge teams, on `pg`.
+fn state(pg: &Arc<PostgresDb>, secrets: &Arc<FakeSecrets>) -> AppState {
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    let fetcher = argocd_fetcher();
+    fetcher.serve(SOURCE, &manifest());
+    AppState::new(pg.clone(), Arc::new(FakeClock::new(T0)), logs)
+        .with_forge_connections(pg.clone())
+        .with_org_environments(pg.clone())
+        .with_environment_governance(pg.clone())
+        .with_policies(pg.clone())
+        .with_libraries(pg.clone())
+        .with_member_groups(pg.clone())
+        .with_fork_run_approval(pg.clone())
+        .with_leak_check_limits(pg.clone())
+        .with_cloud_identities(pg.clone())
+        .with_oauth_server(pg.clone(), vec![7u8; 32])
+        .with_secrets(secrets.clone())
+        .with_plugins(
+            pg.clone(),
+            PluginPolicy {
+                enabled: true,
+                namespace: "scarab-plugins".into(),
+                dev_allow_tag: false,
+                trusted_publishers: Vec::new(),
+            },
+        )
+        .with_library_fetcher(Arc::new(fetcher))
+}
+
+async fn send(server: &str, method: reqwest::Method, path: &str, body: Value) -> Value {
+    let resp = reqwest::Client::new()
+        .request(method.clone(), format!("{server}{path}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let text = resp.text().await.unwrap();
+    assert!(status.is_success(), "{method} {path} ({status}): {text}");
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+/// The org `acme`, through a server with no login (each caller is an Owner).
+async fn seed(pg: &PostgresDb, server: &str) {
+    use reqwest::Method;
+    let post = |path: &'static str, body: Value| send(server, Method::POST, path, body);
+    let put = |path: &'static str, body: Value| send(server, Method::PUT, path, body);
+
+    let gh = ForgeConnection {
+        id: "gh".into(),
+        kind: ForgeKind::GitHub,
+        base_url: "https://api.github.com".into(),
+        credential_ref: "gh-token".into(),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    };
+    ForgeConnectionStore::put_connection(pg, &gh).await.unwrap();
+    pg.bind_repo(
+        "gh",
+        &RepoRef {
+            owner: "acme".into(),
+            name: "web".into(),
+        },
+        "acme",
+        "web",
+    )
+    .await
+    .unwrap();
+
+    put(
+        "/v1/orgs/acme/environments/prod",
+        json!({ "description": DESCRIPTION }),
+    )
+    .await;
+    put("/v1/orgs/acme/environments/dev", json!({})).await;
+    put(
+        "/v1/orgs/acme/environments/prod/eligibility",
+        json!({ "all_projects": true }),
+    )
+    .await;
+    put(
+        "/v1/orgs/acme/environments/prod/protection",
+        json!({ "allowed_refs": ["refs/tags/*", "refs/heads/main"], "wait_timer_s": 60 }),
+    )
+    .await;
+    put(
+        "/v1/orgs/acme/environments/prod/projects/web/overlay",
+        json!({ "allowed_refs": ["refs/heads/main"] }),
+    )
+    .await;
+    let setting = |name: &str| {
+        json!({ "policy": {
+            "name": name,
+            "checkpoint": "run.create",
+            "mode": "enforce",
+            "setting": { "plugins_allowed": { "installations": ["argo"] } },
+        }})
+    };
+    post("/v1/orgs/acme/policies", setting("argo-may-run")).await;
+    post(
+        "/v1/orgs/acme/projects/web/policies",
+        setting("web-uses-argo"),
+    )
+    .await;
+    post("/v1/orgs/acme/groups", json!({ "name": "platform" })).await;
+    post(
+        "/v1/orgs/acme/cloud-identities",
+        json!({ "name": "registry", "form": "token", "audience": "sts.example.com" }),
+    )
+    .await;
+    for environment in [None, Some("prod")] {
+        post(
+            "/v1/secrets",
+            json!({ "org": "acme", "environment": environment, "name": "DEPLOY_TOKEN", "value": SECRET }),
+        )
+        .await;
+    }
+    let installed = post(
+        "/v1/orgs/acme/plugins",
+        json!({
+            "name": "argo",
+            "image": format!("ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:{}", "a".repeat(64)),
+            "source": SOURCE,
+            "manifest_sha256": manifest_sha256(&manifest()),
+            "config": { "region": CONFIG },
+        }),
+    )
+    .await;
+    let id = installed["id"].as_str().unwrap().to_string();
+    PluginStore::put_connection(
+        pg,
+        &PluginConnection {
+            installation_id: id.clone(),
+            slot: "argocd".into(),
+            name: "default".into(),
+            base_url: "https://argocd.example.com".into(),
+            auth_scheme: PluginConnectionAuthScheme::Bearer,
+            credential_ref: format!("plugin-connection-{id}-argocd-default"),
+            ca_pem: Some(CA.into()),
+            updated_by: "amy".into(),
+            updated_at: 1,
+            suspended: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn export(server: &str, token: Option<&str>, args: &[&str]) -> (i32, String, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_scarab"));
+    c.args(["config", "export", "--server", server])
+        .args(args)
+        .env_remove("SCARAB_SERVER")
+        .env_remove("SCARAB_TOKEN")
+        .stdin(Stdio::null());
+    if let Some(t) = token {
+        c.env("SCARAB_TOKEN", t);
+    }
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = tokio::task::spawn_blocking(move || c.output().expect("run scarab"))
+        .await
+        .unwrap();
+    (
+        status.code().expect("an exit code"),
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
+}
+
+fn read(yaml: &str) -> Value {
+    scarab_yaml::from_str(yaml).unwrap_or_else(|e| panic!("{e:?}: {yaml}"))
+}
+
+/// The parts `not_read` lists for `reason`.
+fn not_read(doc: &Value, reason: &str) -> Vec<String> {
+    doc["not_read"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["reason"] == reason)
+        .map(|n| n["part"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
+    let Some(tdb) = fresh_db().await else {
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let secrets = Arc::new(FakeSecrets::new());
+    let open = serve(state(&pg, &secrets)).await;
+    seed(&pg, &open).await;
+
+    // --- everything, as an admin ---
+    let (code, yaml, stderr) = export(&open, None, &["acme"]).await;
+    assert_eq!(code, 0, "{stderr}{yaml}");
+    let doc = read(&yaml);
+    assert_eq!(doc["format"], "scarab-config-snapshot/1");
+    assert_eq!(doc["complete"], true, "{yaml}");
+    // This server has no forge groups, so none is missing.
+    assert_eq!(not_read(&doc, "not_configured"), ["forge_groups"], "{yaml}");
+    let names = |part: &str| -> Vec<&str> {
+        doc[part]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {part}: {yaml}"))
+            .iter()
+            .map(|v| v["name"].as_str().unwrap())
+            .collect()
+    };
+    assert_eq!(names("environments"), ["dev", "prod"]);
+    let prod = &doc["environments"][1];
+    assert_eq!(prod["protection"]["wait_timer_s"], 60);
+    assert_eq!(
+        prod["protection"]["allowed_refs"],
+        json!(["refs/heads/main", "refs/tags/*"])
+    );
+    assert_eq!(prod["description"], json!({ "withheld": true }));
+    assert_eq!(doc["environment_projects"][0]["environment"], "prod");
+    assert_eq!(
+        doc["environment_projects"][0]["projects"][0]["project"],
+        "web"
+    );
+    assert_eq!(names("policies"), ["argo-may-run"]);
+    assert_eq!(
+        doc["project_policies"][0]["policies"][0]["name"],
+        "web-uses-argo"
+    );
+    assert_eq!(names("groups"), ["platform"]);
+    assert_eq!(names("cloud_identities"), ["registry"]);
+    assert_eq!(names("plugins"), ["argo"]);
+    assert_eq!(
+        doc["plugins"][0]["config"]["region"],
+        json!({ "withheld": true })
+    );
+    let connection = &doc["plugin_connections"][0]["slots"][0]["connections"][0];
+    assert_eq!(connection["base_url"], "https://argocd.example.com");
+    assert!(
+        connection["ca_pem"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"),
+        "{connection}"
+    );
+    assert_eq!(doc["libraries"]["installations"], json!([]));
+    let secret = &doc["secrets"][0];
+    assert_eq!(secret["name"], "DEPLOY_TOKEN");
+    assert_eq!(secret["org_default"], true);
+    assert_eq!(secret["environments"], json!(["prod"]));
+    for planted in [SECRET, CONFIG, DESCRIPTION, CA] {
+        assert!(!yaml.contains(planted), "`{planted}` is in {yaml}");
+    }
+
+    // --- the same settings are the same bytes, and a change shows ---
+    let (_, again, _) = export(&open, None, &["acme"]).await;
+    assert_eq!(yaml, again);
+    let (code, all, _) = export(
+        &open,
+        None,
+        &["acme", "--include-plugin-config", "--include-free-form"],
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert!(all.contains(CONFIG) && all.contains(DESCRIPTION), "{all}");
+    assert!(!all.contains(SECRET) && !all.contains(CA), "{all}");
+
+    // --- an org that does not exist answers like an empty one ---
+    let (code, out, stderr) = export(&open, None, &["acmee"]).await;
+    assert_eq!((code, out.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains("--allow-empty"), "{stderr}");
+    let (code, out, _) = export(&open, None, &["acmee", "--allow-empty"]).await;
+    assert_eq!(code, 0);
+    assert_eq!(read(&out)["environments"], json!([]));
+
+    // --- a Viewer: what may not be read has no key, and the exit code says so
+    let sessions = Arc::new(InMemorySessions::new());
+    let rbac = Arc::new(InMemoryRbac::new());
+    let login = serve(
+        state(&pg, &secrets)
+            .with_auth(Arc::new(FakeAuthenticator::new()), sessions.clone())
+            .with_rbac(rbac.clone()),
+    )
+    .await;
+    for (subject, scope) in [
+        ("rita", Scope::Org("acme".into())),
+        (
+            "paul",
+            Scope::Project {
+                org: "acme".into(),
+                name: "web".into(),
+            },
+        ),
+    ] {
+        rbac.grant(
+            &Binding {
+                subject: subject.into(),
+                scope,
+                role: Role::Viewer,
+            },
+            BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+        sessions
+            .put(&Session {
+                id: format!("sess-{subject}"),
+                principal: Principal {
+                    subject: subject.into(),
+                    handle: String::new(),
+                    display_name: None,
+                    roles: vec![],
+                },
+                expires_at: T0 + 86_400_000,
+                csrf_hash: scarab_identity::csrf_hash("csrf"),
+                created_at: T0,
+                login_kind: LoginKind::Api,
+            })
+            .await
+            .unwrap();
+    }
+    let (code, yaml, stderr) = export(&login, Some("sess-rita"), &["acme"]).await;
+    assert_eq!(code, 3, "{stderr}{yaml}");
+    let doc = read(&yaml);
+    assert_eq!(doc["complete"], false);
+    assert_eq!(doc["environments"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["project_policies"].as_array().unwrap().len(), 1);
+    let forbidden = not_read(&doc, "forbidden");
+    for part in [
+        "cloud_identities",
+        "plugins",
+        "plugin_connections",
+        "secrets",
+    ] {
+        assert!(forbidden.iter().any(|p| p == part), "{part}: {yaml}");
+        assert!(doc.get(part).is_none(), "{part}: {yaml}");
+        assert!(stderr.contains(part), "{part}: {stderr}");
+    }
+
+    // Read on one repository: the list of Projects the server gives holds
+    // that one only, which must not read as all of them.
+    let (code, yaml, stderr) = export(&login, Some("sess-paul"), &["acme"]).await;
+    assert!(code == 1 || code == 3, "{code}: {stderr}{yaml}");
+    assert!(!yaml.contains("web-uses-argo"), "{yaml}");
+
+    // No session at all.
+    let (code, out, stderr) = export(&login, Some("sess-nobody"), &["acme"]).await;
+    assert_eq!((code, out.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains("not signed in"), "{stderr}");
+
+    tdb.cleanup().await;
+}

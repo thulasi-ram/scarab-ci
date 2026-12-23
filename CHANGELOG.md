@@ -74,6 +74,11 @@ release.yml uses that version's section as the GitHub Release text. See
   When it is not set, the step runs without it and the Run page says so. See
   [When something is missing](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#when-something-is-missing)
   (git-bug b321f04).
+- **`scarab config export <org>` prints an org's settings as YAML**, to keep in git and compare:
+  Environments, policies, groups, libraries, cloud identities, plugins and the names of secrets. It reads
+  what the caller may read, and lists what it could not. There is no import. See
+  [Exporting an org's settings](https://thulasi-ram.github.io/scarab-ci/usage/config-export/)
+  (git-bug 6eab080).
 
 ### Bug Fixes
 

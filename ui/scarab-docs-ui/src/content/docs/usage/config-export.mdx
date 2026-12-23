@@ -1,0 +1,121 @@
+---
+title: Exporting an org's settings
+description: scarab config export prints an org's Environments, policies, groups, libraries, cloud identities, plugins and secret names as YAML, to keep in git and compare over time.
+---
+
+`scarab config export` prints an org's settings as one YAML file. Commit it on a schedule and
+`git diff` shows what changed between two days. Run it on two servers and `diff` shows where they
+differ.
+
+```sh
+export SCARAB_SERVER=https://scarab.example.com
+export SCARAB_TOKEN=...            # an API token of an org admin
+scarab config export acme > acme.yaml
+```
+
+```yaml
+# A snapshot for reading and comparing. Scarab has no command that reads this file.
+format: scarab-config-snapshot/1
+org: acme
+complete: true
+not_read: []
+not_exported:
+  - members, roles and API tokens
+  # ...
+environments:
+  - name: prod
+    id: enaaaabbbbccccddddeeeeffff
+    description:
+      withheld: true
+    eligibility:
+      all_projects: false
+      projects:
+        - web
+    approvers:
+      - kind: group
+        name: platform
+        id: "~g_0123456789abcdef0123456789abcdef"
+    protection:
+      allowed_refs:
+        - refs/heads/main
+      wait_timer_s: 0
+      require_reason: true
+# ...
+secrets:
+  - name: DEPLOY_TOKEN
+    org_default: false
+    environments:
+      - prod
+    set_by_repositories: []
+```
+
+**There is no import.** Nothing in Scarab reads the file, and the format can change between
+versions. To change a setting, use the web UI or the API.
+
+## What is in it
+
+| Part | What |
+|------|------|
+| `environments` | name, id, which Projects may deploy, approvers, protection rules and the approval gate's settings |
+| `environment_projects` | per Environment, the Projects with an overlay or a privilege grant |
+| `policies`, `project_policies` | each policy as the server stores it, for the org and for each Project |
+| `fork_run_approval` | the [Fork Run approval](/scarab-ci/usage/fork-run-approval/) setting |
+| `groups`, `forge_groups` | each group and its members. The members of a forge group are those Scarab last read; the export does not ask the forge |
+| `libraries` | installed libraries with their source and commit, trusted sources and yanks |
+| `library_permissions` | what each installed library asks for, and what the org gave it |
+| `cloud_identities` | name, id, form, scope, audience, the library limit, and the names of the settings |
+| `plugins`, `plugin_connections`, `plugin_links` | the installations with their image and manifest hash, what each connection slot points at, and the links |
+| `oauth_client_metadata_hosts`, `oauth_loopback_redirects` | which [apps](/scarab-ci/usage/connected-apps/) may connect |
+| `leak_check_limits` | how many leak checks one person may run |
+| `secrets` | names, and where each has a value |
+
+The file has no times and no names of the people who made a change, and every list is sorted. Two
+exports of the same settings are the same bytes.
+
+`not_exported` lists what an org has and this command never reads: members, roles and API tokens;
+passkeys and step-up settings; forge connections, GitHub Apps and the list of repositories; secrets
+that only a repository sets; and the server's own settings, which are in your Helm values.
+
+## When something is missing
+
+The command reads each part as you, with the permissions you have. An org admin can read all of
+them. A Viewer can read the Environments, policies, groups and libraries, and not the rest.
+
+A part that could not be read has no key in the file. An empty one is there, as `[]`. The parts that
+are missing are listed under `not_read`, with one of these reasons:
+
+| `reason` | Meaning | `complete` |
+|----------|---------|------------|
+| `forbidden` | you may not read it | `false` |
+| `failed` | the server did not answer, or answered with an error; `detail` says which | `false` |
+| `unknown_fields` | the server is newer than the CLI and sent fields it does not know. `detail` names them, and their values are not printed. Update the CLI | `false` |
+| `not_configured` | the server does not have the feature: it is off, or the server is older than the CLI | stays `true` |
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | `complete: true` |
+| 3 | the file was printed and `complete` is `false`; the reasons are on stderr too |
+| 1 | nothing was printed |
+
+An org with nothing set is an error, because the server answers the same for an org that does not
+exist. Pass `--allow-empty` to export it.
+
+Each part is a request of its own. If someone changes a setting while the export runs, the file can
+hold the change in one part and not in another.
+
+## Secrets and free text
+
+The values of secrets and of plugin credentials are never in the file, because the server does not
+return them. Some other values are written by an admin and nothing checks that they hold no secret.
+The export prints `withheld: true` in their place:
+
+| Value | Printed with |
+|-------|--------------|
+| the values of a plugin's `config` | `--include-plugin-config` |
+| the settings of a cloud identity, an Environment's description, the reason of a library yank | `--include-free-form` |
+| a URL with a user, a query or a fragment in it | never |
+
+A plugin connection's CA certificates are printed as their SHA-256.
+
+A policy is printed whole, its messages included, as every Viewer of the org can read it. Do not
+write a secret in one.

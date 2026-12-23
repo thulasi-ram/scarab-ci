@@ -12,9 +12,10 @@
 //! again — all wired, not stubs.
 //! `security setup|status` enroll and inspect passkeys (ADR-0073 §10);
 //! `identity export` prints the cloud identity trust material (ADR-0090);
-//! `api` calls any endpoint. Every command reports a `403 step_up_required` as the
+//! `config export` prints an org's settings as YAML; `api` calls any endpoint. Every command reports a `403 step_up_required` as the
 //! one-time browser link its human confirms the operation at.
 
+mod config_export;
 mod files;
 mod identity;
 mod security;
@@ -53,6 +54,9 @@ enum Command {
     /// to trust this install's credentials.
     #[command(subcommand)]
     Identity(identity::IdentityCommand),
+    /// An org's settings: `export` prints them as YAML, to keep and compare.
+    #[command(subcommand)]
+    Config(config_export::ConfigCommand),
     /// Call any API endpoint (`scarab api /v1/me`), printing the answer.
     ///
     /// A crown-jewel operation answers with a one-time link its human
@@ -241,6 +245,7 @@ async fn main() {
         Command::Retry(args) => step_action(args, StepAction::Retry).await,
         Command::Security(cmd) => security::run(cmd).await,
         Command::Identity(cmd) => identity::run(cmd).await,
+        Command::Config(cmd) => config_export::run(cmd).await,
         Command::Api(args) => api(args).await,
     };
     std::process::exit(code);
