@@ -190,8 +190,18 @@ describe("where a new run with a run's inputs starts", () => {
     expect(relaunchAt(pr, null)).toEqual(commit);
     expect(relaunchAt(pr, "")).toEqual(commit);
   });
-  it("is the tag for a tag push's run and a release's run, which record no commit", () => {
-    const at = { gitRef: "refs/tags/v1.0.0", refName: "refs/tags/v1.0.0", at: { kind: "tag", name: "v1.0.0" }, branchMayBeGone: false };
+  const at = { gitRef: "refs/tags/v1.0.0", refName: "refs/tags/v1.0.0", at: { kind: "tag", name: "v1.0.0" }, branchMayBeGone: false };
+  // The server records `{kind, tag, ref, sha}` once it resolved the tag.
+  it("is the tag for a tag push's run and a release's run", () => {
+    for (const kind of ["tag", "release"]) {
+      expect(relaunchAt({ kind, tag: "v1.0.0", ref: "refs/tags/v1.0.0", sha })).toEqual(at);
+    }
+  });
+  it("is the tag for a manual run started at a tag", () => {
+    const ref = "refs/tags/v1.0.0";
+    expect(relaunchAt({ kind: "manual", branch: ref, ref, sha, fork: false })).toEqual(at);
+  });
+  it("is the tag for a run that recorded no commit", () => {
     expect(relaunchAt({ ref: "refs/tags/v1.0.0" })).toEqual(at);
     expect(relaunchAt({ tag: "v1.0.0" })).toEqual(at);
   });
