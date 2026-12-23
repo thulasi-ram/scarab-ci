@@ -1490,3 +1490,49 @@ async fn a_grant_given_by_hand_gets_the_id_a_fetch_is_recording() {
     assert_eq!(holds(&db, &v).await, (true, true));
     tdb.cleanup().await;
 }
+
+/// A fetch of a version with no id waits for the install of it in flight,
+/// and then records none: the version is installed. The install is a
+/// transaction that locks the version's row, as the store's does.
+/// Kills: the installation looked for in the statement that waits, which
+/// reads what was committed before the wait and takes the version from the
+/// grants the install gave.
+#[tokio::test]
+async fn a_fetch_records_no_id_on_a_version_an_install_in_flight_installs() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let v = from_repository("acme", V1, DEPLOY_FILE, None);
+    db.put_version(&v).await.unwrap();
+    db.trust_source(&sandbox("acme", DEPLOY_FILE, None, 1))
+        .await
+        .unwrap();
+    let mut installing = tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM library_versions FOR NO KEY UPDATE")
+        .execute(&mut *installing)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO library_installations (org, name, content_hash, installed_by, installed_at) \
+         VALUES ('acme', 'acme::libs::deploy', $1, 'user:amy', 1)",
+    )
+    .bind(&v.content_hash)
+    .execute(&mut *installing)
+    .await
+    .unwrap();
+    let fetch = {
+        let db = PostgresDb::with_pool(tdb.pool.clone());
+        let fetched = from_repository("acme", V1, DEPLOY_FILE, Some(200));
+        tokio::spawn(async move { db.put_version(&fetched).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!fetch.is_finished(), "the fetch did not wait");
+    installing.commit().await.unwrap();
+    let stored = fetch.await.unwrap().unwrap();
+    assert_eq!(stored.repository_id, None);
+    assert_eq!(holds(&db, &v).await, (true, false));
+    tdb.cleanup().await;
+}

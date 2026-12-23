@@ -1104,7 +1104,8 @@ async fn race_an_install_racing_a_prune_fails_as_unknown_version() {
             .install(&new_install("acme", "y", V1), &Replaces::Nothing)
             .await
     });
-    let blocked = wait_blocked(&tdb.pool, "library_installations").await;
+    // It locks its version's row before it writes the installation.
+    let blocked = wait_blocked(&tdb.pool, "library_versions").await;
     a.commit().await.unwrap();
     let got = b.await.unwrap();
     let now = pg.installation("acme", "acme/y").await.unwrap();

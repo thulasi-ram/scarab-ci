@@ -24,13 +24,15 @@ const NOW: i64 = 1_767_225_600_000;
 const LONG_BEFORE: &str = "2020-05-01T00:00:00Z";
 const AFTER: &str = "2026-01-02T00:00:00Z";
 
-/// A library that lists a secret and the registry credential.
-fn library(image: &str) -> String {
+/// A library that lists a secret and the registry credential. Its versions
+/// differ in a comment only: an entry whose Step runs another image counts as
+/// changed (ADR 0099 §3), in the same repository too.
+fn library(version: &str) -> String {
     format!(
         "kind: library\nrequires: {{ scarab: \">=0.26.0\" }}\npermissions:\n  secrets:\n    - {{ \
          name: npm_token, reason: Reads the packages }}\n  registry_credential: {{ reason: Pushes \
-         the image }}\nsteps:\n  - {{ id: push, image: \"{image}\", registry_auth: true, secrets: \
-         [npm_token] }}\n"
+         the image }}\nsteps:\n  - {{ id: push, image: busybox, registry_auth: true, secrets: \
+         [npm_token] }}\n# {version}\n"
     )
 }
 
@@ -51,8 +53,8 @@ impl World {
     async fn installed_before_ids() -> Option<Self> {
         let (tdb, pg) = crate::common::fresh_pg().await?;
         let http = Arc::new(StaticFetcher::new());
-        for (image, digit) in [("one", '1'), ("two", '2'), ("three", '3')] {
-            http.serve(&format!("{FILE}@{}", commit(digit)), &library(image));
+        for (version, digit) in [("one", '1'), ("two", '2'), ("three", '3')] {
+            http.serve(&format!("{FILE}@{}", commit(digit)), &library(version));
         }
         let db = Arc::new(InMemoryDb::new());
         let logs = Arc::new(LogService::new(

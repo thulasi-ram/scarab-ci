@@ -25,7 +25,9 @@
 //! [`adopt_repository`](LibraryStore::adopt_repository) writes the versions
 //! before the grants, so a grant is never stored with an id its version no
 //! longer has. A trust and a choice made by hand find the id under the lock
-//! the adoption holds (`lock_repository`), for the same reason.
+//! the adoption holds (`lock_repository`), for the same reason. A fetch locks
+//! the version's row before it looks for an installation of it, so it records
+//! no id on a version an install in flight installs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,25 +153,16 @@ fn yank_from_row(r: &PgRow) -> LibraryYank {
 #[async_trait]
 impl LibraryStore for PostgresDb {
     async fn put_version(&self, v: &LibraryVersion) -> Result<LibraryVersion, LibraryStoreError> {
-        // A fetch of stored content keeps the first fetch's record; one from
-        // the same file and repository records its own ref and commit, and
-        // one of a version with no id that is not installed its repository's
-        // id. `$10` is the trust key of the fetched source: the stored source
-        // is that and `@` and a commit.
-        let written = sqlx::query(&format!(
+        let write_err = |e: sqlx::Error| match sqlstate(&e).as_deref() {
+            Some("23514") => LibraryStoreError::Invalid(e.to_string()),
+            _ => store_err(e),
+        };
+        let repository_id = id_column(v.repository_id)?;
+        let mut tx = self.pool().begin().await.map_err(store_err)?;
+        let first = sqlx::query(&format!(
             "INSERT INTO library_versions ({VERSION_COLUMNS}) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $11) \
-             ON CONFLICT (org, content_hash) DO UPDATE \
-               SET requested_ref = EXCLUDED.requested_ref, \
-                   resolved_commit = EXCLUDED.resolved_commit, \
-                   repository_id = EXCLUDED.repository_id \
-               WHERE left(library_versions.source, length($10::text) + 1) = $10::text || '@' \
-                 AND strpos(substr(library_versions.source, length($10::text) + 2), '/') = 0 \
-                 AND (library_versions.repository_id IS NOT DISTINCT FROM EXCLUDED.repository_id \
-                   OR (library_versions.repository_id IS NULL \
-                     AND NOT EXISTS (SELECT 1 FROM library_installations i \
-                                     WHERE i.org = library_versions.org \
-                                       AND i.content_hash = library_versions.content_hash))) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+             ON CONFLICT (org, content_hash) DO NOTHING \
              RETURNING {VERSION_COLUMNS}"
         ))
         .bind(&v.org)
@@ -181,14 +174,52 @@ impl LibraryStore for PostgresDb {
         .bind(v.fetched_at)
         .bind(&v.requested_ref)
         .bind(v.commit())
-        .bind(trust_key(&v.source))
-        .bind(id_column(v.repository_id)?)
-        .fetch_optional(self.pool())
+        .bind(repository_id)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| match sqlstate(&e).as_deref() {
-            Some("23514") => LibraryStoreError::Invalid(e.to_string()),
-            _ => store_err(e),
-        })?;
+        .map_err(write_err)?;
+        if let Some(row) = first {
+            tx.commit().await.map_err(store_err)?;
+            return Ok(version_from_row(&row));
+        }
+        // Locked in a statement of its own, as an install locks it: the next
+        // statement then sees the installation of an install it waited for.
+        sqlx::query(
+            "SELECT 1 FROM library_versions WHERE org = $1 AND content_hash = $2 \
+             FOR NO KEY UPDATE",
+        )
+        .bind(&v.org)
+        .bind(&v.content_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        // A fetch of stored content keeps the first fetch's record; one from
+        // the same file and repository records its own ref and commit, and
+        // one of a version with no id that is not installed its repository's
+        // id. `$3` is the trust key of the fetched source: the stored source
+        // is that and `@` and a commit.
+        let written = sqlx::query(&format!(
+            "UPDATE library_versions v \
+             SET requested_ref = $4, resolved_commit = $5, repository_id = $6 \
+             WHERE org = $1 AND content_hash = $2 \
+               AND left(source, length($3::text) + 1) = $3::text || '@' \
+               AND strpos(substr(source, length($3::text) + 2), '/') = 0 \
+               AND (repository_id IS NOT DISTINCT FROM $6 \
+                 OR (repository_id IS NULL \
+                   AND NOT EXISTS (SELECT 1 FROM library_installations i \
+                                   WHERE i.org = v.org AND i.content_hash = v.content_hash))) \
+             RETURNING {VERSION_COLUMNS}"
+        ))
+        .bind(&v.org)
+        .bind(&v.content_hash)
+        .bind(trust_key(&v.source))
+        .bind(&v.requested_ref)
+        .bind(v.commit())
+        .bind(repository_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(write_err)?;
+        tx.commit().await.map_err(store_err)?;
         // The row this statement wrote, so a fetch answers its own ref and
         // commit even when another fetch of the same content follows it.
         // Nothing returned: stored before from another file or repository,
