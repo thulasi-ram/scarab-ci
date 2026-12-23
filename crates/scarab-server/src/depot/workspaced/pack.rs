@@ -16,7 +16,7 @@ use scarab_storage::{
 use scarab_storage_s3::pack::{FinishedPack, PackMember, PackMemberKind, PackWriter};
 use scarab_storage_s3::S3Storage;
 
-use crate::depot::workspaced::{fence_key, hash_hex};
+use crate::depot::workspaced::{fence_key, hash_hex, query_error};
 use crate::depot::workspaced::{
     now_ms, WorkspaceState, WsError, DURABILITY_HEADER, PACK_COPY_BAD, PACK_SIZE_CAP_BYTES,
 };
@@ -844,7 +844,7 @@ pub(super) fn pack_rows_error(op: &str, e: sqlx::Error) -> WsError {
          unreachable or the schema is behind this binary (the Depot never migrates; \
          deploy the control plane first — ADR-0067 parts 2 and 11)"
     );
-    WsError::Backend(format!("pack index ({op}): {e}"))
+    query_error(&e, format!("pack index ({op}): {e}"))
 }
 
 /// Where one copy of a member is: `(pack_key, offset, len)`.

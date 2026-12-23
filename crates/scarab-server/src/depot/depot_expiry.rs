@@ -68,7 +68,7 @@
 
 use sqlx::PgPool;
 
-use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
+use crate::depot::workspaced::{is_deadlock, PACK_RECLAIM_ADVISORY_LOCK};
 
 /// Victim fences processed per arm per pass — bounds one pass's work; the
 /// loop catches up. Same figure as the retention sweeper's `SWEEP_BATCH`.
@@ -739,14 +739,6 @@ async fn expire_one_fence(
          the orphan reclaimer (git-bug 6499fb1)"
     );
     Ok(true)
-}
-
-/// Whether an sqlx error is a Postgres deadlock (SQLSTATE `40P01`) — the one
-/// error class that aborts the pass rather than failing it.
-fn is_deadlock(e: &sqlx::Error) -> bool {
-    e.as_database_error()
-        .and_then(|d| d.code())
-        .is_some_and(|c| c == "40P01")
 }
 
 #[cfg(test)]

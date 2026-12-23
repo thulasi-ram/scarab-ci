@@ -336,6 +336,63 @@ async fn a_tree_another_fence_has_only_staged_is_never_an_owner() {
     assert!(matches!(claim, Claim::Stands { own: 0, owners: 1 }));
 }
 
+/// Postgres ends a record's transaction to break a deadlock with expiry. The
+/// drain tries once more and is stored, edge and all. At a second deadlock it
+/// answers 500, which the helper's caller retries, and nothing was written.
+///
+/// The deadlock is raised by a trigger: a real one needs two packs of one
+/// owner and an order of members that the claim does not promise.
+///
+/// Mutations killed: no second try (500 the first time); a try until it works
+/// (more than two).
+#[tokio::test]
+async fn a_deadlock_in_the_record_transaction_is_tried_once_more() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let db = &h.state.db;
+    h.runs_of_one_org(&["owner", "borrower"]).await;
+    let blob = b"held by the owner";
+    let owner = holder(&h, "owner", blob, 0).await;
+    sqlx::raw_sql(
+        "CREATE SEQUENCE tries; \
+         CREATE TABLE deadlocks (n bigint NOT NULL); \
+         INSERT INTO deadlocks VALUES (1000); \
+         CREATE FUNCTION raise_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             IF nextval('tries') <= (SELECT n FROM deadlocks) THEN \
+                 RAISE EXCEPTION 'constructed deadlock' USING ERRCODE = '40P01'; \
+             END IF; \
+             RETURN NEW; END $$; \
+         CREATE TRIGGER raise_deadlock BEFORE INSERT ON depot_fence_borrows \
+             FOR EACH ROW EXECUTE FUNCTION raise_deadlock();",
+    )
+    .execute(db)
+    .await
+    .expect("the trigger");
+
+    let drain = Drain::of(&h, "borrower", "build");
+    let tree = Tree::of_blobs(&[hash_hex(blob)]);
+    drain.tree(&tree, None).await;
+    let (status, body) = drain.post(&tree).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let tries: i64 = sqlx::query_scalar("SELECT last_value FROM tries")
+        .fetch_one(db)
+        .await
+        .expect("count the tries");
+    assert_eq!(tries, 2);
+    let record = read_drain_record(&h.state, &drain.fence).await;
+    assert!(record.expect("read the record").is_none(), "a record");
+
+    // The next POST meets one more deadlock, and then none.
+    sqlx::query("UPDATE deadlocks SET n = 3")
+        .execute(db)
+        .await
+        .expect("end the deadlocks");
+    let (status, body) = drain.post(&tree).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(owners_of(&h, &drain.fence).await, [owner]);
+}
+
 // --- one row for two kinds --------------------------------------------------
 
 /// A file whose bytes are `[]` beside an empty directory: one address, two

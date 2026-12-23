@@ -1011,6 +1011,9 @@ enum WsError {
     /// A blob PUT body that stopped arriving ([`BLOB_BODY_IDLE`]) or took
     /// longer than its length allows.
     BodyTimeout,
+    /// Postgres ended this transaction to break a deadlock (`40P01`). Nothing
+    /// of it was written, so its caller may run it again; 500 when it does not.
+    Deadlock(String),
     Backend(String),
 }
 
@@ -1068,7 +1071,7 @@ impl IntoResponse for WsError {
                 "the blob body stopped arriving or arrived too slowly",
             )
                 .into_response(),
-            WsError::Backend(m) => {
+            WsError::Deadlock(m) | WsError::Backend(m) => {
                 tracing::error!(error = %m, "workspace service backend error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "storage backend error").into_response()
             }
@@ -1327,7 +1330,26 @@ fn fence_rows_error(op: &str, e: sqlx::Error) -> WsError {
          unreachable or the schema is behind this binary (the Depot never migrates; \
          deploy the control plane first — ADR-0067 part 2)"
     );
-    WsError::Backend(format!("fence rows ({op}): {e}"))
+    query_error(&e, format!("fence rows ({op}): {e}"))
+}
+
+/// A failed query of the drain path: [`WsError::Deadlock`] when Postgres ended
+/// the transaction to break one, else a backend error.
+fn query_error(e: &sqlx::Error, detail: String) -> WsError {
+    if is_deadlock(e) {
+        WsError::Deadlock(detail)
+    } else {
+        WsError::Backend(detail)
+    }
+}
+
+/// Whether an sqlx error is a Postgres deadlock (SQLSTATE `40P01`): the
+/// transaction is gone and wrote nothing, and nothing is wrong with the
+/// database.
+pub(crate) fn is_deadlock(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|c| c == "40P01")
 }
 
 fn warm_volume_error(op: &str, path: &std::path::Path, e: std::io::Error) -> WsError {

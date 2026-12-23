@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use scarab_executor_k8s::workspace_token::Fence;
 use scarab_storage::{tagged_address, HashAlgo, ObjectStore, StorageError, TreeEntry, TreeTarget};
-use scarab_storage_s3::pack::PackMemberKind;
+use scarab_storage_s3::pack::{FinishedPack, PackMemberKind};
 
 use crate::depot::workspaced::auth::{
     fence_claim, read_ledger, require_browse, valid_address, valid_hash, Authenticated,
@@ -341,6 +341,132 @@ async fn run_after_drain_gate_hook(state: &WorkspaceState, fence_key: &str) {
     }
 }
 
+/// What one drain-record transaction writes ([`commit_drain`]).
+struct DrainCommit<'a> {
+    /// The fence's key.
+    key: &'a str,
+    stored: &'a StoredDrainRecord,
+    record_json: &'a serde_json::Value,
+    /// The body packs this POST sealed.
+    sealed: &'a [FinishedPack],
+    commit: &'a Option<(String, u64)>,
+    /// The published closure, `(trees, blobs)`; `None` for an error record.
+    closure: Option<&'a (HashSet<String>, HashSet<String>)>,
+}
+
+/// How [`commit_drain`] ended. Only [`Self::Recorded`] wrote anything.
+enum Committed {
+    Recorded,
+    /// This member of the closure (`blob <hex>`, `tree <hex>`) is in no pack
+    /// the record may stand on.
+    Lost(String),
+    /// The fence has a success record already.
+    RecordStands,
+}
+
+/// The drain's one transaction: pack rows, the claim, the record. An error
+/// leaves nothing behind.
+async fn commit_drain(
+    state: &WorkspaceState,
+    DrainCommit {
+        key,
+        stored,
+        record_json,
+        sealed,
+        commit,
+        closure,
+    }: &DrainCommit<'_>,
+) -> Result<Committed, WsError> {
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| fence_rows_error("begin drain transaction", e))?;
+    // Success records only: an ERROR record must neither index packs nor flip
+    // the fence's staged rows committed — that staging belongs to a drain
+    // that has not finished (git-bug afb13c2), and committing it would make
+    // an aborted drain's bytes durable evidence.
+    if stored.record.error.is_none() {
+        insert_pack_rows(&mut tx, key, &stored.run, sealed, commit).await?;
+
+        // The claim (git-bugs ad79c90, ec294b7): the gate above ran BEFORE
+        // this transaction, and a pack-reclaim or an expiry pass may have
+        // deleted rows it counted since. Committing here would then write a
+        // success record backed by nothing. So the whole published closure is
+        // asked for again HERE, strictly after `insert_pack_rows`'
+        // committed-flip UPDATE and on this transaction's own connection, and
+        // each member the fence does not hold itself gets a borrow edge that
+        // commits with the record or not at all.
+        // Airtight at READ COMMITTED against the reclaimer because the flip
+        // UPDATE and the reclaimer's single-transaction DELETE target the same
+        // `NOT committed` rows: reclaim-first means the flip missed them and
+        // the claim sees the absence (rollback, 422 re-drive); flip-first
+        // means the reclaimer blocks on the row locks, re-evaluates
+        // `NOT committed`, and skips. Against expiry, see [`claim_closure`].
+        // Success records only: an error record commits no evidence and pins
+        // nothing.
+        let (trees, blobs) = closure.expect("success records were validated above");
+        match claim_closure(&mut tx, key, &stored.run, trees, blobs, now_secs()).await? {
+            Claim::Stands { own, owners } => tracing::debug!(
+                run = %stored.run,
+                step = %stored.step,
+                attempt = %stored.attempt,
+                members = trees.len() + blobs.len(),
+                own,
+                owners,
+                "drain: claimed the packs the closure stands on"
+            ),
+            Claim::Lost(member) => {
+                tx.rollback()
+                    .await
+                    .map_err(|e| fence_rows_error("roll back drain transaction", e))?;
+                return Ok(Committed::Lost(member));
+            }
+        }
+    }
+    // Write-once, atomically (git-bug 10502a1): the upsert overwrites only an
+    // ERROR record. A POST that passed the 409 read above before another
+    // POST's success record committed affects no row here, and is rolled
+    // back and answered 409 like the read would have: an error record must
+    // not replace a success record (the control plane would re-drive a
+    // finished drain, and seal-time staging would again stage rows no record
+    // will commit), and a second success record must not replace the first.
+    // The rollback also undoes this transaction's commit flip and borrow
+    // edges; the flip changed nothing that matters, because every row staged
+    // before the first record's flip was flipped by it, and every later
+    // staging is refused.
+    let persisted = sqlx::query(
+        "INSERT INTO depot_drain_records \
+             (fence_key, run, step, attempt, version, posted_at, record) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT (fence_key) DO UPDATE SET \
+             run = EXCLUDED.run, step = EXCLUDED.step, attempt = EXCLUDED.attempt, \
+             version = EXCLUDED.version, posted_at = EXCLUDED.posted_at, \
+             record = EXCLUDED.record \
+         WHERE depot_drain_records.record->>'error' IS NOT NULL",
+    )
+    .bind(key)
+    .bind(&stored.run)
+    .bind(&stored.step)
+    .bind(&stored.attempt)
+    .bind(i32::try_from(stored.version).expect("DRAIN_RECORD_VERSION fits i32"))
+    .bind(stored.posted_at)
+    .bind(record_json)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| fence_rows_error("persist drain record", e))?
+    .rows_affected();
+    if persisted == 0 {
+        // The answer is known; a dropped transaction rolls back anyway.
+        let _ = tx.rollback().await;
+        return Ok(Committed::RecordStands);
+    }
+    tx.commit()
+        .await
+        .map_err(|e| fence_rows_error("commit drain transaction", e))?;
+    Ok(Committed::Recorded)
+}
+
 /// `POST /v1/drains` — an in-Pod drain deposits its record, and the answer is
 /// the deposit having *happened*: persisted on disk, keyed by the **token's**
 /// fence, before the 200.
@@ -556,103 +682,47 @@ pub(super) async fn post_drain(
     let record_json = serde_json::to_value(&stored.record)
         .map_err(|e| WsError::Backend(format!("serialising a drain record: {e}")))?;
     let key = fence_key(&fence);
-    let now = now_secs();
 
-    let mut tx = state
-        .db
-        .begin()
-        .await
-        .map_err(|e| fence_rows_error("begin drain transaction", e))?;
-    // Success records only: an ERROR record must neither index packs nor flip
-    // the fence's staged rows committed — that staging belongs to a drain
-    // that has not finished (git-bug afb13c2), and committing it would make
-    // an aborted drain's bytes durable evidence.
-    if stored.record.error.is_none() {
-        insert_pack_rows(&mut tx, &key, &stored.run, &sealed, &commit).await?;
-
-        // The claim (git-bugs ad79c90, ec294b7): the gate above ran BEFORE
-        // this transaction, and a pack-reclaim or an expiry pass may have
-        // deleted rows it counted since. Committing here would then write a
-        // success record backed by nothing. So the whole published closure is
-        // asked for again HERE, strictly after `insert_pack_rows`'
-        // committed-flip UPDATE and on this transaction's own connection, and
-        // each member the fence does not hold itself gets a borrow edge that
-        // commits with the record or not at all.
-        // Airtight at READ COMMITTED against the reclaimer because the flip
-        // UPDATE and the reclaimer's single-transaction DELETE target the same
-        // `NOT committed` rows: reclaim-first means the flip missed them and
-        // the claim sees the absence (rollback, 422 re-drive); flip-first
-        // means the reclaimer blocks on the row locks, re-evaluates
-        // `NOT committed`, and skips. Against expiry, see [`claim_closure`].
-        // Success records only: an error record commits no evidence and pins
-        // nothing.
-        let (trees, blobs) = closure
-            .as_ref()
-            .expect("success records were validated above");
-        match claim_closure(&mut tx, &key, &stored.run, trees, blobs, now).await? {
-            Claim::Stands { own, owners } => tracing::debug!(
+    let to_commit = DrainCommit {
+        key: &key,
+        stored: &stored,
+        record_json: &record_json,
+        sealed: &sealed,
+        commit: &commit,
+        closure: closure.as_ref(),
+    };
+    // Once more after a deadlock: expiry locks all the packs of the fence it
+    // deletes, this transaction locks the packs it claims one member at a
+    // time, and with two packs the two can wait for each other. Expiry holds
+    // its locks when Postgres ends this one, so the second try waits for it.
+    let committed = match commit_drain(&state, &to_commit).await {
+        Err(WsError::Deadlock(detail)) => {
+            tracing::warn!(
                 run = %fence.run,
                 step = %fence.step,
                 attempt = %fence.attempt,
-                members = trees.len() + blobs.len(),
-                own,
-                owners,
-                "drain: claimed the packs the closure stands on"
-            ),
-            Claim::Lost(member) => {
-                tx.rollback()
-                    .await
-                    .map_err(|e| fence_rows_error("roll back drain transaction", e))?;
-                discard_commit_pack(&state, &commit).await;
-                let detail = format!(
-                    "drain state lost — re-drive: {member} of the published closure left \
-                     the pack index between validation and commit; nothing was persisted"
-                );
-                return Ok(drain_state_incomplete_422(&fence, detail));
-            }
+                detail,
+                "drain: a deadlock ended the record transaction; trying once more"
+            );
+            commit_drain(&state, &to_commit).await?
+        }
+        answer => answer?,
+    };
+    match committed {
+        Committed::Recorded => {}
+        Committed::Lost(member) => {
+            discard_commit_pack(&state, &commit).await;
+            let detail = format!(
+                "drain state lost — re-drive: {member} of the published closure left \
+                 the pack index between validation and commit; nothing was persisted"
+            );
+            return Ok(drain_state_incomplete_422(&fence, detail));
+        }
+        Committed::RecordStands => {
+            discard_commit_pack(&state, &commit).await;
+            return Ok(success_record_exists_409(&fence));
         }
     }
-    // Write-once, atomically (git-bug 10502a1): the upsert overwrites only an
-    // ERROR record. A POST that passed the 409 read above before another
-    // POST's success record committed affects no row here, and is rolled
-    // back and answered 409 like the read would have: an error record must
-    // not replace a success record (the control plane would re-drive a
-    // finished drain, and seal-time staging would again stage rows no record
-    // will commit), and a second success record must not replace the first.
-    // The rollback also undoes this transaction's commit flip and borrow
-    // edges; the flip changed nothing that matters, because every row staged
-    // before the first record's flip was flipped by it, and every later
-    // staging is refused.
-    let persisted = sqlx::query(
-        "INSERT INTO depot_drain_records \
-             (fence_key, run, step, attempt, version, posted_at, record) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
-         ON CONFLICT (fence_key) DO UPDATE SET \
-             run = EXCLUDED.run, step = EXCLUDED.step, attempt = EXCLUDED.attempt, \
-             version = EXCLUDED.version, posted_at = EXCLUDED.posted_at, \
-             record = EXCLUDED.record \
-         WHERE depot_drain_records.record->>'error' IS NOT NULL",
-    )
-    .bind(&key)
-    .bind(&stored.run)
-    .bind(&stored.step)
-    .bind(&stored.attempt)
-    .bind(i32::try_from(stored.version).expect("DRAIN_RECORD_VERSION fits i32"))
-    .bind(stored.posted_at)
-    .bind(&record_json)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| fence_rows_error("persist drain record", e))?
-    .rows_affected();
-    if persisted == 0 {
-        // The answer is known; a dropped transaction rolls back anyway.
-        let _ = tx.rollback().await;
-        discard_commit_pack(&state, &commit).await;
-        return Ok(success_record_exists_409(&fence));
-    }
-    tx.commit()
-        .await
-        .map_err(|e| fence_rows_error("commit drain transaction", e))?;
 
     // The session's job is done only now that the rows exist. Dropped on
     // success alone: a failed transaction keeps the session (and its sealed
