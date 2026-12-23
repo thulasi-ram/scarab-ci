@@ -117,7 +117,7 @@ scarab_workspace_warm_backfill_failed_total {}
 # HELP scarab_workspace_warm_volume_read_failed_total Warm-volume reads that failed with something other than \"not there\" — a bad PersistentVolume, not a cache miss.
 # TYPE scarab_workspace_warm_volume_read_failed_total counter
 scarab_workspace_warm_volume_read_failed_total {}
-# HELP scarab_workspace_pack_copy_bad_total Pack copies found missing or corrupt by a read, which then tried another copy; the log names the pack.
+# HELP scarab_workspace_pack_copy_bad_total Pack copies found missing or corrupt by a read, which then tried another copy; the log names each pack once an hour.
 # TYPE scarab_workspace_pack_copy_bad_total counter
 scarab_workspace_pack_copy_bad_total {}
 # HELP scarab_workspace_pack_reclaim_rows_total Stale staged pack-member rows deleted by the pack reclaimer (git-bug ad79c90).

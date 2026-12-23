@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::HeaderMap;
 use serde::Serialize;
@@ -16,7 +16,7 @@ use scarab_storage::{
 use scarab_storage_s3::pack::{FinishedPack, PackMember, PackMemberKind, PackWriter};
 use scarab_storage_s3::S3Storage;
 
-use crate::depot::workspaced::{fence_key, hash_hex, query_error};
+use crate::depot::workspaced::{fence_key, hash_hex, is_deadlock};
 use crate::depot::workspaced::{
     now_ms, WorkspaceState, WsError, DURABILITY_HEADER, PACK_COPY_BAD, PACK_SIZE_CAP_BYTES,
 };
@@ -837,6 +837,11 @@ pub(super) async fn insert_pack_rows(
 /// must not read as absent because the database blinked (the absent verdict
 /// is what tells a client to skip an upload, the one unrecoverable direction).
 pub(super) fn pack_rows_error(op: &str, e: sqlx::Error) -> WsError {
+    if is_deadlock(&e) {
+        // The database answers and the schema is right: the caller may run its
+        // transaction again, and says so.
+        return WsError::Deadlock(format!("pack index ({op}): {e}"));
+    }
     tracing::warn!(
         op,
         error = %e,
@@ -844,7 +849,7 @@ pub(super) fn pack_rows_error(op: &str, e: sqlx::Error) -> WsError {
          unreachable or the schema is behind this binary (the Depot never migrates; \
          deploy the control plane first — ADR-0067 parts 2 and 11)"
     );
-    query_error(&e, format!("pack index ({op}): {e}"))
+    WsError::Backend(format!("pack index ({op}): {e}"))
 }
 
 /// Where one copy of a member is: `(pack_key, offset, len)`.
@@ -886,6 +891,30 @@ async fn pack_copies_of(
     .map_err(|e| pack_rows_error("member lookup", e))
 }
 
+/// How long a failed read waits for the pack's length. A store that is down has
+/// used up one timeout by then; the read does not wait for a second one.
+const PACK_LEN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a bad pack is not logged again, and how many packs are remembered
+/// for it. Every read of every member of the pack meets it, and
+/// [`PACK_COPY_BAD`] counts them all.
+const BAD_PACK_LOG_SECS: i64 = 3600;
+const BAD_PACKS_REMEMBERED: usize = 1024;
+
+/// Whether to log that `pack_key` is bad now: once an hour for each pack. With
+/// [`BAD_PACKS_REMEMBERED`] packs logged in the last hour, no more of them.
+fn log_bad_pack(pack_key: &str) -> bool {
+    static LOGGED: Mutex<BTreeMap<String, i64>> = Mutex::new(BTreeMap::new());
+    let now = now_ms() / 1000;
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    logged.retain(|_, at| now - *at < BAD_PACK_LOG_SECS);
+    if logged.contains_key(pack_key) || logged.len() >= BAD_PACKS_REMEMBERED {
+        return false;
+    }
+    logged.insert(pack_key.to_string(), now);
+    true
+}
+
 /// Why a pack copy cannot be served.
 #[derive(Debug)]
 enum BadCopy {
@@ -912,11 +941,16 @@ async fn read_copy(
         // A range past the end of the pack is an error like that of a store
         // that is down. The pack's length tells them apart; a store that does
         // not say it is down.
-        Err(e) => match state.cold.object_len(pack_key).await {
-            Ok(pack_len) if pack_len < offset.saturating_add(len) => Ok(Err(BadCopy::Corrupt)),
-            Err(StorageError::NotFound) => Ok(Err(BadCopy::Missing)),
-            Ok(_) | Err(_) => Err(e.into()),
-        },
+        Err(e) => {
+            let pack_len = state.cold.object_len(pack_key);
+            match tokio::time::timeout(PACK_LEN_WAIT, pack_len).await {
+                Ok(Ok(pack_len)) if pack_len < offset.saturating_add(len) => {
+                    Ok(Err(BadCopy::Corrupt))
+                }
+                Ok(Err(StorageError::NotFound)) => Ok(Err(BadCopy::Missing)),
+                Ok(_) | Err(_) => Err(e.into()),
+            }
+        }
     }
 }
 
@@ -924,7 +958,7 @@ async fn read_copy(
 /// address, and backfill warm so the next read is local.
 ///
 /// A copy that is not there, is cut short or does not hash to its address is
-/// logged and counted (`scarab_workspace_pack_copy_bad_total`), and the next
+/// counted (`scarab_workspace_pack_copy_bad_total`) and logged, and the next
 /// copy is tried, until the rows end: another pack may hold the member. A store
 /// that does not answer is an error at once; it says nothing about the copy.
 ///
@@ -965,15 +999,18 @@ async fn read_packed(
             };
             let (pack_key, offset, len) = copy;
             PACK_COPY_BAD.fetch_add(1, Ordering::Relaxed);
-            tracing::error!(
-                kind = kind.as_str(),
-                hex,
-                pack_key,
-                offset,
-                len,
-                ?bad,
-                "workspace service: a pack copy is bad; trying the next one"
-            );
+            if log_bad_pack(&pack_key) {
+                tracing::error!(
+                    kind = kind.as_str(),
+                    hex,
+                    pack_key,
+                    offset,
+                    len,
+                    ?bad,
+                    "workspace service: a pack copy is bad; trying the next one (logged once \
+                     an hour for a pack; scarab_workspace_pack_copy_bad_total counts all)"
+                );
+            }
             if matches!(bad, BadCopy::Corrupt) {
                 corrupt = Some(format!("{pack_key}[{offset}..+{len}]"));
             }

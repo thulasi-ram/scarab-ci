@@ -410,8 +410,8 @@ const PACK_RECLAIM_SWEEP_SECS: u64 = 3600;
 /// The KNOWN case that exceeds this bound: a Step whose `timeout:` is over
 /// 24 hours, crash-resumed near its deadline — the resumed drain's staging
 /// can be older than 2 TTLs while the drain is still legitimate. The cost is
-/// a 422 "drain state lost — re-drive" (the post-drain gate re-checks rows,
-/// in and before its transaction) = a re-upload, NEVER silent loss; silent
+/// a 422 "drain state lost — re-drive" (the post-drain gate asks for the
+/// rows before its transaction, and the claim inside it) = a re-upload, NEVER silent loss; silent
 /// loss needs bytes gone while rows survive, which pointers-before-bytes
 /// forbids. That is why this bound stays a constant derived from the
 /// credential's TTL and is NEVER fed from per-step timeout config — a
@@ -1323,6 +1323,10 @@ fn touch_if_stale(path: &std::path::Path, grain: std::time::Duration) -> bool {
 /// exactly this coupling: the content path never touches Postgres, the
 /// fence-keyed routes degrade with it.
 fn fence_rows_error(op: &str, e: sqlx::Error) -> WsError {
+    if is_deadlock(&e) {
+        // Not the database's fault, and its caller may run it again.
+        return WsError::Deadlock(format!("fence rows ({op}): {e}"));
+    }
     tracing::warn!(
         op,
         error = %e,
@@ -1330,17 +1334,7 @@ fn fence_rows_error(op: &str, e: sqlx::Error) -> WsError {
          unreachable or the schema is behind this binary (the Depot never migrates; \
          deploy the control plane first — ADR-0067 part 2)"
     );
-    query_error(&e, format!("fence rows ({op}): {e}"))
-}
-
-/// A failed query of the drain path: [`WsError::Deadlock`] when Postgres ended
-/// the transaction to break one, else a backend error.
-fn query_error(e: &sqlx::Error, detail: String) -> WsError {
-    if is_deadlock(e) {
-        WsError::Deadlock(detail)
-    } else {
-        WsError::Backend(detail)
-    }
+    WsError::Backend(format!("fence rows ({op}): {e}"))
 }
 
 /// Whether an sqlx error is a Postgres deadlock (SQLSTATE `40P01`): the
