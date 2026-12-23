@@ -497,6 +497,12 @@ open.
 | `scarab.nodeMetadata.allowedOrgs` | `[]` | orgs whose Pods may use it all the same, fork pull requests' included |
 | `scarab.nodeMetadata.addresses` | see `values.yaml` | CIDRs to close |
 
+`kubectl get networkpolicy <release>-node-metadata -o yaml` shows a long list of IPv6 ranges, 136
+with the default addresses. Together they are every IPv6 address except the listed ones. The policy
+has no IPv6 `except`, because AWS's network policy agent (v1.2.7, for one; v1.6.0 has a fix) fails on
+one in an IPv4 cluster and then drops addresses the policy allows, DNS among them. To read what is
+closed, read the chart value.
+
 It works only if the cluster's network enforces NetworkPolicy; otherwise it closes nothing and
 nothing says so. To check, run a Pod the policy selects and one it does not. The first must time
 out, and the second must get an answer, an HTTP error included:

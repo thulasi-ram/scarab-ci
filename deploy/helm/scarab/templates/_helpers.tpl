@@ -399,6 +399,91 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* Every IPv6 address except the CIDRs given (a list), as a JSON list of the
+     fewest CIDRs that cover them: `["::/0"]` for an empty list.
+
+     It is here for networkpolicy-node-metadata.yaml, which must not write an
+     IPv6 `except`. On an IPv4 cluster the AWS network policy agent skips an
+     IPv6 `cidr` but not the entries of its `except` (read in v1.2.7; v1.6.0
+     skips both): the kernel refuses them, the agent stops partway, and step
+     Pods lose addresses the policy allows, DNS among them. That agent knows an
+     IPv6 CIDR by the `::` in its text, so every CIDR here has one.
+
+     An address is a string of 128 bits here. For a closed CIDR of n bits, what
+     stays open is, for each of its first n bits, the CIDR that agrees up to
+     that bit and differs in it, less what another closed CIDR covers. */}}
+{{- define "scarab.ipv6Except" -}}
+{{- $bits := dict -}}{{- $digit := dict -}}
+{{- range $i, $d := splitList "" "0123456789abcdef" -}}
+{{- $b := printf "%04b" $i -}}{{- $_ := set $bits $d $b -}}{{- $_ := set $digit $b $d -}}
+{{- end -}}
+{{- $closed := list -}}
+{{- range $cidr := . -}}
+{{- $bad := printf "scarab.nodeMetadata.addresses: %q is not an IPv6 CIDR such as fd00:ec2::254/128." $cidr -}}
+{{- $parts := splitList "/" (lower $cidr) -}}
+{{- $written := first $parts -}}
+{{- /* The last 32 bits may be written as IPv4: 64:ff9b::169.254.169.254. */ -}}
+{{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" -}}
+{{- with regexFind (printf ":%s([.]%s){3}$" $octet $octet) $written -}}
+{{- $o := splitList "." (trimPrefix ":" .) -}}
+{{- $written = printf "%s:%x:%x" (trimSuffix . $written) (add (mul 256 (atoi (index $o 0))) (atoi (index $o 1))) (add (mul 256 (atoi (index $o 2))) (atoi (index $o 3))) -}}
+{{- end -}}
+{{- $halves := splitList "::" $written -}}
+{{- if or (ne (len $parts) 2) (gt (len $halves) 2) (not (regexMatch "^([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" (last $parts))) -}}{{- fail $bad -}}{{- end -}}
+{{- $head := list -}}{{- with first $halves -}}{{- $head = splitList ":" . -}}{{- end -}}
+{{- $tail := list -}}{{- if eq (len $halves) 2 -}}{{- with last $halves -}}{{- $tail = splitList ":" . -}}{{- end -}}{{- end -}}
+{{- $left := int (sub 8 (len (concat $head $tail))) -}}
+{{- if or (lt $left 0) (ne (gt $left 0) (eq (len $halves) 2)) -}}{{- fail $bad -}}{{- end -}}
+{{- $address := "" -}}
+{{- range $group := concat $head (splitList "" (repeat $left "0")) $tail -}}
+{{- if not (regexMatch "^[0-9a-f]{1,4}$" $group) -}}{{- fail $bad -}}{{- end -}}
+{{- range $d := splitList "" (printf "%s%s" (repeat (int (sub 4 (len $group))) "0") $group) -}}{{- $address = printf "%s%s" $address (get $bits $d) -}}{{- end -}}
+{{- end -}}
+{{- $prefix := trunc (atoi (last $parts)) $address -}}
+{{- /* Networks read ::ffff:0:0/96 as IPv4, so ranges around an address in it
+       would open IPv4 addresses that another entry closes. */ -}}
+{{- if hasPrefix (printf "%s1111111111111111" (repeat 80 "0")) $prefix -}}
+{{- fail (printf "scarab.nodeMetadata.addresses: %q is an IPv4 address written as IPv6. List it as IPv4, such as 169.254.169.254/32." $cidr) -}}
+{{- end -}}
+{{- $closed = append $closed $prefix -}}
+{{- end -}}
+{{- $open := list -}}
+{{- if not $closed -}}{{- $open = list "" -}}{{- end -}}
+{{- range $c := $closed -}}
+{{- range $i := until (len $c) -}}
+{{- $o := printf "%s%s" (trunc $i $c) (ternary "1" "0" (eq (substr $i (int (add1 $i)) $c) "0")) -}}
+{{- $apart := not (has $o $open) -}}
+{{- range $other := $closed -}}{{- if or (hasPrefix $other $o) (hasPrefix $o $other) -}}{{- $apart = false -}}{{- end -}}{{- end -}}
+{{- if $apart -}}{{- $open = append $open $o -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $cidrs := list -}}
+{{- range $o := $open -}}
+{{- $address := printf "%s%s" $o (repeat (int (sub 128 (len $o))) "0") -}}
+{{- $text := ":" -}}
+{{- range $g := until 8 -}}
+{{- $group := "" -}}
+{{- range $d := until 4 -}}{{- $at := int (add (mul $g 16) (mul $d 4)) -}}{{- $group = printf "%s%s" $group (get $digit (substr $at (int (add $at 4)) $address)) -}}{{- end -}}
+{{- $text = printf "%s%s:" $text (regexReplaceAll "^0{1,3}" $group "") -}}
+{{- end -}}
+{{- /* The first of the longest runs of zero groups becomes `::`. A run of one
+       counts too, for the agent above; Kubernetes reads both spellings. */ -}}
+{{- $short := "" -}}
+{{- range $run := untilStep 8 0 -1 -}}
+{{- $zeros := printf ":%s" (repeat $run "0:") -}}
+{{- if and (not $short) (contains $zeros $text) -}}
+{{- $around := splitn $zeros 2 $text -}}
+{{- $short = printf "%s::%s" (trimPrefix ":" $around._0) (trimSuffix ":" $around._1) -}}
+{{- end -}}
+{{- end -}}
+{{- if not $short -}}
+{{- fail (printf "scarab.nodeMetadata.addresses: %s closes fewer addresses than a /112 and has no group of zeros in it. The policy cannot be written so that every network reads it the same way. Close the /112 that holds it." (join ", " $)) -}}
+{{- end -}}
+{{- $cidrs = append $cidrs (printf "%s/%d" $short (len $o)) -}}
+{{- end -}}
+{{- toJson $cidrs -}}
+{{- end -}}
+
 {{/* The placement config's Pod fragments, as JSON [{"where": ..., "spec":
      {...}}]: the baseline and each profile's `k8s`. */}}
 {{- define "scarab.placementFragments" -}}

@@ -343,10 +343,16 @@ scarab:
     # Names compare ignoring case. Only the operator sets this; an org admin
     # cannot. Example: allowedOrgs: [acme]
     allowedOrgs: []
-    # The addresses to close, as CIDRs. An install that gives placement
-    # profiles a role with EKS Pod Identity takes out 169.254.170.23/32 and
-    # fd00:ec2::23/128: that agent gives a Pod the role of its own
-    # ServiceAccount, not the node's.
+    # The addresses to close, as CIDRs. Only these: every other address stays
+    # open. The policy says so for IPv6 with a list of the ranges around them
+    # (136 for the two below), not with an `except`: on an IPv4 cluster, AWS's
+    # network policy agent (v1.2.7, for one; v1.6.0 has a fix) fails on an IPv6
+    # `except` and then drops addresses the policy allows. An IPv6 entry longer
+    # than /112 needs a group of zeros in the address.
+    #
+    # An install that gives placement profiles a role with EKS Pod Identity
+    # takes out 169.254.170.23/32 and fd00:ec2::23/128: that agent gives a Pod
+    # the role of its own ServiceAccount, not the node's.
     addresses:
       - 169.254.169.254/32   # AWS, Google Cloud, Azure, Oracle Cloud
       - fd00:ec2::254/128    # AWS over IPv6

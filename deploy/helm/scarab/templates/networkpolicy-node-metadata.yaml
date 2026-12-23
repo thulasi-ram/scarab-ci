@@ -11,10 +11,15 @@
   share it, keep their access.
 
   A NetworkPolicy lists what is allowed, so this one allows everything but
-  scarab.nodeMetadata.addresses. `namespaceSelector: {}` is there for the
-  networks that do not match a Pod's address with an `ipBlock`. The policies
-  the server makes for shared services limit ingress only, so the two neither
-  open nor close anything of each other's.
+  scarab.nodeMetadata.addresses. For IPv4 that is 0.0.0.0/0 with an `except`.
+  For IPv6 it is a list of the ranges around the closed addresses and never an
+  `except`: one makes older AWS network policy agents drop allowed addresses
+  at random on an IPv4 cluster (scarab.ipv6Except in _helpers.tpl).
+
+  `namespaceSelector: {}` is there for the networks that do not match a Pod's
+  address with an `ipBlock`. The policies the server makes for shared services
+  limit ingress only, so the two neither open nor close anything of each
+  other's.
 
   It needs a network that enforces NetworkPolicy. Where none does, the API
   server stores it and nothing changes.
@@ -43,12 +48,10 @@ spec:
             except:
               {{- toYaml . | nindent 14 }}
             {{- end }}
+        {{- range include "scarab.ipv6Except" $v6 | fromJsonArray }}
         - ipBlock:
-            cidr: "::/0"
-            {{- with $v6 }}
-            except:
-              {{- toYaml . | nindent 14 }}
-            {{- end }}
+            cidr: {{ . | quote }}
+        {{- end }}
         - namespaceSelector: {}
 {{- if .Values.scarab.nodeMetadata.allowedOrgs }}
 ---
