@@ -64,6 +64,10 @@ refused and the dialog lists them; its button then deletes them with the Environ
 (`DELETE …?cascade=true`). The page's former addresses, `…/environments/<name>` and
 `…/<name>/edit`, open it.
 
+An Environment can also come from the
+[Helm values](/scarab-ci/usage/org-settings-from-helm/). It is then tagged **managed by
+configuration**, and its page is read-only except for its overlays.
+
 ## Name and display name
 
 An Environment's **name** cannot be changed. It is the key every pipeline's `environment:` uses.
@@ -308,6 +312,7 @@ Org Environments live under `/v1/orgs/{org}/environments` (writes need org admin
 | `PUT` / `GET` / `DELETE` | `/v1/orgs/{org}/environments/{env}` | Create or replace (display name and description), read, delete one (`?cascade=true` also deletes its overlays, grants and secrets) |
 | `POST` | `/v1/orgs/{org}/environments/{env}/duplicate` | Copy it under a new name; the answer lists what was not copied |
 | `PUT` / `GET` | `/v1/orgs/{org}/environments/{env}/protection` | The baseline protection rules |
+| `POST` | `/v1/orgs/{org}/environments/{env}/approvers/confirm` | Confirm a person the Helm chart names as an approver |
 | `PUT` / `GET` | `/v1/orgs/{org}/environments/{env}/eligibility` | Which Projects may run in it |
 | `PUT` / `GET` / `DELETE` | `/v1/orgs/{org}/environments/{env}/projects/{project}/overlay` | One Project's tighten-only overlay |
 | `PUT` / `GET` / `DELETE` | `/v1/orgs/{org}/environments/{env}/projects/{project}/privilege-grant` | One Project's privilege grant |

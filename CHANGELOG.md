@@ -18,6 +18,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **To roll back to 0.27**, scale the servers to zero, back up the database and run
+  `rollback/0162_revert.sql`. Environments and Policies that came from the Helm values keep their settings,
+  and admins can then edit them in the UI. On the next upgrade each needs `take_over: true` in the values.
+- **If you upgrade with `RollingUpdate`, upgrade first and add `scarab.orgSettings` after.** A 0.27 replica
+  that still runs lets an admin edit an Environment or a Policy that the chart owns.
+
+### Features
+
+- **Set Environments and Policies in the Helm values**, under `scarab.orgSettings`. The server applies them
+  at its start, all or none, and they are read-only in the UI and the API. An item that already exists in
+  the UI stops the start until its entry says `take_over: true`. An approver who is not known yet holds the
+  gate until an admin creates the group or confirms the person. Each change is in the org's security log.
+  See [Org settings from the Helm chart](https://thulasi-ram.github.io/scarab-ci/usage/org-settings-from-helm/).
+
 ## [0.27.0] - 2026-12-23
 
 ### Breaking changes

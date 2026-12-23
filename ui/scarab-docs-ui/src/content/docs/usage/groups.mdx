@@ -33,7 +33,9 @@ Org admins manage groups under the org's **Settings › Groups** (`/orgs/<org>/s
 **Who approves** shows every person who can approve under the list as it stands, and how each of
 them counts, before you save.
 
-You can rename a group at any time: Environments keep naming it. You cannot delete one while an
+You can rename a group at any time: Environments keep naming it. It asks for your passkey when the
+[Helm chart](/scarab-ci/usage/org-settings-from-helm/#approvers-who-were-not-found) names an approver
+group of the new name that does not exist yet, because the members can then approve. You cannot delete one while an
 Environment or an overlay names it. A group holds at most 500 people, and holds people only, not
 other groups.
 

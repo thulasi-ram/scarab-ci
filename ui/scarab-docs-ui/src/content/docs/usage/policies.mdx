@@ -426,8 +426,9 @@ saved from YAML, the document is its text, line ends and trailing newlines aside
 file imports as unchanged. For a Policy saved from the form, which has no text, the document has
 no `#` anywhere: a document that adds a comment is a change, and importing it keeps the comment.
 
-Policies are not synced from files: the copy in Scarab is the one that applies, and its history
-is Scarab's.
+An import is a one-time copy: the Policy in Scarab is the one that applies, and its history is
+Scarab's. To keep Policies in your Helm values instead, see
+[Org settings from the Helm chart](/scarab-ci/usage/org-settings-from-helm/). Those are read-only here.
 
 ## History
 

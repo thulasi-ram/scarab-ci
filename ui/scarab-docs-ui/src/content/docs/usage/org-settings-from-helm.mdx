@@ -1,0 +1,162 @@
+---
+title: Org settings from the Helm chart
+description: Write an org's Environments and Policies in the Helm values. The chart owns the ones you write there, and they are read-only in the UI.
+---
+
+You can write an org's [Environments](/scarab-ci/usage/environments/) and
+[Policies](/scarab-ci/usage/policies/) in the Helm values. The server applies them when it starts. A
+new install then has its deploy rules before its first Run, and a change to a rule goes through the
+same review as the rest of your deployment.
+
+```yaml
+scarab:
+  orgSettings:
+    - org: acme
+      environments:
+        - name: production
+          eligibility: { projects: [web-api] }
+          approvers:
+            - { kind: person, name: "github:amy" }
+            - { kind: group, name: release-managers }
+            - { kind: forge_group, name: acme/platform }
+          protection:
+            allowed_refs: [refs/heads/main]
+            approval_gate: { required_approvals: 1 }
+      policies:
+        - name: no-latest-images
+          checkpoint: step.admit
+          mode: enforce
+          rules:
+            - when: step.image.endsWith(':latest')
+              effect: deny
+              message: Pin the image to a version.
+```
+
+The chart owns the Environments and Policies you write here. The UI owns every other one, in the same
+org too. An org's admins cannot opt out.
+
+Whoever can change the values can take the approvers off `production`, and nobody is asked for a
+passkey. Protect the repository that holds the values as you protect the Environment.
+
+## What you can write
+
+Each entry of `orgSettings` has an `org`, and any of these:
+
+| Key | What |
+|---|---|
+| `environments` | the org's Environments, in the form below |
+| `policies` | the org's Policies, each with the keys of the [YAML editor](/scarab-ci/usage/policies/#edit-as-yaml) |
+| `project_policies` | Policies of one Project: `- project: web-api` with its own `policies` |
+
+An Environment has these keys. A part you leave out has the value a new Environment has, and the page
+shows it.
+
+| Key | Left out |
+|---|---|
+| `name` | required |
+| `approvers` | required; `[]` is no approvers |
+| `protection.allowed_refs` | required; `[]` is any ref |
+| `protection.wait_timer_s`, `protection.require_reason` | no wait, no reason |
+| `protection.approval_gate`: `missing_gate_mode` (`add` or `refuse`), `added_gate_expiry_s`, `required_approvals`, `max_approval_age_s`, `replace_waiting_runs` (`allow` or `refuse`) | the [defaults of the gate](/scarab-ci/usage/environments/#the-approval-gate) |
+| `eligibility`: `all_projects: true`, or a list of `projects` | no Project may use it |
+| `display_name`, `description` | none |
+| `privileges`: a list with `project`, `permit_k8s_overlay` and `privileged_images` | no grants |
+| `take_over` | `false`, see [below](#take-over-an-item-from-the-ui) |
+
+Without `approvers` or `allowed_refs` the server does not start, so a line deleted by mistake cannot
+open `production`. An unknown key stops the start too.
+
+Secrets, cloud identities and each Project's overlay stay in the UI, also for an Environment the chart
+owns. An overlay can only tighten the rules, and so can another Policy next to the chart's.
+
+## When it is applied
+
+The server reads the settings once, at its start. It checks every item first and then writes them all,
+or none. If one item cannot be written, the start stops and the log says why for each. One wrong entry
+stops the start for every org of the install.
+
+A second replica, or a restart with the same values, changes nothing.
+
+An org or a Project that does not exist yet does not stop the start. Its settings are stored, and apply
+from its first Run. The log names these orgs and Projects at each start, so look there for a misspelt
+name. `Acme` and `acme` are two orgs.
+
+An install without the chart can put the same content under the key `org_settings` in a file and name it
+in `SCARAB_ORG_SETTINGS_FILE`, or give the text in `SCARAB_ORG_SETTINGS`.
+
+## In the UI
+
+The Environment or Policy has the tag **managed by configuration**. Its page shows when the chart last
+changed it, and its fields cannot be edited, by org Owners either. The API answers `409` to a change.
+**Duplicate** still works on an Environment: the copy belongs to the UI.
+
+During an incident you cannot change a chart item in the UI. It takes a deploy.
+
+## Approvers who were not found
+
+On a new install nobody has signed in and no group exists, so the names in `approvers` cannot be found
+yet. The server stores each one as an approver that nobody can satisfy: a deploy that needs it waits.
+The Environment's page and the start log list them.
+
+| `kind` | `name` | Counts from when |
+|---|---|---|
+| `group` | a [group](/scarab-ci/usage/groups/) of the org | an admin creates a group with this name, or renames one to it |
+| `forge_group` | a forge team, such as `acme/platform` | an admin adds the team, on this page or as an approver elsewhere |
+| `person` | a login, such as `github:amy` | an org admin chooses **Confirm this person** on the Environment's page |
+
+Each of these asks the admin for a passkey, except creating a group, which has no members yet.
+
+A person needs the confirmation because a login can be given up and taken by someone else before the
+first sign-in. Someone who had already signed in when the server first applied the entry counts at once.
+
+After that the entry stands for that person or group, whatever their name becomes, until you change the
+entry's text.
+
+When a person leaves the org, Scarab takes them off the approvers of a chart Environment as well. The
+page says so, and the next start does not put them back. If they return, an admin confirms them again.
+
+## Take over an item from the UI
+
+When `production` already exists in the UI, the start stops:
+
+```
+acme: Environment `production` exists in the UI. Add take_over: true to hand it to the chart, or take it out of the values.
+```
+
+With `take_over: true` the chart owns it from then on. It keeps its id, secrets, overlays and cloud
+identities. If the UI has set a part that your entry does not mention, such as a wait timer or a
+privilege grant, the take-over is refused and the message names the part. Write it in the entry, or
+reset it in the UI first.
+
+You can leave `take_over: true` in the values. It has no effect on an item the chart owns, except after a
+rollback to 0.27 or older.
+
+## Give an item back
+
+Take the entry out of the values. The item stays in force with its settings and can be edited in the UI
+again. Scarab never deletes an Environment or a Policy this way; delete it in the UI.
+
+An Environment cannot be renamed. A new name in the values makes a new Environment, without the old one's
+secrets, overlays and id, and gives the old one back to the UI.
+
+## The record
+
+The org's security log has an event for each item a start creates, changes, takes over or releases. It
+holds the old and new settings, the chart's version and the hash of the values, and names the **Helm
+chart** as the one who did it. Who changed the values is in your Git or Helm history.
+
+| Event | When |
+|---|---|
+| `chart_item.applied` | the chart created or changed the item |
+| `chart_item.taken_over` | the chart took it over from the UI |
+| `chart_item.released` | the entry left the values |
+| `chart_item.approver_confirmed` | an admin confirmed a person |
+
+## Roll back
+
+Servers of 0.27 and older do not know which items the chart owns, and let an admin edit them. In an
+upgrade from 0.27 with `RollingUpdate`, the old replicas do so until they stop. The settings themselves
+stay in force, and an approver who was not found still holds the gate.
+
+To roll back to 0.27, scale the servers to zero, back up the database and run
+`rollback/0162_revert.sql`. On the next upgrade each item in the values needs `take_over: true`.
