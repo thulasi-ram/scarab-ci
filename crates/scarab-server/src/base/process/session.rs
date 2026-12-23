@@ -13,6 +13,18 @@ pub(crate) fn version_in(name: &str) -> Option<&str> {
     name.strip_prefix(PREFIX)?.split_whitespace().next()
 }
 
+/// Whether `version` is older than this one, or cannot be read.
+pub(crate) fn is_older(version: &str) -> bool {
+    let numbers = |version: &str| -> Option<Vec<u64>> {
+        let release = version.split(['-', '+']).next()?;
+        release.split('.').map(|n| n.parse().ok()).collect()
+    };
+    match (numbers(version), numbers(env!("CARGO_PKG_VERSION"))) {
+        (Some(theirs), Some(ours)) => theirs < ours,
+        _ => true,
+    }
+}
+
 /// Name every session this process opens from now on: [`NAME`], and after it
 /// the operator's own `PGAPPNAME`. An `application_name` in the database URL
 /// wins over both. Call it before the process starts a second thread: the

@@ -69,8 +69,8 @@ impl scarab_server::retention::DepotDurableIndex for DepotDurableProbe {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Before the runtime starts any thread: a thread takes its malloc arena
     // on its first allocation.
-    scarab_server::base::malloc::cap_arenas();
-    scarab_server::base::session::name_sessions();
+    scarab_server::base::process::malloc::cap_arenas();
+    scarab_server::base::process::session::name_sessions();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?

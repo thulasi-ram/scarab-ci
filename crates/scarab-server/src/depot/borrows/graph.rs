@@ -251,7 +251,7 @@ impl Graph {
 
     /// The rows to keep: borrower, owner, whether the borrower loses others.
     pub fn named<'a>(&'a self, kept: &'a Kept) -> impl Iterator<Item = (&'a str, &'a str, bool)> {
-        kept.owners.iter().enumerate().flat_map(|(n, owners)| {
+        kept.owners.iter().enumerate().flat_map(move |(n, owners)| {
             owners.iter().map(move |&owner| {
                 (
                     self.fences[n].as_str(),

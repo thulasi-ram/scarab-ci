@@ -4,9 +4,10 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use sqlx::{Connection as _, PgConnection, PgPool};
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection, PgPool};
 
-use crate::depot::borrows::{borrows, connect, swap, End, Faults, Limits, Options, Plan};
+use crate::depot::borrows::{borrows, connect, swap, End, Faults, Limits, Options, Plan, Servers};
 use crate::depot::depot_expiry::{
     expire_committed_fences_once, expire_without_the_pass_lock, is_borrowed, report_pass,
 };
@@ -106,6 +107,24 @@ async fn until(db: &PgPool, sql: &str) {
     panic!("never true: {sql}");
 }
 
+/// Wait until no other session is connected to the database.
+async fn alone(session: &mut PgConnection) {
+    for _ in 0..1_000 {
+        let alone: bool = sqlx::query_scalar(
+            "SELECT count(*) = 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND usename IS NOT NULL",
+        )
+        .fetch_one(&mut *session)
+        .await
+        .expect("ask");
+        if alone {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("another session stays");
+}
+
 const SOMEONE_WAITS_FOR_THE_TABLE: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks \
      WHERE NOT granted AND relation = 'depot_fence_borrows'::regclass)";
 
@@ -154,8 +173,8 @@ async fn report_changes_nothing_and_says_what_on_would_do() {
         "go back to the file system",
         "WAL: data_checksums ",
         "replication slots",
-        "of free disk",
-        "CANNOT TELL whether an older Scarab is connected",
+        "of free disk on the volume with `pg_wal`",
+        "An older Scarab MAY BE CONNECTED",
         "Nothing was changed.",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
@@ -297,7 +316,10 @@ async fn a_record_with_few_rows_keeps_them() {
 /// REPEATABLE READ by default. An error record and one from before the epoch
 /// keep theirs as well, and nothing is dropped because of a way through them.
 ///
-/// Mutations killed: the level is left to the default (red team F2); only the
+/// The 501 error records without a row do not count as new.
+///
+/// Mutations killed: the level is left to the default (red team F2); every
+/// record that was not read counts against the limit (red team C3); only the
 /// records that were read are written back; error records and old ones count as
 /// being on the way.
 #[tokio::test]
@@ -311,6 +333,10 @@ async fn a_drain_during_the_swap_keeps_its_rows() {
     for sql in [
         "UPDATE depot_drain_records SET record = '{\"error\": \"no\"}' WHERE fence_key = 'error'",
         "UPDATE depot_drain_records SET posted_at = 5 WHERE fence_key = 'old'",
+        "INSERT INTO depot_drain_records \
+             (fence_key, run, step, attempt, version, posted_at, record) \
+         SELECT 'error' || n, run, 'error' || n, attempt, version, posted_at, record \
+         FROM depot_drain_records, generate_series(1, 501) n WHERE fence_key = 'error'",
     ] {
         sqlx::query(sql).execute(db).await.expect("another record");
     }
@@ -489,7 +515,7 @@ async fn on_refuses_what_it_cannot_be_sure_of() {
         (
             with(|o| o.servers_checked = false),
             2,
-            "older Scarab is connected",
+            "older Scarab may be connected",
         ),
         (with(|o| o.free_disk_mb = None), 2, "--free-disk-mb"),
         (with(|o| o.free_disk_mb = Some(1_010)), 2, "do not cover"),
@@ -534,7 +560,12 @@ async fn on_refuses_what_it_cannot_be_sure_of() {
     for (sql, why) in [
         (
             "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
-             VALUES ('#recomputing', '#recomputing', '', 0)",
+             VALUES ('#later', '#later', '', 0)",
+            "the mark \"#later\"",
+        ),
+        (
+            "UPDATE depot_fence_borrows SET borrower_fence = '#recomputing' \
+             WHERE borrower_fence = '#later'",
             "begun to compute these rows anew",
         ),
         (
@@ -549,4 +580,63 @@ async fn on_refuses_what_it_cannot_be_sure_of() {
         assert!(text.contains(why), "{why}: {text}");
         assert_eq!(table(db).await, before);
     }
+
+    sqlx::query("ALTER TABLE depot_fence_borrows DROP COLUMN via_chain")
+        .execute(db)
+        .await
+        .expect("as before the migration");
+    let (end, text) = run(&pg, &on()).await;
+    assert_eq!(end.exit_code(), 2, "{text}");
+    assert!(text.contains("no server of this version"), "{text}");
+}
+
+/// Sessions of another database user count too, also for a user who may not see
+/// more of them than the name: one without a name, and one of an older version.
+/// One that names itself as something else does not.
+///
+/// Mutations killed: other users' sessions are only counted, or are left out
+/// because their type reads as NULL (red team C5).
+#[tokio::test]
+async fn sessions_of_other_users_can_be_an_older_server() {
+    let Some(pg) = TestPg::provision().await else {
+        return;
+    };
+    let role = format!("{}_reader", pg.dbname);
+    for sql in [
+        format!("DROP ROLE IF EXISTS {role}"),
+        format!("CREATE ROLE {role} LOGIN PASSWORD 'reader'"),
+    ] {
+        let done = sqlx::query(&sql).execute(&pg.pool).await;
+        done.expect("another user");
+    }
+    let url: PgConnectOptions = swap_db(&pg.admin_url, &pg.dbname).parse().expect("a URL");
+    // The pool of the test has no name either.
+    pg.pool.close().await;
+    let reader = url.clone().username(&role).password("reader");
+    let mut reader = reader.connect().await.expect("a session");
+    for (name, unknown) in [
+        ("", true),
+        ("scarab-server/0.0.1", true),
+        ("psql", false),
+        (crate::base::process::session::NAME, false),
+    ] {
+        // Postgres takes a moment to end the session that was closed.
+        alone(&mut reader).await;
+        let named = url.clone().application_name(name);
+        let other = named.connect().await.expect("another session");
+        let servers = Servers::read(&mut reader).await.expect("read the sessions");
+        assert_eq!(
+            servers.unknown(),
+            unknown,
+            "{name:?}: {}",
+            servers.refusal()
+        );
+        other.close().await.expect("close");
+    }
+    reader.close().await.expect("close");
+    let mut admin = url.connect().await.expect("a session");
+    sqlx::query(&format!("DROP ROLE {role}"))
+        .execute(&mut admin)
+        .await
+        .expect("drop the other user");
 }

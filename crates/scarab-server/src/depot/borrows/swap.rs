@@ -157,11 +157,15 @@ async fn replace(
         return Ok(Swap::Again(format!("the record {gone} is gone")));
     }
     // Posted since, or not read because they are errors or older than the
-    // epoch. Their rows stay as they are.
+    // epoch. Their rows stay as they are. Those without a row do not count:
+    // error records have none, and there can be many.
     let new: Vec<String> = sqlx::query_scalar(
         "SELECT r.fence_key FROM depot_drain_records r \
          LEFT JOIN borrows_read k ON k.fence_key = r.fence_key \
-         WHERE k.fence_key IS NULL LIMIT $1",
+         WHERE k.fence_key IS NULL \
+           AND (SELECT TRUE FROM depot_fence_borrows b \
+                WHERE b.borrower_fence = r.fence_key LIMIT 1) \
+         LIMIT $1",
     )
     .persistent(false)
     .bind(NEW_RECORDS as i64 + 1)

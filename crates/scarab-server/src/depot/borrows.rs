@@ -32,8 +32,10 @@ use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use tokio::time::Instant;
 
 use crate::base::config::{BorrowsMode, Cli};
-use crate::base::session;
-use crate::depot::edges::{incomplete, IS_COMPLETE_SQL, IS_RECOMPUTING_SQL};
+use crate::base::process::session;
+use crate::depot::edges::{
+    incomplete, is_migrated, other_mark, IS_COMPLETE_SQL, NOT_MIGRATED, RECOMPUTING,
+};
 use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
 use graph::{Graph, Kept, Stop};
 pub(crate) use swap::{swap, Plan, Swap};
@@ -67,7 +69,7 @@ pub(crate) struct Options {
     pub on: bool,
     /// The operator says that no older server is connected.
     pub servers_checked: bool,
-    /// Free disk of the database, which Postgres does not tell.
+    /// Free disk of the volume with `pg_wal`, which Postgres does not tell.
     pub free_disk_mb: Option<u64>,
     pub max_wal_mb: u64,
     pub limits: Limits,
@@ -253,6 +255,9 @@ async fn work(
     if standby {
         return refuse("this is a standby; connect to the primary");
     }
+    if !is_migrated(db).await? {
+        return refuse(NOT_MIGRATED);
+    }
     check_marks(db).await?;
     let servers = Servers::read(db).await?;
     for line in servers.lines() {
@@ -264,7 +269,8 @@ async fn work(
         }
         let Some(free) = options.free_disk_mb else {
             return refuse(
-                "Postgres does not tell how much disk is free. Look, and pass it as \
+                "Postgres does not tell how much disk is free. Look at the volume with `pg_wal`, \
+                 and at that of the data if it is another one, and pass the smaller number as \
                  --free-disk-mb",
             );
         };
@@ -347,26 +353,27 @@ async fn work(
     refuse("records changed during every one of the reads")
 }
 
-/// Refuse a table that is not whole, or whose rows somebody computes anew.
+/// Refuse a table that is not whole, whose rows somebody computes anew, or
+/// that has a mark of a later version: the swap would drop it.
 pub(crate) async fn check_marks(db: &mut PgConnection) -> Result<(), End> {
-    let (complete, recomputing): (bool, bool) =
-        sqlx::query_as(&format!("SELECT {IS_COMPLETE_SQL}, {IS_RECOMPUTING_SQL}"))
-            .fetch_one(db)
-            .await?;
+    let complete: bool = sqlx::query_scalar(&format!("SELECT {IS_COMPLETE_SQL}"))
+        .fetch_one(&mut *db)
+        .await?;
     if !complete {
-        return Err(End::Refused(format!(
-            "{}. If no server of this version has started on this database yet, start one first",
-            incomplete()
-        )));
+        return Err(incomplete().into());
     }
-    if recomputing {
-        return Err(End::Refused(
+    match other_mark(db).await?.as_deref() {
+        None => Ok(()),
+        Some(RECOMPUTING) => Err(End::Refused(
             "a later version of Scarab has begun to compute these rows anew, and this command \
              would drop what that needs"
                 .to_string(),
-        ));
+        )),
+        Some(mark) => Err(End::Refused(format!(
+            "the table has the mark {mark:?}, which this version does not know. A later version \
+             of Scarab wrote it: use the command of that version"
+        ))),
     }
-    Ok(())
 }
 
 /// Take the lock that every pass of expiry and of the Depot's reclaimer takes.
@@ -394,22 +401,26 @@ async fn hold_off_expiry(db: &mut PgConnection, wait: Duration) -> Result<(), En
 /// Who else is connected to the database.
 #[derive(Default)]
 pub(crate) struct Servers {
-    /// Sessions of each version that names them.
+    /// Sessions of each version that names them, of whichever database user.
     versions: BTreeMap<String, i64>,
     /// Sessions of this database user that say nothing or something else, by
     /// their name. A server from before names looks like that.
     unnamed: BTreeMap<String, i64>,
-    /// Sessions of other database users.
-    others: i64,
+    /// Sessions of other database users that say nothing.
+    others_unnamed: i64,
+    /// Those that say something else, by their name.
+    others: BTreeMap<String, i64>,
 }
 
 impl Servers {
     pub async fn read(db: &mut PgConnection) -> Result<Self, sqlx::Error> {
+        // Of another user's session a user without `pg_read_all_stats` sees the
+        // name and the user, and NULL for its type. A worker has no user.
         let sessions: Vec<(String, bool, i64)> = sqlx::query_as(
-            "SELECT COALESCE(application_name, ''), COALESCE(usename = current_user, FALSE), \
-                    count(*) \
+            "SELECT COALESCE(application_name, ''), usename = current_user, count(*) \
              FROM pg_stat_activity \
-             WHERE datname = current_database() AND backend_type = 'client backend' \
+             WHERE datname = current_database() AND usename IS NOT NULL \
+               AND COALESCE(backend_type, 'client backend') = 'client backend' \
                AND pid <> pg_backend_pid() \
              GROUP BY 1, 2",
         )
@@ -418,42 +429,49 @@ impl Servers {
         let mut servers = Self::default();
         for (name, ours, sessions) in sessions {
             let sort = match session::version_in(&name) {
-                Some(version) => servers.versions.entry(version.to_string()),
-                None if ours => servers.unnamed.entry(name),
-                None => {
-                    servers.others += sessions;
-                    continue;
-                }
+                Some(version) => servers.versions.entry(version.to_string()).or_default(),
+                None if ours => servers.unnamed.entry(name).or_default(),
+                None if name.is_empty() => &mut servers.others_unnamed,
+                None => servers.others.entry(name).or_default(),
             };
-            *sort.or_default() += sessions;
+            *sort += sessions;
         }
         Ok(servers)
     }
 
-    /// Whether one of them can be a server that does not look for `#complete`.
-    pub fn unknown(&self) -> bool {
-        !self.unnamed.is_empty()
+    /// Those that can be a server that does not look for `#complete`, in words.
+    fn suspects(&self) -> Vec<String> {
+        let mut suspects: Vec<String> = self
+            .versions
+            .iter()
+            .filter(|(version, _)| session::is_older(version))
+            .map(|(version, n)| format!("{n} of Scarab {version}"))
+            .collect();
+        suspects.extend(self.unnamed.iter().map(|(name, n)| match name.as_str() {
+            "" => format!("{n} of this database user without a name"),
+            name => format!("{n} of this database user named {name:?}"),
+        }));
+        if self.others_unnamed > 0 {
+            suspects.push(format!(
+                "{} of other database users without a name",
+                self.others_unnamed
+            ));
+        }
+        suspects
     }
 
-    fn unnamed_text(&self) -> String {
-        let names: Vec<String> = self
-            .unnamed
-            .iter()
-            .map(|(name, n)| match name.as_str() {
-                "" => format!("{n} without a name"),
-                name => format!("{n} named {name:?}"),
-            })
-            .collect();
-        names.join(", ")
+    /// Whether there is one of [`Self::suspects`].
+    pub fn unknown(&self) -> bool {
+        !self.suspects().is_empty()
     }
 
     pub fn refusal(&self) -> String {
         format!(
-            "it cannot tell whether an older Scarab is connected: the database user has {}. An \
-             older server can delete files that are needed while the rows are replaced. Bring \
-             every server and Depot Pod to this version; if they are, and these sessions are \
-             something else, pass --servers-checked",
-            self.unnamed_text()
+            "an older Scarab may be connected. Sessions: {}. An older server can delete files \
+             that are needed while the rows are replaced. Bring every server and Depot Pod to \
+             this version; if they are, and these sessions are something else, pass \
+             --servers-checked",
+            self.suspects().join(", ")
         )
     }
 
@@ -471,17 +489,22 @@ impl Servers {
         }
         if self.unknown() {
             lines.push(format!(
-                "CANNOT TELL whether an older Scarab is connected: the same database user also \
-                 has {}. `on` refuses unless you pass --servers-checked.",
-                self.unnamed_text()
+                "An older Scarab MAY BE CONNECTED. Sessions: {}. `on` refuses unless you pass \
+                 --servers-checked.",
+                self.suspects().join(", ")
             ));
         } else {
             lines.push("No session looks like an older Scarab.".to_string());
         }
-        if self.others > 0 {
+        if !self.others.is_empty() {
+            let others: Vec<String> = self
+                .others
+                .iter()
+                .map(|(name, n)| format!("{n} named {name:?}"))
+                .collect();
             lines.push(format!(
-                "{} sessions of other database users were not judged.",
-                self.others
+                "Sessions of other database users, which do not stop `on`: {}.",
+                others.join(", ")
             ));
         }
         lines
@@ -575,7 +598,7 @@ impl Facts {
             ),
             format!(
                 "The read took place while the whole database wrote {} of WAL. The swap needs up \
-                 to {} of free disk.",
+                 to {} of free disk on the volume with `pg_wal`.",
                 megabytes(written),
                 megabytes(swap_needs(kept))
             ),

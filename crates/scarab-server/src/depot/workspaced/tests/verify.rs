@@ -461,6 +461,16 @@ async fn without_the_mark_nothing_is_judged() {
     assert_eq!(verified.exit_code(), 2, "{text}");
     assert_eq!(verified.totals.at_risk, 0, "{text}");
     assert!(text.contains("#complete"), "{text}");
+
+    // Before a server of this version migrated the database (red team C6).
+    sqlx::query("ALTER TABLE depot_fence_borrows DROP COLUMN via_chain")
+        .execute(&h.state.db)
+        .await
+        .expect("as before the migration");
+    let (verified, text) = check_all(&h).await;
+    assert_eq!(verified.exit_code(), 2, "{text}");
+    assert!(text.contains("no server of this version"), "{text}");
+    assert!(!text.contains("NOT CHECKED"), "{text}");
 }
 
 /// Three Runs that share nothing: fence key, blob and Run, in the order of the

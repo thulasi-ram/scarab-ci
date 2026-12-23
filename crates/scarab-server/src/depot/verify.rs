@@ -58,7 +58,7 @@ use tokio::time::Instant;
 use crate::base::config::{Cli, Config};
 use crate::depot::bucket::open_bucket;
 use crate::depot::depot_expiry::{ready_among, RetentionRegistry};
-use crate::depot::edges::{incomplete, IS_COMPLETE_SQL};
+use crate::depot::edges::{incomplete, is_migrated, IS_COMPLETE_SQL, NOT_MIGRATED};
 use crate::depot::workspaced::MAX_TREE_BYTES;
 
 /// Records read from Postgres at once.
@@ -330,6 +330,9 @@ async fn check_records(
     verified: &mut Verified,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<End, Halt> {
+    if !is_migrated(&mut *db.acquire().await?).await? {
+        return Err(Halt(NOT_MIGRATED.to_string()));
+    }
     let (epoch,): (i64,) = sqlx::query_as("SELECT epoch FROM depot_borrow_tracking_epoch")
         .fetch_one(db)
         .await?;

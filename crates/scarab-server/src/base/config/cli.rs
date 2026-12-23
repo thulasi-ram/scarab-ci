@@ -221,8 +221,9 @@ pub enum DepotCommand {
         /// the sessions `report` could not name are something else.
         #[arg(long)]
         servers_checked: bool,
-        /// Free disk of the database, in megabytes. `on` needs it: Postgres
-        /// does not tell.
+        /// Free disk of the volume with `pg_wal`, in megabytes, or of the one
+        /// with the data if that is less. `on` needs it: Postgres does not
+        /// tell.
         #[arg(long, value_name = "MB",
               value_parser = clap::value_parser!(u64).range(..=1_000_000_000))]
         free_disk_mb: Option<u64>,
