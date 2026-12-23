@@ -302,6 +302,40 @@ async fn the_claim_locks_the_fences_own_packs() {
     assert!(taken.is_err(), "expiry must wait for the claim");
 }
 
+/// A tree that another fence has only staged is no owner: that fence may never
+/// post its record, and the reclaimer then deletes the rows. Once it is
+/// committed it is one.
+///
+/// Mutation killed: the tree arm of the claim without `p.committed`.
+#[tokio::test]
+async fn a_tree_another_fence_has_only_staged_is_never_an_owner() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    h.runs_of_one_org(&["staging", "borrower"]).await;
+    let staging = Drain::of(&h, "staging", "build");
+    let tree = Tree::of(vec![]);
+    staging.tree(&tree, None).await;
+    seal(&h, &staging.fence).await;
+
+    let borrower = Drain::of(&h, "borrower", "build").fence;
+    let trees = HashSet::from([tree.hash.clone()]);
+    let claim = || async {
+        let mut tx = h.state.db.begin().await.expect("begin the record");
+        let key = fence_key(&borrower);
+        claim_closure(&mut tx, &key, "borrower", &trees, &HashSet::new(), 0)
+            .await
+            .expect("the claim")
+    };
+    match claim().await {
+        Claim::Lost(member) => assert_eq!(member, format!("tree {}", tree.hash)),
+        Claim::Stands { .. } => panic!("the record stands on staged rows"),
+    }
+    staging.publish(&tree).await;
+    let claim = claim().await;
+    assert!(matches!(claim, Claim::Stands { own: 0, owners: 1 }));
+}
+
 // --- one row for two kinds --------------------------------------------------
 
 /// A file whose bytes are `[]` beside an empty directory: one address, two

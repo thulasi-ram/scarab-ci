@@ -2,7 +2,7 @@
 
 use scarab_executor_k8s::workspace_token::{self, Fence};
 use scarab_storage::TreeHash;
-use scarab_workspace_client::{DrainRecord, MemoCas};
+use scarab_workspace_client::{DrainPostOutcome, DrainRecord, IngestReport, MemoCas};
 
 use crate::harness::{
     build_workspace, commit_pack_key, far_future, member_rows_for, tagged, Harness, SECRET,
@@ -941,4 +941,77 @@ async fn a_mid_flight_scattered_drain_survives_both_reclaim_passes() {
             other => panic!("unexpected member kind {other}"),
         }
     }
+}
+
+/// Retention deletes the only packs of a drain's content after `/have` called
+/// it durable and before the record is posted. The POST is refused; the
+/// re-drive, which runs the whole helper again, asks `/have` again, uploads
+/// what is gone, and posts. Its content reads back from the bucket.
+///
+/// Mutations killed: a `/have` that counts what warm holds, or a client that
+/// keeps the first answer (nothing is uploaded, and the Step fails at every
+/// re-drive).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redrive_uploads_what_expired_between_have_and_the_record() {
+    let Some(a) = Harness::start().await else {
+        return;
+    };
+    // With an Org, warm holds the content as its own after the packs are gone.
+    a.runs_of_one_org(&["run-1"]).await;
+    let ws = tempfile::tempdir().unwrap();
+    build_workspace(ws.path());
+    let path = ws.path().to_str().unwrap();
+    let record = |report: &IngestReport| DrainRecord {
+        root: report.snapshot.root.0.clone(),
+        pruned_root: None,
+        identity: None,
+        files: report.files,
+        tree_bytes: report.tree_bytes,
+        blobs_uploaded: report.blobs_uploaded,
+        bytes_uploaded: report.bytes_uploaded,
+        have_hits: report.have_hits,
+        ingest_ms: 0,
+        prune_ms: 0,
+        cache_roots: Default::default(),
+        error: None,
+    };
+    let owner = a.fence_client_for("run-1", "first", "a1");
+    let report = owner.drain_ingest_report(path, &[], &[]).await.unwrap();
+    owner.post_drain_record(&record(&report)).await.unwrap();
+
+    let drain = a.fence_client_for("run-1", "second", "a1");
+    let report = drain.drain_ingest_report(path, &[], &[]).await.unwrap();
+    assert_eq!(report.blobs_uploaded, 0, "all of it was durable");
+    let owner_key = scarab_workspace_client::drain_fence_key("run-1", "first", "a1");
+    for sql in [
+        "DELETE FROM depot_pack_members WHERE pack_key IN \
+         (SELECT pack_key FROM depot_packs WHERE fence_key = $1)",
+        "DELETE FROM depot_packs WHERE fence_key = $1",
+        "DELETE FROM depot_drain_records WHERE fence_key = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(&owner_key)
+            .execute(&a.pool)
+            .await
+            .expect("expire the owner");
+    }
+    let refused = drain.post_drain_record_classified(&record(&report)).await;
+    assert!(
+        matches!(refused, Ok(DrainPostOutcome::StateIncomplete(_))),
+        "{refused:?}"
+    );
+
+    let report = drain.drain_ingest_report(path, &[], &[]).await.unwrap();
+    assert_eq!(report.blobs_uploaded, 4, "every blob went with the owner");
+    let posted = drain.post_drain_record_classified(&record(&report)).await;
+    assert!(matches!(posted, Ok(DrainPostOutcome::Posted)), "{posted:?}");
+    let back = tempfile::tempdir().unwrap();
+    let reader = a.replica().await.browse_client();
+    let manifest = reader.flat(&report.snapshot.root).await.expect("the walk");
+    reader
+        .materialize_flat(&manifest, back.path().to_str().unwrap())
+        .await
+        .expect("read it back through a replica with nothing warm");
+    let main = std::fs::read(back.path().join("src/main.rs")).unwrap();
+    assert_eq!(main, b"fn main() {}");
 }
