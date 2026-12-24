@@ -9,6 +9,9 @@ name: scarab-dev
 services:
   postgres:
     image: postgres:16
+    # Docker gives 64 MB. Parallel index builds in the migrations of many test
+    # databases at once fill it, and Postgres has crashed on that (c16a60d).
+    shm_size: 512m
     environment:
       POSTGRES_USER: scarab
       POSTGRES_PASSWORD: scarab
