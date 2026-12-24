@@ -347,6 +347,10 @@ its Run has ended:
   sweep, which asks only the database of the mode that is on.
 - Once a pass has failed, every Failed Pod stays for `kubectl describe`.
 
+The cluster suites make their own Pods in `scarab-kube-tests`, for Runs that no database holds. Nothing
+else uses that namespace, so every finished step Pod in it goes at the same moments, a Failed one only while no
+pass has failed.
+
 This makes the fault less likely and does not rule it out. A Pod that finishes
 during a pass can still share its address with a plugin Pod of the same pass,
 and so can a finished Pod that stays, such as one of the cluster suites, whose

@@ -45,12 +45,29 @@ release.yml uses that version's section as the GitHub Release text. See
   library's step it names the library's entries. The launch still refuses what changed after the Run was created, and
   now does so before it asks a plugin for a credential.
   See [Ask for it in a step](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#4-ask-for-it-in-a-step).
+- **A repository's Settings has a menu**: General, Access, Secrets, Cloud identities and Policies, each at its own
+  address. Secrets is no longer a tab of its own. Old links open the right section.
+- **An Environment's page lists its cloud identities**, for org admins. The form for a new one always shows the
+  Environment, and says so when there is none or the list cannot be read. Someone who may not read a repository's
+  secrets or cloud identities now reads who can, in place of an error and a New button.
+- **The web UI and the docs call the `viewer` role Reader and the `member` role Writer.** The API, the CLI, API tokens
+  and `config export` keep `viewer` and `member`.
 - **The Data Depot stores a directory once per Run.** Each Step stored every directory of its output again, also those
   an earlier Step of the Run had stored, and such copies can be most of the Depot's largest table. A Step now stores
   the directories that changed and keeps the packs of the earlier Steps that it uses, as it did for files. Outputs
   stored before the upgrade stay as they are and leave when they expire. A pack that is damaged in the bucket now takes
   down each Step of its Run that uses it; `depot verify` names them all. As with files, a Rerun of a Step does not store
   a damaged directory again.
+
+### Bug Fixes
+
+- A repository's secrets and cloud identities say so when they could not be loaded. The message was there and never
+  showed.
+
+### Tests
+
+- `just test e2e` deletes finished step Pods before each pass, when a mode's database says their Run has ended. On
+  kind, a finished Pod's network policies could be applied to a new Pod with the same address.
 
 ## [0.29.1] - 2026-12-24
 

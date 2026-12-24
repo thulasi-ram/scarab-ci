@@ -101,11 +101,21 @@ SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
 scarab_addr
 rc=0
 clear_finished_pods() {
+  local phase phases="Succeeded Failed"
   if [ "$rc" -eq 0 ]; then
     clear_finished_step_pods scarab_e2e
   else
+    phases="Succeeded"
     clear_finished_step_pods scarab_e2e keep-failed
   fi
+  # The cluster suites make the step Pods in $tns themselves, for Runs that no
+  # database holds, and nothing else uses the namespace: every finished one
+  # can go. It is not there yet on a first run.
+  for phase in $phases; do
+    ( kc delete pods -n "$tns" -l scarab.io/run --field-selector="status.phase=$phase" \
+        --ignore-not-found --timeout=120s >/dev/null ) \
+      || echo "warning: could not delete the $phase step Pods in namespace $tns" >&2
+  done
 }
 clear_finished_pods
 # Before the port-forwards below, which a restart would break.
