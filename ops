@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1794895007,"nonce":"YMsRd2Cn7Y6tk8JEEONkFeHAAuk=","status":2}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":2,"timestamp":1798098232,"nonce":"hrN6OT6Hstmly2qD46sK0kc5qfk=","title":"Reported 2026-11-17 from a 0.4.1 install (acme-tools, single replica, image 0.4.1@sha256:ce21bf8a…).","was":"Reported 2026-11-17 from a 0.4.1 install (tools-common, single replica, image 0.4.1@sha256:ce21bf8a…)."}]}
