@@ -720,8 +720,8 @@ kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-verify --tail=-1 -
 ```
 
 ```
-The Depot has 4800 records and 9600 packs with 12.0 GB.
-Without --limit this check looks at 4800 records and reads about 12.0 GB: 4 min at 50 MB/s.
+The Depot has 3000 records and 6000 packs with 9.0 GB.
+Without --limit this check looks at 3000 records and reads about 9.0 GB: 3 min at 50 MB/s.
 ```
 
 Then run all of it with `--set depotVerify.limit=""`. The servers do not restart for it, and an upgrade
@@ -837,7 +837,7 @@ profiles) before you roll back.
 #### Space from before 0.28.1
 
 Before 0.28.1, nearly every step's record named all the earlier ones as needed. The table with these rows,
-`depot_fence_borrows`, can take gigabytes: 4,800 records had 11.4 million rows and 5.2 GB. Most of them
+`depot_fence_borrows`, can take gigabytes: 3,000 records in one row have 4.5 million rows, about 2 GB. Most of them
 repeat each other. If `deploy` needs `test`, and `test` needs `build`, then `build` stays without a row
 that says `deploy` needs it.
 
@@ -886,11 +886,11 @@ SELECT pg_size_pretty(pg_total_relation_size('depot_fence_borrows'));
    ```
    Connected: Scarab 0.29.0 (14 sessions).
    No session looks like an older Scarab.
-   The table and its indexes take 5190.0 MB.
-   WAL: data_checksums off, wal_log_hints off, max_wal_size 1GB, archive_mode off, 0 replication slots. 281300 of the table's 284100 pages are marked as visible to all. Reading writes no WAL.
-   4800 records with 11400000 rows. 11395000 rows repeat others; 5000 stay.
+   The table and its indexes take 2050.0 MB.
+   WAL: data_checksums off, wal_log_hints off, max_wal_size 1GB, archive_mode off, 0 replication slots. 111000 of the table's 112100 pages are marked as visible to all. Reading writes no WAL.
+   3000 records with 4500000 rows. 4497000 rows repeat others; 3000 stay.
    Proof passed: every record still holds every fence it holds now.
-   Bytes: 5190.0 MB now, about 2.3 MB after, so about 5187.7 MB go back to the file system.
+   Bytes: 2050.0 MB now, about 1.4 MB after, so about 2048.6 MB go back to the file system.
    The read took place while the whole database wrote 9.4 MB of WAL. The swap needs up to 77.8 MB of free disk on the volume with `pg_wal`.
    Nothing was changed.
    ```
@@ -977,15 +977,15 @@ step can reach, that step keeps the rows it had, and so does every output it lea
    database's space is in the rows of `depot_pack_members`, and their number stands beside:
 
    ```
-   4800 records with 5000 rows, 1180000 after. To write: 1179000 new rows, and 4000 go. It needs up to 1692.9 MB of free disk.
-   Past their retention: 900 outputs with 1800 packs, 2400.0 MB in the bucket and 1260000 rows of depot_pack_members.
+   3000 records with 3000 rows, 740000 after. To write: 739000 new rows, and 2000 go. It needs up to 1061.0 MB of free disk.
+   Past their retention: 500 outputs with 1000 packs, 1300.0 MB in the bucket and 700000 rows of depot_pack_members.
    Can go with the rows as they are: 2 outputs with 4 packs, 5.1 MB in the bucket and 2800 rows of depot_pack_members.
-   Can go with exact rows: 610 outputs with 1220 packs, 1700.0 MB in the bucket and 854000 rows of depot_pack_members. 420 of them at once, the others after those.
+   Can go with exact rows: 340 outputs with 680 packs, 950.0 MB in the bucket and 476000 rows of depot_pack_members. 230 of them at once, the others after those.
    The database's files do not get smaller by it: it uses the space of those rows for new ones.
    These stay:
-     290 outputs with 580 packs, 700.0 MB in the bucket and 406000 rows of depot_pack_members: an output within its retention needs a file of them.
+     160 outputs with 320 packs, 350.0 MB in the bucket and 224000 rows of depot_pack_members: an output within its retention needs a file of them.
    Who holds the most of them directly. One output can count for several:
-     Run 01J…, Step build, Attempt a1: 120 outputs with 240 packs, 310.0 MB in the bucket and 168000 rows of depot_pack_members.
+     Run 01J…, Step build, Attempt a1: 70 outputs with 140 packs, 180.0 MB in the bucket and 98000 rows of depot_pack_members.
    Nothing was changed.
    ```
 
@@ -1065,8 +1065,8 @@ the Runs since then away.
    SQL
    ```
 
-   `members.csv` is the large one: up to 250 bytes for each file that an output stored, so 3.4 million files take
-   up to 850 MB. The files fit only the version of Scarab that wrote them. After an upgrade that changes one of these
+   `members.csv` is the large one: up to 250 bytes for each file that an output stored, so 2 million files take
+   up to 500 MB. The files fit only the version of Scarab that wrote them. After an upgrade that changes one of these
    tables, loading them fails and changes nothing; save them again after each upgrade.
 
 **To bring one Run back**, do these in this order. The rows come first: the Depot deletes a pack that it finds
