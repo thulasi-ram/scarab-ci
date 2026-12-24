@@ -29,7 +29,7 @@ use scarab_engine::{
     AdmittedCloudIdentity, AttemptId, AttemptOutcome, Clock, Db, EventPayload, Executor, RunId,
     Scheduler, StepId, StepRun, StepStatus,
 };
-use scarab_forge::{Event, RepoRef};
+use scarab_forge::{Event, ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, RepoRef};
 use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::SecretScope;
 use scarab_server::{
@@ -256,7 +256,11 @@ impl Stack {
             .with_clock(self.clock.clone())
             .with_environment_governance(self.governance.clone())
             .with_member_groups(self.groups.clone(), self.log.clone())
-            .with_cloud_identities(self.pg.clone(), self.signer.clone()),
+            .with_cloud_identities(
+                self.pg.clone(),
+                self.mem.clone(),
+                self.signer.clone(),
+            ),
         )
     }
 
@@ -271,6 +275,33 @@ impl Stack {
         );
         self.backend.script_outcome(state);
         sched.tick(run).await.unwrap();
+    }
+
+    /// Enable `acme/web`, disabled first if it is enabled, as the repository
+    /// the forge knows by `id`.
+    async fn enable(&self, id: u64) {
+        let (forge, web) = (&self.mem, repo());
+        forge
+            .put_connection(&ForgeConnection {
+                id: "gh".into(),
+                kind: ForgeKind::GitHub,
+                base_url: "https://api.github.com".into(),
+                credential_ref: "gh-token".into(),
+                // It serves no one Org, so a repository may be bound to a
+                // Project of another name.
+                org: None,
+                installation_id: None,
+                account_id: None,
+                account_login: None,
+            })
+            .await
+            .unwrap();
+        forge.unbind_repo("gh", &web).await.unwrap();
+        forge.bind_repo("gh", &web, "acme", "web").await.unwrap();
+        forge
+            .record_repo_forge_id("gh", &web, id, ForgeIdRead::ByAdmin)
+            .await
+            .unwrap();
     }
 
     async fn build_attempts(&self, run: &RunId) -> Vec<scarab_engine::Attempt> {
@@ -670,6 +701,88 @@ async fn a_launch_signs_each_token_and_records_it_before_the_backend() {
         environment_id_for("acme", "prod").as_str()
     );
     assert_eq!(c["scarab"]["environment_name"], "prod");
+}
+
+/// The `scarab.repository_id` of `token`.
+fn repository_id(token: &AdmittedCloudIdentity) -> Option<String> {
+    let claims = claims(&token.token().unwrap());
+    let id = claims["scarab"].get("repository_id")?;
+    Some(id.as_str().expect("a string").to_string())
+}
+
+/// A token names the repository its Run was created from, by the forge's id,
+/// and only while the Project is that repository.
+///
+/// Kills: a Rerun of the old repository's Run, or one that waited, signed the
+/// id of the repository created again under the name; a placeholder for a Run
+/// created before the id was recorded.
+#[tokio::test]
+async fn a_token_names_the_repository_its_run_was_created_from() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    let pushed = || async { s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone() };
+    let before_the_id = pushed().await;
+    s.enable(100).await;
+    let ran = pushed().await;
+    let waiting = pushed().await;
+    assert_eq!(
+        repository_id(&s.launch(&ran).await[0]).as_deref(),
+        Some("100")
+    );
+    s.tick(&ran, ExecState::Succeeded).await;
+
+    // The repository created again, made the Project: as a Repair leaves it.
+    s.enable(200).await;
+    s.clock.advance(3_000);
+    let build = StepId("build".into());
+    scarab_engine::rerun_step(s.db.as_ref(), s.clock.as_ref(), &ran, &build, None)
+        .await
+        .unwrap();
+    for run in [&ran, &waiting, &before_the_id] {
+        s.tick(run, ExecState::Succeeded).await;
+        assert_eq!(repository_id(&s.launch(run).await[0]), None);
+    }
+    assert_eq!(s.build_attempts(&ran).await.len(), 2, "rerun");
+    let new = pushed().await;
+    assert_eq!(
+        repository_id(&s.launch(&new).await[0]).as_deref(),
+        Some("200")
+    );
+}
+
+/// Kills: a renewal that repeats the launch's id after the connection stopped
+/// reaching the repository, or once it is bound to another Project; an id
+/// lost because the repository was disabled and enabled.
+#[tokio::test]
+async fn a_renewal_names_the_repository_only_while_the_project_is_it() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    s.enable(100).await;
+    let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
+    s.tick(&run, ExecState::Running).await;
+    let (_, handle) = s.build(&run).await;
+
+    s.enable(100).await;
+    s.refresh(&run).await;
+    s.mem.mark_repo_unreachable("gh", &repo(), 5).await.unwrap();
+    s.refresh(&run).await;
+    s.mem.clear_repo_unreachable("gh", &repo()).await.unwrap();
+    s.refresh(&run).await;
+    s.mem
+        .bind_repo("gh", &repo(), "acme", "other")
+        .await
+        .unwrap();
+    s.refresh(&run).await;
+    let renewed: Vec<Option<String>> = s
+        .backend
+        .identity_refreshes(&handle)
+        .iter()
+        .map(|written| repository_id(&written[0]))
+        .collect();
+    let id = Some("100".to_string());
+    assert_eq!(renewed, [id.clone(), None, id, None]);
 }
 
 /// Kills: a `certificate` identity given half-working before a plugin

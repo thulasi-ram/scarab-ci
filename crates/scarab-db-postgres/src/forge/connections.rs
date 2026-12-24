@@ -397,7 +397,14 @@ impl ForgeConnectionStore for PostgresDb {
                 hook_moved_age_ms: r.get::<Option<i64>, _>("hook_moved_age_ms"),
                 forge_repo_id: r
                     .get::<Option<i64>, _>("forge_repo_id")
-                    .and_then(|i| u64::try_from(i).ok()),
+                    .map(u64::try_from)
+                    .transpose()
+                    .map_err(|_| {
+                        RegistryError::Store(format!(
+                            "repository `{}/{}` holds a negative forge id",
+                            repo.owner, repo.name
+                        ))
+                    })?,
                 forge_repo_id_by_admin: r.get::<bool, _>("forge_repo_id_by_admin"),
                 forge_repo_id_unproven: r.get::<bool, _>("forge_repo_id_unproven"),
                 reach_unproven_from: r.get::<Option<String>, _>("reach_unproven_from"),

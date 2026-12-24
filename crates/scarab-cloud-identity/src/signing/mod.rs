@@ -67,6 +67,12 @@ pub struct CredentialEnvironment {
 pub struct CredentialStep {
     pub org: String,
     pub project: String,
+    /// The forge's id of the repository the Run was created from, while the
+    /// Project is that repository; `None` otherwise, and when Scarab has not
+    /// recorded it. Unique on one forge host only. A repository deleted and
+    /// created again under the name has another id, which the Project's name
+    /// does not show.
+    pub repository_id: Option<u64>,
     /// The Environment that governs the Run; `None` signs
     /// [`NO_ENVIRONMENT`].
     pub environment: Option<CredentialEnvironment>,

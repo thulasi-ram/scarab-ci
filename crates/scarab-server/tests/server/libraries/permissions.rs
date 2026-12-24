@@ -455,6 +455,7 @@ impl World {
                 .with_libraries(self.libs.clone())
                 .with_cloud_identities(
                     self.pg.clone(),
+                    self.pg.clone(),
                     Some(crate::common::cloud_identity::signer()),
                 )
             },

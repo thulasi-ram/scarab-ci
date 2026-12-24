@@ -214,6 +214,7 @@ emptied, and the Run page says why on the step. Its claims:
 | `iat`, `nbf`, `exp` | when it was signed, and 10 minutes later |
 | `jti` | a random id |
 | `scarab.org`, `scarab.project` | the Run's org and Project |
+| `scarab.repository_id` | the forge's id of the repository the Run was created from, as a string; left out in the cases [below](#the-repository-id) |
 | `scarab.environment` | the id of the Environment that admitted the step, or `none` |
 | `scarab.environment_name` | the Environment's name; left out in a Run with no Environment |
 | `scarab.run_id`, `scarab.attempt`, `scarab.step_id` | the Run, the Attempt and the step |
@@ -228,6 +229,32 @@ stores `***`. Five minutes after a token expires it is no longer redacted: it ca
 its claims are not secret. A token that a replacement has replaced stays redacted until then but
 no longer counts toward the 256 KiB of values a log is checked against (see
 [Run logs](/scarab-ci/usage/run-logs/)), so a step that runs for hours stays under it.
+
+### The repository id
+
+A repository deleted and created again under its name has the same `scarab.org` and `scarab.project`,
+and another `scarab.repository_id`. Scarab records the id when an admin enables the repository, and
+each Run keeps the one recorded when it was created. Pin the id **together with** `scarab.org` and
+`scarab.project`, and with the identity id (`sub`), never alone:
+
+- it is unique on one forge host only. Two connections to two hosts can each have a repository `42`;
+- a repository that was renamed keeps its id. If it was enabled again under the new name, both
+  Projects have the same id until you disable the old one.
+
+A token has the claim only while the Project is still the repository the Run was created from. It is
+left out:
+
+- in a Run that was created before this server was upgraded from 0.29, or by a server of 0.29 that
+  still ran beside it. Its Reruns and Retries leave the claim out too: start a new Run;
+- in a Run created before a [Repair](/scarab-ci/usage/repairs/), or a disable and enable, made another
+  repository the Project, from the next launch or renewal on;
+- while Scarab has no id recorded. Disabling the repository clears it, and so does moving a
+  connection declared in configuration to another host;
+- while the GitHub App's installation does not cover the repository, or is suspended. A forge that
+  does not answer for a while changes nothing.
+
+So write conditions that allow with "equals", and add them once every server is upgraded. A condition
+such as "not equals" can pass when the claim is missing.
 
 ### The ServiceAccount a step does not get
 

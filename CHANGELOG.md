@@ -20,14 +20,23 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
-- **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0166_revert.sql`. It
-  drops an index and changes no stored output.
+- **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0167_revert.sql`,
+  then `rollback/0166_revert.sql`. They drop a column that records the forge's id of each Run's repository, and an
+  index. No stored output changes.
 - **A Run is refused when a step would get one variable from two cloud identities**, or from an identity and its own
   `env:` or a secret it reads as a variable. Until now only the launch refused it, so two kinds of Run that worked are
   refused now: one whose step is not given its identities anyway, such as a Run for a pull request from a fork, and one
   whose step is skipped by its `skip_when`, by a rejected gate or because a step before it failed. Split the step, or
   give one identity both permissions. A step that its `when:` leaves out is not checked, and a Rerun of an older Run is
   checked at its launch, as before.
+
+### Features
+
+- **A cloud identity token names the forge's id of the repository its Run was created from**, as the claim
+  `scarab.repository_id`. A trust rule that pins it refuses a repository that was deleted and created again under the
+  same name, and the new one's rule refuses a Rerun of the old one's Runs. Runs created before the upgrade carry no id:
+  start a new Run. Pin the id together with the org and the Project, never alone.
+  See [The repository id](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#the-repository-id).
 
 ### Enhancement
 

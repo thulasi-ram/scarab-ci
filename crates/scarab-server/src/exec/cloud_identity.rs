@@ -25,8 +25,9 @@ use scarab_cloud_identity::{
 };
 use scarab_engine::{
     AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, InfraCondition,
-    LaunchHold, LibraryStep, StepRun, Withheld, WithheldCause as Cause,
+    LaunchHold, LibraryStep, RunId, StepRun, Withheld, WithheldCause as Cause,
 };
+use scarab_forge::{ForgeConnectionStore, RepoRef};
 use scarab_plugin::PluginInstallation;
 use scarab_policy::library::{LibraryStore, VersionHolds};
 use scarab_project::EnvironmentId;
@@ -390,12 +391,14 @@ impl<'a> IdentityLookup<'a> {
 }
 
 /// What the launch path holds to decide a Step's cloud identities: the
-/// store each identity is resolved in again, the signer, without which no
-/// identity is given, and the exchanger that asks plugins for the
+/// store each identity is resolved in again, the repositories, whose forge
+/// ids the credentials name, the signer, without which no identity is
+/// given, and the exchanger that asks plugins for the
 /// credentials of `certificate` identities, without which none of those is
 /// given.
 pub struct CloudIdentityLaunch {
     store: Arc<dyn CloudIdentityStore>,
+    repositories: Arc<dyn ForgeConnectionStore>,
     signer: Option<Arc<CloudIdentitySigner>>,
     step_credentials: Option<Arc<StepCredentialExchanger>>,
 }
@@ -403,10 +406,12 @@ pub struct CloudIdentityLaunch {
 impl CloudIdentityLaunch {
     pub fn new(
         store: Arc<dyn CloudIdentityStore>,
+        repositories: Arc<dyn ForgeConnectionStore>,
         signer: Option<Arc<CloudIdentitySigner>>,
     ) -> Self {
         Self {
             store,
+            repositories,
             signer,
             step_credentials: None,
         }
@@ -416,6 +421,49 @@ impl CloudIdentityLaunch {
     pub fn with_step_credentials(mut self, exchanger: Arc<StepCredentialExchanger>) -> Self {
         self.step_credentials = Some(exchanger);
         self
+    }
+
+    /// The forge's id of the repository `run` was created from, for a
+    /// credential signed now. `org` and `project` are that repository's owner
+    /// and name on the forge, as a Run's tenant and its deploy context have
+    /// them, and so the key of its binding.
+    ///
+    /// `None` when the binding does not record the id the Run was created
+    /// with: the repository was deleted and created again under the name, and
+    /// is another one; or either recorded no id. `None` too while the
+    /// connection does not reach the repository
+    /// ([`unreachable_since`](scarab_forge::ResolvedRepo::unreachable_since),
+    /// which only the GitHub App's own notice sets, never a failed request),
+    /// and when the repository is bound to a Project of another org or name.
+    /// A failed read is an error, so that a credential never leaves out an id
+    /// for that.
+    async fn repository_id(
+        &self,
+        db: &dyn Db,
+        run: &RunId,
+        org: &str,
+        project: &str,
+    ) -> Result<Option<u64>, ExecError> {
+        let created_from = db
+            .run_repository_id(run)
+            .await
+            .map_err(|e| ExecError::Other(format!("reading the Run's repository id: {e}")))?;
+        if created_from.is_none() {
+            return Ok(None);
+        }
+        let repo = RepoRef {
+            owner: org.to_string(),
+            name: project.to_string(),
+        };
+        let bound = self.repositories.resolve(&repo).await.map_err(|e| {
+            ExecError::Other(format!(
+                "reading the forge's id of repository `{org}/{project}`: {e}"
+            ))
+        })?;
+        Ok(bound
+            .filter(|b| b.org == org && b.project == project && b.unreachable_since.is_none())
+            .and_then(|b| b.forge_repo_id)
+            .filter(|now| created_from == Some(*now)))
     }
 }
 
@@ -667,6 +715,7 @@ pub(crate) async fn decide_cloud_identities(
     let credential_step = CredentialStep {
         org: org.clone(),
         project: project.clone(),
+        repository_id: launch.repository_id(db, &step.run, &org, &project).await?,
         environment: environment.clone(),
         run_id: step.run.0.clone(),
         attempt: step

@@ -470,7 +470,7 @@ impl Stack {
         )
         .with_clock(clock.clone())
         .with_environment_governance(governance.clone())
-        .with_cloud_identities(pg.clone(), Some(signer.clone()))
+        .with_cloud_identities(pg.clone(), pg.clone(), Some(signer.clone()))
         .with_step_credentials(Arc::new(exchanger));
         Some(Self {
             pg,

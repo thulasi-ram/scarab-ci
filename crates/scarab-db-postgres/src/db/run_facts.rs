@@ -201,6 +201,8 @@ impl RunFactStore for PostgresDb {
     async fn set_run_tenant(&self, run: &RunId, org: &str, project: &str) -> Result<(), DbError> {
         sqlx::query(
             "UPDATE runs SET tenant_org = $2, tenant_project = $3,
+                 forge_repo_id = (SELECT r.forge_repo_id FROM forge_repos r
+                                  WHERE r.owner = $2 AND r.name = $3),
                  updated_at = (extract(epoch from now()) * 1000)::bigint
              WHERE id = $1",
         )
@@ -228,6 +230,19 @@ impl RunFactStore for PostgresDb {
                 _ => None,
             }
         }))
+    }
+
+    async fn run_repository_id(&self, run: &RunId) -> Result<Option<u64>, DbError> {
+        let id: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT forge_repo_id FROM runs WHERE id = $1")
+                .bind(&run.0)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(db_err)?;
+        id.flatten()
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| DbError::Other(format!("run {} holds a negative repository id", run.0)))
     }
 
     async fn run_tenants(

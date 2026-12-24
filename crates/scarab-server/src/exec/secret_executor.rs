@@ -709,15 +709,19 @@ impl SecretInjectingExecutor {
     }
 
     /// Decide at every launch the cloud identities a Step asks for
-    /// (ADR-0090), resolved in `store`. With no `signer`, every one is
-    /// withheld.
+    /// (ADR-0090), resolved in `store`. A token names the forge's id of the
+    /// Run's repository while `repositories` records the same one. With no
+    /// `signer`, every identity is withheld.
     pub fn with_cloud_identities(
         mut self,
         store: Arc<dyn scarab_cloud_identity::CloudIdentityStore>,
+        repositories: Arc<dyn scarab_forge::ForgeConnectionStore>,
         signer: Option<Arc<scarab_cloud_identity::signing::CloudIdentitySigner>>,
     ) -> Self {
         self.cloud_identities = Some(crate::exec::cloud_identity::CloudIdentityLaunch::new(
-            store, signer,
+            store,
+            repositories,
+            signer,
         ));
         self
     }

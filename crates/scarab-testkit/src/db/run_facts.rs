@@ -10,13 +10,21 @@ use super::{InMemoryDb, InMemoryState};
 
 impl InMemoryState {
     fn set_run_tenant(&mut self, run: &RunId, org: &str, project: &str) -> Result<(), DbError> {
-        self.run_tenant
-            .insert(run.clone(), (org.to_string(), project.to_string()));
+        let repo = (org.to_string(), project.to_string());
+        match self.forge_repo_ids.get(&repo) {
+            Some((id, _)) => self.run_repository_id.insert(run.clone(), *id),
+            None => self.run_repository_id.remove(run),
+        };
+        self.run_tenant.insert(run.clone(), repo);
         Ok(())
     }
 
     fn run_tenant(&self, run: &RunId) -> Result<Option<(String, String)>, DbError> {
         Ok(self.run_tenant.get(run).cloned())
+    }
+
+    fn run_repository_id(&self, run: &RunId) -> Result<Option<u64>, DbError> {
+        Ok(self.run_repository_id.get(run).copied())
     }
 
     fn run_tenants(&self, runs: &[RunId]) -> Result<HashMap<RunId, (String, String)>, DbError> {
@@ -222,6 +230,10 @@ impl RunFactStore for InMemoryDb {
 
     async fn run_tenant(&self, run: &RunId) -> Result<Option<(String, String)>, DbError> {
         self.state().run_tenant(run)
+    }
+
+    async fn run_repository_id(&self, run: &RunId) -> Result<Option<u64>, DbError> {
+        self.state().run_repository_id(run)
     }
 
     async fn run_tenants(

@@ -5,3 +5,4 @@ mod migration_0144;
 mod migration_0151;
 mod migration_0153;
 mod migration_0165;
+mod migration_0167;
