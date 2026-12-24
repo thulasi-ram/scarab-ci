@@ -137,17 +137,17 @@ const wireStatus = (s: string): string => s.replace(/(^|_)([a-z])/g, (_m, _u, c:
 
 // ── the MATRIX run (summary line, matrix labels, retries) ───────────────────
 // checkout `checkout/git` (the clone library's Step), then `plan` over
-// cluster × phase. treebo-production ×
+// cluster × phase. acme-production ×
 // aws-cluster failed twice (the engine retried it), and its second try waited
-// about a minute for a node first; treebo-production × aws-post-cluster
+// about a minute for a node first; acme-production × aws-post-cluster
 // failed once. The other four cells passed and published a plan each.
 const MX_CELLS: [string, string, "ok" | "fail" | "fail2"][] = [
-  ["superhero-tools-common", "aws-cluster", "ok"],
-  ["superhero-tools-common", "aws-post-cluster", "ok"],
-  ["treebo-production", "aws-cluster", "fail2"],
-  ["treebo-production", "aws-post-cluster", "fail"],
-  ["treebo-staging", "aws-cluster", "ok"],
-  ["treebo-staging", "aws-post-cluster", "ok"],
+  ["acme-shared-tools-eu-1", "aws-cluster", "ok"],
+  ["acme-shared-tools-eu-1", "aws-post-cluster", "ok"],
+  ["acme-production", "aws-cluster", "fail2"],
+  ["acme-production", "aws-post-cluster", "fail"],
+  ["acme-staging", "aws-cluster", "ok"],
+  ["acme-staging", "aws-post-cluster", "ok"],
 ];
 const mxId = (cluster: string, phase: string) => `plan[cluster=${cluster},phase=${phase}]`;
 const MX_T0 = 12 * min; // the run started 12 minutes ago
@@ -570,7 +570,7 @@ function restartedTestLog(): MockLogPart[] {
 
 /** The matrix cell whose `tofu plan` printed a large log (about 5.5 MiB): the
  * pane shows its last 2 MiB and offers Load full log and Download. */
-const BIG_LOG_STEP = mxId("treebo-staging", "aws-cluster");
+const BIG_LOG_STEP = mxId("acme-staging", "aws-cluster");
 let bigLogChunks: string[] | null = null;
 /** The large log's chunks, built on first use: 13,000 planned resources,
  * 200 to a chunk. */

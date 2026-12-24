@@ -27,9 +27,9 @@ target, no version, no digest and no outcome. A **Deploy Run** (a Run whose Pipe
 names an `environment:`) *governs* a deploy; it does not *record* one, and its success
 means only that its Steps succeeded.
 
-The motivating user is Treebo. Argo CD runs with auto-sync and `selfHeal`, a sync retry
+The motivating user is Acme. Argo CD runs with auto-sync and `selfHeal`, a sync retry
 limit of 5 (about 31 minutes of backoff), database migrations as Sync hooks at wave 5,
-and image bumps made by PR to a shared `devops-gitops` repository. A watcher
+and image bumps made by PR to a shared `gitops` repository. A watcher
 (argo-watcher v0.10.7) waits 15 minutes and ignores `operationState`, so a sync that is
 still retrying, or has already given up, reads as success or as an unrelated timeout.
 QA's question is "what counts as a deployment?": failures show up late, there is no
@@ -183,7 +183,7 @@ observed-only board (Implementation horizon, step 2) exists partly to gather tha
 evidence before DeploymentGates bake a scheme into Steps.
 
 **This decision is provisional.** The owner's words: *"not grasping the gravity… once
-it's used practically I will know."* Revisit after the first real use against Treebo's
+it's used practically I will know."* Revisit after the first real use against Acme's
 Argo. The fold does not depend on the scheme. Only the reporter and the requester do.
 
 ### 5. Six statuses, and who may set each

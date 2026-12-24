@@ -330,7 +330,7 @@ export function attemptPlaces(events: RunEvent[]): Record<string, Record<string,
  * to another one. Falls back to the raw id when the event log does not know
  * the attempt (an old run, or a log still loading). `viewedTake` null = no
  * version context, so the version is always named. `name` replaces the step
- * id in the label ("plan · treebo-production · aws-cluster · try 2"). */
+ * id in the label ("plan · acme-production · aws-cluster · try 2"). */
 export function tryLabel(
   places: Record<string, Record<string, AttemptPlace>>,
   step: string,

@@ -35,10 +35,10 @@ import {
 
 describe("parseMatrixId", () => {
   it("splits a cell id into its step, keys and values", () => {
-    expect(parseMatrixId("plan[cluster=treebo-production,phase=aws-cluster]")).toEqual({
+    expect(parseMatrixId("plan[cluster=acme-production,phase=aws-cluster]")).toEqual({
       base: "plan",
       keys: ["cluster", "phase"],
-      values: ["treebo-production", "aws-cluster"],
+      values: ["acme-production", "aws-cluster"],
     });
   });
 
@@ -357,10 +357,10 @@ describe("nodeMeta", () => {
   });
 });
 
-// Regression: "superhero-tools-common · aws-clus…" was cut at a fixed 320px.
+// Regression: "acme-shared-tools-eu-1 · aws-clus…" was cut at a fixed 320px.
 describe("columnNodeWidth", () => {
   it("fits the column's longest label, between the minimum and the maximum", () => {
-    const w = columnNodeWidth(["superhero-tools-common · aws-post-cluster", "git"]);
+    const w = columnNodeWidth(["acme-shared-tools-eu-1 · aws-post-cluster", "git"]);
     expect(w).toBe(Math.round(41 * 7.5 + 68));
     expect(columnNodeWidth(["git"])).toBe(196);
     expect(columnNodeWidth(["x".repeat(200)])).toBe(460);

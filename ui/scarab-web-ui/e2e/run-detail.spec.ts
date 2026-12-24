@@ -266,12 +266,12 @@ test("a failed matrix run names where it failed and opens on the first failure",
   // The graph heads the matrix with its step and keys; each cell shows only
   // its values, and the cell that failed twice says so.
   await expect(page.getByText("plan · matrix · cluster · phase", { exact: false }).first()).toBeVisible();
-  const twice = page.getByRole("button", { name: /^treebo-production · aws-cluster/ });
+  const twice = page.getByRole("button", { name: /^acme-production · aws-cluster/ });
   await expect(twice).toContainText("failed 2 of 2 tries");
 
   // The page opens on the first root failure, on its Error tab: the failure
   // class, the executor's detail in full and the wait for a node.
-  await expect(page.locator(".sp-name")).toHaveText("plan · treebo-production · aws-cluster");
+  await expect(page.locator(".sp-name")).toHaveText("plan · acme-production · aws-cluster");
   const err = page.locator(".errpane");
   await expect(page.locator(".pane-tabbar .tab.active")).toHaveText("Error");
   await expect(err.locator(".sp-status")).toHaveText("✕ Failed after 2m06s: step error");
@@ -286,16 +286,16 @@ test("a failed matrix run names where it failed and opens on the first failure",
   await expect(page.getByRole("button", { name: /^Rerun from here/ })).toBeVisible();
 
   // A graph node selects that step.
-  await page.getByRole("button", { name: /^treebo-production · aws-post-cluster/ }).click();
-  await expect(page.locator(".sp-name")).toHaveText("plan · treebo-production · aws-post-cluster");
+  await page.getByRole("button", { name: /^acme-production · aws-post-cluster/ }).click();
+  await expect(page.locator(".sp-name")).toHaveText("plan · acme-production · aws-post-cluster");
   await expect(page).toHaveURL(/[?&]step=4(&|$)/);
 
   // The List view: dependency order, a Failed filter in the pipeline bar.
   await page.getByRole("group", { name: "Pipeline view" }).getByRole("button", { name: /List/ }).click();
   await page.getByRole("group", { name: "Which steps" }).getByRole("button", { name: /^Failed 2/ }).click();
   await expect(page.locator(".slist-row")).toHaveCount(2);
-  await page.locator(".slist-row", { hasText: "treebo-production · aws-cluster" }).click();
-  await expect(page.locator(".sp-name")).toHaveText("plan · treebo-production · aws-cluster");
+  await page.locator(".slist-row", { hasText: "acme-production · aws-cluster" }).click();
+  await expect(page.locator(".sp-name")).toHaveText("plan · acme-production · aws-cluster");
 });
 
 // Each plan cell of the MATRIX run asks for a cloud identity no scope
@@ -305,18 +305,18 @@ test("a run whose steps got less than the pipeline declares says what and where"
   await page.goto(`/acme/scarab/runs/${MATRIX_RUN_ID}`);
   const notice = page.getByRole("status").filter({ hasText: "got less than the pipeline declares" });
   await expect(notice).toContainText(
-    "a cloud identity: no identity of that name is defined at a scope the step reads (plan · superhero-tools-common · aws-cluster, plan · superhero-tools-common · aws-post-cluster, plan · treebo-production · aws-cluster and 3 more)",
+    "a cloud identity: no identity of that name is defined at a scope the step reads (plan · acme-shared-tools-eu-1 · aws-cluster, plan · acme-shared-tools-eu-1 · aws-post-cluster, plan · acme-production · aws-cluster and 3 more)",
   );
   const reason = page.getByRole("paragraph").filter({ hasText: "is not defined for this repository or its org" });
   await expect(reason.locator("code")).toHaveText("tofu-state");
 });
 
-// The MATRIX run's treebo-staging × aws-cluster cell printed a large plan
+// The MATRIX run's acme-staging × aws-cluster cell printed a large plan
 // (5.5 MiB, 130,004 lines). The pane asks for the last 2 MiB and says so; it
 // gets them from the start of the stored chunk that holds the cut.
 test("a large log shows its last 2 MiB, Load full log reads it all, Download names the try", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${MATRIX_RUN_ID}?step=5`);
-  await expect(page.locator(".sp-name")).toHaveText("plan · treebo-staging · aws-cluster");
+  await expect(page.locator(".sp-name")).toHaveText("plan · acme-staging · aws-cluster");
 
   const notice = page.getByRole("status").filter({ hasText: "Showing the last" });
   await expect(notice).toHaveText(/Showing the last 2\.\d MiB of 5\.5 MiB( so far)?\./);

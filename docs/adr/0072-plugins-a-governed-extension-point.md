@@ -30,7 +30,7 @@ ticket in ServiceNow, or a Slack message. None of that belongs in core, and none
 fits a Step:
 
 - A Step lives inside a Run and dies with its Attempt. Watching a CD tool is
-  **long-lived** and happens **outside any Run**: most changes Treebo's Argo applies
+  **long-lived** and happens **outside any Run**: most changes Acme's Argo applies
   (`selfHeal` reverts, hand-applied hotfixes) have no Run.
 - A Step holds its credentials for its whole execution. A watcher that holds a prod Argo
   token for months is the credential nobody audits.
