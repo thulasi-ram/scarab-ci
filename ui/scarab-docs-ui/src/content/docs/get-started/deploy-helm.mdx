@@ -673,6 +673,10 @@ retention profile says). `retention.depotExpiry` says what the server does after
 The chart refuses any other word, and so does the server at its start. With `report` and `off` the
 database and the bucket keep growing.
 
+One look deletes at most `retention.depotExpiryBatch` outputs: 100 by default, 1 to 1000. Of the old packs
+without a record it takes as many again. Set it low for a
+first deletion, and look at what went before you raise it.
+
 `on` deletes rows in Postgres. The Depot deletes a pack from the bucket once two of its scans have
 found no row for it. After that the output is gone: a Rerun that needs it runs the step that made it
 again, but [not a deploy](/scarab-ci/usage/runs/#rerunning-an-old-run).
@@ -817,9 +821,10 @@ install comes about one retention after the upgrade: 14 days by default. To look
    `scarab_depot_expired_fences_total` counts what is deleted.
 
 How long the backlog takes: each server replica looks every 5 minutes, and only one works at a time.
-Each time it deletes at most 100 outputs with a record, and at most 100 of the old packs without one.
-The records from before 0.28.1 hold each other in a row, newest first, so of those often only one goes
-each time. That is about 288 a day for one server, and 17 days for 5,000.
+Each time it deletes at most `retention.depotExpiryBatch` outputs with a record, 100 by default, and as many of
+the old packs without one. The records from before 0.28.1 hold each other in a row, newest first, so of those often only
+one goes each time. That is about 288 a day for one server, and 17 days for 5,000.
+[Exact rows](#letting-outputs-from-before-0281-expire) end that.
 
 The database's files do not get smaller. Postgres keeps the space of deleted rows and uses it for new
 ones. One table can be made small at once: see the next section.
@@ -899,6 +904,7 @@ nothing:
 | this session does not hold the lock | There is a connection pooler in transaction mode. Give the command a URL of Postgres itself |
 | the table was in use at every try | A backup or a long vacuum uses it. Try again after it |
 | more than 20000 records | The command does not handle an install of that size yet; the table stays as it is |
+| rows that repeat no other, more than 700000 | The table would be locked for too long. It is as small as this command makes it: go on with [exact rows](#letting-outputs-from-before-0281-expire) |
 
 To try again with the same values, set `depotBorrows.mode=off` in one upgrade and back in the next: a Job
 runs once. Do not use `--wait-for-jobs`, for the reasons given for `depot verify`. Do not restore a backup
@@ -906,6 +912,205 @@ taken while `on` ran into a server older than this version: it can hold the tabl
 then deletes files that are needed. This version finds that out and expires nothing.
 
 An older `depot verify` reports files as `AT RISK` after this that are safe. Use the one of this version.
+
+#### Letting outputs from before 0.28.1 expire
+
+After `on`, the rows of an old output still lead to nearly every one before it. So a step that ran yesterday
+can hold the outputs of last month, although it needs one file of one of them.
+
+`depotBorrows.mode: exact` reads what each step published, looks up which other output holds the files that it
+did not store itself, and writes rows to those and to no other. An example: `deploy` published 200 files. It
+stored 3 itself, 150 are in the output of `build` of the same Run, and 47 in that of a `clone` two weeks ago.
+Afterwards it has two rows, and whatever is between that `clone` and `build` can go when it is past its
+retention. That `clone` stays, all of it, until no living output needs a file of it.
+
+It writes no row for a file whose content it has not read and compared. If a file has no good copy that the
+step can reach, that step keeps the rows it had, and so does every output it leans on.
+
+1. Run `on` first, as above. `exact` refuses when there are more than 1,000 rows for each record on average,
+   because `on` is then still due.
+2. Set `retention.depotExpiry: report`, and in the same or a later upgrade:
+
+   ```sh
+   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
+     --set depotVerify.enabled=false --set depotBorrows.mode=exact-report
+   kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-borrows --tail=-1 -f
+   ```
+
+   It changes nothing. It reads the whole bucket once, at `depotBorrows.maxMbps` (50 MB a second), and takes about
+   as long as `depot verify`. The last lines say what you would get. The MB are those of the bucket; most of the
+   database's space is in the rows of `depot_pack_members`, and their number stands beside:
+
+   ```
+   4800 records with 5000 rows, 1180000 after. To write: 1179000 new rows, and 4000 go. It needs up to 1692.9 MB of free disk.
+   Past their retention: 900 outputs with 1800 packs, 2400.0 MB in the bucket and 1260000 rows of depot_pack_members.
+   Can go with the rows as they are: 2 outputs with 4 packs, 5.1 MB in the bucket and 2800 rows of depot_pack_members.
+   Can go with exact rows: 610 outputs with 1220 packs, 1700.0 MB in the bucket and 854000 rows of depot_pack_members. 420 of them at once, the others after those.
+   The database's files do not get smaller by it: it uses the space of those rows for new ones.
+   These stay:
+     290 outputs with 580 packs, 700.0 MB in the bucket and 406000 rows of depot_pack_members: an output within its retention needs a file of them.
+   Who holds the most of them directly. One output can count for several:
+     Run 01J…, Step build, Attempt a1: 120 outputs with 240 packs, 310.0 MB in the bucket and 168000 rows of depot_pack_members.
+   Nothing was changed.
+   ```
+
+   If little can go, `exact` is not worth it: the rows it writes take space too, about 460 bytes each.
+3. Look at the free disk as for `on`, and set `exact`:
+
+   ```sh
+   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
+     --set depotBorrows.mode=exact --set depotBorrows.freeDiskMb=3000 \
+     --set-string depotBorrows.forVersion=<installed version>
+   ```
+
+   It reads everything again and then writes all rows in one transaction, which takes less than a minute for a
+   million rows on a fast disk. It does not lock the table: steps go on. While the command runs, the Depot
+   expires nothing. A run that is stopped has written nothing, and starts from the beginning.
+4. Look at the exit code. The chart refuses `retention.depotExpiry: on` while this Job or `depotVerify` is on.
+
+   | Exit code | What it means | What to do |
+   |---|---|---|
+   | 0 | every record has the rows it needs | go on with step 5 |
+   | 1 | written, but some records keep the rows they had, each named with the reason | **do not set `on`**: expiry could delete the last good copy of a file they need. Rerun the steps it names. Their old outputs go when they are past their retention; then run `exact` again |
+   | 2 | nothing was written; the last line says why | see below |
+
+5. Set `depotBorrows.mode=off` and run [`depot verify`](#before-you-set-on). It must end with 0.
+6. [Save the rows](#a-way-back-for-the-first-deletion), then set `retention.depotExpiry=on` with
+   `retention.depotExpiryBatch=1`: 12 outputs an hour. After a day without a surprise set 10, then 100.
+
+The reasons for exit code 2 are those of `on`, and these:
+
+| What it says | What to do |
+|---|---|
+| Run --mode on first | Do step 1 |
+| more than 3000000 rows | The command does not handle an install of that size; the rows stay as they are |
+| the database or the bucket did not answer | It tried the record 5 times, half a minute apart. Fix it, and start again |
+| a pack, a record or a row changed during the read | Something else changed the Depot's tables. Find out what, then start again |
+
+A saved Cache can lose files by this that an old output held for it by accident. Restoring it is then a miss,
+the step runs without it, and a step that saves it again repairs it. Expect slower steps in the first days.
+
+If you run `on` again later, it can remove rows that `exact` wrote and mark that they went. Nothing is lost by
+that, but old outputs hold each other again: run `exact` once more after it.
+
+#### A way back for the first deletion
+
+A deletion takes the rows of an output at once, and its packs from the bucket one to two hours later or more.
+To be able to undo it for a week you need both the rows and the packs.
+
+**This works only with a bucket that keeps old versions, and only if it did so before the first deletion.** A
+store in a local directory has no way back. A backup of the whole database is no substitute: restoring it takes
+the Runs since then away.
+
+**Before you set `on`:**
+
+1. Turn versioning on in the bucket, and keep old versions for longer than you want to look back:
+
+   ```sh
+   aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+   aws s3api put-bucket-lifecycle-configuration --bucket "$BUCKET" --lifecycle-configuration \
+     '{"Rules":[{"ID":"way-back","Status":"Enabled","Filter":{"Prefix":"packs/"},"NoncurrentVersionExpiration":{"NoncurrentDays":9}}]}'
+   aws s3api get-bucket-versioning --bucket "$BUCKET"   # must say Enabled
+   ```
+
+   The second command replaces the lifecycle rules the bucket has: add yours to it.
+2. Save the rows, with `psql` on another machine than the database's. `cut` is a time in Unix seconds, and
+   everything older is saved. Take your retention less the days you want to look back: with 14 days and a week,
+   what is older than 7 days. If a retention profile is shorter, take that one.
+
+   ```sh
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v cut="$(( $(date +%s) - 7 * 86400 ))" <<'SQL'
+   BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+   COPY (SELECT * FROM depot_packs WHERE created_at < :cut) TO STDOUT CSV \g packs.csv
+   COPY (SELECT m.* FROM depot_pack_members m JOIN depot_packs p USING (pack_key) WHERE p.created_at < :cut) TO STDOUT CSV \g members.csv
+   COPY (SELECT * FROM depot_drain_records WHERE posted_at < :cut) TO STDOUT CSV \g records.csv
+   COPY (SELECT b.* FROM depot_fence_borrows b JOIN depot_drain_records r ON r.fence_key = b.borrower_fence WHERE r.posted_at < :cut) TO STDOUT CSV \g borrows.csv
+   COPY (SELECT run_id, step_id, output_snapshot FROM step_runs WHERE output_snapshot IS NOT NULL) TO STDOUT CSV \g steps.csv
+   COPY (SELECT run_id, step_id, attempt_id, output_snapshot FROM attempts WHERE output_snapshot IS NOT NULL) TO STDOUT CSV \g attempts.csv
+   COMMIT;
+   SQL
+   ```
+
+   `members.csv` is the large one: up to 250 bytes for each file that an output stored, so 3.4 million files take
+   up to 850 MB. The files fit only the version of Scarab that wrote them. After an upgrade that changes one of these
+   tables, loading them fails and changes nothing; save them again after each upgrade.
+
+**To bring one Run back**, do these in this order. The rows come first: the Depot deletes a pack that it finds
+without a row, so a pack that is there first can go again. A read between the two steps fails and is retried.
+
+1. Set `retention.depotExpiry: report`, and wait until every server has restarted.
+2. In the directory with the files, with the Run's id. This loads all of the small files into temporary tables of
+   the database, and of `members.csv` only the lines of the packs that come back. They take about the size of those
+   files, until it ends:
+
+   ```sh
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v run="$RUN" <<'SQL'
+   CREATE TEMP TABLE s_packs (LIKE depot_packs);
+   CREATE TEMP TABLE s_members (LIKE depot_pack_members);
+   CREATE TEMP TABLE s_records (LIKE depot_drain_records);
+   CREATE TEMP TABLE s_borrows (LIKE depot_fence_borrows);
+   CREATE TEMP TABLE s_steps AS SELECT run_id, step_id, output_snapshot FROM step_runs LIMIT 0;
+   CREATE TEMP TABLE s_attempts AS SELECT run_id, step_id, attempt_id, output_snapshot FROM attempts LIMIT 0;
+   \copy s_packs FROM packs.csv CSV
+   \copy s_records FROM records.csv CSV
+   \copy s_borrows FROM borrows.csv CSV
+   \copy s_steps FROM steps.csv CSV
+   \copy s_attempts FROM attempts.csv CSV
+
+   -- The outputs of the Run, and all that they need.
+   CREATE TEMP TABLE back AS
+     WITH RECURSIVE back (fence_key) AS (
+       SELECT fence_key FROM s_records WHERE run = :'run'
+       UNION
+       SELECT b.owner_fence FROM back JOIN s_borrows b ON b.borrower_fence = back.fence_key)
+     SELECT fence_key FROM back;
+   \copy (SELECT pack_key FROM s_packs JOIN back USING (fence_key)) TO keys.txt
+   \! awk -F, 'NR == FNR { keys[$1]; next } $3 in keys' keys.txt members.csv > run-members.csv
+   \copy s_members FROM run-members.csv CSV
+
+   BEGIN;
+   CREATE TEMP TABLE new_packs AS
+     SELECT p.* FROM s_packs p JOIN back USING (fence_key)
+     WHERE NOT EXISTS (SELECT 1 FROM depot_packs d WHERE d.pack_key = p.pack_key);
+   INSERT INTO depot_packs SELECT * FROM new_packs;
+   INSERT INTO depot_pack_members SELECT m.* FROM s_members m JOIN new_packs USING (pack_key);
+   INSERT INTO depot_drain_records SELECT r.* FROM s_records r JOIN back USING (fence_key) ON CONFLICT DO NOTHING;
+   INSERT INTO depot_fence_borrows
+     SELECT b.* FROM s_borrows b JOIN back ON back.fence_key = b.borrower_fence ON CONFLICT DO NOTHING;
+   UPDATE attempts a SET output_snapshot = s.output_snapshot
+     FROM s_attempts s JOIN s_records r ON (r.run, r.step, r.attempt) = (s.run_id, s.step_id, s.attempt_id)
+       JOIN back USING (fence_key)
+     WHERE (a.run_id, a.step_id, a.attempt_id) = (s.run_id, s.step_id, s.attempt_id) AND a.output_snapshot IS NULL;
+   UPDATE step_runs t SET output_snapshot = s.output_snapshot
+     FROM s_steps s
+     WHERE (t.run_id, t.step_id) = (s.run_id, s.step_id) AND t.output_snapshot IS NULL
+       AND EXISTS (SELECT 1 FROM s_records r JOIN back USING (fence_key) WHERE r.run = s.run_id AND r.step = s.step_id);
+   -- Pinned, so that expiry does not take it again.
+   UPDATE runs SET snapshots_pinned_at = (EXTRACT(EPOCH FROM now()) * 1000)::bigint, snapshots_pinned_by = 'way back'
+     WHERE id = :'run' AND snapshots_pinned_at IS NULL;
+   COMMIT;
+   SQL
+   ```
+
+3. Bring the packs back: remove the mark that says each one is deleted. A pack that is still there has none.
+
+   ```sh
+   while read -r key; do
+     aws s3api list-object-versions --bucket "$BUCKET" --prefix "$key" \
+       --query 'DeleteMarkers[?IsLatest].[Key,VersionId]' --output text </dev/null |
+     while read -r marked version; do
+       [ -n "$version" ] && aws s3api delete-object --bucket "$BUCKET" --key "$marked" --version-id "$version" </dev/null
+     done
+     aws s3api head-object --bucket "$BUCKET" --key "$key" </dev/null >/dev/null || echo "MISSING $key"
+   done < keys.txt
+   ```
+
+   With another store than Amazon's add `--endpoint-url`. If a line says `MISSING`, that pack is gone for good.
+4. Run [`depot verify`](#before-you-set-on). When it ends with 0, the Run can be opened and rerun. Set `on` again
+   when you are ready. The Run stays until you unpin it.
+
+After the week, delete the files. They name every file your steps produced, so keep them as you keep the
+database's backups.
 
 ### Where step Pods run
 
