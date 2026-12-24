@@ -109,6 +109,9 @@ pub(super) struct PackSession {
     pub(super) open: Option<PackWriter>,
     pub(super) sealed: Vec<FinishedPack>,
     packed: HashSet<String>,
+    /// The packs of the Run's finished drains, read at the first tree
+    /// ([`run_packs`]).
+    run_packs: Option<Arc<[String]>>,
     /// Unix milliseconds of the last append — what the abandoned-session
     /// sweep compares against [`FENCE_RESIDUE_TTL_SECS`] (a session that old
     /// belongs to a fence no live token can extend) and what the linger
@@ -152,9 +155,29 @@ impl PackSession {
             open: None,
             sealed: Vec::new(),
             packed: HashSet::new(),
+            run_packs: None,
             last_touched_ms: now_ms(),
             aborted: false,
         }
+    }
+
+    /// The packs of `run`, the fence's: see [`run_packs`].
+    async fn packs_of(&mut self, run: &str) -> Result<Arc<[String]>, sqlx::Error> {
+        self.last_touched_ms = now_ms();
+        if let Some(packs) = &self.run_packs {
+            return Ok(packs.clone());
+        }
+        let packs: Vec<String> = sqlx::query_scalar(
+            "SELECT p.pack_key FROM depot_drain_records d \
+             JOIN depot_packs p ON p.fence_key = d.fence_key \
+             WHERE d.run = $1 AND p.committed AND p.kind = 'body'",
+        )
+        .bind(run)
+        .fetch_all(&self.db)
+        .await?;
+        let packs: Arc<[String]> = packs.into();
+        self.run_packs = Some(packs.clone());
+        Ok(packs)
     }
 
     /// `packs/<fence_key>/<session>-<seq>.pack` — drain-aligned keys
@@ -414,6 +437,25 @@ pub(super) fn pack_session(
         .clone()
 }
 
+/// The body packs that finished drains of the fence's Run have committed, for
+/// [`is_in_packs`](super::have::is_in_packs). Read once a session: a Run of
+/// many Steps has many, and a drain PUTs thousands of trees.
+///
+/// An old answer does no harm. The trees of a pack that went since are no
+/// longer found in it, and those of a Step that finished since are stored
+/// once more.
+pub(super) async fn run_packs(
+    state: &WorkspaceState,
+    fence: &Fence,
+) -> Result<Arc<[String]>, WsError> {
+    let session = pack_session(state, &fence_key(fence));
+    let mut session = session.lock().await;
+    session
+        .packs_of(&fence.run)
+        .await
+        .map_err(|e| pack_rows_error("list the packs of the Run", e))
+}
+
 /// Stream one verified durable member into the posting fence's pack (ADR-0067
 /// part 5: the Depot streams; the pod never holds a storage credential). A
 /// failure fails the PUT — the client's re-PUT is idempotent, and a durable
@@ -498,9 +540,9 @@ pub(super) async fn seal_fence_bodies(
 
 /// Write one POST's commit pack: one atomic PUT, after every body pack is
 /// complete and before the index transaction that names it (ADR-0067 parts 4
-/// and 8). Returns its `(key, bytes)` for that transaction, or `None` when
-/// NOTHING durable exists for the fence anywhere (a cache-only-everything
-/// drain, or a client that never labelled).
+/// and 8). Returns its `(key, bytes)` for that transaction. A drain that
+/// stored nothing, because its Run had all of it (git-bug 0bd6b39), has a
+/// receipt that lists no pack: every success record has one.
 ///
 /// **The key is new for each POST** (git-bug 79c7855). Two POSTs of one fence
 /// can run at once, and only the record transaction decides which one counts,
@@ -528,7 +570,7 @@ pub(super) async fn write_commit_pack(
     root: &str,
     published_root: &str,
     sealed: &[FinishedPack],
-) -> Result<Option<(String, u64)>, WsError> {
+) -> Result<(String, u64), WsError> {
     let key = fence_key(fence);
     // The union, keyed by pack key: staged rows first, then this session's
     // seals — the backstop for a seal whose row staging failed.
@@ -541,9 +583,6 @@ pub(super) async fn write_commit_pack(
                 bytes: p.bytes,
                 members: p.members.clone(),
             });
-    }
-    if packs.is_empty() {
-        return Ok(None);
     }
 
     let doc = CommitPackDoc {
@@ -563,7 +602,7 @@ pub(super) async fn write_commit_pack(
     state.cold.put(&commit_key, bytes).await.map_err(|e| {
         WsError::Backend(format!("writing the commit pack {commit_key} failed: {e}"))
     })?;
-    Ok(Some((commit_key, commit_bytes)))
+    Ok((commit_key, commit_bytes))
 }
 
 /// Delete the commit pack of a POST whose transaction was rolled back, so no

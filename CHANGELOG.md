@@ -18,6 +18,20 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0166_revert.sql`. It
+  drops an index and changes no stored output.
+
+### Enhancement
+
+- **The Data Depot stores a directory once per Run.** Each Step stored every directory of its output again, also those
+  an earlier Step of the Run had stored, and such copies can be most of the Depot's largest table. A Step now stores
+  the directories that changed and keeps the packs of the earlier Steps that it uses, as it did for files. Outputs
+  stored before the upgrade stay as they are and leave when they expire. A pack that is damaged in the bucket now takes
+  down each Step of its Run that uses it; `depot verify` names them all. As with files, a Rerun of a Step does not store
+  a damaged directory again.
+
 ## [0.29.1] - 2026-12-24
 
 ### Enhancement

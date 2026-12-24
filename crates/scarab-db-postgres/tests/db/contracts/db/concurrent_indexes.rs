@@ -175,17 +175,19 @@ async fn migrate_builds_runs_replace_waiting_idx_again_when_it_is_invalid() {
     .await;
 }
 
-/// 0160's and 0161's indexes on drain records, by error (git-bug 06f4c08).
+/// 0160's and 0161's indexes on drain records, by error (git-bug 06f4c08), and
+/// 0166's by Run.
 #[tokio::test]
 async fn migrate_builds_the_drain_record_indexes_again_when_they_are_invalid() {
-    for (name, version) in [
-        ("depot_drain_records_error_idx", 160),
-        ("depot_drain_records_success_idx", 161),
+    for (name, column, version) in [
+        ("depot_drain_records_error_idx", "posted_at", 160),
+        ("depot_drain_records_success_idx", "posted_at", 161),
+        ("depot_drain_records_run_idx", "run", 166),
     ] {
         rebuilds_an_invalid_concurrent_index(
             name,
             "depot_drain_records",
-            "posted_at",
+            column,
             version,
             |db| {
                 Box::pin(async move {

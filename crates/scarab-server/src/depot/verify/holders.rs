@@ -13,7 +13,7 @@ use super::recent::Recent;
 use super::{Member, Stored};
 
 /// Holders kept of one member, the newest. A member can be in thousands of
-/// packs: every drain stores its directories, so the empty one is in most.
+/// packs: every Run stores its directories, so the empty one is in most.
 const HOLDERS_EACH: i64 = 64;
 
 /// Memory for the answers: 850,000 members that are in one pack each.

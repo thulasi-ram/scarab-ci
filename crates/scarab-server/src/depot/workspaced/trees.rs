@@ -19,10 +19,11 @@ use crate::depot::workspaced::auth::{
     authorize_tree, fence_claim, ledger_append, valid_address, Authenticated, TreeRead,
 };
 use crate::depot::workspaced::blob_authz::{blob_authz_key, cache_root_in_scope, hex32};
+use crate::depot::workspaced::have::is_in_packs;
 use crate::depot::workspaced::marks::seed_warm;
 use crate::depot::workspaced::pack::{
-    blob_size_via_pack_then_loose, durability_of, pack_append, tree_bytes_via_pack_then_loose,
-    tree_entries_anywhere, Durability,
+    blob_size_via_pack_then_loose, durability_of, pack_append, run_packs,
+    tree_bytes_via_pack_then_loose, tree_entries_anywhere, Durability,
 };
 use crate::depot::workspaced::{
     touch_warm_read, warm_blob_path, warm_tree_path, warm_volume_error,
@@ -170,8 +171,11 @@ pub(super) async fn put_tree(
         // The ledger records ALL fence tree PUTs (cache-only included — losing
         // a cache-only row only re-restricts reads); the PACK records only the
         // durable subset (ADR-0067 part 8: the footers are the rebuildable
-        // authority for what is durable, nothing else).
-        if durability == Durability::Durable {
+        // authority for what is durable, nothing else), and of that only what
+        // no finished drain of the Run has stored (git-bug 0bd6b39).
+        if durability == Durability::Durable
+            && !is_in_packs(&state.db, &run_packs(&state, fence).await?, &hash).await?
+        {
             pack_append(&state, fence, PackMemberKind::Tree, &hash, &body).await?;
         }
     }
