@@ -19,13 +19,13 @@ the same columns as [the org's list](#the-orgs-list) except the owner. Through t
 | `POST /v1/me/tokens` | mint one; the body names `org`, `name`, `role`, `expires_in_days` and, optionally, `project` and `operations` |
 | `DELETE /v1/me/tokens/{id}` | revoke one of yours. A token cannot call it (403): sign in, or ask an org admin |
 
-You may mint a token in any org or project where you hold a role, a viewer role included.
+You may mint a token in any org or project where you hold a role, Reader included.
 When you mint a token you choose:
 
 - **Scope**: one org, or one project in it. A project-scoped token cannot see another
   project's Runs.
-- **Role ceiling**: `viewer`, `member`, `admin` or `owner`, never higher than the role you hold
-  in that scope. On every request the token gets the lower of its ceiling and the role you hold
+- **Role ceiling**: Reader, Writer, Admin or Owner (see [Roles](#roles)), never higher than the role
+  you hold in that scope. On every request the token gets the lower of its ceiling and the role you hold
   at that moment, so when your access is removed, your tokens lose it too.
 - **Lifetime**: 1 to 365 days. There is no token that never expires.
 - **Operations** (optional): the operations the token may use, such as `run.read` and
@@ -39,6 +39,20 @@ not recovered.
 
 `POST /v1/orgs/{org}/tokens` still works for clients written before `/v1/me/tokens`. It mints
 the same personal token, with the org taken from the path.
+
+## Roles
+
+The web UI and these pages name a role by the name below. The API, the command line and
+`scarab config export` take and print the stored name.
+
+| Role | Stored name | May |
+|------|-------------|-----|
+| Reader | `viewer` | read Runs, logs and settings that are not limited to admins |
+| Writer | `member` | also start, rerun and cancel Runs |
+| Admin | `admin` | also change settings, secrets and roles up to Admin |
+| Owner | `owner` | also change the few settings kept for owners, and who is an Owner |
+
+A role on an org applies to every repository in it; a role on one repository applies there only.
 
 ## Operations
 
@@ -100,5 +114,5 @@ calls it had not written yet.
 ## Not available yet
 
 An org policy that decides who may issue tokens, and which scopes and lifetimes they may choose,
-is not built yet. Until it is, anyone with a role in an org or project, viewers included, may
+is not built yet. Until it is, anyone with a role in an org or project, Readers included, may
 issue a token there up to that role, for up to 365 days.

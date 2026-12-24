@@ -83,7 +83,8 @@ repositories; secrets that only a repository sets; and the server's own settings
 ## When something is missing
 
 The command reads each part as you, with the permissions you have. An org admin can read all of
-them. A Viewer can read the Environments, policies, groups and libraries, and not the rest.
+them. A [Reader](/scarab-ci/usage/api-tokens/#roles) can read the Environments, policies, groups and
+libraries, and not the rest.
 
 A part that could not be read has no key in the file. An empty one is there, as `[]`. The parts that
 are missing are listed under `not_read`, with one of these reasons:
@@ -162,5 +163,5 @@ A plugin connection's CA certificates are printed as their SHA-256.
 Characters that do not show, or that reorder the text around them, are printed as escapes in a
 double-quoted string (`"\u202E"`). A YAML reader gives the original text.
 
-A policy is printed whole, its messages included, as every Viewer of the org can read it. Do not
+A policy is printed whole, its messages included, as every Reader of the org can read it. Do not
 write a secret in one.

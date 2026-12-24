@@ -62,6 +62,7 @@ import {
   tokenState,
   type TokenRole,
 } from "../api-tokens";
+import { roleName } from "../identities";
 import { accountHref } from "../settings-nav";
 import { relTime, absTime } from "../fmt";
 import Chips from "./Chips";
@@ -237,7 +238,7 @@ function TokenRow(props: { token: ApiToken; showOwner?: boolean; onRevoke: () =>
       </Show>
       <td>
         <span class="mono">{scopeLabel(t())}</span>{" "}
-        <Pill tone="copper">up to {t().role}</Pill>
+        <Pill tone="copper">up to {roleName(t().role)}</Pill>
         <Show when={t().operations}>
           {(ops) => (
             <>
@@ -378,7 +379,7 @@ export function OrgApiTokens(props: { org: string }) {
               <Icon icon="clock" size={12} /> Last use and calls are written back at most once a
               minute per token, so both can lag by a minute. An org policy that decides who may
               issue tokens, with which scopes and lifetimes, is not available yet: today anyone
-              with a role in an org or project, viewers included, may issue a token there up to
+              with a role in an org or project, Readers included, may issue a token there up to
               that role, for up to {MAX_TOKEN_DAYS} days.
             </small>
           </p>
@@ -588,7 +589,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
                   <For each={ROLE_CHOICES}>
                     {(r) => (
                       <option value={r.role}>
-                        up to {r.role}: {r.what}
+                        up to {roleName(r.role)}: {r.what}
                       </option>
                     )}
                   </For>
@@ -671,7 +672,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
             <p class="dlg-text">
               Send it as <code class="mono">Authorization: Bearer …</code>, or give it to the CLI as{" "}
               <code class="mono">SCARAB_TOKEN</code>. It acts as <b>{m().record.owner.handle}</b>, up
-              to <b>{m().record.role}</b> on <b>{scopeLabel(m().record)}</b>, and expires{" "}
+              to <b>{roleName(m().record.role)}</b> on <b>{scopeLabel(m().record)}</b>, and expires{" "}
               {absTime(m().record.expires_at)}.
               <Show when={m().record.operations}>
                 {(list) => (

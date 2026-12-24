@@ -1672,7 +1672,7 @@ test("a token minted under Account settings shows in the org's list", async ({ p
   await expect(row).toBeVisible();
   await expect(row.getByText("a.kim", { exact: true })).toBeVisible();
   await expect(row).toContainText("active");
-  await expect(row).toContainText("up to viewer");
+  await expect(row).toContainText("up to Reader");
   await expect(page_.getByRole("button", { name: "New token" })).toHaveCount(0);
 
   // By last use the project token is second; by calls the status poller,

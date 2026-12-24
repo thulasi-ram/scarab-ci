@@ -549,7 +549,7 @@ opened the org. **Manage** on a row opens the person's page
 (revoking asks you to type the subject) and see their repository roles, each linking to that
 repository's Access.
 
-You can grant roles up to your own, and change or revoke only roles that are not above it. An
+You can grant [roles](/scarab-ci/usage/api-tokens/#roles) up to your own, and change or revoke only roles that are not above it. An
 admin can make someone else an admin or take that role away, but only an owner can make an owner
 or change one. An API token goes up to its role ceiling, whoever owns it. A person in
 `scarab.oauth.owners` counts as an owner of every org. An org with an owner keeps at least one: to
@@ -563,7 +563,7 @@ is managed on that repository's **Settings › Access** page (org admins only). 
 holds a role on the repository and whether it was granted in Scarab or came from the forge's
 collaborators, then, greyed, the people whose org role reaches it. **Re-sync collaborators**
 reads the repository's collaborators from the forge and gives each a role from their permission
-there: admin → admin, write → member, read → viewer. Someone the forge no longer lists loses the
+there: admin → Admin, write → Writer, read → Reader. Someone the forge no longer lists loses the
 role it gave them; roles granted or revoked in Scarab are never changed. The dialog lists who was
 added, changed and removed.
 
@@ -2317,8 +2317,8 @@ scarab-server admin grant --org acme --subject github:alice --role member --reas
 ```
 
 `--subject` is the person's handle, the name they signed in under (`github:alice`); their
-Scarab id (`p_` and 32 hex characters) works too. `--role` is `viewer`, `member`, `admin` or
-`owner`. The person must have signed in once; until then the command exits 3 and says so. The command sets the role exactly: it lowers a higher
+Scarab id (`p_` and 32 hex characters) works too. `--role` is `viewer`
+(Reader), `member` (Writer), `admin` or `owner`; see [Roles](/scarab-ci/usage/api-tokens/#roles). The person must have signed in once; until then the command exits 3 and says so. The command sets the role exactly: it lowers a higher
 role, restores a revoked one, and turns a role a forge import gave into one the forge sync
 does not change. It is not held to the rules of the Members page: it can make anyone an owner, and
 lower an org's only owner. When the person already holds that role, nothing is written. Each grant is

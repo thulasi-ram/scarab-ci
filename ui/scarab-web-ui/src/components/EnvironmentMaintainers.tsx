@@ -138,7 +138,7 @@ function AddDialog(props: { org: string; env: string; onClose: () => void; onAdd
         {props.env}, they can then deploy there alone, and a step they write can read its secrets.
       </p>
       <p class="f-help">
-        The person needs a role on {props.org} itself; Viewer is enough. Give one on the{" "}
+        The person needs a role on {props.org} itself; Reader is enough. Give one on the{" "}
         <A href={orgHref(props.org, "members")}>Members</A> page.
       </p>
       <Show

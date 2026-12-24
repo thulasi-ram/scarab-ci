@@ -57,7 +57,7 @@ import { moveCandidates } from "../repairs";
 import { RepairReview } from "./Repairs";
 import { me } from "../session";
 import { administers } from "../settings-nav";
-import { grantableRoles, repoAccessRows, resyncDiff, type ResyncChange, type RoleSource } from "../identities";
+import { grantableRoles, repoAccessRows, resyncDiff, roleName, type ResyncChange, type RoleSource } from "../identities";
 import {
   OLD_REPO_LIBRARY_POLICIES_ANCHOR,
   REPO_SETTINGS_SECTIONS,
@@ -526,9 +526,9 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                             <PersonCell display={r.display} handle={r.handle} pending={r.pending} />
                           </td>
                           <td>
-                            <Pill tone="copper">{r.role}</Pill>
+                            <Pill tone="copper">{roleName(r.role)}</Pill>
                             <Show when={r.orgRole}>
-                              {(o) => <span class="access-note">also org role {o()}; the higher applies</span>}
+                              {(o) => <span class="access-note">also org role {roleName(o())}; the higher applies</span>}
                             </Show>
                           </td>
                           <td>{source(r.source)}</td>
@@ -537,7 +537,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                               class="btn btn-danger btn-sm"
                               disabled={!mine().includes(r.role)}
                               title={
-                                mine().includes(r.role) ? undefined : `Only an ${r.role} can revoke this role`
+                                mine().includes(r.role) ? undefined : `Only an ${roleName(r.role)} can revoke this role`
                               }
                               onClick={() => setRevoking({ id: r.id, handle: r.handle })}
                             >
@@ -560,7 +560,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                               <PersonCell display={r.display} handle={r.handle} pending={r.pending} />
                             </td>
                             <td>
-                              via org role <Pill tone="copper">{r.orgRole}</Pill>
+                              via org role <Pill tone="copper">{roleName(r.orgRole)}</Pill>
                             </td>
                             <td>all of {props.org}</td>
                             <td />
@@ -590,7 +590,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
           onClose={() => setGranting(false)}
           onGranted={(subject, role) => {
             setGranting(false);
-            setNotice(`${subject} is ${role} on ${props.repo}.`);
+            setNotice(`${subject} is ${roleName(role)} on ${props.repo}.`);
             void refetch();
           }}
         />
@@ -684,7 +684,7 @@ function GrantAccessDialog(props: {
       </Field>
       <Field label="Role" help={`Held on ${props.repo}. A grant to someone with a role here replaces it.`}>
         <Select value={role()} onValue={setRole}>
-          <For each={props.roles}>{(r) => <option value={r}>{r}</option>}</For>
+          <For each={props.roles}>{(r) => <option value={r}>{roleName(r)}</option>}</For>
         </Select>
       </Field>
     </Modal>
@@ -775,11 +775,11 @@ function ResyncDialog(props: {
           Each collaborator gets a role on {props.repo} from their permission on {props.forge}:
         </p>
         <p class="dlg-ctx">
-          admin → admin
+          admin → Admin
           <br />
-          write → member
+          write → Writer
           <br />
-          read → viewer
+          read → Reader
         </p>
         <p class="dlg-text">
           The role is pinned to their {props.forge} account, so whoever signs in with that account
@@ -817,7 +817,7 @@ function ChangeList(props: { label: string; items: ResyncChange[] }) {
             {(c) => (
               <li>
                 {c.display} <span class="mono subtle">{c.handle}</span>{" "}
-                {c.was ? `${c.was} → ${c.role}` : c.role}
+                {c.was ? `${roleName(c.was)} → ${roleName(c.role)}` : roleName(c.role)}
               </li>
             )}
           </For>

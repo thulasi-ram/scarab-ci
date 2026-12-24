@@ -12,7 +12,7 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
 import { getMember, grantRole, revokeRole } from "../api/client";
-import { grantableRoles, memberRepoRoles, memberRows, repoAccessHref, type MemberRow } from "../identities";
+import { grantableRoles, memberRepoRoles, memberRows, repoAccessHref, roleName, type MemberRow } from "../identities";
 import { me } from "../session";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
@@ -145,7 +145,7 @@ function Member(props: {
     setNotice(null);
     try {
       await grantRole(props.org, { subject: r().id, role: role() });
-      setNotice(`${r().display} is ${role()} on all of ${props.org}.`);
+      setNotice(`${r().display} is ${roleName(role())} on all of ${props.org}.`);
       await props.onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "The server refused the grant.");
@@ -179,10 +179,10 @@ function Member(props: {
         foot={
           <Show
             when={!outranked()}
-            fallback={<span class="subtle">Only an {r().orgRole} can change or revoke this role.</span>}
+            fallback={<span class="subtle">Only an {roleName(r().orgRole ?? "")} can change or revoke this role.</span>}
           >
             <Select aria-label="Org role" value={role()} onValue={setRole}>
-              <For each={props.grantable}>{(x) => <option value={x}>{x}</option>}</For>
+              <For each={props.grantable}>{(x) => <option value={x}>{roleName(x)}</option>}</For>
             </Select>
             <BusyButton
               class="btn btn-primary btn-sm"
@@ -207,7 +207,7 @@ function Member(props: {
             <Show when={r().orgRole} fallback={<span class="subtle">no org role</span>}>
               {(x) => (
                 <>
-                  <Pill tone="copper">{x()}</Pill> all of {props.org}
+                  <Pill tone="copper">{roleName(x())}</Pill> all of {props.org}
                 </>
               )}
             </Show>
@@ -238,7 +238,7 @@ function Member(props: {
                     </A>
                   </dt>
                   <dd>
-                    <Pill tone="copper">{x.role}</Pill>
+                    <Pill tone="copper">{roleName(x.role)}</Pill>
                     <Show when={x.source}>
                       {(src) => (
                         <span class="subtle">

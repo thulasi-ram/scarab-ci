@@ -30,6 +30,7 @@ import {
   memberHref,
   orgMemberRows,
   repoCountLabel,
+  roleName,
   hasForgeAccounts,
   withoutForgeAccount,
   type MemberRow,
@@ -198,7 +199,7 @@ export default function Members(props: { org: string }) {
                               </td>
                               <td>
                                 <Show when={r.orgRole} fallback={<span class="subtle">no org role</span>}>
-                                  {(role) => <Pill tone="copper">{role()}</Pill>}
+                                  {(role) => <Pill tone="copper">{roleName(role())}</Pill>}
                                 </Show>
                                 <Show when={roleless(r) && r.seenAt}>
                                   {(at) => (
@@ -268,7 +269,7 @@ export default function Members(props: { org: string }) {
             onClose={() => setGranting(null)}
             onGranted={(subject, role) => {
               setGranting(null);
-              setNotice(`${subject} is ${role} on all of ${props.org}.`);
+              setNotice(`${subject} is ${roleName(role)} on all of ${props.org}.`);
               void refetch();
               void refetchVisitors();
             }}
@@ -358,7 +359,7 @@ export function GrantRoleDialog(props: {
       </Field>
       <Field label="Role" help={`Held on all of ${props.org}. A grant to someone with an org role replaces it.`}>
         <Select value={role()} onValue={setRole}>
-          <For each={props.roles}>{(r) => <option value={r}>{r}</option>}</For>
+          <For each={props.roles}>{(r) => <option value={r}>{roleName(r)}</option>}</For>
         </Select>
       </Field>
     </Modal>
