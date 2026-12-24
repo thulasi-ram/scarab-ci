@@ -34,13 +34,13 @@ async fn check(h: &DepotHarness, bucket: &S3Storage, options: Options) -> (Verif
     (verified, lines.join("\n"))
 }
 
-async fn check_all(h: &DepotHarness) -> (Verified, String) {
+pub(super) async fn check_all(h: &DepotHarness) -> (Verified, String) {
     check(h, &h.cold, Options::default()).await
 }
 
 /// `run` publishes the one-file tree of `blob` without sending the blob, so its
 /// record borrows it. Answers its fence key.
-async fn borrower(h: &DepotHarness, run: &str, blob: &[u8]) -> String {
+pub(super) async fn borrower(h: &DepotHarness, run: &str, blob: &[u8]) -> String {
     let drain = Drain::of(h, run, "build");
     let tree = Tree::of_blobs(&[hash_hex(blob)]);
     drain.tree(&tree, None).await;
@@ -65,7 +65,7 @@ async fn corrupt(h: &DepotHarness, pack: &str, blob: &str, at: usize) {
 }
 
 /// The one pack of `fence` that holds `blob`.
-async fn pack_of(h: &DepotHarness, fence: &str, blob: &str) -> String {
+pub(super) async fn pack_of(h: &DepotHarness, fence: &str, blob: &str) -> String {
     let mut packs = copies_of(h, blob).await;
     packs.retain(|pack| pack.contains(fence));
     assert_eq!(packs.len(), 1, "{packs:?}");

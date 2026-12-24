@@ -214,6 +214,13 @@ pub enum DepotCommand {
     /// The chart runs it as a Job (`depotBorrows.mode`). Exit 0: done. Exit 1:
     /// the result was wrong and not used. Exit 2: refused, or it could not
     /// finish.
+    ///
+    /// `--mode exact` then gives each record rows to what it needs and to
+    /// nothing else, so that old outputs can expire. For that it reads the
+    /// stored outputs back, as `depot verify` does, and takes the server's own
+    /// configuration. `--mode exact-report` changes nothing and says how much
+    /// could expire then. Exit 1 of `exact`: some records could not be changed;
+    /// do not set SCARAB_DEPOT_EXPIRY to `on`. Exit 2: nothing was written.
     Borrows {
         #[arg(long, value_enum, default_value_t = BorrowsMode::Off)]
         mode: BorrowsMode,
@@ -222,7 +229,7 @@ pub enum DepotCommand {
         #[arg(long)]
         servers_checked: bool,
         /// Free disk of the volume with `pg_wal`, in megabytes, or of the one
-        /// with the data if that is less. `on` needs it: Postgres does not
+        /// with the data if that is less. `on` and `exact` need it: Postgres does not
         /// tell.
         #[arg(long, value_name = "MB",
               value_parser = clap::value_parser!(u64).range(..=1_000_000_000))]
@@ -232,6 +239,11 @@ pub enum DepotCommand {
         #[arg(long, value_name = "MB", default_value_t = 512,
               value_parser = clap::value_parser!(u64).range(1..=1_000_000_000))]
         max_wal_mb: u64,
+        /// The most megabytes a second `exact-report` and `exact` read from the
+        /// bucket.
+        #[arg(long, value_name = "MB", default_value_t = 50,
+              value_parser = clap::value_parser!(u32).range(1..))]
+        max_mbps: u32,
     },
 }
 
@@ -245,6 +257,10 @@ pub enum BorrowsMode {
     Report,
     /// Remove the rows.
     On,
+    /// Read the stored outputs and say what `exact` would do. Changes nothing.
+    ExactReport,
+    /// Write the rows that each record needs.
+    Exact,
 }
 
 /// `scarab-server identity <command>`.

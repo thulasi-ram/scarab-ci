@@ -24,9 +24,10 @@
 //! [`PIECE_BYTES`], about 60 bytes for each of its members, and one listing of
 //! up to [`MAX_TREE_BYTES`] with its parsed form. Then there are
 //! [`TREE_ENTRIES_KEPT`] directory entries and [`BLOBS_SEEN`] blobs of about 35
-//! to 70 bytes, about 70 bytes for each directory of the one record in hand,
-//! and about 200 bytes for each pack read so far. The last two are the only
-//! ones that grow with the Depot: a gigabyte takes millions of either.
+//! to 70 bytes, some 50 MB of answers to where members are ([`holders`]), about
+//! 70 bytes for each directory of the one record in hand and 100 for each member
+//! it stored itself, and about 500 bytes for each pack seen so far. The last
+//! three are the only ones that grow with the Depot: a gigabyte takes millions.
 //!
 //! **Read-only.** The session refuses writes ([`read_only_pool`]), every
 //! statement is a transaction of its own, so none holds back vacuum, and the
@@ -38,6 +39,8 @@
 //! is not looked at, so the answer is about the records of that time.
 //!
 //! The order is that of the fence keys, so one key is all it takes to go on.
+
+mod holders;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -62,12 +65,13 @@ use crate::depot::edges::{
     incomplete, wait_for_migration, Migrated, MigrationWait, IS_COMPLETE_SQL, NOT_MIGRATED,
 };
 use crate::depot::workspaced::MAX_TREE_BYTES;
+use holders::{Holder, Holders};
 
 /// Records read from Postgres at once.
 const RECORDS_PAGE: i64 = 100;
 
-/// Members of a closure looked at together, and how many of them one statement
-/// asks for.
+/// Members of a closure looked at together, and how many of them a statement
+/// asks for that also sends what the record reaches.
 const MEMBERS_PAGE: usize = 1000;
 const LOOKUP_PAGE: usize = 200;
 
@@ -260,26 +264,43 @@ pub async fn run(cli: &Cli, after: Option<String>, limit: Option<u64>, max_mbps:
         max_mbps,
         migration: MigrationWait::default(),
     };
-    let opened = async {
-        let config = Config::resolve(cli).map_err(|e| e.to_string())?;
-        let registry = RetentionRegistry::from_config(&config)?;
-        let bucket = open_bucket(&config).map_err(|e| format!("the bucket: {e}"))?;
-        let db = read_only_pool(&config.database_url)
-            .await
-            .map_err(|e| format!("the database: {e}"))?;
-        Ok::<_, String>((db, bucket, registry))
-    };
-    let (db, bucket, registry) = match opened.await {
-        Ok(opened) => opened,
+    let stores = match Stores::open(cli).await {
+        Ok(stores) => stores,
         Err(why) => {
             println!("NOT FINISHED: {why}");
             return 2;
         }
     };
     let out = &mut |line: String| println!("{line}");
-    verify(&db, &bucket, &registry, &options, out)
+    let Stores {
+        db,
+        bucket,
+        registry,
+    } = &stores;
+    verify(db, bucket, registry, &options, out)
         .await
         .exit_code()
+}
+
+/// What the server's own configuration says a check reads.
+pub(crate) struct Stores {
+    /// Its sessions refuse to write.
+    pub db: PgPool,
+    pub bucket: S3Storage,
+    pub registry: RetentionRegistry,
+}
+
+impl Stores {
+    pub async fn open(cli: &Cli) -> Result<Self, String> {
+        let config = Config::resolve(cli).map_err(|e| e.to_string())?;
+        Ok(Self {
+            registry: RetentionRegistry::from_config(&config)?,
+            bucket: open_bucket(&config).map_err(|e| format!("the bucket: {e}"))?,
+            db: read_only_pool(&config.database_url)
+                .await
+                .map_err(|e| format!("the database: {e}"))?,
+        })
+    }
 }
 
 /// A small pool whose sessions refuse to write. No statement runs longer than a
@@ -318,7 +339,7 @@ pub(crate) async fn verify(
     };
     match check_records(db, bucket, registry, options, &mut verified, out).await {
         Ok(end) => verified.end = end,
-        Err(Halt(why)) => verified.end = End::Stopped(why),
+        Err(why) => verified.end = End::Stopped(why.to_string()),
     }
     for line in verified.closing() {
         out(line);
@@ -336,7 +357,7 @@ async fn check_records(
 ) -> Result<End, Halt> {
     let migrated = wait_for_migration(&mut *db.acquire().await?, &options.migration, out).await?;
     if migrated == Migrated::No {
-        return Err(Halt(NOT_MIGRATED.to_string()));
+        return Err(Halt::NoAnswer(NOT_MIGRATED.to_string()));
     }
     let (epoch,): (i64,) = sqlx::query_as("SELECT epoch FROM depot_borrow_tracking_epoch")
         .fetch_one(db)
@@ -346,17 +367,7 @@ async fn check_records(
         out(line);
     }
 
-    let mut check = Check {
-        db,
-        bucket,
-        epoch,
-        owners: Vec::new(),
-        pace: Pace::new(options.max_mbps),
-        packs: HashMap::new(),
-        bad_packs: Vec::new(),
-        bad_members: 0,
-        trees: Trees::default(),
-    };
+    let mut check = Check::of(db, bucket, epoch, options.max_mbps);
     let mut left = options.limit.unwrap_or(u64::MAX);
     let mut seen = 0u64;
     let mut unchecked_in_a_row = 0u64;
@@ -378,10 +389,7 @@ async fn check_records(
             let leaves = leaving.contains(&record.fence_key);
             let mut findings = Findings::default();
             let looked = check.record(&record, leaves, &mut findings).await;
-            for line in check.bad_packs.drain(..) {
-                verified.totals.bad_packs += 1;
-                out(line);
-            }
+            findings.report_packs(&mut verified.totals, out);
             match looked {
                 Ok(false) => verified.totals.expired += 1,
                 Ok(true) if leaves => verified.totals.leaving += 1,
@@ -389,14 +397,14 @@ async fn check_records(
                     verified.totals.checked += 1;
                     findings.report(&record, &mut verified.totals, out);
                 }
-                Err(Halt(why)) => {
+                Err(why) => {
                     verified.totals.unchecked += 1;
                     unchecked_in_a_row += 1;
                     // What was found before that is damage all the same.
                     findings.report(&record, &mut verified.totals, out);
                     out(format!("NOT CHECKED. {record}: {why}"));
                     if unchecked_in_a_row == UNCHECKED_IN_A_ROW {
-                        return Err(Halt(format!(
+                        return Err(Halt::NoAnswer(format!(
                             "{UNCHECKED_IN_A_ROW} records in a row could not be checked, the \
                              last one because of {why}"
                         )));
@@ -426,18 +434,103 @@ async fn check_records(
     }
 }
 
-/// Something did not answer, so the check cannot say more.
-struct Halt(String);
+/// Why the check cannot say more.
+enum Halt {
+    /// Something did not answer.
+    NoAnswer(String),
+    /// What the record names cannot be read, and never will be.
+    Record(String),
+}
+
+impl fmt::Display for Halt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::NoAnswer(why) | Self::Record(why)) = self;
+        f.write_str(why)
+    }
+}
 
 impl From<sqlx::Error> for Halt {
     fn from(e: sqlx::Error) -> Self {
-        Self(format!("the database: {e}"))
+        Self::NoAnswer(format!("the database: {e}"))
     }
 }
 
 impl From<StorageError> for Halt {
     fn from(e: StorageError) -> Self {
-        Self(format!("the bucket: {e}"))
+        Self::NoAnswer(format!("the bucket: {e}"))
+    }
+}
+
+/// The walk of a check for `depot borrows --mode exact`
+/// ([`crate::depot::borrows`]), which notes where each record has good copies.
+pub(crate) struct Walk<'a>(Check<'a>);
+
+/// What a [`Walk`] says of a record.
+pub(crate) enum Walked {
+    /// Each member has a good copy that stays: in the record's own packs or in
+    /// one of these.
+    Whole(BTreeSet<Stored>),
+    /// Some member has none, or could not be read.
+    Harmed,
+    /// Expiry deleted it meanwhile.
+    Expired,
+}
+
+impl<'a> Walk<'a> {
+    pub fn new(db: &'a PgPool, bucket: &'a S3Storage, epoch: i64, max_mbps: u32) -> Self {
+        Self(Check::of(db, bucket, epoch, max_mbps))
+    }
+
+    /// Every success record from after borrow tracking began, in the order of
+    /// their keys.
+    pub async fn records(&self) -> Result<Vec<Record>, sqlx::Error> {
+        let mut records: Vec<Record> = Vec::new();
+        let mut after = String::new();
+        loop {
+            let page = records_after(self.0.db, &after, self.0.epoch).await?;
+            let Some(last) = page.last() else {
+                return Ok(records);
+            };
+            after = last.fence_key.clone();
+            records.extend(page.into_iter().filter(|record| !record.before_edges));
+        }
+    }
+
+    /// Walk what `record` published, past its retention or not, and tell `out`
+    /// what is wrong. An error when the database or the bucket did not answer; the
+    /// same record can then be walked again.
+    pub async fn record(
+        &mut self,
+        record: &Record,
+        out: &mut (dyn FnMut(String) + Send),
+    ) -> Result<Walked, String> {
+        let mut findings = Findings::default();
+        let looked = self.0.closure(record, &mut findings).await;
+        let mut totals = Totals::default();
+        findings.report_packs(&mut totals, out);
+        if let Err(Halt::NoAnswer(why)) = looked {
+            return Err(format!("{why} ({record})"));
+        }
+        findings.report(record, &mut totals, out);
+        match looked {
+            Err(why) => {
+                out(format!("NOT CHECKED. {record}: {why}"));
+                Ok(Walked::Harmed)
+            }
+            Ok(None) => Ok(Walked::Expired),
+            Ok(Some(_)) if findings.harmed > 0 => Ok(Walked::Harmed),
+            Ok(Some(others)) => Ok(Walked::Whole(others)),
+        }
+    }
+
+    /// Bytes read from the bucket so far.
+    pub fn read(&self) -> u64 {
+        self.0.pace.read.load(Ordering::Relaxed)
+    }
+
+    /// How long the database took so far to say where members are.
+    pub fn asked(&self) -> Duration {
+        self.0.asked
     }
 }
 
@@ -530,15 +623,18 @@ fn bytes_text(bytes: u64) -> String {
 
 /// A success record.
 #[derive(sqlx::FromRow)]
-struct Record {
-    fence_key: String,
+pub(crate) struct Record {
+    pub fence_key: String,
     run: String,
     step: String,
     attempt: String,
     /// The root of what it published.
     root: String,
+    pub posted_at: i64,
     /// It was posted before borrow edges were written.
     before_edges: bool,
+    /// Its Run no longer exists, so expiry never deletes it.
+    pub without_run: bool,
 }
 
 impl fmt::Display for Record {
@@ -555,7 +651,9 @@ async fn records_after(db: &PgPool, after: &str, epoch: i64) -> Result<Vec<Recor
     sqlx::query_as(
         "SELECT fence_key, run, step, attempt, \
                 COALESCE(record->>'pruned_root', record->>'root', '') AS root, \
-                posted_at < $2 AS before_edges \
+                posted_at, posted_at < $2 AS before_edges, \
+                NOT EXISTS (SELECT 1 FROM runs WHERE id = depot_drain_records.run) \
+                    AS without_run \
          FROM depot_drain_records \
          WHERE record->>'error' IS NULL AND fence_key > $1 \
          ORDER BY fence_key LIMIT $3",
@@ -613,10 +711,19 @@ impl fmt::Display for Member {
     }
 }
 
-/// Where the good copy of a member is.
+/// A pack that holds a member.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Stored {
+    pub pack: String,
+    pub fence: String,
+}
+
+/// Where the good copy of a member is. In the first two it stays while the
+/// record lives.
 enum Place {
-    /// Where it stays while the record lives.
-    Kept,
+    /// In the record's own packs.
+    Own,
+    Borrowed(Stored),
     /// In this object, and nothing keeps it for the record.
     Elsewhere(String),
     Nowhere,
@@ -652,19 +759,25 @@ struct Finding {
     bad: u64,
 }
 
-/// What is wrong with a record's members.
+/// What is wrong with a record's members, and with the packs read for it.
 #[derive(Default)]
 struct Findings {
+    /// A line for each bad pack.
+    bad_packs: Vec<String>,
     listed: Vec<Finding>,
     harmed: usize,
     bad_copies: usize,
 }
 
 impl Findings {
+    fn add_pack(&mut self, pack: &str, why: &str) {
+        self.bad_packs.push(format!("BAD PACK {pack}: {why}"));
+    }
+
     fn add(&mut self, member: Member, search: Search) {
         let shown = match search.place {
-            Place::Kept if search.own_bad == 0 => return,
-            Place::Kept => {
+            Place::Own | Place::Borrowed(_) if search.own_bad == 0 => return,
+            Place::Own | Place::Borrowed(_) => {
                 self.bad_copies += 1;
                 self.bad_copies <= FINDINGS_MAX
             }
@@ -674,7 +787,7 @@ impl Findings {
             }
         };
         let bad = match search.place {
-            Place::Kept => search.own_bad,
+            Place::Own | Place::Borrowed(_) => search.own_bad,
             _ => search.bad,
         };
         if shown {
@@ -691,7 +804,16 @@ impl Findings {
         self.harmed >= FINDINGS_MAX
     }
 
-    /// Count and print what one record's check found.
+    /// Count and print the bad packs. Each is read once, so this is due whatever
+    /// became of the record.
+    fn report_packs(&self, totals: &mut Totals, out: &mut (dyn FnMut(String) + Send)) {
+        totals.bad_packs += self.bad_packs.len() as u64;
+        for line in &self.bad_packs {
+            out(line.clone());
+        }
+    }
+
+    /// Count and print what is wrong with the record's members.
     fn report(&self, record: &Record, totals: &mut Totals, out: &mut (dyn FnMut(String) + Send)) {
         totals.bad_copies += self.bad_copies as u64;
         for finding in &self.listed {
@@ -704,7 +826,9 @@ impl Findings {
                     totals.at_risk += 1;
                     format!("AT RISK: the good copy in {object} is not kept for this record")
                 }
-                Place::Kept => "BAD COPY of its own, another one stays".to_string(),
+                Place::Own | Place::Borrowed(_) => {
+                    "BAD COPY of its own, another one stays".to_string()
+                }
             };
             let bad = match (&finding.first_bad, finding.bad) {
                 (None, _) => "no pack kept for this record holds it".to_string(),
@@ -737,23 +861,53 @@ enum PackState {
     Read { bad: HashSet<Sha> },
 }
 
+/// What the packs of one record hold.
+#[derive(Default)]
+struct Own {
+    packs: Vec<String>,
+    /// Per member the packs, by their place in `packs`.
+    of: HashMap<Sha, Vec<usize>>,
+}
+
 struct Check<'a> {
     db: &'a PgPool,
     bucket: &'a S3Storage,
     epoch: i64,
     /// The other fences that stay while the record in hand lives.
-    owners: Vec<String>,
+    owners: HashSet<String>,
+    /// What its own packs hold.
+    own: Own,
+    holders: Holders,
+    /// Where the record in hand has a good copy of what its own packs lack.
+    noted: BTreeSet<Stored>,
     pace: Pace,
+    /// How long the lookups took so far.
+    asked: Duration,
     /// Every pack looked at so far.
     packs: HashMap<String, PackState>,
-    /// A line for each bad pack that is not yet printed.
-    bad_packs: Vec<String>,
     /// How many bad members `packs` remembers.
     bad_members: usize,
     trees: Trees,
 }
 
-impl Check<'_> {
+impl<'a> Check<'a> {
+    fn of(db: &'a PgPool, bucket: &'a S3Storage, epoch: i64, max_mbps: u32) -> Self {
+        Self {
+            db,
+            bucket,
+            epoch,
+            owners: HashSet::new(),
+            own: Own::default(),
+            holders: Holders::default(),
+            noted: BTreeSet::new(),
+            pace: Pace::new(max_mbps),
+            asked: Duration::ZERO,
+            packs: HashMap::new(),
+            bad_members: 0,
+            trees: Trees::default(),
+        }
+    }
+
     /// Read the packs of `record`, and unless it `leaves` say what is wrong
     /// with its closure. `false` when the record expired meanwhile.
     async fn record(
@@ -762,7 +916,7 @@ impl Check<'_> {
         leaves: bool,
         findings: &mut Findings,
     ) -> Result<bool, Halt> {
-        if !leaves && !self.closure(record, findings).await? {
+        if !leaves && self.closure(record, findings).await?.is_none() {
             return Ok(false);
         }
         // What is left: members that it does not need, or no record does.
@@ -773,18 +927,28 @@ impl Check<'_> {
         .bind(&record.fence_key)
         .fetch_all(self.db)
         .await?;
-        self.read_packs(own).await?;
+        self.read_packs(own, findings).await?;
         Ok(true)
     }
 
-    /// Walk what `record` published. `false` when the record expired meanwhile.
-    async fn closure(&mut self, record: &Record, findings: &mut Findings) -> Result<bool, Halt> {
+    /// Walk what `record` published. Answers where it found a good copy of what
+    /// the record's own packs lack; `None` when the record expired meanwhile.
+    async fn closure(
+        &mut self,
+        record: &Record,
+        findings: &mut Findings,
+    ) -> Result<Option<BTreeSet<Stored>>, Halt> {
         let root = parse_address(&record.root).map_or(record.root.as_str(), |(_, hex)| hex);
         let root = Member {
             tree: true,
-            sha: sha_of(root).ok_or_else(|| Halt(format!("its root {root:?} is no address")))?,
+            sha: sha_of(root)
+                .ok_or_else(|| Halt::Record(format!("its root {root:?} is no address")))?,
         };
-        self.owners = self.owners_of(record).await?;
+        let began = Instant::now();
+        self.owners = self.owners_of(record).await?.into_iter().collect();
+        self.own = self.own_of(record).await?;
+        self.asked += began.elapsed();
+        self.noted.clear();
         let mut trees_seen = HashSet::from([root.sha]);
         let mut blobs_seen = HashSet::new();
         let mut trees = vec![root];
@@ -793,11 +957,11 @@ impl Check<'_> {
             // From the end, so that few wait.
             let page = trees.split_off(trees.len().saturating_sub(MEMBERS_PAGE));
             let Some(lost) = self.members(record, &page, findings).await? else {
-                return Ok(false);
+                return Ok(None);
             };
             for tree in page {
                 if findings.enough() {
-                    return Ok(true);
+                    return Ok(Some(std::mem::take(&mut self.noted)));
                 }
                 // A tree that is lost has no entries to go on with.
                 if lost.contains(&tree.sha) {
@@ -807,7 +971,7 @@ impl Check<'_> {
                     Some(entries) => entries,
                     // Dropped to save memory: read it again.
                     None => match self.search(record, &tree).await? {
-                        None => return Ok(false),
+                        None => return Ok(None),
                         Some(Search {
                             entries: Some(entries),
                             ..
@@ -833,14 +997,15 @@ impl Check<'_> {
                     }
                     if blobs.len() >= MEMBERS_PAGE {
                         if self.members(record, &blobs, findings).await?.is_none() {
-                            return Ok(false);
+                            return Ok(None);
                         }
                         blobs.clear();
                     }
                 }
             }
         }
-        Ok(self.members(record, &blobs, findings).await?.is_some())
+        let done = self.members(record, &blobs, findings).await?;
+        Ok(done.map(|_| std::mem::take(&mut self.noted)))
     }
 
     /// The fences that stay while `record` lives because of its edges. An edge
@@ -882,15 +1047,18 @@ impl Check<'_> {
         findings: &mut Findings,
     ) -> Result<Option<HashSet<Sha>>, Halt> {
         let packs_of = self.kept_packs(record, members).await?;
-        self.read_packs(packs_of.iter().flatten().cloned()).await?;
+        let packs = packs_of.iter().flatten().map(|stored| stored.pack.clone());
+        self.read_packs(packs, findings).await?;
 
         let mut lost = HashSet::new();
         for (member, packs) in members.iter().zip(packs_of) {
-            let good = |pack| {
-                matches!(self.packs.get(pack),
+            let good = |stored: &Stored| {
+                matches!(self.packs.get(&stored.pack),
                          Some(PackState::Read { bad }) if !bad.contains(&member.sha))
             };
             if !packs.is_empty() && packs.iter().all(good) {
+                let others = packs.into_iter().filter(|s| s.fence != record.fence_key);
+                self.noted.extend(others);
                 continue;
             }
             if findings.enough() {
@@ -902,8 +1070,14 @@ impl Check<'_> {
             if let Some(entries) = search.entries.take() {
                 self.trees.keep(member.sha, entries);
             }
-            if matches!(search.place, Place::Nowhere) {
-                lost.insert(member.sha);
+            match &search.place {
+                Place::Borrowed(stored) => {
+                    self.noted.insert(stored.clone());
+                }
+                Place::Nowhere => {
+                    lost.insert(member.sha);
+                }
+                Place::Own | Place::Elsewhere(_) => {}
             }
             findings.add(*member, search);
         }
@@ -911,7 +1085,11 @@ impl Check<'_> {
     }
 
     /// Read those of `packs` that were not read before.
-    async fn read_packs(&mut self, packs: impl IntoIterator<Item = String>) -> Result<(), Halt> {
+    async fn read_packs(
+        &mut self,
+        packs: impl IntoIterator<Item = String>,
+        findings: &mut Findings,
+    ) -> Result<(), Halt> {
         let unread: BTreeSet<String> = packs
             .into_iter()
             .filter(|pack| !self.packs.contains_key(pack))
@@ -926,7 +1104,7 @@ impl Check<'_> {
         while let Some((pack, read)) = reads.next().await {
             let read = read?;
             if let Some(why) = read.bad {
-                self.bad_packs.push(format!("BAD PACK {pack}: {why}"));
+                findings.add_pack(&pack, &why);
             }
             for (sha, entries) in read.trees {
                 self.trees.keep(sha, entries);
@@ -947,56 +1125,118 @@ impl Check<'_> {
 
     /// For each member the own packs that have it, or without one another pack
     /// that has it and stays while the record lives. One of those is enough: a
-    /// member may be in thousands.
+    /// member may be in thousands. It is one of a fence the record needs
+    /// anyway, or else the newest.
     async fn kept_packs(
+        &mut self,
+        record: &Record,
+        members: &[Member],
+    ) -> Result<Vec<Vec<Stored>>, Halt> {
+        let began = Instant::now();
+        let others = members.iter().filter(|m| !self.own.of.contains_key(&m.sha));
+        self.holders.ask(self.db, others).await?;
+        let mut needed: HashSet<String> = self.noted.iter().map(|s| s.fence.clone()).collect();
+        let mut packs: Vec<Vec<Stored>> = Vec::with_capacity(members.len());
+        let mut without = Vec::new();
+        for (n, member) in members.iter().enumerate() {
+            if let Some(own) = self.own.of.get(&member.sha) {
+                let stored = |&pack: &usize| Stored {
+                    pack: self.own.packs[pack].clone(),
+                    fence: record.fence_key.clone(),
+                };
+                packs.push(own.iter().map(stored).collect());
+                continue;
+            }
+            // As `kept_sql`.
+            let stays = |holder: &&Holder| {
+                self.owners.contains(&holder.stored.fence)
+                    || (record.before_edges && holder.created_at < self.epoch)
+            };
+            let mut newest = None;
+            let mut known = None;
+            for holder in self.holders.of(member).filter(stays) {
+                newest = newest.or(Some(&holder.stored));
+                if needed.contains(&holder.stored.fence) {
+                    known = Some(&holder.stored);
+                    break;
+                }
+            }
+            let stored = known.or(newest).cloned();
+            match &stored {
+                Some(stored) => {
+                    needed.insert(stored.fence.clone());
+                }
+                None => without.push(n),
+            }
+            packs.push(stored.into_iter().collect());
+        }
+        // Not among the newest holders, or stored since they were asked for.
+        for some in without.chunks(LOOKUP_PAGE) {
+            let wanted: Vec<Member> = some.iter().map(|&n| members[n]).collect();
+            for (at, stored) in self.others_in_reach(record, &wanted).await? {
+                packs[some[at as usize]].push(stored);
+            }
+        }
+        self.asked += began.elapsed();
+        Ok(packs)
+    }
+
+    /// For each member the newest pack of another fence that has it and stays
+    /// while the record lives. This sends all that the record reaches, which can
+    /// be thousands of fences, so it is for the few that [`Holders`] leaves.
+    async fn others_in_reach(
         &self,
         record: &Record,
         members: &[Member],
-    ) -> Result<Vec<Vec<String>>, Halt> {
-        // `$2`, `$3` and `$7` in the first one too: both take the same values.
-        let own = "SELECT m.pack_key FROM depot_packs p \
-                   JOIN depot_pack_members m \
-                     ON m.pack_key = p.pack_key AND m.address = w.address \
-                   WHERE p.fence_key = $1 AND p.committed \
-                     AND $2::boolean IS NOT NULL AND $3::bigint IS NOT NULL \
-                     AND $7::text[] IS NOT NULL"
-            .to_string();
-        let others = format!(
-            "SELECT m.pack_key FROM depot_pack_members m \
-             JOIN depot_packs p ON p.pack_key = m.pack_key \
-             WHERE m.address = w.address AND p.committed AND {} LIMIT 1",
+    ) -> Result<Vec<(i64, Stored)>, sqlx::Error> {
+        let at: Vec<i64> = (0..members.len() as i64).collect();
+        let addresses: Vec<String> = members.iter().map(Member::address).collect();
+        let kinds: Vec<&str> = members.iter().map(Member::kind).collect();
+        let owners: Vec<&String> = self.owners.iter().collect();
+        let found: Vec<(i64, String, String)> = sqlx::query_as(&format!(
+            "SELECT w.at, o.pack_key, o.fence_key \
+             FROM unnest($4::bigint[], $5::text[], $6::text[]) AS w(at, address, kind) \
+             CROSS JOIN LATERAL ( \
+                 SELECT m.pack_key, p.fence_key FROM depot_pack_members m \
+                 JOIN depot_packs p ON p.pack_key = m.pack_key \
+                 WHERE m.address = w.address AND p.committed AND {} \
+                 ORDER BY p.created_at DESC, p.pack_key LIMIT 1) o",
             kept_sql("w.kind", 7)
-        );
-        let mut packs: Vec<Vec<String>> = vec![Vec::new(); members.len()];
-        for some in [own, others] {
-            let sql = format!(
-                "SELECT w.at, o.pack_key \
-                 FROM unnest($4::bigint[], $5::text[], $6::text[]) AS w(at, address, kind) \
-                 CROSS JOIN LATERAL ({some}) o"
-            );
-            let without: Vec<usize> = (0..members.len())
-                .filter(|&n| packs[n].is_empty())
-                .collect();
-            for chunk in without.chunks(LOOKUP_PAGE) {
-                let at: Vec<i64> = chunk.iter().map(|&n| n as i64).collect();
-                let addresses: Vec<String> = chunk.iter().map(|&n| members[n].address()).collect();
-                let kinds: Vec<&str> = chunk.iter().map(|&n| members[n].kind()).collect();
-                let found: Vec<(i64, String)> = sqlx::query_as(&sql)
-                    .bind(&record.fence_key)
-                    .bind(record.before_edges)
-                    .bind(self.epoch)
-                    .bind(&at)
-                    .bind(&addresses)
-                    .bind(&kinds)
-                    .bind(&self.owners)
-                    .fetch_all(self.db)
-                    .await?;
-                for (at, pack) in found {
-                    packs[at as usize].push(pack);
-                }
+        ))
+        .bind(&record.fence_key)
+        .bind(record.before_edges)
+        .bind(self.epoch)
+        .bind(&at)
+        .bind(&addresses)
+        .bind(&kinds)
+        .bind(&owners)
+        .fetch_all(self.db)
+        .await?;
+        let stored = |(at, pack, fence)| (at, Stored { pack, fence });
+        Ok(found.into_iter().map(stored).collect())
+    }
+
+    /// What the committed packs of `record` hold. An own pack has one row per
+    /// address, so either kind counts.
+    async fn own_of(&self, record: &Record) -> Result<Own, sqlx::Error> {
+        let mut own = Own::default();
+        let mut rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT p.pack_key, m.address FROM depot_packs p \
+             JOIN depot_pack_members m ON m.pack_key = p.pack_key \
+             WHERE p.fence_key = $1 AND p.committed ORDER BY p.pack_key",
+        )
+        .bind(&record.fence_key)
+        .fetch(self.db);
+        while let Some((pack, address)) = rows.try_next().await? {
+            if own.packs.last() != Some(&pack) {
+                own.packs.push(pack);
+            }
+            let hex = parse_address(&address).map_or(address.as_str(), |(_, hex)| hex);
+            if let Some(sha) = sha_of(hex) {
+                own.of.entry(sha).or_default().push(own.packs.len() - 1);
             }
         }
-        Ok(packs)
+        Ok(own)
     }
 
     /// Read the copies of `member` one by one: all in the own packs, then until
@@ -1021,18 +1261,19 @@ impl Check<'_> {
             let mut after = String::new();
             'copies: loop {
                 let page = self.copies(record, member, held, &after).await?;
-                let Some((last, _, _)) = page.last() else {
+                let Some((last, ..)) = page.last() else {
                     break;
                 };
                 after = last.clone();
-                for (pack, offset, len) in page {
+                for (pack, fence, offset, len) in page {
                     let range = u64::try_from(offset).ok().zip(u64::try_from(len).ok());
                     match self.read_copy(member, &pack, range).await? {
                         CopyRead::Good(entries) => {
                             found = true;
                             search.entries = entries;
                             search.place = match held {
-                                Held::Own | Held::Borrowed => Place::Kept,
+                                Held::Own => Place::Own,
+                                Held::Borrowed => Place::Borrowed(Stored { pack, fence }),
                                 Held::Not => Place::Elsewhere(pack),
                             };
                             if held != Held::Own {
@@ -1101,20 +1342,23 @@ impl Check<'_> {
         let entries = bytes.as_deref().and_then(entries_of);
         match entries {
             Some(entries) => Ok(CopyRead::Good(Some(entries))),
-            None => Err(Halt(format!("{member} has the right hash and is no tree"))),
+            None => Err(Halt::Record(format!(
+                "{member} has the right hash and is no tree"
+            ))),
         }
     }
 
-    /// The committed copies of `member` that are `held` so, a page of them after the pack `after`: pack, offset, length.
+    /// The committed copies of `member` that are `held` so, a page of them after
+    /// the pack `after`: pack, its fence, offset, length.
     async fn copies(
         &self,
         record: &Record,
         member: &Member,
         held: Held,
         after: &str,
-    ) -> Result<Vec<(String, i64, i64)>, sqlx::Error> {
+    ) -> Result<Vec<(String, String, i64, i64)>, sqlx::Error> {
         sqlx::query_as(&format!(
-            "SELECT m.pack_key, m.byte_offset, m.byte_len FROM depot_pack_members m \
+            "SELECT m.pack_key, p.fence_key, m.byte_offset, m.byte_len FROM depot_pack_members m \
              JOIN depot_packs p ON p.pack_key = m.pack_key \
              WHERE m.address = $4 AND p.committed AND m.pack_key > $7 \
                AND CASE WHEN p.fence_key = $1 THEN 0 WHEN {} THEN 1 ELSE 2 END = $6 \
@@ -1129,7 +1373,7 @@ impl Check<'_> {
         .bind(held as i32)
         .bind(after)
         .bind(COPIES_PAGE)
-        .bind(&self.owners)
+        .bind(self.owners.iter().collect::<Vec<_>>())
         .fetch_all(self.db)
         .await
     }
@@ -1211,7 +1455,7 @@ impl<'a> Pieces<'a> {
                 self.pace.wait(len).await;
                 self.piece = match self.bucket.get_range(self.object, at, len).await {
                     Ok(piece) if piece.is_empty() => {
-                        return Err(Halt(format!(
+                        return Err(Halt::NoAnswer(format!(
                             "the bucket: {} gave no bytes at {at}",
                             self.object
                         )))

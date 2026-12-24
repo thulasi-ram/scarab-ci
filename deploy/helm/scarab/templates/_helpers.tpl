@@ -236,10 +236,19 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "scarab.depotExpiry" -}}
 {{- $mode := .Values.retention.depotExpiry -}}
 {{- if kindIs "bool" $mode -}}
-{{- ternary "on" "off" $mode -}}
-{{- else if not (kindIs "invalid" $mode) -}}
+{{- $mode = ternary "on" "off" $mode -}}
+{{- end -}}
+{{- if not (kindIs "invalid" $mode) -}}
 {{- if not (has (toString $mode) (list "" "on" "report" "off")) -}}
 {{- fail (printf "retention.depotExpiry is %q: it takes on, report or off, or empty for the server's default" (toString $mode)) -}}
+{{- end -}}
+{{- if eq (toString $mode) "on" -}}
+{{- if (.Values.depotVerify | default dict).enabled -}}
+{{- fail "retention.depotExpiry is on together with depotVerify.enabled. Look at the result of the check first; then set on, and turn the check off, in another upgrade" -}}
+{{- end -}}
+{{- with include "scarab.depotBorrowsMode" . -}}
+{{- fail (printf "retention.depotExpiry is on together with depotBorrows.mode=%s. Look at its result first; then set on, and depotBorrows.mode to off, in another upgrade" .) -}}
+{{- end -}}
 {{- end -}}
 {{- $mode -}}
 {{- end -}}
@@ -924,10 +933,10 @@ spec:
 {{- if kindIs "bool" $mode -}}
 {{- $mode = ternary "on" "off" $mode -}}
 {{- end -}}
-{{- if not (has (toString $mode) (list "" "<nil>" "off" "report" "on")) -}}
-{{- fail (printf "depotBorrows.mode is %q: it takes off, report or on" (toString $mode)) -}}
+{{- if not (has (toString $mode) (list "" "<nil>" "off" "report" "on" "exact-report" "exact")) -}}
+{{- fail (printf "depotBorrows.mode is %q: it takes off, report, on, exact-report or exact" (toString $mode)) -}}
 {{- end -}}
-{{- if has (toString $mode) (list "report" "on") -}}
+{{- if not (has (toString $mode) (list "" "<nil>" "off")) -}}
 {{- $mode -}}
 {{- end -}}
 {{- end -}}
@@ -949,7 +958,7 @@ spec:
 {{- end -}}
 {{- end -}}
 
-{{/* The Pod that makes the Data Depot's table of borrows small again. */}}
+{{/* The Pod that changes the Data Depot's table of borrows. */}}
 {{- define "scarab.depotBorrowsPod" -}}
 {{- $borrows := .Values.depotBorrows -}}
 {{- $mode := include "scarab.depotBorrowsMode" . -}}
@@ -958,14 +967,22 @@ spec:
 {{- $args = append $args (printf "--max-wal-mb=%s" .) -}}
 {{- end -}}
 {{- $free := include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "freeDiskMb") -}}
-{{- if eq $mode "on" -}}
+{{- if hasPrefix "exact" $mode -}}
+{{- with include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "maxMbps") -}}
+{{- $args = append $args (printf "--max-mbps=%s" .) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq $mode "exact") (not (has (include "scarab.depotExpiry" .) (list "report" "off"))) -}}
+{{- fail "depotBorrows.mode is exact: set retention.depotExpiry to report. Otherwise old outputs are deleted as soon as it is done, before you have checked the result and saved the rows for the way back" -}}
+{{- end -}}
+{{- if has $mode (list "on" "exact") -}}
 {{- $version := .Values.image.tag | default .Chart.AppVersion | toString -}}
 {{- $for := $borrows.forVersion | default "" | toString -}}
 {{- if ne $for $version -}}
-{{- fail (printf "depotBorrows.mode is on for the version %q (depotBorrows.forVersion), and this chart runs %q. If `on` is done, set depotBorrows.mode to off. If you want it now, look at the free disk and at the connected servers again, and set depotBorrows.forVersion to %q" $for $version $version) -}}
+{{- fail (printf "depotBorrows.mode is %s for the version %q (depotBorrows.forVersion), and this chart runs %q. If it is done, set depotBorrows.mode to off. If you want it now, look at the free disk and at the connected servers again, and set depotBorrows.forVersion to %q" $mode $for $version $version) -}}
 {{- end -}}
 {{- if not $free -}}
-{{- fail "depotBorrows.mode is on: set depotBorrows.freeDiskMb to the megabytes that are free on the database's volume with pg_wal. Postgres does not tell, and the command does not guess" -}}
+{{- fail (printf "depotBorrows.mode is %s: set depotBorrows.freeDiskMb to the megabytes that are free on the database's volume with pg_wal. Postgres does not tell, and the command does not guess" $mode) -}}
 {{- end -}}
 {{- $args = append $args (printf "--free-disk-mb=%s" $free) -}}
 {{- if $borrows.serversChecked -}}

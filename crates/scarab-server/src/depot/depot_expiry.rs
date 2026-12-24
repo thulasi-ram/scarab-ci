@@ -67,7 +67,7 @@
 //! that planned just before the deletion still fails loudly at its inputs, and
 //! the next one widens (the ADR-0061 widened-rerun contract).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool};
@@ -636,6 +636,56 @@ pub(crate) async fn report_pass(
     Ok(seen.report)
 }
 
+/// A stored output past its retention, held by something or not.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct Past {
+    pub fence_key: String,
+    /// The pre-epoch floor does not hold it.
+    pub off_floor: bool,
+    pub packs: i64,
+    pub bytes: i64,
+    /// Rows of `depot_pack_members`, which take most of the database.
+    #[sqlx(skip)]
+    pub members: i64,
+}
+
+/// Fences whose member rows one statement counts.
+const COUNTED_AT_ONCE: usize = 50;
+
+/// Those that a [`report_pass`] counts as past their retention, one by one.
+pub(crate) async fn past_retention(
+    db: &PgPool,
+    registry: &RetentionRegistry,
+) -> Result<Vec<Past>, sqlx::Error> {
+    let window = Window::read(db, registry).await?;
+    let sql = format!(
+        "{} SELECT past.fence_key, past.off_floor, count(p.pack_key) AS packs, \
+                COALESCE(sum(p.bytes), 0)::bigint AS bytes \
+         FROM past LEFT JOIN depot_packs p USING (fence_key) GROUP BY 1, 2",
+        past_cte_sql(window.profiles())
+    );
+    let mut outputs: Vec<Past> = sqlx::query_as_with(&sql, window.binds(None)?)
+        .persistent(false)
+        .fetch_all(db)
+        .await?;
+    for some in outputs.chunks_mut(COUNTED_AT_ONCE) {
+        let fences: Vec<&str> = some.iter().map(|past| past.fence_key.as_str()).collect();
+        let counted: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT p.fence_key, count(*) FROM depot_packs p \
+             JOIN depot_pack_members m USING (pack_key) \
+             WHERE p.fence_key = ANY($1) GROUP BY 1",
+        )
+        .bind(&fences)
+        .fetch_all(db)
+        .await?;
+        let counted: HashMap<String, i64> = counted.into_iter().collect();
+        for past in some {
+            past.members = counted.get(&past.fence_key).copied().unwrap_or(0);
+        }
+    }
+    Ok(outputs)
+}
+
 /// The pass body, under the advisory lock: the floor, then the recorded arm,
 /// then (floor permitting) the recordless arm.
 async fn expire_pass(
@@ -907,16 +957,9 @@ const RECORDLESS_SQL: &str = "FROM depot_packs p \
 /// held ones included, and what holds them. The parameters are those of
 /// [`nomination_sql`]; `$1` is NULL, no limit.
 fn report_sql(profiles: usize) -> String {
-    let past = past_ttl_sql(profiles);
-    let unborrowed = no_live_borrower_sql("r.fence_key");
-    let unborrowed_packs = no_live_borrower_sql("p.fence_key");
+    let past = past_cte_sql(profiles);
     format!(
-        "WITH past AS MATERIALIZED ( \
-             (SELECT r.fence_key, {OFF_FLOOR_SQL} AS off_floor, {unborrowed} AS unborrowed \
-              {past} LIMIT $1) \
-             UNION ALL \
-             SELECT p.fence_key, NOT $2, {unborrowed_packs} {RECORDLESS_SQL} \
-             GROUP BY p.fence_key HAVING max(p.created_at) < $3), \
+        "{past}, \
          ready AS (SELECT p.bytes FROM past JOIN depot_packs p USING (fence_key) \
                    WHERE off_floor AND unborrowed) \
          SELECT count(*) AS past_ttl, \
@@ -926,6 +969,21 @@ fn report_sql(profiles: usize) -> String {
                 count(*) FILTER (WHERE NOT unborrowed) AS borrowed, \
                 {IS_COMPLETE_SQL} AS complete \
          FROM past"
+    )
+}
+
+/// `WITH past AS …`: every candidate, held or not.
+fn past_cte_sql(profiles: usize) -> String {
+    let past = past_ttl_sql(profiles);
+    let unborrowed = no_live_borrower_sql("r.fence_key");
+    let unborrowed_packs = no_live_borrower_sql("p.fence_key");
+    format!(
+        "WITH past AS MATERIALIZED ( \
+             (SELECT r.fence_key, {OFF_FLOOR_SQL} AS off_floor, {unborrowed} AS unborrowed \
+              {past} LIMIT $1) \
+             UNION ALL \
+             SELECT p.fence_key, NOT $2, {unborrowed_packs} {RECORDLESS_SQL} \
+             GROUP BY p.fence_key HAVING max(p.created_at) < $3)"
     )
 }
 

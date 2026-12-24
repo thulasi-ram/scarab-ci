@@ -97,30 +97,39 @@ depotVerify:
 # The Job fails when it refuses, so do not use `helm upgrade --wait-for-jobs`
 # with it. Its Pod is like that of depotVerify, with the label
 # app.kubernetes.io/name: scarab-depot-borrows.
+#
+# After that, `exact-report` and `exact` give each stored output rows to the ones
+# it needs and to no other, so that old ones can expire. They read all of the
+# Data Depot, as depotVerify does.
 depotBorrows:
   # `off`: no Job. `report`: changes nothing and prints what `on` would do.
   # `on`: does it; it locks the table for a moment, and Steps that end then wait.
+  # `exact-report`: changes nothing and prints how much could expire after
+  # `exact`. `exact`: writes the rows; retention.depotExpiry must be `report` or
+  # `off`, so that nothing is deleted before you have looked.
   mode: "off"
-  # The version `on` is for: image.tag, else the chart's appVersion. With another
+  # The version `on` and `exact` are for: image.tag, else the chart's appVersion. With another
   # one the render fails, so that `on`, left in your values, does not run again
   # at the next upgrade while nobody looks. It cannot tell for a tag that moves,
   # such as `latest`: set mode to off when it is done.
   forVersion: ""
   # Megabytes free on the database's volume with pg_wal, or on that of its data
-  # if that is less: a whole number, no unit. `on` needs it.
+  # if that is less: a whole number, no unit. `on` and `exact` need it.
   freeDiskMb: ""
   # `report` says that an older Scarab may be connected, and you have looked:
   # none is.
   serversChecked: false
   # End when the database has written so many megabytes of WAL during the read.
   maxWalMb: 512
+  # The most megabytes a second `exact-report` and `exact` read from the bucket.
+  maxMbps: 50
   podAnnotations: {}
   resources:
     requests:
       cpu: 100m
-      memory: 128Mi
+      memory: 256Mi
     limits:
-      memory: 512Mi
+      memory: 1Gi
 
 scarab:
   # api | scheduler | executor | webhook | converged (ADR-0016).
