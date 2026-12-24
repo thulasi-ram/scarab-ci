@@ -719,6 +719,8 @@ helm upgrade scarab <chart> --version <installed version> --reuse-values -n scar
 kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-verify --tail=-1 -f
 ```
 
+If the last command says that the container is waiting to start, or finds no Pod, run it again.
+
 ```
 The Depot has 3000 records and 6000 packs with 9.0 GB.
 Without --limit this check looks at 3000 records and reads about 9.0 GB: 3 min at 50 MB/s.
@@ -874,8 +876,11 @@ SELECT pg_size_pretty(pg_total_relation_size('depot_fence_borrows'));
    }
 
    repair trim-report
-   kubectl logs -n "$NS" -f --pod-running-timeout=5m <the name it printed>
+   until kubectl logs -n "$NS" -f <the name it printed>; do sleep 2; done
    ```
+
+   The loop repeats while the container is still starting. If it does not end, `kubectl describe` of the Job's Pod
+   says why.
 
    It makes one Job from the values of your release, and changes neither the release nor its values. The Job's
    Pod has the server's image, configuration and ServiceAccount, and 1 GiB of memory of its own. Do not run the
@@ -971,7 +976,7 @@ step can reach, that step keeps the rows it had, and so does every output it lea
 
    ```sh
    repair exact-report
-   kubectl logs -n "$NS" -f --pod-running-timeout=5m <the name it printed>
+   until kubectl logs -n "$NS" -f <the name it printed>; do sleep 2; done
    ```
 
    It changes nothing. It reads the whole bucket once, at `depotRepairRecords.maxMbps` (50 MB a second), and takes about
