@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-24
+
 ### Enhancement
 
 - **`depot verify` says how long the rest takes.** Its progress lines give the records a minute and the time left at
@@ -5964,7 +5966,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.27.0...v0.28.0
