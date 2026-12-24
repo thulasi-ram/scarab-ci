@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798135351,"nonce":"1QM18qcgerK0FrDJayLWDPmCA5Q=","message":"Merged as PR #373 (c7555713a), not released. All 212 Depot tests, CI, and the chaos groups rank1, rank2 and depot-down passed.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798135351,"nonce":"k8jvFlr24fXA6w4CxH5jty0GcV0=","status":2}]}
