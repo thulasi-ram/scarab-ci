@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798072130,"nonce":"bgU91+1+30V5ZX6ADyXNUmCCy1Y=","message":"Fixed in PR #363: only `scarab.connections: []` hands the connections back to the UI. Values without the key change nothing. Listed under Breaking changes in the CHANGELOG.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798072130,"nonce":"5o5UdYjp+jB5w/qLeCP70wSau5A=","status":2}]}
