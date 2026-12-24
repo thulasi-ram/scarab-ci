@@ -524,12 +524,21 @@ the error when the plugin's manifest says which header holds it. For example:
 
 > cloud identity `prod-aws`: the cloud answered 403 (AccessDeniedException)
 
-Everyone who can view the Run reads this, so the plugin's own explanation is not on the page. It is
-in the server's log, on the line `the step credential exchange failed`.
+When the plugin can tell which setting is wrong, the page adds a second sentence:
+
+> Plugin `aws` says that the profile in the identity's settings does not exist. Check the profile and
+> the region on the cloud identity's page in Scarab
+
+The plugin only picks one of the reasons Scarab knows, and Scarab writes the sentence. Everyone who
+can view the Run reads this, so the plugin's own explanation is not on the page. It is in the server's
+log, on the line `the step credential exchange failed`.
 
 | The Run page says | What to check |
 |---|---|
 | the cloud answered 403 (…) | The identity's settings: on AWS a profile or a trust anchor that does not exist is a 403 too. Then the cloud's trust rule: the CA bundle is uploaded and enabled, and the rule pins this identity's id. An Environment id, where the rule pins one, is this Run's |
+| … says that the cloud did not let the identity take its role | In the cloud: the role exists, and its trust rule admits this identity's id and, where the rule names one, this Run's Environment id (or `none`) |
+| … says that the profile in the identity's settings does not exist | The profile and the region in the identity's settings |
+| … says that the trust anchor in the identity's settings, the cloud's record of Scarab's CA, does not exist | The trust anchor and the region in the identity's settings |
 | the cloud answered 400 (…) or 404 (…) | The identity's settings: each names something that exists in that account and region. A 400 can also be a rate limit; the name in brackets says which |
 | the cloud answered 429, or 500 and above | Nothing yet: the cloud is limiting requests or failing, and Scarab tries again |
 | the cloud answered with success, and plugin `…` gave no usable credential | The plugin: Scarab refused its document. The server's log says for what |
@@ -712,3 +721,16 @@ For each step and each refresh:
    page, which shows the cloud's status and error type instead. It drops the text when the cloud
    answered any request of the exchange with success, and when the text holds the exchange token or
    a run of characters that looks like a key.
+
+   When the cloud's answer says which of these it is, add `"reason"` beside `error`:
+
+   | `reason` | When |
+   |---|---|
+   | `role_refused` | The cloud did not let the identity take the role: it does not exist, or its trust rule does not admit the identity |
+   | `profile_not_found` | The access profile the settings name does not exist |
+   | `ca_registration_not_found` | The cloud's record of Scarab's CA that the settings name does not exist, such as an AWS trust anchor |
+
+   Scarab has its own sentence for each, which says what to check, and shows it on the Run page after
+   the status. It does so only when the cloud's last answer was a 401, 403 or 404 and no request
+   of the exchange succeeded. Leave `reason` out when you are not sure. Any other value counts as none,
+   so you need no newer `minimum_scarab_version`: Scarab 0.28 and older ignore the field.

@@ -965,7 +965,7 @@ impl<'a> Scheduler<'a> {
                             | FailureClass::MissingInputs
                             | FailureClass::DepotUnavailable
                     ) {
-                        let _ = self.executor.cancel(&handle).await;
+                        self.stop_unit(&handle).await;
                     }
                     // The adapter classified the failure (ADR-0047); the engine
                     // consumes the class verbatim and applies retry policy.
@@ -1066,7 +1066,7 @@ impl<'a> Scheduler<'a> {
                         }
                     };
                     if let Some((kind, cause)) = verdict {
-                        let _ = self.executor.cancel(&handle).await;
+                        self.stop_unit(&handle).await;
                         self.settle_failed_attempt(
                             &run,
                             &step,
@@ -1598,7 +1598,12 @@ impl<'a> Scheduler<'a> {
     ) {
         let report = match self.executor.workspace_provisioning(handle).await {
             Ok(Some(r)) if r.collisions > 0 => r,
-            _ => return,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::warn!(run = %run.0, step = %step.0, error = %e,
+                    "the workspace's provisioning report could not be read");
+                return;
+            }
         };
         let ordered = match self
             .db

@@ -299,6 +299,37 @@ pub struct StepCredentialRefusal {
     /// it, and drops it when the cloud answered any request of the exchange
     /// with success.
     pub error: String,
+    /// Which of the reasons core knows this is. A value core does not know,
+    /// from a Plugin newer than it, reads as none, and so does a Plugin that
+    /// sends none; `error` is read either way.
+    #[serde(
+        default,
+        deserialize_with = "known_reason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<StepCredentialRefusalReason>,
+}
+
+/// Why the cloud gave no credential, as far as a Plugin can tell from the
+/// cloud's answer. Everyone who can view the Run may read core's sentence for
+/// it, so a Plugin picks a reason and never words one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepCredentialRefusalReason {
+    /// The cloud did not let the identity take its role: the role does not
+    /// exist, or its trust rule does not admit the identity.
+    RoleRefused,
+    /// The access profile the settings name does not exist.
+    ProfileNotFound,
+    /// What the settings name as the cloud's record of Scarab's CA does not
+    /// exist (AWS: a trust anchor).
+    CaRegistrationNotFound,
+}
+
+fn known_reason<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<StepCredentialRefusalReason>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(value)?).ok())
 }
 
 /// Why a registration does not admit an identity's settings.

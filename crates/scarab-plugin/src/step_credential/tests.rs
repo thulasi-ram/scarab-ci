@@ -882,3 +882,28 @@ fn a_response_header_names_an_error_and_never_carries_a_credential() {
         "{line}"
     );
 }
+
+/// What each side reads of the other's refusal, whichever is older. Kills: a
+/// Plugin's words lost for a reason core does not know, or for none; a
+/// reason's name on the wire changed.
+#[test]
+fn a_refusals_reason_is_one_core_knows_or_none() {
+    use StepCredentialRefusalReason::*;
+    for (reason, read) in [
+        (json!("role_refused"), Some(RoleRefused)),
+        (json!("profile_not_found"), Some(ProfileNotFound)),
+        (
+            json!("ca_registration_not_found"),
+            Some(CaRegistrationNotFound),
+        ),
+        (json!("a newer reason"), None),
+        (json!({"text": "a newer shape"}), None),
+        (json!(null), None),
+    ] {
+        let sent = json!({"error": "why", "reason": reason});
+        let got: StepCredentialRefusal = serde_json::from_value(sent).unwrap();
+        assert_eq!((got.error.as_str(), got.reason), ("why", read), "{reason}");
+    }
+    let old: StepCredentialRefusal = serde_json::from_value(json!({"error": "why"})).unwrap();
+    assert_eq!(old.reason, None);
+}

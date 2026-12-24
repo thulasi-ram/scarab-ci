@@ -255,12 +255,21 @@ impl<'a> Scheduler<'a> {
         for step in steps.iter().filter(|s| s.status == StepStatus::Running) {
             if let Some(attempt) = in_flight_attempt(step) {
                 if let Ok(Some(h)) = self.db.attempt_handle(run, &step.step, &attempt.id).await {
-                    let _ = self.executor.cancel(&ExecHandle(h)).await;
+                    self.stop_unit(&ExecHandle(h)).await;
                 }
             }
         }
         self.after_run_ended(run, to, through).await?;
         Ok(true)
+    }
+
+    /// Ask the backend to stop a unit whose Attempt has ended or is about to.
+    /// An error is logged and changes nothing: a teardown or the sweep of the
+    /// Run's Pods removes the unit later.
+    pub(super) async fn stop_unit(&self, handle: &ExecHandle) {
+        if let Err(e) = self.executor.cancel(handle).await {
+            tracing::warn!(unit = %handle.0, error = %e, "a step's unit could not be stopped");
+        }
     }
 
     /// Cancel `run` because `by` started (newest-wins, or a
