@@ -136,8 +136,8 @@ filename). The upload field and the docs say so. Secrets belong in Secrets.
 - "Run again" fills the form with the old Run's file, shown with its name, size, age and
   uploader, and a Replace button. The dispatch sends `{from_run, param}`: same Project only, the
   caller must be able to read the source Run, and the file must not have expired. The new Run
-  drains the file again under its own fence, which records a borrow edge, so the old Run's
-  expiry cannot remove it. The new Run records which Run the file came from.
+  drains the file again under its own fence. When its own packs lack the file, that records a
+  borrow edge (since 0.28.1; before, always), so the old Run's expiry cannot remove it. The new Run records which Run the file came from.
 
 ### 8. The CLI has a separate flag for files
 
