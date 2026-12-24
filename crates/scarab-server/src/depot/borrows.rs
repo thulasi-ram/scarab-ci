@@ -259,7 +259,9 @@ pub async fn run(cli: &Cli, command: &DepotCommand) -> i32 {
     if never_needed(&mut db).await.unwrap_or(false) {
         out(
             "This database was first made by Scarab 0.29.0 or later, so its records need no \
-             repair. Nothing was changed."
+             repair. Nothing was changed. If you copied records into it from an install that ran a \
+             version before 0.28.1, they keep the rows they came with: that takes space, and no \
+             file is lost by it."
                 .to_string(),
         );
         return 0;
@@ -304,10 +306,10 @@ pub(crate) async fn connect(url: &str, on: bool) -> Result<PgConnection, sqlx::E
 pub(crate) async fn never_needed(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "WITH made AS ( \
-             SELECT min(installed_on) AS first, \
+             SELECT (array_agg(installed_on ORDER BY version))[1] AS first, \
                     max(installed_on) FILTER (WHERE version = 165) AS marked \
              FROM _sqlx_migrations) \
-         SELECT COALESCE(marked - first < interval '2 minutes', FALSE) AND NOT EXISTS ( \
+         SELECT COALESCE(marked >= first AND marked - first < interval '2 minutes', FALSE) AND NOT EXISTS ( \
              SELECT 1 FROM depot_drain_records \
              WHERE record->>'error' IS NULL \
                AND posted_at < (SELECT EXTRACT(EPOCH FROM marked)::bigint FROM made)) \

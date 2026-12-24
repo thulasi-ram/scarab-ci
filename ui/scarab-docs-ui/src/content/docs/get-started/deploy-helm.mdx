@@ -860,19 +860,21 @@ SELECT pg_size_pretty(pg_total_relation_size('depot_fence_borrows'));
 
    ```sh
    VERSION=<installed version>
+   RELEASE=scarab   # the name of your Helm release
+   NS=scarab        # its namespace
    repair() {   # mode [more flags of helm template]
      mode=$1; shift
-     values=$(helm get values scarab -n scarab -o yaml) || return
+     values=$(helm get values "$RELEASE" -n "$NS" -o yaml) || return
      printf '%s\n' "$values" |
-       helm template scarab <chart> --version "$VERSION" -n scarab -f - \
+       helm template "$RELEASE" <chart> --version "$VERSION" -n "$NS" -f - \
          --show-only templates/depot-repair-records.yaml \
          --set depotRepairRecords.mode="$mode" \
          --set-string depotRepairRecords.forVersion="$VERSION" "$@" |
-       kubectl create -n scarab -f - -o name
+       kubectl create -n "$NS" -f - -o name
    }
 
    repair trim-report
-   kubectl logs -n scarab -f --pod-running-timeout=5m <the name it printed>
+   kubectl logs -n "$NS" -f --pod-running-timeout=5m <the name it printed>
    ```
 
    It makes one Job from the values of your release, and changes neither the release nor its values. The Job's
@@ -905,7 +907,7 @@ SELECT pg_size_pretty(pg_total_relation_size('depot_fence_borrows'));
 5. Run `depot verify` again. Delete the Jobs, which keep their logs until then:
 
    ```sh
-   kubectl delete -n scarab <the names it printed>
+   kubectl delete -n "$NS" <the names it printed>
    ```
 
 **When an install changes only through a file in git**, set the values there instead, one mode after the other.
@@ -969,7 +971,7 @@ step can reach, that step keeps the rows it had, and so does every output it lea
 
    ```sh
    repair exact-report
-   kubectl logs -n scarab -f --pod-running-timeout=5m <the name it printed>
+   kubectl logs -n "$NS" -f --pod-running-timeout=5m <the name it printed>
    ```
 
    It changes nothing. It reads the whole bucket once, at `depotRepairRecords.maxMbps` (50 MB a second), and takes about
@@ -1000,7 +1002,8 @@ step can reach, that step keeps the rows it had, and so does every output it lea
    million rows on a fast disk. It does not lock the table: steps go on. While the command runs, the Depot
    expires nothing. A run that is stopped has written nothing, and starts from the beginning.
 4. Look at the exit code. The chart refuses `retention.depotExpiry: on` while the values turn this Job or
-   `depotVerify` on.
+   `depotVerify` on. It does not know of a Job that the function `repair` made: do not set `on` while one
+   runs, nor before you have read how it ended.
 
    | Exit code | What it means | What to do |
    |---|---|---|

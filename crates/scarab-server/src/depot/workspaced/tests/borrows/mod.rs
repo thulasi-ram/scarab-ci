@@ -724,6 +724,11 @@ async fn only_a_database_made_by_this_version_needs_no_repair() {
             "UPDATE _sqlx_migrations SET installed_on = now() - interval '1 day' WHERE version < 165",
             false,
         ),
+        // A clock that went back between the two.
+        (
+            "UPDATE _sqlx_migrations SET installed_on = now() - interval '1 day' WHERE version = 165",
+            false,
+        ),
         (
             "INSERT INTO depot_drain_records \
                  (fence_key, run, step, attempt, version, posted_at, record) \
