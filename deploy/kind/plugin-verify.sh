@@ -15,7 +15,8 @@
 #   hash and the image by digest → bind its connection → wait for the
 #   isolation probe and the Pod →
 #   wait until the Pod has read Argo CD through the broker's read proxy (its
-#   standby check) → a Pod that is no plugin workload cannot reach the broker
+#   standby check) → two Runs wait on its gate through two connections, one
+#   passes and one fails with the rollout (plugins/gate-check.py) → a Pod that is no plugin workload cannot reach the broker
 #   port → kill switch: the broker answers 403 and the workload is scaled to
 #   zero.
 #
@@ -120,6 +121,7 @@ print("\n".join(r["name"] for r in rows if r["state"] == "enabled" and re.fullma
     || fail "could not stop $old"
 done
 argo_token="verify-$(date +%s)-$RANDOM"
+argo_second_token="second-$argo_token"
 step "starting the fake Argo CD"
 kc -n "$ns" delete pod,service,configmap "$fake_name" --ignore-not-found --wait=true >/dev/null
 kc -n "$ns" create configmap "$fake_name" --from-file=fake-argocd.py="$here/plugins/fake-argocd.py" >/dev/null
@@ -132,6 +134,7 @@ kc -n "$ns" run "$fake_name" --restart=Never --image="$fake_image" \
         "command": ["python3", "-I", "/fake/fake-argocd.py", "--port", "18080"],
         "env": [
           {"name": "FAKE_ARGOCD_TOKEN", "value": "'"$argo_token"'"},
+          {"name": "FAKE_ARGOCD_SECOND_TOKEN", "value": "'"$argo_second_token"'"},
           {"name": "PYTHONDONTWRITEBYTECODE", "value": "1"}
         ],
         "ports": [{"containerPort": 18080}],
@@ -172,6 +175,9 @@ id="$(echo "$installed" | json 'd["id"]')"
 echo "    installation id $id (ServiceAccount plugin-$id)"
 curl -sf -X PUT "$api/v1/orgs/$org/plugins/$name/connections/argocd" -H 'content-type: application/json' \
   -d '{"base_url":"'"$fake_for_server"'","credential":"'"$argo_token"'"}' >/dev/null || fail "binding the connection"
+# A second connection in the same slot, with a token of its own (ADR 0097).
+curl -sf -X PUT "$api/v1/orgs/$org/plugins/$name/slots/argocd/connections/second" -H 'content-type: application/json' \
+  -d '{"base_url":"'"$fake_for_server"'","credential":"'"$argo_second_token"'"}' >/dev/null || fail "binding the second connection"
 
 step "waiting for the isolation probe and the plugin Pod"
 for i in $(seq 1 150); do
@@ -208,6 +214,16 @@ assert seen, "no request reached the fake Argo CD"
 assert not bad, bad
 print("    ok: %d requests, all authorized" % len(seen))
 ' || fail "a request reached Argo without the credential"
+
+# --- 4a. the gate -------------------------------------------------------------
+# Two Runs wait on `wait-live`, each through its own connection, while the fake
+# moves their applications through a rollout (plugins/gate-check.py).
+step "a gate waits for the rollout, passes when it is live and fails when it is given up"
+forward scarab-forgejo 3000
+GATE_API="$api" GATE_ORG="$org" GATE_PLUGIN="$name" GATE_CONNECTION="$manifest_conn" \
+GATE_FAKE="$fake" GATE_FORGEJO="http://127.0.0.1:$fwd_port" \
+GATE_FORGEJO_TOKEN="$(env_get "$state/forgejo.env" SCARAB_TEST_FORGEJO_TOKEN)" \
+  python3 -I "$here/plugins/gate-check.py" || fail "the wait-live gate"
 
 # --- 4b. the broker port refuses a Pod that is no plugin workload ------------
 # The chart's broker-ingress NetworkPolicy (git-bug da0af59): only plugin
