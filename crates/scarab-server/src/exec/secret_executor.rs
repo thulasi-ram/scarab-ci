@@ -80,8 +80,8 @@ pub struct SecretInjectingExecutor {
     /// `None` (authentication off, or a hand-built executor) counts every
     /// approval of an approver on the list.
     approver_standing: Option<ApproverStandingStores>,
-    /// Cloud identities (ADR-0090). `None` (a hand-built executor) withholds
-    /// every identity a Step asks for.
+    /// Cloud identities (ADR-0090). `None` (a server with no signer for them,
+    /// or a hand-built executor) withholds every identity a Step asks for.
     cloud_identities: Option<crate::exec::cloud_identity::CloudIdentityLaunch>,
     /// Plugin installations and their connections: a plugin gate whose
     /// chosen connection is no longer bound opens no wait. `None` (a
@@ -718,11 +718,9 @@ impl SecretInjectingExecutor {
         repositories: Arc<dyn scarab_forge::ForgeConnectionStore>,
         signer: Option<Arc<scarab_cloud_identity::signing::CloudIdentitySigner>>,
     ) -> Self {
-        self.cloud_identities = Some(crate::exec::cloud_identity::CloudIdentityLaunch::new(
-            store,
-            repositories,
-            signer,
-        ));
+        self.cloud_identities = signer.map(|signer| {
+            crate::exec::cloud_identity::CloudIdentityLaunch::new(store, repositories, signer)
+        });
         self
     }
 

@@ -33,7 +33,9 @@ use scarab_policy::library::{LibraryStore, VersionHolds};
 use scarab_project::EnvironmentId;
 
 use crate::base::run_facts::{own_code_run, NotOwnCode};
-use crate::exec::step_credential::{serving, NotServing, ServingPlugin, StepCredentialExchanger};
+use crate::exec::step_credential::{
+    serving, ExchangedCredential, NotServing, ServingPlugin, StepCredentialExchanger,
+};
 use crate::exec::withheld;
 use crate::logs::HeldIdentity;
 
@@ -394,16 +396,21 @@ impl<'a> IdentityLookup<'a> {
     }
 }
 
-/// What the launch path holds to decide a Step's cloud identities: the
-/// store each identity is resolved in again, the repositories, whose forge
-/// ids the credentials name, the signer, without which no identity is
-/// given, and the exchanger that asks plugins for the
-/// credentials of `certificate` identities, without which none of those is
-/// given.
+/// How a server that gives Steps cloud identities does it: which identity a
+/// name means for a Run, whether it can be given now, and its credential: a
+/// token core signs, or what a plugin returns from an exchange. It always
+/// has a signer: a server without one gives no identity, and holds no
+/// `CloudIdentityLaunch`.
+///
+/// `decide_cloud_identities` and `admit_credentials` hold the rules of who
+/// gets what. Where identities are kept, what signs, and that a server
+/// may run no plugins are known here only.
 pub struct CloudIdentityLaunch {
     store: Arc<dyn CloudIdentityStore>,
     repositories: Arc<dyn ForgeConnectionStore>,
-    signer: Option<Arc<CloudIdentitySigner>>,
+    signer: Arc<CloudIdentitySigner>,
+    /// `None` on a server that runs no plugins, which gives no `certificate`
+    /// identity.
     step_credentials: Option<Arc<StepCredentialExchanger>>,
 }
 
@@ -411,7 +418,7 @@ impl CloudIdentityLaunch {
     pub fn new(
         store: Arc<dyn CloudIdentityStore>,
         repositories: Arc<dyn ForgeConnectionStore>,
-        signer: Option<Arc<CloudIdentitySigner>>,
+        signer: Arc<CloudIdentitySigner>,
     ) -> Self {
         Self {
             store,
@@ -468,6 +475,102 @@ impl CloudIdentityLaunch {
             .filter(|b| b.org == org && b.project == project && b.unreachable_since.is_none())
             .and_then(|b| b.forge_repo_id)
             .filter(|now| created_from == Some(*now)))
+    }
+
+    /// The identity `name` means now for a Run of `project` in `org`, in
+    /// `environment` when it has one. `None` when none is defined, or when
+    /// `name` is not a cloud identity's name.
+    async fn resolve(
+        &self,
+        org: &str,
+        project: &str,
+        environment: Option<&CredentialEnvironment>,
+        name: &str,
+    ) -> Result<Option<CloudIdentity>, ExecError> {
+        let Ok(name) = CloudIdentityName::parse(name) else {
+            return Ok(None);
+        };
+        self.store
+            .resolve_cloud_identity(org, project, environment.map(|e| e.name.as_str()), &name)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))
+    }
+
+    /// Whether `identity` can be given now, and the installation of `org`
+    /// that serves it: `None` for a `token` identity, which core signs for
+    /// itself.
+    async fn serving_plugin(
+        &self,
+        org: &str,
+        identity: &CloudIdentity,
+    ) -> Result<Result<Option<ServingPlugin>, NotServing>, ExecError> {
+        if identity.form() != CloudIdentityForm::Certificate {
+            return Ok(Ok(None));
+        }
+        let Some(exchanger) = &self.step_credentials else {
+            return Ok(Err(NotServing::Withheld(
+                "this server runs no plugins".to_string(),
+            )));
+        };
+        let serving = exchanger
+            .serving(org, identity.service.plugin().unwrap_or_default())
+            .await
+            .map_err(ExecError::Other)?;
+        Ok(serving.map(Some))
+    }
+
+    /// A token for `identity`, signed for `step` at `now` (unix seconds), and
+    /// when it expires.
+    fn sign_token(
+        &self,
+        identity: &CloudIdentity,
+        step: &CredentialStep,
+        now: i64,
+    ) -> Result<(String, i64), ExecError> {
+        let jti: [u8; 16] = rand::random();
+        let signed = self
+            .signer
+            .sign_token(identity, step, now, jti)
+            .map_err(|e| {
+                ExecError::Launch(format!(
+                    "signing the token of cloud identity `{}`: {e}",
+                    identity.name
+                ))
+            })?;
+        Ok((signed.jwt, signed.expires_at))
+    }
+
+    /// The credential `plugin` returns for `identity` and `step`, waiting for
+    /// its answer at most `answer_within` when that is given. What the plugin
+    /// said of a failure goes to the log only: the Run page says what core
+    /// saw.
+    async fn exchange(
+        &self,
+        plugin: &ServingPlugin,
+        identity: &CloudIdentity,
+        step: &CredentialStep,
+        answer_within: Option<std::time::Duration>,
+    ) -> Result<ExchangedCredential, NotAdmitted> {
+        // `serving_plugin` names no plugin without an exchanger.
+        let exchanger = self
+            .step_credentials
+            .as_ref()
+            .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
+        exchanger
+            .exchange(plugin, identity, step, answer_within)
+            .await
+            .map_err(|e| {
+                let installation = &plugin.installation;
+                let seen = e.seen(&installation.name);
+                tracing::warn!(identity = %identity.id, plugin = %installation.name,
+                    error = %e.detail, seen = %seen, plugin_said = %e.said(),
+                    "cloud identity: the step credential exchange failed");
+                NotAdmitted::Exchange(ExchangeGaveNone {
+                    identity: identity.name.to_string(),
+                    seen,
+                    refused: e.refused(),
+                })
+            })
     }
 }
 
@@ -561,7 +664,8 @@ pub(crate) enum CloudIdentityDecision {
 
 /// The decision for each cloud identity `occasion` names (the ones `step`
 /// asks for at a launch, the ones its unit holds at a refresh), in order.
-/// With `launch` `None` or no signer, each is withheld.
+/// With `launch` `None` (cloud identities are not set up on this server),
+/// each is withheld.
 ///
 /// - In an Environment-governed Run (deploy context `ctx`) an identity is the
 ///   Environment's authority. The launch passed the Environment's launch
@@ -613,7 +717,7 @@ pub(crate) async fn decide_cloud_identities(
             .map(|n| CloudIdentityDecision::Withheld(withheld::cloud_identity(cause, why(n))))
             .collect())
     };
-    let Some(launch) = launch.filter(|l| l.signer.is_some()) else {
+    let Some(launch) = launch else {
         return withhold_all(Cause::NotSetUp, &|n| {
             format!("{NOT_SET_UP}, so this step gets no credential for cloud identity `{n}`")
         });
@@ -730,19 +834,9 @@ pub(crate) async fn decide_cloud_identities(
     };
     let mut decisions = Vec::with_capacity(names.len());
     for name in names {
-        let found = match CloudIdentityName::parse(name) {
-            Ok(parsed) => launch
-                .store
-                .resolve_cloud_identity(
-                    &org,
-                    &project,
-                    environment.as_ref().map(|e| e.name.as_str()),
-                    &parsed,
-                )
-                .await
-                .map_err(|e| ExecError::Other(e.to_string()))?,
-            Err(_) => None,
-        };
+        let found = launch
+            .resolve(&org, &project, environment.as_ref(), name)
+            .await?;
         let changed = occasion
             .launched_id(name)
             .zip(found.as_ref())
@@ -791,22 +885,13 @@ pub(crate) async fn decide_cloud_identities(
                      defined for a narrower scope), so its credential is not renewed"
                 ),
             )),
-            Some(identity) if identity.form() == CloudIdentityForm::Certificate => {
-                let plugin = identity.service.plugin().unwrap_or_default().to_string();
-                let serving = match &launch.step_credentials {
-                    Some(exchanger) => exchanger
-                        .serving(&org, &plugin)
-                        .await
-                        .map_err(ExecError::Other)?,
-                    None => Err(NotServing::Withheld(
-                        "this server runs no plugins".to_string(),
-                    )),
-                };
+            Some(identity) => {
+                let serving = launch.serving_plugin(&org, &identity).await?;
                 match serving {
                     Ok(plugin) => CloudIdentityDecision::Admitted {
                         identity,
                         step: credential_step.clone(),
-                        plugin: Some(plugin),
+                        plugin,
                     },
                     Err(NotServing::Unreadable(why)) => {
                         CloudIdentityDecision::Undecided(ExchangeGaveNone {
@@ -816,6 +901,7 @@ pub(crate) async fn decide_cloud_identities(
                         })
                     }
                     Err(NotServing::Withheld(why)) => {
+                        let plugin = identity.service.plugin().unwrap_or_default();
                         CloudIdentityDecision::Withheld(withheld::cloud_identity(
                             Cause::FormNotServed,
                             format!(
@@ -827,11 +913,6 @@ pub(crate) async fn decide_cloud_identities(
                     }
                 }
             }
-            Some(identity) => CloudIdentityDecision::Admitted {
-                identity,
-                step: credential_step.clone(),
-                plugin: None,
-            },
             None => CloudIdentityDecision::Withheld(withheld::cloud_identity(
                 Cause::NotSet,
                 match &environment {
@@ -899,8 +980,7 @@ impl From<ExecError> for NotAdmitted {
 /// credential, as the launch spec carries them; each withheld one is pushed
 /// onto `withheld`. `now` is unix seconds.
 ///
-/// - A `token` identity gets a token signed for its Step at `now` by
-///   `launch`'s signer.
+/// - A `token` identity gets a token `launch` signs for its Step at `now`.
 /// - A `certificate` identity gets the credential document its plugin
 ///   returns from an exchange, and the environment variables the plugin's
 ///   manifest binds, resolved. Its settings are checked against the
@@ -978,48 +1058,21 @@ pub(crate) async fn admit_credentials(
         exchange,
     } in planned
     {
+        // `decide_cloud_identities` admits nothing without a `launch`.
+        let launch = launch.ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
         let (credential, expires_at) = match exchange {
             None => {
-                // `decide_cloud_identities` admits nothing without a signer.
-                let signer = launch
-                    .and_then(|l| l.signer.as_deref())
-                    .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
-                let jti: [u8; 16] = rand::random();
-                let signed = signer.sign_token(&identity, &step, now, jti).map_err(|e| {
-                    ExecError::Launch(format!(
-                        "signing the token of cloud identity `{}`: {e}",
-                        identity.name
-                    ))
-                })?;
-                (AdmittedCredential::Token(signed.jwt), signed.expires_at)
+                let (jwt, expires_at) = launch.sign_token(&identity, &step, now)?;
+                (AdmittedCredential::Token(jwt), expires_at)
             }
             Some(PlannedExchange {
                 plugin,
                 env,
                 served,
             }) => {
-                let installation = &plugin.installation;
-                // `decide_cloud_identities` admits a certificate identity
-                // only with an exchanger.
-                let exchanger = launch
-                    .and_then(|l| l.step_credentials.as_deref())
-                    .ok_or_else(|| ExecError::Launch(NOT_SET_UP.to_string()))?;
-                let exchanged = exchanger
+                let exchanged = launch
                     .exchange(&plugin, &identity, &step, occasion.exchange_timeout())
-                    .await
-                    .map_err(|e| {
-                        // The detail and the plugin's words go to the log
-                        // only; the Run page says what core saw.
-                        let seen = e.seen(&installation.name);
-                        tracing::warn!(identity = %identity.id, plugin = %installation.name,
-                            error = %e.detail, seen = %seen, plugin_said = %e.said(),
-                            "cloud identity: the step credential exchange failed");
-                        NotAdmitted::Exchange(ExchangeGaveNone {
-                            identity: identity.name.to_string(),
-                            seen,
-                            refused: e.refused(),
-                        })
-                    })?;
+                    .await?;
                 (
                     AdmittedCredential::Document {
                         document: exchanged.document,
