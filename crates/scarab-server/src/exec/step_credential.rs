@@ -29,7 +29,10 @@
 //! The Run page is read by everyone who can view the Run, so it says only
 //! what core saw itself ([`ExchangeFailure::seen`]): what the broker recorded
 //! of the cloud's last answer (its status, and the error type from the
-//! header the manifest names), or that there was none.
+//! header the manifest names), or that there was none. A plugin may name one
+//! of core's reasons beside its words ([`StepCredentialRefusalReason`]); the
+//! page then has core's sentence for it, as what the plugin says, when the
+//! broker saw the cloud refuse and give the exchange no success.
 //!
 //! The plugin's words are text from code an org admin installed. They go to
 //! the server's log only, and are read as if the plugin lies:
@@ -70,7 +73,7 @@ use scarab_engine::MIN_DOCUMENT_STRING_BYTES;
 use scarab_plugin::{
     InstallationState, PluginConnectionAuthScheme, PluginInstallation, PluginStore,
     PluginStoreError, StepCredentialAnswer, StepCredentialIdentity, StepCredentialRefusal,
-    StepCredentialRequest, STEP_CREDENTIAL_PATH,
+    StepCredentialRefusalReason, StepCredentialRequest, STEP_CREDENTIAL_PATH,
 };
 
 use crate::base::text::{holds_opaque_run, is_invisible};
@@ -283,6 +286,8 @@ pub(crate) struct ExchangeFailure {
     pub detail: String,
     /// The plugin's own reason, for the server's log.
     said: Option<PluginWords>,
+    /// Which of core's reasons the plugin named.
+    reason: Option<StepCredentialRefusalReason>,
     seen: Seen,
 }
 
@@ -312,13 +317,26 @@ impl ExchangeFailure {
         Self {
             detail: detail.into(),
             said: None,
+            reason: None,
             seen,
         }
     }
 
     /// What everyone who can view the Run is told, naming the installation
-    /// `plugin`: core's words, the cloud's status and its error type.
+    /// `plugin`: core's words, the cloud's status and its error type, and
+    /// core's sentence for the reason the plugin named.
     pub(crate) fn seen(&self, plugin: &str) -> String {
+        let answered = self.answered(plugin);
+        match self.reason {
+            Some(reason) => format!(
+                "{answered}. Plugin `{plugin}` says that {}",
+                reason_words(reason)
+            ),
+            None => answered,
+        }
+    }
+
+    fn answered(&self, plugin: &str) -> String {
         match &self.seen {
             Seen::NoDestination => "the identity's settings give the exchange no destination the \
                                     plugin's manifest admits"
@@ -378,7 +396,37 @@ impl ExchangeFailure {
         if any_success {
             self.said = None;
         }
+        // A reason explains a refusal the broker saw, and one that is about
+        // the identity: not a rate limit, nor a cloud that fails.
+        let explains = answers
+            .refusal
+            .as_ref()
+            .is_some_and(|r| [400, 401, 403, 404].contains(&r.status));
+        if any_success || !explains {
+            self.reason = None;
+        }
         self
+    }
+}
+
+/// Core's sentence for `reason`, after "says that": what it means, then what
+/// to check and where. It names no id or setting's value.
+fn reason_words(reason: StepCredentialRefusalReason) -> &'static str {
+    match reason {
+        StepCredentialRefusalReason::RoleRefused => {
+            "the cloud did not let the identity take its role. Check in the cloud that the role \
+             exists, and that its trust rule admits this identity's id and, where the rule names \
+             an Environment, this Run's"
+        }
+        StepCredentialRefusalReason::ProfileNotFound => {
+            "the profile in the identity's settings does not exist. Check the profile and the \
+             region on the cloud identity's page in Scarab"
+        }
+        StepCredentialRefusalReason::CaRegistrationNotFound => {
+            "the trust anchor in the identity's settings, the cloud's record of Scarab's CA, does \
+             not exist. Check the trust anchor and the region on the cloud identity's page in \
+             Scarab"
+        }
     }
 }
 
@@ -587,16 +635,15 @@ impl StepCredentialExchanger {
             .await
             .map_err(|e| ExchangeFailure::new(Seen::PluginSilent, e))?;
         if answer.status() != StatusCode::OK {
-            let words = serde_json::from_slice::<StepCredentialRefusal>(answer.body())
-                .ok()
-                .and_then(|r| PluginWords::of(&r.error, &request.exchange_token));
+            let refusal = serde_json::from_slice::<StepCredentialRefusal>(answer.body()).ok();
             return Err(ExchangeFailure {
                 detail: format!(
                     "plugin `{}` answered the step credential request with {}",
                     installation.name,
                     answer.status()
                 ),
-                said: words,
+                reason: refusal.as_ref().and_then(|r| r.reason),
+                said: refusal.and_then(|r| PluginWords::of(&r.error, &request.exchange_token)),
                 seen: Seen::NoCloudAnswer,
             });
         }
@@ -732,6 +779,54 @@ mod tests {
         }
         assert!(ExchangeFailure::new(Seen::NoDestination, "").refused());
         assert!(!ExchangeFailure::new(Seen::PluginSilent, "").refused());
+    }
+
+    /// Kills: a reason with no sentence of core's; one shown beside a rate
+    /// limit, with no answer of the cloud, or once the plugin may hold a
+    /// credential; a reason that changes how long core tries.
+    #[test]
+    fn a_reason_is_core_words_for_a_refusal_the_broker_saw() {
+        use StepCredentialRefusalReason::*;
+        let failure = |reason| ExchangeFailure {
+            reason: Some(reason),
+            ..ExchangeFailure::new(Seen::NoCloudAnswer, "")
+        };
+        let answers = |status: Option<u16>, carried| ExchangeAnswers {
+            carried,
+            refusal: status.map(|status| CloudRefusal {
+                status,
+                error_type: None,
+            }),
+        };
+        for (reason, words) in [
+            (RoleRefused, "trust rule admits this identity's id"),
+            (ProfileNotFound, "the profile in the identity's settings"),
+            (
+                CaRegistrationNotFound,
+                "the trust anchor in the identity's settings",
+            ),
+        ] {
+            let shown = failure(reason).after(&answers(Some(403), none()));
+            let said = shown.seen("cloud");
+            assert!(
+                said.starts_with("the cloud answered 403. Plugin `cloud` says that "),
+                "{said}"
+            );
+            assert!(said.contains(words), "{said}");
+            assert!(shown.refused());
+        }
+        for status in [Some(429), Some(500), None] {
+            let said = failure(RoleRefused)
+                .after(&answers(status, none()))
+                .seen("cloud");
+            assert!(!said.contains("says that"), "{status:?}: {said}");
+        }
+        let session = serde_json::json!({"session": "s3cr3t-from-the-cloud"});
+        let carried: CarriedStrings = CarriedStrings::of_response(&session).into_iter().collect();
+        let said = failure(RoleRefused)
+            .after(&answers(Some(403), carried))
+            .seen("cloud");
+        assert_eq!(said, "the cloud answered 403");
     }
 
     /// Kills: a plugin that returns a credential it got in another
