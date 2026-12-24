@@ -375,6 +375,12 @@ probe() {
 }
 kc delete namespace "$canary_ns" --ignore-not-found --wait=true >/dev/null
 kc create namespace "$canary_ns" >/dev/null
+# Kubernetes makes the namespace's default service account a moment later, and
+# refuses a Pod before that.
+for _ in $(seq 1 30); do
+  kc get serviceaccount default -n "$canary_ns" >/dev/null 2>&1 && break
+  sleep 1
+done
 open_result="$(probe open REACHED)"
 [ "$open_result" = REACHED ] \
   || die "the NetworkPolicy canary cannot reach the API server even with no policy ($open_result); the probe itself is broken"
