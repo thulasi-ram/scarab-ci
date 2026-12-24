@@ -32,7 +32,7 @@ use super::{
     wait_until_ready, End, Facts, Options, PROGRESS_EVERY,
 };
 use crate::depot::depot_expiry::{past_retention, RetentionRegistry};
-use crate::depot::verify::{Record, Stored, Walk, Walked};
+use crate::depot::verify::{time_left, Record, Stored, Walk, Walked};
 
 /// What the walk reads. The sessions of `db` need not be able to write.
 pub(crate) struct Reads<'a> {
@@ -242,7 +242,8 @@ async fn walk_all(
     let mut found = Found::default();
     let mut packs = BTreeSet::new();
     let mut noted = 0;
-    let mut said = Instant::now();
+    let began = Instant::now();
+    let mut said = began;
     for (n, record) in records.iter().enumerate() {
         let asked = walk.asked();
         match walk_one(walk, record, options, out).await? {
@@ -270,11 +271,11 @@ async fn walk_all(
         let written = facts.wal_within(db, options).await?;
         if said.elapsed() >= PROGRESS_EVERY {
             said = Instant::now();
+            let (done, of) = (n as u64 + 1, records.len() as u64);
             out(format!(
-                "{} of {} records, {} read, {} of WAL written meanwhile.",
-                n + 1,
-                records.len(),
+                "{done} of {of} records, {} read, {}. {} of WAL written meanwhile.",
                 megabytes(walk.read()),
+                time_left(done, of, began.elapsed()),
                 megabytes(written)
             ));
         }
