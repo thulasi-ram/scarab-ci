@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798105930,"nonce":"DobCwypKdcFuOmuVm8UDJm/9gUs=","message":"Merged to main in #369: trigger_run reuses a Run's file through the MCP plugin, and is refused when the manifest lacks run read.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798105930,"nonce":"aclqTS+gvcF/bImlbrC4294NwgQ=","status":2}]}
