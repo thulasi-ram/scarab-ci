@@ -168,11 +168,6 @@ data:
          fails the boot loudly, never a degraded start. */}}
   SCARAB_CONNECTIONS_FILE: {{ include "scarab.connectionsPath" . | quote }}
   {{- end }}
-  {{- with (.Values.workspace.database | default dict).login }}
-  {{- /* The Data Depot's own Postgres login, which this server gives its
-         rights (git-bug 39b9c85). A name, not a secret. */}}
-  SCARAB_DEPOT_DATABASE_LOGIN: {{ . | quote }}
-  {{- end }}
   {{- /* Recorded with each change the chart makes to an org's settings, a
          release of the last of them included. */}}
   SCARAB_CHART_VERSION: {{ .Chart.Version | quote }}

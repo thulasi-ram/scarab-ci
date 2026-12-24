@@ -591,8 +591,7 @@ $want"
   [ -z "$got" ] || fail "$case: the Depot mounts the volumes $got"
   names=$( { yq -N "$all"' | .env[].name' <<<"$pod"
     yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-workspace") | .data | keys | .[]' <<<"$out"; } | sort)
-  # One of them only comes with a database login of its own (below).
-  got=$( { grep '^SCARAB_' <<<"$names"; echo SCARAB_DEPOT_DATABASE_LOGIN; } | sort -u)
+  got=$(grep '^SCARAB_' <<<"$names" | sort -u)
   [ "$got" = "$settings" ] || fail "$case: the Depot's SCARAB_* names and DEPOT_SETTINGS differ (< Pod, > DEPOT_SETTINGS):
 $(diff <(echo "$got") <(echo "$settings"))"
   got=$(yq -N "$all"' | .name as $c | .env[] | $c + " " + .name' <<<"$pod" | sort | uniq -d)
@@ -608,36 +607,6 @@ check_depot "the chart's Secret" t-scarab "$depot_keys" "${own_secret[@]}"
 check_depot "existingSecret" mine "$depot_keys" --set secrets.workspaceTokenSecret= --set secrets.existingSecret=mine
 check_depot "extraSecretKeys" mine "$(tr ' ' '\n' <<<"$depot_keys EXTRA_KEY" | sort | xargs)" \
   --set secrets.workspaceTokenSecret= --set secrets.existingSecret=mine --set 'workspace.extraSecretKeys={EXTRA_KEY,PGPASSWORD}'
-# A database login of the Depot's own: the server's URL, user, password and
-# client key stay out, those in scarab.extraEnv too.
-own_login=(--set workspace.database.login=scarab_depot --set workspace.database.urlSecret.name=depot-db --set workspace.database.urlSecret.key=url)
-of_the_server=()
-for name in SCARAB_DATABASE_URL PGUSER PGPASSWORD PGPASSFILE PGSSLCERT PGSSLKEY; do
-  of_the_server+=(--set "scarab.extraEnv.$name=not-for-the-depot")
-done
-out=$(helm template t "$chart" "${everything[@]}" "${own_secret[@]}" "${own_login[@]}" \
-  --set-json 'scarab.extraEnv={"PGSSLMODE":"verify-full"}' "${of_the_server[@]}" \
-  --set 'workspace.extraSecretKeys={PGPASSWORD}')
-pod=$(depot_pod "$out")
-got=$(yq -N '.spec.containers[0].env[] | select(.name == "SCARAB_DATABASE_URL") | .valueFrom.secretKeyRef | .name + " " + .key + " " + (.optional // false | tostring)' <<<"$pod")
-[ "$got" = "depot-db url false" ] || fail "with its own login the Depot's database URL is from: $got"
-got=$(yq -N '.spec.containers[0].env[].name | select(test("^PG"))' <<<"$pod" | sort | xargs)
-[ "$got" = "PGAPPNAME PGDATABASE PGHOST PGHOSTADDR PGOPTIONS PGPORT PGSSLMODE PGSSLROOTCERT" ] \
-  || fail "with its own login the Depot gets of the server's: $got"
-depot_map='select(.kind == "ConfigMap" and .metadata.name == "t-scarab-workspace") | .data'
-got=$(yq -N "$depot_map | keys | .[] | select(test(\"DATABASE|^PG\"))" <<<"$out" | xargs)
-[ "$got" = "PGSSLMODE SCARAB_DEPOT_DATABASE_LOGIN" ] || fail "with its own login the Depot's ConfigMap has: $got"
-got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_DATABASE_LOGIN' <<<"$out")
-[ "$got" = scarab_depot ] || fail "the server is told the Depot's login is '$got'"
-# The first step of the setup: the login alone changes nothing for the Depot.
-[ "$(depot_pod "$(helm template t "$chart" "${login[@]}")")" = "$(depot_pod "$(helm template t "$chart" "${login[@]}" --set workspace.database.login=scarab_depot)")" ] \
-  || fail "workspace.database.login alone changes the Depot's Pod template"
-for bad in "urlSecret.name=d" "urlSecret.key=k" "urlSecret.name=d,workspace.database.urlSecret.key=k" \
-  "login=l,workspace.database.urlSecret.name=t-scarab,workspace.database.urlSecret.key=SCARAB_DATABASE_URL"; do
-  if helm template t "$chart" "${login[@]}" --set "workspace.database.$bad" >/dev/null 2>&1; then
-    fail "workspace.database.$bad rendered; want a failure"
-  fi
-done
 # What the Pod sets itself, a secret of the server, and a forge connection's.
 for key in SCARAB_ROLE SCARAB_MASTER_KEY SCARAB_NEW_SETTING FORGE_TOKEN; do
   if helm template t "$chart" "${everything[@]}" --set "workspace.extraSecretKeys={$key}" >/dev/null 2>&1; then

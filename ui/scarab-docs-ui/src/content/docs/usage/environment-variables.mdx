@@ -19,7 +19,6 @@ machine, see [Local Development](/scarab-ci/get-started/local-development/).
 | Variable | Purpose |
 |---|---|
 | `SCARAB_DATABASE_URL` | Postgres connection, which holds run state and the event log; mandatory for every serving role. |
-| `SCARAB_DEPOT_DATABASE_LOGIN` | The name of a Postgres login that only the Data Depot uses (chart `workspace.database.login`). At every start, after its migrations, the server gives it the rights the Depot needs and takes away its others on Scarab's tables. It refuses to start when that login does not exist or can come to more than that, for example through a role it is a member of. The Depot gets the name too, and refuses a database URL with another login. Unset, the Depot uses the server's login. |
 | `SCARAB_ADDR` | Bind address (default `0.0.0.0:8080`). |
 | `SCARAB_ROLE` | Which slice(s) this process runs: `api` / `scheduler` / `executor` / `webhook` / `converged`, or `workspace` for the Data Depot. |
 | `SCARAB_EXECUTOR` | `k8s` (prod) or `local` (dev/CLI). |

@@ -163,7 +163,7 @@ async fn expiry_deletes_exactly_the_terminal_past_ttl_unpinned_fence_and_no_byte
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     let fa = expiry_drain(&h, "xa", "a").await; // terminal, old → expires
     let fb = expiry_drain(&h, "xb", "b").await; // running → survives
@@ -235,7 +235,7 @@ async fn a_borrowed_victim_survives_until_its_borrower_expires() {
         return;
     };
     h.runs_of_one_org(&["ba", "bb"]).await;
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     // A owns; B publishes the same root having PUT only the tree — its
     // blob dedups against A's committed pack, recording the (B, A) edge.
@@ -313,7 +313,7 @@ async fn the_reachability_floor_gates_pre_epoch_victims_only() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM depot_borrow_tracking_epoch")
         .fetch_one(db)
         .await
@@ -374,7 +374,7 @@ async fn the_recordless_arm_waits_for_the_same_floor_then_frees() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM depot_borrow_tracking_epoch")
         .fetch_one(db)
         .await
@@ -432,7 +432,7 @@ async fn the_in_txn_re_read_catches_a_rerun_flipping_the_run_non_terminal() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     let f = expiry_drain(&h, "rrf", "reread").await;
     seed_run(db, "rrf", "succeeded", 3600, false).await;
@@ -474,7 +474,7 @@ async fn a_deadlock_aborts_the_whole_pass_and_deletes_nothing() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     let f1 = expiry_drain(&h, "dl1", "dead1").await;
     let f2 = expiry_drain(&h, "dl2", "dead2").await;
@@ -522,7 +522,7 @@ async fn a_victim_that_fails_does_not_hold_up_those_behind_it() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let first = expiry_drain(&h, "vf1", "fails").await;
     let second = expiry_drain(&h, "vf2", "goes").await;
     let third = expiry_drain(&h, "vf3", "waits").await;
@@ -571,7 +571,7 @@ async fn a_run_that_is_being_pinned_is_left_for_a_later_pass() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let f = expiry_drain(&h, "pin", "pinning").await;
     seed_run(db, "pin", "succeeded", 3600, false).await;
     let pin = "UPDATE runs SET snapshots_pinned_at = 1 WHERE id = 'pin'";
@@ -602,7 +602,7 @@ async fn the_expiry_pass_blocks_on_a_committing_record_and_honours_its_edge() {
         return;
     };
     h.runs_of_one_org(&["iva", "ivb"]).await;
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     // The victim: committed owner, terminal old run — fully eligible.
     let ta = h.step_token("iva", "build", "a1");
@@ -734,7 +734,7 @@ async fn per_run_retention_profiles_change_candidacy() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     let fa = expiry_drain(&h, "pa", "prof-a").await; // short → expires
     let fb = expiry_drain(&h, "pb", "prof-b").await; // unnamed → keep (30d)
@@ -770,7 +770,7 @@ async fn a_default_shorter_than_every_profile_still_expires() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let registry = crate::depot::depot_expiry::RetentionRegistry::new(
         vec![scarab_pipeline::RetentionProfile {
             name: "keep".into(),
@@ -808,7 +808,7 @@ async fn a_record_posted_after_its_run_ended_expires_by_its_own_age() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let f = expiry_drain(&h, "late", "late-drain").await;
     seed_run(db, "late", "cancelled", 3600, false).await;
     let post = |age: i64| {
@@ -835,7 +835,7 @@ async fn a_short_ttl_owner_pinned_by_a_long_ttl_borrower_stays() {
         return;
     };
     h.runs_of_one_org(&["ka", "kb"]).await;
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     // Owner A (short TTL, past it) and deduping borrower B (default 30d
     // TTL, well within it) — the cross-class version of the borrow gate.
@@ -904,7 +904,7 @@ async fn a_window_of_long_ttl_blockers_cannot_starve_a_victim_behind_them() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     // The victim: a real drained fence on the 1d `short` profile, 2 days
     // terminal — genuinely expired under ITS OWN TTL.
@@ -987,7 +987,7 @@ async fn a_window_of_borrowed_blockers_cannot_starve_a_victim_behind_them() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     // The victim: a real drained fence, terminal an hour — genuinely past
     // the flat 1000s TTL, borrowed by nobody.
@@ -1090,7 +1090,7 @@ async fn a_borrower_arriving_inside_the_victim_txn_is_caught_and_counted() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     let f = expiry_drain(&h, "lbw", "late-borrow").await;
     seed_run(db, "lbw", "succeeded", 3600, false).await;
@@ -1164,7 +1164,7 @@ async fn a_dangling_edge_without_a_borrower_record_does_not_hide_the_owner() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
 
     let f = expiry_drain(&h, "dang", "dangling-edge").await;
     seed_run(db, "dang", "succeeded", 3600, false).await;
@@ -1218,7 +1218,7 @@ async fn nomination_passes_over_exactly_the_owners_with_a_live_borrower() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     seed_run(db, "own", "succeeded", 3600, false).await;
     let old = now_secs() - 3600;
     // `o-*` have a record, `d-*` only a committed pack from before the epoch.
@@ -1286,7 +1286,7 @@ async fn nomination_reads_one_borrower_of_each_old_record() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let old = now_secs() - 3600;
     // 100 old records and 100 old recordless packs, each borrowed by the same
     // 2000 young records.

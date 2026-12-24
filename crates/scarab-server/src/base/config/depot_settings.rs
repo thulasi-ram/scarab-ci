@@ -29,7 +29,6 @@ pub const DEPOT_SETTINGS: &[&str] = &[
     "SCARAB_WORKSPACE_WARM_BUDGET_BYTES",
     "SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT",
     "SCARAB_DEPOT_BLOB_AUTHZ",
-    "SCARAB_DEPOT_DATABASE_LOGIN",
 ];
 
 /// The `SCARAB_*` names among `set`, the variables of the Depot's environment,

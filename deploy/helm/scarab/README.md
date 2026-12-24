@@ -60,84 +60,6 @@ reads: `SCARAB_DATABASE_URL`, `SCARAB_WORKSPACE_TOKEN_SECRET`, the
 (listed at `workspace.extraSecretKeys` in `values.yaml`). If its AWS client
 needs another key of the Secret, name it there.
 
-### The Data Depot's own database login
-
-By default the Data Depot connects to Postgres with the server's login, which
-has rights on every table. Every step Pod can reach the Depot over the network,
-so whoever takes over the Depot could change users, roles and approvals. Give
-it a login of its own, which reaches the Depot's tables and two columns of
-`runs`:
-
-1. Create the login in Postgres, with no other rights. The limit keeps it from
-   using up the server's connections: count 20 for each Depot replica.
-
-   ```sql
-   CREATE ROLE scarab_depot LOGIN PASSWORD '...' CONNECTION LIMIT 20;
-   ```
-
-   A database made before Postgres 15, or upgraded from one, lets every login
-   create objects in the schema `public`. That is enough to take over the
-   server: it can be made to run a function the login put there. Take it away,
-   and give it to the server's login first, which creates its tables with it.
-   Run both in Scarab's database, as the schema's owner or a superuser: for
-   another login `REVOKE` only prints a warning.
-
-   ```sql
-   GRANT CREATE ON SCHEMA public TO <the server's login>;
-   REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-   ```
-
-2. Tell the server its name, and upgrade. The server gives the login its rights
-   at every start, after its migrations, and takes away any other right it had
-   given it on a table. A release that adds a table needs nothing from you.
-
-   ```yaml
-   workspace:
-     database:
-       login: scarab_depot
-   ```
-
-   The server refuses to start when the login does not exist, or can come to
-   more than that, itself or through a role it is a member of: another table, the
-   server's login, a superuser, `CREATEROLE`, `REPLICATION`, the files of the
-   database's host, `CREATE` in the schema or the database, or an object it owns.
-   The message says which.
-
-3. When that rollout is over, put the database URL with the new login in a
-   Secret in the release namespace, name it, and upgrade again. This restarts
-   the Depot.
-
-   ```sh
-   kubectl -n scarab create secret generic scarab-depot-database \
-     --from-literal=url='postgres://scarab_depot:...@postgres:5432/scarab'
-   ```
-
-   ```yaml
-   workspace:
-     database:
-       login: scarab_depot
-       urlSecret: { name: scarab-depot-database, key: url }
-   ```
-
-The Depot refuses to start when that URL connects as another login, or Postgres
-does not accept it. Its Pod gets neither the server's URL nor the server's
-`PGUSER`, `PGPASSWORD`, `PGPASSFILE`, `PGSSLCERT` or `PGSSLKEY`. It still gets
-the other `PG*` variables, such as `PGSSLMODE`.
-
-This does not limit what the Depot can do in the object store: whoever takes it
-over can still read and write the bucket, and the Depot's own tables. They can
-also hold a lock that a starting server waits for, which delays an upgrade.
-
-To change its password, change it in Postgres and in the Secret, one right after
-the other, and then restart the Depot: a Depot that starts with the old password
-stops.
-
-To go back, empty `urlSecret` first and upgrade, then empty `login`. The login
-keeps its rights in Postgres until you drop it (`DROP OWNED BY scarab_depot;
-DROP ROLE scarab_depot;`).
-
-### S3 without keys
-
 On EKS you can drop the S3 keys: leave `SCARAB_S3_ACCESS_KEY` /
 `SCARAB_S3_SECRET_KEY` unset and Scarab uses AWS's ambient credential chain
 (IRSA, Pod Identity, instance role). Annotate both ServiceAccounts with the
@@ -1618,7 +1540,6 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `workspace.enabled` | `true` | the ADR-0061 workspace service; renders only when a workspace token secret exists (above) |
 | `workspace.dataDir` | `/var/lib/scarab/cas` | where the warm tier's PVC is mounted (`SCARAB_WORKSPACE_DATA_DIR`) |
 | `workspace.extraSecretKeys` | `[]` | keys of the Secret the Depot gets besides the ones it reads (above) |
-| `workspace.database.login` / `.urlSecret` | `""` / `name: ""`, `key: ""` | a Postgres login of the Depot's own, which the server gives its rights (`SCARAB_DEPOT_DATABASE_LOGIN`), and the Secret key with the database URL that uses it; see [The Data Depot's own database login](#the-data-depots-own-database-login). Empty: the server's login |
 | `workspace.persistence.size` / `.storageClass` | `20Gi` / cluster default | the warm tier's volume — bounded by SPACE via the LRU sweep (git-bug cba7165); prefer local disk (above); must keep `user.*` extended attributes (ext4 and xfs usually do, NFS and EFS usually do not), without which a Cache restore is a miss unless the Org also published all of that Cache (above) |
 | `workspace.warmBudgetBytes` | `""` = 90% of the volume | warm space bound in plain bytes on disk (`SCARAB_WORKSPACE_WARM_BUDGET_BYTES`); the sweep evicts to 80% of it, committed-durable content first |
 | `workspace.warmMinFreeInodesPercent` | `""` = 10 | share of the warm volume's inodes the sweep keeps free (`SCARAB_WORKSPACE_WARM_MIN_FREE_INODES_PERCENT`, 0 to 99); under it the sweep evicts even with bytes under budget. Dedicated volume only (it counts the whole filesystem); `0` turns it off, as on a shared disk; a filesystem with no fixed inode table has no floor |

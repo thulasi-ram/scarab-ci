@@ -552,7 +552,7 @@ async fn receipt_rows(h: &DepotHarness, key: &str) -> Vec<(String, i64)> {
         "SELECT pack_key, bytes FROM depot_packs WHERE fence_key = $1 AND kind = 'commit'",
     )
     .bind(key)
-    .fetch_all(&h.pg.pool)
+    .fetch_all(&h.state.db)
     .await
     .expect("read the fence's commit pack rows")
 }
@@ -592,7 +592,7 @@ async fn assert_one_receipt(h: &DepotHarness, key: &str, case: &str) {
         "SELECT pack_key FROM depot_packs WHERE fence_key = $1 AND kind = 'body' AND committed",
     )
     .bind(key)
-    .fetch_all(&h.pg.pool)
+    .fetch_all(&h.state.db)
     .await
     .expect("read the fence's body packs");
     named.sort_unstable();
@@ -1099,7 +1099,7 @@ async fn a_reclaim_between_the_gate_and_the_record_txn_is_caught_inside_the_txn(
         "SELECT count(*) FROM depot_packs WHERE fence_key = $1 AND NOT committed",
     )
     .bind(&key)
-    .fetch_one(&h.pg.pool)
+    .fetch_one(&h.state.db)
     .await
     .expect("count staged packs");
     assert!(staged > 0, "precondition: the seal must have staged rows");

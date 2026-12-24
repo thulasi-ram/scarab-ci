@@ -28,12 +28,12 @@ async fn old_run(h: &DepotHarness, db: &PostgresDb, id: &str, identity: Option<&
     let root: String =
         sqlx::query_scalar("SELECT record->>'root' FROM depot_drain_records WHERE fence_key = $1")
             .bind(&fence)
-            .fetch_one(&h.pg.pool)
+            .fetch_one(&h.state.db)
             .await
             .expect("the drain's root");
     evidence(h, db, &run, "build", "a1", &root, identity).await;
     evidence(h, db, &run, "test", "a1", &root, identity).await;
-    seed_run(&h.pg.pool, id, "succeeded", 3600, false).await;
+    seed_run(&h.state.db, id, "succeeded", 3600, false).await;
     root
 }
 
@@ -53,7 +53,7 @@ async fn evidence(
     .bind(&run.0)
     .bind(name)
     .bind(attempt)
-    .execute(&h.pg.pool)
+    .execute(&h.state.db)
     .await
     .expect("attempt");
     db.set_step_output(run, &step(name), &AttemptId(attempt.into()), root, identity)
@@ -73,13 +73,13 @@ async fn expiry_marks_the_steps_snapshot_gone() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = PostgresDb::with_pool(h.pg.pool.clone());
+    let db = PostgresDb::with_pool(h.state.db.clone());
     let root = old_run(&h, &db, "once", Some("id")).await;
     old_run(&h, &db, "again", Some("id")).await;
     let (once, again) = (RunId("once".into()), RunId("again".into()));
     evidence(&h, &db, &again, "build", "a2", "later", Some("id-2")).await;
 
-    assert_eq!(expire_now(&h.pg.pool, &expiry_ttls()).await, 2);
+    assert_eq!(expire_now(&h.state.db, &expiry_ttls()).await, 2);
     let of_step = |run: RunId, name: &'static str| {
         let db = &db;
         async move { db.step_output(&run, &step(name)).await.expect("read") }
@@ -115,7 +115,7 @@ async fn the_steps_root_goes_with_the_attempt_that_made_it() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = PostgresDb::with_pool(h.pg.pool.clone());
+    let db = PostgresDb::with_pool(h.state.db.clone());
     let build = step("build");
     old_run(&h, &db, "results", Some("id")).await;
     let results = RunId("results".into());
@@ -123,7 +123,7 @@ async fn the_steps_root_goes_with_the_attempt_that_made_it() {
         "INSERT INTO attempts (run_id, step_id, attempt_id, started_at) \
          VALUES ('results', 'build', 'a2', 0)",
     )
-    .execute(&h.pg.pool)
+    .execute(&h.state.db)
     .await
     .expect("a second attempt");
     db.set_step_results(
@@ -138,7 +138,7 @@ async fn the_steps_root_goes_with_the_attempt_that_made_it() {
     let same = RunId("same".into());
     evidence(&h, &db, &same, "build", "a2", &root, Some("id")).await;
 
-    assert_eq!(expire_now(&h.pg.pool, &expiry_ttls()).await, 2);
+    assert_eq!(expire_now(&h.state.db, &expiry_ttls()).await, 2);
     assert_eq!(db.step_output(&results, &build).await.expect("read"), None);
     let kept = db.step_output(&same, &build).await.expect("read");
     assert_eq!(kept, Some(root));
@@ -154,9 +154,9 @@ async fn a_step_without_an_identity_keeps_its_root() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = PostgresDb::with_pool(h.pg.pool.clone());
+    let db = PostgresDb::with_pool(h.state.db.clone());
     let root = old_run(&h, &db, "old", None).await;
-    assert_eq!(expire_now(&h.pg.pool, &expiry_ttls()).await, 1);
+    assert_eq!(expire_now(&h.state.db, &expiry_ttls()).await, 1);
     let run = RunId("old".into());
     let left = db.step_output(&run, &step("build")).await.expect("read");
     assert_eq!(left, Some(root.clone()));
@@ -178,7 +178,7 @@ async fn a_rerun_after_expiry_widens_while_the_root_is_still_warm() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = PostgresDb::with_pool(h.pg.pool.clone());
+    let db = PostgresDb::with_pool(h.state.db.clone());
     let root = old_run(&h, &db, "rerun", Some("id")).await;
     let run = RunId("rerun".into());
     let oracle = CasSnapshots(h.state.cas.clone());
@@ -189,7 +189,7 @@ async fn a_rerun_after_expiry_widens_while_the_root_is_still_warm() {
         .expect("a plan");
     assert_eq!(before.invalidated, [step("test")]);
 
-    assert_eq!(expire_now(&h.pg.pool, &expiry_ttls()).await, 1);
+    assert_eq!(expire_now(&h.state.db, &expiry_ttls()).await, 1);
     assert!(
         scarab_engine::WorkspaceSnapshots::snapshot_present(&oracle, &root).await,
         "the root is still warm"

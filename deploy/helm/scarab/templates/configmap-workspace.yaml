@@ -12,9 +12,8 @@
 {{- with .Values.scarab.casConcurrency }}{{- $_ := set $d "SCARAB_CAS_CONCURRENCY" . }}{{- end }}
 {{- /* scarab.extraEnv reaches the server whole and the Depot in part: what
        the Depot or a library in it reads. */}}
-{{- $ownLogin := include "scarab.depotOwnLogin" . }}
 {{- range $k, $v := .Values.scarab.extraEnv }}
-{{- if and (regexMatch (include "scarab.depotExtraEnv" $) $k) (not (and $ownLogin (regexMatch (include "scarab.databaseLoginKeys" $) $k))) }}{{- $_ := set $d $k $v }}{{- end }}
+{{- if regexMatch (include "scarab.depotExtraEnv" $) $k }}{{- $_ := set $d $k $v }}{{- end }}
 {{- end }}
 {{- /* Warm space bound (git-bug cba7165). Unset renders nothing and the
        service defaults to 90% of the PVC's statvfs capacity. int64: Helm
@@ -30,9 +29,6 @@
 {{- /* Blob-read authorization mode (ticket 52ef3aa). Unset renders nothing
        and the service defaults to `enforce`. */}}
 {{- with .Values.workspace.blobAuthz }}{{- $_ := set $d "SCARAB_DEPOT_BLOB_AUTHZ" . }}{{- end }}
-{{- /* Which login its database URL must have (git-bug 39b9c85). Only with a
-       URL of its own: until then it has the server's. */}}
-{{- if $ownLogin }}{{- $_ := set $d "SCARAB_DEPOT_DATABASE_LOGIN" .Values.workspace.database.login }}{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
