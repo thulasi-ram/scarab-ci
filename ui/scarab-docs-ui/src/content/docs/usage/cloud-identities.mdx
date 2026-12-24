@@ -731,6 +731,6 @@ For each step and each refresh:
    | `ca_registration_not_found` | The cloud's record of Scarab's CA that the settings name does not exist, such as an AWS trust anchor |
 
    Scarab has its own sentence for each, which says what to check, and shows it on the Run page after
-   the status. It does so only when the cloud's last answer was a 400, 401, 403 or 404 and no request
+   the status. It does so only when the cloud's last answer was a 401, 403 or 404 and no request
    of the exchange succeeded. Leave `reason` out when you are not sure. Any other value counts as none,
    so you need no newer `minimum_scarab_version`: Scarab 0.28 and older ignore the field.

@@ -396,13 +396,9 @@ impl ExchangeFailure {
         if any_success {
             self.said = None;
         }
-        // A reason explains a refusal the broker saw, and one that is about
-        // the identity: not a rate limit, nor a cloud that fails.
-        let explains = answers
-            .refusal
-            .as_ref()
-            .is_some_and(|r| [400, 401, 403, 404].contains(&r.status));
-        if any_success || !explains {
+        // A reason explains a refusal the broker saw, and one that stays: not
+        // a rate limit, which may be a 400, nor a cloud that fails.
+        if any_success || !self.refused() {
             self.reason = None;
         }
         self
@@ -815,7 +811,7 @@ mod tests {
             assert!(said.contains(words), "{said}");
             assert!(shown.refused());
         }
-        for status in [Some(429), Some(500), None] {
+        for status in [Some(400), Some(429), Some(500), None] {
             let said = failure(RoleRefused)
                 .after(&answers(status, none()))
                 .seen("cloud");
