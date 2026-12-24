@@ -246,8 +246,8 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if (.Values.depotVerify | default dict).enabled -}}
 {{- fail "retention.depotExpiry is on together with depotVerify.enabled. Look at the result of the check first; then set on, and turn the check off, in another upgrade" -}}
 {{- end -}}
-{{- with include "scarab.depotBorrowsMode" . -}}
-{{- fail (printf "retention.depotExpiry is on together with depotBorrows.mode=%s. Look at its result first; then set on, and depotBorrows.mode to off, in another upgrade" .) -}}
+{{- with include "scarab.depotRepairRecordsMode" . -}}
+{{- fail (printf "retention.depotExpiry is on together with depotRepairRecords.mode=%s. Look at its result first; then set on, and depotRepairRecords.mode to off, in another upgrade" .) -}}
 {{- end -}}
 {{- end -}}
 {{- $mode -}}
@@ -852,7 +852,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   labels:
-    app.kubernetes.io/name: {{ include "scarab.name" $root | trunc 50 | trimSuffix "-" }}-{{ .job }}
+    app.kubernetes.io/name: {{ include "scarab.name" $root | trunc 42 | trimSuffix "-" }}-{{ .job }}
     app.kubernetes.io/instance: {{ $root.Release.Name }}
 spec:
   restartPolicy: Never
@@ -925,69 +925,69 @@ spec:
 {{- include "scarab.depotJobPod" (dict "root" . "job" "depot-verify" "args" $args "values" $verify) -}}
 {{- end -}}
 
-{{/* depotBorrows.mode as written; empty when it is off. YAML reads an unquoted
-     `on` or `off` as a boolean. `--reuse-values` from a chart without
-     depotBorrows leaves it nil. */}}
-{{- define "scarab.depotBorrowsMode" -}}
-{{- $mode := (.Values.depotBorrows | default dict).mode -}}
+{{/* depotRepairRecords.mode as written; empty when it is off. YAML reads an unquoted
+     `off` as a boolean. `--reuse-values` from a chart without
+     depotRepairRecords leaves it nil. */}}
+{{- define "scarab.depotRepairRecordsMode" -}}
+{{- $mode := (.Values.depotRepairRecords | default dict).mode -}}
 {{- if kindIs "bool" $mode -}}
 {{- $mode = ternary "on" "off" $mode -}}
 {{- end -}}
-{{- if not (has (toString $mode) (list "" "<nil>" "off" "report" "on" "exact-report" "exact")) -}}
-{{- fail (printf "depotBorrows.mode is %q: it takes off, report, on, exact-report or exact" (toString $mode)) -}}
+{{- if not (has (toString $mode) (list "" "<nil>" "off" "trim-report" "trim" "exact-report" "exact")) -}}
+{{- fail (printf "depotRepairRecords.mode is %q: it takes off, trim-report, trim, exact-report or exact" (toString $mode)) -}}
 {{- end -}}
 {{- if not (has (toString $mode) (list "" "<nil>" "off")) -}}
 {{- $mode -}}
 {{- end -}}
 {{- end -}}
 
-{{/* A number of megabytes in depotBorrows, as digits; empty when it is not set.
-     Dict: borrows (.Values.depotBorrows), key. Not `int64` alone: it reads
+{{/* A number of megabytes in depotRepairRecords, as digits; empty when it is not set.
+     Dict: repair (.Values.depotRepairRecords), key. Not `int64` alone: it reads
      "3GB" as 0. A number in a values file reaches this as a float. */}}
-{{- define "scarab.depotBorrowsMb" -}}
-{{- $value := get .borrows .key -}}
+{{- define "scarab.depotRepairRecordsMb" -}}
+{{- $value := get .repair .key -}}
 {{- if not (has (toString $value) (list "" "<nil>")) -}}
 {{- $digits := toString $value -}}
 {{- if and (kindIs "float64" $value) (eq (floor $value) $value) -}}
 {{- $digits = printf "%.0f" $value -}}
 {{- end -}}
 {{- if not (regexMatch "^[1-9][0-9]{0,8}$" $digits) -}}
-{{- fail (printf "depotBorrows.%s is %q: it takes a whole number of megabytes, such as 3000, without a unit" .key (toString $value)) -}}
+{{- fail (printf "depotRepairRecords.%s is %q: it takes a whole number of megabytes, such as 3000, without a unit" .key (toString $value)) -}}
 {{- end -}}
 {{- $digits -}}
 {{- end -}}
 {{- end -}}
 
-{{/* The Pod that changes the Data Depot's table of borrows. */}}
-{{- define "scarab.depotBorrowsPod" -}}
-{{- $borrows := .Values.depotBorrows -}}
-{{- $mode := include "scarab.depotBorrowsMode" . -}}
-{{- $args := list "borrows" (printf "--mode=%s" $mode) -}}
-{{- with include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "maxWalMb") -}}
+{{/* The Pod that repairs the Data Depot's records. */}}
+{{- define "scarab.depotRepairRecordsPod" -}}
+{{- $repair := .Values.depotRepairRecords -}}
+{{- $mode := include "scarab.depotRepairRecordsMode" . -}}
+{{- $args := list "repair-records" (printf "--mode=%s" $mode) -}}
+{{- with include "scarab.depotRepairRecordsMb" (dict "repair" $repair "key" "maxWalMb") -}}
 {{- $args = append $args (printf "--max-wal-mb=%s" .) -}}
 {{- end -}}
-{{- $free := include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "freeDiskMb") -}}
+{{- $free := include "scarab.depotRepairRecordsMb" (dict "repair" $repair "key" "freeDiskMb") -}}
 {{- if hasPrefix "exact" $mode -}}
-{{- with include "scarab.depotBorrowsMb" (dict "borrows" $borrows "key" "maxMbps") -}}
+{{- with include "scarab.depotRepairRecordsMb" (dict "repair" $repair "key" "maxMbps") -}}
 {{- $args = append $args (printf "--max-mbps=%s" .) -}}
 {{- end -}}
 {{- end -}}
 {{- if and (eq $mode "exact") (not (has (include "scarab.depotExpiry" .) (list "report" "off"))) -}}
-{{- fail "depotBorrows.mode is exact: set retention.depotExpiry to report. Otherwise old outputs are deleted as soon as it is done, before you have checked the result and saved the rows for the way back" -}}
+{{- fail "depotRepairRecords.mode is exact: set retention.depotExpiry to report. Otherwise old outputs are deleted as soon as it is done, before you have checked the result and saved the rows for the way back" -}}
 {{- end -}}
-{{- if has $mode (list "on" "exact") -}}
+{{- if has $mode (list "trim" "exact") -}}
 {{- $version := .Values.image.tag | default .Chart.AppVersion | toString -}}
-{{- $for := $borrows.forVersion | default "" | toString -}}
+{{- $for := $repair.forVersion | default "" | toString -}}
 {{- if ne $for $version -}}
-{{- fail (printf "depotBorrows.mode is %s for the version %q (depotBorrows.forVersion), and this chart runs %q. If it is done, set depotBorrows.mode to off. If you want it now, look at the free disk and at the connected servers again, and set depotBorrows.forVersion to %q" $mode $for $version $version) -}}
+{{- fail (printf "depotRepairRecords.mode is %s for the version %q (depotRepairRecords.forVersion), and this chart runs %q. If it is done, set depotRepairRecords.mode to off. If you want it now, look at the free disk and at the connected servers again, and set depotRepairRecords.forVersion to %q" $mode $for $version $version) -}}
 {{- end -}}
 {{- if not $free -}}
-{{- fail (printf "depotBorrows.mode is %s: set depotBorrows.freeDiskMb to the megabytes that are free on the database's volume with pg_wal. Postgres does not tell, and the command does not guess" $mode) -}}
+{{- fail (printf "depotRepairRecords.mode is %s: set depotRepairRecords.freeDiskMb to the megabytes that are free on the database's volume with pg_wal. Postgres does not tell, and the command does not guess" $mode) -}}
 {{- end -}}
 {{- $args = append $args (printf "--free-disk-mb=%s" $free) -}}
-{{- if $borrows.serversChecked -}}
+{{- if $repair.serversChecked -}}
 {{- $args = append $args "--servers-checked" -}}
 {{- end -}}
 {{- end -}}
-{{- include "scarab.depotJobPod" (dict "root" . "job" "depot-borrows" "args" $args "values" $borrows) -}}
+{{- include "scarab.depotJobPod" (dict "root" . "job" "depot-repair-records" "args" $args "values" $repair) -}}
 {{- end -}}

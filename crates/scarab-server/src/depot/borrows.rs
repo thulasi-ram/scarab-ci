@@ -1,4 +1,4 @@
-//! `scarab-server depot borrows`: remove the rows of `depot_fence_borrows` that
+//! `scarab-server depot repair-records`: remove the rows of `depot_fence_borrows` that
 //! only repeat others (git-bug d34026b), and then those that nobody needs
 //! ([`exact`]).
 //!
@@ -6,8 +6,8 @@
 //! an install of that time the table is large and says the same many times
 //! over. This changes no decision of expiry: [`graph`] says why.
 //!
-//! - **`report`** reads, computes, proves and prints. Its session cannot write.
-//! - **`on`** does the same, and then replaces the rows in one short
+//! - **`trim-report`** reads, computes, proves and prints. Its session cannot write.
+//! - **`trim`** does the same, and then replaces the rows in one short
 //!   transaction ([`swap`]). It holds expiry's pass lock from before the first
 //!   read. Whatever it cannot be sure of ends it, and the rows stay.
 //!
@@ -17,7 +17,7 @@
 //!
 //! **Cost.** The read is an index-only scan where the visibility map is set.
 //! Where it is not, or the hint bits are not, a read can write WAL (with
-//! `data_checksums` or `wal_log_hints`), so `report` says how much was written
+//! `data_checksums` or `wal_log_hints`), so `trim-report` says how much was written
 //! meanwhile and `--max-wal-mb` ends the command. After each batch it rests as
 //! long as the batch took. Memory: two bits for each pair of records.
 
@@ -36,7 +36,7 @@ use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use tokio::time::Instant;
 
-use crate::base::config::{BorrowsMode, Cli, DepotCommand};
+use crate::base::config::{Cli, DepotCommand, RepairMode};
 use crate::base::process::session;
 use crate::depot::edges::{
     incomplete, other_mark, wait_for_migration, Migrated, MigrationWait, IS_COMPLETE_SQL,
@@ -107,12 +107,12 @@ pub(crate) struct Limits {
     pub reduce_above: usize,
     /// How long to wait for a pass of expiry or of the Depot's reclaimer.
     pub pass_wait: Duration,
-    /// The most rows `on` keeps. More take longer than the table may stay
+    /// The most rows `trim` keeps. More take longer than the table may stay
     /// locked (measured: 122,500 in 2.3 s).
     pub keep: usize,
     /// Rows that [`exact`] reads, and as many that it leaves.
     pub exact_rows: u64,
-    /// With more rows for each record than this, on average, `on` comes before
+    /// With more rows for each record than this, on average, `trim` comes before
     /// [`exact`]. Records of 0.28.1 and later were seen to have 250; those from
     /// before have one for each record that was there.
     pub exact_rows_each: u64,
@@ -142,9 +142,9 @@ impl Default for Limits {
 /// How it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum End {
-    /// Nothing was asked for, or `report` is done.
+    /// Nothing was asked for, or a report is done.
     Reported,
-    /// `on` found no row to remove.
+    /// `trim` found no row to remove.
     Nothing,
     Swapped,
     /// `exact` is done, and every record has the rows it needs.
@@ -192,7 +192,7 @@ impl End {
             Self::Refused(why) => format!("NOT DONE: {why}. Nothing was changed."),
             Self::Unknown(why) => format!(
                 "NOT KNOWN: the connection was lost while the change was committed ({why}). It \
-                 is either all there or not at all, and both are safe. Run `report` to see."
+                 is either all there or not at all, and both are safe. Run it with --mode trim-report to see."
             ),
         }
     }
@@ -215,7 +215,7 @@ impl From<Stop> for End {
 
 /// Run the command, print what it says, and return the exit code.
 pub async fn run(cli: &Cli, command: &DepotCommand) -> i32 {
-    let &DepotCommand::Borrows {
+    let &DepotCommand::RepairRecords {
         mode,
         servers_checked,
         free_disk_mb,
@@ -227,12 +227,12 @@ pub async fn run(cli: &Cli, command: &DepotCommand) -> i32 {
     };
     let out = &mut |line: String| println!("{line}");
     let on = match mode {
-        BorrowsMode::Off => {
-            out("off: nothing was read. Ask for --mode report.".to_string());
+        RepairMode::Off => {
+            out("off: nothing was read. Ask for --mode trim-report.".to_string());
             return 0;
         }
-        BorrowsMode::Report | BorrowsMode::ExactReport => false,
-        BorrowsMode::On | BorrowsMode::Exact => true,
+        RepairMode::TrimReport | RepairMode::ExactReport => false,
+        RepairMode::Trim | RepairMode::Exact => true,
     };
     let options = Options {
         on,
@@ -248,14 +248,25 @@ pub async fn run(cli: &Cli, command: &DepotCommand) -> i32 {
         out(End::Refused("SCARAB_DATABASE_URL is not set".to_string()).closing());
         return 2;
     };
-    let db = match connect(url, on).await {
+    let mut db = match connect(url, on).await {
         Ok(db) => db,
         Err(e) => {
             out(End::from(e).closing());
             return 2;
         }
     };
-    if matches!(mode, BorrowsMode::Report | BorrowsMode::On) {
+    // When it cannot tell, it does the work.
+    if never_needed(&mut db).await.unwrap_or(false) {
+        out(
+            "This database was first made by Scarab 0.29.0 or later, so its records need no \
+             repair. Nothing was changed. If you copied records into it from an install that ran a \
+             version before 0.28.1, they keep the rows they came with: that takes space, and no \
+             file is lost by it."
+                .to_string(),
+        );
+        return 0;
+    }
+    if matches!(mode, RepairMode::TrimReport | RepairMode::Trim) {
         return borrows(db, &options, out).await.exit_code();
     }
     let stores = match Stores::open(cli).await {
@@ -273,7 +284,7 @@ pub async fn run(cli: &Cli, command: &DepotCommand) -> i32 {
     exact(db, &reads, &options, out).await.exit_code()
 }
 
-/// The one session of the command. Without `on` it refuses to write.
+/// The one session of the command. Without `on` (a mode that writes) it refuses to write.
 pub(crate) async fn connect(url: &str, on: bool) -> Result<PgConnection, sqlx::Error> {
     let options: PgConnectOptions = url.parse()?;
     let mut db = options.application_name(session::NAME).connect().await?;
@@ -285,6 +296,27 @@ pub(crate) async fn connect(url: &str, on: bool) -> Result<PgConnection, sqlx::E
         sqlx::query(&setting).execute(&mut db).await?;
     }
     Ok(db)
+}
+
+/// Whether the database was first made by a version that has migration 0165, so
+/// that no version before 0.28.1 wrote a record: one start applied all
+/// migrations up to it, and no record is older. One start is two minutes here:
+/// after a slower one the command does the work, which changes nothing that
+/// matters. The record is for data that was copied into a new database.
+pub(crate) async fn never_needed(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "WITH made AS ( \
+             SELECT (array_agg(installed_on ORDER BY version))[1] AS first, \
+                    max(installed_on) FILTER (WHERE version = 165) AS marked \
+             FROM _sqlx_migrations) \
+         SELECT COALESCE(marked >= first AND marked - first < interval '2 minutes', FALSE) AND NOT EXISTS ( \
+             SELECT 1 FROM depot_drain_records \
+             WHERE record->>'error' IS NULL \
+               AND posted_at < (SELECT EXTRACT(EPOCH FROM marked)::bigint FROM made)) \
+         FROM made",
+    )
+    .fetch_one(db)
+    .await
 }
 
 /// Do what `options` say on `db`, and tell `out` about it line by line. The
@@ -436,7 +468,7 @@ async fn work(
             if on {
                 return Err(End::Refused(why));
             }
-            out(format!("`on` will refuse: {why}."));
+            out(format!("`trim` will refuse: {why}."));
         }
         if !on {
             return Ok(End::Reported);
@@ -518,7 +550,7 @@ async fn hold_off_expiry(db: &mut PgConnection, wait: Duration) -> Result<(), En
         }
         if Instant::now() >= until {
             return Err(End::Refused(
-                "a pass of the Depot's expiry or of its reclaimer, or another `depot borrows`, \
+                "a pass of the Depot's expiry or of its reclaimer, or another `depot repair-records`, \
                  did not end. Try again later"
                     .to_string(),
             ));
@@ -619,7 +651,7 @@ impl Servers {
         }
         if self.unknown() {
             lines.push(format!(
-                "An older Scarab MAY BE CONNECTED. Sessions: {}. `on` refuses unless you pass \
+                "An older Scarab MAY BE CONNECTED. Sessions: {}. `trim` refuses unless you pass \
                  --servers-checked.",
                 self.suspects().join(", ")
             ));
@@ -633,7 +665,7 @@ impl Servers {
                 .map(|(name, n)| format!("{n} named {name:?}"))
                 .collect();
             lines.push(format!(
-                "Sessions of other database users, which do not stop `on`: {}.",
+                "Sessions of other database users, which do not stop `trim`: {}.",
                 others.join(", ")
             ));
         }

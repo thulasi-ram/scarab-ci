@@ -1,4 +1,4 @@
-//! `depot borrows --mode exact` ([`crate::depot::borrows`]) over a real Depot's
+//! `depot repair-records --mode exact` ([`crate::depot::borrows`]) over a real Depot's
 //! records: who keeps what, what goes then, and what it does when something
 //! changes meanwhile.
 
@@ -43,7 +43,7 @@ async fn run_on(
 
 /// Three outputs past their retention that share nothing, `first`, `second` and
 /// `third`, one past it whose file `shared` the output `live` needs, and the
-/// rows as `on` leaves them: a chain from `live` to `owner`.
+/// rows as `trim` leaves them: a chain from `live` to `owner`.
 struct Chain {
     h: DepotHarness,
     owner: String,
@@ -120,7 +120,7 @@ impl Chain {
     }
 }
 
-/// `report` first: it says what `exact` frees and changes nothing. Then `exact`:
+/// `exact-report` first: it says what `exact` frees and changes nothing. Then `exact`:
 /// `live` has a row to the one output it needs. The other three go in **one**
 /// pass, although they were a chain and are past their retention themselves. A
 /// drain that commits after the walk keeps its row. What stays passes `depot
@@ -260,7 +260,7 @@ async fn what_changed_since_the_walk_stops_it() {
     }
 }
 
-/// It names `on` while the rows of a record are far more than one needs, and
+/// It names `trim` while the rows of a record are far more than one needs, and
 /// has a limit of its own. A session that dies before the `COMMIT` changes
 /// nothing.
 #[tokio::test]
@@ -277,7 +277,7 @@ async fn it_refuses_too_many_rows_and_survives_a_kill() {
     for (options, why) in [
         (
             with(|o| o.limits.exact_rows_each = 0),
-            "Run --mode on first",
+            "Run --mode trim first",
         ),
         (with(|o| o.limits.exact_rows = 3), "more than 3 rows"),
         (with(|o| o.free_disk_mb = None), "--free-disk-mb"),
@@ -333,7 +333,7 @@ async fn a_record_without_an_answer_is_tried_again() {
     assert_eq!(end, End::Exact);
 }
 
-/// `on` after `exact` drops a needed row, because another record's rows say the
+/// `trim` after `exact` drops a needed row, because another record's rows say the
 /// same, and flags the rest. Nothing is lost by it, and `exact` writes the row
 /// again.
 #[tokio::test]

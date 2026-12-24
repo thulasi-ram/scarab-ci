@@ -1,4 +1,4 @@
-//! `depot borrows` ([`crate::depot::borrows`]) against a real Postgres: what it
+//! `depot repair-records` ([`crate::depot::borrows`]) against a real Postgres: what it
 //! leaves out, what it refuses, and what others see while it runs.
 
 mod exact;
@@ -9,7 +9,9 @@ use std::time::Duration;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection, PgPool};
 
-use crate::depot::borrows::{borrows, connect, swap, End, Faults, Limits, Options, Plan, Servers};
+use crate::depot::borrows::{
+    borrows, connect, never_needed, swap, End, Faults, Limits, Options, Plan, Servers,
+};
 use crate::depot::depot_expiry::{
     expire_committed_fences_once, expire_without_the_pass_lock, is_borrowed, report_pass,
 };
@@ -19,7 +21,7 @@ use crate::depot::workspaced::tests::expiry::{expiry_drain, expiry_ttls, seed_ru
 use crate::depot::workspaced::tests::{swap_db, DepotHarness, TestPg};
 use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
 
-/// `on`, for small graphs: every record with two rows or more can lose one. The
+/// `trim`, for small graphs: every record with two rows or more can lose one. The
 /// test's own pool has no name, so it is an unknown session.
 pub(super) fn on() -> Options {
     Options {
@@ -157,7 +159,7 @@ const CHAIN: [(&str, &str, bool); 4] = [
     ("e", "d", true),
 ];
 
-/// Mutations killed: `report` swaps; its session can write; a number that is
+/// Mutations killed: `trim-report` swaps; its session can write; a number that is
 /// left out.
 #[tokio::test]
 async fn report_changes_nothing_and_says_what_on_would_do() {
@@ -193,7 +195,7 @@ async fn report_changes_nothing_and_says_what_on_would_do() {
     let written = sqlx::query("DELETE FROM depot_fence_borrows")
         .execute(&mut session)
         .await;
-    assert!(written.is_err(), "the session of `report` can write");
+    assert!(written.is_err(), "the session of `trim-report` can write");
 }
 
 /// The chain is left. Then the records are deleted in each of the 120 orders,
@@ -274,7 +276,7 @@ fn orders(of: &[&'static str]) -> Vec<Vec<&'static str>> {
     all
 }
 
-/// A second `on` finds nothing and leaves the table's file alone. When a new
+/// A second `trim` finds nothing and leaves the table's file alone. When a new
 /// record gives it something to do, the marks of the first time stay: those
 /// records lose nothing this time, and still need what their owners lead to.
 ///
@@ -459,7 +461,7 @@ async fn a_reader_that_waited_for_the_swap_does_not_see_nobody() {
 }
 
 /// Without the row `#complete` expiry deletes nothing and says why, and
-/// `report` gives no numbers.
+/// `trim-report` gives no numbers.
 #[tokio::test]
 async fn expiry_deletes_nothing_without_the_mark() {
     let Some(h) = DepotHarness::start().await else {
@@ -485,7 +487,7 @@ async fn expiry_deletes_nothing_without_the_mark() {
 }
 
 /// The session dies between the last row and `COMMIT`. All is as it was, and
-/// the next `on` does it.
+/// the next `trim` does it.
 #[tokio::test]
 async fn a_kill_before_the_commit_changes_nothing() {
     let Some(pg) = TestPg::provision().await else {
@@ -503,7 +505,7 @@ async fn a_kill_before_the_commit_changes_nothing() {
     assert_eq!(table(db).await.0, rows(&CHAIN));
 }
 
-/// Whatever it cannot be sure of ends `on` before it writes.
+/// Whatever it cannot be sure of ends `trim` before it writes.
 ///
 /// Mutations killed: each of the checks left out.
 #[tokio::test]
@@ -650,7 +652,7 @@ async fn sessions_of_other_users_can_be_an_older_server() {
 }
 
 /// The Job starts beside the server that migrates: it waits, then goes on.
-/// `report` does its work. `on` looks at the sessions after the wait and
+/// `trim-report` does its work. `trim` looks at the sessions after the wait and
 /// refuses, although the operator checked them: that was before the upgrade.
 ///
 /// Mutations killed: no wait; the wait holds up the migration; the word of the
@@ -701,5 +703,44 @@ async fn it_waits_for_the_migration_and_goes_on() {
         } else {
             assert_eq!(end, End::Reported, "{text}");
         }
+    }
+}
+
+/// Only a database that one start of this version made needs no repair.
+///
+/// Mutations killed: an install from before counts as new; so does a new
+/// database with copied records, or one without the row of migration 0165.
+#[tokio::test]
+async fn only_a_database_made_by_this_version_needs_no_repair() {
+    let Some(pg) = TestPg::provision().await else {
+        return;
+    };
+    let url = swap_db(&pg.admin_url, &pg.dbname);
+    let mut db = connect(&url, true).await.expect("a session");
+    let made_now = "UPDATE _sqlx_migrations SET installed_on = now()";
+    for (sql, never) in [
+        ("SELECT 1", true),
+        (
+            "UPDATE _sqlx_migrations SET installed_on = now() - interval '1 day' WHERE version < 165",
+            false,
+        ),
+        // A clock that went back between the two.
+        (
+            "UPDATE _sqlx_migrations SET installed_on = now() - interval '1 day' WHERE version = 165",
+            false,
+        ),
+        (
+            "INSERT INTO depot_drain_records \
+                 (fence_key, run, step, attempt, version, posted_at, record) \
+             VALUES ('old', 'r', 's', 'a1', 1, 7, '{}')",
+            false,
+        ),
+        ("DELETE FROM depot_drain_records", true),
+        ("DELETE FROM _sqlx_migrations WHERE version = 165", false),
+    ] {
+        for sql in [made_now, sql] {
+            sqlx::query(sql).execute(&mut db).await.expect(sql);
+        }
+        assert_eq!(never_needed(&mut db).await.expect("the sign"), never, "{sql}");
     }
 }

@@ -113,20 +113,20 @@ scarab-server is deployed as release "{{ .Release.Name }}" in namespace "{{ .Rel
 
 The check of the Data Depot is on (depotVerify.enabled). Its result:
 
-  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/name={{ include "scarab.name" . | trunc 50 | trimSuffix "-" }}-depot-verify --tail=-1 -f
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/name={{ include "scarab.name" . | trunc 42 | trimSuffix "-" }}-depot-verify --tail=-1 -f
 
 Set depotVerify.enabled to false when it is done: a new server version reads
 the whole bucket again.
 {{- end }}
 
-{{- with include "scarab.depotBorrowsMode" . }}
+{{- with include "scarab.depotRepairRecordsMode" . }}
 
-`depot borrows` runs with mode {{ . }} (depotBorrows.mode). Its result:
+`depot repair-records` runs with mode {{ . }} (depotRepairRecords.mode). Its result:
 
-  kubectl -n {{ $.Release.Namespace }} logs -l app.kubernetes.io/name={{ include "scarab.name" $ | trunc 50 | trimSuffix "-" }}-depot-borrows --tail=-1 -f
+  kubectl -n {{ $.Release.Namespace }} logs -l app.kubernetes.io/name={{ include "scarab.name" $ | trunc 42 | trimSuffix "-" }}-depot-repair-records --tail=-1 -f
 
-Set depotBorrows.mode to off when it is done.{{ if has . (list "on" "exact") }} Until then an upgrade to another
-version fails: `{{ . }}` is for {{ $.Values.depotBorrows.forVersion }} only (depotBorrows.forVersion).{{ end }}
+Set depotRepairRecords.mode to off when it is done.{{ if has . (list "trim" "exact") }} Until then an upgrade to another
+version fails: `{{ . }}` is for {{ $.Values.depotRepairRecords.forVersion }} only (depotRepairRecords.forVersion).{{ end }}
 {{- end }}
 
 Check health:

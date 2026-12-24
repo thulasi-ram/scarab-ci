@@ -96,12 +96,13 @@
 #      changed); an unrelated value and an upgrade keep the name, so a check
 #      that runs goes on. The server's Pod template does not change, so it does
 #      not restart.
-#  17. depotBorrows, the Job that makes the Depot's table of borrows small
-#      again, and then exact. Off by default, and with null. Each mode, `on`
-#      quoted or not, reaches the command; `on` and `exact` without the free
-#      disk space or for another version, `exact` while expiry deletes, and any
-#      other word fail the render. So does retention.depotExpiry=on beside this
-#      Job or that of 16. The server's Pod template does not change.
+#  17. depotRepairRecords, the Job that makes the Depot's records small again,
+#      and then exact. Off by default, and with null. Each mode reaches the
+#      command; `trim` and `exact` without the free disk space or for another
+#      version, `exact` while expiry deletes, and any other word fail the
+#      render. So does retention.depotExpiry=on beside this Job or that of 16.
+#      The Job's name and its Pod's label have at most 63 characters. The
+#      server's Pod template does not change.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
@@ -761,67 +762,77 @@ out=$(helm template t "$chart" "${verify[@]}" --is-upgrade --set depotVerify.ena
 out=$(helm template t "$chart" "${verify[@]}" --set depotVerify.enabled=true --set fullnameOverride="$(printf 'n%.0s' {1..60})")
 [ "$(name "$out" | tr -d '\n' | wc -c)" -le 63 ] || fail "the Job's name is too long: $(name "$out")"
 
-# 17. The Job that makes the Depot's table of borrows small again.
+# 17. The Job that repairs the Depot's records.
 for off_as in '"off"' false null '""'; do
-  out=$(helm template t "$chart" "${verify[@]}" --set-json "depotBorrows.mode=$off_as")
-  [ -z "$(job "$out")" ] || fail "a Job renders with depotBorrows.mode=$off_as"
+  out=$(helm template t "$chart" "${verify[@]}" --set-json "depotRepairRecords.mode=$off_as")
+  [ -z "$(job "$out")" ] || fail "a Job renders with depotRepairRecords.mode=$off_as"
 done
-[ -z "$(job "$(helm template t "$chart" "${verify[@]}" --set-json depotBorrows=null)")" ] || fail "a Job renders with depotBorrows null"
-out=$(helm template t "$chart" "${verify[@]}" --set depotBorrows.mode=report)
-[ "$(server_pod "$off")" = "$(server_pod "$out")" ] || fail "depotBorrows.mode changes the server's Pod template"
+[ -z "$(job "$(helm template t "$chart" "${verify[@]}" --set-json depotRepairRecords=null)")" ] || fail "a Job renders with depotRepairRecords null"
+out=$(helm template t "$chart" "${verify[@]}" --set depotRepairRecords.mode=trim-report)
+[ "$(server_pod "$off")" = "$(server_pod "$out")" ] || fail "depotRepairRecords.mode changes the server's Pod template"
 got=$(yq -N '[.spec.backoffLimit, .spec.template.metadata.labels["app.kubernetes.io/name"], .spec.template.spec.containers[0].resources.limits.memory,
   (.spec.template.spec.containers[0].args | join(" "))] | join("|")' <<<"$(job "$out")")
-want="0|scarab-depot-borrows|1Gi|--flag depot borrows --mode=report --max-wal-mb=512"
-[ "$got" = "$want" ] || fail "depotBorrows.mode=report renders as
+want="0|scarab-depot-repair-records|1Gi|--flag depot repair-records --mode=trim-report --max-wal-mb=512"
+[ "$got" = "$want" ] || fail "depotRepairRecords.mode=trim-report renders as
 $got
 want
 $want"
 version=$(yq -r .appVersion "$chart/Chart.yaml")
-for on_as in '"on"' true; do
-  out=$(helm template t "$chart" "${verify[@]}" --set-json "depotBorrows.mode=$on_as" --set-string "depotBorrows.forVersion=$version" --set depotBorrows.freeDiskMb=3000 --set depotBorrows.serversChecked=true)
+  out=$(helm template t "$chart" "${verify[@]}" --set depotRepairRecords.mode=trim --set-string "depotRepairRecords.forVersion=$version" --set depotRepairRecords.freeDiskMb=3000 --set depotRepairRecords.serversChecked=true)
   got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
-  [ "$got" = "--flag depot borrows --mode=on --max-wal-mb=512 --free-disk-mb=3000 --servers-checked" ] || fail "depotBorrows.mode=$on_as renders as: $got"
-done
-# `on` is for one version: that of the chart, or image.tag.
-borrows_on=("${verify[@]}" --set-json 'depotBorrows.mode="on"' --set depotBorrows.freeDiskMb=3000)
-for wrong in "" --set-string=depotBorrows.forVersion=0.0.1 "--set-string=depotBorrows.forVersion=$version,image.tag=other"; do
-  if out=$(helm template t "$chart" "${borrows_on[@]}" ${wrong:+"$wrong"} 2>&1); then
-    fail "depotBorrows.mode=on renders for another version ($wrong)"
+  [ "$got" = "--flag depot repair-records --mode=trim --max-wal-mb=512 --free-disk-mb=3000 --servers-checked" ] || fail "depotRepairRecords.mode=trim renders as: $got"
+# The docs' command, which renders this file alone from the values of a release
+# (`null` when it has none), gives the Job of an upgrade.
+trim_report=(--set depotRepairRecords.mode=trim-report --set secrets.workspaceTokenSecret=x)
+got=$(name "$(echo null | helm template t "$chart" -f - "${trim_report[@]}" --show-only templates/depot-repair-records.yaml)")
+want=$(name "$(helm template t "$chart" --is-upgrade "${trim_report[@]}" --set configCheck.enabled=false)")
+[ "$got" = "$want" ] || fail "the documented command renders the Job $got; an upgrade renders $want"
+# `trim` is for one version: that of the chart, or image.tag.
+repair_trim=("${verify[@]}" --set depotRepairRecords.mode=trim --set depotRepairRecords.freeDiskMb=3000)
+for wrong in "" --set-string=depotRepairRecords.forVersion=0.0.1 "--set-string=depotRepairRecords.forVersion=$version,image.tag=other"; do
+  if out=$(helm template t "$chart" "${repair_trim[@]}" ${wrong:+"$wrong"} 2>&1); then
+    fail "depotRepairRecords.mode=trim renders for another version ($wrong)"
   fi
-  grep -q 'depotBorrows.forVersion' <<<"$out" || fail "depotBorrows.mode=on for another version fails with: $out"
+  grep -q 'depotRepairRecords.forVersion' <<<"$out" || fail "depotRepairRecords.mode=trim for another version fails with: $out"
 done
-helm template t "$chart" "${borrows_on[@]}" --set-string depotBorrows.forVersion=other,image.tag=other >/dev/null || fail "depotBorrows.forVersion does not follow image.tag"
+helm template t "$chart" "${repair_trim[@]}" --set-string depotRepairRecords.forVersion=other,image.tag=other >/dev/null || fail "depotRepairRecords.forVersion does not follow image.tag"
 # Megabytes are whole numbers. In a values file they are floats.
-borrows_on=("${verify[@]}" --set-json 'depotBorrows.mode="on"' --set-string "depotBorrows.forVersion=$version")
+repair_trim=("${verify[@]}" --set depotRepairRecords.mode=trim --set-string "depotRepairRecords.forVersion=$version")
 for key in freeDiskMb maxWalMb; do
   for wrong in '"3GB"' '"3e3"' 0.5 '"-1"' 0; do
-    if out=$(helm template t "$chart" "${borrows_on[@]}" --set-json depotBorrows.freeDiskMb=3000 --set-json "depotBorrows.$key=$wrong" 2>&1); then
-      fail "depotBorrows.$key=$wrong renders"
+    if out=$(helm template t "$chart" "${repair_trim[@]}" --set-json depotRepairRecords.freeDiskMb=3000 --set-json "depotRepairRecords.$key=$wrong" 2>&1); then
+      fail "depotRepairRecords.$key=$wrong renders"
     fi
-    grep -q "depotBorrows.$key is" <<<"$out" || fail "depotBorrows.$key=$wrong fails with: $out"
+    grep -q "depotRepairRecords.$key is" <<<"$out" || fail "depotRepairRecords.$key=$wrong fails with: $out"
   done
 done
-out=$(helm template t "$chart" "${borrows_on[@]}" -f <(printf 'depotBorrows: {freeDiskMb: 3000000, maxWalMb: 1000000}'))
+out=$(helm template t "$chart" "${repair_trim[@]}" -f <(printf 'depotRepairRecords: {freeDiskMb: 3000000, maxWalMb: 1000000}'))
 got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
-[ "$got" = "--flag depot borrows --mode=on --max-wal-mb=1000000 --free-disk-mb=3000000" ] || fail "large numbers of depotBorrows render as: $got"
-if out=$(helm template t "$chart" "${borrows_on[@]}" 2>&1); then
-  fail "depotBorrows.mode=on renders without freeDiskMb"
+[ "$got" = "--flag depot repair-records --mode=trim --max-wal-mb=1000000 --free-disk-mb=3000000" ] || fail "large numbers of depotRepairRecords render as: $got"
+if out=$(helm template t "$chart" "${repair_trim[@]}" 2>&1); then
+  fail "depotRepairRecords.mode=trim renders without freeDiskMb"
 fi
-grep -q 'depotBorrows.freeDiskMb' <<<"$out" || fail "depotBorrows.mode=on without freeDiskMb fails with: $out"
-out=$(helm template t "$chart" "${verify[@]}" --set depotBorrows.mode=exact-report)
+grep -q 'depotRepairRecords.freeDiskMb' <<<"$out" || fail "depotRepairRecords.mode=trim without freeDiskMb fails with: $out"
+out=$(helm template t "$chart" "${verify[@]}" --set depotRepairRecords.mode=exact-report)
 got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
-[ "$got" = "--flag depot borrows --mode=exact-report --max-wal-mb=512 --max-mbps=50" ] || fail "depotBorrows.mode=exact-report renders as: $got"
-exact=("${verify[@]}" --set depotBorrows.mode=exact --set-string "depotBorrows.forVersion=$version" --set depotBorrows.freeDiskMb=3000)
+[ "$got" = "--flag depot repair-records --mode=exact-report --max-wal-mb=512 --max-mbps=50" ] || fail "depotRepairRecords.mode=exact-report renders as: $got"
+exact=("${verify[@]}" --set depotRepairRecords.mode=exact --set-string "depotRepairRecords.forVersion=$version" --set depotRepairRecords.freeDiskMb=3000)
 out=$(helm template t "$chart" "${exact[@]}" --set retention.depotExpiry=report)
 got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
-[ "$got" = "--flag depot borrows --mode=exact --max-wal-mb=512 --max-mbps=50 --free-disk-mb=3000" ] || fail "depotBorrows.mode=exact renders as: $got"
-refuses "depotBorrows.mode=exact with the default expiry" "set retention.depotExpiry to report" "${exact[@]}"
-refuses "depotBorrows.mode=exact for another version" "depotBorrows.forVersion" "${exact[@]}" --set retention.depotExpiry=off --set-string depotBorrows.forVersion=0.0.1
-refuses "depotBorrows.mode=exact without freeDiskMb" "depotBorrows.freeDiskMb" "${exact[@]}" --set retention.depotExpiry=off --set depotBorrows.freeDiskMb=
+[ "$got" = "--flag depot repair-records --mode=exact --max-wal-mb=512 --max-mbps=50 --free-disk-mb=3000" ] || fail "depotRepairRecords.mode=exact renders as: $got"
+refuses "depotRepairRecords.mode=exact with the default expiry" "set retention.depotExpiry to report" "${exact[@]}"
+refuses "depotRepairRecords.mode=exact for another version" "depotRepairRecords.forVersion" "${exact[@]}" --set retention.depotExpiry=off --set-string depotRepairRecords.forVersion=0.0.1
+refuses "depotRepairRecords.mode=exact without freeDiskMb" "depotRepairRecords.freeDiskMb" "${exact[@]}" --set retention.depotExpiry=off --set depotRepairRecords.freeDiskMb=
 refuses "retention.depotExpiry=on with depotVerify" "depotVerify.enabled" "${verify[@]}" --set retention.depotExpiry=on --set depotVerify.enabled=true
-refuses "retention.depotExpiry=on with depotBorrows" "depotBorrows.mode=report" "${verify[@]}" --set retention.depotExpiry=on --set depotBorrows.mode=report
-if helm template t "$chart" "${verify[@]}" --set depotBorrows.mode=yes-please >/dev/null 2>&1; then
-  fail "an unknown depotBorrows.mode renders"
-fi
+refuses "retention.depotExpiry=on with depotRepairRecords" "depotRepairRecords.mode=trim-report" "${verify[@]}" --set retention.depotExpiry=on --set depotRepairRecords.mode=trim-report
+for wrong in '"on"' true '"report"' '"yes-please"'; do
+  refuses "depotRepairRecords.mode=$wrong" "it takes off, trim-report, trim, exact-report or exact" "${verify[@]}" --set-json "depotRepairRecords.mode=$wrong"
+done
+# Long names: the Job's becomes a label of its Pod, and a label has 63 characters.
+long=$(printf 'n%.0s' {1..60})
+out=$(helm template t "$chart" "${verify[@]}" --set depotRepairRecords.mode=trim-report --set "fullnameOverride=$long" --set "nameOverride=$long")
+for got in "$(name "$out")" "$(yq -N '.spec.template.metadata.labels["app.kubernetes.io/name"]' <<<"$(job "$out")")"; do
+  [[ ${#got} -le 63 && $got == *-depot-repair-records* ]] || fail "a name of the Job that repairs the records is $got"
+done
 
-echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot and its table of borrows render as expected"
+echo "chart_render_check: SCARAB_UI_URL, the provider secrets, the step namespace, the placement config, the step Pod admission policy, the server's startupProbe, the webhook delivery retention, the Depot's expiry, the plugin placement, the cloud identity keys, the credential server image, the providers' login, the helper images, the inode floor, the node metadata policies, the Depot's environment, the org settings, the check before an upgrade, the check of the Data Depot and the repair of its records render as expected"

@@ -1,0 +1,22 @@
+{{- if include "scarab.depotRepairRecordsMode" . -}}
+{{- /*
+  `scarab-server depot repair-records`: removes the rows of the Data Depot's
+  records that only repeat others, on an install that ran a version before
+  0.28.1, and then those that no stored output needs. As for depot-verify.yaml:
+  a Pod of its own that nothing selects, and a name made from the Pod, because a
+  Job cannot be changed. The name has at most 63 characters.
+*/ -}}
+{{- $pod := include "scarab.depotRepairRecordsPod" . -}}
+{{- $id := $pod | sha256sum | trunc 8 -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-depot-repair-records-%s" (include "scarab.fullname" . | trunc 33 | trimSuffix "-") $id }}
+  labels:
+    {{- include "scarab.labels" . | nindent 4 }}
+spec:
+  # Once: it says why it refused, and a second try would say the same.
+  backoffLimit: 0
+  template:
+    {{- $pod | nindent 4 }}
+{{- end }}

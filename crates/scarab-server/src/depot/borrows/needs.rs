@@ -161,7 +161,7 @@ impl Needs {
             let held = rows.kept_by(record, walked);
             if let Some(&owner) = owners.iter().find(|&owner| !held.contains(owner)) {
                 return Err(format!(
-                    "the record {} would newly borrow from {}",
+                    "the record {} would newly need {}",
                     name(record),
                     name(owner)
                 ));
@@ -465,7 +465,7 @@ mod tests {
         let mut before = rows(&[("b", "a", false), ("c", "b", false)]);
         let whole: &[(&str, &[&str])] = &[("a", &[]), ("b", &["a"]), ("c", &["a"])];
         let error = needs(&mut before, whole, &[]).err().expect("a fault");
-        assert!(error.contains("c would newly borrow from a"), "{error}");
+        assert!(error.contains("c would newly need a"), "{error}");
     }
 
     /// Past their retention: `a` to `f`. `f` holds `e`; both go. The living `x`

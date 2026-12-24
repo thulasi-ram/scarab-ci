@@ -81,12 +81,12 @@ impl fmt::Display for Stop {
         match self {
             Self::TooMany(most) => write!(
                 f,
-                "there are more than {most} records and fences they borrow from, which is the \
+                "there are more than {most} records and stored outputs that they need, which is the \
                  most this command handles. The rows stay as they are"
             ),
             Self::Circle(fence) => write!(
                 f,
-                "the record {fence} borrows from itself by way of others, which no version of \
+                "the record {fence} needs itself by way of others, which no version of \
                  Scarab writes"
             ),
             Self::Unproved(why) => write!(f, "{why}"),
@@ -233,7 +233,7 @@ impl Graph {
         for (record, before) in self.owners.iter().enumerate() {
             let now = &kept.owners[record];
             if let Some(&owner) = now.iter().find(|&&owner| !before.has(owner)) {
-                return Err(wrong(record, owner, "newly borrow from"));
+                return Err(wrong(record, owner, "newly need"));
             }
             let mut reached = Bits::default();
             let mut left = now.clone();

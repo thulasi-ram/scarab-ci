@@ -1,7 +1,7 @@
 //! `--mode exact`: give each record rows to the fences it needs, and to no
 //! other, so that old outputs can expire.
 //!
-//! After `on` a record leads to nearly every one before it, by way of others,
+//! After `trim` a record leads to nearly every one before it, by way of others,
 //! because the records from before 0.28.1 named all of them. What a record needs
 //! only its files can say. So this walks what each published, as
 //! [`crate::depot::verify`] does, and notes where a good copy is of what its own
@@ -172,7 +172,7 @@ async fn work(
     }
 }
 
-/// Refuse a table on which `on` is still due, and one that is too large.
+/// Refuse a table on which `trim` is still due, and one that is too large.
 async fn check_size(db: &mut PgConnection, options: &Options, records: u64) -> Result<(), End> {
     let limits = &options.limits;
     let due = limits.exact_rows_each.saturating_mul(records.max(1));
@@ -186,7 +186,7 @@ async fn check_size(db: &mut PgConnection, options: &Options, records: u64) -> R
     if rows > due {
         return Err(End::Refused(format!(
             "{records} records have more than {due} rows, so most of those only repeat others. \
-             Run --mode on first: it removes them and gives the disk back"
+             Run --mode trim first: it removes them and gives the disk back"
         )));
     }
     if rows > limits.exact_rows {
@@ -328,7 +328,7 @@ fn forecast_lines(
         ),
         (
             &then.floor,
-            "a Run from before borrow tracking can still need them",
+            "a Run from before Scarab recorded which output needs which can still need them",
         ),
         (&then.by_floor, "one of those needs a file of them"),
         (

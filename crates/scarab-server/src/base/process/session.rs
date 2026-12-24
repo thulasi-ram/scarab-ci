@@ -1,5 +1,5 @@
 //! The name this process's Postgres sessions carry (`application_name`), so
-//! that an operator, and `depot borrows`, can tell which version each server
+//! that an operator, and `depot repair-records`, can tell which version each server
 //! that is connected runs.
 
 /// `scarab-server/` and the version.

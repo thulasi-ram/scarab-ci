@@ -208,10 +208,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(scarab_server::serve::config_check::run(&cli, *must_compare).await);
     }
 
-    // Makes the Depot's table of borrows small, or exact. Needs the database, and
+    // Makes the Depot's records small, or exact. Needs the database, and
     // for `exact` what the check below needs.
     if let Some(scarab_server::config::ServerCommand::Depot {
-        command: command @ scarab_server::config::DepotCommand::Borrows { .. },
+        command: command @ scarab_server::config::DepotCommand::RepairRecords { .. },
     }) = &cli.command
     {
         std::process::exit(scarab_server::depot_borrows::run(&cli, command).await);

@@ -5,12 +5,12 @@
 -- changes nothing.
 --
 -- The column and the row stay. Older servers do not read them, and what
--- `scarab-server depot borrows` wrote there is true for as long as the rows
+-- `scarab-server depot repair-records` wrote there is true for as long as the rows
 -- are: without it `depot verify` of a later version would report files at risk
 -- that are not.
 --
 -- An older server does not look for the row '#complete'. So do not give it a
--- dump that was taken while `depot borrows` ran: with an empty
+-- dump that was taken while `depot repair-records` ran: with an empty
 -- `depot_fence_borrows` it deletes files that are still needed.
 --
 -- Before running it:
