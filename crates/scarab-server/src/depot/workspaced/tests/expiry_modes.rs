@@ -60,7 +60,7 @@ async fn report_mode_counts_and_deletes_nothing() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     let free = expiry_drain(&h, "free", "free").await;
     let bare = expiry_drain(&h, "bare", "bare").await;
     let held = expiry_drain(&h, "held", "held").await;
@@ -166,7 +166,7 @@ async fn off_runs_no_pass() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     let fence = expiry_drain(&h, "free", "free").await;
     seed_run(db, "free", "succeeded", 3600, false).await;
 
@@ -191,7 +191,7 @@ async fn the_configured_mode_reaches_the_loop() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     let fence = expiry_drain(&h, "free", "free").await;
     // Past the 14 days the configuration keeps packs for.
     seed_run(db, "free", "succeeded", 15 * 24 * 3600, false).await;
@@ -232,7 +232,7 @@ async fn a_recordless_fence_with_a_staged_pack_is_not_counted() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     sqlx::query(
         "INSERT INTO depot_packs (pack_key, fence_key, kind, bytes, committed, created_at) \
          VALUES ('done', 'f', 'body', 7, TRUE, 5), ('staged', 'f', 'body', 7, FALSE, 5)",
@@ -265,7 +265,7 @@ async fn a_held_pass_lock_is_counted() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     let fence = expiry_drain(&h, "free", "free").await;
     seed_run(db, "free", "succeeded", 3600, false).await;
     let mut holder = db.acquire().await.expect("a session").detach();

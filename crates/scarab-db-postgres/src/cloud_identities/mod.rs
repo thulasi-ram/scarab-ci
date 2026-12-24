@@ -3,6 +3,10 @@
 //! [`SecretScope::project_folded`] form, which every lookup and the unique
 //! name per scope use.
 
+/// `StepCredentialExchangeStore` (ADR-0090): open step credential
+/// exchanges, by the SHA-256 of their token.
+mod step_credential_exchanges;
+
 use async_trait::async_trait;
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityError, CloudIdentityForm, CloudIdentityId, CloudIdentityName,

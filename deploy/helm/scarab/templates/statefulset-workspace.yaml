@@ -62,7 +62,7 @@ spec:
         # does not restart the Depot.
         checksum/config: {{ include (print $.Template.BasePath "/configmap-workspace.yaml") . | sha256sum }}
         {{- with .Values.secrets }}
-        checksum/secret: {{ list .existingSecret .databaseUrl .workspaceTokenSecret .s3AccessKey .s3SecretKey | toJson | sha256sum }}
+        checksum/secret: {{ list .existingSecret (include "scarab.depotOwnLogin" $ | empty | ternary .databaseUrl "") .workspaceTokenSecret .s3AccessKey .s3SecretKey | toJson | sha256sum }}
         {{- end }}
         {{- with (mergeOverwrite (deepCopy (default (dict) .Values.podAnnotations)) (default (dict) .Values.workspace.podAnnotations)) }}
         {{- toYaml . | nindent 8 }}
@@ -121,6 +121,15 @@ spec:
                   name: {{ include "scarab.secretName" $ }}
                   key: {{ . }}
                   optional: true
+            {{- end }}
+            {{- if include "scarab.depotOwnLogin" . }}
+            # Its own Postgres login (git-bug 39b9c85). Not optional: without
+            # it the Depot has no database at all.
+            - name: SCARAB_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.workspace.database.urlSecret.name }}
+                  key: {{ .Values.workspace.database.urlSecret.key }}
             {{- end }}
           ports:
             - name: http

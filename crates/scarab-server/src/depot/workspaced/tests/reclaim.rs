@@ -119,7 +119,7 @@ async fn the_row_pass_deletes_exactly_the_stale_and_quiet_staging() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
 
     // A — stale, quiet, recordless.
     let fa = seed_and_seal(&h, "ra", "build", "a1").await;
@@ -248,7 +248,7 @@ async fn a_database_error_aborts_the_row_pass_with_nothing_deleted() {
         return;
     };
     let fa = seed_and_seal(&h, "rerr", "build", "a1").await;
-    backdate(&h.state.db, &fa, true, true, false).await;
+    backdate(&h.pg.pool, &fa, true, true, false).await;
 
     // A second pool onto the same database, closed — every acquire fails.
     let url = swap_db(&h.pg.admin_url, &h.pg.dbname);
@@ -259,7 +259,7 @@ async fn a_database_error_aborts_the_row_pass_with_nothing_deleted() {
         result.is_err(),
         "a pool that cannot answer must abort the pass"
     );
-    let (packs, members) = pack_rows_of(&h.state.db, &fa).await;
+    let (packs, members) = pack_rows_of(&h.pg.pool, &fa).await;
     assert!(
         packs > 0 && members > 0,
         "and the stale rows must still be there — fail-closed deleted nothing"
@@ -318,7 +318,7 @@ async fn the_byte_scan_deletes_old_rowless_objects_only_on_the_second_look() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
 
     let orphan = format!("packs/{}/dead-000001.pack", "1".repeat(64));
     let orphan_commit = format!(
@@ -350,7 +350,7 @@ async fn the_byte_scan_deletes_old_rowless_objects_only_on_the_second_look() {
     let skip = HashSet::new();
     let mut pending = HashSet::new();
 
-    let (deleted, _) = reclaim_orphan_packs_once(db, &h.state.cold, &skip, &mut pending)
+    let (deleted, _) = reclaim_orphan_packs_once(&h.state.db, &h.state.cold, &skip, &mut pending)
         .await
         .expect("first scan");
     assert_eq!(
@@ -367,9 +367,10 @@ async fn the_byte_scan_deletes_old_rowless_objects_only_on_the_second_look() {
         "a live fence's object is not pending-rowless"
     );
 
-    let (deleted, bytes) = reclaim_orphan_packs_once(db, &h.state.cold, &skip, &mut pending)
-        .await
-        .expect("second scan");
+    let (deleted, bytes) =
+        reclaim_orphan_packs_once(&h.state.db, &h.state.cold, &skip, &mut pending)
+            .await
+            .expect("second scan");
     assert_eq!(deleted, 2, "the second look deletes both true orphans");
     assert!(bytes > 0, "and reports their bytes");
     assert!(!cold_has(&h, &orphan).await, "the orphan body pack is gone");
@@ -414,13 +415,15 @@ async fn a_row_pass_deletion_keeps_its_bytes_for_a_full_cadence() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
 
     let fa = seed_and_seal(&h, "rcad", "build", "a1").await;
     backdate(db, &fa, true, true, false).await;
     // The sealed pack's object is fresh on disk; make it old so ONLY the
     // skip set and the pending map are keeping it alive.
-    let (member_rows, keys) = reclaim_stale_staging_once(db).await.expect("row pass");
+    let (member_rows, keys) = reclaim_stale_staging_once(&h.state.db)
+        .await
+        .expect("row pass");
     assert!(
         member_rows > 0 && keys.len() == 1,
         "A's staging died: {keys:?}"
@@ -435,7 +438,7 @@ async fn a_row_pass_deletion_keeps_its_bytes_for_a_full_cadence() {
     // Pass 1 (same pass as the row deletions): the skip set protects.
     let skip: HashSet<String> = keys.into_iter().collect();
     let mut pending = HashSet::new();
-    let (deleted, _) = reclaim_orphan_packs_once(db, &h.state.cold, &skip, &mut pending)
+    let (deleted, _) = reclaim_orphan_packs_once(&h.state.db, &h.state.cold, &skip, &mut pending)
         .await
         .expect("scan 1");
     assert_eq!(deleted, 0);
@@ -449,9 +452,10 @@ async fn a_row_pass_deletion_keeps_its_bytes_for_a_full_cadence() {
     );
 
     // Pass 2: skip set empty (fresh pass), first rowless observation.
-    let (deleted, _) = reclaim_orphan_packs_once(db, &h.state.cold, &HashSet::new(), &mut pending)
-        .await
-        .expect("scan 2");
+    let (deleted, _) =
+        reclaim_orphan_packs_once(&h.state.db, &h.state.cold, &HashSet::new(), &mut pending)
+            .await
+            .expect("scan 2");
     assert_eq!(deleted, 0);
     assert!(
         cold_has(&h, &pack_object).await,
@@ -459,9 +463,10 @@ async fn a_row_pass_deletion_keeps_its_bytes_for_a_full_cadence() {
     );
 
     // Pass 3: second consecutive rowless observation — now it goes.
-    let (deleted, _) = reclaim_orphan_packs_once(db, &h.state.cold, &HashSet::new(), &mut pending)
-        .await
-        .expect("scan 3");
+    let (deleted, _) =
+        reclaim_orphan_packs_once(&h.state.db, &h.state.cold, &HashSet::new(), &mut pending)
+            .await
+            .expect("scan 3");
     assert_eq!(deleted, 1);
     assert!(
         !cold_has(&h, &pack_object).await,
@@ -499,7 +504,7 @@ async fn a_pack_sealed_after_its_fence_has_a_success_record_leaves_nothing() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     let token = h.step_token("rre", "build", "a1");
     let root = seed_fenced_snapshot(&h, &token).await;
     let (status, body) = h
@@ -604,7 +609,7 @@ async fn the_fence_commit_lock_orders_staging_against_the_commit_flip() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     let lock_key = |key: &str| format!("depot_fence_commit:{key}");
     let staged_rows = move |key: String| async move {
         sqlx::query_scalar::<_, i64>(

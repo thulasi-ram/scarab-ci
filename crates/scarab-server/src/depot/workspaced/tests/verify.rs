@@ -56,7 +56,7 @@ async fn corrupt(h: &DepotHarness, pack: &str, blob: &str, at: usize) {
     )
     .bind(pack)
     .bind(format!("sha256:{blob}"))
-    .fetch_one(&h.state.db)
+    .fetch_one(&h.pg.pool)
     .await
     .expect("where the blob is");
     let path = h.tmp.path().join("cold").join(pack);
@@ -99,9 +99,9 @@ async fn a_good_depot_passes() {
     let old = holder(&h, "old", b"old", 0).await;
     let pack = pack_of(&h, &old, &hash_hex(b"old")).await;
     std::fs::remove_file(h.tmp.path().join("cold").join(&pack)).expect("lose the old pack");
-    seed_run(&h.state.db, "old", "succeeded", 3600, false).await;
+    seed_run(&h.pg.pool, "old", "succeeded", 3600, false).await;
     sqlx::query("DELETE FROM runs WHERE id = 'nested'")
-        .execute(&h.state.db)
+        .execute(&h.pg.pool)
         .await
         .expect("lose the Run");
 
@@ -171,7 +171,7 @@ async fn a_member_without_a_copy_that_stays_is_named() {
             &loose,
         ),
     ] {
-        let done = sqlx::query(sql).bind(bind).execute(&h.state.db).await;
+        let done = sqlx::query(sql).bind(bind).execute(&h.pg.pool).await;
         assert_eq!(done.expect("damage the index").rows_affected(), 1, "{sql}");
     }
 
@@ -249,7 +249,7 @@ async fn a_corrupt_copy_is_judged_by_what_else_stays() {
     )
     .bind(&mine)
     .bind(&other)
-    .execute(&h.state.db)
+    .execute(&h.pg.pool)
     .await
     .expect("an edge each way");
     // Then the other way round, so that in one of the two the good pack's name
@@ -295,7 +295,7 @@ async fn a_record_that_expires_during_the_check_is_no_damage() {
     holder(&h, "goes", b"goes", 0).await;
     let cold = h.tmp.path().join("cold");
     let store = StallingStore::over(&cold);
-    let db = h.state.db.clone();
+    let db = h.pg.pool.clone();
     store.before_read.run(async move {
         seed_run(&db, "goes", "succeeded", 3600, false).await;
         let ttls = expiry_ttls();
@@ -403,7 +403,7 @@ async fn directories_that_were_dropped_are_read_again_without_a_search() {
     );
     let bodies = "SELECT count(*) FROM depot_packs WHERE kind = 'body'";
     let packs: i64 = sqlx::query_scalar(bodies)
-        .fetch_one(&h.state.db)
+        .fetch_one(&h.pg.pool)
         .await
         .expect("count the packs");
     assert_eq!(heads.load(Ordering::SeqCst), packs as u64, "{text}");
@@ -453,7 +453,7 @@ async fn a_record_that_cannot_be_checked_does_not_stop_the_others() {
     assert_eq!(verified.last.as_ref(), Some(&held[0].0), "{text}");
 
     sqlx::query("UPDATE depot_drain_records SET record = record - 'root' - 'pruned_root'")
-        .execute(&h.state.db)
+        .execute(&h.pg.pool)
         .await
         .expect("damage every record");
     let (verified, text) = check(&h, &h.cold, Options::default()).await;
@@ -473,7 +473,7 @@ async fn a_marked_edge_leads_to_what_its_owner_borrows() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     h.runs_of_one_org(&["far", "middle", "near", "borrower"])
         .await;
     let far = holder(&h, "far", b"shared", 0).await;
@@ -517,7 +517,7 @@ async fn without_the_mark_nothing_is_judged() {
     h.runs_of_one_org(&["one"]).await;
     holder(&h, "one", b"one", 0).await;
     sqlx::query("TRUNCATE depot_fence_borrows")
-        .execute(&h.state.db)
+        .execute(&h.pg.pool)
         .await
         .expect("empty the table");
     let (verified, text) = check_all(&h).await;
@@ -527,7 +527,7 @@ async fn without_the_mark_nothing_is_judged() {
 
     // Before a server of this version migrated the database (red team C6).
     sqlx::query("ALTER TABLE depot_fence_borrows DROP COLUMN via_chain")
-        .execute(&h.state.db)
+        .execute(&h.pg.pool)
         .await
         .expect("as before the migration");
     let (verified, text) = check_all(&h).await;
