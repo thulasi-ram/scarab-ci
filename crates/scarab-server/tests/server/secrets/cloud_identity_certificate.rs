@@ -16,8 +16,9 @@ use serde_json::{json, Value};
 use x509_parser::prelude::*;
 
 use scarab_engine::ports::ExecState;
-use scarab_engine::AdmittedCloudIdentity;
+use scarab_engine::{AdmittedCloudIdentity, FailureKind, RunStatus};
 use scarab_plugin::{PluginConnection, PluginConnectionAuthScheme, PluginStore};
+use scarab_secrets::SecretScope;
 use scarab_testkit::environment_id_for;
 
 use super::exchange_stack::*;
@@ -277,5 +278,132 @@ async fn run_creation_refuses_a_plugin_whose_exchange_connection_is_not_passthro
     stack.bind(&unsigned).await;
     suspend(&stack).await;
     assert_eq!(stack.trigger("deploy").await.len(), 1);
+    stack.cleanup().await;
+}
+
+/// Run creation refuses a Step that would get one variable twice, once per
+/// pair of identities, however many variables the two share. A Step a
+/// `when:` leaves out is not checked.
+///
+/// Kills: the clash found only at the launch, which may be long after; a
+/// secret that is a file only, or a variable no identity binds, taken for a
+/// clash.
+#[tokio::test]
+async fn run_creation_refuses_a_step_that_would_get_a_variable_twice() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
+    for (seed, name) in [(1, "files"), (2, "deploy")] {
+        stack
+            .define(&identity(seed, name, "cloud", settings()))
+            .await;
+    }
+
+    for (step, refused) in [
+        (
+            build_step("files, deploy", ""),
+            "step `build`: cloud identities `files` and `deploy` both set \
+             `CLOUD_CREDENTIALS_URI`. A step can use one of them",
+        ),
+        (
+            build_step("deploy", ", env: [[OTHER, x], [CLOUD_ROLE, mine]]"),
+            "step `build`: cloud identity `deploy` sets `CLOUD_ROLE`, and the step's `env:` sets \
+             it too",
+        ),
+        (
+            build_step("deploy", ", secrets: [{ name: CLOUD_ROLE, env: true }]"),
+            "step `build`: cloud identity `deploy` sets `CLOUD_ROLE`, and the step reads secret \
+             `CLOUD_ROLE` as a variable",
+        ),
+    ] {
+        assert!(stack.trigger_steps(&step).await.is_empty(), "{step}");
+        let why = stack.refusal().await;
+        assert!(why.contains(refused), "{step}: {why}");
+        assert_eq!(why.matches("step `build`").count(), 1, "{step}: {why}");
+    }
+
+    let other = "  - { id: test, image: busybox, command: [\"true\"] }\n".to_string();
+    for steps in [
+        build_step("deploy", ", env: [[OTHER, x]], secrets: [CLOUD_ROLE]"),
+        other + &build_step("files, deploy", ", when: \"event.branch == 'release'\""),
+    ] {
+        assert_eq!(stack.trigger_steps(&steps).await.len(), 1, "{steps}");
+    }
+    stack.cleanup().await;
+}
+
+/// An identity defined for a narrower scope after the Run was created takes
+/// the name of one that set no variable. The launch refuses the Step before
+/// any plugin is asked, in a Run whose Step has not started and in a Rerun,
+/// which Run creation never sees again.
+///
+/// Before that, a `certificate` and a `token` identity are given together.
+///
+/// Kills: a launch that relies on Run creation's check; a credential fetched
+/// for a Step that is then refused.
+#[tokio::test]
+async fn a_variable_set_twice_since_the_run_was_created_refuses_the_launch() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
+    stack
+        .define(&identity(1, "files", "cloud", settings()))
+        .await;
+    stack.define(&token_identity(2, "deploy")).await;
+    stack.plugin_does(|core| async move {
+        let (leaf, expires_at) = core.sign().await;
+        let session = core.send(&leaf, &core.declared_body(), &[]).await;
+        gives(&session.text().await.unwrap(), expires_at)
+    });
+
+    let ran = stack.push("files, deploy").await;
+    stack.backend.script_outcome(ExecState::Succeeded);
+    for _ in 0..2 {
+        stack.launch(&ran).await;
+    }
+    assert_eq!(stack.status(&ran).await, Some(RunStatus::Succeeded));
+    let (_, launched) = stack.launched(&ran).await;
+    let variables: Vec<String> = launched
+        .expect("`build` was launched")
+        .admitted_identities
+        .iter()
+        .map(|i| format!("{} sets {}", i.name, i.env().len()))
+        .collect();
+    assert_eq!(variables, ["files sets 3", "deploy sets 0"]);
+    let waiting = stack.push("files, deploy").await;
+
+    stack
+        .define(&scarab_cloud_identity::CloudIdentity {
+            scope: SecretScope::EnvironmentProject {
+                org: "acme".into(),
+                project: "web".into(),
+                environment: "prod".into(),
+            },
+            ..identity(3, "deploy", "cloud", settings())
+        })
+        .await;
+    stack.rerun(&ran).await;
+    for run in [&waiting, &ran] {
+        for _ in 0..2 {
+            stack.launch(run).await;
+        }
+        let (step, launched) = stack.launched(run).await;
+        assert!(launched.is_none(), "launched with a variable set twice");
+        let last = step.current_attempt().expect("`build` was tried");
+        assert_eq!(last.failure, Some(FailureKind::Config));
+        let why = last.failure_detail.clone().unwrap_or_default();
+        assert!(
+            why.contains(
+                "cloud identity `deploy` sets the environment variable `CLOUD_CREDENTIALS_URI`, \
+                 and cloud identity `files` sets it too"
+            ),
+            "{why}"
+        );
+    }
+    assert_eq!(stack.asked().len(), 1, "only the first launch asked");
     stack.cleanup().await;
 }

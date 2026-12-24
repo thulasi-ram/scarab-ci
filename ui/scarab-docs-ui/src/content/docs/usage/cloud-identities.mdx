@@ -62,8 +62,8 @@ Environment and Project. A step's request resolves to the most specific one. Its
 form are fixed once created: moving an identity creates a new one with a new id, so the cloud's
 trust rule has to be changed on purpose.
 
-Create it on the org's **Settings → Cloud identities** page, on a repository's **Secrets** tab for
-Project scope, or with the API:
+Create it on the org's **Settings → Cloud identities** page, on an Environment's page, on a
+repository's **Settings → Cloud identities** page for Project scope, or with the API:
 
 ```sh
 curl -sf -X POST "$SCARAB_SERVER/v1/orgs/acme/cloud-identities" \
@@ -168,6 +168,29 @@ identity for it ([Permissions](/scarab-ci/usage/libraries/#cloud-identities-of-a
 creation refuses a Run in which a step that will run (one its `when:` does not
 leave out) asks for an identity that resolves to nothing for the Run's org, Project and
 Environment, and every such Run on a server with no signing keys.
+
+A [certificate identity](#certificate-identities) also sets the variables its plugin binds. Run
+creation refuses a Run in which a step that will run gets one variable twice: from two of its
+identities, or from an identity and the step's own `env:` or a secret it reads as a variable
+(`env: true`). For example, one step cannot hold two AWS identities, because an SDK reads its
+credentials from one pair of variables:
+
+> step `deploy`: cloud identities `aws-files` and `aws-deploy` both set
+> `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`. A step can use one of them: split the step, or put both
+> permissions in one role
+
+A `token` identity shares no variable with another one, so a step can list several, and one beside an
+AWS identity. For a step of an installed library, the message names the library's entries, and an org
+admin chooses other identities on the library's page. That holds for optional entries too: Scarab does
+not leave one out for you.
+
+Run creation cannot tell whether a step will get its identities or be skipped later. So it also
+refuses these two, in which the variables would never have met:
+
+- a Run in which the Pipeline's own step would launch without its identities, such as one for a pull
+  request from a fork. (A library's step has no identity in a fork's Run, so it is not refused.)
+- a Run whose step would be skipped later: by its `skip_when`, or because a gate before it was
+  rejected or a step before it failed.
 
 ## What a step gets
 
@@ -563,7 +586,10 @@ bound to a host its manifest no longer declares; Run creation refuses a Run whos
 such an identity, with the reason. While the server cannot read the plugin's installation (a newer
 Scarab stored it), the launch of such a step fails and is tried again, and a running step keeps the
 credential it has until that expires. A variable the plugin binds that the step's `env:`, a secret it reads as a variable (`env: true`) or
-another of its identities also sets refuses the launch.
+another of its identities also sets refuses the Run ([Ask for it in a step](#4-ask-for-it-in-a-step)).
+Scarab compares them again at each launch and refuses the launch, before it asks a plugin for anything,
+when an identity or a plugin changed after the Run was created. A Rerun and a Retry are checked there
+only.
 
 The plugin sees the cloud credentials it obtains. It can send them only in requests whose every
 header and body field the manifest pins. It can return to a step only strings it received in the

@@ -1,6 +1,7 @@
 //! A Step's cloud identities (ADR-0090), decided twice: at Run creation,
-//! which refuses a Run whose Steps ask for identities it can never have
-//! ([`cloud_identity_refusals`]), and at each launch and each refresh,
+//! which refuses a Run whose Steps ask for identities it can never have, or
+//! for two that set one variable ([`cloud_identity_refusals`]), and at each
+//! launch and each refresh,
 //! which resolves each identity again and admits or withholds it
 //! ([`decide_cloud_identities`]). Each admitted identity gets a credential
 //! for that one Step ([`admit_credentials`]), which rides the launch spec as
@@ -79,6 +80,8 @@ fn from_before_limits(name: &str, limit: &LibraryLimit) -> String {
 /// `None`: no plugin is installed). An identity defined at an
 /// Environment scope resolves to nothing in a Run with no Environment. One
 /// limited to a library is refused: a Step checked here is the Pipeline's own.
+/// So is a Step whose identities set a variable twice
+/// ([`IdentityLookup::clashes`]).
 /// The identities a library's list gives a Step are not checked here:
 /// [`library_permissions::decide`](crate::launch::library_permissions::decide)
 /// did, with the same [`IdentityLookup`]. A store failure is an `Err`.
@@ -96,6 +99,7 @@ pub(crate) async fn cloud_identity_refusals(
     for step in ir.steps.iter().filter(|s| {
         !s.identities.is_empty() && !s.asks_library_identity() && !guarded_off.contains(&s.id)
     }) {
+        let refused = refusals.len();
         for name in step.identities.iter().map(|i| &i.name) {
             match lookup.missing(name, None).await? {
                 None => {}
@@ -115,8 +119,56 @@ pub(crate) async fn cloud_identity_refusals(
                 }
             }
         }
+        if refusals.len() == refused {
+            refusals.extend(lookup.clashes(step).iter().map(|c| pipeline_clash(step, c)));
+        }
     }
     Ok(refusals)
+}
+
+/// What sets a variable that a cloud identity of the same Step sets too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SetBy {
+    /// Another cloud identity of the Step, by name.
+    Identity(String),
+    /// The Step's `env:`.
+    Env,
+    /// The secret of the variable's name, which the Step reads as a variable.
+    Secret,
+}
+
+/// A variable a Step would get twice ([`IdentityLookup::clashes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VariableClash {
+    /// The cloud identity whose plugin binds `variable`.
+    pub(crate) identity: String,
+    pub(crate) variable: String,
+    pub(crate) with: SetBy,
+}
+
+/// `clash` as the refusal of the Pipeline's own `step`, whose author can
+/// change every side of it.
+fn pipeline_clash(step: &scarab_pipeline::StepSpec, clash: &VariableClash) -> String {
+    let VariableClash {
+        identity,
+        variable,
+        with,
+    } = clash;
+    let what = match with {
+        SetBy::Identity(other) => format!(
+            "cloud identities `{identity}` and `{other}` both set `{variable}`. A step can use \
+             one of them: split the step, or put both permissions in one role"
+        ),
+        SetBy::Env => format!(
+            "cloud identity `{identity}` sets `{variable}`, and the step's `env:` sets it too. \
+             Remove it from `env:`"
+        ),
+        SetBy::Secret => format!(
+            "cloud identity `{identity}` sets `{variable}`, and the step reads secret \
+             `{variable}` as a variable of that name. Read it as a file, or remove it"
+        ),
+    };
+    format!("step `{}`: {what}", step.id)
 }
 
 /// Why a Run can never have a cloud identity of a name.
@@ -152,13 +204,16 @@ struct LookedUp {
     /// The limit of the identity it resolved to.
     limit: Option<LibraryLimit>,
     missing: Option<IdentityMissing>,
+    /// The variables its plugin binds for it. Empty for a `token` identity,
+    /// and for one a launch would withhold.
+    sets: Vec<String>,
 }
 
 impl From<IdentityMissing> for LookedUp {
     fn from(missing: IdentityMissing) -> Self {
         Self {
-            limit: None,
             missing: Some(missing),
+            ..Self::default()
         }
     }
 }
@@ -214,6 +269,53 @@ impl<'a> IdentityLookup<'a> {
         Ok(found.missing.clone())
     }
 
+    /// The variables `step`'s identities set that something else in the Step
+    /// sets too. It reads what [`missing`](Self::missing) found: a name never
+    /// asked for there sets nothing. Two identities that share several
+    /// variables are one clash, on the first of them: the way out is the same
+    /// for all. Core's own variables of a `token` identity differ by name and
+    /// never clash.
+    ///
+    /// A launch makes the same comparison again ([`admit_credentials`]): an
+    /// identity or a plugin can change after the Run is created, and a Rerun
+    /// or a Retry of a stored Run does not pass Run creation.
+    pub(crate) fn clashes(&self, step: &scarab_pipeline::StepSpec) -> Vec<VariableClash> {
+        let mut clashes = Vec::new();
+        for (i, name) in step.identities.iter().map(|i| &i.name).enumerate() {
+            let mut clash = |variable: &str, with: SetBy| {
+                clashes.push(VariableClash {
+                    identity: name.clone(),
+                    variable: variable.to_string(),
+                    with,
+                })
+            };
+            for variable in self.sets(name) {
+                if step.env.iter().any(|(n, _)| n == variable) {
+                    clash(variable, SetBy::Env);
+                }
+                if step.secrets.iter().any(|s| s.env && s.name == *variable) {
+                    clash(variable, SetBy::Secret);
+                }
+            }
+            for other in step.identities[i + 1..].iter().map(|i| &i.name) {
+                let theirs = self.sets(other);
+                if let Some(variable) = self.sets(name).iter().find(|v| theirs.contains(v)) {
+                    clash(variable, SetBy::Identity(other.clone()));
+                }
+            }
+        }
+        clashes
+    }
+
+    /// The variables [`missing`](Self::missing) found the identity `name`
+    /// sets.
+    fn sets(&self, name: &str) -> &[String] {
+        match self.seen.get(name) {
+            Some(found) => &found.sets,
+            None => &[],
+        }
+    }
+
     async fn look_up(&self, name: &str) -> Result<LookedUp, String> {
         let Some(store) = self.store else {
             return Ok(IdentityMissing::NotSetUp.into());
@@ -233,22 +335,31 @@ impl<'a> IdentityLookup<'a> {
         if identity.form() != CloudIdentityForm::Certificate {
             return Ok(LookedUp {
                 limit,
-                missing: None,
+                ..LookedUp::default()
             });
         }
         let plugin = identity.service.plugin().unwrap_or_default().to_string();
         let served = match self.plugins {
             Some(p) => serving(p, self.org, &plugin)
                 .await?
-                .map(|_| ())
                 .map_err(|why| why.to_string()),
             None => Err(format!("plugin `{plugin}` is not installed in the org")),
         };
-        Ok(LookedUp {
-            limit,
-            missing: served
-                .err()
-                .map(|why| IdentityMissing::NotServed { plugin, why }),
+        Ok(match served {
+            // Settings the plugin no longer accepts withhold the identity at
+            // the launch, so it sets nothing.
+            Ok(serving) => LookedUp {
+                limit,
+                missing: None,
+                sets: bound_env(&identity, &serving.installation)
+                    .map(|(env, _)| env.into_iter().map(|(name, _)| name).collect())
+                    .unwrap_or_default(),
+            },
+            Err(why) => LookedUp {
+                limit,
+                missing: Some(IdentityMissing::NotServed { plugin, why }),
+                sets: Vec::new(),
+            },
         })
     }
 
@@ -747,9 +858,11 @@ impl From<ExecError> for NotAdmitted {
 /// fails: [`NotAdmitted::Exchange`]) fails the launch, or the refresh, as an infrastructure failure,
 /// before anything is written: the launch can be retried. At a launch, a
 /// variable that two identities, or an identity and the Step's own `env:`
-/// or a secret it reads as a variable, both set refuses the launch: the
-/// author must choose (the backend writes identity variables last, so the
-/// identity's would win without a word). A refresh does not
+/// or a secret it reads as a variable, both set refuses the launch before
+/// any plugin is asked: the author must choose (the backend writes identity
+/// variables last, so the identity's would win without a word). Run creation refuses the same
+/// ([`IdentityLookup::clashes`]); this one is for what changed since, and for
+/// a Rerun or a Retry, which Run creation never sees. A refresh does not
 /// check it: it sets no variable, and a refusal there would be retried
 /// until the Attempt ends.
 pub(crate) async fn admit_credentials(
@@ -759,7 +872,8 @@ pub(crate) async fn admit_credentials(
     occasion: &Occasion<'_>,
     withheld: &mut Vec<Withheld>,
 ) -> Result<Vec<AdmittedCloudIdentity>, NotAdmitted> {
-    let mut admitted: Vec<AdmittedCloudIdentity> = Vec::new();
+    let step_env = occasion.step_env_names();
+    let mut planned: Vec<PlannedCredential> = Vec::with_capacity(decisions.len());
     for decision in decisions {
         let (identity, step, plugin) = match decision {
             CloudIdentityDecision::Admitted {
@@ -773,7 +887,45 @@ pub(crate) async fn admit_credentials(
             }
             CloudIdentityDecision::Undecided(why) => return Err(NotAdmitted::Exchange(why)),
         };
-        let (credential, expires_at) = match plugin {
+        let exchange = match plugin {
+            None => None,
+            Some(plugin) => {
+                let Some((env, served)) =
+                    certificate_env(&identity, &plugin.installation, withheld)
+                else {
+                    continue;
+                };
+                if let Some(step_env) = &step_env {
+                    if let Some((name, with)) = launch_clash(&env, step_env, &planned) {
+                        return Err(NotAdmitted::Exec(ExecError::Refused(format!(
+                            "cloud identity `{}` sets the environment variable `{name}`, and \
+                             {with} sets it too",
+                            identity.name
+                        ))));
+                    }
+                }
+                Some(PlannedExchange {
+                    plugin,
+                    env,
+                    served,
+                })
+            }
+        };
+        planned.push(PlannedCredential {
+            identity,
+            step,
+            exchange,
+        });
+    }
+
+    let mut admitted: Vec<AdmittedCloudIdentity> = Vec::with_capacity(planned.len());
+    for PlannedCredential {
+        identity,
+        step,
+        exchange,
+    } in planned
+    {
+        let (credential, expires_at) = match exchange {
             None => {
                 // `decide_cloud_identities` admits nothing without a signer.
                 let signer = launch
@@ -788,26 +940,12 @@ pub(crate) async fn admit_credentials(
                 })?;
                 (AdmittedCredential::Token(signed.jwt), signed.expires_at)
             }
-            Some(plugin) => {
+            Some(PlannedExchange {
+                plugin,
+                env,
+                served,
+            }) => {
                 let installation = &plugin.installation;
-                let Some((env, served)) = certificate_env(&identity, installation, withheld) else {
-                    continue;
-                };
-                if let Some(name) = occasion.step_env_names().and_then(|step_env| {
-                    env.iter().map(|(n, _)| n).find(|n| {
-                        step_env.contains(&n.as_str())
-                            || admitted
-                                .iter()
-                                .any(|a| a.env().iter().any(|(e, _)| e == *n))
-                    })
-                }) {
-                    return Err(NotAdmitted::Exec(ExecError::Refused(format!(
-                        "cloud identity `{}` sets the environment variable `{name}`, which the \
-                         step's `env:`, one of its secrets or another of its cloud identities \
-                         sets too",
-                        identity.name
-                    ))));
-                }
                 // `decide_cloud_identities` admits a certificate identity
                 // only with an exchanger.
                 let exchanger = launch
@@ -851,6 +989,42 @@ pub(crate) async fn admit_credentials(
     Ok(admitted)
 }
 
+/// An identity a launch or a refresh admits, before its credential is made.
+struct PlannedCredential {
+    identity: CloudIdentity,
+    step: CredentialStep,
+    /// `None` for a `token` identity.
+    exchange: Option<PlannedExchange>,
+}
+
+/// The exchange a `certificate` identity's credential comes from, and what
+/// the Step gets with it ([`certificate_env`]).
+struct PlannedExchange {
+    plugin: ServingPlugin,
+    env: Vec<(String, String)>,
+    served: bool,
+}
+
+/// The first variable of `env`, which an identity binds, that the Step
+/// (`step_env`) or an identity of `planned` sets too, and which of them.
+fn launch_clash<'e>(
+    env: &'e [(String, String)],
+    step_env: &[&str],
+    planned: &[PlannedCredential],
+) -> Option<(&'e str, String)> {
+    env.iter().map(|(name, _)| name.as_str()).find_map(|name| {
+        if step_env.contains(&name) {
+            return Some((name, "the step's `env:` or one of its secrets".to_string()));
+        }
+        let other = planned.iter().find(|p| {
+            p.exchange
+                .as_ref()
+                .is_some_and(|e| e.env.iter().any(|(n, _)| n == name))
+        })?;
+        Some((name, format!("cloud identity `{}`", other.identity.name)))
+    })
+}
+
 /// Why a refresh stops renewing `held`: the Step's launch checks refuse it
 /// now, for `why` (the words a refused launch fails the Step with). Names
 /// the credential by its form and says when it expires.
@@ -891,33 +1065,38 @@ pub(crate) fn credential_server_token() -> String {
 
 /// The environment `installation`'s manifest binds for the `certificate`
 /// identity `identity`, and whether the Step reads the document through
-/// the credential server, when its settings still satisfy the manifest;
-/// `None` after pushing why onto `withheld` when they do not.
+/// the credential server; `Err` with why when the identity's settings do not
+/// satisfy the manifest now.
+fn bound_env(
+    identity: &CloudIdentity,
+    installation: &PluginInstallation,
+) -> Result<(Vec<(String, String)>, bool), String> {
+    let settings = match identity.service.settings() {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    let registration = installation
+        .manifest
+        .step_credential()
+        .ok_or_else(|| "it registers no step credential".to_string())?;
+    // Without the pattern: the withheld list is read by everyone who can view
+    // the Run, and a pattern is text of the plugin's.
+    registration
+        .check_identity_settings(&settings)
+        .map_err(|e| e.reason().to_string())?;
+    let env = registration.resolve_env(identity.name.as_str(), &settings)?;
+    Ok((env, registration.reads_through_credential_server()))
+}
+
+/// [`bound_env`] at a launch or a refresh; `None` after pushing why onto
+/// `withheld` when the settings are not accepted.
 fn certificate_env(
     identity: &CloudIdentity,
     installation: &PluginInstallation,
     withheld: &mut Vec<Withheld>,
 ) -> Option<(Vec<(String, String)>, bool)> {
-    let settings = match identity.service.settings() {
-        serde_json::Value::Object(map) => map,
-        _ => serde_json::Map::new(),
-    };
-    let checked = installation
-        .manifest
-        .step_credential()
-        .ok_or_else(|| "it registers no step credential".to_string())
-        .and_then(|registration| {
-            // Without the pattern: the withheld list is read by everyone who
-            // can view the Run, and a pattern is text of the plugin's.
-            registration
-                .check_identity_settings(&settings)
-                .map_err(|e| e.reason().to_string())?;
-            let env = registration.resolve_env(identity.name.as_str(), &settings)?;
-            Ok((env, registration.reads_through_credential_server()))
-        });
-    match checked {
-        Ok(found) => Some(found),
-        Err(why) => {
+    bound_env(identity, installation)
+        .map_err(|why| {
             withheld.push(withheld::cloud_identity(
                 Cause::FormNotServed,
                 format!(
@@ -925,10 +1104,9 @@ fn certificate_env(
                      this step gets no credential for it",
                     identity.name, installation.name
                 ),
-            ));
-            None
-        }
-    }
+            ))
+        })
+        .ok()
 }
 
 #[cfg(test)]

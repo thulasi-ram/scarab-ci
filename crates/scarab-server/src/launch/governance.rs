@@ -235,11 +235,14 @@ pub(crate) enum AdmissionRefusal {
     /// A Step asks for a cloud identity the Run can never have (ADR-0090):
     /// one that resolves to nothing for its org, Project and Environment,
     /// one whose plugin is not installed, or any on a server that has no
-    /// cloud identity signer. Each message names the Step.
+    /// cloud identity signer. Or its cloud identities set a variable that
+    /// another of them, its `env:` or one of its secrets sets too. Each
+    /// message names the Step.
     CloudIdentity { messages: Vec<String> },
     /// A Step's library requires a permission the org has not given it, or a
-    /// cloud identity the Run cannot have (ADR 0099 §6). Each message names
-    /// the Step, the library and who can fix it.
+    /// cloud identity the Run cannot have, or cloud identities that set a
+    /// variable twice (ADR 0099 §6). Each message names the Step, the library
+    /// and who can fix it.
     LibraryPermission { messages: Vec<String> },
     /// The Environment's approval-gate rule refuses the Run: Steps use the
     /// Environment's authority with no `manual` gate upstream, and the

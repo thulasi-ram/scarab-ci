@@ -22,9 +22,20 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0166_revert.sql`. It
   drops an index and changes no stored output.
+- **A Run is refused when a step would get one variable from two cloud identities**, or from an identity and its own
+  `env:` or a secret it reads as a variable. Until now only the launch refused it, so two kinds of Run that worked are
+  refused now: one whose step is not given its identities anyway, such as a Run for a pull request from a fork, and one
+  whose step is skipped by its `skip_when`, by a rejected gate or because a step before it failed. Split the step, or
+  give one identity both permissions. A step that its `when:` leaves out is not checked, and a Rerun of an older Run is
+  checked at its launch, as before.
 
 ### Enhancement
 
+- **Two cloud identities that cannot be used in one step refuse the Run when it is created**, not at the step's launch,
+  which can be 20 minutes later. The message names the step, both identities and the variable they both set. For a
+  library's step it names the library's entries. The launch still refuses what changed after the Run was created, and
+  now does so before it asks a plugin for a credential.
+  See [Ask for it in a step](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#4-ask-for-it-in-a-step).
 - **The Data Depot stores a directory once per Run.** Each Step stored every directory of its output again, also those
   an earlier Step of the Run had stored, and such copies can be most of the Depot's largest table. A Step now stores
   the directories that changed and keeps the packs of the earlier Steps that it uses, as it did for files. Outputs

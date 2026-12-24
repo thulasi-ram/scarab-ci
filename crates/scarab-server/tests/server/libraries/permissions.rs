@@ -30,6 +30,7 @@ use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
 use scarab_secrets_postgres::PostgresSecrets;
 use scarab_server::forge_token::ForgeCredentialExecutor;
+use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::{
     build_executor_stack, router, trigger_runs_from_event, AdmissionPorts, AppState, LogService,
     SecretInjectingExecutor, TriggerOutcome,
@@ -37,6 +38,10 @@ use scarab_server::{
 use scarab_testkit::{
     FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryEnvironmentGovernance,
     InMemoryLibraries, InMemoryObjectStore,
+};
+
+use crate::secrets::exchange_stack::{
+    identity, installation, manifest, passthrough, settings, PLUGIN_ID,
 };
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
@@ -227,12 +232,17 @@ impl World {
     }
 
     async fn choose(&self, identity: &str) {
+        self.choose_for("registry", identity).await;
+    }
+
+    /// Choose `identity` for the library's entry `request`.
+    async fn choose_for(&self, request: &str, identity: &str) {
         self.libs
             .choose_identity(&LibraryIdentityChoice {
                 repository_id: None,
                 org: "acme".into(),
                 source: FILE.into(),
-                request: "registry".into(),
+                request: request.into(),
                 identity: identity.into(),
                 chosen_by: "amy".into(),
                 chosen_at: 1,
@@ -326,6 +336,7 @@ impl World {
             .with_libraries(self.libs.as_ref());
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = Some(signer.as_ref());
+        ports.plugins = Some(self.pg.as_ref());
         ports.placement = Some(&placement);
         ports.secrets = Some(self.secrets.as_ref());
         trigger_runs_from_event(forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
@@ -356,6 +367,7 @@ impl World {
                 .with_secrets(self.secrets.clone())
                 .with_cloud_identities(self.pg.clone())
                 .with_cloud_identity_signer(crate::common::cloud_identity::signer())
+                .with_plugins(self.pg.clone(), PluginPolicy::off())
                 .with_policies(Arc::new(scarab_testkit::InMemoryPolicies::new())),
         )
     }
@@ -369,6 +381,21 @@ impl World {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         assert_eq!(status, StatusCode::OK, "{text}");
         serde_json::from_str(&text).unwrap()
+    }
+
+    /// The policy test's answer for `yaml` on a push.
+    async fn policy_test(&self, yaml: &str) -> Value {
+        let body = json!({ "pipeline": {
+            "yaml": yaml,
+            "path": ".scarab/ci.yaml",
+            "project": "web",
+            "trigger": { "kind": "push", "ref": "refs/heads/main", "sha": SHA }
+        } });
+        let req = Request::post("/v1/orgs/acme/policy-test")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        self.call(yaml, req).await
     }
 
     /// The `(kind, cause)` pairs the Run page lists on `step`.
@@ -695,21 +722,7 @@ async fn the_policy_test_refuses_what_run_creation_refuses() {
     let yaml = pipeline("", "");
     let created = w.trigger(&yaml, &push()).await;
     let why = created.refused[0].reason.clone();
-    let test = |yaml: String| {
-        Request::post("/v1/orgs/acme/policy-test")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                json!({ "pipeline": {
-                    "yaml": yaml,
-                    "path": ".scarab/ci.yaml",
-                    "project": "web",
-                    "trigger": { "kind": "push", "ref": "refs/heads/main", "sha": SHA }
-                } })
-                .to_string(),
-            ))
-            .unwrap()
-    };
-    let b = w.call(&yaml, test(yaml.clone())).await;
+    let b = w.policy_test(&yaml).await;
     assert_eq!(b["decision"]["outcome"]["kind"], "deny", "{b}");
     assert!(
         b["decision"]["outcome"]
@@ -720,8 +733,76 @@ async fn the_policy_test_refuses_what_run_creation_refuses() {
     assert!(why.contains("has not chosen one"), "{why}");
 
     w.choose("ecr-push").await;
-    let b = w.call(&yaml, test(yaml.clone())).await;
+    let b = w.policy_test(&yaml).await;
     assert_eq!(b["decision"]["outcome"]["kind"], "allow", "{b}");
+}
+
+/// Two entries whose chosen identities set one variable: Run creation and
+/// the policy test refuse the Run, though both entries are optional. So they
+/// do when the library's Step sets a variable of its one identity itself. The
+/// Run is created once the org chooses identities that do not clash.
+///
+/// Kills: a check that sees the Pipeline's own Steps only; one that takes an
+/// optional entry's identity away and runs the Step with the other's role.
+#[tokio::test]
+async fn an_org_that_chose_two_identities_for_one_variable_gets_no_run() {
+    const CONTENT: &str = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: cluster, reason: Reaches the cluster, optional: true }
+    - { name: charts, reason: Reads the charts, optional: true }
+steps:
+  - { id: deploy, image: helm:3, identities: [cluster, charts] }
+  - { id: lint, image: helm:3, identities: [charts], env: [[CLOUD_ROLE, mine]] }
+"#;
+    let Some(w) = World::new(CONTENT).await else {
+        return;
+    };
+    let plugin = installation(PLUGIN_ID, "cloud", manifest());
+    let plugins: &dyn scarab_plugin::PluginStore = w.pg.as_ref();
+    plugins.install(&plugin).await.unwrap();
+    let bound = passthrough(PLUGIN_ID, "https://sessions.example");
+    plugins.put_connection(&bound).await.unwrap();
+    for (seed, name) in [(11, "aws-a"), (12, "aws-b")] {
+        let identity = CloudIdentity {
+            scope: SecretScope::Org { org: "acme".into() },
+            ..identity(seed, name, "cloud", settings())
+        };
+        assert!(w.pg.insert_cloud_identity(&identity).await.unwrap());
+    }
+    let yaml = pipeline("", "");
+    let twice = "step `image/deploy`: library `lib:image` has cloud identities `aws-a` (for \
+                 `cluster`) and `aws-b` (for `charts`), and both set `CLOUD_CREDENTIALS_URI`";
+    let in_the_file = "step `image/lint`: library `lib:image` has cloud identity `aws-b` (for \
+                       `charts`), which sets `CLOUD_ROLE`, and the library's step sets it too";
+    // `other` is a `token` identity, which sets no variable of a plugin's.
+    for (cluster, charts, refusals) in [
+        ("aws-a", "aws-b", vec![twice, in_the_file]),
+        ("other", "aws-b", vec![in_the_file]),
+        ("aws-a", "other", vec![]),
+    ] {
+        w.choose_for("cluster", cluster).await;
+        w.choose_for("charts", charts).await;
+        let case = format!("cluster={cluster} charts={charts}");
+        let created = w.trigger(&yaml, &push()).await;
+        let tested = w.policy_test(&yaml).await;
+        let outcome = &tested["decision"]["outcome"];
+        if refusals.is_empty() {
+            assert_eq!(created.runs.len(), 1, "{case}: {:?}", created.refused);
+            assert_eq!(outcome["kind"], "allow", "{case}: {tested}");
+            continue;
+        }
+        assert!(created.runs.is_empty(), "{case}");
+        assert_eq!(outcome["kind"], "deny", "{case}: {tested}");
+        let why = &created.refused[0].reason;
+        assert_eq!(why.matches("step `").count(), refusals.len(), "{why}");
+        for refusal in refusals {
+            assert!(why.contains(refusal), "{case}: {why}");
+            assert!(outcome.to_string().contains(refusal), "{case}: {tested}");
+        }
+    }
 }
 
 /// The choice taken back, or changed, after the Run was created. A required

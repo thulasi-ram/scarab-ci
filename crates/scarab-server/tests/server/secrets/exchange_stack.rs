@@ -29,7 +29,7 @@ use scarab_cloud_identity::{
     CloudIdentityStore,
 };
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::{Clock, Db, Executor, RunId, RunStatus, Scheduler, StepRun, StepSpec};
+use scarab_engine::{Clock, Db, Executor, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec};
 use scarab_forge::{Event, RepoRef};
 use scarab_plugin::{
     InstallationState, PluginConnection, PluginConnectionAuthScheme, PluginInstallation,
@@ -162,6 +162,41 @@ pub fn identity(seed: u8, name: &str, plugin: &str, settings: Value) -> CloudIde
 pub fn service(plugin: &str, settings: Value) -> CloudIdentityService {
     let form = CloudIdentityForm::Certificate;
     CloudIdentityService::new(form, None, Some(plugin.into()), Some(settings)).unwrap()
+}
+
+/// The `token` identity `name` at the org's `prod`.
+pub fn token_identity(seed: u8, name: &str) -> CloudIdentity {
+    let form = CloudIdentityForm::Token;
+    CloudIdentity {
+        service: CloudIdentityService::new(form, Some("sts.example".into()), None, None).unwrap(),
+        ..identity(seed, name, "cloud", settings())
+    }
+}
+
+/// `acme`'s enabled installation `name` with `manifest`.
+pub fn installation(id: &str, name: &str, manifest: Value) -> PluginInstallation {
+    PluginInstallation {
+        id: id.into(),
+        org: "acme".into(),
+        name: name.into(),
+        plugin: "cloud-sessions".into(),
+        image: format!("ghcr.io/acme/cloud-sessions@sha256:{}", "a".repeat(64)),
+        manifest: serde_json::from_value(manifest).unwrap(),
+        manifest_sha256: "0".repeat(64),
+        source: None,
+        source_connection: None,
+        config: Default::default(),
+        state: InstallationState::Enabled,
+        state_version: 0,
+        runtime_status: RuntimeStatus::Pending,
+        runtime_message: String::new(),
+        probe_passed_at: None,
+        approved_by: "amy".into(),
+        approved_at: 0,
+        killed_by: None,
+        killed_at: None,
+        storage: None,
+    }
 }
 
 /// The passthrough connection of installation `id`, bound to `base_url`.
@@ -325,6 +360,15 @@ pub fn refuses(words: &str) -> Response {
     (StatusCode::BAD_GATEWAY, Json(json!({"error": words}))).into_response()
 }
 
+/// The Step `build`, which uses `identities`, with `more` keys, each after a
+/// comma.
+pub fn build_step(identities: &str, more: &str) -> String {
+    format!(
+        "  - {{ id: build, image: busybox, command: [\"true\"], identities: [{identities}]{more} \
+         }}\n"
+    )
+}
+
 type Act = Arc<dyn Fn(Exchange) -> BoxFuture<'static, Response> + Send + Sync>;
 
 /// The fake plugin: does what [`Stack::plugin_does`] was last given.
@@ -448,28 +492,7 @@ impl Stack {
     /// Install `manifest` as `name`.
     pub async fn install(&self, id: &str, name: &str, manifest: Value) {
         self.pg
-            .install(&PluginInstallation {
-                id: id.into(),
-                org: "acme".into(),
-                name: name.into(),
-                plugin: "cloud-sessions".into(),
-                image: format!("ghcr.io/acme/cloud-sessions@sha256:{}", "a".repeat(64)),
-                manifest: serde_json::from_value(manifest).unwrap(),
-                manifest_sha256: "0".repeat(64),
-                source: None,
-                source_connection: None,
-                config: Default::default(),
-                state: InstallationState::Enabled,
-                state_version: 0,
-                runtime_status: RuntimeStatus::Pending,
-                runtime_message: String::new(),
-                probe_passed_at: None,
-                approved_by: "amy".into(),
-                approved_at: 0,
-                killed_by: None,
-                killed_at: None,
-                storage: None,
-            })
+            .install(&installation(id, name, manifest))
             .await
             .unwrap();
     }
@@ -510,14 +533,17 @@ impl Stack {
     /// The Runs a push creates whose Step `build`, in `prod`, uses
     /// `identities`.
     pub async fn trigger(&self, identities: &str) -> Vec<RunId> {
+        self.trigger_steps(&build_step(identities, "")).await
+    }
+
+    /// The Runs a push creates of a Pipeline in `prod` with `steps`, the
+    /// lines under `steps:`.
+    pub async fn trigger_steps(&self, steps: &str) -> Vec<RunId> {
         let forge = FakeForge::new()
             .with_minted_tokens()
             .with_file(
                 ".scarab/ci.yaml",
-                format!(
-                    "on:\n  push: {{}}\nenvironment: prod\nsteps:\n  - {{ id: build, image: \
-                     busybox, command: [\"true\"], identities: [{identities}] }}\n"
-                ),
+                format!("on:\n  push: {{}}\nenvironment: prod\nsteps:\n{steps}"),
             )
             .with_commit("refs/heads/main", SHA);
         let push = Event::Push {
@@ -579,6 +605,16 @@ impl Stack {
     pub async fn launch_again(&self, run: &RunId) {
         let due = self.scheduler().with_outbox_visibility_ms(0);
         due.tick(run).await.unwrap();
+    }
+
+    /// Rerun `run`'s Step `build`, three seconds later.
+    pub async fn rerun(&self, run: &RunId) {
+        self.clock.advance(3_000);
+        let (db, clock) = (self.db.as_ref(), self.clock.as_ref());
+        let step = StepId("build".into());
+        scarab_engine::rerun_step(db, clock, run, &step, Some("amy".into()))
+            .await
+            .unwrap();
     }
 
     /// `run`'s Step, and what its latest Attempt launched with, if it was.
