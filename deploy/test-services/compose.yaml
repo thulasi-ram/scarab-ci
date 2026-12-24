@@ -11,6 +11,8 @@ services:
     image: postgres:16
     # Docker gives 64 MB. Parallel index builds in the migrations of many test
     # databases at once fill it, and Postgres has crashed on that (c16a60d).
+    # A container made before this keeps 64 MB, as env.sh reuses what listens:
+    # `docker compose -f deploy/test-services/compose.yaml up -d postgres`.
     shm_size: 512m
     environment:
       POSTGRES_USER: scarab
