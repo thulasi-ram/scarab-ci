@@ -47,6 +47,11 @@ async fn the_depots_login_gets_its_rights_and_no_way_to_more() {
          CREATE EXTENSION pg_stat_statements",
     )
     .await;
+    // What every login may make without a grant: were it refused, a Depot that
+    // is taken over could keep the server from starting.
+    sql("SET ROLE LOGIN_; SELECT lo_create(0); \
+         ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; RESET ROLE")
+    .await;
     for _ in 0..2 {
         server.grant_depot_login(&login).await.expect("the grant");
     }
@@ -108,7 +113,7 @@ async fn the_depots_login_gets_its_rights_and_no_way_to_more() {
         ),
         (
             "GRANT pg_execute_server_program TO LOGIN_",
-            "programs of the database's host",
+            "beyond the tables",
             "REVOKE pg_execute_server_program FROM LOGIN_",
         ),
         (
@@ -172,6 +177,26 @@ async fn the_depots_login_gets_its_rights_and_no_way_to_more() {
         let after = server.grant_depot_login(&login).await;
         after.unwrap_or_else(|e| panic!("after {takes}: {e}"));
     }
+
+    // A second schema the server looks in, open to everybody; and tables in a
+    // schema whose name has to be quoted.
+    sql(
+        "CREATE SCHEMA \"Second\"; GRANT CREATE ON SCHEMA \"Second\" TO PUBLIC; \
+         ALTER DATABASE DB_ SET search_path = public, \"Second\"",
+    )
+    .await;
+    let options = db.pool.connect_options().as_ref().clone();
+    let again = PostgresDb::with_pool(sqlx::PgPool::connect_lazy_with(options.clone()));
+    let second = again.grant_depot_login(&login).await;
+    let second = second.expect_err("a second schema").to_string();
+    assert!(second.contains("in the schema \"Second\""), "{second}");
+    sql(
+        "DROP SCHEMA \"Second\"; ALTER SCHEMA public RENAME TO \"First\"; \
+         ALTER DATABASE DB_ SET search_path = \"First\"",
+    )
+    .await;
+    let quoted = PostgresDb::with_pool(sqlx::PgPool::connect_lazy_with(options));
+    quoted.grant_depot_login(&login).await.expect("the grant");
 
     sql("DROP OWNED BY LOGIN_; DROP ROLE LOGIN_; DROP OWNED BY OTHER_; DROP ROLE OTHER_").await;
     db.cleanup().await;

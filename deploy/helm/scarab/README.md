@@ -78,7 +78,9 @@ it a login of its own, which reaches the Depot's tables and two columns of
    A database made before Postgres 15, or upgraded from one, lets every login
    create objects in the schema `public`. That is enough to take over the
    server: it can be made to run a function the login put there. Take it away,
-   and give it to the server's login first, which creates its tables with it:
+   and give it to the server's login first, which creates its tables with it.
+   Run both in Scarab's database, as the schema's owner or a superuser: for
+   another login `REVOKE` only prints a warning.
 
    ```sql
    GRANT CREATE ON SCHEMA public TO <the server's login>;
@@ -125,6 +127,10 @@ the other `PG*` variables, such as `PGSSLMODE`.
 This does not limit what the Depot can do in the object store: whoever takes it
 over can still read and write the bucket, and the Depot's own tables. They can
 also hold a lock that a starting server waits for, which delays an upgrade.
+
+To change its password, change it in Postgres and in the Secret, one right after
+the other, and then restart the Depot: a Depot that starts with the old password
+stops.
 
 To go back, empty `urlSecret` first and upgrade, then empty `login`. The login
 keeps its rights in Postgres until you drop it (`DROP OWNED BY scarab_depot;

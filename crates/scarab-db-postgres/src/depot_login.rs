@@ -35,7 +35,7 @@ const READ_AND_WRITE: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE"];
 
 /// How often to try again when another session changed a table's catalog row
 /// at the same moment (`TRUNCATE`, for one), which Postgres answers with
-/// `tuple concurrently updated`.
+/// `tuple concurrently updated`, code XX000.
 const TRIES: u32 = 5;
 
 impl PostgresDb {
@@ -54,7 +54,7 @@ impl PostgresDb {
         take_migrate_lock(&mut conn).await?;
         let mut granted = grant(&mut conn, login).await;
         for _ in 1..TRIES {
-            if !matches!(&granted, Err(Failed::Concurrently)) {
+            if !matches!(&granted, Err(Failed::Concurrently(_))) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -69,8 +69,10 @@ impl PostgresDb {
                 "the Data Depot's database login {login:?} (SCARAB_DEPOT_DATABASE_LOGIN) {}",
                 match failed {
                     Failed::Refused(why) => why,
-                    Failed::Concurrently =>
-                        "could not get its rights: another session keeps changing the tables".into(),
+                    Failed::Concurrently(e) => format!(
+                        "could not get its rights, perhaps because another session keeps \
+                         changing the tables: {e}"
+                    ),
                     Failed::Query(e) => format!("could not get its rights: {e}"),
                 }
             ))
@@ -81,15 +83,17 @@ impl PostgresDb {
 enum Failed {
     /// The login is not one to give the Depot, and why.
     Refused(String),
-    Concurrently,
+    Concurrently(sqlx::Error),
     Query(sqlx::Error),
 }
 
 impl From<sqlx::Error> for Failed {
     fn from(e: sqlx::Error) -> Self {
         match &e {
-            sqlx::Error::Database(d) if d.message().contains("concurrently updated") => {
-                Self::Concurrently
+            // An internal error, which has no code of its own and is said in the
+            // server's language.
+            sqlx::Error::Database(d) if d.code().as_deref() == Some("XX000") => {
+                Self::Concurrently(e)
             }
             _ => Self::Query(e),
         }
@@ -117,7 +121,7 @@ async fn grant(conn: &mut PgConnection, login: &str) -> Result<(), Failed> {
                        CASE c.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, \
                        c.oid::regclass, $2) \
          FROM pg_class c \
-         WHERE c.relnamespace = current_schema()::regnamespace \
+         WHERE c.relnamespace = quote_ident(current_schema())::regnamespace \
            AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') \
            AND pg_has_role(c.relowner, 'USAGE') \
            AND (EXISTS (SELECT 1 FROM aclexplode(c.relacl) g \
@@ -178,13 +182,14 @@ async fn excess(db: &mut PgConnection, login: &str) -> Result<Option<String>, sq
              WHEN r.rolsuper THEN format('is or may become the superuser %I', r.rolname) \
              WHEN r.rolcreaterole THEN format('may create roles (CREATEROLE, as %I)', r.rolname) \
              WHEN r.rolreplication THEN format('may read the whole database (REPLICATION, as %I)', r.rolname) \
-             ELSE format('may become %I, which reaches the files or programs of the database''s host', r.rolname) \
+             ELSE format('may become %I, which reaches beyond the tables of this database', r.rolname) \
          END \
          FROM pg_roles r \
          WHERE pg_has_role($1, r.oid, 'MEMBER') \
            AND (r.rolname = current_user OR r.rolsuper OR r.rolcreaterole OR r.rolreplication \
                 OR r.rolname IN ('pg_execute_server_program', 'pg_read_server_files', \
-                                 'pg_write_server_files')) \
+                                 'pg_write_server_files', 'pg_signal_backend', \
+                                 'rds_replication')) \
          ORDER BY r.rolname <> current_user, NOT r.rolsuper, r.rolname LIMIT 1",
     )
     .bind(login)
@@ -196,17 +201,19 @@ async fn excess(db: &mut PgConnection, login: &str) -> Result<Option<String>, sq
 
     // Whoever can create a function beside the server's tables can have the
     // server run it: Postgres prefers one whose arguments fit better to its
-    // own. One made earlier stays when the right is taken away.
+    // own. One made earlier stays when the right is taken away. That goes for
+    // every schema the server looks in, not only the one of its tables.
     let creates: Option<String> = sqlx::query_scalar(
         "SELECT CASE \
-             WHEN bool_or(has_schema_privilege(r.oid, current_schema(), 'CREATE')) THEN format( \
+             WHEN bool_or(has_schema_privilege(r.oid, s, 'CREATE')) THEN format( \
                  'may create objects in the schema %1$I, and the server could be made to run \
 them. Before Postgres 15 everybody may. Run GRANT CREATE ON SCHEMA %1$I TO %2$I first, which the \
-server needs, and then REVOKE CREATE ON SCHEMA %1$I FROM PUBLIC', current_schema(), current_user) \
+server needs, and then REVOKE CREATE ON SCHEMA %1$I FROM PUBLIC, both as the owner of the schema', \
+                 min(s) FILTER (WHERE has_schema_privilege(r.oid, s, 'CREATE')), current_user) \
              WHEN bool_or(has_database_privilege(r.oid, current_database(), 'CREATE')) THEN \
                  'may create schemas in this database. Take CREATE on the database away from it' \
          END \
-         FROM pg_roles r WHERE pg_has_role($1, r.oid, 'MEMBER')",
+         FROM pg_roles r, unnest(current_schemas(false)) s WHERE pg_has_role($1, r.oid, 'MEMBER')",
     )
     .bind(login)
     .fetch_one(&mut *db)
@@ -214,9 +221,20 @@ server needs, and then REVOKE CREATE ON SCHEMA %1$I FROM PUBLIC', current_schema
     if creates.is_some() {
         return Ok(creates);
     }
+    // Only what the server could come to use. Every login may make a temporary
+    // table, a large object or default privileges, without a grant: were those
+    // refused, whoever takes over the Depot could keep the server from
+    // starting.
     let owned: Option<String> = sqlx::query_scalar(
         "SELECT pg_describe_object(d.classid, d.objid, d.objsubid) FROM pg_shdepend d \
          WHERE d.refclassid = 'pg_authid'::regclass AND d.deptype = 'o' \
+           AND (d.classid IN ('pg_namespace'::regclass, 'pg_database'::regclass) \
+                OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname !~ '^pg_(toast_)?temp_' \
+                           AND n.oid IN ( \
+                    (SELECT relnamespace FROM pg_class WHERE d.classid = 'pg_class'::regclass AND oid = d.objid), \
+                    (SELECT pronamespace FROM pg_proc WHERE d.classid = 'pg_proc'::regclass AND oid = d.objid), \
+                    (SELECT typnamespace FROM pg_type WHERE d.classid = 'pg_type'::regclass AND oid = d.objid), \
+                    (SELECT oprnamespace FROM pg_operator WHERE d.classid = 'pg_operator'::regclass AND oid = d.objid)))) \
            AND d.dbid IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) \
            AND pg_has_role($1, d.refobjid, 'MEMBER') \
          LIMIT 1",
@@ -242,14 +260,16 @@ server needs, and then REVOKE CREATE ON SCHEMA %1$I FROM PUBLIC', current_schema
         }
     }
     // Views and tables of an extension are the extension's to open or close
-    // (`pg_stat_statements` lets everybody read its view).
+    // (`pg_stat_statements` lets everybody read its view), and those of
+    // another application in the same schema are its owner's.
     let more: Vec<String> = sqlx::query_scalar(
         "WITH roles AS MATERIALIZED ( \
              SELECT oid FROM pg_roles WHERE pg_has_role($1, oid, 'MEMBER') \
          ), rels AS MATERIALIZED ( \
              SELECT c.oid, c.relname::text AS name, c.relkind FROM pg_class c \
-             WHERE c.relnamespace = current_schema()::regnamespace \
+             WHERE c.relnamespace = quote_ident(current_schema())::regnamespace \
                AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') \
+               AND pg_has_role(c.relowner, 'USAGE') \
                AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass \
                                AND d.objid = c.oid AND d.deptype = 'e') \
          ), allowed AS (SELECT * FROM unnest($2::text[], $3::text[], $4::text[]) AS a(name, may, col)) \
