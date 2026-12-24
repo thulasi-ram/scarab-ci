@@ -13,6 +13,7 @@
 use std::time::Duration;
 
 use sqlx::PgConnection;
+use tokio::time::Instant;
 
 use super::{check_marks, End, Options, Servers};
 use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
@@ -26,8 +27,8 @@ const NEW_RECORDS: usize = 500;
 const NEW_ROWS: i64 = 200_000;
 
 /// From the moment the table is locked until the `COMMIT` has answered. After
-/// it the session is given up: Postgres then ends what still runs of it within
-/// the `statement_timeout` and `idle_in_transaction_session_timeout` below.
+/// it the session is given up. Postgres does not notice that while a statement
+/// runs, so each gets no more than what is left of this ([`until`]).
 const LOCKED_AT_MOST: Duration = Duration::from_secs(25);
 
 const LOCK_NOT_AVAILABLE: &str = "55P03";
@@ -65,8 +66,6 @@ pub(crate) async fn swap(
     send(db, plan).await?;
     for setting in [
         "SET LOCAL lock_timeout = '3s'",
-        "SET LOCAL statement_timeout = '20s'",
-        "SET LOCAL idle_in_transaction_session_timeout = '20s'",
         // The old table is large, and few of its rows are wanted.
         "SET LOCAL enable_seqscan = off",
         "SET LOCAL enable_hashjoin = off",
@@ -89,8 +88,9 @@ pub(crate) async fn swap(
     }
 
     let mut committing = false;
-    let locked = replace(db, plan, options, &mut committing);
-    let answer = match tokio::time::timeout(LOCKED_AT_MOST, locked).await {
+    let end = Instant::now() + LOCKED_AT_MOST;
+    let locked = replace(db, plan, options, end, &mut committing);
+    let answer = match tokio::time::timeout_at(end, locked).await {
         Ok(answer) => answer,
         Err(_) => Err(End::Refused(format!(
             "the swap did not end within {} seconds",
@@ -112,15 +112,20 @@ async fn replace(
     db: &mut PgConnection,
     plan: &Plan,
     options: &Options,
+    end: Instant,
     committing: &mut bool,
 ) -> Result<Swap, End> {
+    until(db, end).await?;
     check_pass_lock(db).await?;
+    until(db, end).await?;
     let servers = Servers::read(db).await?;
     if servers.unknown() && !options.servers_checked {
         return refuse(servers.refusal());
     }
+    until(db, end).await?;
     check_marks(db).await?;
 
+    until(db, end).await?;
     let gone: Option<String> = sqlx::query_scalar(
         "SELECT k.fence_key FROM borrows_read k \
          LEFT JOIN depot_drain_records r \
@@ -136,6 +141,7 @@ async fn replace(
     // Posted since, or not read because they are errors or older than the
     // epoch. Their rows stay as they are. Those without a row do not count:
     // error records have none, and there can be many.
+    until(db, end).await?;
     let new: Vec<String> = sqlx::query_scalar(
         "SELECT r.fence_key FROM depot_drain_records r \
          LEFT JOIN borrows_read k ON k.fence_key = r.fence_key \
@@ -148,6 +154,7 @@ async fn replace(
     .bind(NEW_RECORDS as i64 + 1)
     .fetch_all(&mut *db)
     .await?;
+    until(db, end).await?;
     let new_rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (SELECT 1 FROM depot_fence_borrows \
          WHERE borrower_fence = ANY($1) LIMIT $2) b",
@@ -165,6 +172,7 @@ async fn replace(
     }
 
     // A record that lost rows earlier keeps its mark.
+    until(db, end).await?;
     let kept = run(
         db,
         "CREATE TEMP TABLE borrows_rows ON COMMIT DROP AS \
@@ -182,6 +190,7 @@ async fn replace(
         ));
     }
     // Rows of borrowers without a record are left out: they hold nothing.
+    until(db, end).await?;
     sqlx::query(
         "INSERT INTO borrows_rows \
          SELECT borrower_fence, owner_fence, run, created_at, via_chain \
@@ -191,7 +200,9 @@ async fn replace(
     .bind(&new)
     .execute(&mut *db)
     .await?;
+    until(db, end).await?;
     run(db, "TRUNCATE depot_fence_borrows").await?;
+    until(db, end).await?;
     let rows = run(
         db,
         "INSERT INTO depot_fence_borrows \
@@ -205,6 +216,7 @@ async fn replace(
             kept + new_rows as u64
         ));
     }
+    until(db, end).await?;
     run(
         db,
         "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
@@ -215,9 +227,25 @@ async fn replace(
     if let Some(sql) = options.faults.before_commit {
         run(db, sql).await?;
     }
+    until(db, end).await?;
     *committing = true;
     run(db, "COMMIT").await?;
     Ok(Swap::Done { rows })
+}
+
+/// Let the next statement run, and the session wait for one, no longer than
+/// until `end`. 0 would mean no limit.
+async fn until(db: &mut PgConnection, end: Instant) -> Result<(), sqlx::Error> {
+    let left = end.saturating_duration_since(Instant::now()).as_millis();
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, TRUE), \
+                set_config('idle_in_transaction_session_timeout', $1, TRUE)",
+    )
+    .persistent(false)
+    .bind(left.max(1).to_string())
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Begin a transaction that sees what others commit meanwhile.
