@@ -111,7 +111,7 @@ chart "$gatekeeper_chart" "$gatekeeper_sha256" "$work/gatekeeper.tgz"
 cat >"$work/gatekeeper.yaml" <<'YAML'
 replicas: 1
 disableMutation: true
-disableAudit: true
+# The audit Pod stays: it also makes each constraint's CRD from its template.
 validatingWebhookFailurePolicy: Ignore
 validatingWebhookCheckIgnoreFailurePolicy: Ignore
 upgradeCRDs: {enabled: false}

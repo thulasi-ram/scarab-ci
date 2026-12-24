@@ -1,0 +1,9 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "admission webhook \"validation.gatekeeper.sh\" denied the request: [scarab-record-denials] this team exceeded quota of 1 CPU per container",
+  "reason": "Forbidden",
+  "code": 403
+}
