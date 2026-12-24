@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798096964,"nonce":"cpC371LTzhfEuXBKVtIe0s+pXGA=","message":"Done in f2f3128f7 and 0bdb7f2b7: the preflight waits for the Pod to end and reads its log, without attaching.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798096964,"nonce":"FC/1/YpQqg/2nIykcfnNOZc5nT0=","status":2}]}
