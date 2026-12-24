@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798105930,"nonce":"OeIrH1ODJlLGMgbm96MwSgOqLqU=","message":"Merged to main in #369: a run with an input and a secret and its rerun, a gate approved, a gate rejected, and a passkey confirmation, in the browser against the server of the end-to-end stack.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798105930,"nonce":"0nQ/zzT8dtpx3qKfMPbDslGuCDE=","status":2}]}
