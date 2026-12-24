@@ -15,7 +15,7 @@ what to record, and which ticket it closes. Tickets are in git-bug
   at migration 114, `/readyz` answers 200, and one Run of this repository
   (checkout, then `cargo check`) went green with its step Pods in
   `scarab-steps`.
-- tools-common is on 0.8.3.
+- acme-tools is on 0.8.3.
 - CI's kind e2e suite passed on the 0.9.0 tree. It does not turn on the OAuth
   server, install an endpoint plugin, or configure an OIDC issuer.
 
@@ -31,7 +31,7 @@ User docs for the new features: `usage/oidc-tokens`, `usage/aws-roles`,
 `ui/scarab-docs-ui/src/content/docs/`. Upgrade and rollback notes:
 `deploy/helm/scarab/README.md`, the "Upgrading from …" sections.
 
-## Before upgrading tools-common
+## Before upgrading acme-tools
 
 Read "Upgrading from 0.8.3" and "Upgrading from 0.8.4" in the chart README
 first. The points that apply to a deployment with an OIDC issuer and plugins:
@@ -50,7 +50,7 @@ first. The points that apply to a deployment with an OIDC issuer and plugins:
    the upgrade; a verifier that caches the key set refetches by `kid`.
 3. **Gate approval by API token** now waits for the token owner's passkey
    confirmation. Find any script that approves gates with a token.
-4. **Plugin Deployments** were renamed in 0.8.3 (already live on tools-common).
+4. **Plugin Deployments** were renamed in 0.8.3 (already live on acme-tools).
    Nothing new in 0.9.0 unless a plugin declares an endpoint.
 5. An Environment named `none` gets no OIDC token after the upgrade, and the
    name can no longer be created.

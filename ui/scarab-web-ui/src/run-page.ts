@@ -98,13 +98,13 @@ export function segmentByMatrix<T>(items: T[], idOf: (t: T) => string | null): M
 }
 
 /** The step pane's name for a step: the base step and, for a matrix cell, its
- * values ("plan" and "treebo-production · aws-cluster"). */
+ * values ("plan" and "acme-production · aws-cluster"). */
 export function stepName(id: string): { base: string; cell: string | null } {
   const m = parseMatrixId(id);
   return m ? { base: m.base, cell: m.values.join(" · ") } : { base: id, cell: null };
 }
 
-/** A step's name on one line: "plan · treebo-production · aws-cluster". */
+/** A step's name on one line: "plan · acme-production · aws-cluster". */
 export function stepDisplayName(id: string): string {
   const n = stepName(id);
   return n.cell ? `${n.base} · ${n.cell}` : n.base;

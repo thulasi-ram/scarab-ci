@@ -384,7 +384,7 @@ scarabRuns.runs.unshift(
     duration_ms: 11 * 60_000,
     created_at: ago(12 * 60_000),
     pipeline: "tofu-plan",
-    failed_step: "plan[cluster=treebo-production,phase=aws-post-cluster]",
+    failed_step: "plan[cluster=acme-production,phase=aws-post-cluster]",
     failed_steps_count: 2,
   }),
 );
@@ -474,7 +474,7 @@ steps:
     image: ghcr.io/opentofu/opentofu:1.8.3
     needs: [checkout]
     matrix:
-      cluster: [superhero-tools-common, treebo-production, treebo-staging]
+      cluster: [acme-shared-tools-eu-1, acme-production, acme-staging]
       phase: [aws-cluster, aws-post-cluster]
     retry: { attempts: 2 }
     command:

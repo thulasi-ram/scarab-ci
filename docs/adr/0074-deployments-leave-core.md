@@ -67,7 +67,7 @@ One need remains after the record is gone. With GitOps, a deploy Step's success 
 only that its change merged into the gitops repository. Argo applies it later, and the
 rollout can still fail: an image that can't be pulled, a migration hook that fails, Pods
 that never become ready, or a sync that Argo stops retrying after about 31 minutes.
-Treebo's QA problem came from that gap. A deploy Run must be able to wait, inside the
+Acme's QA problem came from that gap. A deploy Run must be able to wait, inside the
 Run, until its change is live or has failed. The owner's call is that Scarab does not
 need to know anything about a deploy after the Run that made it has ended, and that
 adding the wait is the pipeline author's responsibility.
