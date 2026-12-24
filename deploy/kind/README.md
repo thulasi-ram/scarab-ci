@@ -347,14 +347,15 @@ its Run has ended:
   sweep, which asks only the database of the mode that is on.
 - Once a pass has failed, every Failed Pod stays for `kubectl describe`.
 
-The cluster suites make their own Pods in `scarab-kube-tests`, for Runs that no database holds. Nothing
-else uses that namespace, so every finished step Pod in it goes at the same moments, a Failed one only while no
-pass has failed.
+The namespace `scarab-kube-tests` is the exception. The cluster suites make step
+Pods there for Runs that no database holds, and nothing else uses it, so every
+finished one goes at the same moments, a Failed one only while no pass has
+failed.
 
 This makes the fault less likely and does not rule it out. A Pod that finishes
 during a pass can still share its address with a plugin Pod of the same pass,
-and so can a finished Pod that stays, such as one of the cluster suites, whose
-Runs are in no database. If a test that needs network policies fails, look for
+and so can a finished Pod that stays, such as one of a live Run in another mode.
+If a test that needs network policies fails, look for
 the address of its Pod among the finished ones, and before a rerun save the
 kindnetd log and the node's `nft list ruleset`.
 
