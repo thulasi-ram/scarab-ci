@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798118150,"nonce":"sWaOYNZgv8M/sfxfHSFIexpPRyk=","message":"Closed 2026-12-24: seen once, and not again when tried. If it comes back, reopen it, and before a rerun save the kindnet log and nft list ruleset of the node.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798118150,"nonce":"6W1t6MvKAnh1kFC0/IX4kEdgXj8=","status":2}]}
