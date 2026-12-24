@@ -581,6 +581,7 @@ fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
         retention_workspace_days: 14,
         retention_pack_days: 14,
         depot_expiry: Default::default(),
+        depot_expiry_batch: 100,
         retention_step_pod_minutes: 60,
         retention_webhook_delivery_days: 30,
         retention_config_file: None,

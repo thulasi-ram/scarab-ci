@@ -245,6 +245,17 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{/* SCARAB_DEPOT_EXPIRY_BATCH: retention.depotExpiryBatch; empty when it is not
+     set. The server refuses to start with another number. */}}
+{{- define "scarab.depotExpiryBatch" -}}
+{{- $value := .Values.retention.depotExpiryBatch -}}
+{{- $batch := ternary "" (toString $value) (kindIs "invalid" $value) -}}
+{{- if and $batch (not (regexMatch "^([1-9][0-9]{0,2}|1000)$" $batch)) -}}
+{{- fail (printf "retention.depotExpiryBatch is %q: it takes a whole number from 1 to 1000, or empty for the server's default" $batch) -}}
+{{- end -}}
+{{- $batch -}}
+{{- end -}}
+
 {{/* Directory the declarative `connections:` block is projected into
      (ADR-0060 part D). */}}
 {{- define "scarab.connectionsDir" -}}

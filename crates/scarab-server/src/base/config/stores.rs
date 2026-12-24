@@ -199,6 +199,25 @@ impl DepotExpiry {
     }
 }
 
+/// The most stored outputs one expiry pass deletes, unless
+/// `SCARAB_DEPOT_EXPIRY_BATCH` says another number.
+const DEPOT_EXPIRY_BATCH: u32 = 100;
+
+/// Unset or blank is the default. 0 is refused: `report` and `off` say that.
+pub(super) fn depot_expiry_batch(
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<u32, ConfigError> {
+    let raw = env("SCARAB_DEPOT_EXPIRY_BATCH").unwrap_or_default();
+    match raw.trim() {
+        "" => Ok(DEPOT_EXPIRY_BATCH),
+        batch => batch
+            .parse()
+            .ok()
+            .filter(|n| (1..=1000).contains(n))
+            .ok_or_else(|| ConfigError::InvalidDepotExpiryBatch(batch.to_string())),
+    }
+}
+
 /// The Depot cache home (git-bug 12e2f6b): the replica count and the
 /// per-replica URL template the chart renders. Unset count = 1. A template
 /// without `{ordinal}` refuses the boot: it would send every Cache to one

@@ -179,6 +179,12 @@ pub enum ConfigError {
     InvalidDepotExpiry(String),
 
     #[error(
+        "SCARAB_DEPOT_EXPIRY_BATCH={0:?} is invalid — want how many stored outputs one pass may \
+         delete, 1 to 1000. To delete none, set SCARAB_DEPOT_EXPIRY to `report` or `off`."
+    )]
+    InvalidDepotExpiryBatch(String),
+
+    #[error(
         "SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS is set but invalid — want an integer number \
          of days, at least {MIN_WEBHOOK_DELIVERY_RETENTION_DAYS}. GitHub redelivers a \
          delivery up to 3 days after it was sent, and a redelivery of a delivery already \

@@ -147,6 +147,7 @@ pub fn spawn_depot_expiry(
         expiry_pool,
         retention_registry,
         config.depot_expiry,
+        config.depot_expiry_batch,
         Duration::from_secs(300),
     );
     tracing::info!(

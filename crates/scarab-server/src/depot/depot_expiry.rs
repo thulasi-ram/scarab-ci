@@ -80,6 +80,10 @@ use crate::depot::workspaced::{is_deadlock, PACK_RECLAIM_ADVISORY_LOCK};
 /// loop catches up. Same figure as the retention sweeper's `SWEEP_BATCH`.
 /// `pub(crate)` so the starvation test seeds its blocker population FROM
 /// this figure — a retune must retune the test with it.
+///
+/// What a pass deletes has a limit of its own, `SCARAB_DEPOT_EXPIRY_BATCH`. With
+/// a lower one a pass still nominates so many: a victim that is declined each
+/// time would otherwise keep all those behind it.
 pub(crate) const EXPIRY_BATCH: u32 = 100;
 
 /// The DB spellings of the terminal run states, as one SQL `IN` list. The
@@ -302,11 +306,12 @@ pub fn spawn_expiry(
     db: PgPool,
     registry: RetentionRegistry,
     mode: DepotExpiry,
+    batch: u32,
     interval: std::time::Duration,
 ) -> Option<tokio::task::JoinHandle<()>> {
     crate::base::metrics::set_depot_expiry_mode(mode.as_str());
     match mode {
-        DepotExpiry::On => Some(spawn_passes(db, registry, interval)),
+        DepotExpiry::On => Some(spawn_passes(db, registry, batch, interval)),
         DepotExpiry::Report => Some(spawn_reports(db, registry)),
         DepotExpiry::Off => None,
     }
@@ -341,12 +346,13 @@ const LOCK_BUSY_WARN_EVERY: u32 = 12;
 fn spawn_passes(
     db: PgPool,
     registry: RetentionRegistry,
+    batch: u32,
     interval: std::time::Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut busy_in_a_row = 0u32;
         loop {
-            let pass = expire_committed_fences_once(&db, &registry, EXPIRY_BATCH).await;
+            let pass = expire_committed_fences_once(&db, &registry, batch).await;
             if matches!(pass, Ok(ExpiryPass::LockBusy)) {
                 busy_in_a_row += 1;
                 crate::base::metrics::record_depot_expiry_lock_busy();
@@ -390,7 +396,7 @@ fn spawn_passes(
 /// for the whole pass (economy against the reclaimer — every delete is
 /// row-guarded — and hygiene against a second expiry replica). Not acquired =
 /// another pass is running: debug, not a skip. Returns the number of fences
-/// expired.
+/// expired: at most `batch` with a record, and as many without.
 pub async fn expire_committed_fences_once(
     db: &PgPool,
     registry: &RetentionRegistry,
@@ -640,6 +646,7 @@ async fn expire_pass(
     let window = Window::read(db, registry).await?;
 
     let mut tally = Tally::default();
+    let nominate = batch.max(EXPIRY_BATCH);
 
     // --- The recorded arm: success records whose run is terminal, past ITS
     // OWN profile's pack TTL and unpinned. The per-run cutoff is resolved
@@ -664,7 +671,7 @@ async fn expire_pass(
     // permits a deletion.
     let candidates: Vec<String> = sqlx::query_as_with(
         &nomination_sql(window.profiles()),
-        window.binds(Some(batch))?,
+        window.binds(Some(nominate))?,
     )
     .persistent(false)
     .fetch_all(db)
@@ -675,7 +682,7 @@ async fn expire_pass(
     let recorded = Victim::Recorded {
         now_secs: window.now_secs,
     };
-    if !expire_candidates(db, registry, candidates, recorded, &mut tally).await? {
+    if !expire_candidates(db, registry, candidates, recorded, batch, &mut tally).await? {
         return tally.outcome();
     }
 
@@ -689,13 +696,13 @@ async fn expire_pass(
     if !window.floor_held {
         let recordless: Vec<String> = sqlx::query_scalar(&recordless_sql())
             .bind(window.epoch)
-            .bind(i64::from(batch))
+            .bind(i64::from(nominate))
             .fetch_all(db)
             .await?;
         let recordless_arm = Victim::Recordless {
             epoch: window.epoch,
         };
-        expire_candidates(db, registry, recordless, recordless_arm, &mut tally).await?;
+        expire_candidates(db, registry, recordless, recordless_arm, batch, &mut tally).await?;
     }
     tally.outcome()
 }
@@ -732,8 +739,8 @@ impl Tally {
 /// (a full disk, a read-only standby), which every further one would meet too.
 const REFUSED_VICTIMS_MAX: u32 = 5;
 
-/// Expire `candidates` one after another. `false` = the pass is over: a
-/// deadlock, or [`REFUSED_VICTIMS_MAX`].
+/// Expire `candidates` one after another, at most `most` of them. `false` = the
+/// pass is over: a deadlock, or [`REFUSED_VICTIMS_MAX`].
 ///
 /// A victim whose transaction Postgres refuses is logged and passed over: the
 /// next pass nominates it first again, and stopping there would keep every
@@ -744,9 +751,14 @@ async fn expire_candidates(
     registry: &RetentionRegistry,
     candidates: Vec<String>,
     victim: Victim,
+    most: u32,
     tally: &mut Tally,
 ) -> Result<bool, sqlx::Error> {
+    let enough = tally.expired + most;
     for fence in candidates {
+        if tally.expired == enough {
+            break;
+        }
         match expire_one_fence(db, &fence, victim, registry).await {
             Ok(true) => tally.expired += 1,
             Ok(false) => tally.skipped.bump(),

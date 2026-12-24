@@ -1304,8 +1304,14 @@ retention:
   # record needs, `report` deletes nothing and logs once an hour how many could
   # go, `off` does neither. Empty uses the server's default, `on`. Any other
   # word fails the render. With `report` and `off` the database and the bucket
-  # keep growing. A server older than 0.28.1 ignores this and deletes.
+  # keep growing. A server older than 0.28.1 ignores this and deletes. The render
+  # fails with `on` while depotVerify or depotBorrows is on: look at what they
+  # say first.
   depotExpiry: ""
+  # The most stored outputs that one pass deletes, 1 to 1000
+  # (SCARAB_DEPOT_EXPIRY_BATCH), and as many old packs without a record; there is
+  # a pass every 5 minutes. Empty uses the server's default, 100.
+  depotExpiryBatch: ""
 
 # Prometheus scraping (ADR-0053): render a ServiceMonitor when the Prometheus
 # Operator CRDs are installed.

@@ -320,6 +320,17 @@ for pair in '""=null' 'null=null' 'report=report' 'on=on' 'off=off' '"off"=off';
   [ "$got" = "${pair#*=}" ] || fail "retention.depotExpiry: ${pair%=*} renders '$got', want ${pair#*=}"
 done
 refuses "retention.depotExpiry=of" "it takes on, report or off" --set retention.depotExpiry=of
+expiry_batch() { # <the YAML value of retention.depotExpiryBatch>
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_EXPIRY_BATCH' \
+    <<<"$(printf 'retention: {depotExpiryBatch: %s}\n' "$1" | helm template t "$chart" -f -)"
+}
+for pair in '""=null' 'null=null' '1=1' '1000=1000' '"10"=10'; do
+  got=$(expiry_batch "${pair%=*}")
+  [ "$got" = "${pair#*=}" ] || fail "retention.depotExpiryBatch: ${pair%=*} renders '$got', want ${pair#*=}"
+done
+for wrong in 0 1001 -1 ten; do
+  refuses "retention.depotExpiryBatch=$wrong" "a whole number from 1 to 1000" --set "retention.depotExpiryBatch=$wrong"
+done
 
 # 8. The plugin placement: one JSON value, absent when empty.
 plugin_placement() {
