@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
 # Pin the Argo CD plugin the e2e Argo CD pass runs (deploy/kind/plugin-verify.sh)
-# to one commit of github.com/scarab-ci/plugin-argocd.
+# to one release or commit of github.com/scarab-ci/plugin-argocd.
 #
-#   scripts/pin_plugin_argocd.sh <full commit>
+#   scripts/pin_plugin_argocd.sh <release, such as 0.3.0> | <full commit>
 #
 # Writes deploy/kind/plugins/argocd.env (the commit and the digest of the
-# plugin image that commit's image workflow published as `sha-<commit>`) and
+# plugin image: a release's is tagged with its version, a commit's with
+# `sha-<commit>`) and
 # deploy/kind/plugins/argocd-manifest.json (that commit's manifest.json). The
 # pass installs the plugin from that manifest copy and runs the image by
 # digest, so `just test e2e` reads nothing from GitHub; the kind node pulls
 # the image from ghcr.io. Commit the result.
 set -euo pipefail
-commit="${1:?usage: scripts/pin_plugin_argocd.sh <full commit>}"
-case "$commit" in
-  ????????????????????????????????????????) ;;
-  *) echo "error: give the full 40-character commit, not '$commit'" >&2; exit 1 ;;
-esac
+pin="${1:?usage: scripts/pin_plugin_argocd.sh <release, such as 0.3.0> | <full commit>}"
+if [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  tag="$pin"
+  # The line that ends in ^{} is the commit of an annotated tag.
+  commit="$(git ls-remote https://github.com/scarab-ci/plugin-argocd "refs/tags/v$pin" "refs/tags/v$pin^{}" \
+    | tail -n 1 | cut -f 1)"
+  [ -n "$commit" ] || { echo "error: plugin-argocd has no tag v$pin" >&2; exit 1; }
+elif [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then
+  tag="sha-$pin"
+  commit="$pin"
+else
+  echo "error: give a release (0.3.0) or a full 40-character commit, not '$pin'" >&2
+  exit 1
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$root/deploy/kind/plugins"
 
@@ -29,7 +39,7 @@ digest() {
   esac
 }
 plugin="ghcr.io/scarab-ci/plugin-argocd"
-plugin_digest="$(digest "$plugin:sha-$commit")"
+plugin_digest="$(digest "$plugin:$tag")"
 
 mkdir -p "$dir"
 curl -sfL "https://raw.githubusercontent.com/scarab-ci/plugin-argocd/$commit/manifest.json" \
@@ -48,5 +58,5 @@ cat > "$dir/argocd.env" <<ENV
 PLUGIN_ARGOCD_COMMIT=$commit
 PLUGIN_ARGOCD_IMAGE=$plugin@$plugin_digest
 ENV
-echo "pinned the Argo CD plugin to $commit"
+echo "pinned the Argo CD plugin to $pin"
 cat "$dir/argocd.env"
