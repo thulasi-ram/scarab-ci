@@ -6,9 +6,10 @@
 // approval gate and eligibility in one form over three panels (one Save,
 // sending only the parts that changed), the projects with an overlay or a
 // privilege grant here, each project's grant (edited and saved per project in
-// a dialog, so the page has one Save), Duplicate and Delete. Withdrawing a grant and deleting the Environment each ask for
-// the exact name to be typed. The addresses the read-only page and the edit
-// screen had (`…/<name>` and `…/<name>/edit`) redirect here.
+// a dialog, so the page has one Save), the cloud identities defined for it,
+// Duplicate and Delete. Withdrawing a grant and deleting the Environment each
+// ask for the exact name to be typed. The addresses the read-only page and the
+// edit screen had (`…/<name>` and `…/<name>/edit`) redirect here.
 //
 // The name cannot be changed: it is the key every pipeline's `environment:`
 // uses. The display name can: headings
@@ -88,6 +89,7 @@ import { Checkbox, Field, Input, Select } from "../components/Field";
 import { listedGrantTag, sameProjectName, splitList } from "../environment-overlays";
 import Pill from "../components/Pill";
 import { ManagedPanel, WaitingApprovers } from "../components/ManagedByChart";
+import CloudIdentities from "../components/CloudIdentities";
 import EnvironmentMaintainers from "../components/EnvironmentMaintainers";
 
 /**
@@ -279,6 +281,7 @@ function Manage(props: { org: string; name: string }) {
                 onChanged={() => setGrantsEpoch((n) => n + 1)}
               />
             </Show>
+            <IdentitiesSection org={props.org} env={e.name} />
             <Show when={admin() && !e.managed_by_chart}>
               <EnvironmentMaintainers org={props.org} env={e.name} />
               <DeleteSection org={props.org} name={e.name} />
@@ -287,6 +290,29 @@ function Manage(props: { org: string; name: string }) {
         )}
       </Guard>
     </>
+  );
+}
+
+/** The cloud identities defined for this Environment, the org's and each
+ *  project's, on an Environment the chart owns too: the chart does not own
+ *  them. Who sees them is decided here and nowhere else in the UI: an org
+ *  admin, as only one may define them; someone who maintains the Environment
+ *  reads who can. */
+function IdentitiesSection(props: { org: string; env: string }) {
+  return (
+    <Show
+      when={administers(me(), props.org)}
+      fallback={
+        <div class="panel">
+          <div class="panel-h"><span>Cloud identities</span></div>
+          <div class="secrets-body">
+            <p class="empty">An org admin sees and defines the cloud identities of this environment.</p>
+          </div>
+        </div>
+      }
+    >
+      <CloudIdentities org={props.org} environment={props.env} />
+    </Show>
   );
 }
 

@@ -23,6 +23,7 @@ import {
   type OAuthAuthorization,
 } from "../api/client";
 import { authorizationParams, deniedRedirect, loopbackLabel } from "../connected-apps";
+import { roleName } from "../identities";
 import BusyButton, { untilShownAgain, useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import { Checkbox } from "../components/Field";
@@ -135,7 +136,7 @@ export default function OAuthAuthorize() {
                   </span>
                 </dd>
                 <dt>Acts as</dt>
-                <dd>you, up to {r().role} in {r().org}, and never above what you hold at each call</dd>
+                <dd>you, up to {roleName(r().role)} in {r().org}, and never above what you hold at each call</dd>
                 <dt>May</dt>
                 <dd>
                   <Show

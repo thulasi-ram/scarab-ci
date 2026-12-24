@@ -20,17 +20,53 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
-- **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0166_revert.sql`. It
-  drops an index and changes no stored output.
+- **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0167_revert.sql`,
+  then `rollback/0166_revert.sql`. They drop a column that records the forge's id of each Run's repository, and an
+  index. No stored output changes.
+- **A Run is refused when a step would get one variable from two cloud identities**, or from an identity and its own
+  `env:` or a secret it reads as a variable. Until now only the launch refused it, so a Run that worked because the step
+  was skipped (by its `skip_when`, by a rejected gate or because a step before it failed) is refused now. Split the
+  step, or give one identity both permissions. A step that its `when:` leaves out is not checked, a Run of code from a
+  fork is not refused for this, and a Rerun of an older Run is checked at its launch, as before.
+
+### Features
+
+- **A cloud identity token names the forge's id of the repository its Run was created from**, as the claim
+  `scarab.repository_id`. A trust rule that pins it refuses a repository that was deleted and created again under the
+  same name, and the new one's rule refuses a Rerun of the old one's Runs. Runs created before the upgrade carry no id:
+  start a new Run. Pin the id together with the org and the Project, never alone.
+  See [The repository id](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#the-repository-id).
 
 ### Enhancement
 
+- **Two cloud identities that cannot be used in one step refuse the Run when it is created**, not at the step's launch,
+  which can be 20 minutes later. The message names the step, both identities and the variable they both set. For a
+  library's step it names the library's entries. The launch still refuses what changed after the Run was created, and
+  now does so before it asks a plugin for a credential.
+  See [Ask for it in a step](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#4-ask-for-it-in-a-step).
+- **A repository's Settings has a menu**: General, Access, Secrets, Cloud identities and Policies, each at its own
+  address. Secrets is no longer a tab of its own. Old links open the right section.
+- **An Environment's page lists its cloud identities**, for org admins. The form for a new one always shows the
+  Environment, and says so when there is none or the list cannot be read. Someone who may not read a repository's
+  secrets or cloud identities now reads who can, in place of an error and a New button.
+- **The web UI and the docs call the `viewer` role Reader and the `member` role Writer.** The API, the CLI, API tokens
+  and `config export` keep `viewer` and `member`.
 - **The Data Depot stores a directory once per Run.** Each Step stored every directory of its output again, also those
   an earlier Step of the Run had stored, and such copies can be most of the Depot's largest table. A Step now stores
   the directories that changed and keeps the packs of the earlier Steps that it uses, as it did for files. Outputs
   stored before the upgrade stay as they are and leave when they expire. A pack that is damaged in the bucket now takes
   down each Step of its Run that uses it; `depot verify` names them all. As with files, a Rerun of a Step does not store
   a damaged directory again.
+
+### Bug Fixes
+
+- A repository's secrets and cloud identities say so when they could not be loaded. The message was there and never
+  showed.
+
+### Tests
+
+- `just test e2e` deletes finished step Pods before each pass, when a mode's database says their Run has ended. On
+  kind, a finished Pod's network policies could be applied to a new Pod with the same address.
 
 ## [0.29.1] - 2026-12-24
 

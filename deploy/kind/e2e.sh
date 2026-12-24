@@ -46,6 +46,13 @@
 # filter or the filter is part of its name: `just test e2e depot-authz` runs
 # it alone, over its own Run.
 #
+# At the start and before each pass, the finished step Pods of Runs that have
+# ended are deleted (clear_finished_step_pods in lib.sh, git-bug b152f93):
+# kind's network plugin can apply a finished Pod's policies to a new Pod that
+# got its address, and the plugin runtime's cases and the Argo CD plugin's
+# isolation check then fail. Once a pass has failed, every Failed Pod stays for
+# whoever looks at it.
+#
 # All passes run; the exit code is non-zero when any failed. Zero
 # auto-retries: a red run is a real bug, not flake to mask. The release stays
 # in e2e mode afterwards (`just stack up` switches back).
@@ -92,6 +99,25 @@ cat > "$plugin_values" <<EOF
 EOF
 SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
 scarab_addr
+rc=0
+clear_finished_pods() {
+  local phase phases="Succeeded Failed"
+  if [ "$rc" -eq 0 ]; then
+    clear_finished_step_pods scarab_e2e
+  else
+    phases="Succeeded"
+    clear_finished_step_pods scarab_e2e keep-failed
+  fi
+  # The cluster suites make the step Pods in $tns themselves, for Runs that no
+  # database holds, and nothing else uses the namespace: every finished one
+  # can go. It is not there yet on a first run.
+  for phase in $phases; do
+    ( kc delete pods -n "$tns" -l scarab.io/run --field-selector="status.phase=$phase" \
+        --ignore-not-found --timeout=120s >/dev/null ) \
+      || echo "warning: could not delete the $phase step Pods in namespace $tns" >&2
+  done
+}
+clear_finished_pods
 # Before the port-forwards below, which a restart would break.
 fresh_depot_counts
 
@@ -222,10 +248,10 @@ SCARAB_TEST_CLONE_TOKEN="${SCARAB_TEST_CLONE_TOKEN:-$(gh auth token 2>/dev/null 
 export SCARAB_TEST_CLONE_TOKEN
 
 echo "==> e2e against $base (Pods reach the host at $pod_host; Forgejo via 127.0.0.1:$forgejo_port and $SCARAB_TEST_FORGEJO_HTTPS_URL)"
-rc=0
 pass() { # $1 name, rest: cargo nextest run args
   local name="$1"; shift
   echo "==> pass: $name"
+  clear_finished_pods
   cargo nextest run --no-fail-fast --no-tests=pass "$@" ${filter:+"$filter"} || { rc=$?; echo "==> pass FAILED: $name"; }
 }
 # One test of the depot-authz gate, by its exact name. --no-tests=fail: a gate
@@ -258,6 +284,7 @@ pass cluster -p scarab-executor-k8s -p scarab-plugin-k8s --test cluster --run-ig
 case plugin-argocd in
   *"$filter"*)
     echo "==> pass: plugin-argocd"
+    clear_finished_pods
     bash "$here/plugin-verify.sh" \
       || { rc=$?; echo "==> pass FAILED: plugin-argocd"; } ;;
   *) echo "==> pass: plugin-argocd skipped (the filter '$filter' is not part of its name)" ;;
@@ -277,6 +304,7 @@ web_ui() {
 case web-ui in
   *"$filter"*)
     echo "==> pass: web-ui"
+    clear_finished_pods
     web_ui || { rc=$?; echo "==> pass FAILED: web-ui"; } ;;
   *) echo "==> pass: web-ui skipped (the filter '$filter' is not part of its name)" ;;
 esac
@@ -286,6 +314,7 @@ gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted
 case signed-in in
   *"$filter"*)
     echo "==> pass: signed-in"
+    clear_finished_pods
     bash "$here/signed-in.sh" || { rc=$?; echo "==> pass FAILED: signed-in"; } ;;
   *) echo "==> pass: signed-in skipped (the filter '$filter' is not part of its name)" ;;
 esac

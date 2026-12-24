@@ -42,6 +42,9 @@ test("a guessed repository tab address moves to the tab; any other unmatched add
   // The repository's tabs live in the query.
   await page.goto("/acme/scarab/settings");
   await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings$/);
+  // Secrets, once a tab, is a section of Settings.
+  await page.goto("/acme/scarab/secrets");
+  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings&section=secrets$/);
 
   // Not a tab, and deeper than any route: a page that says so, never blank.
   for (const path of ["/acme/scarab/nope", "/acme/scarab/runs/x/extra", "/a/b/c/d/e"]) {

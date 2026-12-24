@@ -829,7 +829,7 @@ impl LibraryAdmission {
 /// which Steps may receive a forge credential (ADR-0076 §9), which may run
 /// in the sandbox, which may receive a registry credential (ADR-0018,
 /// amendment of 2026-11-12), and whether each cloud identity a Step asks
-/// for can be given (ADR-0090). The yank check is about the file and sees
+/// for can be given, beside its others (ADR-0090). The yank check is about the file and sees
 /// every Step; the others are about running a Step and leave out each Step
 /// in `guarded_off` (ADR 0093), which never runs in the Run. Run creation
 /// and the policy test (`scarab validate --server`) both call it, so the
@@ -880,6 +880,7 @@ pub(crate) async fn library_admission(
         },
         None => forge_token::WriteGovernance::default(),
     };
+    let fork = event.is_fork_code() || gov.locked_out();
     let tokens = forge_token::forge_token_refusals(
         forge,
         ports.libraries,
@@ -888,7 +889,7 @@ pub(crate) async fn library_admission(
         clone_url.as_deref(),
         ir,
         guarded_off,
-        event.is_fork_code() || gov.locked_out(),
+        fork,
         write,
     )
     .await
@@ -922,6 +923,7 @@ pub(crate) async fn library_admission(
         gov.environment(),
         ir,
         guarded_off,
+        fork,
     )
     .await
     .map_err(|e| store(format!("cloud identity store: {e}")))?;

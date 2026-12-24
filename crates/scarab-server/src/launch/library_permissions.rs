@@ -14,11 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use scarab_engine::{DbError, LibraryIdentity, LibraryStep, Withheld, WithheldCause, WithheldKind};
 use scarab_pipeline::{
     GuardedOff, LibraryRequest, OriginEntry, OriginKind, PermissionKey, PermissionKind, PipelineIr,
+    StepSpec,
 };
 use scarab_policy::library::{trust_key, TrustGrant, VersionHolds};
 use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
-use crate::exec::cloud_identity::{IdentityLookup, IdentityMissing};
+use crate::exec::cloud_identity::{IdentityLookup, IdentityMissing, SetBy, VariableClash};
 use crate::govern::libraries::LibrariesHeld;
 use crate::launch::governance::{AdmissionPorts, AdmissionRefusal, RunGovernance};
 use crate::launch::origin::TriggerError;
@@ -70,6 +71,10 @@ pub(crate) struct Decided<'a> {
 ///   The secrets a library file of the repository lists are not looked for: its
 ///   author would read from the answer which names are set before anyone
 ///   approved the Run.
+///
+/// A Step whose identities set a variable twice ([`IdentityLookup::clashes`])
+/// refuses the Run, optional entries included: the org chose both identities,
+/// and leaving one out would run the Step with a role nobody picked.
 ///
 /// What a missing optional secret leaves is final for the Run: the Step no
 /// longer declares it, so it may need no approval gate, and one set later is
@@ -129,6 +134,7 @@ pub(crate) async fn decide<'a>(
             _ => format!("library file `{}`", link.name),
         };
         let mut decided = LibraryStep::default();
+        let refused = refusals.len();
         for request in step.library_requests.clone() {
             let missing = match request.kind {
                 PermissionKind::CloudIdentity if fork => Some(fork_code(&request)),
@@ -207,6 +213,10 @@ pub(crate) async fn decide<'a>(
             });
             decided.withheld.extend(missing.withheld);
         }
+        if refusals.len() == refused {
+            let clashes = identities.clashes(step);
+            refusals.extend(clashes.iter().map(|c| library_clash(step, &library, c)));
+        }
         steps.insert(step.id.clone(), decided);
     }
     if !refusals.is_empty() {
@@ -245,6 +255,41 @@ fn asked_for(request: &LibraryRequest) -> String {
         (kind, _, _) => format!("`{}`", kind.as_str()),
     };
     format!("{what} ({})", request.reason)
+}
+
+/// `clash` as the refusal of `step`, which `library` wrote: the org admin
+/// chooses its identities, and only the library's author writes the rest of
+/// the Step.
+fn library_clash(step: &StepSpec, library: &str, clash: &VariableClash) -> String {
+    // The identity with the entry it was chosen for.
+    let chosen = |identity: &str| {
+        let request = step
+            .library_requests
+            .iter()
+            .find(|r| r.given && r.identity.as_deref() == Some(identity));
+        match request.and_then(|r| r.name.as_deref()) {
+            Some(entry) => format!("`{identity}` (for `{entry}`)"),
+            None => format!("`{identity}`"),
+        }
+    };
+    let (identity, variable) = (chosen(&clash.identity), &clash.variable);
+    let what = match &clash.with {
+        SetBy::Identity(other) => format!(
+            "has cloud identities {identity} and {}, and both set `{variable}`. An org admin \
+             chooses other identities {ON_THE_LIBRARY_PAGE}",
+            chosen(other)
+        ),
+        SetBy::Env => format!(
+            "has cloud identity {identity}, which sets `{variable}`, and the library's step sets \
+             it too. The library's author must remove it there"
+        ),
+        SetBy::Secret => format!(
+            "has cloud identity {identity}, which sets `{variable}`, and the library's step \
+             reads secret `{variable}` as a variable of that name. The library's author must \
+             read it as a file, or remove it"
+        ),
+    };
+    format!("step `{}`: {library} {what}", step.id)
 }
 
 /// Where an org admin allows a grant or chooses an identity.

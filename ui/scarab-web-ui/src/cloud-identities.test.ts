@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { CloudIdentity, CloudIdentityPlugin } from "./api/client";
 import {
-  identityScopeLabel,
+  chosenEnvironment,
+  identityEnvironment,
   limitChoices,
   limitKey,
   mayChange,
   nameError,
   notUsedReason,
   onOrgPage,
+  onlyProject,
   pickablePlugins,
   pluginStateLabel,
   pickedPlugin,
   settingError,
+  sortIdentities,
 } from "./cloud-identities";
 
 describe("settings", () => {
@@ -156,8 +159,43 @@ describe("names and scopes", () => {
     expect(onOrgPage(at("scarab", "production", false))).toBe(true);
     expect(notUsedReason(at("scarab", "production", true))).toBeNull();
     expect(notUsedReason(at("scarab", "production", false))).toMatch(/^Not used: scarab may not deploy into production/);
-    expect(identityScopeLabel(at("scarab", "production", false), true)).toBe("scarab in production");
-    expect(identityScopeLabel(at("scarab", "production", false))).toBe("production");
+  });
+
+  it("names the Environment, and the one Project that can use it", () => {
+    const at = (project: string | null, environment: string | null) =>
+      ({ org: "acme", project, environment }) as CloudIdentity;
+    expect(identityEnvironment(at(null, "production"))).toBe("production");
+    expect(identityEnvironment(at(null, null))).toBe("Any, or none");
+    expect(onlyProject(at("scarab", "production"))).toBe("only acme/scarab");
+    expect(onlyProject(at(null, "production"))).toBeNull();
+  });
+
+  // Kills: an identity made for every Run while the Environments were still
+  // loading, or had failed to.
+  it("knows a new identity's Environment only once the list is read", () => {
+    expect(chosenEnvironment({ state: "loading" }, "")).toBeNull();
+    expect(chosenEnvironment({ state: "failed", why: "", retrying: true, retry: () => {} }, "")).toBeNull();
+    expect(chosenEnvironment({ state: "ready", names: ["qa"] }, "qa")).toBe("qa");
+    expect(chosenEnvironment({ state: "ready", names: [] }, "")).toBe("");
+    expect(chosenEnvironment({ state: "fixed", name: "staging" }, "")).toBe("staging");
+    expect(chosenEnvironment({ state: "org-admin" }, "")).toBe("");
+  });
+
+  it("sorts by Environment, name and Project", () => {
+    const at = (name: string, environment: string | null, project: string | null) =>
+      ({ name, environment, project }) as CloudIdentity;
+    const sorted = sortIdentities([
+      at("b", "qa", "web"),
+      at("b", "qa", null),
+      at("a", "qa", "web"),
+      at("z", null, null),
+    ]);
+    expect(sorted.map((i) => `${i.environment ?? ""}/${i.name}/${i.project ?? ""}`)).toEqual([
+      "/z/",
+      "qa/a/web",
+      "qa/b/",
+      "qa/b/web",
+    ]);
   });
 
   it("leaves an identity in an Environment to an org admin", () => {

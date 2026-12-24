@@ -183,7 +183,7 @@ every request (with `connection`, only that connection's); a connection the forg
 answer for is named in `unlisted`, and its enabled repositories are still listed. The org page is
 where repositories are enabled. **Settings › Connections** shows how many repositories each
 connection has enabled (`enabled_repos` on `GET /v1/connections`), and each connection's page
-links to the org page narrowed to that connection (**Manage repositories**). An enabled repository's **Settings** tab
+links to the org page narrowed to that connection (**Manage repositories**). An enabled repository's **Settings › General**
 has the same **Disable** for org admins, and goes to the org page once it is done; both ask for
 the same typed name. For a Forgejo repository, the tab also has **Register webhook**
 (`POST /v1/connections/{id}/repos/{owner}/{name}/webhook`), for when enabling could not register
@@ -222,7 +222,7 @@ is unreachable, its events are ignored like those of a repository that is not en
 run answers 409, and any other forge call for it (a status post, a clone) fails with an error that
 names the reason. The mark clears when GitHub covers the repository again (an
 `installation_repositories` delivery that adds it, or an `unsuspend`), or when a re-sync lists it.
-To stop its runs, disable the repository, on the org page or on its Settings tab.
+To stop its runs, disable the repository, on the org page or on its Settings › General page.
 
 #### Two spellings of one repository
 
@@ -303,7 +303,7 @@ another connection is answered `200 {"ignored": "repository not enabled"}` and l
 warning with its delivery id. An unknown connection id and a wrong signature are both answered
 401.
 
-**Register webhook** on a repository's Settings tab registers the hook again with the
+**Register webhook** on a repository's Settings › General page registers the hook again with the
 connection's secret. A **Re-sync** of the connection registers the hook of a repository it moves
 to the connection and of one whose hook is still on `/webhooks/forgejo`; it leaves a repository
 with no hook recorded alone. Scarab deletes the repository's older Scarab hooks once the new one
@@ -549,7 +549,7 @@ opened the org. **Manage** on a row opens the person's page
 (revoking asks you to type the subject) and see their repository roles, each linking to that
 repository's Access.
 
-You can grant roles up to your own, and change or revoke only roles that are not above it. An
+You can grant [roles](/scarab-ci/usage/api-tokens/#roles) up to your own, and change or revoke only roles that are not above it. An
 admin can make someone else an admin or take that role away, but only an owner can make an owner
 or change one. An API token goes up to its role ceiling, whoever owns it. A person in
 `scarab.oauth.owners` counts as an owner of every org. An org with an owner keeps at least one: to
@@ -559,11 +559,11 @@ server refuses such a request with 403, or 409 for the only owner, and says why.
 in another case (`ACME` for `acme`) means the org Scarab knows.
 
 A role on one repository
-is managed on that repository's **Settings** tab, under **Access** (org admins only). It lists who
+is managed on that repository's **Settings › Access** page (org admins only). It lists who
 holds a role on the repository and whether it was granted in Scarab or came from the forge's
 collaborators, then, greyed, the people whose org role reaches it. **Re-sync collaborators**
 reads the repository's collaborators from the forge and gives each a role from their permission
-there: admin → admin, write → member, read → viewer. Someone the forge no longer lists loses the
+there: admin → Admin, write → Writer, read → Reader. Someone the forge no longer lists loses the
 role it gave them; roles granted or revoked in Scarab are never changed. The dialog lists who was
 added, changed and removed.
 
@@ -2317,8 +2317,8 @@ scarab-server admin grant --org acme --subject github:alice --role member --reas
 ```
 
 `--subject` is the person's handle, the name they signed in under (`github:alice`); their
-Scarab id (`p_` and 32 hex characters) works too. `--role` is `viewer`, `member`, `admin` or
-`owner`. The person must have signed in once; until then the command exits 3 and says so. The command sets the role exactly: it lowers a higher
+Scarab id (`p_` and 32 hex characters) works too. `--role` is `viewer`
+(Reader), `member` (Writer), `admin` or `owner`; see [Roles](/scarab-ci/usage/api-tokens/#roles). The person must have signed in once; until then the command exits 3 and says so. The command sets the role exactly: it lowers a higher
 role, restores a revoked one, and turns a role a forge import gave into one the forge sync
 does not change. It is not held to the rules of the Members page: it can make anyone an owner, and
 lower an org's only owner. When the person already holds that role, nothing is written. Each grant is

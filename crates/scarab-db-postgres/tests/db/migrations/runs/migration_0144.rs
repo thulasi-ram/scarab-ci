@@ -66,6 +66,10 @@ async fn migration_0144_checks_signed_in_via_and_its_revert_runs_twice() {
     // The newer migrations first (the packs' dedup scope, the link
     // connections, the gate connections, the connection suspend, the named
     // plugin connections): 0145 adds indexes to `uploads`.
+    sqlx::raw_sql(include_str!("../../../../rollback/0167_revert.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0166_revert.sql"))
         .execute(&pool)
         .await

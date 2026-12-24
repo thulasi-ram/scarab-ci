@@ -4,27 +4,7 @@
 // a new org from the org dropdown, the old addresses redirect, and nothing
 // errors on the way.
 import { test, expect, type Locator, type Page } from "@playwright/test";
-
-function collectErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
-  page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-  });
-  return errors;
-}
-
-/** The options of an open dropdown (the app's one dropdown, not a native
- *  select): open `combobox` first. */
-function listOptions(page: Page) {
-  return page.getByRole("listbox").getByRole("option");
-}
-
-/** Open the dropdown `combobox` and pick the option named `name`. */
-async function choose(page: Page, combobox: Locator, name: string) {
-  await combobox.click();
-  await listOptions(page).getByText(name, { exact: true }).click();
-}
+import { choose, collectErrors, listOptions } from "./page-helpers";
 
 test("an admin lands on their org's settings", async ({ page }) => {
   await page.goto("/settings");
@@ -425,53 +405,6 @@ test("a wait timer with no approvers is disabled and its environment warns", asy
   await expect(manage.getByRole("list", { name: "Approvers" })).toContainText("m.diaz");
   await expect(wait).toBeEnabled();
   await expect(manage.getByRole("textbox", { name: "Required approvals" })).toBeEnabled();
-  expect(errors).toEqual([]);
-});
-
-test("a repository's Environments tab is one table whose rows expand into the rules a deploy needs", async ({ page }) => {
-  const errors = collectErrors(page);
-  await page.goto("/acme/scarab?tab=environments");
-  const table = page.locator("table.envt");
-  const production = table.getByRole("row", { name: /Production/ });
-  await expect(production).toContainText("+1 approver");
-  await expect(production).toContainText("5 min");
-  await expect(table.getByRole("row", { name: /qa/ })).toContainText("no rules");
-  await expect(table.getByRole("row", { name: /Staging/ })).toContainText("not eligible");
-
-  // Expanding: the sentence, the org's rules beside the rules in force, and the actions.
-  await expect(production).toHaveAttribute("aria-expanded", "false");
-  // The name cell, not the row's centre: the row also holds the Runs link.
-  await production.locator(".envt-name").click();
-  await expect(production).toHaveAttribute("aria-expanded", "true");
-  await expect(
-    table.getByText("A deploy from main needs 2 approvals and a reason, then waits 5 minutes."),
-  ).toBeVisible();
-  // The name pipelines use is said once, in the detail, not beside the name.
-  await expect(production.getByText("production", { exact: true })).toHaveCount(0);
-  await expect(table.getByText("Pipelines name it")).toBeVisible();
-  // Side by side: the org's value, then the value in force; a changed rule is marked.
-  const diff = table.locator("table.envt-diff");
-  const approvers = diff.getByRole("row", { name: /Approvers/ });
-  await expect(approvers.getByRole("cell").nth(0)).toHaveText("ops-lead");
-  await expect(approvers.getByRole("cell").nth(1)).toContainText("ops-lead, j.lee");
-  await expect(approvers).toHaveClass(/changed/);
-  await expect(diff.getByRole("row", { name: /Refs/ })).not.toHaveClass(/changed/);
-  await expect(diff.getByRole("row", { name: /Privileges/ })).toContainText("1 privileged image");
-  await expect(table.getByRole("button", { name: "Edit this repo's rules" })).toBeVisible();
-
-  // The keyboard folds it again.
-  await production.press("Enter");
-  await expect(production).toHaveAttribute("aria-expanded", "false");
-  await expect(diff).toHaveCount(0);
-
-  // A withdrawn environment says so, and keeps its overlay until removed.
-  await table.getByRole("row", { name: /Staging/ }).locator(".envt-name").click();
-  await expect(table.getByText("An org admin withdrew this repo. Its overlay stays until removed.")).toBeVisible();
-  await expect(table.getByRole("button", { name: "Remove" })).toBeVisible();
-
-  // The Runs link opens the Runs tab filtered by that environment.
-  await production.getByRole("link", { name: "Runs in Production" }).click();
-  await expect(page).toHaveURL(/\/acme\/scarab\?env=production$/);
   expect(errors).toEqual([]);
 });
 
@@ -1534,8 +1467,8 @@ test("Check a leaked value: on the org list only, matches with who gets them, no
   page,
 }) => {
   const errors = collectErrors(page);
-  // Not on a repository's Secrets tab.
-  await page.goto("/acme/scarab?tab=secrets");
+  // Not on a repository's Settings › Secrets.
+  await page.goto("/acme/scarab?tab=settings&section=secrets");
   await expect(page.getByRole("button", { name: "New secret" }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Check a leaked value" })).toHaveCount(0);
 
@@ -1672,7 +1605,7 @@ test("a token minted under Account settings shows in the org's list", async ({ p
   await expect(row).toBeVisible();
   await expect(row.getByText("a.kim", { exact: true })).toBeVisible();
   await expect(row).toContainText("active");
-  await expect(row).toContainText("up to viewer");
+  await expect(row).toContainText("up to Reader");
   await expect(page_.getByRole("button", { name: "New token" })).toHaveCount(0);
 
   // By last use the project token is second; by calls the status poller,
@@ -1745,7 +1678,7 @@ function outsideTheWindow(page: Page) {
 
 test("on a phone the Access and Members tables scroll inside their box, not the page", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
-  await page.goto("/acme/scarab?tab=settings");
+  await page.goto("/acme/scarab?tab=settings&section=access");
   await expect(page.getByRole("table", { name: "Access to scarab" })).toBeVisible();
   expect(await sticksOut(page)).toEqual([]);
   await page.goto("/orgs/acme/settings/members");
@@ -1760,6 +1693,10 @@ test("on a phone no page scrolls sideways, and the top bar keeps every link", as
     ["/orgs/acme", "acme"],
     ["/acme/orders-api", "orders-api"],
     ["/acme/orders-api?tab=settings", "orders-api"],
+    ["/acme/orders-api?tab=settings&section=access", "orders-api"],
+    ["/acme/orders-api?tab=settings&section=secrets", "orders-api"],
+    ["/acme/orders-api?tab=settings&section=cloud-identities", "orders-api"],
+    ["/acme/orders-api?tab=settings&section=policies", "orders-api"],
     ["/acme/scarab?tab=schedules", "scarab"],
     ["/acme/orders-api/runs/0190f8a2000071fb8c00a0760421aaaa", "Bump chart to 1.8.2"],
     ["/orgs/acme/settings/libraries", "Libraries"],
@@ -1780,94 +1717,6 @@ test("on a phone no page scrolls sideways, and the top bar keeps every link", as
     expect(width[0], url).toBeLessThanOrEqual(width[1]!);
     expect(await outsideTheWindow(page), url).toEqual([]);
   }
-});
-
-test("a repository's Access is for org admins", async ({ page }) => {
-  await page.goto("/acme/scarab?tab=settings&admin_orgs=globex");
-  const view = page.locator("section.page");
-  await expect(view.getByText(/Only an admin of acme can see and change who has access/)).toBeVisible();
-  await expect(view.getByRole("button", { name: "Re-sync collaborators" })).toHaveCount(0);
-  await expect(view.getByRole("button", { name: "Disable repository" })).toHaveCount(0);
-});
-
-// The Settings tab's Disable is the org page's: the same typed-name
-// confirmation and unbind, then the repository has no page, so it lands on
-// the org page with the repository not enabled.
-test("an admin disables an unreachable repository from its Settings tab", async ({ page }) => {
-  const errors = collectErrors(page);
-  await page.goto("/acme/messaging?tab=settings");
-  const repository = page.locator(".panel", {
-    has: page.locator(".panel-h", { hasText: "Repository" }),
-  });
-  await expect(repository.locator(".repo-disable")).toContainText(
-    "The GitHub App no longer covers this repository",
-  );
-  await repository.getByRole("button", { name: "Disable repository" }).click();
-
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("heading", { name: "Disable acme/messaging?" })).toBeVisible();
-  await expect(dialog).toContainText("Its settings stay");
-  const go = dialog.getByRole("button", { name: "Disable repository" });
-  await expect(go).toBeDisabled();
-  await dialog.getByRole("textbox").fill("acme/messaging");
-  await go.click();
-
-  await expect(page).toHaveURL(/\/orgs\/acme$/);
-  await page.getByRole("textbox", { name: "Filter repositories by name" }).fill("messaging");
-  const row = page.locator(".org-repo-row", { hasText: "messaging" });
-  await expect(row).toContainText("Not enabled");
-  await expect(row.getByRole("button", { name: "Enable" })).toBeVisible();
-  expect(errors).toEqual([]);
-});
-
-// A repository's `on: cron:` schedules have a tab of their own, not a panel
-// above the runs; a schedule's Runs link opens the Runs tab on the scheduled
-// runs of its pipeline.
-test("the Schedules tab lists the schedules and links to their scheduled runs", async ({ page }) => {
-  const errors = collectErrors(page);
-  await page.goto("/acme/scarab");
-  const view = page.locator("section.page");
-  await expect(view.locator(".runrow").first()).toBeVisible();
-  await expect(view.locator(".panel-h", { hasText: "Schedules" })).toHaveCount(0);
-
-  await view.locator(".tabs").getByRole("button", { name: "Schedules" }).click();
-  await expect(page).toHaveURL(/\/acme\/scarab\?tab=schedules$/);
-  const rows = view.getByRole("table", { name: "Schedules" }).locator("tbody tr");
-  await expect(rows).toHaveCount(3);
-  const nightly = rows.filter({ hasText: "nightly" });
-  await expect(nightly.getByRole("cell").nth(1)).toHaveText("0 2 * * * UTC");
-  await expect(nightly.getByRole("cell").nth(3).getByRole("link")).toHaveAttribute(
-    "href",
-    "/acme/scarab/runs/0190f8a2000071fb8c0011223344aabb",
-  );
-  await expect(nightly.getByRole("cell").nth(4)).toHaveText("ran");
-  await expect(rows.filter({ hasText: "audit" }).getByRole("cell").nth(4)).toHaveText("missed");
-  await expect(rows.filter({ hasText: "docs" }).getByRole("cell").nth(3)).toHaveText("not fired yet");
-
-  await nightly.getByRole("link", { name: "Runs" }).click();
-  await expect(page).toHaveURL(/\/acme\/scarab\?scheduled=1&pipeline=nightly$/);
-  await expect(view.locator(".tabs .tab.on")).toHaveText("Runs");
-  const chips = view.locator(".rl-chips");
-  await expect(chips.locator(".rl-chip")).toHaveText(["pipelinenightly", "scheduled only"]);
-  const runs = view.locator(".runrow");
-  await expect(runs).toHaveCount(2);
-  for (const run of await runs.all()) {
-    await expect(run.locator(".rr-l1")).toContainText("nightly");
-    await expect(run.locator(".rr-l2")).toContainText("0 2 * * *");
-  }
-
-  // Without the pipeline, the filter keeps only scheduled runs too.
-  await chips.getByRole("button", { name: "Remove the pipeline filter" }).click();
-  await expect(page).toHaveURL(/\/acme\/scarab\?scheduled=1$/);
-  await expect(runs).toHaveCount(2);
-  await chips.getByRole("button", { name: "Clear all" }).click();
-  await expect(chips).toHaveCount(0);
-  await view.getByRole("button", { name: "Filter" }).click();
-  await view.getByRole("switch", { name: "Scheduled only" }).click();
-  await expect(runs).toHaveCount(2);
-  await page.keyboard.press("Escape");
-  await expect(view.getByRole("dialog", { name: "Filter the Runs" })).toHaveCount(0);
-  expect(errors).toEqual([]);
 });
 
 // Regression: on a page served over plain http, which has no clipboard, a
@@ -1912,4 +1761,108 @@ test("the certificate form loads the plugins again after a failure", async ({ pa
   await dialog.getByRole("button", { name: "Retry" }).click();
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await expect(dialog.getByRole("combobox", { name: /^Plugin/ })).toBeVisible();
+});
+
+/** Fill a new token identity's form, all but its Environment. */
+async function fillIdentity(dialog: Locator, name: string) {
+  await dialog.getByRole("textbox", { name: "Name" }).fill(name);
+  await dialog.getByRole("textbox", { name: "Audience" }).fill("vault.acme.internal");
+}
+
+// Kills: the Environment missing from the form of an org that has none, which
+// left nobody to learn that an identity can be limited to one.
+test("a new cloud identity asks for its Environment, and says so when the org has none", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/cloud-identities?environments=none");
+  await page.getByRole("button", { name: "New cloud identity" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("combobox", { name: "Environment" })).toHaveText("Any, or none");
+  await expect(dialog.getByText("This org has no Environments.")).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "Environments" })).toHaveAttribute(
+    "href",
+    "/orgs/acme/settings/environments",
+  );
+  await fillIdentity(dialog, "vault-everywhere");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("row").filter({ hasText: "vault-everywhere" })).toContainText("Any, or none");
+  expect(errors).toEqual([]);
+});
+
+// Kills: a failed read taken for an org with no Environments, so an identity
+// meant for one is created for every Run.
+test("a new cloud identity waits for the Environments, and reads them again after a failure", async ({ page }) => {
+  // The mock replaces window.fetch when the app boots: wrap what it installs.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __environmentsDown: boolean };
+    w.__environmentsDown = true;
+    let inner = window.fetch;
+    Object.defineProperty(window, "fetch", {
+      configurable: true,
+      get: () => (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (w.__environmentsDown && url.endsWith("/v1/orgs/acme/environments")) {
+          return Promise.resolve(new Response("unavailable", { status: 503 }));
+        }
+        return inner(input, init);
+      },
+      set: (v: typeof fetch) => {
+        inner = v;
+      },
+    });
+  });
+  await page.goto("/orgs/acme/settings/cloud-identities");
+  await page.getByRole("button", { name: "New cloud identity" }).click();
+  const dialog = page.getByRole("dialog");
+  await fillIdentity(dialog, "vault-qa");
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  await expect(dialog.getByRole("alert")).toContainText("Could not load the Environments");
+  await expect(dialog.getByText("This org has no Environments.")).toHaveCount(0);
+  await expect(create).toBeDisabled();
+
+  await page.evaluate(() => {
+    (window as unknown as { __environmentsDown: boolean }).__environmentsDown = false;
+  });
+  await dialog.getByRole("button", { name: "Retry" }).click();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(create).toBeEnabled();
+  await choose(page, dialog.getByRole("combobox", { name: "Environment" }), "qa");
+  await create.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("row").filter({ hasText: "vault-qa" }).getByText("qa", { exact: true })).toBeVisible();
+});
+
+test("an Environment's page lists the cloud identities defined for it, and a new one is defined for it", async ({
+  page,
+}) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/environments/production/manage");
+  const table = page.getByRole("table", { name: "Cloud identities" });
+  const row = (name: string) => table.getByRole("row").filter({ hasText: name });
+  // The org's own and a project's; the header is a row too.
+  await expect(row("deploy-aws")).not.toContainText("only acme/");
+  await expect(row("deploy-eks")).toContainText("only acme/scarab");
+  await expect(table.getByRole("row")).toHaveCount(3);
+
+  await page.getByRole("button", { name: "New cloud identity" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("textbox", { name: "Environment" })).toHaveValue("production");
+  await expect(dialog.getByRole("combobox", { name: "Environment" })).toHaveCount(0);
+  await fillIdentity(dialog, "vault-production");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(row("vault-production")).toContainText("production");
+
+  // The org's page has it too, in the page: the mock keeps it until a reload.
+  const nav = page.getByRole("navigation", { name: "Settings" });
+  await nav.getByRole("link", { name: "Cloud identities", exact: true }).click();
+  const all = page.getByRole("table", { name: "Cloud identities of acme" });
+  await expect(all.getByRole("row").filter({ hasText: "vault-production" })).toContainText("production");
+  await expect(all.getByRole("columnheader", { name: "Environment" })).toBeVisible();
+
+  // A project that may no longer deploy here keeps its identity, not used.
+  await page.goto("/orgs/acme/settings/environments/staging/manage");
+  await expect(row("orders-db")).toContainText("not used");
+  await expect(row("orders-db")).toContainText("only acme/orders-api");
+  expect(errors).toEqual([]);
 });

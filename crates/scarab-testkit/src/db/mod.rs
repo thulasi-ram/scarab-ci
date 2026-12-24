@@ -273,6 +273,9 @@ struct InMemoryState {
     run_project: HashMap<RunId, String>,
     run_priority: HashMap<RunId, i32>,
     run_tenant: HashMap<RunId, (String, String)>,
+    /// Per-run forge id of its repository (mirrors the `forge_repo_id` run
+    /// column).
+    run_repository_id: HashMap<RunId, u64>,
     /// Per-run allocated run number, and the per-repo monotonic counter that
     /// hands them out (mirrors `runs.run_number` + `repo_run_counters`).
     run_number: HashMap<RunId, i64>,

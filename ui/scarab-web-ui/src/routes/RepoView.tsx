@@ -1,6 +1,7 @@
 // Repo dashboard (tier 2) — tabs over one repository: Runs (default),
-// Schedules, Environments, Secrets, Settings. The header's button is the
-// active tab's action (Run pipeline on Runs).
+// Schedules, Environments, Settings. The header's button is the active tab's
+// action (Run pipeline on Runs). Settings has a menu of its own
+// (components/RepoSettings.tsx).
 //
 // The runs list is grouped by day; each row reads `pipeline / headline` over
 // line 2 (the trigger, where the Run came from, its commit and its author),
@@ -15,8 +16,8 @@
 // arrive wait behind a `N new Runs` pill so the list does not move (with no
 // row on screen they are shown at once).
 //
-// The active tab and every filter live in the URL query (`?tab=secrets`,
-// `?pipeline=ci&env=production`), not in component signals — so a refresh, a
+// The active tab, the Settings section and every filter live in the URL query
+// (`?tab=settings&section=secrets`, `?pipeline=ci&env=production`), not in component signals — so a refresh, a
 // shared link and the back button all land where you were. The defaults (Runs
 // tab, no filter) are the absent params, which keeps the bare repo URL clean.
 import {
@@ -33,9 +34,10 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { A, useParams, useNavigate, useSearchParams } from "@solidjs/router";
+import { A, useLocation, useParams, useNavigate, useSearchParams } from "@solidjs/router";
 import { orgPageHref, UNREACHABLE_NOTE } from "../org-page";
 import { recordVisit } from "../visited";
+import { REPO_TABS, repoPlace, repoPlaceQuery, type RepoTab } from "../repo-settings-nav";
 import {
   listRepoRuns,
   listProjects,
@@ -108,8 +110,6 @@ import { ApproverEntries, useApproverGroups, whoCanApprove } from "../components
 import Modal, { ModalMessage, ModalSection } from "../components/Modal";
 import ConfirmDestructive from "../components/ConfirmDestructive";
 import { Checkbox, Field, Input, Select } from "../components/Field";
-import SecretKeyList from "../components/SecretKeyList";
-import CloudIdentities from "../components/CloudIdentities";
 import RepoSettings from "../components/RepoSettings";
 import Doodle from "../components/Doodle";
 import AsciiScene from "../components/AsciiScene";
@@ -162,21 +162,6 @@ steps:
   - id: test
     image: rust:1-bookworm
     command: [cargo, test]`;
-
-type Tab = "runs" | "schedules" | "environments" | "secrets" | "settings";
-
-const TABS: [Tab, string][] = [
-  ["runs", "Runs"],
-  ["schedules", "Schedules"],
-  ["environments", "Environments"],
-  ["secrets", "Secrets"],
-  ["settings", "Settings"],
-];
-
-/** Whether `t` names one of the repository page's tabs (`?tab=`). */
-export function isRepoTab(t: string): t is Tab {
-  return TABS.some(([k]) => k === t);
-}
 
 // A run is "live" (still accruing wall time) until it reaches a terminal status.
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "dead_lettered"]);
@@ -236,17 +221,17 @@ export default function RepoView() {
   );
   const unreachable = () => project()?.unreachable_since != null;
 
-  // Tab + filters are URL state (see the header comment). An unknown `?tab=`
-  // falls back to Runs rather than rendering an empty page.
+  // Tab + filters are URL state (see the header comment).
+  const location = useLocation();
   const [search, setSearch] = useSearchParams();
-  const tab = (): Tab => {
-    const t = one(search.tab);
-    return isRepoTab(t) ? t : "runs";
-  };
+  const place = () => repoPlace({ tab: one(search.tab), section: one(search.section) }, location.hash);
+  const tab = () => place().tab;
   // A tab switch is a navigation (pushes history, so Back returns to the
   // previous tab); a filter tweak replaces the entry so Back doesn't replay
-  // every keystroke of a search.
-  const setTab = (t: Tab) => setSearch({ tab: t === "runs" ? "" : t });
+  // every keystroke of a search. It leaves the section and the anchor behind,
+  // which `setSearch` would keep: Settings opens at General again.
+  const setTab = (t: RepoTab) =>
+    nav(`${location.pathname}${repoPlaceQuery(location.search, { tab: t, section: "general" })}`, { scroll: false });
   const filterSetter = (key: string) => (v: string) => setSearch({ [key]: v }, { replace: true });
   const segment = (): StatusSegment => parseSegment(one(search.status));
   const setSegment = (f: StatusSegment) => filterSetter("status")(f === "all" ? "" : f);
@@ -266,8 +251,8 @@ export default function RepoView() {
   // Deploys toggle (`?deploy=1`): only deploy Runs — a pipeline or Step marked
   // `deploy: true`. Server-side, like the Environment.
   const deploysOnly = () => one(search.deploy) === "1";
-  // The Secrets tab's Environment (`?secret_env=`); its own key, so the Runs
-  // tab's Environment filter does not carry over.
+  // The Environment picked in Settings › Secrets (`?secret_env=`); its own
+  // key, so the Runs tab's Environment filter does not carry over.
   const secretEnv = () => one(search.secret_env);
   const setSecretEnv = filterSetter("secret_env");
   const setDeploysOnly = (on: boolean) => filterSetter("deploy")(on ? "1" : "");
@@ -580,7 +565,7 @@ export default function RepoView() {
       </Show>
 
       <div class="tabs repo-tabs">
-        <For each={TABS}>
+        <For each={REPO_TABS}>
           {([key, label]) => (
             <button
               class={`tab ${tab() === key ? "on" : ""}`}
@@ -854,22 +839,14 @@ export default function RepoView() {
         />
       </Show>
 
-      {/* ---- Secrets ---- */}
-      <Show when={tab() === "secrets"}>
-        <SecretKeyList
-          org={org()}
-          repo={repo()}
-          environment={secretEnv()}
-          onEnvironment={setSecretEnv}
-        />
-        <CloudIdentities org={org()} project={repo()} />
-      </Show>
-
       {/* ---- Settings ---- */}
       <Show when={tab() === "settings"}>
         <RepoSettings
           org={org()}
           repo={repo()}
+          section={place().section}
+          secretEnv={secretEnv()}
+          onSecretEnv={setSecretEnv}
           project={project() ?? null}
           onProjectChanged={() => void refetchProject()}
         />

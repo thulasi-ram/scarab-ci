@@ -22,12 +22,21 @@ import {
   withoutForgeAccount,
   hasForgeAccounts,
   grantableRoles,
+  roleName,
 } from "./identities";
 
 const github = { id: "default", name: "GitHub", default: true };
 const okta = { id: "okta", name: "Okta", default: false };
 // Link-only: accounts on it are linked, nobody signs in with it.
 const forgejo = { id: "forgejo", name: "Forgejo", default: false, login: false };
+
+describe("roleName", () => {
+  it("names each stored role, in any case, and leaves an unknown one", () => {
+    expect(["viewer", "member", "admin", "owner"].map(roleName)).toEqual(["Reader", "Writer", "Admin", "Owner"]);
+    expect(roleName("Viewer")).toBe("Reader");
+    expect(roleName("auditor")).toBe("auditor");
+  });
+});
 
 describe("grantableRoles", () => {
   it("goes up to the highest role held, on the whole server or in the org", () => {
@@ -310,7 +319,7 @@ describe("a member's page", () => {
   });
 
   it("links each repository to its Access settings", () => {
-    expect(repoAccessHref("acme", "web app")).toBe("/acme/web%20app?tab=settings");
+    expect(repoAccessHref("acme", "web app")).toBe("/acme/web%20app?tab=settings&section=access");
     expect(repoCountLabel(1)).toBe("1 repository");
     expect(repoCountLabel(0)).toBe("0 repositories");
   });

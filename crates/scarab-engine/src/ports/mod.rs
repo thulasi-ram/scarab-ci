@@ -486,10 +486,19 @@ pub trait RunFactStore: Send + Sync {
     /// Stamp the run's owning tenant `(org, project)` (ADR-0049): resolved
     /// from the trigger's repo at creation; untenanted runs (inline dev
     /// submissions) never call this and stay visible to global roles only.
+    /// `org` and `project` are the repository's owner and name on the forge.
+    /// The same write records the forge's id of that repository, as its
+    /// binding has it then ([`Self::run_repository_id`]).
     async fn set_run_tenant(&self, run: &RunId, org: &str, project: &str) -> Result<(), DbError>;
 
     /// The run's owning tenant, if stamped.
     async fn run_tenant(&self, run: &RunId) -> Result<Option<(String, String)>, DbError>;
+
+    /// The forge's id of the repository the Run was created from, recorded by
+    /// [`Self::set_run_tenant`] and never changed after. `None` when the
+    /// repository's binding recorded none then, when the Run has no
+    /// repository, and for a Run from before migration 0167.
+    async fn run_repository_id(&self, run: &RunId) -> Result<Option<u64>, DbError>;
 
     /// [`Self::run_tenant`] for many runs in one round trip: each stamped run
     /// maps to its `(org, project)`; an unknown or unstamped run is absent. For

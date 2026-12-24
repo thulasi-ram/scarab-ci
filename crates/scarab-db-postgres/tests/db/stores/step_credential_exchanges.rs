@@ -23,6 +23,7 @@ async fn start(db: &PostgresDb, token: &str) {
             step: CredentialStep {
                 org: "acme".into(),
                 project: "web".into(),
+                repository_id: None,
                 environment: None,
                 run_id: "r1".into(),
                 attempt: "a1".into(),

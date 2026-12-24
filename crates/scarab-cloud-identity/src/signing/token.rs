@@ -175,6 +175,7 @@ impl TokenKeys {
             scarab: ScarabClaims {
                 org: &step.org,
                 project: &step.project,
+                repository_id: step.repository_id.map(|id| id.to_string()),
                 environment: step.environment_id(),
                 environment_name: step.environment.as_ref().map(|e| e.name.as_str()),
                 run_id: &step.run_id,
@@ -216,6 +217,12 @@ struct TokenClaims<'a> {
 struct ScarabClaims<'a> {
     org: &'a str,
     project: &'a str,
+    /// The forge's id of the repository, as a string: a trust condition
+    /// compares strings, and a JSON number loses digits past 2^53 in many
+    /// readers. Left out when the Step has none
+    /// ([`CredentialStep::repository_id`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repository_id: Option<String>,
     /// The Environment's id, or `none`.
     environment: &'a str,
     /// Left out when the Run has no Environment.

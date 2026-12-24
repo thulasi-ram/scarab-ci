@@ -1092,7 +1092,7 @@ async fn which_runs_get_a_cloud_identity() {
         Arc::new(FakeSecrets::new()),
         logs(db.clone()),
     )
-    .with_cloud_identities(pg.clone(), Some(identity_signer()));
+    .with_cloud_identities(pg.clone(), pg.clone(), Some(identity_signer()));
     let spec = StepSpec {
         identities: vec!["sccache".into()],
         ..plain_spec()

@@ -1,16 +1,21 @@
-// Cloud identities at the scopes a page holds, beside its secrets: Org
-// settings › Cloud identities lists the Org and Environment scopes, a
-// repository's Secrets tab its Project and Environment+Project scopes. One
-// row per identity with its id, which the cloud's trust rule pins, so it can
-// be copied. Org settings also shows the trust material a cloud is given once.
+// Cloud identities at the scopes a page holds: Org settings › Cloud
+// identities lists the Org and Environment scopes, a repository's Settings ›
+// Cloud identities its Project and Environment+Project scopes, and an
+// Environment's page every identity defined for it, the Org's and each
+// Project's. One row per identity with its id, which the cloud's trust rule
+// pins, so it can be copied. Org settings also shows the trust material a
+// cloud is given once.
+//
 // An identity of a Project in an Environment the Project may no longer
-// deploy into stays listed on both pages, marked as not used. With no trust
-// material the server has no signing keys, and both pages say identities
-// are off.
+// deploy into stays listed, marked as not used. With no trust material the
+// server has no signing keys, and each page says identities are off. Reading
+// a repository's list needs Administer on it: anyone else reads who can, and
+// gets no New cloud identity.
 import { createResource, createSignal, For, Show } from "solid-js";
 import {
   deleteCloudIdentity,
   getCloudIdentityTrust,
+  isForbidden,
   listCloudIdentities,
   listEnvironments,
   listOrgEnvironments,
@@ -18,12 +23,14 @@ import {
 } from "../api/client";
 import {
   CLOUD_IDENTITIES_DOCS,
-  identityScopeLabel,
+  identityEnvironment,
   jwksText,
   mayChange,
   notUsedReason,
+  onlyProject,
   onOrgPage,
   sortIdentities,
+  type EnvironmentChoice,
 } from "../cloud-identities";
 import { absTime, relTime } from "../fmt";
 import { me } from "../session";
@@ -40,32 +47,81 @@ async function pageEnvironments(org: string, project: string | undefined): Promi
   return (await listEnvironments(org, project)).map((e) => e.name).sort();
 }
 
+/** What reading a page's identities gave. `no-store`: this server has no
+ *  cloud identity store. */
+type IdentitiesRead =
+  | { state: "list"; rows: CloudIdentity[] }
+  | { state: "no-store" }
+  | { state: "forbidden" }
+  | { state: "failed" };
+
 export default function CloudIdentities(props: {
   org: string;
   /** The repository's Project; none is the Org's own list. */
   project?: string;
+  /** The Environment whose page this is: every identity defined for it, and
+   *  a new one is defined for it. */
+  environment?: string;
 }) {
-  const isOrg = () => props.project === undefined;
+  const isOrg = () => props.project === undefined && props.environment === undefined;
+  /** What the list is of, as its sentences name it. */
+  const owner = () => {
+    if (props.environment !== undefined) return { of: "this environment's", in: "for this environment" };
+    if (props.project !== undefined) return { of: "this repository's", in: "for this repository" };
+    return { of: "the org's", in: "in the org" };
+  };
   // Only an org admin defines, changes or deletes an identity in an
   // Environment; the server refuses anyone else.
   const orgAdmin = () => administers(me(), props.org);
-  const [environments] = createResource(
-    () => ({ org: props.org, project: props.project }),
-    (k) => pageEnvironments(k.org, k.project).catch(() => [] as string[]),
+  const [environments, { refetch: readEnvironments }] = createResource(
+    () =>
+      props.environment === undefined && orgAdmin() ? { org: props.org, project: props.project } : false,
+    (k) => pageEnvironments(k.org, k.project),
   );
+  // Never reads the resource's value while it holds an error: that throws.
+  const environmentChoice = (): EnvironmentChoice => {
+    if (props.environment !== undefined) return { state: "fixed", name: props.environment };
+    if (!orgAdmin()) return { state: "org-admin" };
+    if (environments.state === "ready") return { state: "ready", names: environments() ?? [] };
+    if (environments.error) {
+      return {
+        state: "failed",
+        why: String(environments.error.message ?? environments.error),
+        retrying: environments.loading,
+        retry: () => void readEnvironments(),
+      };
+    }
+    return { state: "loading" };
+  };
+  // The read never throws: a resource in its error state throws wherever it
+  // is used.
   const [identities, { refetch }] = createResource(
-    () => ({ org: props.org, project: props.project }),
-    async (k) => {
-      const list = await listCloudIdentities(k.org, k.project);
-      return list === null ? null : sortIdentities(k.project === undefined ? list.filter(onOrgPage) : list);
+    () => ({ org: props.org, project: props.project, environment: props.environment }),
+    async (k): Promise<IdentitiesRead> => {
+      try {
+        const list = await listCloudIdentities(k.org, k.project);
+        if (list === null) return { state: "no-store" };
+        const onPage = (i: CloudIdentity) => {
+          if (k.environment !== undefined) return i.environment === k.environment;
+          return k.project !== undefined || onOrgPage(i);
+        };
+        return { state: "list", rows: sortIdentities(list.filter(onPage)) };
+      } catch (e) {
+        return { state: isForbidden(e) ? "forbidden" : "failed" };
+      }
     },
   );
   // No trust material: the server has no signing keys, so a Run whose Steps
   // ask for an identity is refused. A trust read that failed says nothing.
   const [trust] = createResource(() => getCloudIdentityTrust().catch(() => undefined));
   // `latest` keeps the rows on screen while a write refetches them.
-  const rows = () => identities.latest ?? [];
-  const noStore = () => !identities.loading && !identities.error && identities.latest === null;
+  const read = () => identities.latest;
+  const rows = () => {
+    const r = read();
+    return r?.state === "list" ? r.rows : [];
+  };
+  const noStore = () => read()?.state === "no-store";
+  const forbidden = () => read()?.state === "forbidden";
   const off = () => trust() === null || noStore();
   // The install gives every Step a ServiceAccount, which one that asks for an
   // identity runs without: said here and in the dialog, before anyone writes
@@ -85,36 +141,42 @@ export default function CloudIdentities(props: {
             <span class="tok-count">{rows().length}</span>
           </Show>
         </span>
-        <Show when={!noStore()}>
+        {/* Once the list has answered: until then nobody knows whether the
+            caller may add to it. */}
+        <Show when={read() && !noStore() && !forbidden()}>
           <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
             <Icon icon="plus" size={14} /> New cloud identity
           </button>
         </Show>
       </div>
       <div class="secrets-body">
-        <Show when={identities.error && !identities.latest}>
-          <p class="error">
-            Could not load {isOrg() ? "the org's" : "this repository's"} cloud identities.
+        <Show when={forbidden()}>
+          <p class="empty">
+            Only an admin of {props.project === undefined ? props.org : "this repository"} can see and
+            change its cloud identities.
           </p>
         </Show>
-        <Show when={off()}>
+        <Show when={read()?.state === "failed"}>
+          <p class="error">Could not load {owner().of} cloud identities.</p>
+        </Show>
+        <Show when={off() && !forbidden()}>
           <OffNote />
         </Show>
-        <Show when={losesAccount()}>
+        <Show when={losesAccount() && !forbidden()}>
           <p class="plg-warn" role="status">
             <Icon icon="alert-triangle" size={12} /> <ServiceAccountNote />
           </p>
         </Show>
-        <Show when={identities.latest !== undefined || identities.error} fallback={<p class="empty">loading…</p>}>
-          <Show when={!noStore()}>
+        <Show when={read()} fallback={<p class="empty">loading…</p>}>
+          <Show when={!noStore() && !forbidden()}>
             <Show
               when={rows().length > 0}
               fallback={
-                <Show when={!identities.error && !off()}>
+                <Show when={read()?.state === "list" && !off()}>
                   <p class="empty">
-                    No cloud identities {isOrg() ? "in the org" : "for this repository"} yet. A cloud
-                    identity lets a Step that asks for it by name act as one role in an outside cloud,
-                    such as an AWS role or a GCP service account.{" "}
+                    No cloud identities {owner().in} yet. A cloud identity lets a Step that asks for it
+                    by name act as one role in an outside cloud, such as an AWS role or a GCP service
+                    account.{" "}
                     <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
                       How cloud identities work
                     </a>
@@ -124,7 +186,7 @@ export default function CloudIdentities(props: {
             >
               <IdentityTable
                 label={isOrg() ? `Cloud identities of ${props.org}` : "Cloud identities"}
-                orgPage={isOrg()}
+                namesProject={props.project === undefined}
                 rows={rows()}
                 orgAdmin={orgAdmin()}
                 onEdit={setEditing}
@@ -146,8 +208,7 @@ export default function CloudIdentities(props: {
         <CloudIdentityDialog
           org={props.org}
           project={props.project}
-          environments={orgAdmin() ? (environments() ?? []) : []}
-          environmentsWithheld={!orgAdmin() && (environments() ?? []).length > 0}
+          environment={environmentChoice()}
           losesServiceAccount={losesAccount()}
           onClose={() => setCreating(false)}
           onSaved={() => void refetch()}
@@ -158,7 +219,7 @@ export default function CloudIdentities(props: {
           <CloudIdentityDialog
             org={props.org}
             project={props.project}
-            environments={environments() ?? []}
+            environment={environmentChoice()}
             losesServiceAccount={losesAccount()}
             identity={identity()}
             onClose={() => setEditing(null)}
@@ -171,7 +232,7 @@ export default function CloudIdentities(props: {
           <ConfirmDestructive
             title={`Delete ${identity().name}?`}
             purpose="Steps that ask for it get none from the next launch. Credentials already signed for it work until they expire."
-            eyebrow={`${identityScopeLabel(identity(), isOrg())} · cloud identities`}
+            eyebrow={`${identity().project ? `${props.org}/${identity().project}` : props.org} · Environment: ${identityEnvironment(identity())} · cloud identities`}
             name={identity().name}
             confirmLabel="Delete cloud identity"
             busyLabel="Deleting…"
@@ -192,13 +253,14 @@ export default function CloudIdentities(props: {
   );
 }
 
-/** One row per identity: name, form, what it serves, scope, who may have it,
- *  id, last change.
+/** One row per identity: name, form, what it serves, its Environment, who may
+ *  have it, id, last change.
  *  A row in an Environment offers edit and delete to an org admin only. */
 function IdentityTable(props: {
   label: string;
-  /** The Org page, which names the Project of a Project's identity. */
-  orgPage: boolean;
+  /** The Org's and an Environment's pages, which name the Project of a
+   *  Project's identity. */
+  namesProject: boolean;
   rows: readonly CloudIdentity[];
   orgAdmin: boolean;
   onEdit: (i: CloudIdentity) => void;
@@ -211,7 +273,7 @@ function IdentityTable(props: {
           <tr>
             <th>Name</th>
             <th>Audience or plugin</th>
-            <th>Scope</th>
+            <th>Environment</th>
             <th>Given to</th>
             <th>Id</th>
             <th>Updated</th>
@@ -242,8 +304,15 @@ function IdentityTable(props: {
                     {i.form === "token" ? i.audience : i.plugin}
                   </span>
                 </td>
-                <td classList={{ nw: !notUsedReason(i), mono: !!i.environment }}>
-                  {identityScopeLabel(i, props.orgPage)}
+                <td classList={{ nw: !notUsedReason(i) }}>
+                  <span classList={{ mono: !!i.environment }}>{identityEnvironment(i)}</span>
+                  <Show when={props.namesProject && onlyProject(i)}>
+                    {(only) => (
+                      <div class="subtle">
+                        <small>{only()}</small>
+                      </div>
+                    )}
+                  </Show>
                   <Show when={notUsedReason(i)}>
                     {(why) => (
                       <div class="subtle">

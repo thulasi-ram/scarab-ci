@@ -3,7 +3,7 @@
 // given once. Every write needs Administer on the scope and a step-up; the
 // step-up retry is the `api` middleware's, as for secrets.
 import type { components } from "./schema";
-import { api, errorText } from "./http";
+import { api, errorText, RefusedError } from "./http";
 
 export type CloudIdentity = components["schemas"]["CloudIdentityDto"];
 export type CloudIdentityForm = components["schemas"]["CloudIdentityFormDto"];
@@ -39,7 +39,7 @@ function serviceBody(s: CloudIdentityService) {
  * org, which needs Administer on the org. With one, the Project's own and
  * its identities in every Environment, those of an Environment it may no
  * longer deploy into included. `null`: this server has no cloud identity
- * store.
+ * store. A refusal keeps its status (`isForbidden`).
  */
 export async function listCloudIdentities(org: string, project?: string): Promise<CloudIdentity[] | null> {
   const { data, error, response } = await api.GET("/v1/orgs/{org}/cloud-identities", {
@@ -47,7 +47,10 @@ export async function listCloudIdentities(org: string, project?: string): Promis
   });
   if (response.status === 404) return null;
   if (error !== undefined || !data) {
-    throw new Error(errorText(error) || `could not list cloud identities (${response.status})`);
+    throw new RefusedError(
+      errorText(error) || `could not list cloud identities (${response.status})`,
+      response.status,
+    );
   }
   return data;
 }

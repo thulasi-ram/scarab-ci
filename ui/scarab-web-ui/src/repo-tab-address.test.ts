@@ -12,8 +12,17 @@ describe("repoTabHref", () => {
   });
 
   it("puts the path's tab in place of the query's", () => {
-    expect(repoTabHref("acme", "web", "secrets", "?tab=settings&env=prod")).toBe("/acme/web?tab=secrets&env=prod");
+    expect(repoTabHref("acme", "web", "secrets", "?tab=settings&env=prod")).toBe(
+      "/acme/web?tab=settings&env=prod&section=secrets",
+    );
     expect(repoTabHref("acme", "web", "runs", "?tab=settings&pr=7")).toBe("/acme/web?pr=7");
+  });
+
+  it("moves the former Secrets tab into Settings, and keeps a section of Settings", () => {
+    expect(repoTabHref("acme", "web", "secrets", "?secret_env=qa")).toBe(
+      "/acme/web?secret_env=qa&tab=settings&section=secrets",
+    );
+    expect(repoTabHref("acme", "web", "settings", "?section=access")).toBe("/acme/web?section=access&tab=settings");
   });
 
   it("encodes the org and repository", () => {

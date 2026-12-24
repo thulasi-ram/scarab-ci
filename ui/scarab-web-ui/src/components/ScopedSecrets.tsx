@@ -1,5 +1,5 @@
 // The New secret dialog both key lists share (SecretKeyList: a repository's
-// Secrets tab and Org settings › Secrets). Values are write-only: the API never
+// Settings › Secrets and Org settings › Secrets). Values are write-only: the API never
 // returns them, so there is nothing to reveal.
 import { createSignal, For, Show } from "solid-js";
 import { putSecret, type SecretScope } from "../api/client";

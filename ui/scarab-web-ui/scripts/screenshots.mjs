@@ -67,9 +67,10 @@ const SHOTS = [
     },
   },
   {
-    // usage/secrets.mdx: the New secret dialog on a repository's Secrets tab.
+    // usage/secrets.mdx: the New secret dialog on a repository's
+    // Settings › Secrets.
     name: "secrets",
-    path: "/acme/scarab?tab=secrets",
+    path: "/acme/scarab?tab=settings&section=secrets",
     size: [1562, 784],
     files: ["ui/scarab-docs-ui/src/assets/secrets.jpg"],
     async act(page) {

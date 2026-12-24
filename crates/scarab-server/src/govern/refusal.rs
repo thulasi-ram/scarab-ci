@@ -36,10 +36,11 @@ pub(crate) enum Refusal<'a> {
     Sandbox(&'a [String]),
     /// A Step asks for the registry credential, which it may not have.
     RegistryCredential(&'a [String]),
-    /// A Step asks for a cloud identity the Run cannot have (ADR-0090).
+    /// A Step asks for a cloud identity the Run cannot have, or for ones that
+    /// set a variable twice (ADR-0090).
     CloudIdentity(&'a [String]),
-    /// A library of the Run requires a permission it does not have
-    /// (ADR 0099 §6).
+    /// A library of the Run requires a permission it does not have, or was
+    /// given cloud identities that set a variable twice (ADR 0099 §6).
     LibraryPermission(&'a [String]),
 }
 
@@ -104,7 +105,7 @@ impl fmt::Display for Refusal<'_> {
             ),
             Refusal::LibraryPermission(messages) => write!(
                 f,
-                "a library of this Run lacks a permission it requires: {}",
+                "a library of this Run cannot run with the permissions it was given: {}",
                 messages.join("; ")
             ),
         }

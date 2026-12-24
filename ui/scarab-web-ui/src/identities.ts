@@ -4,6 +4,7 @@
 // can still be linked, whether unlinking is allowed, what a link callback's
 // outcome means, how a flat binding list reads as one row per person, who
 // has access to one repository, and what a forge re-sync changed.
+import { repoSettingsHref } from "./repo-settings-nav";
 
 /** A configured login provider (`GET /v1/auth/providers`), structurally.
  * `login: false` = link-only: an account on it can be linked, nobody signs
@@ -378,8 +379,24 @@ export function pickerHits(
   return [...hits.map((h) => ({ ...h, suggested: tagged.has(h.id) })), ...local.map(asHit)];
 }
 
-/** The roles an org role can be, lowest first. */
+/** The roles an org role can be, lowest first, by their stored names: what
+ *  the API sends and takes. */
 export const ORG_ROLES = ["viewer", "member", "admin", "owner"] as const;
+
+const ROLE_NAMES: Record<(typeof ORG_ROLES)[number], string> = {
+  viewer: "Reader",
+  member: "Writer",
+  admin: "Admin",
+  owner: "Owner",
+};
+
+/** The name people read for a stored role, in any case (`/v1/me` sends
+ *  `Owner`). One this page does not know reads as stored. A request sends
+ *  the stored name. */
+export function roleName(stored: string): string {
+  const known = ORG_ROLES.find((r) => r === stored.toLowerCase());
+  return known ? ROLE_NAMES[known] : stored;
+}
 
 /** The roles a person may grant, change and revoke, lowest first: up to the
  *  highest they hold in that place, given `held`, their roles there (the ones
@@ -400,9 +417,8 @@ export function grantableRoles(held: (string | null | undefined)[]): string[] {
 export const memberHref = (org: string, id: string) =>
   `/orgs/${encodeURIComponent(org)}/settings/members/${encodeURIComponent(id)}/manage`;
 
-/** A repository's Settings tab, whose Access section holds its roles. */
-export const repoAccessHref = (org: string, repo: string) =>
-  `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}?tab=settings`;
+/** A repository's Settings › Access, which holds its roles. */
+export const repoAccessHref = (org: string, repo: string) => repoSettingsHref(org, repo, "access");
 
 /** "N repositories", for a member's row. */
 export const repoCountLabel = (n: number) => `${n} ${n === 1 ? "repository" : "repositories"}`;

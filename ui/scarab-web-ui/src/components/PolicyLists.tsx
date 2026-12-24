@@ -2,7 +2,7 @@
 // the org or at one project, each an allow or block list. This panel is the
 // one place each list is edited: the Libraries section holds the Library
 // policies, the Plugins section the Plugin policies, and a repository's
-// Settings tab that project's own. The Policies section links here.
+// Settings › Policies that project's own. The Policies section links here.
 //
 // A list is a rule without CEL: "libraries allowed here" denies a Run with a
 // Step or gate from a library matching none of its sources. A new list starts

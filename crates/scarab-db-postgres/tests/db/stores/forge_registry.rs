@@ -1047,3 +1047,25 @@ async fn admin_read_repo_ids_filters_orders_and_limits_as_the_in_memory_store() 
     }
     tdb.cleanup().await;
 }
+
+/// Kills: a stored forge id that cannot be one read as "none recorded", which
+/// takes every delivery of the name and leaves the id out of a credential.
+#[tokio::test]
+async fn a_negative_forge_id_is_an_error_not_a_missing_one() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    db.put_connection(&github_conn()).await.unwrap();
+    let web = repo("acme", "web");
+    db.bind_repo("gh-acme", &web, "acme", "web").await.unwrap();
+    sqlx::query("UPDATE forge_repos SET forge_repo_id = -1")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    let refused = db.resolve(&web).await.expect_err("not an id").to_string();
+    assert!(refused.contains("`acme/web`"), "{refused}");
+    tdb.cleanup().await;
+}

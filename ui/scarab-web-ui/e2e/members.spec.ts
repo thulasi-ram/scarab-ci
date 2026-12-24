@@ -38,7 +38,7 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   const jordan = table.getByRole("row").filter({ hasText: "Jordan Lee" });
   await expect(jordan.getByRole("cell")).toHaveText([
     /^Jordan Lee\s*j\.lee$/,
-    "member",
+    "Writer",
     "2 repositories",
     "default:j.lee",
     "Manage",
@@ -82,18 +82,18 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   // Repository roles are read-only links to each repository's Access.
   await expect(page.getByRole("link", { name: "scarab", exact: true })).toHaveAttribute(
     "href",
-    "/acme/scarab?tab=settings",
+    "/acme/scarab?tab=settings&section=access",
   );
   await expect(page.getByText("granted in Scarab").first()).toBeVisible();
   await expect(page.getByText(/changed on that repository's Settings › Access/)).toHaveCount(1);
 
   // Change the org role: a grant replaces it.
   const role = page.getByRole("combobox", { name: "Org role" });
-  await expect(role).toHaveText("member");
+  await expect(role).toHaveText("Writer");
   await expect(page.getByRole("button", { name: "Change role" })).toBeDisabled();
-  await choose(page, role, "admin");
+  await choose(page, role, "Admin");
   await page.getByRole("button", { name: "Change role" }).click();
-  await expect(page.getByText("Jordan Lee is admin on all of acme.")).toBeVisible();
+  await expect(page.getByText("Jordan Lee is Admin on all of acme.")).toBeVisible();
 
   // Revoke asks for the handle typed exactly; repository roles stay.
   await page.getByRole("button", { name: "Revoke" }).click();
@@ -106,7 +106,7 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   await expect(page.locator(".kv").getByText("no org role")).toBeVisible();
 
   await page.getByRole("link", { name: "scarab", exact: true }).click();
-  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings$/);
+  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings&section=access$/);
   await expect(page.locator(".panel-h", { hasText: "Access" })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -133,11 +133,11 @@ test("Members lists a signed-in person with no role, granted a role from their r
   // The person is already picked: no search.
   await expect(dialog.getByRole("textbox", { name: "Find a user" })).toHaveCount(0);
   await expect(dialog.getByText("d.okoye", { exact: true })).toBeVisible();
-  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "viewer");
+  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "Reader");
   await dialog.getByRole("button", { name: "Grant role" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("d.okoye is viewer on all of acme.")).toBeVisible();
-  await expect(dana.getByRole("cell").nth(1)).toHaveText("viewer");
+  await expect(page.getByText("d.okoye is Reader on all of acme.")).toBeVisible();
+  await expect(dana.getByRole("cell").nth(1)).toHaveText("Reader");
   await expect(dana.getByRole("button", { name: "Grant role" })).toHaveCount(0);
 
   await dana.getByRole("link", { name: "Manage" }).click();
@@ -154,9 +154,9 @@ test("a person with no role is granted one on their own page", async ({ page }) 
   await expect(page.locator(".kv").getByText("no org role")).toBeVisible();
   await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
 
-  await choose(page, page.getByRole("combobox", { name: "Org role" }), "viewer");
+  await choose(page, page.getByRole("combobox", { name: "Org role" }), "Reader");
   await page.getByRole("button", { name: "Grant role" }).click();
-  await expect(page.getByText("Dana Okoye is viewer on all of acme.")).toBeVisible();
+  await expect(page.getByText("Dana Okoye is Reader on all of acme.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Change role" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Revoke" })).toBeVisible();
   expect(errors).toEqual([]);
@@ -193,10 +193,10 @@ test("Members › Signed in, no role lists who opened the org, and a grant takes
   await kofi.getByRole("button", { name: "Grant role" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("k.osei", { exact: true })).toBeVisible();
-  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "viewer");
+  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "Reader");
   await dialog.getByRole("button", { name: "Grant role" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("k.osei is viewer on all of acme.")).toBeVisible();
+  await expect(page.getByText("k.osei is Reader on all of acme.")).toBeVisible();
   await expect(kofi).toHaveCount(0);
   await expect(signedIn.locator(".tok-count")).toHaveText("2");
   await expect(members.locator(".tok-count")).toHaveText("8");
@@ -213,16 +213,16 @@ test("an admin who is not an owner is offered roles up to admin, and no change t
   const table = page.getByRole("table", { name: "Members" });
   await table.getByRole("link", { name: "Jordan Lee" }).click();
   await page.getByRole("combobox", { name: "Org role" }).click();
-  await expect(listOptions(page)).toHaveText(["viewer", "member", "admin"]);
+  await expect(listOptions(page)).toHaveText(["Reader", "Writer", "Admin"]);
   await page.keyboard.press("Escape");
 
   await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Members" }).click();
   await table.getByRole("link", { name: "Morgan Diaz" }).click();
-  await expect(page.getByText("Only an owner can change or revoke this role.")).toBeVisible();
+  await expect(page.getByText("Only an Owner can change or revoke this role.")).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Org role" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
 
-  await page.goto("/acme/scarab?tab=settings&org_role=admin");
+  await page.goto("/acme/scarab?tab=settings&section=access&org_role=admin");
   const row = (who: string) =>
     page.getByRole("table", { name: "Access to scarab" }).getByRole("row").filter({ hasText: who });
   await expect(row("Jordan Lee").getByRole("button", { name: "Revoke" })).toBeDisabled();
@@ -239,13 +239,13 @@ test("Grant role opens a dialog from the section header and grants an org role",
   await expect(grant).toBeDisabled();
   await dialog.getByRole("textbox", { name: "Find a user" }).fill("t.ng");
   await dialog.getByRole("button", { name: /Taylor Nguyen/ }).click();
-  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "viewer");
+  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "Reader");
   await grant.click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("t.nguyen is viewer on all of acme.")).toBeVisible();
+  await expect(page.getByText("t.nguyen is Reader on all of acme.")).toBeVisible();
   await expect(
     page.getByRole("table", { name: "Members" }).getByRole("row").filter({ hasText: "Taylor Nguyen" }).getByRole("cell").nth(1),
-  ).toHaveText("viewer");
+  ).toHaveText("Reader");
   expect(errors).toEqual([]);
 });
 
@@ -269,10 +269,11 @@ test("a repository's Access lists its roles and the org roles that reach it, and
   await page.goto("/acme/scarab?tab=settings");
   const view = page.locator("section.page");
   // The placeholder rows are gone; the connection comes from the server.
-  await expect(view.getByText("Default branch")).toHaveCount(0);
   await expect(view.getByRole("button", { name: "Disable repository" })).toBeVisible();
   await expect(view.getByRole("link", { name: "gh-acme" })).toBeVisible();
+  await expect(view.getByText("Default branch")).toHaveCount(0);
 
+  await view.getByRole("navigation", { name: "Repository settings" }).getByRole("link", { name: "Access" }).click();
   const access = view.locator(".panel", { has: page.locator(".panel-h", { hasText: "Access" }) });
   const table = access.getByRole("table", { name: "Access to scarab" });
   await expect(table.getByRole("row").first().getByRole("columnheader")).toHaveText(["Person", "Role", "Source", ""]);
@@ -287,7 +288,7 @@ test("a repository's Access lists its roles and the org roles that reach it, and
   const group = rows.filter({ hasText: "Through their org role" });
   await expect(group).toHaveCount(1);
   const avery = row("Avery Kim");
-  await expect(avery.getByRole("cell").nth(1)).toHaveText("via org role owner");
+  await expect(avery.getByRole("cell").nth(1)).toHaveText("via org role Owner");
   await expect(avery.getByRole("button")).toHaveCount(0);
   const texts = await rows.allTextContents();
   const at = (s: string) => texts.findIndex((t) => t.includes(s));
@@ -297,23 +298,23 @@ test("a repository's Access lists its roles and the org roles that reach it, and
   await access.getByRole("button", { name: "Re-sync collaborators" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "Re-sync collaborators from GitHub" })).toBeVisible();
-  await expect(dialog).toContainText("write → member");
+  await expect(dialog).toContainText("write → Writer");
   await expect(dialog).toContainText("Roles granted or revoked in Scarab are never changed.");
   await dialog.getByRole("button", { name: "Re-sync", exact: true }).click();
   await expect(dialog).toContainText("Added: 1");
   await expect(dialog).toContainText("p.ito");
   await expect(dialog).toContainText("Changed: 1");
-  await expect(dialog).toContainText("viewer → member");
+  await expect(dialog).toContainText("Reader → Writer");
   await dialog.getByRole("button", { name: "Done" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(row("Taylor Nguyen").getByRole("cell").nth(1)).toHaveText("member");
+  await expect(row("Taylor Nguyen").getByRole("cell").nth(1)).toHaveText("Writer");
   await expect(row("p.ito")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
 test("Grant access opens a dialog from the Access header and the person joins the table", async ({ page }) => {
   const errors = collectErrors(page);
-  await page.goto("/acme/scarab?tab=settings");
+  await page.goto("/acme/scarab?tab=settings&section=access");
   const access = page.locator(".panel", { has: page.locator(".panel-h", { hasText: "Access" }) });
   await access.locator(".panel-h").getByRole("button", { name: "Grant access" }).click();
   const dialog = page.getByRole("dialog");
@@ -321,12 +322,48 @@ test("Grant access opens a dialog from the Access header and the person joins th
   await expect(grant).toBeDisabled();
   await dialog.getByRole("textbox", { name: "Find a user" }).fill("t.ng");
   await dialog.getByRole("button", { name: /Taylor Nguyen/ }).click();
-  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "admin");
+  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "Admin");
   await grant.click();
   await expect(dialog).toHaveCount(0);
-  await expect(access.getByText("t.nguyen is admin on scarab.")).toBeVisible();
+  await expect(access.getByText("t.nguyen is Admin on scarab.")).toBeVisible();
   const taylor = access.getByRole("table").getByRole("row").filter({ hasText: "Taylor Nguyen" });
-  await expect(taylor.getByRole("cell").nth(1)).toHaveText("admin");
+  await expect(taylor.getByRole("cell").nth(1)).toHaveText("Admin");
   await expect(taylor.getByRole("cell").nth(2)).toHaveText("granted in Scarab");
+  expect(errors).toEqual([]);
+});
+
+// Kills: the shown name of a role sent to the server, which takes the stored
+// one.
+test("a role reads Writer and is sent as member", async ({ page }) => {
+  const errors = collectErrors(page);
+  // The mock replaces window.fetch when the app boots: wrap what it installs.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __sent: string[] };
+    w.__sent = [];
+    let inner = window.fetch;
+    Object.defineProperty(window, "fetch", {
+      configurable: true,
+      get: () => (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PUT" && String(input).endsWith("/bindings")) w.__sent.push(String(init.body));
+        return inner(input, init);
+      },
+      set: (v: typeof fetch) => {
+        inner = v;
+      },
+    });
+  });
+  await page.goto("/orgs/acme/settings/members");
+  await page.locator(".panel-h").getByRole("button", { name: "Grant role" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Find a user" }).fill("t.ng");
+  await dialog.getByRole("button", { name: /Taylor Nguyen/ }).click();
+  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "Writer");
+  await dialog.getByRole("button", { name: "Grant role" }).click();
+  await expect(page.getByText("t.nguyen is Writer on all of acme.")).toBeVisible();
+  await expect(
+    page.getByRole("table", { name: "Members" }).getByRole("row").filter({ hasText: "Taylor Nguyen" }).getByRole("cell").nth(1),
+  ).toHaveText("Writer");
+  const sent = await page.evaluate(() => (window as unknown as { __sent: string[] }).__sent);
+  expect(sent.map((body) => (JSON.parse(body) as { role: string }).role)).toEqual(["member"]);
   expect(errors).toEqual([]);
 });

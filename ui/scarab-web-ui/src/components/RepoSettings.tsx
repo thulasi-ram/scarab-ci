@@ -1,11 +1,15 @@
-// A repository's Settings tab: what the server knows about where the
-// repository lives, with Disable for those who may unbind it, then Access,
-// the people who hold a role on it.
+// A repository's Settings tab: the menu organization settings has
+// (SettingsMenu), with one section in view, picked by the address
+// (repo-settings-nav.ts). Each section reads only what it shows.
 //
-// Disable is the org page's: the same confirmation and unbind call
-// (DisableRepository), offered under the rule the unbind endpoint applies:
-// the caller administers the org and the connection is not managed by
-// configuration. The repository's project (`GET /v1/repos`, which the page
+// Everyone who can open the repository sees every entry: a section they may
+// not read says who can, in place of its list.
+//
+// General is what the server knows about where the repository lives, with
+// Disable for those who may unbind it. Disable is the org page's: the same
+// confirmation and unbind call (DisableRepository), offered under the rule the
+// unbind endpoint applies: the caller administers the org and the connection
+// is not managed by configuration. The repository's project (`GET /v1/repos`, which the page
 // already loads) names its connection; the panel finds that connection in
 // the org's connection list for its health and whether configuration manages
 // it. No forge is asked. Once it is disabled the repository has no page, so
@@ -32,10 +36,11 @@
 // The bindings list and grant/revoke are org-admin actions on the server, so
 // the panel shows them to org admins only; anyone else sees a line saying so.
 //
-// Last, the repository's own Library policies and Plugin policies
-// (PolicyLists, the one place a project's lists are edited).
-import { For, Show, createResource, createSignal } from "solid-js";
-import { A, useNavigate } from "@solidjs/router";
+// Secrets is the repository's key list, Cloud identities the identities its
+// Runs use. Policies holds the repository's own Library policies and Plugin
+// policies (PolicyLists, the one place a project's lists are edited).
+import { For, Match, Show, Switch, createMemo, createResource, createSignal } from "solid-js";
+import { A, useLocation, useNavigate } from "@solidjs/router";
 import {
   checkMove,
   grantRole,
@@ -52,7 +57,13 @@ import { moveCandidates } from "../repairs";
 import { RepairReview } from "./Repairs";
 import { me } from "../session";
 import { administers } from "../settings-nav";
-import { grantableRoles, repoAccessRows, resyncDiff, type ResyncChange, type RoleSource } from "../identities";
+import { grantableRoles, repoAccessRows, resyncDiff, roleName, type ResyncChange, type RoleSource } from "../identities";
+import {
+  OLD_REPO_LIBRARY_POLICIES_ANCHOR,
+  REPO_SETTINGS_SECTIONS,
+  repoPlaceQuery,
+  type RepoSettingsSection,
+} from "../repo-settings-nav";
 import { forgeName } from "../connections";
 import { absTime, relTime } from "../fmt";
 import { UNREACHABLE_NOTE, orgPageHref } from "../org-page";
@@ -64,36 +75,136 @@ import Modal, { ModalMessage, ModalSection } from "./Modal";
 import { Field, Select } from "./Field";
 import PrincipalSearch from "./PrincipalSearch";
 import { PersonCell } from "./Members";
+import CloudIdentities from "./CloudIdentities";
 import PolicyLists from "./PolicyLists";
+import SecretKeyList from "./SecretKeyList";
+import SettingsMenu from "./SettingsMenu";
 import { LIBRARY_KINDS, LIBRARY_POLICIES_ANCHOR, PLUGIN_KINDS, PLUGIN_POLICIES_ANCHOR } from "../policies";
 import Pill from "./Pill";
+
+/** The org's connections as an admin of the org reads them, and the
+ *  repository's own among them. */
+type ConnectionRead = { connection: Connection | null; all: Connection[]; error: string | null };
 
 export default function RepoSettings(props: {
   org: string;
   repo: string;
+  /** The section in view. */
+  section: RepoSettingsSection;
+  /** The Environment picked in Secrets; `""` is all of them. */
+  secretEnv: string;
+  onSecretEnv: (environment: string) => void;
   /** The repository's project from `GET /v1/repos`; null when it has none. */
   project: Project | null;
   /** The Project changed here (moved to another connection): read it again. */
   onProjectChanged: () => void;
 }) {
+  const location = useLocation();
+  const hrefOf = (section: RepoSettingsSection) =>
+    `${location.pathname}${repoPlaceQuery(location.search, { tab: "settings", section })}`;
+  const items = createMemo(() => REPO_SETTINGS_SECTIONS.map((s) => ({ href: hrefOf(s.id), label: s.label })));
+
   const canAdmin = () => administers(me(), props.org);
+  // General shows the connection, Access names its forge. A memo, so going
+  // from one to the other does not read it again.
+  const showsConnection = createMemo(() => props.section === "general" || props.section === "access");
   // Connections are listed to org admins only. A failed list is said, not
   // read as "no connection": that would hide Disable and Register webhook.
   const [loaded, { refetch: refetchConnections }] = createResource(
-    () => (canAdmin() && props.project ? { org: props.org, id: props.project.connection_id } : false),
-    async (k) => {
+    () =>
+      showsConnection() && canAdmin() && props.project ? { org: props.org, id: props.project.connection_id } : false,
+    async (k): Promise<ConnectionRead> => {
       try {
         const list = await listConnections(k.org);
         return { connection: list.find((c) => c.id === k.id) ?? null, all: list, error: null };
       } catch (e) {
         const why = e instanceof Error ? e.message : "the server did not answer";
-        return { connection: null, all: [] as Connection[], error: why };
+        return { connection: null, all: [], error: why };
       }
     },
   );
-  const connection = () => loaded()?.connection ?? null;
-  const connectionError = () => loaded()?.error ?? null;
-  const forge = () => forgeName(connection()?.kind);
+
+  return (
+    <SettingsMenu
+      label="Repository settings"
+      heading="Repository settings"
+      items={items()}
+      active={hrefOf(props.section)}
+    >
+      <Switch>
+        <Match when={props.section === "general"}>
+          <RepoGeneral
+            org={props.org}
+            repo={props.repo}
+            project={props.project}
+            read={loaded() ?? null}
+            onMoved={() => {
+              props.onProjectChanged();
+              void refetchConnections();
+            }}
+          />
+        </Match>
+        <Match when={props.section === "access"}>
+          <Show
+            when={canAdmin()}
+            fallback={
+              <div class="panel">
+                <div class="panel-h"><span>Access</span></div>
+                <div class="settings-body">
+                  <p class="empty">Only an admin of {props.org} can see and change who has access to {props.repo}.</p>
+                </div>
+              </div>
+            }
+          >
+            <RepoAccess org={props.org} repo={props.repo} forge={forgeName(loaded()?.connection?.kind)} />
+          </Show>
+        </Match>
+        <Match when={props.section === "secrets"}>
+          <SecretKeyList
+            org={props.org}
+            repo={props.repo}
+            environment={props.secretEnv}
+            onEnvironment={props.onSecretEnv}
+          />
+        </Match>
+        <Match when={props.section === "cloud-identities"}>
+          <CloudIdentities org={props.org} project={props.repo} />
+        </Match>
+        <Match when={props.section === "policies"}>
+          <PolicyLists
+            org={props.org}
+            project={props.repo}
+            kinds={LIBRARY_KINDS}
+            anchor={LIBRARY_POLICIES_ANCHOR}
+            oldAnchor={OLD_REPO_LIBRARY_POLICIES_ANCHOR}
+            title="Library policies"
+          />
+          <PolicyLists
+            org={props.org}
+            project={props.repo}
+            kinds={PLUGIN_KINDS}
+            anchor={PLUGIN_POLICIES_ANCHOR}
+            title="Plugin policies"
+          />
+        </Match>
+      </Switch>
+    </SettingsMenu>
+  );
+}
+
+/** Where the repository lives: its forge and connection, Register webhook,
+ *  Move to another connection and Disable. */
+function RepoGeneral(props: {
+  org: string;
+  repo: string;
+  project: Project | null;
+  /** Null until read, and for anyone but an org admin. */
+  read: ConnectionRead | null;
+  /** The repository moved to another connection. */
+  onMoved: () => void;
+}) {
+  const connection = () => props.read?.connection ?? null;
+  const connectionError = () => props.read?.error ?? null;
   // What Disable unbinds, when the caller may: the connection is listed only
   // to org admins, and one managed by configuration is read-only here.
   const binding = (): DisableTarget | null => {
@@ -107,7 +218,7 @@ export default function RepoSettings(props: {
   // Where the Project may move: the org's other connections to its forge.
   const candidates = () => {
     const c = connection();
-    return c ? moveCandidates(loaded()?.all ?? [], c) : [];
+    return c ? moveCandidates(props.read?.all ?? [], c) : [];
   };
   const [moving, setMoving] = createSignal(false);
   const [reviewing, setReviewing] = createSignal<string | null>(null);
@@ -250,10 +361,7 @@ export default function RepoSettings(props: {
             org={props.org}
             id={id()}
             onClose={() => setReviewing(null)}
-            onChanged={() => {
-              props.onProjectChanged();
-              void refetchConnections();
-            }}
+            onChanged={props.onMoved}
           />
         )}
       </Show>
@@ -267,36 +375,6 @@ export default function RepoSettings(props: {
           />
         )}
       </Show>
-
-      <Show
-        when={canAdmin()}
-        fallback={
-          <div class="panel">
-            <div class="panel-h"><span>Access</span></div>
-            <div class="settings-body">
-              <p class="empty">Only an admin of {props.org} can see and change who has access to {props.repo}.</p>
-            </div>
-          </div>
-        }
-      >
-        <RepoAccess org={props.org} repo={props.repo} forge={forge()} />
-      </Show>
-
-      <PolicyLists
-        org={props.org}
-        project={props.repo}
-        kinds={LIBRARY_KINDS}
-        anchor={LIBRARY_POLICIES_ANCHOR}
-        oldAnchor="project-lists"
-        title="Library policies"
-      />
-      <PolicyLists
-        org={props.org}
-        project={props.repo}
-        kinds={PLUGIN_KINDS}
-        anchor={PLUGIN_POLICIES_ANCHOR}
-        title="Plugin policies"
-      />
     </>
   );
 }
@@ -448,9 +526,9 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                             <PersonCell display={r.display} handle={r.handle} pending={r.pending} />
                           </td>
                           <td>
-                            <Pill tone="copper">{r.role}</Pill>
+                            <Pill tone="copper">{roleName(r.role)}</Pill>
                             <Show when={r.orgRole}>
-                              {(o) => <span class="access-note">also org role {o()}; the higher applies</span>}
+                              {(o) => <span class="access-note">also org role {roleName(o())}; the higher applies</span>}
                             </Show>
                           </td>
                           <td>{source(r.source)}</td>
@@ -459,7 +537,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                               class="btn btn-danger btn-sm"
                               disabled={!mine().includes(r.role)}
                               title={
-                                mine().includes(r.role) ? undefined : `Only an ${r.role} can revoke this role`
+                                mine().includes(r.role) ? undefined : `Only an ${roleName(r.role)} can revoke this role`
                               }
                               onClick={() => setRevoking({ id: r.id, handle: r.handle })}
                             >
@@ -482,7 +560,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                               <PersonCell display={r.display} handle={r.handle} pending={r.pending} />
                             </td>
                             <td>
-                              via org role <Pill tone="copper">{r.orgRole}</Pill>
+                              via org role <Pill tone="copper">{roleName(r.orgRole)}</Pill>
                             </td>
                             <td>all of {props.org}</td>
                             <td />
@@ -512,7 +590,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
           onClose={() => setGranting(false)}
           onGranted={(subject, role) => {
             setGranting(false);
-            setNotice(`${subject} is ${role} on ${props.repo}.`);
+            setNotice(`${subject} is ${roleName(role)} on ${props.repo}.`);
             void refetch();
           }}
         />
@@ -606,7 +684,7 @@ function GrantAccessDialog(props: {
       </Field>
       <Field label="Role" help={`Held on ${props.repo}. A grant to someone with a role here replaces it.`}>
         <Select value={role()} onValue={setRole}>
-          <For each={props.roles}>{(r) => <option value={r}>{r}</option>}</For>
+          <For each={props.roles}>{(r) => <option value={r}>{roleName(r)}</option>}</For>
         </Select>
       </Field>
     </Modal>
@@ -697,11 +775,11 @@ function ResyncDialog(props: {
           Each collaborator gets a role on {props.repo} from their permission on {props.forge}:
         </p>
         <p class="dlg-ctx">
-          admin → admin
+          admin → Admin
           <br />
-          write → member
+          write → Writer
           <br />
-          read → viewer
+          read → Reader
         </p>
         <p class="dlg-text">
           The role is pinned to their {props.forge} account, so whoever signs in with that account
@@ -739,7 +817,7 @@ function ChangeList(props: { label: string; items: ResyncChange[] }) {
             {(c) => (
               <li>
                 {c.display} <span class="mono subtle">{c.handle}</span>{" "}
-                {c.was ? `${c.was} → ${c.role}` : c.role}
+                {c.was ? `${roleName(c.was)} → ${roleName(c.role)}` : roleName(c.role)}
               </li>
             )}
           </For>

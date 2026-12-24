@@ -1,12 +1,14 @@
 // The New cloud identity dialog, and the same dialog editing one. A new
 // identity takes its level from the page (the Org, or the repository's
-// Project) and the Environment picked here. An edit changes only what the
-// identity serves (the token's audience, or the plugin and its settings) and
-// the library it is limited to.
-// Scope, name and form are fixed, because the cloud's trust rule pins the id.
+// Project) and the Environment picked here, or the page's own. The
+// Environment is always shown: when none can be picked, the form says why.
+// Nothing is created until the Environments are read. An edit changes only
+// what the identity serves (the token's audience, or the plugin and its
+// settings) and the library it is limited to. Environment, name and form are
+// fixed, because the cloud's trust rule pins the id.
 // A certificate identity's settings are sent only once the picked plugin's
 // settings have loaded, so an edit never replaces them with none.
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { A } from "@solidjs/router";
 import {
   createCloudIdentity,
@@ -18,10 +20,12 @@ import {
   type CloudIdentityService,
 } from "../api/client";
 import {
+  ANY_ENVIRONMENT,
+  chosenEnvironment,
   createScope,
   filledSettings,
   heldSettings,
-  identityScopeLabel,
+  identityEnvironment,
   limitChoices,
   limitKey,
   nameError,
@@ -29,8 +33,8 @@ import {
   pickedPlugin,
   pluginStateLabel,
   settingError,
+  type EnvironmentChoice,
 } from "../cloud-identities";
-import { scopeLabel } from "../secret-keys";
 import { orgHref } from "../settings-nav";
 import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
@@ -50,15 +54,79 @@ export function ServiceAccountNote() {
   );
 }
 
+/** The Environment of a new identity: a choice, or the one it will have. */
+function EnvironmentField(props: {
+  project?: string;
+  choice: EnvironmentChoice;
+  picked: string;
+  onPick: (environment: string) => void;
+}) {
+  const fixed = () => (props.choice.state === "fixed" ? props.choice.name : null);
+  const names = () => (props.choice.state === "ready" ? props.choice.names : []);
+  return (
+    <Show
+      when={fixed() === null}
+      fallback={
+        <Field label="Environment" help="Runs in this Environment can use it. Fixed once created.">
+          <Input readOnly value={fixed()!} onValue={() => {}} />
+        </Field>
+      }
+    >
+      <Field
+        label="Environment"
+        help={
+          props.choice.state === "org-admin"
+            ? "Only an org admin can define one for an Environment."
+            : `Runs in this Environment can use it. With ${ANY_ENVIRONMENT}, every Run${props.project ? ` of ${props.project}` : ""} can, those with no Environment too, unless a narrower identity has the same name. Fixed once created.`
+        }
+      >
+        <Select value={props.picked} onValue={props.onPick} disabled={props.choice.state !== "ready"}>
+          <option value="">{ANY_ENVIRONMENT}</option>
+          <For each={names()}>{(e) => <option value={e}>{e}</option>}</For>
+        </Select>
+      </Field>
+    </Show>
+  );
+}
+
+/** Why no Environment can be picked: the read failed, or there is none. */
+function EnvironmentNote(props: { org: string; project?: string; choice: EnvironmentChoice }) {
+  const failed = () => (props.choice.state === "failed" ? props.choice : null);
+  return (
+    <Switch>
+      <Match when={props.choice.state === "loading"}>
+        <p class="f-help">loading environments…</p>
+      </Match>
+      <Match when={props.choice.state === "failed"}>
+        {/* It stays while they are read again. */}
+        <p class="error" role="alert">
+          Could not load the Environments ({failed()?.why}). Create stays off until they load.{" "}
+          <BusyButton
+            class="btn btn-ghost btn-sm"
+            busy={failed()?.retrying ?? false}
+            busyLabel="Retrying…"
+            onClick={() => failed()?.retry()}
+          >
+            Retry
+          </BusyButton>
+        </p>
+      </Match>
+      <Match when={props.choice.state === "ready" && props.choice.names.length === 0}>
+        <p class="f-help" role="status">
+          {props.project ? `${props.org}/${props.project} may deploy into no Environment.` : "This org has no Environments."}{" "}
+          An org admin defines them under <A href={orgHref(props.org, "environments")}>Environments</A>.
+        </p>
+      </Match>
+    </Switch>
+  );
+}
+
 export default function CloudIdentityDialog(props: {
   org: string;
   /** The repository's Project; none is the Org level. */
   project?: string;
-  /** The Environments a new identity can be defined in. */
-  environments: readonly string[];
-  /** The page has Environments, but only an org admin defines an identity
-   *  in one: say so where the Scope field would be. */
-  environmentsWithheld?: boolean;
+  /** The Environments a new identity can be defined in. An edit ignores it. */
+  environment: EnvironmentChoice;
   /** The install's placement config gives every Step a ServiceAccount, which
    *  a Step that asks for an identity runs without. */
   losesServiceAccount?: boolean;
@@ -70,7 +138,9 @@ export default function CloudIdentityDialog(props: {
   const editing = () => props.identity !== undefined;
   // Each initial value is read once, on open.
   const [name, setName] = createSignal(props.identity?.name ?? "");
-  const [environment, setEnvironment] = createSignal("");
+  const [environmentPick, setEnvironmentPick] = createSignal("");
+  /** The Environment a new one is created in; null while it is not known. */
+  const environment = () => chosenEnvironment(props.environment, environmentPick());
   const [form, setForm] = createSignal<CloudIdentityForm>(props.identity?.form ?? "token");
   const [audience, setAudience] = createSignal(props.identity?.audience ?? "");
   const [plugin, setPlugin] = createSignal(props.identity?.plugin ?? "");
@@ -135,22 +205,27 @@ export default function CloudIdentityDialog(props: {
   const ready = () =>
     service() !== null &&
     (limited() === "" || limit() !== null) &&
-    (editing() || (name().trim() !== "" && nameError(name().trim()) === null));
+    (editing() || (environment() !== null && name().trim() !== "" && nameError(name().trim()) === null));
 
   const save = useAction(async () => {
     const s = service();
-    if (!s) return;
+    const e = environment();
+    if (!s || e === null) return;
     if (props.identity) {
       await updateCloudIdentity(props.org, props.identity.id, s, limit());
     } else {
-      await createCloudIdentity(props.org, createScope(props.project, environment()), name().trim(), s, limit());
+      await createCloudIdentity(props.org, createScope(props.project, e), name().trim(), s, limit());
     }
     props.onSaved();
     props.onClose();
   });
   const busy = save.busy;
-  const where = () => (props.project ? `${props.org}/${props.project}` : props.org);
-  const defaultLabel = () => scopeLabel("", props.project === undefined);
+  // An edit names the identity's own Project, which the Org's and an
+  // Environment's pages list too.
+  const where = () => {
+    const project = props.identity ? props.identity.project : props.project;
+    return project ? `${props.org}/${project}` : props.org;
+  };
 
   return (
     <Modal
@@ -212,23 +287,12 @@ export default function CloudIdentityDialog(props: {
               >
                 <Input mono autofocus placeholder="deploy-aws" value={name()} onValue={setName} />
               </Field>
-              <Show when={props.environments.length > 0}>
-                <Field
-                  label="Scope"
-                  help="A Step gets it from the most specific scope that defines it. Fixed once created."
-                >
-                  <Select value={environment()} onValue={setEnvironment}>
-                    <option value="">{defaultLabel()}</option>
-                    <For each={props.environments}>{(e) => <option value={e}>{e}</option>}</For>
-                  </Select>
-                </Field>
-              </Show>
-              <Show when={props.environmentsWithheld}>
-                <p class="f-help">
-                  It is defined for the repository. Only an org admin can define one for an
-                  Environment.
-                </p>
-              </Show>
+              <EnvironmentField
+                project={props.project}
+                choice={props.environment}
+                picked={environmentPick()}
+                onPick={setEnvironmentPick}
+              />
             </div>
           }
         >
@@ -238,16 +302,19 @@ export default function CloudIdentityDialog(props: {
                 <Field label="Name">
                   <Input mono readOnly value={held().name} onValue={() => {}} />
                 </Field>
-                <Field label="Scope">
-                  <Input readOnly value={identityScopeLabel(held())} onValue={() => {}} />
+                <Field label="Environment">
+                  <Input readOnly value={identityEnvironment(held())} onValue={() => {}} />
                 </Field>
               </div>
               <p class="f-help">
-                Scope, name and form are fixed. To move it, create a new one; it gets a new id and the
+                Environment, name and form are fixed. To move it, create a new one; it gets a new id and the
                 cloud's trust rule must change.
               </p>
             </>
           )}
+        </Show>
+        <Show when={!editing()}>
+          <EnvironmentNote org={props.org} project={props.project} choice={props.environment} />
         </Show>
       </ModalSection>
 

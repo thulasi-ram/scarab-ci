@@ -6,6 +6,7 @@ import { A, useLocation } from "@solidjs/router";
 import Icon from "./Icon";
 import { logout } from "../api/client";
 import { me } from "../session";
+import { roleName } from "../identities";
 import { theme, toggleTheme } from "../theme";
 import { settingsMenu, type SettingsGroupKind } from "../settings-nav";
 import BusyButton, { useAction } from "./BusyButton";
@@ -72,7 +73,7 @@ export default function UserMenu() {
             </div>
             <div class="um-roles">
               {user().roles.map((r) => (
-                <Pill tone="accent" look="tint">{r}</Pill>
+                <Pill tone="accent" look="tint">{roleName(r)}</Pill>
               ))}
             </div>
             {/* Settings (git-bug 734ffa1): one entry per settings page,

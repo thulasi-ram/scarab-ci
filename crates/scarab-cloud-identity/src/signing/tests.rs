@@ -12,6 +12,8 @@ use x509_parser::prelude::*;
 
 const ISSUER: &str = "https://scarab.example";
 const NOW: i64 = 1_800_000_000;
+/// Past 2^53: a claim that is a JSON number would lose its last digit.
+const REPOSITORY_ID: u64 = 9_007_199_254_740_993;
 
 fn rsa_pem(bits: usize) -> String {
     RsaPrivateKey::new(&mut rand::rngs::OsRng, bits)
@@ -47,6 +49,7 @@ fn step(environment: Option<CredentialEnvironment>) -> CredentialStep {
     CredentialStep {
         org: "acme".into(),
         project: "web".into(),
+        repository_id: Some(REPOSITORY_ID),
         environment,
         run_id: "r1".into(),
         attempt: "a1".into(),
@@ -107,7 +110,8 @@ fn verified_claims(token: &str, jwks: &serde_json::Value) -> serde_json::Value {
 /// identity id as `sub`, the audience, 10 minutes of life, and the Step,
 /// with the Environment by id. Kills: a `sub` that is the name (guessable,
 /// and the same for a new identity of the name), the Environment by name
-/// (a new `prod` would inherit trust), a longer lifetime.
+/// (a new `prod` would inherit trust), a longer lifetime, a repository id
+/// that is a number.
 #[test]
 fn a_token_names_the_identity_and_the_environment_id() {
     let signer = signer(&rsa_pem(2048));
@@ -129,6 +133,7 @@ fn a_token_names_the_identity_and_the_environment_id() {
         serde_json::json!({
             "org": "acme",
             "project": "web",
+            "repository_id": "9007199254740993",
             "environment": prod().id.as_str(),
             "environment_name": "prod",
             "run_id": "r1",
@@ -147,16 +152,21 @@ fn a_token_names_the_identity_and_the_environment_id() {
     );
 }
 
-/// With no Environment the claim is `none` and no name is sent. Kills: an
-/// empty string or a missing claim, which a trust condition may treat as
-/// matching anything.
+/// With no Environment the claim is `none` and no name is sent; with no
+/// recorded repository id there is no claim for it. Kills: an empty string
+/// or a missing Environment claim, which a trust condition may treat as
+/// matching anything; a placeholder repository id, which every repository
+/// without one would share.
 #[test]
 fn a_token_with_no_environment_says_none() {
     let signer = signer(&rsa_pem(2048));
     let token = signer
         .sign_token(
             &identity(CloudIdentityForm::Token),
-            &step(None),
+            &CredentialStep {
+                repository_id: None,
+                ..step(None)
+            },
             NOW,
             [1; 16],
         )
@@ -164,6 +174,7 @@ fn a_token_with_no_environment_says_none() {
     let scarab = &verified_claims(&token.jwt, &signer.trust().jwks)["scarab"];
     assert_eq!(scarab["environment"], NO_ENVIRONMENT);
     assert!(scarab.get("environment_name").is_none(), "{scarab}");
+    assert!(scarab.get("repository_id").is_none(), "{scarab}");
 }
 
 /// Two keys: the first signs, both are published, the signing key first.

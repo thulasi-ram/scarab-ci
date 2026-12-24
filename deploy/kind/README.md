@@ -323,8 +323,41 @@ run on the host. `test-env.sh` gives them what the host cannot reach directly:
   from the server's ConfigMap (`SCARAB_NAMESPACE`) for the e2e and chaos
   harnesses (`SCARAB_E2E_STEP_NAMESPACE`, `SCARAB_CHAOS_STEP_NAMESPACE`).
   `happy_path` checks that its step Pod is there and not in `scarab`. kind's
-  network plugin does not enforce NetworkPolicy, so the step namespace's
-  policies are not tested here.
+  network plugin enforces NetworkPolicy, and `up.sh` checks that it does.
+
+At the start and before each pass, `e2e.sh` deletes finished step Pods
+(`clear_finished_step_pods` in `lib.sh`, git-bug b152f93). A finished Pod keeps
+its address in its status, and kind gives the address out again. kind's network
+plugin, kindnetd, looks a Pod up by its address and prefers a running one.
+While the new Pod is still Pending, as the Argo CD plugin's is during its
+isolation check, kindnetd can pick the finished Pod and apply that one's
+policies, so the check finds the network open and the plugin does not start.
+kind v0.32.0 and v0.33.0 have the fault. kube-network-policies v1.1.3 and
+v1.2.0 have the fix, and kindnetd took v1.2.0 on 2026-12-23; once a kind node
+image has that kindnetd, the function can go.
+
+A finished Pod is deleted only when the database of one of the four modes says
+its Run has ended:
+
+- A Pod of a live Run stays, also one of a mode that is switched off: when that
+  mode comes back, its server reads the Pod to learn how the Step ended.
+- A Pod whose Run is in none of the databases stays. When a query fails, nothing
+  is deleted and the recipe prints a warning.
+- A Run of another mode must have ended an hour ago, as for the server's own
+  sweep, which asks only the database of the mode that is on.
+- Once a pass has failed, every Failed Pod stays for `kubectl describe`.
+
+The namespace `scarab-kube-tests` is the exception. The cluster suites make step
+Pods there for Runs that no database holds, and nothing else uses it, so every
+finished one goes at the same moments, a Failed one only while no pass has
+failed.
+
+This makes the fault less likely and does not rule it out. A Pod that finishes
+during a pass can still share its address with a plugin Pod of the same pass,
+and so can a finished Pod that stays, such as one of a live Run in another mode.
+If a test that needs network policies fails, look for
+the address of its Pod among the finished ones, and before a rerun save the
+kindnetd log and the node's `nft list ruleset`.
 
 `crash_resume` kills the server with SIGKILL from the kind node's PID
 namespace (`crictl inspect` gives the container's PID on the node), so the

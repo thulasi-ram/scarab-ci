@@ -58,6 +58,8 @@ fn exchange_from_row(
         step: CredentialStep {
             org: row.try_get("org").map_err(store_err)?,
             project: row.try_get("project").map_err(store_err)?,
+            // The row does not keep it: only a token names it.
+            repository_id: None,
             environment,
             run_id: row.try_get("run_id").map_err(store_err)?,
             attempt: row.try_get("attempt_id").map_err(store_err)?,

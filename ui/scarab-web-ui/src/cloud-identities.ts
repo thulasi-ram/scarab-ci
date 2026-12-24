@@ -9,9 +9,7 @@ import type {
   LibraryInstallation,
   LibraryLimit,
 } from "./api/client";
-import { REPO_DEFAULT_COLUMN } from "./api/client";
 import { trustCovers, trustKey, trustMatchKey } from "./libraries";
-import { scopeLabel } from "./secret-keys";
 
 export const CLOUD_IDENTITIES_DOCS = "https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/";
 
@@ -39,17 +37,45 @@ export function notUsedReason(identity: CloudIdentity): string | null {
   return `Not used: ${identity.project} may not deploy into ${identity.environment}, so no Step gets it. It is used again once ${identity.project} is eligible.`;
 }
 
-/** The page's scope column of `identity`: `""` for the Org or Project itself,
- *  else its Environment, as the secret list names its columns. */
-export const identityColumn = (identity: CloudIdentity) => identity.environment ?? REPO_DEFAULT_COLUMN;
+/** The Environment of an identity that names none: Runs in any Environment
+ *  can use it, and so can those with none. */
+export const ANY_ENVIRONMENT = "Any, or none";
 
-/** The scope as a row names it: "Org default", "Repository default", or the
- *  Environment's name. The Org page (`orgPage`) also names the Project of
- *  a Project's identity. */
-export const identityScopeLabel = (identity: CloudIdentity, orgPage = false) =>
-  orgPage && identity.project
-    ? `${identity.project} in ${identity.environment ?? "every Environment"}`
-    : scopeLabel(identityColumn(identity), !identity.project);
+/** The Environment as a row and the forms show it. */
+export const identityEnvironment = (identity: Pick<CloudIdentity, "environment">) =>
+  identity.environment ?? ANY_ENVIRONMENT;
+
+/** `only acme/web` for a Project's identity, which no other Project can use;
+ *  `null` for the Org's. A repository's own page need not say it. */
+export const onlyProject = (identity: Pick<CloudIdentity, "org" | "project">): string | null =>
+  identity.project ? `only ${identity.org}/${identity.project}` : null;
+
+/** The Environment choice of a new identity: what the form can offer. */
+export type EnvironmentChoice =
+  /** The page's own Environment. */
+  | { state: "fixed"; name: string }
+  /** Only an org admin defines an identity in an Environment. */
+  | { state: "org-admin" }
+  | { state: "loading" }
+  /** The read failed: nothing can be created until it answers, because an
+   *  empty list would look like an org with no Environments. */
+  | { state: "failed"; why: string; retrying: boolean; retry: () => void }
+  | { state: "ready"; names: readonly string[] };
+
+/** The Environment `choice` creates in, with `picked` from its list (`""` is
+ *  any, or none); `null` while that is not known. */
+export function chosenEnvironment(choice: EnvironmentChoice, picked: string): string | null {
+  switch (choice.state) {
+    case "fixed":
+      return choice.name;
+    case "org-admin":
+      return "";
+    case "ready":
+      return picked;
+    default:
+      return null;
+  }
+}
 
 /** May a caller change or delete `identity`: one that names an Environment
  *  needs an org admin (`orgAdmin`), because an Environment+Project identity
@@ -67,12 +93,15 @@ export function createScope(project: string | undefined, environment: string): C
   };
 }
 
-/** Rows in the order the page lists them: the default scope first, then
- *  each Environment by name, each by identity name. */
+/** Rows in the order a page lists them: those of any Environment first, then
+ *  each Environment by name, each by identity name, the Org's before a
+ *  Project's. */
 export function sortIdentities(list: readonly CloudIdentity[]): CloudIdentity[] {
   return [...list].sort(
     (a, b) =>
-      identityColumn(a).localeCompare(identityColumn(b)) || a.name.localeCompare(b.name),
+      (a.environment ?? "").localeCompare(b.environment ?? "") ||
+      a.name.localeCompare(b.name) ||
+      (a.project ?? "").localeCompare(b.project ?? ""),
   );
 }
 

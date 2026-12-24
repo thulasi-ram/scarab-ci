@@ -66,7 +66,7 @@ and `apply` refuses unless you pass `--owner-unchecked`. The new id then never c
 the connection's account. It records the host, the OS user, the reason and whether the owner was
 unchecked. It registers no webhook: a connection declared in
 configuration gets one at the server's next start, another one through **Register webhook** on
-the repository's Settings tab. `apply` exits 0 when it applied the Repair, 3 when it was refused
+the repository's Settings › General page. `apply` exits 0 when it applied the Repair, 3 when it was refused
 and nothing changed, and 1 on an error.
 
 ## Moving a Project to another connection
@@ -76,7 +76,7 @@ example from the server's GitHub App to a GitHub App your org registered, or bet
 connections to one host. Its secrets, Environment overlays, privilege grants, role bindings and
 Run history stay with it.
 
-On the repository's **Settings** tab, an org admin presses **Move to another connection** and
+On the repository's **Settings › General** page, an org admin presses **Move to another connection** and
 picks one. Scarab reads the repository through that connection, and refuses the move, recording
 nothing, unless:
 
@@ -127,7 +127,7 @@ the webhook could not be put, or a Diagnosis of the repository created again is 
 Project or the connections changed since the check, the move is closed too.
 
 `--forge-unchecked` applies the move without reading the forge. The Project is then marked: its
-repository's Settings tab says that nobody has checked that the new connection reaches it, and
+repository's Settings › General page says that nobody has checked that the new connection reaches it, and
 the record says `forge_unchecked`. The hourly repository check proves it and clears the mark:
 GitHub gives the installation a token for the repository's id; or through the new Forgejo
 connection the forge answers the repository id the Project records, and the connection's webhook

@@ -1143,6 +1143,68 @@ contract_test!(
     refused_runs_list_per_project_newest_first
 );
 
+/// A Run keeps the forge's id of the repository it was created from, as the
+/// binding recorded it then.
+///
+/// Kills: a Run that follows its binding to the repository created again under
+/// the name; an id taken from another repository's binding.
+async fn a_run_keeps_the_repository_id_it_was_created_with(
+    db: &(impl Db + scarab_forge::ForgeConnectionStore),
+) {
+    use scarab_forge::{ForgeConnection, ForgeIdRead, ForgeKind, RepoRef};
+    db.put_connection(&ForgeConnection {
+        id: "gh".into(),
+        kind: ForgeKind::GitHub,
+        base_url: "https://api.github.com".into(),
+        credential_ref: "gh-token".into(),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    for (n, web, api) in [
+        (1, None, Some(9)),
+        (2, Some(9_007_199_254_740_993), Some(9)),
+        (3, Some(8), None),
+    ] {
+        for (name, id) in [("web", web), ("api", api)] {
+            let repo = RepoRef {
+                owner: "acme".into(),
+                name: name.into(),
+            };
+            db.unbind_repo("gh", &repo).await.unwrap();
+            db.bind_repo("gh", &repo, "acme", name).await.unwrap();
+            if let Some(id) = id {
+                db.record_repo_forge_id("gh", &repo, id, ForgeIdRead::ByAdmin)
+                    .await
+                    .unwrap();
+            }
+        }
+        let run = RunId(format!("r{n}"));
+        db.create_run(&run, 1, 1, Timestamp(n)).await.unwrap();
+        db.set_run_tenant(&run, "acme", "web").await.unwrap();
+    }
+    let inline = RunId("inline".into());
+    db.create_run(&inline, 1, 1, Timestamp(4)).await.unwrap();
+    for (run, id) in [
+        ("r1", None),
+        ("r2", Some(9_007_199_254_740_993)),
+        ("r3", Some(8)),
+        ("inline", None),
+        ("unknown", None),
+    ] {
+        let kept = db.run_repository_id(&RunId(run.into())).await.unwrap();
+        assert_eq!(kept, id, "{run}");
+    }
+}
+
+contract_test!(
+    run_repository_id_contract,
+    a_run_keeps_the_repository_id_it_was_created_with
+);
+
 /// A repository's Runs and refused triggers are listed under any spelling
 /// of its name, as a role on the Project covers every spelling
 /// (pre-release review 0.14.0 A2, owner decision: Project names compare
