@@ -723,7 +723,7 @@ If the last command says that the container is waiting to start, or finds no Pod
 
 ```
 The Depot has 3000 records and 6000 packs with 9.0 GB.
-Without --limit this check looks at 3000 records and reads about 9.0 GB: 3 min at 50 MB/s.
+Without --limit this check looks at 3000 records and reads about 9.0 GB, which takes at least 3 min at 50 MB/s. Looking up where their files are comes on top: once it runs, it says how long the rest takes.
 ```
 
 Then run all of it with `--set depotVerify.limit=""`. The servers do not restart for it, and an upgrade
@@ -749,8 +749,9 @@ runs, and as degraded when the check ends with 1, 2 or 3. `limit: 0` ends with 3
 of its own: when it runs out of memory, no server is killed. It is not retried. It has the label
 `app.kubernetes.io/name: scarab-depot-verify`, which a NetworkPolicy in front of the database must admit.
 
-**Its memory.** Files are read in pieces of 4 MB, two packs at a time. What grows is about 200 bytes for
-each pack it has read and 70 bytes for each directory of the output in hand. A directory's own list is held
+**Its memory.** Files are read in pieces of 4 MB, two packs at a time. It keeps what it read of directories and
+of where files are, up to about 320 MB; what does not fit is read again. What grows beyond that is about 500 bytes
+for each pack it has read and 70 bytes for each directory of the output in hand. A directory's own list is held
 whole; one with 100,000 files takes some tens of MB. If the Pod was `OOMKilled`, raise the limit and go on
 with the last `--after` key in its log.
 

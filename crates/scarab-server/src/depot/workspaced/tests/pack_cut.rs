@@ -44,6 +44,8 @@ pub(super) struct StallingStore {
     pub(super) before_commit: Arc<OnceBefore>,
     pub(super) before_read: Arc<OnceBefore>,
     pub(super) largest_read: Arc<AtomicU64>,
+    /// How often it was asked for the size of an object.
+    pub(super) heads: Arc<AtomicU64>,
     pub(super) down_for: Arc<Mutex<Option<String>>>,
 }
 
@@ -58,6 +60,7 @@ impl StallingStore {
             before_commit: Arc::default(),
             before_read: Arc::default(),
             largest_read: Arc::default(),
+            heads: Arc::default(),
             down_for: Arc::default(),
         }
     }
@@ -126,6 +129,8 @@ impl OsObjectStore for StallingStore {
         if let Some(work) = self.before_read.take() {
             work.await;
         }
+        self.heads
+            .fetch_add(u64::from(options.head), Ordering::SeqCst);
         if let Some(GetRange::Bounded(range)) = &options.range {
             let len = range.end - range.start;
             self.largest_read.fetch_max(len, Ordering::SeqCst);

@@ -25,8 +25,8 @@
 #   - writes the Kubernetes version and the date to recorded_from.json;
 #   - deletes the namespace, the policy and its binding.
 #
-# Kyverno and Gatekeeper are not recorded: each needs its controller's images
-# pulled and installed into the cluster. Review the diff before committing it.
+# record-webhook-denials.sh records Kyverno, Gatekeeper and a ResourceQuota with
+# a scope, in a cluster of its own. Review the diff before committing it.
 # No Scarab server is involved and nothing else in the cluster is changed.
 set -euo pipefail
 

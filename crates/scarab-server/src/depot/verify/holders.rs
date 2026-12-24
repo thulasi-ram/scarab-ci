@@ -9,15 +9,19 @@ use std::collections::HashMap;
 
 use sqlx::PgPool;
 
+use super::recent::Recent;
 use super::{Member, Stored};
 
 /// Holders kept of one member, the newest. A member can be in thousands of
 /// packs: every drain stores its directories, so the empty one is in most.
 const HOLDERS_EACH: i64 = 64;
 
-/// Holders kept in all, about 50 bytes each with their member. When there are
-/// more, it starts again empty.
-const HOLDERS_KEPT: usize = 1_000_000;
+/// Memory for the answers: 850,000 members that are in one pack each.
+const BYTES_KEPT: usize = 128 * 1024 * 1024;
+
+/// What an answer takes beside the numbers of its packs: its place in a map that
+/// is up to half empty, and its allocation.
+const BYTES_EACH: usize = 150;
 
 /// Members that one statement asks for.
 const ASKED_AT_ONCE: usize = 500;
@@ -28,23 +32,31 @@ pub(super) struct Holder {
     pub created_at: i64,
 }
 
-#[derive(Default)]
 pub(super) struct Holders {
     packs: Vec<Holder>,
     number: HashMap<String, u32>,
     /// Per member its packs, the newest first.
-    of: HashMap<Member, Box<[u32]>>,
-    kept: usize,
+    of: Recent<Member, Box<[u32]>>,
+}
+
+impl Default for Holders {
+    fn default() -> Self {
+        Self {
+            packs: Vec::new(),
+            number: HashMap::new(),
+            of: Recent::within(BYTES_KEPT),
+        }
+    }
 }
 
 impl Holders {
-    /// Ask for those of `members` that were not asked for before.
+    /// Ask for those of `members`, a page of them, that are not kept.
     pub async fn ask<'a>(
         &mut self,
         db: &PgPool,
         members: impl Iterator<Item = &'a Member>,
     ) -> Result<(), sqlx::Error> {
-        let unknown: Vec<&Member> = members.filter(|m| !self.of.contains_key(m)).collect();
+        let unknown: Vec<&Member> = members.filter(|m| self.of.get(m).is_none()).collect();
         for some in unknown.chunks(ASKED_AT_ONCE) {
             let at: Vec<i64> = (0..some.len() as i64).collect();
             let addresses: Vec<String> = some.iter().map(|member| member.address()).collect();
@@ -88,20 +100,13 @@ impl Holders {
     }
 
     fn keep(&mut self, member: Member, packs: Vec<u32>) {
-        // One for the member itself.
-        let size = packs.len() + 1;
-        if self.kept + size > HOLDERS_KEPT {
-            self.of.clear();
-            self.kept = 0;
-        }
-        if self.of.insert(member, packs.into()).is_none() {
-            self.kept += size;
-        }
+        let bytes = std::mem::size_of_val(packs.as_slice()) + BYTES_EACH;
+        self.of.put(member, packs.into(), bytes);
     }
 
     /// The packs known to hold `member`, the newest first.
     pub fn of(&self, member: &Member) -> impl Iterator<Item = &Holder> {
-        let packs = self.of.get(member).into_iter().flatten();
+        let packs = self.of.peek(member).into_iter().flatten();
         packs.map(|&number| &self.packs[number as usize])
     }
 }

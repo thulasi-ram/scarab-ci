@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use scarab_storage::{TreeEntry, TreeHash, TreeTarget};
 use scarab_storage_s3::S3Storage;
 
 use crate::depot::edges::MigrationWait;
@@ -358,6 +359,62 @@ async fn a_check_of_a_part_does_not_end_with_0() {
     let (all, text) = check(&h, &h.cold, part(None, Some(3))).await;
     assert_eq!((all.exit_code(), all.totals.checked), (0, 3), "{text}");
     assert!(text.contains("Set `on` now"), "{text}");
+}
+
+/// Without room for what the directories name, each is read again. That takes no
+/// search for its copies, which asks for the size of the pack each time, and what
+/// the check finds is the same, damage too.
+///
+/// Mutations killed: a dropped directory is searched for (as before 0.29.1); one
+/// that cannot be read again is left out with all below it; the reads stop after
+/// the first part of a page.
+#[tokio::test]
+async fn directories_that_were_dropped_are_read_again_without_a_search() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    h.runs_of_one_org(&["wide"]).await;
+    let drain = Drain::of(&h, "wide", "build");
+    let mut dirs = Vec::new();
+    for n in 0..40 {
+        let file = format!("file {n}");
+        drain.blob(file.as_bytes(), None).await;
+        let dir = Tree::of_blobs(&[hash_hex(file.as_bytes())]);
+        drain.tree(&dir, None).await;
+        let entry = TreeEntry::new(format!("d{n:02}"), TreeTarget::Tree(TreeHash(dir.hash)));
+        dirs.push(entry);
+    }
+    let root = Tree::of(dirs);
+    drain.tree(&root, None).await;
+    drain.publish(&root).await;
+    let no_room = || Options {
+        tree_bytes: Some(0),
+        ..Options::default()
+    };
+
+    let store = StallingStore::over(&h.tmp.path().join("cold"));
+    let heads = store.heads.clone();
+    let bucket = S3Storage::with_backend("cold", Arc::new(store));
+    let (verified, text) = check(&h, &bucket, no_room()).await;
+    assert_eq!(
+        (verified.exit_code(), verified.totals.checked),
+        (0, 1),
+        "{text}"
+    );
+    let bodies = "SELECT count(*) FROM depot_packs WHERE kind = 'body'";
+    let packs: i64 = sqlx::query_scalar(bodies)
+        .fetch_one(&h.state.db)
+        .await
+        .expect("count the packs");
+    assert_eq!(heads.load(Ordering::SeqCst), packs as u64, "{text}");
+
+    let (blob, fence) = (hash_hex(b"file 39"), fence_key(&drain.fence));
+    let pack = pack_of(&h, &fence, &blob).await;
+    corrupt(&h, &pack, &blob, 0).await;
+    let (with_room, want) = check_all(&h).await;
+    assert_eq!(with_room.totals.lost, 1, "{want}");
+    let (without, text) = check(&h, &bucket, no_room()).await;
+    assert_eq!((without.totals, text), (with_room.totals, want));
 }
 
 /// The bucket does not answer for one record's pack. The record is named, the

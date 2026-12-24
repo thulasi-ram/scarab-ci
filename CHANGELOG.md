@@ -18,6 +18,21 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-24
+
+### Enhancement
+
+- **`depot verify` says how long the rest takes.** Its progress lines give the records a minute and the time left at
+  that speed, and so do those of `depot repair-records --mode exact`. The first line counted only the bytes to read,
+  and now calls that time a minimum.
+
+### Bug Fixes
+
+- **`depot verify` and `depot repair-records --mode exact` took hours on an install whose outputs name many
+  files.** With more than 200,000 of them the check forgot what it had read of directories, and looked up every stored
+  copy of each one again, for every output. It now keeps 192 MB of that, drops the part it did not use lately, and
+  reads a directory again from the pack it already found good. What it finds is the same.
+
 ## [0.29.0] - 2026-12-24
 
 ### Breaking changes
@@ -5951,7 +5966,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.27.0...v0.28.0

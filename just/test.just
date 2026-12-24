@@ -58,8 +58,11 @@ ui: _vitest
 # Passes: the scarab-e2e crate, the Forgejo adapter against the real Forgejo,
 # Forgejo onboarding, the forge_token cases over https, the executor's
 # and the plugin runtime's live cluster suites, the Argo CD plugin against a
-# fake Argo CD (deploy/kind/plugin-verify.sh), and crash_resume last (it
-# SIGKILLs the server from the kind node). See deploy/kind/e2e.sh.
+# fake Argo CD (deploy/kind/plugin-verify.sh), the browser cases against the
+# web UI the release serves (ui/scarab-web-ui/e2e-live), crash_resume (it
+# SIGKILLs the server from the kind node), and last the cases that need a person,
+# with login turned on for the release (deploy/kind/signed-in.sh). See
+# deploy/kind/e2e.sh.
 # CI runs this recipe (.github/workflows/e2e.yml). Zero auto-retries: a red run
 # is a real bug, not flake to mask. Every pass runs; the exit code is non-zero
 # when any failed. The release stays in e2e mode afterwards; `just stack up`
@@ -68,8 +71,9 @@ ui: _vitest
 # workspace token does not cover (`workspace.blobAuthz`), and one read made on
 # purpose must be counted. `just test e2e depot-authz` runs it alone.
 # Usage: `just test e2e` | `just test e2e crash_resume` (a nextest filter,
-# applied to every nextest pass; the Argo CD pass runs only when the filter is
-# part of its name, `plugin-argocd`).
+# applied to every nextest pass; the Argo CD, browser and signed-in passes run only
+# when the filter is part of their name, `plugin-argocd`, `web-ui` and
+# `signed-in`).
 [doc('Every live suite against the kind release in e2e mode (CI runs this too)')]
 e2e filter="":
     bash deploy/kind/e2e.sh "{{filter}}"
@@ -139,6 +143,18 @@ record-agit:
 [doc('Record the built-in admission denial fixtures from the kind cluster')]
 record-denials:
     bash deploy/kind/record-denials.sh
+
+# Record the denials of admission policies that are not part of Kubernetes, for
+# the same tests (git-bug 1d983fd): Kyverno, Gatekeeper, and a ResourceQuota
+# with a scope. Kyverno and Gatekeeper install cluster-wide CRDs, roles and
+# webhooks, so this runs in a kind cluster of its own, `scarab-denials`, and
+# does not touch the kind stack. Pulls the two charts (pinned by sha256) and
+# their images. Deletes nothing: the cluster stays, and the last lines printed
+# are the command that deletes it. Review the diff and commit it. See
+# deploy/kind/record-webhook-denials.sh.
+[doc('Record the Kyverno, Gatekeeper and scoped quota denial fixtures from a kind cluster of their own')]
+record-webhook-denials:
+    bash deploy/kind/record-webhook-denials.sh
 
 # Probe whether rootless BuildKit runs with its process sandbox on the kind
 # node (git-bug dfa1b5f): the build library's BuildKit image, run the way the

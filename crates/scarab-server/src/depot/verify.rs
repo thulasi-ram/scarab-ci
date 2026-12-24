@@ -16,18 +16,23 @@
 //! once, and is damage only for a record that needs it.
 //!
 //! **Cost.** A pack is read whole, once, the first time it is wanted. So the
-//! check reads no more than all packs together, and the copies it looks at one
-//! by one after a bad one.
+//! check reads no more than all packs together, the copies it looks at one by
+//! one after a bad one, and directories whose entries were dropped from memory.
+//! Those it reads again from the pack that was found good, many with one
+//! statement: a directory can have thousands of copies, and only without a good
+//! one are all of them looked up.
 //!
 //! **Memory.** Nothing is held whole but a directory's own listing. At most
 //! [`PACKS_AT_ONCE`] packs are read at a time, each with one piece of
 //! [`PIECE_BYTES`], about 60 bytes for each of its members, and one listing of
 //! up to [`MAX_TREE_BYTES`] with its parsed form. Then there are
-//! [`TREE_ENTRIES_KEPT`] directory entries and [`BLOBS_SEEN`] blobs of about 35
-//! to 70 bytes, some 50 MB of answers to where members are ([`holders`]), about
-//! 70 bytes for each directory of the one record in hand and 100 for each member
-//! it stored itself, and about 500 bytes for each pack seen so far. The last
-//! three are the only ones that grow with the Depot: a gigabyte takes millions.
+//! 192 MB of what directories name ([`trees`]), 128 MB of answers to where
+//! members are ([`holders`]), 40 MB of [`BLOBS_SEEN`], and about 40 MB while
+//! directories are read again. With [`TREE_ENTRIES_A_PACK`] for each pack that is
+//! read these come to less than 500 MB; the Job's limit is 1 GiB, and `depot
+//! repair-records --mode exact` has up to 240 MB of rows beside them. What grows
+//! with the Depot is about 70 bytes for each directory of the one record in hand,
+//! 100 for each member it stored itself, and 500 for each pack seen so far.
 //!
 //! **Read-only.** The session refuses writes ([`read_only_pool`]), every
 //! statement is a transaction of its own, so none holds back vacuum, and the
@@ -41,11 +46,13 @@
 //! The order is that of the fence keys, so one key is all it takes to go on.
 
 mod holders;
+mod recent;
+mod trees;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -66,6 +73,7 @@ use crate::depot::edges::{
 };
 use crate::depot::workspaced::MAX_TREE_BYTES;
 use holders::{Holder, Holders};
+use trees::{places, read_again, Entries, Trees};
 
 /// Records read from Postgres at once.
 const RECORDS_PAGE: i64 = 100;
@@ -82,9 +90,9 @@ const COPIES_PAGE: i64 = 16;
 const PACKS_AT_ONCE: usize = 2;
 pub(crate) const PIECE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Directory entries kept from trees already read. A tree that was dropped is
-/// read again.
-const TREE_ENTRIES_KEPT: usize = 200_000;
+/// Directory entries kept while one pack is read, 33 bytes each. The trees after
+/// that many are read again when they are wanted.
+const TREE_ENTRIES_A_PACK: usize = 1_000_000;
 
 /// Blobs of one record that are known to be looked at. When there are more, it
 /// starts again empty, and a blob that comes up again is looked up again.
@@ -115,6 +123,8 @@ pub(crate) struct Options {
     /// Megabytes a second from the bucket.
     pub max_mbps: u32,
     pub migration: MigrationWait,
+    /// Memory for what directories name, when it is not that of [`trees`].
+    pub tree_bytes: Option<usize>,
 }
 
 /// What a check saw.
@@ -262,7 +272,7 @@ pub async fn run(cli: &Cli, after: Option<String>, limit: Option<u64>, max_mbps:
         after,
         limit,
         max_mbps,
-        migration: MigrationWait::default(),
+        ..Options::default()
     };
     let stores = match Stores::open(cli).await {
         Ok(stores) => stores,
@@ -367,7 +377,9 @@ async fn check_records(
         out(line);
     }
 
-    let mut check = Check::of(db, bucket, epoch, options.max_mbps);
+    let trees = Trees::within(options.tree_bytes);
+    let mut check = Check::of(db, bucket, epoch, options.max_mbps, trees);
+    let began = Instant::now();
     let mut left = options.limit.unwrap_or(u64::MAX);
     let mut seen = 0u64;
     let mut unchecked_in_a_row = 0u64;
@@ -424,13 +436,32 @@ async fn check_records(
                     Some(key) => format!("to go on from here: --after {key}"),
                     None => "a record before could not be checked".to_string(),
                 };
+                let wanted = size.wanted(options);
                 out(format!(
-                    "{seen} of {} records, {} read; {go_on}",
-                    size.wanted(options),
+                    "{seen} of {wanted} records, {} read, {}; {go_on}",
                     bytes_text(check.pace.read.load(Ordering::Relaxed)),
+                    time_left(seen, wanted, began.elapsed()),
                 ));
             }
         }
+    }
+}
+
+/// The dropped trees of a page that were read again.
+#[derive(Default)]
+struct Again {
+    trees: HashMap<Sha, Entries>,
+    /// Up to there the page was read again.
+    upto: usize,
+    /// Not read again, because they were still in memory. What was read can push
+    /// them out before their turn.
+    there: HashSet<Sha>,
+}
+
+impl Again {
+    /// Whether to read again the `n`th tree of the page, which was dropped.
+    fn is_due(&self, n: usize, tree: &Sha) -> bool {
+        !self.trees.contains_key(tree) && (n >= self.upto || self.there.contains(tree))
     }
 }
 
@@ -478,7 +509,7 @@ pub(crate) enum Walked {
 
 impl<'a> Walk<'a> {
     pub fn new(db: &'a PgPool, bucket: &'a S3Storage, epoch: i64, max_mbps: u32) -> Self {
-        Self(Check::of(db, bucket, epoch, max_mbps))
+        Self(Check::of(db, bucket, epoch, max_mbps, Trees::within(None)))
     }
 
     /// Every success record from after borrow tracking began, in the order of
@@ -597,7 +628,9 @@ impl Size {
             _ => "This check",
         };
         lines.push(format!(
-            "{what} looks at {wanted} records and reads about {}: {:.0} min at {} MB/s.",
+            "{what} looks at {wanted} records and reads about {}, which takes at least {:.0} min \
+             at {} MB/s. Looking up where their files are comes on top: once it runs, it says how \
+             long the rest takes.",
             bytes_text(bytes),
             minutes.ceil(),
             options.max_mbps
@@ -619,6 +652,18 @@ fn bytes_text(bytes: u64) -> String {
     } else {
         format!("{:.1} GB", bytes / 1e9)
     }
+}
+
+/// The speed so far, and how long the rest takes at that. The first records are
+/// often the slow ones: they read the packs that later ones share.
+pub(crate) fn time_left(done: u64, of: u64, took: Duration) -> String {
+    let a_minute = done as f64 * 60.0 / took.as_secs_f64().max(0.001);
+    let minutes = (of.saturating_sub(done) as f64 / a_minute.max(0.001)).ceil() as u64;
+    let left = match minutes {
+        0..120 => format!("{minutes} min"),
+        _ => format!("{} h", minutes.div_ceil(60)),
+    };
+    format!("{a_minute:.1} records a minute, at that speed {left} left")
 }
 
 /// A success record.
@@ -749,7 +794,16 @@ struct Search {
     bad: u64,
     own_bad: u64,
     /// The entries of a tree whose good copy was found.
-    entries: Option<Vec<Member>>,
+    entries: Option<Entries>,
+}
+
+/// What a look at a page of members said.
+#[derive(Default)]
+struct Looked {
+    /// Those with no good copy.
+    lost: HashSet<Sha>,
+    /// For each tree a pack that has a good copy, unless some copy is bad.
+    good: HashMap<Sha, String>,
 }
 
 struct Finding {
@@ -891,7 +945,7 @@ struct Check<'a> {
 }
 
 impl<'a> Check<'a> {
-    fn of(db: &'a PgPool, bucket: &'a S3Storage, epoch: i64, max_mbps: u32) -> Self {
+    fn of(db: &'a PgPool, bucket: &'a S3Storage, epoch: i64, max_mbps: u32, trees: Trees) -> Self {
         Self {
             db,
             bucket,
@@ -904,7 +958,7 @@ impl<'a> Check<'a> {
             asked: Duration::ZERO,
             packs: HashMap::new(),
             bad_members: 0,
-            trees: Trees::default(),
+            trees,
         }
     }
 
@@ -956,26 +1010,36 @@ impl<'a> Check<'a> {
         while !trees.is_empty() {
             // From the end, so that few wait.
             let page = trees.split_off(trees.len().saturating_sub(MEMBERS_PAGE));
-            let Some(lost) = self.members(record, &page, findings).await? else {
+            let Some(looked) = self.members(record, &page, findings).await? else {
                 return Ok(None);
             };
-            for tree in page {
+            let mut again = Again::default();
+            for (n, &tree) in page.iter().enumerate() {
                 if findings.enough() {
                     return Ok(Some(std::mem::take(&mut self.noted)));
                 }
                 // A tree that is lost has no entries to go on with.
-                if lost.contains(&tree.sha) {
+                if looked.lost.contains(&tree.sha) {
                     continue;
                 }
-                let entries = match self.trees.get(&tree.sha) {
+                // Dropped to save memory: read it again, and those after it.
+                let mut kept = self.trees.get(&tree.sha);
+                if kept.is_none() && again.is_due(n, &tree.sha) {
+                    self.trees_again(&page, n, &looked.good, &mut again).await?;
+                }
+                kept = kept.or_else(|| again.trees.remove(&tree.sha));
+                let entries = match kept {
                     Some(entries) => entries,
-                    // Dropped to save memory: read it again.
+                    // Not good any more, or not found by its pack.
                     None => match self.search(record, &tree).await? {
                         None => return Ok(None),
                         Some(Search {
                             entries: Some(entries),
                             ..
-                        }) => Arc::new(entries),
+                        }) => {
+                            self.trees.keep(tree.sha, entries.clone());
+                            entries
+                        }
                         Some(search) => {
                             findings.add(tree, search);
                             continue;
@@ -1038,25 +1102,64 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// Read the dropped trees of `page` again, `from` there on and as many as fit in
+    /// one go, from the packs where they are `good`. What it could read goes into
+    /// `again`.
+    async fn trees_again(
+        &mut self,
+        page: &[Member],
+        from: usize,
+        good: &HashMap<Sha, String>,
+        again: &mut Again,
+    ) -> Result<(), Halt> {
+        let mut at = Vec::new();
+        let mut wanted = Vec::new();
+        for (n, tree) in page.iter().enumerate().skip(from) {
+            if again.trees.contains_key(&tree.sha) {
+                continue;
+            }
+            if self.trees.get(&tree.sha).is_some() {
+                again.there.insert(tree.sha);
+            } else if let Some(pack) = good.get(&tree.sha) {
+                at.push(n);
+                wanted.push((*tree, pack.clone()));
+            }
+        }
+        // Asked for once: when it is not found so, `search` looks for it.
+        again.there.remove(&page[from].sha);
+        let began = Instant::now();
+        let (read, spans) = places(self.db, &wanted).await?;
+        self.asked += began.elapsed();
+        for (sha, entries) in read_again(self.bucket, &self.pace, spans).await {
+            self.trees.keep(sha, entries.clone());
+            again.trees.insert(sha, entries);
+        }
+        again.upto = again.upto.max(at.get(read).copied().unwrap_or(page.len()));
+        Ok(())
+    }
+
     /// Look for a good copy that stays of each of `members`, a page of them.
-    /// Answers which of them are lost; `None` when the record expired meanwhile.
+    /// `None` when the record expired meanwhile.
     async fn members(
         &mut self,
         record: &Record,
         members: &[Member],
         findings: &mut Findings,
-    ) -> Result<Option<HashSet<Sha>>, Halt> {
+    ) -> Result<Option<Looked>, Halt> {
         let packs_of = self.kept_packs(record, members).await?;
         let packs = packs_of.iter().flatten().map(|stored| stored.pack.clone());
         self.read_packs(packs, findings).await?;
 
-        let mut lost = HashSet::new();
+        let mut looked = Looked::default();
         for (member, packs) in members.iter().zip(packs_of) {
             let good = |stored: &Stored| {
                 matches!(self.packs.get(&stored.pack),
                          Some(PackState::Read { bad }) if !bad.contains(&member.sha))
             };
             if !packs.is_empty() && packs.iter().all(good) {
+                if member.tree {
+                    looked.good.insert(member.sha, packs[0].pack.clone());
+                }
                 let others = packs.into_iter().filter(|s| s.fence != record.fence_key);
                 self.noted.extend(others);
                 continue;
@@ -1075,13 +1178,13 @@ impl<'a> Check<'a> {
                     self.noted.insert(stored.clone());
                 }
                 Place::Nowhere => {
-                    lost.insert(member.sha);
+                    looked.lost.insert(member.sha);
                 }
                 Place::Own | Place::Elsewhere(_) => {}
             }
             findings.add(*member, search);
         }
-        Ok(Some(lost))
+        Ok(Some(looked))
     }
 
     /// Read those of `packs` that were not read before.
@@ -1357,10 +1460,15 @@ impl<'a> Check<'a> {
         held: Held,
         after: &str,
     ) -> Result<Vec<(String, String, i64, i64)>, sqlx::Error> {
+        // So that Postgres starts from the few packs of the record.
+        let own = match held {
+            Held::Own => "AND p.fence_key = $1",
+            Held::Borrowed | Held::Not => "",
+        };
         sqlx::query_as(&format!(
             "SELECT m.pack_key, p.fence_key, m.byte_offset, m.byte_len FROM depot_pack_members m \
              JOIN depot_packs p ON p.pack_key = m.pack_key \
-             WHERE m.address = $4 AND p.committed AND m.pack_key > $7 \
+             WHERE m.address = $4 AND p.committed AND m.pack_key > $7 {own} \
                AND CASE WHEN p.fence_key = $1 THEN 0 WHEN {} THEN 1 ELSE 2 END = $6 \
              ORDER BY m.pack_key LIMIT $8",
             kept_sql("$5::text", 9)
@@ -1410,7 +1518,7 @@ const CORRUPT: &str = "corrupt";
 /// What hashing one copy said.
 enum CopyRead {
     /// With the entries of a tree.
-    Good(Option<Vec<Member>>),
+    Good(Option<Entries>),
     Bad(&'static str),
 }
 
@@ -1482,7 +1590,7 @@ impl<'a> Pieces<'a> {
 struct PackRead {
     state: PackState,
     /// The entries of its good trees, so the walk does not read them again.
-    trees: Vec<(Sha, Vec<Member>)>,
+    trees: Vec<(Sha, Entries)>,
     /// What is wrong with it.
     bad: Option<String>,
 }
@@ -1550,7 +1658,7 @@ async fn read_pack(
     let mut trees = Vec::new();
     let mut entries_kept = 0;
     for (member, start, end) in spans {
-        let keep = member.tree && entries_kept < TREE_ENTRIES_KEPT;
+        let keep = member.tree && entries_kept < TREE_ENTRIES_A_PACK;
         let Some((sha, bytes)) = pieces.hash(start, end, keep).await? else {
             return pack_is_gone(db, pack).await;
         };
@@ -1582,7 +1690,7 @@ async fn pack_is_gone(db: &PgPool, pack: &str) -> Result<PackRead, Halt> {
 }
 
 /// What a tree names; `None` when these bytes are no tree.
-fn entries_of(tree: &[u8]) -> Option<Vec<Member>> {
+fn entries_of(tree: &[u8]) -> Option<Entries> {
     let entries: Vec<TreeEntry> = serde_json::from_slice(tree).ok()?;
     entries
         .into_iter()
@@ -1595,32 +1703,6 @@ fn entries_of(tree: &[u8]) -> Option<Vec<Member>> {
             sha_of(hex).map(|sha| Member { tree, sha })
         })
         .collect()
-}
-
-/// The entries of trees already read, up to [`TREE_ENTRIES_KEPT`]; then it
-/// starts again empty.
-#[derive(Default)]
-struct Trees {
-    entries_of: HashMap<Sha, Arc<Vec<Member>>>,
-    entries: usize,
-}
-
-impl Trees {
-    fn get(&self, tree: &Sha) -> Option<Arc<Vec<Member>>> {
-        self.entries_of.get(tree).cloned()
-    }
-
-    fn keep(&mut self, tree: Sha, entries: Vec<Member>) {
-        // One for the tree itself: an empty one takes memory too.
-        let size = entries.len() + 1;
-        if self.entries + size > TREE_ENTRIES_KEPT {
-            self.entries_of.clear();
-            self.entries = 0;
-        }
-        if self.entries_of.insert(tree, Arc::new(entries)).is_none() {
-            self.entries += size;
-        }
-    }
 }
 
 /// Keeps the reads below a rate, and counts them.
