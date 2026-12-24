@@ -272,7 +272,7 @@ async fn a_drain_stands_on_packs_of_its_own_org_only() {
             "SELECT DISTINCT dedup_scope FROM depot_packs WHERE fence_key = $1 AND committed",
         )
         .bind(&key)
-        .fetch_all(&h.state.db)
+        .fetch_all(&h.pg.pool)
         .await
         .expect("read the stored scopes");
         assert_eq!(scopes, [Some(scope.to_string())], "{case}: stored scope");
@@ -294,7 +294,7 @@ async fn a_drain_stands_on_packs_of_its_own_org_only() {
         };
         sqlx::query(sql)
             .bind(of)
-            .execute(&h.state.db)
+            .execute(&h.pg.pool)
             .await
             .expect("arrange the row");
 
@@ -489,7 +489,7 @@ async fn have_puts_back_the_mark_of_a_blob_its_org_has_in_a_pack() {
     assert_eq!(marks_on(&path).len(), 1, "the Org's own question");
 
     sqlx::raw_sql("DELETE FROM depot_pack_members; DELETE FROM depot_packs")
-        .execute(&h.state.db)
+        .execute(&h.pg.pool)
         .await
         .expect("empty the pack index");
     let token = restore_token(&h, "acme-2", "a1", &cache);

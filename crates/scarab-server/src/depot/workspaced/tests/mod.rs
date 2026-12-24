@@ -40,8 +40,14 @@ use scarab_storage::Snapshot;
 /// Migrated through `PostgresDb::migrate` — the control plane's own path;
 /// the test IS the control plane here, the Depot code under test never
 /// migrates.
+///
+/// `pool` is the control plane's login. `depot` is a login of the Depot's own
+/// with the rights the server gives it (git-bug 39b9c85), and it is the one
+/// the Depot under test uses: a query of the Depot that needs another right
+/// fails here. A test seeds and reads rows through `pool`.
 struct TestPg {
     pool: sqlx::PgPool,
+    depot: sqlx::PgPool,
     admin_url: String,
     dbname: String,
 }
@@ -79,12 +85,34 @@ impl TestPg {
 
         let url = swap_db(&admin_url, &dbname);
         let pool = sqlx::PgPool::connect(&url).await.expect("connect test db");
-        scarab_db_postgres::PostgresDb::with_pool(pool.clone())
-            .migrate()
+        let server = scarab_db_postgres::PostgresDb::with_pool(pool.clone());
+        server.migrate().await.expect("migrate test db");
+        // Logins are of the whole Postgres, not of one database: named after
+        // this one, and dropped after it.
+        for sql in [
+            format!("DROP ROLE IF EXISTS {dbname}"),
+            format!("CREATE ROLE {dbname} LOGIN PASSWORD 'depot'"),
+        ] {
+            sqlx::query(&sql)
+                .execute(&pool)
+                .await
+                .expect("create the Depot's login");
+        }
+        server
+            .grant_depot_login(&dbname)
             .await
-            .expect("migrate test db");
+            .expect("grant the Depot's rights");
+        let login = url
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .expect("the test database's URL")
+            .username(&dbname)
+            .password("depot");
+        let depot = sqlx::PgPool::connect_with(login)
+            .await
+            .expect("connect as the Depot");
         Some(Self {
             pool,
+            depot,
             admin_url,
             dbname,
         })
@@ -111,12 +139,33 @@ impl Drop for TestPg {
                     let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"))
                         .execute(&admin)
                         .await;
+                    let _ = sqlx::query(&format!("DROP ROLE IF EXISTS {dbname}"))
+                        .execute(&admin)
+                        .await;
                     admin.close().await;
                 }
             });
         })
         .join();
     }
+}
+
+/// The Depot serves with its own login only: with the server's URL in its
+/// Secret nothing would fail, and nothing would be limited (git-bug 39b9c85).
+#[tokio::test]
+async fn the_depot_refuses_a_database_url_that_is_not_its_own_logins() {
+    let Some(pg) = TestPg::provision().await else {
+        return;
+    };
+    check_login(&pg.depot, &pg.dbname).await.expect("its own");
+    let servers = check_login(&pg.pool, &pg.dbname).await;
+    let servers = servers.expect_err("the server's login");
+    assert!(servers.contains("connects as"), "{servers}");
+    let wrong = pg.depot.connect_options().as_ref().clone();
+    let wrong = sqlx::PgPool::connect_lazy_with(wrong.username("scarab_no_such_login"));
+    let nobody = check_login(&wrong, &pg.dbname).await;
+    let nobody = nobody.expect_err("no such login");
+    assert!(nobody.contains("does not let"), "{nobody}");
 }
 
 /// Replace the database path in a connection URL, preserving query params.
@@ -235,7 +284,7 @@ impl DepotHarness {
             &warm_dir,
             cold.clone(),
             b"export-secret".to_vec(),
-            pg.pool.clone(),
+            pg.depot.clone(),
         )
         .expect("open the workspace state");
 
@@ -314,7 +363,7 @@ impl DepotHarness {
         .bind(run)
         .bind(now_secs() * 1000)
         .bind(org)
-        .execute(&self.state.db)
+        .execute(&self.pg.pool)
         .await
         .expect("seed a Run");
     }
@@ -531,6 +580,7 @@ fn depot_config(cold: &std::path::Path, warm: &std::path::Path) -> Config {
         role: Role::Workspace,
         addr: "127.0.0.1:0".into(),
         database_url: "postgres://scarab:scarab@127.0.0.1:1/never_dialed".into(),
+        depot_database_login: None,
         namespace: "scarab".into(),
         executor: crate::base::config::ExecutorKind::K8s,
         store: StoreConfig::LocalDir(cold.to_string_lossy().into_owned()),

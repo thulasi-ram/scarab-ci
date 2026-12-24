@@ -45,6 +45,12 @@ object store settings, and `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SE
 and `PGPASSWORD`. If its AWS or Postgres client needs another key, name it in
 `workspace.extraSecretKeys`.
 
+The Depot connects to Postgres with the server's login unless you give it one of its own. Every step
+Pod can reach the Depot, and the server's login can change users, roles and approvals, so a login that
+reaches only the Depot's tables is safer. You create it once and name it in `workspace.database`; the
+server gives it its rights at every start. The steps are in
+[the chart's README](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md#the-data-depots-own-database-login).
+
 The GitHub App private key is the one credential with a bootstrap problem: storing it through the
 API needs a server that is already running, and a stored key is lost if the database is recreated.
 So the chart can instead mount it from a Secret you manage out-of-band, and the server reads it at

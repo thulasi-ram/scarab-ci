@@ -14,6 +14,7 @@
 //! | `SCARAB_ROLE` | CLI `--role` | which slice(s) this process runs |
 //! | `SCARAB_ADDR` | CLI `--addr` | bind address |
 //! | `SCARAB_DATABASE_URL` | CLI `--database-url` | Postgres URL — **mandatory for every role**, the `workspace` data plane included (ADR-0067 part 2: it connects for derived rows, never migrates) |
+//! | `SCARAB_DEPOT_DATABASE_LOGIN` | env | the Data Depot's own Postgres login, which the operator created: after its migrations the server gives it the rights the Depot needs and no other, and refuses to start when it cannot; the Depot refuses a database URL with another login (git-bug 39b9c85); unset, the Depot uses the server's login |
 //! | `SCARAB_OBJECT_DIR` | CLI `--object-dir` | local object-store directory — **explicit only** (tests/dev); no silent default since ADR-0067 part 1 |
 //! | `SCARAB_NAMESPACE` | CLI `--namespace` | k8s namespace for step Pods |
 //! | `SCARAB_EXECUTOR` | CLI `--executor` | `k8s` (prod) or `local` (dev/CLI) |
@@ -245,6 +246,11 @@ pub struct Config {
     /// migrating never. The type carries the guarantee, so no dispatch site
     /// needs an `expect` or a `""` sentinel.
     pub database_url: String,
+    /// `SCARAB_DEPOT_DATABASE_LOGIN`: the Data Depot's own Postgres login. The
+    /// server gives it the rights the Depot needs at every start, and the
+    /// Depot refuses a database URL with another one (git-bug 39b9c85).
+    /// `None`: the Depot uses the server's.
+    pub depot_database_login: Option<String>,
     pub namespace: String,
     pub executor: ExecutorKind,
     pub store: StoreConfig,
@@ -1053,6 +1059,9 @@ impl Config {
             connections,
             org_settings,
             chart_version,
+            depot_database_login: env("SCARAB_DEPOT_DATABASE_LOGIN")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             plugins,
             step_up,
             oauth_server: OAuthServerConfig::resolve(&env)?,

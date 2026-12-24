@@ -61,7 +61,7 @@ async fn a_drain_that_dedups_against_a_foreign_committed_pack_records_a_borrow_e
     let a_edges: i64 =
         sqlx::query_scalar("SELECT count(*) FROM depot_fence_borrows WHERE borrower_fence = $1")
             .bind(&fa)
-            .fetch_one(&h.state.db)
+            .fetch_one(&h.pg.pool)
             .await
             .expect("count A's edges");
     assert_eq!(a_edges, 0, "the first drain borrows from nobody");
@@ -101,7 +101,7 @@ async fn a_drain_that_dedups_against_a_foreign_committed_pack_records_a_borrow_e
         "SELECT owner_fence, run FROM depot_fence_borrows WHERE borrower_fence = $1",
     )
     .bind(&fb)
-    .fetch_all(&h.state.db)
+    .fetch_all(&h.pg.pool)
     .await
     .expect("read B's edges");
     assert!(
@@ -136,7 +136,7 @@ async fn the_record_sweep_spares_exactly_the_post_epoch_success_records() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.state.db;
+    let db = &h.pg.pool;
     let now = now_secs();
 
     // An ERROR record ("the drain did not finish") ...
@@ -370,7 +370,7 @@ async fn an_owner_expiry_inside_the_gate_txn_window_is_caught_and_leaves_no_edge
     let edges: i64 =
         sqlx::query_scalar("SELECT count(*) FROM depot_fence_borrows WHERE borrower_fence = $1")
             .bind(&fb)
-            .fetch_one(&h.state.db)
+            .fetch_one(&h.pg.pool)
             .await
             .expect("count B's edges");
     assert_eq!(
@@ -401,7 +401,7 @@ async fn the_share_lock_serializes_record_and_expiry_in_both_orders() {
         return;
     };
     h.runs_of_one_org(&["ra", "rb", "rc"]).await;
-    let db = &h.state.db;
+    let db = &h.pg.pool;
 
     // Fence A: the committed owner every closure below stands on.
     let ta = h.step_token("ra", "build", "a1");

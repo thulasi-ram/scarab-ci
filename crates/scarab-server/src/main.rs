@@ -461,6 +461,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let s =
             scarab_secrets_postgres::PostgresSecrets::connect(&database_url, master_keys).await?;
         s.migrate().await?;
+        // After the last migration: it looks at every table.
+        if let Some(login) = &config.depot_database_login {
+            pg.grant_depot_login(login).await?;
+            tracing::info!(
+                login,
+                "the Data Depot's database login has the rights it needs"
+            );
+        }
         // Boot rewrap sweep (f37463a): converge every row to the active key,
         // on EVERY core replica — the per-row CAS makes concurrent sweeps
         // safe and the work converges to zero, so no leader lease. A sweep
