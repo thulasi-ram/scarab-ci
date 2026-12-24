@@ -49,10 +49,6 @@ impl Trees {
         self.0.get(tree).cloned()
     }
 
-    pub fn has(&self, tree: &Sha) -> bool {
-        self.0.peek(tree).is_some()
-    }
-
     pub fn keep(&mut self, tree: Sha, entries: Entries) {
         let bytes = entries.len() * size_of::<Member>() + BYTES_EACH;
         self.0.put(tree, entries, bytes);

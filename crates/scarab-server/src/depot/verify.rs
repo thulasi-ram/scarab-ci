@@ -447,6 +447,24 @@ async fn check_records(
     }
 }
 
+/// The dropped trees of a page that were read again.
+#[derive(Default)]
+struct Again {
+    trees: HashMap<Sha, Entries>,
+    /// Up to there the page was read again.
+    upto: usize,
+    /// Not read again, because they were still in memory. What was read can push
+    /// them out before their turn.
+    there: HashSet<Sha>,
+}
+
+impl Again {
+    /// Whether to read again the `n`th tree of the page, which was dropped.
+    fn is_due(&self, n: usize, tree: &Sha) -> bool {
+        !self.trees.contains_key(tree) && (n >= self.upto || self.there.contains(tree))
+    }
+}
+
 /// Why the check cannot say more.
 enum Halt {
     /// Something did not answer.
@@ -995,9 +1013,7 @@ impl<'a> Check<'a> {
             let Some(looked) = self.members(record, &page, findings).await? else {
                 return Ok(None);
             };
-            let mut again = HashMap::new();
-            // Up to there the page was read again.
-            let mut upto = 0;
+            let mut again = Again::default();
             for (n, &tree) in page.iter().enumerate() {
                 if findings.enough() {
                     return Ok(Some(std::mem::take(&mut self.noted)));
@@ -1008,12 +1024,10 @@ impl<'a> Check<'a> {
                 }
                 // Dropped to save memory: read it again, and those after it.
                 let mut kept = self.trees.get(&tree.sha);
-                if kept.is_none() && n >= upto {
-                    let (read, trees) = self.trees_again(&page[n..], &looked.good).await?;
-                    upto = n + read;
-                    again = trees;
+                if kept.is_none() && again.is_due(n, &tree.sha) {
+                    self.trees_again(&page, n, &looked.good, &mut again).await?;
                 }
-                kept = kept.or_else(|| again.remove(&tree.sha));
+                kept = kept.or_else(|| again.trees.remove(&tree.sha));
                 let entries = match kept {
                     Some(entries) => entries,
                     // Not good any more, or not found by its pack.
@@ -1088,27 +1102,40 @@ impl<'a> Check<'a> {
         }
     }
 
-    /// Read those of `trees` again that were dropped, from the packs where they
-    /// are `good`. Answers how many of `trees` that was, one at least, and what it
-    /// could read.
+    /// Read the dropped trees of `page` again, `from` there on and as many as fit in
+    /// one go, from the packs where they are `good`. What it could read goes into
+    /// `again`.
     async fn trees_again(
         &mut self,
-        trees: &[Member],
+        page: &[Member],
+        from: usize,
         good: &HashMap<Sha, String>,
-    ) -> Result<(usize, HashMap<Sha, Entries>), Halt> {
-        let dropped = trees.iter().enumerate();
-        let dropped = dropped.filter(|(_, tree)| !self.trees.has(&tree.sha));
-        let (at, wanted): (Vec<usize>, Vec<(Member, String)>) = dropped
-            .filter_map(|(n, tree)| Some((n, (*tree, good.get(&tree.sha)?.clone()))))
-            .unzip();
+        again: &mut Again,
+    ) -> Result<(), Halt> {
+        let mut at = Vec::new();
+        let mut wanted = Vec::new();
+        for (n, tree) in page.iter().enumerate().skip(from) {
+            if again.trees.contains_key(&tree.sha) {
+                continue;
+            }
+            if self.trees.get(&tree.sha).is_some() {
+                again.there.insert(tree.sha);
+            } else if let Some(pack) = good.get(&tree.sha) {
+                at.push(n);
+                wanted.push((*tree, pack.clone()));
+            }
+        }
+        // Asked for once: when it is not found so, `search` looks for it.
+        again.there.remove(&page[from].sha);
         let began = Instant::now();
         let (read, spans) = places(self.db, &wanted).await?;
         self.asked += began.elapsed();
-        let again = read_again(self.bucket, &self.pace, spans).await;
-        for (sha, entries) in &again {
-            self.trees.keep(*sha, entries.clone());
+        for (sha, entries) in read_again(self.bucket, &self.pace, spans).await {
+            self.trees.keep(sha, entries.clone());
+            again.trees.insert(sha, entries);
         }
-        Ok((at.get(read).copied().unwrap_or(trees.len()), again))
+        again.upto = again.upto.max(at.get(read).copied().unwrap_or(page.len()));
+        Ok(())
     }
 
     /// Look for a good copy that stays of each of `members`, a page of them.
