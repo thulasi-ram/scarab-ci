@@ -1,0 +1,8 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "admission webhook \"vpol.validate.kyverno.svc-ignore\" denied the request: Policy scarab-record-denials failed: this team exceeded quota of 1 CPU per container",
+  "code": 400
+}
