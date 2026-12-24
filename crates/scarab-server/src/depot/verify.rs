@@ -7,7 +7,7 @@
 //! record's own packs, in those of a fence it has a borrow edge to, or, for a
 //! record from before borrow tracking, in a pack from that time. That is the
 //! rule the drain's `claim_closure` writes by. A record that lost edges to
-//! `depot borrows` ([`crate::depot::borrows`]) also stands on what its owners
+//! `depot repair-records` ([`crate::depot::borrows`]) also stands on what its owners
 //! lead to. A copy anywhere else can go, however good it is.
 //!
 //! It also reads the rest of each record's own packs, and the packs of the
@@ -461,7 +461,7 @@ impl From<StorageError> for Halt {
     }
 }
 
-/// The walk of a check for `depot borrows --mode exact`
+/// The walk of a check for `depot repair-records --mode exact`
 /// ([`crate::depot::borrows`]), which notes where each record has good copies.
 pub(crate) struct Walk<'a>(Check<'a>);
 
@@ -1009,7 +1009,7 @@ impl<'a> Check<'a> {
     }
 
     /// The fences that stay while `record` lives because of its edges. An edge
-    /// protects its owner alone, unless `depot borrows` dropped other edges of
+    /// protects its owner alone, unless `depot repair-records` dropped other edges of
     /// this record: they said what the owners' own edges say. Then every edge of
     /// every record on the way counts, marked or not.
     ///

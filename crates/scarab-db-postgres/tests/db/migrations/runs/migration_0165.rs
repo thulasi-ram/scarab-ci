@@ -16,7 +16,7 @@ async fn rows(pool: &PgPool) -> Vec<(String, bool)> {
 }
 
 /// Rows from before get no mark, and an older server beside the new one still
-/// writes. A rollback and another upgrade keep what `depot borrows` wrote.
+/// writes. A rollback and another upgrade keep what `depot repair-records` wrote.
 ///
 /// Mutations killed: a revert that drops the column, after which the next
 /// upgrade would call every marked row unmarked; a second `#complete`.

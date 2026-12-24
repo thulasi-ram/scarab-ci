@@ -9,7 +9,7 @@ use scarab_workspace_client::WorkspaceClient;
 use crate::base::config::WorkspaceServiceConfig;
 use run_files::{fail_fast, unix_now, RunFileDepot};
 
-/// `scarab-server depot borrows`.
+/// `scarab-server depot repair-records`.
 pub mod borrows;
 mod bucket;
 pub mod depot_expiry;

@@ -361,7 +361,7 @@ fn spawn_passes(
                         passes = busy_in_a_row,
                         "depot expiry: another database session has held the pass lock at \
                          every one of the last passes, so this server expires nothing. That \
-                         is right while another server, the Depot or `depot borrows` is at \
+                         is right while another server, the Depot or `depot repair-records` is at \
                          work; if \
                          scarab_depot_expired_fences_total stands still on every server, \
                          look for the holder in pg_locks (locktype advisory)"

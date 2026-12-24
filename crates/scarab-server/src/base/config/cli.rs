@@ -204,14 +204,17 @@ pub enum DepotCommand {
     },
     /// Make the table that says which stored output needs which other one
     /// (`depot_fence_borrows`) small again, on an install that ran a version
-    /// before 0.28.1. Removes only rows that repeat what others say, so expiry
-    /// deletes neither more nor less.
+    /// before 0.28.1, and then exact. A repair to run once, which a later
+    /// release removes. On a database first made by 0.29.0 or later it does
+    /// nothing.
     ///
-    /// `--mode report` changes nothing and prints the rows and bytes now and
-    /// after, what the read wrote to the WAL, and whether an older Scarab is
-    /// connected. `--mode on` then replaces the table in one transaction, for
-    /// which it locks it for a moment. It refuses what it cannot be sure of.
-    /// The chart runs it as a Job (`depotBorrows.mode`). Exit 0: done. Exit 1:
+    /// `--mode trim` removes only rows that repeat what others say, so expiry
+    /// deletes neither more nor less. `--mode trim-report` comes first: it
+    /// changes nothing and prints the rows and bytes now and after, what the
+    /// read wrote to the WAL, and whether an older Scarab is connected. `trim`
+    /// then replaces the table in one transaction, for which it locks it for a
+    /// moment. It refuses what it cannot be sure of. The chart runs it as a Job
+    /// (`depotRepairRecords.mode`). Exit 0: done. Exit 1:
     /// the result was wrong and not used. Exit 2: refused, or it could not
     /// finish.
     ///
@@ -221,16 +224,16 @@ pub enum DepotCommand {
     /// configuration. `--mode exact-report` changes nothing and says how much
     /// could expire then. Exit 1 of `exact`: some records could not be changed;
     /// do not set SCARAB_DEPOT_EXPIRY to `on`. Exit 2: nothing was written.
-    Borrows {
-        #[arg(long, value_enum, default_value_t = BorrowsMode::Off)]
-        mode: BorrowsMode,
+    RepairRecords {
+        #[arg(long, value_enum, default_value_t = RepairMode::Off)]
+        mode: RepairMode,
         /// You know that every server and Depot Pod runs this version, and that
-        /// the sessions `report` could not name are something else.
+        /// the sessions `trim-report` could not name are something else.
         #[arg(long)]
         servers_checked: bool,
         /// Free disk of the volume with `pg_wal`, in megabytes, or of the one
-        /// with the data if that is less. `on` and `exact` need it: Postgres does not
-        /// tell.
+        /// with the data if that is less. `trim` and `exact` need it: Postgres
+        /// does not tell.
         #[arg(long, value_name = "MB",
               value_parser = clap::value_parser!(u64).range(..=1_000_000_000))]
         free_disk_mb: Option<u64>,
@@ -247,16 +250,16 @@ pub enum DepotCommand {
     },
 }
 
-/// What `scarab-server depot borrows` does.
+/// What `scarab-server depot repair-records` does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-pub enum BorrowsMode {
+pub enum RepairMode {
     /// Nothing.
     #[default]
     Off,
-    /// Read, compute and say what `on` would do. Changes nothing.
-    Report,
-    /// Remove the rows.
-    On,
+    /// Read, compute and say what `trim` would do. Changes nothing.
+    TrimReport,
+    /// Remove the rows that only repeat others.
+    Trim,
     /// Read the stored outputs and say what `exact` would do. Changes nothing.
     ExactReport,
     /// Write the rows that each record needs.

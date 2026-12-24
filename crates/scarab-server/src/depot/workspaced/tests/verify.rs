@@ -405,7 +405,7 @@ async fn a_record_that_cannot_be_checked_does_not_stop_the_others() {
 }
 
 /// The record needs a file of `far`, and its only edge is to `near`, which has
-/// one to `middle`, and that one to `far`. When `depot borrows` marked the edge,
+/// one to `middle`, and that one to `far`. When `depot repair-records` marked the edge,
 /// the way counts, although the others have no mark. Without a mark on its own
 /// edge the file is at risk, whatever mark is further on.
 ///

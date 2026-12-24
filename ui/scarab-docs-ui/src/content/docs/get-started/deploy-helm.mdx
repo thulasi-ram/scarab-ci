@@ -841,8 +841,13 @@ Before 0.28.1, nearly every step's record named all the earlier ones as needed. 
 repeat each other. If `deploy` needs `test`, and `test` needs `build`, then `build` stays without a row
 that says `deploy` needs it.
 
-`scarab-server depot borrows` removes the repeated rows and gives the space back to the disk. Expiry
-deletes neither more nor less after it. To see whether it is worth it, ask Postgres:
+`scarab-server depot repair-records` is a repair to run once. Its mode `trim` removes the rows that only
+repeat others and gives the space back to the disk. Expiry deletes neither more nor less after it. Its
+mode `exact`, in [the next section](#letting-outputs-from-before-0281-expire), records what each output
+really needs. A later release removes this command and its values; `depot verify` stays.
+
+An install whose database was first made by 0.29.0 or later does not need it: the command says so and ends
+with 0. For another one, ask Postgres whether it is worth it:
 
 ```sql
 SELECT pg_size_pretty(pg_total_relation_size('depot_fence_borrows'));
@@ -851,13 +856,32 @@ SELECT pg_size_pretty(pg_total_relation_size('depot_fence_borrows'));
 1. Upgrade every server and Depot Pod to a version that has the command, and let the rollout finish.
 2. Run [`depot verify`](#before-you-set-on) to its end, so that a damage from before is not mistaken for
    one of this.
-3. In another upgrade, set `depotBorrows.mode` to `report`. It changes nothing.
+3. Define this in your shell, and run it with `trim-report`, which changes nothing:
 
    ```sh
-   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
-     --set depotVerify.enabled=false --set depotBorrows.mode=report
-   kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-borrows --tail=-1 -f
+   VERSION=<installed version>
+   repair() {   # mode [more flags of helm template]
+     mode=$1; shift
+     values=$(helm get values scarab -n scarab -o yaml) || return
+     printf '%s\n' "$values" |
+       helm template scarab <chart> --version "$VERSION" -n scarab -f - \
+         --show-only templates/depot-repair-records.yaml \
+         --set depotRepairRecords.mode="$mode" \
+         --set-string depotRepairRecords.forVersion="$VERSION" "$@" |
+       kubectl create -n scarab -f - -o name
+   }
+
+   repair trim-report
+   kubectl logs -n scarab -f --pod-running-timeout=5m <the name it printed>
    ```
+
+   It makes one Job from the values of your release, and changes neither the release nor its values. The Job's
+   Pod has the server's image, configuration and ServiceAccount, and 1 GiB of memory of its own. Do not run the
+   command with `kubectl exec` in the server's Pod: that has 512 MiB by default for both, and a server that runs
+   out of memory is killed. If you set `image.tag`, add
+   `--set-string depotRepairRecords.forVersion=<that tag>` for `trim` and `exact`.
+   A NetworkPolicy in front of the database must admit the label
+   `app.kubernetes.io/name: scarab-depot-repair-records`.
 
    ```
    Connected: Scarab 0.29.0 (14 sessions).
@@ -872,21 +896,33 @@ SELECT pg_size_pretty(pg_total_relation_size('depot_fence_borrows'));
    ```
 
 4. Look how much disk is free on the database's volume with `pg_wal`, and on that of its data if it is
-   another one. Then set `on`, with the smaller number in megabytes, and with the version you run:
+   another one. Then run `trim`, with the smaller number in megabytes:
 
    ```sh
-   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
-     --set depotBorrows.mode=on --set depotBorrows.freeDiskMb=3000 \
-     --set-string depotBorrows.forVersion=<installed version>
+   repair trim --set depotRepairRecords.freeDiskMb=3000
    ```
 
-   `forVersion` is the server's image tag: `image.tag`, or the chart's version of Scarab when that is empty.
-   With another version the upgrade fails, so `on` does not run again at a later upgrade while nobody looks.
-   It cannot tell for a tag that moves, such as `latest`.
+5. Run `depot verify` again. Delete the Jobs, which keep their logs until then:
 
-5. Run `depot verify` again, and set `depotBorrows.mode=off`.
+   ```sh
+   kubectl delete -n scarab <the names it printed>
+   ```
 
-`on` reads and proves everything once more. Then it locks the table and replaces its rows in one transaction.
+**When an install changes only through a file in git**, set the values there instead, one mode after the other.
+Each change is a Job, and its log is at the label above:
+
+```yaml
+depotRepairRecords:
+  mode: trim             # trim-report first; for later steps exact-report, exact
+  freeDiskMb: 3000       # for trim and exact
+  forVersion: "0.29.0"   # for trim and exact: image.tag, or the chart's version of Scarab
+```
+
+With another version than `forVersion` the render fails, so `trim` does not run again at a later upgrade while
+nobody looks. It cannot tell for a tag that moves, such as `latest`. Set `mode: "off"` when you are done, which
+deletes the Job. Do not use `--wait-for-jobs`, for the reasons given for `depot verify`.
+
+`trim` reads and proves everything once more. Then it locks the table and replaces its rows in one transaction.
 A step that ends in that moment waits, for at most about half a minute, and its upload is retried if the wait
 was too long. While the command runs, the Depot expires nothing, and the servers log after an hour that
 another session holds the lock.
@@ -896,48 +932,47 @@ nothing:
 
 | What it says | What to do |
 |---|---|
-| an older Scarab may be connected | An older server can delete files that are needed while the rows are replaced. Finish the upgrade, and try again once the rollout is over. In the upgrade that brings the version, `on` always looks at the sessions itself, also with `serversChecked=true`. It names the sessions: those of an older version, those of Scarab's database user with no name or another one, and those of other database users with no name. If they are your own `psql`, an exporter or your provider's, close them or set `depotBorrows.serversChecked=true`. A database URL with an `application_name` of its own hides the version too |
-| the free disk does not cover it | Make room, or lower `depotBorrows.maxWalMb` |
-| the database wrote more WAL than `depotBorrows.maxWalMb` | The read itself writes WAL on a database with `data_checksums` or `wal_log_hints` whose table was not vacuumed yet. Run `VACUUM depot_fence_borrows` at a quiet time; it writes about as much, once. Or raise the limit |
+| an older Scarab may be connected | An older server can delete files that are needed while the rows are replaced. Finish the upgrade, and try again once the rollout is over. If it had to wait for the upgrade, `trim` always looks at the sessions itself, also with `serversChecked=true`. It names the sessions: those of an older version, those of Scarab's database user with no name or another one, and those of other database users with no name. If they are your own `psql`, an exporter or your provider's, close them or add `--set depotRepairRecords.serversChecked=true`. A database URL with an `application_name` of its own hides the version too |
+| the free disk does not cover it | Make room, or lower `depotRepairRecords.maxWalMb` |
+| the database wrote more WAL than `depotRepairRecords.maxWalMb` | The read itself writes WAL on a database with `data_checksums` or `wal_log_hints` whose table was not vacuumed yet. Run `VACUUM depot_fence_borrows` at a quiet time; it writes about as much, once. Or raise the limit |
 | no server of this version has started | It waited 10 minutes for one to migrate the database. Wait until one is ready, then try again |
 | the table has a mark that this version does not know | A later version ran on this database. Use the command of that version |
 | this session does not hold the lock | There is a connection pooler in transaction mode. Give the command a URL of Postgres itself |
 | the table was in use at every try | A backup or a long vacuum uses it. Try again after it |
 | more than 20000 records | The command does not handle an install of that size yet; the table stays as it is |
-| rows that repeat no other, more than 700000 | The table would be locked for too long. It is as small as this command makes it: go on with [exact rows](#letting-outputs-from-before-0281-expire) |
+| rows that repeat no other, more than 700000 | The table would be locked for too long. It is as small as this command makes it: go on with [`exact`](#letting-outputs-from-before-0281-expire) |
 
-To try again with the same values, set `depotBorrows.mode=off` in one upgrade and back in the next: a Job
-runs once. Do not use `--wait-for-jobs`, for the reasons given for `depot verify`. Do not restore a backup
-taken while `on` ran into a server older than this version: it can hold the table empty, and an older server
-then deletes files that are needed. This version finds that out and expires nothing.
+A Job runs once. To try again with the same options, delete it first; with the values in git, set `mode:
+"off"` in one upgrade and the mode in the next. Do not restore a backup taken while `trim` ran into a server
+older than this version: it can hold the table empty, and an older server then deletes files that are needed.
+This version finds that out and expires nothing.
 
 An older `depot verify` reports files as `AT RISK` after this that are safe. Use the one of this version.
 
 #### Letting outputs from before 0.28.1 expire
 
-After `on`, the rows of an old output still lead to nearly every one before it. So a step that ran yesterday
+After `trim`, the rows of an old output still lead to nearly every one before it. So a step that ran yesterday
 can hold the outputs of last month, although it needs one file of one of them.
 
-`depotBorrows.mode: exact` reads what each step published, looks up which other output holds the files that it
-did not store itself, and writes rows to those and to no other. An example: `deploy` published 200 files. It
-stored 3 itself, 150 are in the output of `build` of the same Run, and 47 in that of a `clone` two weeks ago.
+The mode `exact` reads what each step published, looks up which other output holds the files that it did not
+store itself, and writes rows to those and to no other. An example: `deploy` published 200 files. It stored 3
+itself, 150 are in the output of `build` of the same Run, and 47 in that of a `clone` two weeks ago.
 Afterwards it has two rows, and whatever is between that `clone` and `build` can go when it is past its
 retention. That `clone` stays, all of it, until no living output needs a file of it.
 
 It writes no row for a file whose content it has not read and compared. If a file has no good copy that the
 step can reach, that step keeps the rows it had, and so does every output it leans on.
 
-1. Run `on` first, as above. `exact` refuses when there are more than 1,000 rows for each record on average,
-   because `on` is then still due.
-2. Set `retention.depotExpiry: report`, and in the same or a later upgrade:
+1. Run `trim` first, as above. `exact` refuses when there are more than 1,000 rows for each record on average,
+   because `trim` is then still due.
+2. Set `retention.depotExpiry: report` in an upgrade, if it is not. Then, with the function from above:
 
    ```sh
-   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
-     --set depotVerify.enabled=false --set depotBorrows.mode=exact-report
-   kubectl logs -n scarab -l app.kubernetes.io/name=scarab-depot-borrows --tail=-1 -f
+   repair exact-report
+   kubectl logs -n scarab -f --pod-running-timeout=5m <the name it printed>
    ```
 
-   It changes nothing. It reads the whole bucket once, at `depotBorrows.maxMbps` (50 MB a second), and takes about
+   It changes nothing. It reads the whole bucket once, at `depotRepairRecords.maxMbps` (50 MB a second), and takes about
    as long as `depot verify`. The last lines say what you would get. The MB are those of the bucket; most of the
    database's space is in the rows of `depot_pack_members`, and their number stands beside:
 
@@ -955,18 +990,17 @@ step can reach, that step keeps the rows it had, and so does every output it lea
    ```
 
    If little can go, `exact` is not worth it: the rows it writes take space too, about 460 bytes each.
-3. Look at the free disk as for `on`, and set `exact`:
+3. Look at the free disk as for `trim`, and run `exact`:
 
    ```sh
-   helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
-     --set depotBorrows.mode=exact --set depotBorrows.freeDiskMb=3000 \
-     --set-string depotBorrows.forVersion=<installed version>
+   repair exact --set depotRepairRecords.freeDiskMb=3000
    ```
 
    It reads everything again and then writes all rows in one transaction, which takes less than a minute for a
    million rows on a fast disk. It does not lock the table: steps go on. While the command runs, the Depot
    expires nothing. A run that is stopped has written nothing, and starts from the beginning.
-4. Look at the exit code. The chart refuses `retention.depotExpiry: on` while this Job or `depotVerify` is on.
+4. Look at the exit code. The chart refuses `retention.depotExpiry: on` while the values turn this Job or
+   `depotVerify` on.
 
    | Exit code | What it means | What to do |
    |---|---|---|
@@ -974,15 +1008,15 @@ step can reach, that step keeps the rows it had, and so does every output it lea
    | 1 | written, but some records keep the rows they had, each named with the reason | **do not set `on`**: expiry could delete the last good copy of a file they need. Rerun the steps it names. Their old outputs go when they are past their retention; then run `exact` again |
    | 2 | nothing was written; the last line says why | see below |
 
-5. Set `depotBorrows.mode=off` and run [`depot verify`](#before-you-set-on). It must end with 0.
+5. Delete the Jobs as above and run [`depot verify`](#before-you-set-on). It must end with 0.
 6. [Save the rows](#a-way-back-for-the-first-deletion), then set `retention.depotExpiry=on` with
    `retention.depotExpiryBatch=1`: 12 outputs an hour. After a day without a surprise set 10, then 100.
 
-The reasons for exit code 2 are those of `on`, and these:
+The reasons for exit code 2 are those of `trim`, and these:
 
 | What it says | What to do |
 |---|---|
-| Run --mode on first | Do step 1 |
+| Run --mode trim first | Do step 1 |
 | more than 3000000 rows | The command does not handle an install of that size; the rows stay as they are |
 | the database or the bucket did not answer | It tried the record 5 times, half a minute apart. Fix it, and start again |
 | a pack, a record or a row changed during the read | Something else changed the Depot's tables. Find out what, then start again |
@@ -990,7 +1024,7 @@ The reasons for exit code 2 are those of `on`, and these:
 A saved Cache can lose files by this that an old output held for it by accident. Restoring it is then a miss,
 the step runs without it, and a step that saves it again repairs it. Expect slower steps in the first days.
 
-If you run `on` again later, it can remove rows that `exact` wrote and mark that they went. Nothing is lost by
+If you run `trim` again later, it can remove rows that `exact` wrote and mark that they went. Nothing is lost by
 that, but old outputs hold each other again: run `exact` once more after it.
 
 #### A way back for the first deletion

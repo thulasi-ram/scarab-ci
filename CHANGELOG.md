@@ -24,7 +24,7 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **To roll back to 0.28**, scale the servers to zero, back up the database and run `rollback/0165_revert.sql`,
   then `rollback/0164_revert.sql`. The second deletes the list of Environment maintainers. The rules they wrote
-  stay. If you ran `depot borrows`, 0.28 expires the same outputs as this version.
+  stay. If you ran `depot repair-records`, 0.28 expires the same outputs as this version.
 - **Servers of 0.28 do not know maintainers.** If someone lost their role or left the org while old and new servers
   ran together, or if an old server took an Environment over for the Helm chart or gave it back, check
   **Maintainers** on the Environment's page: grants that should have ended there can still count.
@@ -48,21 +48,22 @@ release.yml uses that version's section as the GitHub Release text. See
   `depotVerify.enabled`, off by default. You can set it in the upgrade itself: the check waits for the new
   server to migrate the database.
   See [Before you set `on`](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#before-you-set-on).
-- **Get back the disk space that versions before 0.28.1 filled.** They stored for nearly every step output that
-  it needs each earlier one, in the database table `depot_fence_borrows`. `scarab-server depot borrows` removes
-  the rows that only repeat others and gives the space back to the disk; what expires stays the same.
-  `--mode report` changes nothing and prints the sizes now and after. `--mode on` checks its result before it
-  uses it, locks the table for a moment, and refuses when an older Scarab may be connected or the disk is too
-  full. The chart runs it as a Job: `depotBorrows.mode`, off by default;
-  `on` also needs `depotBorrows.forVersion`, so that it does not run again at a later upgrade. It handles up to
+- **Get back the disk space that versions before 0.28.1 filled.** They stored for nearly every step output that it
+  needs each earlier one, in the database table `depot_fence_borrows`. `scarab-server depot repair-records` is a
+  repair to run once, after the upgrade, with one command that leaves nothing in your values. `--mode trim`
+  removes the rows that only repeat others and gives the space back to the disk; what expires stays the same. It
+  checks its result before it uses it, locks the table for a moment, and refuses when an older Scarab may be
+  connected or the disk is too full. `--mode trim-report` changes nothing and prints the sizes now and after. For
+  an install that changes only through git there is `depotRepairRecords.mode`, off by default. Both are temporary:
+  a later release removes them. A database first made by 0.29.0 or later does not need them. It handles up to
   20,000 outputs.
   See [Space from before 0.28.1](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#space-from-before-0281).
 - **Let the outputs that versions before 0.28.1 stored expire.** They held each other in a row, so a step that ran
-  yesterday could hold the outputs of last month. `depot borrows --mode exact` reads what each step published and
-  records only which other outputs it needs. `--mode exact-report` changes nothing and says how much could expire
-  then, how much stays, and for what reason. `exact` writes in one transaction, without locking the table, and only
-  for files whose content it has compared. In the chart: `depotBorrows.mode`; `exact` also needs
-  `retention.depotExpiry` at `report` or `off`, so that nothing goes before you have looked.
+  yesterday could hold the outputs of last month. `depot repair-records --mode exact` reads what each step
+  published and records only which other outputs it really needs. `--mode exact-report` changes nothing and says
+  how much could expire then, how much stays, and for what reason. `exact` writes in one transaction, without
+  locking the table, and only for files whose content it has compared. `exact` needs `retention.depotExpiry` at
+  `report` or `off`, so that nothing goes before you have looked.
   See [Letting outputs from before 0.28.1 expire](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#letting-outputs-from-before-0281-expire).
 - **Delete old outputs in small steps, and with a way back.** `retention.depotExpiryBatch`
   (`SCARAB_DEPOT_EXPIRY_BATCH`) says how many stored outputs the server deletes every 5 minutes at most, 1 to 1000,
@@ -72,7 +73,7 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Enhancement
 
-- **The chart refuses `retention.depotExpiry: on` together with `depotVerify.enabled` or a `depotBorrows.mode`.**
+- **The chart refuses `retention.depotExpiry: on` together with `depotVerify.enabled` or a `depotRepairRecords.mode`.**
   Look at what they say, then set `on` and turn them off in another upgrade.
 - **Scarab's Postgres sessions say which version opened them.** `application_name` is `scarab-server/<version>`,
   followed by your own `PGAPPNAME` if you set one.

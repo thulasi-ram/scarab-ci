@@ -88,36 +88,41 @@ depotVerify:
     limits:
       memory: 1Gi
 
-# `scarab-server depot borrows` as a Job, for an install that ran a version
-# before 0.28.1: makes the table that says which stored output needs which other
-# one small again, and gives the space back to the disk. It removes only rows
-# that repeat others, so expiry deletes neither more nor less. Set `report` in
-# one upgrade and `on` in a later one, when every server and Depot Pod runs the
-# new version. It runs once for each set of these values and each server image.
-# The Job fails when it refuses, so do not use `helm upgrade --wait-for-jobs`
-# with it. Its Pod is like that of depotVerify, with the label
-# app.kubernetes.io/name: scarab-depot-borrows.
+# `scarab-server depot repair-records` as a Job, for an install that ran a
+# version before 0.28.1: a repair of the Data Depot's records, to run once.
+# TEMPORARY: a later release removes this. The docs (Install with Helm, "Space
+# from before 0.28.1") have a command that runs it without a change of your
+# values; these are for an install that changes only through a file in git. On a
+# database first made by 0.29.0 or later the Job does nothing. `trim` makes the
+# table that says which stored output needs which other one small again, and
+# gives the space back to the disk. It removes only rows that repeat others, so
+# expiry deletes neither more nor less. Set `trim-report` in one upgrade and
+# `trim` in a later one, when every server and Depot Pod runs the new version.
+# It runs once for each set of these values and each server image. The Job fails
+# when it refuses, so do not use `helm upgrade --wait-for-jobs` with it. Its Pod
+# is like that of depotVerify, with the label
+# app.kubernetes.io/name: scarab-depot-repair-records.
 #
-# After that, `exact-report` and `exact` give each stored output rows to the ones
-# it needs and to no other, so that old ones can expire. They read all of the
-# Data Depot, as depotVerify does.
-depotBorrows:
-  # `off`: no Job. `report`: changes nothing and prints what `on` would do.
-  # `on`: does it; it locks the table for a moment, and Steps that end then wait.
+# After that, `exact` records for each stored output what it really needs and
+# nothing else, so that old ones can expire. `exact-report` comes first. Both read
+# all of the Data Depot, as depotVerify does.
+depotRepairRecords:
+  # `off`: no Job. `trim-report`: changes nothing and prints what `trim` would do.
+  # `trim`: does it; it locks the table for a moment, and Steps that end then wait.
   # `exact-report`: changes nothing and prints how much could expire after
   # `exact`. `exact`: writes the rows; retention.depotExpiry must be `report` or
   # `off`, so that nothing is deleted before you have looked.
   mode: "off"
-  # The version `on` and `exact` are for: image.tag, else the chart's appVersion. With another
-  # one the render fails, so that `on`, left in your values, does not run again
-  # at the next upgrade while nobody looks. It cannot tell for a tag that moves,
-  # such as `latest`: set mode to off when it is done.
+  # The version `trim` and `exact` are for: image.tag, else the chart's
+  # appVersion. With another one the render fails, so that `trim`, left in your
+  # values, does not run again at the next upgrade while nobody looks. It cannot
+  # tell for a tag that moves, such as `latest`: set mode to off when it is done.
   forVersion: ""
   # Megabytes free on the database's volume with pg_wal, or on that of its data
-  # if that is less: a whole number, no unit. `on` and `exact` need it.
+  # if that is less: a whole number, no unit. `trim` and `exact` need it.
   freeDiskMb: ""
-  # `report` says that an older Scarab may be connected, and you have looked:
-  # none is.
+  # `trim-report` says that an older Scarab may be connected, and you have
+  # looked: none is.
   serversChecked: false
   # End when the database has written so many megabytes of WAL during the read.
   maxWalMb: 512
@@ -1314,8 +1319,8 @@ retention:
   # go, `off` does neither. Empty uses the server's default, `on`. Any other
   # word fails the render. With `report` and `off` the database and the bucket
   # keep growing. A server older than 0.28.1 ignores this and deletes. The render
-  # fails with `on` while depotVerify or depotBorrows is on: look at what they
-  # say first.
+  # fails with `on` while depotVerify or depotRepairRecords is on: look at what
+  # they say first.
   depotExpiry: ""
   # The most stored outputs that one pass deletes, 1 to 1000
   # (SCARAB_DEPOT_EXPIRY_BATCH), and as many old packs without a record; there is
