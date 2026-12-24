@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-24
+
 ### Breaking changes
 
 - **To roll back to 0.28**, scale the servers to zero, back up the database and run `rollback/0165_revert.sql`,
@@ -74,9 +76,6 @@ release.yml uses that version's section as the GitHub Release text. See
   Look at what they say, then set `on` and turn them off in another upgrade.
 - **Scarab's Postgres sessions say which version opened them.** `application_name` is `scarab-server/<version>`,
   followed by your own `PGAPPNAME` if you set one.
-
-### Enhancement
-
 - **A step that cannot start says why, on the step.** When the cloud refuses a step's cloud identity, or a secret it
   declares is not set, the step's Logs tab shows the reason while Scarab tries again and after it gives up, in place
   of "waiting for output" and "No log output". The step then ends failed, not cancelled. `GET /v1/runs/{id}` has
@@ -94,7 +93,7 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A refused cloud identity says which setting is wrong.** On AWS a role that does not trust the identity, a
   missing profile and a missing trust anchor are all the same 403. A plugin can now tell Scarab which of the three
   it is, and the step says so and what to check. The cloud's own message is not on the page. The AWS plugin does this
-  from its next release on; with an older one the step shows the 403 as before. See
+  from 0.1.2 on; with an older one the step shows the 403 as before. See
   [When an exchange gives no credential](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#when-an-exchange-gives-no-credential).
 - **The server's log has no more `failed with status 500` lines from `kube_client`.** They were errors that did not
   say which request failed. Scarab's own lines do. To see them again, name `kube_client` in `RUST_LOG`.
@@ -5951,7 +5950,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.26.1...v0.27.0
