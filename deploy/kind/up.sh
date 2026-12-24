@@ -185,7 +185,7 @@ fi
 # The web UI: built when it is missing or older than its sources, then staged.
 # Without node the stack runs API-only (the server serves the UI only when
 # index.html exists), and `just ui` still works against it.
-# SCARAB_KIND_SKIP_UI=1 skips the build and stages no UI (CI: no test reads it).
+# SCARAB_KIND_SKIP_UI=1 skips the build and stages no UI (the `web-ui` pass of `just test e2e` then fails).
 ui_src="$root/ui/scarab-web-ui"
 ui_dist="$ui_src/dist"
 if [ "${SCARAB_KIND_SKIP_UI:-0}" = 1 ]; then

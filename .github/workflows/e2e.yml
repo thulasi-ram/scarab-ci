@@ -4,8 +4,8 @@
 # in front of it, the chart with a server binary built here) and runs
 # the scarab-e2e crate, the Forgejo cases, the forge_token cases over
 # https, the executor's and the plugin runtime's cluster suites, the Argo CD
-# plugin against a fake Argo CD (its image is built here, with docker), and
-# crash_resume last.
+# plugin against a fake Argo CD (its image is built here, with docker), the
+# browser cases against the web UI the release serves, and crash_resume last.
 #
 # When it runs (Actions minutes are limited; the only PR controls are the
 # ci:skip and ci:full labels, README "CI labels on pull requests"):
@@ -57,8 +57,6 @@ jobs:
       # Debuginfo is the bulk of target/ and worthless in CI — without this the
       # workspace build exhausts the runner's disk (see ci.yml).
       CARGO_PROFILE_DEV_DEBUG: "0"
-      # No case reads the web UI; building it would cost npm ci + a vite build.
-      SCARAB_KIND_SKIP_UI: "1"
     steps:
       # ONLY WHEN SHORT. The cleanup is slow (deleting ~30 GB of small files: 1.5-4
       # billed minutes a run), and today's runner images are 145 GB disks (113 GB
@@ -94,6 +92,17 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest,just,cargo-zigbuild@0.24.0
+      # The web UI the release serves, and Chromium for the browser cases.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/scarab-web-ui/package-lock.json
+      - name: Install UI deps + Chromium
+        working-directory: ui/scarab-web-ui
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
       # kind, kubectl, Helm 4 and zig, pinned (see the action's header).
       - uses: $/.github/actions/kind-tools
       - name: just test e2e

@@ -24,15 +24,18 @@
 #      `plugin-argocd`. It is a child process with its own EXIT trap, which
 #      deletes the fake Argo CD and stops its port-forwards however the pass
 #      ends.
-#   8. crash_resume, alone and last, one test at a time in name order: it
+#   8. the browser cases: Playwright on Chromium against the web UI the release
+#      serves (ui/scarab-web-ui/e2e-live). Runs when there is no filter or the
+#      filter is part of its name, `web-ui`
+#   9. crash_resume, alone and last, one test at a time in name order: it
 #      kills the server every case talks to, and restarts the kubelet and
 #      containerd on the node
 #
 # Around them, the depot-authz gate (crates/scarab-e2e/tests/depot_authz.rs):
 # no Step may read a blob its workspace token does not cover, which the
 # Depot counts in both modes of `workspace.blobAuthz` and refuses in
-# `enforce`. It reads the Depot's counters before pass 1, after pass 7 and
-# after pass 8, and then makes one such read itself, which must be counted.
+# `enforce`. It reads the Depot's counters before pass 1, after pass 8 and
+# after pass 9, and then makes one such read itself, which must be counted.
 # A failure names the Run, the Step and the blob. It runs when there is no
 # filter or the filter is part of its name: `just test e2e depot-authz` runs
 # it alone, over its own Run.
@@ -252,6 +255,24 @@ case plugin-argocd in
     bash "$here/plugin-verify.sh" \
       || { rc=$?; echo "==> pass FAILED: plugin-argocd"; } ;;
   *) echo "==> pass: plugin-argocd skipped (the filter '$filter' is not part of its name)" ;;
+esac
+# The UI's tests need its node_modules and a Chromium (the first run downloads
+# it, as `just test ui` does).
+web_ui() {
+  local ui="$root/ui/scarab-web-ui"
+  command -v npm >/dev/null 2>&1 || { echo "error: 'npm' not found on PATH" >&2; return 1; }
+  [ -d "$ui/node_modules" ] || npm --prefix "$ui" ci || return 1
+  ( cd "$ui" && npx playwright install chromium ) || return 1
+  # The passes above reclaim every connection to the in-cluster Forgejo.
+  SCARAB_E2E_UI_CONNECTION="$(bash "$here/libs.sh" connection "$SCARAB_E2E_UI_ORG")" || return 1
+  export SCARAB_E2E_UI_CONNECTION
+  npm --prefix "$ui" run test:e2e-live
+}
+case web-ui in
+  *"$filter"*)
+    echo "==> pass: web-ui"
+    web_ui || { rc=$?; echo "==> pass FAILED: web-ui"; } ;;
+  *) echo "==> pass: web-ui skipped (the filter '$filter' is not part of its name)" ;;
 esac
 gate no_read_fell_outside_its_token
 pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1

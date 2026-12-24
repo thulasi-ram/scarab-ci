@@ -299,11 +299,13 @@ non-zero when any failed:
 | forgejo-https | the forge_token cases, over https |
 | cluster | the executor's and the plugin runtime's live cluster suites, in namespace `scarab-kube-tests` |
 | plugin-argocd | `plugin-verify.sh`: runs the published Argo CD plugin (github.com/scarab-ci/plugin-argocd) at the commit `plugins/argocd.env` pins, by digest. It starts a fake Argo CD (`plugins/fake-argocd.py`, in a stock python image) as a Pod and Service in the release namespace, installs the plugin through the API from the manifest in `acme/scarab-libs` on the in-cluster Forgejo (fetch, then install with the reviewed hash and the image by digest), binds its connection, then checks the isolation probe, the Pod's read of Argo CD through the broker with the bound credential, and that the kill switch makes the broker answer 403 and scales the workload to 0. It deletes the fake Argo CD when it ends. `scripts/pin_plugin_argocd.sh <commit>` moves the pin |
+| web-ui | `ui/scarab-web-ui/e2e-live`: Playwright on Chromium against the web UI the release serves. A run started from the UI in an Environment that allows only `main` gets its input and its secret, and so does its rerun; a gate approved from the UI releases the step after it, and a rejected one ends the Run. The repository is `acme/verify-ui` on the in-cluster Forgejo. The first run downloads Chromium |
 | crash_resume | last, on its own: it kills the server every other case talks to |
 
 `just test e2e <filter>` passes a nextest filter to every nextest pass; the
-plugin-argocd pass runs only when the filter is part of its name (so `just test
-e2e argocd` runs it alone, with the nextest passes matching nothing). The test binaries
+plugin-argocd and web-ui passes run only when the filter is part of their name
+(so `just test e2e argocd` runs that one alone, with the nextest passes matching
+nothing). The test binaries
 run on the host. `test-env.sh` gives them what the host cannot reach directly:
 
 - Postgres (for the e2e case that seeds a connection), Forgejo, the Depot and
@@ -550,7 +552,8 @@ password in `.state/forgejo-admin-password`), a fresh API token (the earlier
 `.scarab/ci.yaml` (a seed file whose content changed is updated in place), 55 filler repos (more than the adapter's page
 size of 50, so the pick-list must page), an org repo reached by a team member
 and a collaborator (with a Pipeline for the case where that collaborator, who
-may only read, opens a pull request by a push to `refs/for/main`), and the private repos of the forge_token cases. It writes
+may only read, opens a pull request by a push to `refs/for/main`), the private repos of the forge_token cases, and `acme/verify-ui`, with the two
+pipelines of the browser cases. It writes
 `.state/forgejo.env` (mode 600), the `SCARAB_TEST_FORGEJO_*` values the tests
 read. Its hooks are stamped with `.state/forgejo-webhook-secret`, which the
 release gets as `secrets.forgejoWebhookSecret`.
@@ -625,7 +628,7 @@ Pod-side probe in `test-env.sh` finds it.
 |---|---|---|
 | `SCARAB_KIND_PROFILE` | `dev` | cargo profile for the binaries (`release` for a faster drain, slower build) |
 | `SCARAB_KIND_SKIP_BUILD` | `0` | `1` uses the binaries already in `.mount/bin` |
-| `SCARAB_KIND_SKIP_UI` | `0` | `1` builds no web UI and stages none; the server runs API-only (CI sets it) |
+| `SCARAB_KIND_SKIP_UI` | `0` | `1` builds no web UI and stages none; the server runs API-only and the web-ui pass fails |
 | `SCARAB_KIND_FORCE_SWITCH` | `0` | `1` switches modes while step Pods are running (their Attempts fail on resume) |
 | `SCARAB_KIND_RECREATE` | `0` | `1` deletes and recreates a `scarab-dev` cluster that does not fit (its data goes with it) |
 | `SCARAB_DEV_ORG` | `thulasi-ram` | org whose `production` Environment dev mode seeds |

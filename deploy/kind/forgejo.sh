@@ -376,6 +376,48 @@ for o in "$owner" "$dev_org" "$verify_org"; do
 done
 # Only the admin's own copy is in /user/repos.
 total=$((total + 1))
+
+# The repo of the browser cases (ui/scarab-web-ui/e2e-live). It belongs to
+# $verify_org, not to the admin, so it is not in the admin's /user/repos.
+# `deploy` runs in an Environment, takes an input and declares a secret; the
+# Step prints the input, a digest of the secret (the log masks its value), and
+# an id that differs for every Pod. `gate` waits for a decision.
+ui_repo=verify-ui
+echo "==> seeding $verify_org/$ui_repo (the browser cases)"
+REPO_OWNER="$verify_org" ensure_repo "$ui_repo" true
+REPO_OWNER="$verify_org" put_file "$ui_repo" ".scarab/deploy.yaml" "$(cat <<'YAML'
+on:
+  manual: {}
+environment: verify-ui
+interface:
+  inputs:
+    - { name: greeting, type: string }
+steps:
+  - id: show
+    image: busybox:latest
+    security:
+      run_as_user: 1000
+    secrets: [UI_TOKEN]
+    command:
+      - sh
+      - -c
+      - 'echo "greeting=$SCARAB_PARAM_GREETING token=$(sha256sum < /scarab/secrets/UI_TOKEN | cut -c1-16) pod=$(cat /proc/sys/kernel/random/uuid)"'
+YAML
+)"
+REPO_OWNER="$verify_org" put_file "$ui_repo" ".scarab/gate.yaml" "$(cat <<'YAML'
+on:
+  manual: {}
+steps:
+  - id: approve
+    gate: manual
+  - id: after
+    image: busybox:latest
+    needs: [approve]
+    security:
+      run_as_user: 1000
+    command: ["sh", "-c", "true"]
+YAML
+)"
 libs_commit="$(cat "$state/libs/$owner.commit")"
 server_host="scarab-forgejo.$ns.svc.cluster.local"
 
@@ -402,6 +444,9 @@ SCARAB_TEST_FORGEJO_WEBHOOK_SECRET=$webhook_secret
 SCARAB_TEST_FORGEJO_REPO=$owner/$hook_repo
 SCARAB_TEST_FORGEJO_PRIVATE_REPO=$private_repo
 SCARAB_TEST_FORGEJO_ADMIN_PASSWORD=$password
+# The org and repo of the browser cases (ui/scarab-web-ui/e2e-live).
+SCARAB_E2E_UI_ORG=$verify_org
+SCARAB_E2E_UI_REPO=$ui_repo
 # The admin's copy of the libraries (deploy/kind/libs.sh): the repo, its
 # commit, and the clone library the forge_token cases find installed.
 SCARAB_TEST_FORGEJO_LIBS_REPO=$libs_repo
