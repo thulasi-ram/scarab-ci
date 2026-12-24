@@ -184,10 +184,11 @@ impl Executor for RedactionLedgerExecutor {
     async fn cancel(&self, handle: &ExecHandle) -> Result<(), ExecError> {
         // A unit cancelled before any poll saw it run still records its
         // start: poll once first.
-        if let Ok(state) = self.inner.poll(handle).await {
-            if Self::ran(&state) {
-                self.mark_started(handle).await;
-            }
+        match self.inner.poll(handle).await {
+            Ok(state) if Self::ran(&state) => self.mark_started(handle).await,
+            Ok(_) => {}
+            Err(e) => tracing::warn!(unit = %handle.0, error = %e,
+                "a cancelled unit's state could not be read; its start may not be recorded"),
         }
         let cancelled = self.inner.cancel(handle).await;
         self.forget(handle);

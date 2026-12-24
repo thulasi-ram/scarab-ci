@@ -398,8 +398,9 @@ is still unbuilt. None of these reverse a decision; two refine one.
   depending on an earlier fence's pack) must be refcounted or re-packed **before** pack-grain
   expiry is ever written — ticketed. **Update 2026-08-26 (git-bug ec294b7):** that dependency is
   now recorded — every success record's transaction writes fence-grain borrow edges
-  (`depot_fence_borrows`, keyed on the full published closure, share-locking the owners' pack
-  rows) behind a migration-stamped backfill epoch, so committed expiry has its gate; the expiry
+  (`depot_fence_borrows`, share-locking the owners' pack rows; keyed on the full published closure
+  until 0.28.1, and since then on the members its own packs lack, with one owner for each,
+  git-bug d34026b) behind a migration-stamped backfill epoch, so committed expiry has its gate; the expiry
   pass itself remains the ticketed successor. **Update 2026-08-26 (git-bug 6499fb1): the expiry
   pass shipped** (`crates/scarab-server/src/depot_expiry.rs`) — control-plane-side (victim
   selection is run policy), one victim fence per transaction under the reclaimer's advisory lock,

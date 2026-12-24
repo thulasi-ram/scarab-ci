@@ -77,6 +77,13 @@ release.yml uses that version's section as the GitHub Release text. See
   steps, except those that need it, now run on instead of being cancelled, and the Run ends failed, not
   dead-lettered. See
   [When an exchange gives no credential](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#when-an-exchange-gives-no-credential).
+- **A refused cloud identity says which setting is wrong.** On AWS a role that does not trust the identity, a
+  missing profile and a missing trust anchor are all the same 403. A plugin can now tell Scarab which of the three
+  it is, and the step says so and what to check. The cloud's own message is not on the page. The AWS plugin does this
+  from its next release on; with an older one the step shows the 403 as before. See
+  [When an exchange gives no credential](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#when-an-exchange-gives-no-credential).
+- **The server's log has no more `failed with status 500` lines from `kube_client`.** They were errors that did not
+  say which request failed. Scarab's own lines do. To see them again, name `kube_client` in `RUST_LOG`.
 
 ### Bug Fixes
 

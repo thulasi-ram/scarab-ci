@@ -82,8 +82,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // formatter is the production default — SCARAB_LOG_FORMAT=text opts into
     // the human-readable dev format.
     {
+        use scarab_server::base::process::log_filter::directives;
         use tracing_subscriber::EnvFilter;
-        let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+        // One that cannot be read counts as none.
+        let rust_log = std::env::var(EnvFilter::DEFAULT_ENV).ok();
+        let filter = EnvFilter::try_new(directives(rust_log.as_deref()))
+            .unwrap_or_else(|_| EnvFilter::new(directives(None)));
         if std::env::var("SCARAB_LOG_FORMAT").as_deref() == Ok("text") {
             tracing_subscriber::fmt().with_env_filter(filter).init();
         } else {

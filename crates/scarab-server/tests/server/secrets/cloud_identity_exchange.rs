@@ -393,6 +393,21 @@ async fn the_run_page_has_the_clouds_answer_and_the_log_the_plugins_words() {
             denied,
         ),
         (
+            "refused, with a reason core knows",
+            vec![(no, named, REFUSAL)],
+            json!({"error": WORDS, "reason": "profile_not_found"}).to_string(),
+            shown.as_str(),
+            "the cloud answered 403 (AccessDenied). Plugin `cloud` says that the profile in the \
+             identity's settings does not exist. Check ",
+        ),
+        (
+            "refused, with a reason of the plugin's own",
+            vec![(no, named, REFUSAL)],
+            json!({"error": WORDS, "reason": WORDS}).to_string(),
+            shown.as_str(),
+            "the cloud answered 403 (AccessDenied)\"",
+        ),
+        (
             "refused in no plain name",
             vec![(no, "Access denied!", REFUSAL)],
             says.clone(),

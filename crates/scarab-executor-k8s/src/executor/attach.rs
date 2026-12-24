@@ -78,8 +78,11 @@ impl K8sExecutor {
         is_init: bool,
         timeout_secs: u64,
     ) -> Result<(), ExecError> {
+        let mut unread = None;
         for _ in 0..(timeout_secs * 5) {
-            if let Ok(p) = pods.get(pod).await {
+            let read = pods.get(pod).await;
+            unread = read.as_ref().err().map(ToString::to_string);
+            if let Ok(p) = read {
                 let running = if is_init {
                     init_container_running(&p, container)
                 } else {
@@ -102,6 +105,9 @@ impl K8sExecutor {
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        if let Some(error) = unread {
+            tracing::warn!(%pod, %error, "waiting for a container: the last read of its Pod failed");
         }
         Err(ExecError::NotStartedInTime {
             unit: format!("container {container} in {pod}"),
