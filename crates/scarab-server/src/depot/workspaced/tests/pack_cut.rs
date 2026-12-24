@@ -225,7 +225,7 @@ impl Cut {
             &warm_dir,
             cold.clone(),
             b"export-secret".to_vec(),
-            pg.depot.clone(),
+            pg.pool.clone(),
         )
         .expect("open the workspace state");
         Some(Self {

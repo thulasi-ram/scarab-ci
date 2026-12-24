@@ -2,7 +2,6 @@ mod cache_inmemory;
 mod cache_pg;
 mod chart_items;
 mod cloud_identities;
-mod depot_login;
 mod environment_maintainers;
 mod forge_registry;
 mod list_runs;

@@ -442,13 +442,6 @@ if [ "$mode" = chaos ]; then
 else
   kc delete -n "$ns" -f "$here/toxiproxy.yaml" --ignore-not-found >/dev/null
 fi
-# The Depot's own login (git-bug 39b9c85), as a real install would make it: a
-# query of the Depot that needs another right fails here. The server gives it
-# its rights in the mode's database.
-kc exec -n "$ns" deploy/scarab-postgres -- psql -U scarab -d scarab -v ON_ERROR_STOP=1 -qtAc \
-  "do \$\$ begin create role scarab_depot login password 'depot'; exception when duplicate_object then null; end \$\$"
-kc create secret generic scarab-depot-database -n "$ns" --dry-run=client -o yaml \
-  --from-literal=url="${database_url/scarab:scarab@/scarab_depot:depot@}" | kc apply -f - >/dev/null
 
 # Forgejo, in every mode. In e2e mode TLS goes in front of it (forgejo-tls.yaml),
 # with a certificate from a CA of the stack's own: the forge_token cases need an
@@ -619,10 +612,6 @@ v = {
         "resultsTokenSecret": e["V_RESULTS"],
         "workspaceTokenSecret": e["V_WORKSPACE"],
     },
-    "workspace": {"database": {
-        "login": "scarab_depot",
-        "urlSecret": {"name": "scarab-depot-database", "key": "url"},
-    }},
 }
 if e["V_MODE"] != "dogfood":
     # The in-cluster Forgejo's hooks are stamped with this secret.
@@ -657,7 +646,7 @@ if e["V_MODE"] == "chaos":
     # the plugin runtime would delete the Deployments of plugins the chaos
     # database does not know.
     v["replicaCount"] = 2
-    v["workspace"]["replicaCount"] = 2
+    v["workspace"] = {"replicaCount": 2}
     v["plugins"] = {"enabled": False}
     # ADR-0077 rank 4 SIGSTOPs the scheduler leader for a little over the
     # 30 s lease TTL. At the chart's 3 failures x 15 s the kubelet restarts

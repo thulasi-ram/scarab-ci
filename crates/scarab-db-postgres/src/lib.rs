@@ -47,13 +47,11 @@ macro_rules! attempts_latest_first {
 mod chart_apply;
 /// Which items the Helm chart owns, read by every store that writes them.
 mod chart_items;
-/// `CloudIdentityStore` (ADR-0090): cloud identities by scope; and the open
-/// step credential exchanges.
+/// `CloudIdentityStore` (ADR-0090): cloud identities by scope.
 mod cloud_identities;
 /// The `Db` port over the pool: one module per sub-trait of `Db`.
 mod db;
 mod delivery;
-mod depot_login;
 /// `EnvironmentGovernanceStore` (ADR-0071 §2, §3, §8): baseline, eligibility,
 /// overlays and grants, and the one-snapshot read admission makes.
 mod environment_governance;
@@ -75,6 +73,9 @@ mod plugins;
 /// `PolicyStore` (ADR-0075): Policies, their versions, and PolicyDecisions.
 mod policies;
 mod schedules;
+/// `StepCredentialExchangeStore` (ADR-0090): open step credential
+/// exchanges, by the SHA-256 of their token.
+mod step_credential_exchanges;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
@@ -408,7 +409,10 @@ impl PostgresDb {
             rebuild_invalid_indexes(&mut conn).await
         }
         .await;
-        let unlocked = release_migrate_lock(&mut conn).await;
+        let unlocked = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+            .bind(MIGRATE_LOCK)
+            .execute(&mut *conn)
+            .await;
         if result.is_err() || unlocked.is_err() {
             // It may still hold a lock (the migrator's own is not let go
             // when a migration fails): closed, not handed back to the pool.
@@ -1394,17 +1398,6 @@ async fn take_migrate_lock(conn: &mut sqlx::PgConnection) -> Result<(), DbError>
         }
         tokio::time::sleep(MIGRATE_LOCK_POLL).await;
     }
-}
-
-/// Let go of [`MIGRATE_LOCK`]. On an error, close the connection: it may still
-/// hold the lock.
-async fn release_migrate_lock(conn: &mut sqlx::PgConnection) -> Result<(), DbError> {
-    sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
-        .bind(MIGRATE_LOCK)
-        .execute(conn)
-        .await
-        .map(|_| ())
-        .map_err(db_err)
 }
 
 /// Drop and build again each index of [`CONCURRENT_INDEXES`] that is

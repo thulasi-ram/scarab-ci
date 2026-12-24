@@ -18,16 +18,6 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
-### Security
-
-- **The Data Depot can have a database login of its own.** It used the server's, with rights on every table, and
-  every step Pod can reach the Depot over the network. Create a login in Postgres and name it in
-  `workspace.database`: the server gives it rights on the Depot's tables and two columns of `runs`, at every start,
-  and the Depot's Pod no longer gets the server's database URL or password. The server refuses to start with a
-  login that can come to more. Without one nothing changes
-  ([how to set it up](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md#the-data-depots-own-database-login);
-  git-bug 39b9c85).
-
 ## [0.29.1] - 2026-12-24
 
 ### Enhancement

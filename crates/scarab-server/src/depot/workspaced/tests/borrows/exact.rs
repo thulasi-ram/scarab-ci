@@ -64,7 +64,7 @@ impl Chain {
         let second = holder(&h, "second", b"second", 0).await;
         let third = holder(&h, "third", b"third", 0).await;
         let live = borrower(&h, "live", b"shared").await;
-        let db = &h.pg.pool.clone();
+        let db = &h.state.db.clone();
         for run in old {
             seed_run(db, run, "succeeded", 3600, false).await;
         }
@@ -116,7 +116,7 @@ impl Chain {
     }
 
     fn db(&self) -> &PgPool {
-        &self.h.pg.pool
+        &self.h.state.db
     }
 }
 
@@ -354,7 +354,7 @@ async fn exact_undoes_a_later_on() {
     far.tree(&tree, None).await;
     far.publish(&tree).await;
     let (near, far) = (fence_key(&near.fence), fence_key(&far.fence));
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     sqlx::query("UPDATE depot_borrow_tracking_epoch SET epoch = 0")
         .execute(db)
         .await

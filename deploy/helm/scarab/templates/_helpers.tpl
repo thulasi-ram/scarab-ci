@@ -432,34 +432,6 @@ true
 SCARAB_DATABASE_URL PGHOST PGHOSTADDR PGPORT PGUSER PGPASSWORD PGPASSFILE PGDATABASE PGSSLMODE PGSSLROOTCERT PGSSLCERT PGSSLKEY PGAPPNAME PGOPTIONS
 {{- end -}}
 
-{{/* The names that say who connects to the database, as a regular expression.
-     With a login of the Depot's own (workspace.database.urlSecret, git-bug
-     39b9c85) its Pod gets none of the server's. */}}
-{{- define "scarab.databaseLoginKeys" -}}
-^(SCARAB_DATABASE_URL|PGUSER|PGPASSWORD|PGPASSFILE|PGSSLCERT|PGSSLKEY)$
-{{- end -}}
-
-{{/* `true` when the Data Depot connects to Postgres with its own login. Fails
-     the render on a half set workspace.database. */}}
-{{- define "scarab.depotOwnLogin" -}}
-{{- $db := .Values.workspace.database | default dict -}}
-{{- $url := $db.urlSecret | default dict -}}
-{{- if $url.name -}}
-{{- if not $url.key -}}
-{{- fail "workspace.database.urlSecret.name is set without .key: name the key of that Secret that holds the Data Depot's database URL" -}}
-{{- end -}}
-{{- if not $db.login -}}
-{{- fail "workspace.database.urlSecret is set without workspace.database.login: the server gives the login of that URL its rights, so it has to know its name" -}}
-{{- end -}}
-{{- if and (eq $url.name (include "scarab.secretName" .)) (eq $url.key "SCARAB_DATABASE_URL") -}}
-{{- fail "workspace.database.urlSecret names the server's own database URL; the Data Depot's is another one, with workspace.database.login as its user" -}}
-{{- end -}}
-true
-{{- else if $url.key -}}
-{{- fail "workspace.database.urlSecret.key is set without .name" -}}
-{{- end -}}
-{{- end -}}
-
 {{/* The keys of the Secret (the chart's own or secrets.existingSecret) the
      Data Depot's Pod gets, and no other (git-bug 9615349), space-separated:
      its secrets, the object store settings an existingSecret may hold beside
@@ -497,15 +469,7 @@ true
 {{- fail (printf "workspace.extraSecretKeys: %s is the credential of a forge connection (scarab.connections), which only the server uses" .) -}}
 {{- end -}}
 {{- end -}}
-{{- $keys = concat $keys $extra | uniq -}}
-{{- if include "scarab.depotOwnLogin" . -}}
-{{- $own := list -}}
-{{- range $keys -}}
-{{- if not (regexMatch (include "scarab.databaseLoginKeys" $) .) -}}{{- $own = append $own . -}}{{- end -}}
-{{- end -}}
-{{- $keys = $own -}}
-{{- end -}}
-{{- join " " $keys -}}
+{{- join " " (concat $keys $extra | uniq) -}}
 {{- end -}}
 
 {{/* The scarab.extraEnv names that reach the Data Depot, as a regular

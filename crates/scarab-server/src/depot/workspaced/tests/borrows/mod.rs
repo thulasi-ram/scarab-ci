@@ -404,7 +404,7 @@ async fn a_reader_that_waited_for_the_swap_does_not_see_nobody() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let victim = expiry_drain(&h, "victim", "victim").await;
     seed_run(db, "victim", "succeeded", 3600, false).await;
     full(db).await;
@@ -467,7 +467,7 @@ async fn expiry_deletes_nothing_without_the_mark() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let fence = holder(&h, "free", b"free", 0).await;
     seed_run(db, "free", "succeeded", 3600, false).await;
     sqlx::query("TRUNCATE depot_fence_borrows")
@@ -620,9 +620,8 @@ async fn sessions_of_other_users_can_be_an_older_server() {
         done.expect("another user");
     }
     let url: PgConnectOptions = swap_db(&pg.admin_url, &pg.dbname).parse().expect("a URL");
-    // The pools of the test have no name either.
+    // The pool of the test has no name either.
     pg.pool.close().await;
-    pg.depot.close().await;
     let reader = url.clone().username(&role).password("reader");
     let mut reader = reader.connect().await.expect("a session");
     for (name, unknown) in [

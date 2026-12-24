@@ -36,7 +36,7 @@ async fn owners_of(h: &DepotHarness, borrower: &Fence) -> Vec<String> {
          ORDER BY owner_fence",
     )
     .bind(fence_key(borrower))
-    .fetch_all(&h.pg.pool)
+    .fetch_all(&h.state.db)
     .await
     .expect("read the edges")
 }
@@ -53,7 +53,7 @@ pub(super) async fn holder(h: &DepotHarness, run: &str, blob: &[u8], age: i64) -
     sqlx::query("UPDATE depot_packs SET created_at = created_at - $2 WHERE fence_key = $1")
         .bind(&key)
         .bind(age)
-        .execute(&h.pg.pool)
+        .execute(&h.state.db)
         .await
         .expect("age the holder's packs");
     key
@@ -110,7 +110,7 @@ async fn two_drains_that_share_the_empty_tree_record_no_edge() {
         // The earlier drain's packs are the newer ones, so a claim that asked
         // for an owner here would find the other fence, not itself.
         sqlx::query("UPDATE depot_packs SET created_at = created_at + 100")
-            .execute(&h.pg.pool)
+            .execute(&h.state.db)
             .await
             .expect("make the packs newer");
     }
@@ -171,7 +171,7 @@ async fn post_while_expiry_deletes(
     drain: &Drain<'_>,
     root: &Tree,
 ) -> (StatusCode, String) {
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let mut expiry = db.begin().await.expect("begin the expiry transaction");
     let doomed: Vec<String> =
         sqlx::query_scalar("SELECT pack_key FROM depot_packs WHERE fence_key = $1 FOR UPDATE")
@@ -266,7 +266,7 @@ async fn the_last_holder_deleted_while_the_claim_waits_is_a_422_and_writes_nothi
     let committed: i64 =
         sqlx::query_scalar("SELECT count(*) FROM depot_packs WHERE fence_key = $1 AND committed")
             .bind(fence_key(&drain.fence))
-            .fetch_one(&h.pg.pool)
+            .fetch_one(&h.state.db)
             .await
             .expect("count committed packs");
     assert_eq!(committed, 0, "the flip was rolled back");
@@ -297,7 +297,7 @@ async fn the_claim_locks_the_fences_own_packs() {
         "SELECT 1 FROM depot_packs WHERE fence_key = $1 AND kind = 'body' FOR UPDATE NOWAIT",
     )
     .bind(&own)
-    .execute(&h.pg.pool)
+    .execute(&h.state.db)
     .await;
     assert!(taken.is_err(), "expiry must wait for the claim");
 }
@@ -350,7 +350,7 @@ async fn a_deadlock_in_the_record_transaction_is_tried_once_more() {
     let Some(h) = DepotHarness::start().await else {
         return;
     };
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     h.runs_of_one_org(&["owner", "borrower"]).await;
     let blob = b"held by the owner";
     let owner = holder(&h, "owner", blob, 0).await;
@@ -358,7 +358,7 @@ async fn a_deadlock_in_the_record_transaction_is_tried_once_more() {
         "CREATE SEQUENCE tries; \
          CREATE TABLE deadlocks (n bigint NOT NULL); \
          INSERT INTO deadlocks VALUES (1000); \
-         CREATE FUNCTION raise_deadlock() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN \
+         CREATE FUNCTION raise_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
              IF nextval('tries') <= (SELECT n FROM deadlocks) THEN \
                  RAISE EXCEPTION 'constructed deadlock' USING ERRCODE = '40P01'; \
              END IF; \
@@ -427,7 +427,7 @@ async fn a_file_that_reads_as_an_empty_tree_survives_a_restart_and_reads_back() 
         let kinds: Vec<String> =
             sqlx::query_scalar("SELECT kind FROM depot_pack_members WHERE address = $1")
                 .bind(format!("sha256:{}", empty.hash))
-                .fetch_all(&h.pg.pool)
+                .fetch_all(&h.state.db)
                 .await
                 .expect("read the rows");
         assert_eq!(kinds, [if tree_first { "tree" } else { "blob" }], "one row");
@@ -540,7 +540,7 @@ pub(super) async fn copies_of(h: &DepotHarness, blob: &str) -> Vec<String> {
         "SELECT pack_key FROM depot_pack_members WHERE address = $1 ORDER BY pack_key",
     )
     .bind(format!("sha256:{blob}"))
-    .fetch_all(&h.pg.pool)
+    .fetch_all(&h.state.db)
     .await
     .expect("read the copies")
 }
@@ -586,7 +586,7 @@ async fn a_read_goes_on_to_the_last_copy_and_giving_up_is_an_error() {
     )
     .bind(format!("sha256:{blob}"))
     .bind(last)
-    .execute(&h.pg.pool)
+    .execute(&h.state.db)
     .await
     .expect("rows of lost packs");
     let first = &copies_of(&h, &blob).await[0];
@@ -636,7 +636,7 @@ async fn a_cut_pack_is_a_bad_copy_and_a_silent_store_is_not() {
     )
     .bind(format!("sha256:{blob}"))
     .bind(&packs[0])
-    .fetch_one(&h.pg.pool)
+    .fetch_one(&h.state.db)
     .await
     .expect("the first copy's range");
     // One byte short, then nothing of the member at all.
@@ -721,7 +721,7 @@ async fn random_drain(h: &DepotHarness, rng: &mut StdRng, run: &str) -> Record {
 /// Expire until nothing more goes, then scan the bucket twice. Answers how
 /// many fences and objects went.
 async fn expire_and_scan(h: &DepotHarness) -> (u32, u64) {
-    let db = &h.pg.pool;
+    let db = &h.state.db;
     let mut fences = 0;
     loop {
         match expire_now(db, &expiry_ttls()).await {
@@ -742,7 +742,7 @@ async fn expire_and_scan(h: &DepotHarness) -> (u32, u64) {
     let (skip, mut pending) = (HashSet::new(), HashSet::new());
     let mut objects = 0;
     for _ in 0..2 {
-        objects += reclaim_orphan_packs_once(&h.state.db, &h.cold, &skip, &mut pending)
+        objects += reclaim_orphan_packs_once(db, &h.cold, &skip, &mut pending)
             .await
             .expect("the byte scan")
             .0;
@@ -801,7 +801,7 @@ async fn every_living_record_reads_back_after_everything_else_expired() {
         for record in records.iter_mut().filter(|r| r.living) {
             if rng.gen_bool(0.8) {
                 record.living = false;
-                seed_run(&h.pg.pool, &record.run, "succeeded", 3600, false).await;
+                seed_run(&h.state.db, &record.run, "succeeded", 3600, false).await;
             }
         }
         let gone = expire_and_scan(&h).await;

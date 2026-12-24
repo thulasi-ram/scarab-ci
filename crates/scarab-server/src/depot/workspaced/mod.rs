@@ -31,10 +31,8 @@
 //!
 //! In Kubernetes, capability comes from the ServiceAccount and the mounted
 //! Secrets, not from the image: the chart's workspace StatefulSet gets no
-//! RoleBinding, and only the settings it reads. Its Postgres login is the
-//! server's, or one of its own that the server limits to the Depot's tables
-//! (git-bug 39b9c85). A query that needs another right adds it to `GRANTS` in
-//! `scarab-db-postgres`; the Depot's tests run with those rights and no more.
+//! RoleBinding; `SCARAB_DATABASE_URL` arrives via the shared Secret it always
+//! received (and used to ignore).
 //!
 //! ## Vocabulary
 //!
@@ -569,9 +567,6 @@ pub async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     let db = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy(&config.database_url)
         .map_err(|e| format!("SCARAB_DATABASE_URL does not parse: {e}"))?;
-    if let Some(login) = &config.depot_database_login {
-        check_login(&db, login).await?;
-    }
 
     let (app, state) = router_and_state(
         &ws.data_dir,
@@ -617,43 +612,6 @@ pub async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("workspace service shutdown complete");
     Ok(())
 }
-
-/// Refuse to serve when the database URL is not that of the Depot's own
-/// `login` (git-bug 39b9c85), or Postgres does not let it in: with the
-/// server's URL everything would work, and the limit would be gone without a
-/// word. A database that cannot be reached is no reason to stop, as in
-/// [`serve`].
-async fn check_login(db: &sqlx::PgPool, login: &str) -> Result<(), String> {
-    let asked = sqlx::query_scalar::<_, String>("SELECT session_user::text").fetch_one(db);
-    match tokio::time::timeout(LOGIN_CHECK_TIMEOUT, asked).await {
-        Ok(Ok(user)) if user == login => Ok(()),
-        Ok(Ok(user)) => Err(format!(
-            "refusing to serve: SCARAB_DATABASE_URL connects as {user:?}, and the Data Depot's \
-             own login is {login:?} (SCARAB_DEPOT_DATABASE_LOGIN). Put a URL with that login in \
-             the Secret of workspace.database.urlSecret"
-        )),
-        // Class 28: no such login, or a wrong password.
-        Ok(Err(sqlx::Error::Database(e))) if e.code().is_some_and(|c| c.starts_with("28")) => {
-            Err(format!(
-                "refusing to serve: Postgres does not let the Data Depot's login {login:?} in: {e}"
-            ))
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(login, error = %e, "could not check the Depot's database login");
-            Ok(())
-        }
-        Err(_) => {
-            tracing::warn!(
-                login,
-                "no answer from Postgres: the Depot's database login is not checked"
-            );
-            Ok(())
-        }
-    }
-}
-
-/// How long the start waits for [`check_login`].
-const LOGIN_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The boot write-probe of the cold store (ADR-0067 part 1): `put`, `get_range`
 /// back, `delete` — refuse to serve when any of the three fails.

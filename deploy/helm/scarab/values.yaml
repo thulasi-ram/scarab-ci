@@ -900,19 +900,6 @@ workspace:
   # Secret (SCARAB_CAS_CONCURRENCY). A SCARAB_* key that only the server reads
   # fails the render, and so does the `credential.env` of a forge connection.
   extraSecretKeys: []
-  # A Postgres login of the Data Depot's own. Empty, it uses the server's,
-  # which has rights on every table. To set it up: create the login in
-  # Postgres; set `login` to its name and upgrade, and the server gives it the
-  # rights the Depot needs, now and at each later start; then set `urlSecret`
-  # to the Secret and key that hold a database URL with that login. The Depot
-  # then gets neither the server's URL nor its PGUSER, PGPASSWORD, PGPASSFILE,
-  # PGSSLCERT or PGSSLKEY. See "The Data Depot's own database login" in the
-  # chart's README.
-  database:
-    login: ""
-    urlSecret:
-      name: ""
-      key: ""
   # The scarab-wsfetch image, and it is ONE knob for TWO containers in every
   # workspace Step Pod (ADR-0061):
   #   - the FETCHER init container (s3-feed): pulls a Step's input snapshots
