@@ -2,7 +2,7 @@
 {{- /*
   `scarab-server depot borrows`: removes the rows of the Data Depot's table of
   borrows that only repeat others, on an install that ran a version before
-  0.28.1. As for depot-verify.yaml: a Pod of its own that nothing selects, and
+  0.28.1, and then those that no stored output needs. As for depot-verify.yaml: a Pod of its own that nothing selects, and
   a name made from the Pod, because a Job cannot be changed.
 */ -}}
 {{- $pod := include "scarab.depotBorrowsPod" . -}}

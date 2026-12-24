@@ -130,7 +130,7 @@ async fn report_mode_counts_and_deletes_nothing() {
 
     // As the server starts it.
     let every = Duration::from_millis(1);
-    let task = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::Report, every);
+    let task = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::Report, 100, every);
     eventually("the report", || async {
         metrics::depot_expiry_report() == Some((3, 2))
     })
@@ -171,9 +171,9 @@ async fn off_runs_no_pass() {
     seed_run(db, "free", "succeeded", 3600, false).await;
 
     let every = Duration::from_millis(1);
-    let off = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::Off, every);
+    let off = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::Off, 100, every);
     assert!(off.is_none());
-    let on = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::On, every);
+    let on = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::On, 100, every);
     eventually("the deletion", || async {
         expiry_rows_of(db, &fence).await == (0, 0, 0, 0)
     })
@@ -277,7 +277,7 @@ async fn a_held_pass_lock_is_counted() {
 
     let before = metrics::depot_expiry_lock_busy();
     let every = Duration::from_millis(1);
-    let on = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::On, every);
+    let on = spawn_expiry(db.clone(), expiry_ttls(), DepotExpiry::On, 100, every);
     eventually("two passes that found the lock held", || async {
         metrics::depot_expiry_lock_busy() >= before + 2
     })

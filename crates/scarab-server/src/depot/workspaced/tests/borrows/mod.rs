@@ -1,6 +1,8 @@
 //! `depot borrows` ([`crate::depot::borrows`]) against a real Postgres: what it
 //! leaves out, what it refuses, and what others see while it runs.
 
+mod exact;
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -19,12 +21,13 @@ use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
 
 /// `on`, for small graphs: every record with two rows or more can lose one. The
 /// test's own pool has no name, so it is an unknown session.
-fn on() -> Options {
+pub(super) fn on() -> Options {
     Options {
         on: true,
         servers_checked: true,
         free_disk_mb: Some(10_000),
         max_wal_mb: 1_000,
+        max_mbps: 1_000,
         limits: Limits {
             reduce_above: 1,
             // An earlier session that was dropped lets go of its lock soon.
@@ -63,7 +66,7 @@ async fn records(db: &PgPool, fences: &[&str]) {
     .expect("records");
 }
 
-async fn edges(db: &PgPool, rows: &[(&str, &str)]) {
+pub(super) async fn edges(db: &PgPool, rows: &[(&str, &str)]) {
     for (borrower, owner) in rows {
         sqlx::query(
             "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
@@ -79,7 +82,7 @@ async fn edges(db: &PgPool, rows: &[(&str, &str)]) {
 
 /// Every row, marks and the table's file too: a table that was replaced is not
 /// the same.
-async fn table(db: &PgPool) -> (BTreeSet<(String, String, bool)>, String) {
+pub(super) async fn table(db: &PgPool) -> (BTreeSet<(String, String, bool)>, String) {
     let rows: Vec<(String, String, bool)> =
         sqlx::query_as("SELECT borrower_fence, owner_fence, via_chain FROM depot_fence_borrows")
             .fetch_all(db)
@@ -92,7 +95,7 @@ async fn table(db: &PgPool) -> (BTreeSet<(String, String, bool)>, String) {
     (rows.into_iter().collect(), file)
 }
 
-fn rows(want: &[(&str, &str, bool)]) -> BTreeSet<(String, String, bool)> {
+pub(super) fn rows(want: &[(&str, &str, bool)]) -> BTreeSet<(String, String, bool)> {
     let mark = [("#complete", "#complete", false)];
     want.iter()
         .chain(&mark)
@@ -684,7 +687,7 @@ async fn it_waits_for_the_migration_and_goes_on() {
         let migrate = async {
             waits.notified().await;
             sqlx::raw_sql(include_str!(
-                "../../../../../scarab-db-postgres/migrations/0165_depot_fence_borrows_complete.sql"
+                "../../../../../../scarab-db-postgres/migrations/0165_depot_fence_borrows_complete.sql"
             ))
             .execute(db)
             .await

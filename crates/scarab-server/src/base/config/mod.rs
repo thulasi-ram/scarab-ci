@@ -379,6 +379,8 @@ pub struct Config {
     pub retention_pack_days: u32,
     /// Whether packs past that are deleted, only counted, or left alone.
     pub depot_expiry: DepotExpiry,
+    /// The most stored outputs one expiry pass deletes.
+    pub depot_expiry_batch: u32,
     /// How long after a Run finishes its step Pods stay, in minutes (git-bug
     /// 986542a; default 60). The step Pod sweep deletes them after that.
     pub retention_step_pod_minutes: u32,
@@ -1025,6 +1027,7 @@ impl Config {
                 None => retention_workspace_days,
             },
             depot_expiry: DepotExpiry::from_env(&env)?,
+            depot_expiry_batch: stores::depot_expiry_batch(&env)?,
             retention_step_pod_minutes: match env("SCARAB_RETENTION_STEP_POD_MINUTES")
                 .filter(|v| !v.is_empty())
             {

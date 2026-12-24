@@ -97,9 +97,11 @@
 #      that runs goes on. The server's Pod template does not change, so it does
 #      not restart.
 #  17. depotBorrows, the Job that makes the Depot's table of borrows small
-#      again. Off by default, and with null. `report` and `on`, quoted or not,
-#      reach the command; `on` without the free disk space and any other word
-#      fail the render. The server's Pod template does not change.
+#      again, and then exact. Off by default, and with null. Each mode, `on`
+#      quoted or not, reaches the command; `on` and `exact` without the free
+#      disk space or for another version, `exact` while expiry deletes, and any
+#      other word fail the render. So does retention.depotExpiry=on beside this
+#      Job or that of 16. The server's Pod template does not change.
 #
 # Run by `just check all`. Usage: scripts/chart_render_check.sh [chart-dir]
 # (needs helm, yq v4 and python3).
@@ -320,6 +322,17 @@ for pair in '""=null' 'null=null' 'report=report' 'on=on' 'off=off' '"off"=off';
   [ "$got" = "${pair#*=}" ] || fail "retention.depotExpiry: ${pair%=*} renders '$got', want ${pair#*=}"
 done
 refuses "retention.depotExpiry=of" "it takes on, report or off" --set retention.depotExpiry=of
+expiry_batch() { # <the YAML value of retention.depotExpiryBatch>
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab") | .data.SCARAB_DEPOT_EXPIRY_BATCH' \
+    <<<"$(printf 'retention: {depotExpiryBatch: %s}\n' "$1" | helm template t "$chart" -f -)"
+}
+for pair in '""=null' 'null=null' '1=1' '1000=1000' '"10"=10'; do
+  got=$(expiry_batch "${pair%=*}")
+  [ "$got" = "${pair#*=}" ] || fail "retention.depotExpiryBatch: ${pair%=*} renders '$got', want ${pair#*=}"
+done
+for wrong in 0 1001 -1 ten; do
+  refuses "retention.depotExpiryBatch=$wrong" "a whole number from 1 to 1000" --set "retention.depotExpiryBatch=$wrong"
+done
 
 # 8. The plugin placement: one JSON value, absent when empty.
 plugin_placement() {
@@ -758,7 +771,7 @@ out=$(helm template t "$chart" "${verify[@]}" --set depotBorrows.mode=report)
 [ "$(server_pod "$off")" = "$(server_pod "$out")" ] || fail "depotBorrows.mode changes the server's Pod template"
 got=$(yq -N '[.spec.backoffLimit, .spec.template.metadata.labels["app.kubernetes.io/name"], .spec.template.spec.containers[0].resources.limits.memory,
   (.spec.template.spec.containers[0].args | join(" "))] | join("|")' <<<"$(job "$out")")
-want="0|scarab-depot-borrows|512Mi|--flag depot borrows --mode=report --max-wal-mb=512"
+want="0|scarab-depot-borrows|1Gi|--flag depot borrows --mode=report --max-wal-mb=512"
 [ "$got" = "$want" ] || fail "depotBorrows.mode=report renders as
 $got
 want
@@ -795,6 +808,18 @@ if out=$(helm template t "$chart" "${borrows_on[@]}" 2>&1); then
   fail "depotBorrows.mode=on renders without freeDiskMb"
 fi
 grep -q 'depotBorrows.freeDiskMb' <<<"$out" || fail "depotBorrows.mode=on without freeDiskMb fails with: $out"
+out=$(helm template t "$chart" "${verify[@]}" --set depotBorrows.mode=exact-report)
+got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
+[ "$got" = "--flag depot borrows --mode=exact-report --max-wal-mb=512 --max-mbps=50" ] || fail "depotBorrows.mode=exact-report renders as: $got"
+exact=("${verify[@]}" --set depotBorrows.mode=exact --set-string "depotBorrows.forVersion=$version" --set depotBorrows.freeDiskMb=3000)
+out=$(helm template t "$chart" "${exact[@]}" --set retention.depotExpiry=report)
+got=$(yq -N '.spec.template.spec.containers[0].args | join(" ")' <<<"$(job "$out")")
+[ "$got" = "--flag depot borrows --mode=exact --max-wal-mb=512 --max-mbps=50 --free-disk-mb=3000" ] || fail "depotBorrows.mode=exact renders as: $got"
+refuses "depotBorrows.mode=exact with the default expiry" "set retention.depotExpiry to report" "${exact[@]}"
+refuses "depotBorrows.mode=exact for another version" "depotBorrows.forVersion" "${exact[@]}" --set retention.depotExpiry=off --set-string depotBorrows.forVersion=0.0.1
+refuses "depotBorrows.mode=exact without freeDiskMb" "depotBorrows.freeDiskMb" "${exact[@]}" --set retention.depotExpiry=off --set depotBorrows.freeDiskMb=
+refuses "retention.depotExpiry=on with depotVerify" "depotVerify.enabled" "${verify[@]}" --set retention.depotExpiry=on --set depotVerify.enabled=true
+refuses "retention.depotExpiry=on with depotBorrows" "depotBorrows.mode=report" "${verify[@]}" --set retention.depotExpiry=on --set depotBorrows.mode=report
 if helm template t "$chart" "${verify[@]}" --set depotBorrows.mode=yes-please >/dev/null 2>&1; then
   fail "an unknown depotBorrows.mode renders"
 fi

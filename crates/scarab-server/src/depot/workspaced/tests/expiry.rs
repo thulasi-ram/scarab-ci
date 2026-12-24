@@ -511,10 +511,12 @@ async fn a_deadlock_aborts_the_whole_pass_and_deletes_nothing() {
 
 /// Postgres refuses the first victim's transaction with an error that is that
 /// victim's own. It keeps its rows, the fence behind it goes, and the pass
-/// still answers with the error.
+/// still answers with the error. It may delete one, so the third stays.
 ///
-/// Mutation killed: the pass ends at the first error. The next one nominates
-/// the same fence first, so nothing behind it would ever go.
+/// Mutations killed: the pass ends at the first error. The next one nominates
+/// the same fence first, so nothing behind it would ever go. The same happens
+/// when a limit of one nominates one (red team D2), and with no limit the third
+/// goes too.
 #[tokio::test]
 async fn a_victim_that_fails_does_not_hold_up_those_behind_it() {
     let Some(h) = DepotHarness::start().await else {
@@ -523,13 +525,20 @@ async fn a_victim_that_fails_does_not_hold_up_those_behind_it() {
     let db = &h.state.db;
     let first = expiry_drain(&h, "vf1", "fails").await;
     let second = expiry_drain(&h, "vf2", "goes").await;
+    let third = expiry_drain(&h, "vf3", "waits").await;
     seed_run(db, "vf1", "succeeded", 3600, false).await;
     seed_run(db, "vf2", "succeeded", 3600, false).await;
-    sqlx::query("UPDATE depot_drain_records SET posted_at = posted_at - 10 WHERE fence_key = $1")
-        .bind(&first)
+    seed_run(db, "vf3", "succeeded", 3600, false).await;
+    for (fence, by) in [(&first, 20), (&second, 10)] {
+        sqlx::query(
+            "UPDATE depot_drain_records SET posted_at = posted_at - $2 WHERE fence_key = $1",
+        )
+        .bind(fence)
+        .bind(by)
         .execute(db)
         .await
         .expect("order the candidates");
+    }
 
     *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
         .lock()
@@ -537,12 +546,8 @@ async fn a_victim_that_fails_does_not_hold_up_those_behind_it() {
         first.clone(),
         "DO $$ BEGIN RAISE EXCEPTION 'this victim only'; END $$".to_string(),
     ));
-    let pass = crate::depot::depot_expiry::expire_committed_fences_once(
-        db,
-        &expiry_ttls(),
-        crate::depot::depot_expiry::EXPIRY_BATCH,
-    )
-    .await;
+    let pass =
+        crate::depot::depot_expiry::expire_committed_fences_once(db, &expiry_ttls(), 1).await;
     *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
         .lock()
         .unwrap() = None;
@@ -551,6 +556,7 @@ async fn a_victim_that_fails_does_not_hold_up_those_behind_it() {
     let (packs, _, records, _) = expiry_rows_of(db, &first).await;
     assert!(packs > 0 && records > 0, "the failed victim keeps its rows");
     assert_eq!(expiry_rows_of(db, &second).await, (0, 0, 0, 0));
+    assert!(expiry_rows_of(db, &third).await.0 > 0, "one a pass");
 }
 
 /// A person pins the Run while the pass runs. The pass does not wait for that

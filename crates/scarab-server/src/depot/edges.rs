@@ -15,10 +15,10 @@ use tokio::time::Instant;
 pub(crate) const IS_COMPLETE_SQL: &str = "EXISTS (SELECT 1 FROM depot_fence_borrows \
      WHERE borrower_fence = '#complete' AND owner_fence = '#complete')";
 
-/// The mark of somebody who has begun to compute the rows of single borrowers
-/// anew, by what each needs. Nothing does yet. From then on a row may no longer
-/// be dropped because its owner leads to the same fence: that owner's rows
-/// change.
+/// The mark of a version that computes the rows of borrowers anew one by one.
+/// None does: `depot borrows --mode exact` writes them all in one transaction.
+/// Between two steps of such a one no row may be dropped because its owner leads
+/// to the same fence: that owner's rows change.
 pub(crate) const RECOMPUTING: &str = "#recomputing";
 
 /// A mark other than `#complete`, if there is one. It goes from borrower to

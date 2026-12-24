@@ -1,5 +1,6 @@
 //! `scarab-server depot borrows`: remove the rows of `depot_fence_borrows` that
-//! only repeat others (git-bug d34026b).
+//! only repeat others (git-bug d34026b), and then those that nobody needs
+//! ([`exact`]).
 //!
 //! Before 0.28.1 nearly every record borrowed from all the earlier ones, so on
 //! an install of that time the table is large and says the same many times
@@ -20,24 +21,30 @@
 //! meanwhile and `--max-wal-mb` ends the command. After each batch it rests as
 //! long as the batch took. Memory: two bits for each pair of records.
 
+mod exact;
 mod graph;
+mod needs;
 mod swap;
+mod write;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use futures::stream::BoxStream;
 use futures::TryStreamExt as _;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use tokio::time::Instant;
 
-use crate::base::config::{BorrowsMode, Cli};
+use crate::base::config::{BorrowsMode, Cli, DepotCommand};
 use crate::base::process::session;
 use crate::depot::edges::{
     incomplete, other_mark, wait_for_migration, Migrated, MigrationWait, IS_COMPLETE_SQL,
     NOT_MIGRATED, RECOMPUTING,
 };
+use crate::depot::verify::Stores;
 use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
+pub(crate) use exact::{exact, Reads};
 use graph::{Graph, Kept, Stop};
 pub(crate) use swap::{swap, Plan, Swap};
 
@@ -66,13 +73,15 @@ const ROUNDS: u32 = 3;
 /// What the operator asked for.
 #[derive(Debug, Clone)]
 pub(crate) struct Options {
-    /// Replace the rows; otherwise only report.
+    /// Write; otherwise only report.
     pub on: bool,
     /// The operator says that no older server is connected.
     pub servers_checked: bool,
     /// Free disk of the volume with `pg_wal`, which Postgres does not tell.
     pub free_disk_mb: Option<u64>,
     pub max_wal_mb: u64,
+    /// Megabytes a second from the bucket, for [`exact`].
+    pub max_mbps: u32,
     pub limits: Limits,
     #[cfg(test)]
     pub faults: Faults,
@@ -84,8 +93,10 @@ pub(crate) struct Options {
 pub(crate) struct Faults {
     /// The computed result loses a row.
     pub wrong_result: bool,
-    /// Run in the swap's transaction just before its `COMMIT`.
+    /// Run in the transaction that writes, just before its `COMMIT`.
     pub before_commit: Option<&'static str>,
+    /// Run between the walk of [`exact`] and that transaction.
+    pub after_walk: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,7 +107,17 @@ pub(crate) struct Limits {
     pub reduce_above: usize,
     /// How long to wait for a pass of expiry or of the Depot's reclaimer.
     pub pass_wait: Duration,
-    /// How often the swap tries to lock the table, and the pause between.
+    /// The most rows `on` keeps. More take longer than the table may stay
+    /// locked (measured: 122,500 in 2.3 s).
+    pub keep: usize,
+    /// Rows that [`exact`] reads, and as many that it leaves.
+    pub exact_rows: u64,
+    /// With more rows for each record than this, on average, `on` comes before
+    /// [`exact`]. Records of 0.28.1 and later were seen to have 250; those from
+    /// before have one for each record that was there.
+    pub exact_rows_each: u64,
+    /// How often the swap tries to lock the table, and [`exact`] to walk a
+    /// record, and the pause between.
     pub tries: u32,
     pub pause: Duration,
     pub migration: MigrationWait,
@@ -107,6 +128,9 @@ impl Default for Limits {
         Self {
             fences: 20_000,
             reduce_above: 32,
+            keep: 700_000,
+            exact_rows: 3_000_000,
+            exact_rows_each: 1_000,
             pass_wait: Duration::from_secs(300),
             tries: 5,
             pause: Duration::from_secs(30),
@@ -123,6 +147,10 @@ pub(crate) enum End {
     /// `on` found no row to remove.
     Nothing,
     Swapped,
+    /// `exact` is done, and every record has the rows it needs.
+    Exact,
+    /// `exact` is done, and so many records kept their rows.
+    Partly(usize),
     /// The result does not say the same as the rows.
     Unproved(String),
     /// Something is in the way, or did not answer. The rows are as they were.
@@ -132,11 +160,12 @@ pub(crate) enum End {
 }
 
 impl End {
-    /// 0 done, 1 the proof failed, 2 refused or not known.
+    /// 0 done, 1 the proof failed or `exact` left records out, 2 refused or not
+    /// known.
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::Reported | Self::Nothing | Self::Swapped => 0,
-            Self::Unproved(_) => 1,
+            Self::Reported | Self::Nothing | Self::Swapped | Self::Exact => 0,
+            Self::Unproved(_) | Self::Partly(_) => 1,
             Self::Refused(_) | Self::Unknown(_) => 2,
         }
     }
@@ -144,8 +173,18 @@ impl End {
     fn closing(&self) -> String {
         match self {
             Self::Reported => "Nothing was changed.".to_string(),
-            Self::Nothing => "There is nothing to remove. Nothing was changed.".to_string(),
+            Self::Nothing => "There is nothing to change. Nothing was changed.".to_string(),
             Self::Swapped => "Done. Now run `depot verify` of this version.".to_string(),
+            Self::Exact => "Done: every record has the rows it needs. Now run `depot verify` of \
+                            this version. Before you set SCARAB_DEPOT_EXPIRY to `on`, save the \
+                            rows for the way back."
+                .to_string(),
+            Self::Partly(kept) => format!(
+                "DO NOT SET SCARAB_DEPOT_EXPIRY TO `on`: {kept} records keep the rows they had. \
+                 For each one named above some file has no good copy that stays, and expiry \
+                 would delete the last good copy of some of them. All others have the rows they \
+                 need."
+            ),
             Self::Unproved(why) => format!(
                 "PROOF FAILED: {why}. Nothing was changed. This is a fault in Scarab: please \
                  report it."
@@ -175,27 +214,32 @@ impl From<Stop> for End {
 }
 
 /// Run the command, print what it says, and return the exit code.
-pub async fn run(
-    cli: &Cli,
-    mode: BorrowsMode,
-    servers_checked: bool,
-    free_disk_mb: Option<u64>,
-    max_wal_mb: u64,
-) -> i32 {
+pub async fn run(cli: &Cli, command: &DepotCommand) -> i32 {
+    let &DepotCommand::Borrows {
+        mode,
+        servers_checked,
+        free_disk_mb,
+        max_wal_mb,
+        max_mbps,
+    } = command
+    else {
+        return 2;
+    };
     let out = &mut |line: String| println!("{line}");
     let on = match mode {
         BorrowsMode::Off => {
             out("off: nothing was read. Ask for --mode report.".to_string());
             return 0;
         }
-        BorrowsMode::Report => false,
-        BorrowsMode::On => true,
+        BorrowsMode::Report | BorrowsMode::ExactReport => false,
+        BorrowsMode::On | BorrowsMode::Exact => true,
     };
     let options = Options {
         on,
         servers_checked,
         free_disk_mb,
         max_wal_mb,
+        max_mbps,
         limits: Limits::default(),
         #[cfg(test)]
         faults: Faults::default(),
@@ -204,13 +248,29 @@ pub async fn run(
         out(End::Refused("SCARAB_DATABASE_URL is not set".to_string()).closing());
         return 2;
     };
-    match connect(url, on).await {
-        Ok(db) => borrows(db, &options, out).await.exit_code(),
+    let db = match connect(url, on).await {
+        Ok(db) => db,
         Err(e) => {
             out(End::from(e).closing());
-            2
+            return 2;
         }
+    };
+    if matches!(mode, BorrowsMode::Report | BorrowsMode::On) {
+        return borrows(db, &options, out).await.exit_code();
     }
+    let stores = match Stores::open(cli).await {
+        Ok(stores) => stores,
+        Err(why) => {
+            out(End::Refused(why).closing());
+            return 2;
+        }
+    };
+    let reads = Reads {
+        db: &stores.db,
+        bucket: &stores.bucket,
+        registry: &stores.registry,
+    };
+    exact(db, &reads, &options, out).await.exit_code()
 }
 
 /// The one session of the command. Without `on` it refuses to write.
@@ -234,15 +294,75 @@ pub(crate) async fn borrows(
     options: &Options,
     out: &mut (dyn FnMut(String) + Send),
 ) -> End {
-    let end = match work(&mut db, options, out).await {
-        Ok(end) | Err(end) => end,
-    };
+    let end = work(&mut db, options, out).await;
+    close(db, end, out).await
+}
+
+/// Say how it ended, and end the session.
+async fn close(
+    db: PgConnection,
+    end: Result<End, End>,
+    out: &mut (dyn FnMut(String) + Send),
+) -> End {
+    let (Ok(end) | Err(end)) = end;
     out(end.closing());
     // Not a clean close when a statement may still run.
-    if matches!(end, End::Reported | End::Nothing | End::Swapped) {
+    if !matches!(end, End::Refused(_) | End::Unknown(_)) {
         let _ = db.close().await;
     }
     end
+}
+
+/// Refuse a standby, and wait for the migration.
+async fn wait_until_ready(
+    db: &mut PgConnection,
+    options: &Options,
+    out: &mut (dyn FnMut(String) + Send),
+) -> Result<Migrated, End> {
+    let refuse = |why: &str| Err(End::Refused(why.to_string()));
+    let standby: bool = sqlx::query_scalar("SELECT pg_is_in_recovery()")
+        .fetch_one(&mut *db)
+        .await?;
+    if standby {
+        return refuse("this is a standby; connect to the primary");
+    }
+    match wait_for_migration(db, &options.limits.migration, out).await? {
+        Migrated::No => refuse(NOT_MIGRATED),
+        migrated => Ok(migrated),
+    }
+}
+
+/// The free disk the operator named, in bytes, if it covers the WAL of the read
+/// and [`SWAP_ROOM`].
+fn free_disk(options: &Options) -> Result<u64, End> {
+    let Some(free) = options.free_disk_mb else {
+        return Err(End::Refused(
+            "Postgres does not tell how much disk is free. Look at the volume with `pg_wal`, \
+             and at that of the data if it is another one, and pass the smaller number as \
+             --free-disk-mb"
+                .to_string(),
+        ));
+    };
+    if free * MB < options.max_wal_mb * MB + SWAP_ROOM {
+        return Err(End::Refused(format!(
+            "{free} MB of free disk do not cover --max-wal-mb {} and the write. Lower the \
+             first or make room",
+            options.max_wal_mb
+        )));
+    }
+    Ok(free * MB)
+}
+
+/// Refuse when the WAL written so far and the write do not fit into `free`.
+fn check_disk(free: u64, needs: u64) -> Result<(), End> {
+    if free >= needs {
+        return Ok(());
+    }
+    Err(End::Refused(format!(
+        "the write and the WAL written so far take up to {} MB, and {} MB are free",
+        needs.div_ceil(MB),
+        free / MB
+    )))
 }
 
 async fn work(
@@ -252,26 +372,16 @@ async fn work(
 ) -> Result<End, End> {
     let on = options.on;
     let refuse = |why: &str| Err(End::Refused(why.to_string()));
-    let standby: bool = sqlx::query_scalar("SELECT pg_is_in_recovery()")
-        .fetch_one(&mut *db)
-        .await?;
-    if standby {
-        return refuse("this is a standby; connect to the primary");
-    }
     let mut options = options.clone();
-    match wait_for_migration(db, &options.limits.migration, out).await? {
-        Migrated::Before => {}
-        // The operator looked before the upgrade that is going on now.
-        Migrated::Meanwhile if on && options.servers_checked => {
-            options.servers_checked = false;
-            out(
-                "The database was migrated just now, so older servers may still run: \
-                 --servers-checked does not count this time."
-                    .to_string(),
-            );
-        }
-        Migrated::Meanwhile => {}
-        Migrated::No => return refuse(NOT_MIGRATED),
+    let migrated = wait_until_ready(db, &options, out).await?;
+    // The operator looked before the upgrade that is going on now.
+    if migrated == Migrated::Meanwhile && on && options.servers_checked {
+        options.servers_checked = false;
+        out(
+            "The database was migrated just now, so older servers may still run: \
+             --servers-checked does not count this time."
+                .to_string(),
+        );
     }
     let options = &options;
     check_marks(db).await?;
@@ -279,24 +389,12 @@ async fn work(
     for line in servers.lines() {
         out(line);
     }
+    let mut free = 0;
     if on {
         if servers.unknown() && !options.servers_checked {
             return Err(End::Refused(servers.refusal()));
         }
-        let Some(free) = options.free_disk_mb else {
-            return refuse(
-                "Postgres does not tell how much disk is free. Look at the volume with `pg_wal`, \
-                 and at that of the data if it is another one, and pass the smaller number as \
-                 --free-disk-mb",
-            );
-        };
-        if free * MB < options.max_wal_mb * MB + SWAP_ROOM {
-            return Err(End::Refused(format!(
-                "{free} MB of free disk do not cover --max-wal-mb {} and the swap. Lower the \
-                 first or make room",
-                options.max_wal_mb
-            )));
-        }
+        free = free_disk(options)?;
         hold_off_expiry(db, options.limits.pass_wait).await?;
     }
 
@@ -329,21 +427,24 @@ async fn work(
         for line in facts.result(read.records.len(), read_rows, kept_rows, written) {
             out(line);
         }
+        if kept_rows < read_rows && kept_rows > options.limits.keep {
+            let why = format!(
+                "{kept_rows} rows repeat no other, and with more than {} the table would be \
+                 locked for too long",
+                options.limits.keep
+            );
+            if on {
+                return Err(End::Refused(why));
+            }
+            out(format!("`on` will refuse: {why}."));
+        }
         if !on {
             return Ok(End::Reported);
         }
         if kept_rows == read_rows {
             return Ok(End::Nothing);
         }
-        let needs = written + swap_needs(kept_rows);
-        let free = options.free_disk_mb.unwrap_or(0) * MB;
-        if free < needs {
-            return Err(End::Refused(format!(
-                "the swap and the WAL written so far take up to {} MB, and {} MB are free",
-                needs.div_ceil(MB),
-                free / MB
-            )));
-        }
+        check_disk(free, written + swap_needs(kept_rows))?;
         let plan = Plan {
             keep: read
                 .graph
@@ -367,6 +468,18 @@ async fn work(
         }
     }
     refuse("records changed during every one of the reads")
+}
+
+/// Borrower, owner, and the flag of every row whose borrower has a record. The
+/// rows of others hold nothing.
+fn rows_of_records(
+    db: &mut PgConnection,
+) -> BoxStream<'_, Result<(String, String, bool), sqlx::Error>> {
+    sqlx::query_as(
+        "SELECT b.borrower_fence, b.owner_fence, b.via_chain \
+         FROM depot_fence_borrows b JOIN depot_drain_records r ON r.fence_key = b.borrower_fence",
+    )
+    .fetch(db)
 }
 
 /// Refuse a table that is not whole, whose rows somebody computes anew, or
@@ -571,6 +684,20 @@ impl Facts {
         Ok(u64::try_from(written).unwrap_or(0))
     }
 
+    /// [`Self::wal_since`], unless it is more than the operator allows.
+    async fn wal_within(&self, db: &mut PgConnection, options: &Options) -> Result<u64, End> {
+        let written = self.wal_since(db).await?;
+        if written > options.max_wal_mb * MB {
+            return Err(End::Refused(format!(
+                "the database wrote {} of WAL during the read, more than --max-wal-mb {}. A \
+                 VACUUM of the table first makes the read write less",
+                megabytes(written),
+                options.max_wal_mb
+            )));
+        }
+        Ok(written)
+    }
+
     fn lines(&self) -> Vec<String> {
         let hints = self.data_checksums == "on" || self.wal_log_hints == "on";
         vec![
@@ -698,15 +825,7 @@ async fn read(
                 graph.add(&borrower, owner)?;
             }
         }
-        let written = facts.wal_since(db).await?;
-        if written > options.max_wal_mb * MB {
-            return Err(End::Refused(format!(
-                "the database wrote {} of WAL during the read, more than --max-wal-mb {}. A \
-                 VACUUM of the table first makes the read write less",
-                megabytes(written),
-                options.max_wal_mb
-            )));
-        }
+        let written = facts.wal_within(db, options).await?;
         if said.elapsed() >= PROGRESS_EVERY {
             said = Instant::now();
             out(format!(

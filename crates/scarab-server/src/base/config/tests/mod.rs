@@ -73,6 +73,34 @@ fn a_wrong_expiry_word_stops_the_start() {
     }
 }
 
+/// `SCARAB_DEPOT_EXPIRY_BATCH`: 100 when it is unset or blank, 1 to 1000, and
+/// anything else refuses to start. 0 would read as "no limit" to some.
+#[test]
+fn a_wrong_expiry_batch_stops_the_start() {
+    let read = |vars: &'static [(&'static str, &'static str)]| {
+        Config::resolve_from(&cli(Some("postgres://localhost/scarab")), dev_env(vars))
+            .map(|c| c.depot_expiry_batch)
+    };
+    assert_eq!(read(&[]).unwrap(), 100);
+    assert_eq!(read(&[("SCARAB_DEPOT_EXPIRY_BATCH", " ")]).unwrap(), 100);
+    assert_eq!(read(&[("SCARAB_DEPOT_EXPIRY_BATCH", "1")]).unwrap(), 1);
+    assert_eq!(
+        read(&[("SCARAB_DEPOT_EXPIRY_BATCH", "1000")]).unwrap(),
+        1000
+    );
+    for bad in [
+        &[("SCARAB_DEPOT_EXPIRY_BATCH", "0")],
+        &[("SCARAB_DEPOT_EXPIRY_BATCH", "1001")],
+        &[("SCARAB_DEPOT_EXPIRY_BATCH", "ten")],
+    ] {
+        let err = read(bad).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidDepotExpiryBatch(_)),
+            "{err}"
+        );
+    }
+}
+
 /// git-bug dc03e80: the server reads what the chart did about the node
 /// metadata service, reports it without a claim that it is out of reach, and
 /// refuses a value it does not know.

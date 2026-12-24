@@ -67,7 +67,7 @@
 //! that planned just before the deletion still fails loudly at its inputs, and
 //! the next one widens (the ADR-0061 widened-rerun contract).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool};
@@ -80,6 +80,10 @@ use crate::depot::workspaced::{is_deadlock, PACK_RECLAIM_ADVISORY_LOCK};
 /// loop catches up. Same figure as the retention sweeper's `SWEEP_BATCH`.
 /// `pub(crate)` so the starvation test seeds its blocker population FROM
 /// this figure — a retune must retune the test with it.
+///
+/// What a pass deletes has a limit of its own, `SCARAB_DEPOT_EXPIRY_BATCH`. With
+/// a lower one a pass still nominates so many: a victim that is declined each
+/// time would otherwise keep all those behind it.
 pub(crate) const EXPIRY_BATCH: u32 = 100;
 
 /// The DB spellings of the terminal run states, as one SQL `IN` list. The
@@ -302,11 +306,12 @@ pub fn spawn_expiry(
     db: PgPool,
     registry: RetentionRegistry,
     mode: DepotExpiry,
+    batch: u32,
     interval: std::time::Duration,
 ) -> Option<tokio::task::JoinHandle<()>> {
     crate::base::metrics::set_depot_expiry_mode(mode.as_str());
     match mode {
-        DepotExpiry::On => Some(spawn_passes(db, registry, interval)),
+        DepotExpiry::On => Some(spawn_passes(db, registry, batch, interval)),
         DepotExpiry::Report => Some(spawn_reports(db, registry)),
         DepotExpiry::Off => None,
     }
@@ -341,12 +346,13 @@ const LOCK_BUSY_WARN_EVERY: u32 = 12;
 fn spawn_passes(
     db: PgPool,
     registry: RetentionRegistry,
+    batch: u32,
     interval: std::time::Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut busy_in_a_row = 0u32;
         loop {
-            let pass = expire_committed_fences_once(&db, &registry, EXPIRY_BATCH).await;
+            let pass = expire_committed_fences_once(&db, &registry, batch).await;
             if matches!(pass, Ok(ExpiryPass::LockBusy)) {
                 busy_in_a_row += 1;
                 crate::base::metrics::record_depot_expiry_lock_busy();
@@ -390,7 +396,7 @@ fn spawn_passes(
 /// for the whole pass (economy against the reclaimer — every delete is
 /// row-guarded — and hygiene against a second expiry replica). Not acquired =
 /// another pass is running: debug, not a skip. Returns the number of fences
-/// expired.
+/// expired: at most `batch` with a record, and as many without.
 pub async fn expire_committed_fences_once(
     db: &PgPool,
     registry: &RetentionRegistry,
@@ -630,6 +636,56 @@ pub(crate) async fn report_pass(
     Ok(seen.report)
 }
 
+/// A stored output past its retention, held by something or not.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct Past {
+    pub fence_key: String,
+    /// The pre-epoch floor does not hold it.
+    pub off_floor: bool,
+    pub packs: i64,
+    pub bytes: i64,
+    /// Rows of `depot_pack_members`, which take most of the database.
+    #[sqlx(skip)]
+    pub members: i64,
+}
+
+/// Fences whose member rows one statement counts.
+const COUNTED_AT_ONCE: usize = 50;
+
+/// Those that a [`report_pass`] counts as past their retention, one by one.
+pub(crate) async fn past_retention(
+    db: &PgPool,
+    registry: &RetentionRegistry,
+) -> Result<Vec<Past>, sqlx::Error> {
+    let window = Window::read(db, registry).await?;
+    let sql = format!(
+        "{} SELECT past.fence_key, past.off_floor, count(p.pack_key) AS packs, \
+                COALESCE(sum(p.bytes), 0)::bigint AS bytes \
+         FROM past LEFT JOIN depot_packs p USING (fence_key) GROUP BY 1, 2",
+        past_cte_sql(window.profiles())
+    );
+    let mut outputs: Vec<Past> = sqlx::query_as_with(&sql, window.binds(None)?)
+        .persistent(false)
+        .fetch_all(db)
+        .await?;
+    for some in outputs.chunks_mut(COUNTED_AT_ONCE) {
+        let fences: Vec<&str> = some.iter().map(|past| past.fence_key.as_str()).collect();
+        let counted: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT p.fence_key, count(*) FROM depot_packs p \
+             JOIN depot_pack_members m USING (pack_key) \
+             WHERE p.fence_key = ANY($1) GROUP BY 1",
+        )
+        .bind(&fences)
+        .fetch_all(db)
+        .await?;
+        let counted: HashMap<String, i64> = counted.into_iter().collect();
+        for past in some {
+            past.members = counted.get(&past.fence_key).copied().unwrap_or(0);
+        }
+    }
+    Ok(outputs)
+}
+
 /// The pass body, under the advisory lock: the floor, then the recorded arm,
 /// then (floor permitting) the recordless arm.
 async fn expire_pass(
@@ -640,6 +696,7 @@ async fn expire_pass(
     let window = Window::read(db, registry).await?;
 
     let mut tally = Tally::default();
+    let nominate = batch.max(EXPIRY_BATCH);
 
     // --- The recorded arm: success records whose run is terminal, past ITS
     // OWN profile's pack TTL and unpinned. The per-run cutoff is resolved
@@ -664,7 +721,7 @@ async fn expire_pass(
     // permits a deletion.
     let candidates: Vec<String> = sqlx::query_as_with(
         &nomination_sql(window.profiles()),
-        window.binds(Some(batch))?,
+        window.binds(Some(nominate))?,
     )
     .persistent(false)
     .fetch_all(db)
@@ -675,7 +732,7 @@ async fn expire_pass(
     let recorded = Victim::Recorded {
         now_secs: window.now_secs,
     };
-    if !expire_candidates(db, registry, candidates, recorded, &mut tally).await? {
+    if !expire_candidates(db, registry, candidates, recorded, batch, &mut tally).await? {
         return tally.outcome();
     }
 
@@ -689,13 +746,13 @@ async fn expire_pass(
     if !window.floor_held {
         let recordless: Vec<String> = sqlx::query_scalar(&recordless_sql())
             .bind(window.epoch)
-            .bind(i64::from(batch))
+            .bind(i64::from(nominate))
             .fetch_all(db)
             .await?;
         let recordless_arm = Victim::Recordless {
             epoch: window.epoch,
         };
-        expire_candidates(db, registry, recordless, recordless_arm, &mut tally).await?;
+        expire_candidates(db, registry, recordless, recordless_arm, batch, &mut tally).await?;
     }
     tally.outcome()
 }
@@ -732,8 +789,8 @@ impl Tally {
 /// (a full disk, a read-only standby), which every further one would meet too.
 const REFUSED_VICTIMS_MAX: u32 = 5;
 
-/// Expire `candidates` one after another. `false` = the pass is over: a
-/// deadlock, or [`REFUSED_VICTIMS_MAX`].
+/// Expire `candidates` one after another, at most `most` of them. `false` = the
+/// pass is over: a deadlock, or [`REFUSED_VICTIMS_MAX`].
 ///
 /// A victim whose transaction Postgres refuses is logged and passed over: the
 /// next pass nominates it first again, and stopping there would keep every
@@ -744,9 +801,14 @@ async fn expire_candidates(
     registry: &RetentionRegistry,
     candidates: Vec<String>,
     victim: Victim,
+    most: u32,
     tally: &mut Tally,
 ) -> Result<bool, sqlx::Error> {
+    let enough = tally.expired + most;
     for fence in candidates {
+        if tally.expired == enough {
+            break;
+        }
         match expire_one_fence(db, &fence, victim, registry).await {
             Ok(true) => tally.expired += 1,
             Ok(false) => tally.skipped.bump(),
@@ -895,16 +957,9 @@ const RECORDLESS_SQL: &str = "FROM depot_packs p \
 /// held ones included, and what holds them. The parameters are those of
 /// [`nomination_sql`]; `$1` is NULL, no limit.
 fn report_sql(profiles: usize) -> String {
-    let past = past_ttl_sql(profiles);
-    let unborrowed = no_live_borrower_sql("r.fence_key");
-    let unborrowed_packs = no_live_borrower_sql("p.fence_key");
+    let past = past_cte_sql(profiles);
     format!(
-        "WITH past AS MATERIALIZED ( \
-             (SELECT r.fence_key, {OFF_FLOOR_SQL} AS off_floor, {unborrowed} AS unborrowed \
-              {past} LIMIT $1) \
-             UNION ALL \
-             SELECT p.fence_key, NOT $2, {unborrowed_packs} {RECORDLESS_SQL} \
-             GROUP BY p.fence_key HAVING max(p.created_at) < $3), \
+        "{past}, \
          ready AS (SELECT p.bytes FROM past JOIN depot_packs p USING (fence_key) \
                    WHERE off_floor AND unborrowed) \
          SELECT count(*) AS past_ttl, \
@@ -914,6 +969,21 @@ fn report_sql(profiles: usize) -> String {
                 count(*) FILTER (WHERE NOT unborrowed) AS borrowed, \
                 {IS_COMPLETE_SQL} AS complete \
          FROM past"
+    )
+}
+
+/// `WITH past AS …`: every candidate, held or not.
+fn past_cte_sql(profiles: usize) -> String {
+    let past = past_ttl_sql(profiles);
+    let unborrowed = no_live_borrower_sql("r.fence_key");
+    let unborrowed_packs = no_live_borrower_sql("p.fence_key");
+    format!(
+        "WITH past AS MATERIALIZED ( \
+             (SELECT r.fence_key, {OFF_FLOOR_SQL} AS off_floor, {unborrowed} AS unborrowed \
+              {past} LIMIT $1) \
+             UNION ALL \
+             SELECT p.fence_key, NOT $2, {unborrowed_packs} {RECORDLESS_SQL} \
+             GROUP BY p.fence_key HAVING max(p.created_at) < $3)"
     )
 }
 

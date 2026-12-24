@@ -55,9 +55,23 @@ release.yml uses that version's section as the GitHub Release text. See
   `on` also needs `depotBorrows.forVersion`, so that it does not run again at a later upgrade. It handles up to
   20,000 outputs.
   See [Space from before 0.28.1](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#space-from-before-0281).
+- **Let the outputs that versions before 0.28.1 stored expire.** They held each other in a row, so a step that ran
+  yesterday could hold the outputs of last month. `depot borrows --mode exact` reads what each step published and
+  records only which other outputs it needs. `--mode exact-report` changes nothing and says how much could expire
+  then, how much stays, and for what reason. `exact` writes in one transaction, without locking the table, and only
+  for files whose content it has compared. In the chart: `depotBorrows.mode`; `exact` also needs
+  `retention.depotExpiry` at `report` or `off`, so that nothing goes before you have looked.
+  See [Letting outputs from before 0.28.1 expire](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#letting-outputs-from-before-0281-expire).
+- **Delete old outputs in small steps, and with a way back.** `retention.depotExpiryBatch`
+  (`SCARAB_DEPOT_EXPIRY_BATCH`) says how many stored outputs the server deletes every 5 minutes at most, 1 to 1000,
+  100 by default. The docs say what to save before the first deletion and how to bring a Run back; that needs a
+  bucket that keeps old versions.
+  See [A way back for the first deletion](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#a-way-back-for-the-first-deletion).
 
 ### Enhancement
 
+- **The chart refuses `retention.depotExpiry: on` together with `depotVerify.enabled` or a `depotBorrows.mode`.**
+  Look at what they say, then set `on` and turn them off in another upgrade.
 - **Scarab's Postgres sessions say which version opened them.** `application_name` is `scarab-server/<version>`,
   followed by your own `PGAPPNAME` if you set one.
 
