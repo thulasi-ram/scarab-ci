@@ -818,7 +818,10 @@ mod tests {
             assert!(!said.contains("says that"), "{status:?}: {said}");
         }
         let session = serde_json::json!({"session": "s3cr3t-from-the-cloud"});
-        let carried: CarriedStrings = CarriedStrings::of_response(&session).into_iter().collect();
+        let carried: CarriedStrings = CarriedStrings::of_response(&session)
+            .into_iter()
+            .chain([scarab_cloud_identity::ANSWERED_WITH_SUCCESS.to_string()])
+            .collect();
         let said = failure(RoleRefused)
             .after(&answers(Some(403), carried))
             .seen("cloud");
