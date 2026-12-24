@@ -59,8 +59,10 @@ ui: _vitest
 # Forgejo onboarding, the forge_token cases over https, the executor's
 # and the plugin runtime's live cluster suites, the Argo CD plugin against a
 # fake Argo CD (deploy/kind/plugin-verify.sh), the browser cases against the
-# web UI the release serves (ui/scarab-web-ui/e2e-live), and crash_resume last (it
-# SIGKILLs the server from the kind node). See deploy/kind/e2e.sh.
+# web UI the release serves (ui/scarab-web-ui/e2e-live), crash_resume (it
+# SIGKILLs the server from the kind node), and last the cases that need a person,
+# with login turned on for the release (deploy/kind/signed-in.sh). See
+# deploy/kind/e2e.sh.
 # CI runs this recipe (.github/workflows/e2e.yml). Zero auto-retries: a red run
 # is a real bug, not flake to mask. Every pass runs; the exit code is non-zero
 # when any failed. The release stays in e2e mode afterwards; `just stack up`
@@ -69,8 +71,9 @@ ui: _vitest
 # workspace token does not cover (`workspace.blobAuthz`), and one read made on
 # purpose must be counted. `just test e2e depot-authz` runs it alone.
 # Usage: `just test e2e` | `just test e2e crash_resume` (a nextest filter,
-# applied to every nextest pass; the Argo CD and browser passes run only when the
-# filter is part of their name, `plugin-argocd` and `web-ui`).
+# applied to every nextest pass; the Argo CD, browser and signed-in passes run only
+# when the filter is part of their name, `plugin-argocd`, `web-ui` and
+# `signed-in`).
 [doc('Every live suite against the kind release in e2e mode (CI runs this too)')]
 e2e filter="":
     bash deploy/kind/e2e.sh "{{filter}}"

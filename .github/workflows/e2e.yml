@@ -5,7 +5,8 @@
 # the scarab-e2e crate, the Forgejo cases, the forge_token cases over
 # https, the executor's and the plugin runtime's cluster suites, the Argo CD
 # plugin against a fake Argo CD (its image is built here, with docker), the
-# browser cases against the web UI the release serves, and crash_resume last.
+# browser cases against the web UI the release serves, crash_resume, and last
+# the cases that need a person, with login turned on.
 #
 # When it runs (Actions minutes are limited; the only PR controls are the
 # ci:skip and ci:full labels, README "CI labels on pull requests"):

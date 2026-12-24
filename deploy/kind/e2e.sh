@@ -27,9 +27,15 @@
 #   8. the browser cases: Playwright on Chromium against the web UI the release
 #      serves (ui/scarab-web-ui/e2e-live). Runs when there is no filter or the
 #      filter is part of its name, `web-ui`
-#   9. crash_resume, alone and last, one test at a time in name order: it
+#   9. crash_resume, alone, one test at a time in name order: it
 #      kills the server every case talks to, and restarts the kubelet and
 #      containerd on the node
+#  10. the cases that need a person (signed-in.sh): the release with login
+#      turned on through the in-cluster Forgejo, then back on its e2e values.
+#      It rolls the server twice, which would break the other passes'
+#      port-forwards, so it comes after them and after the gate below. A
+#      child process, like pass 7; runs when there is no filter or the filter
+#      is part of its name, `signed-in`
 #
 # Around them, the depot-authz gate (crates/scarab-e2e/tests/depot_authz.rs):
 # no Step may read a blob its workspace token does not cover, which the
@@ -266,7 +272,7 @@ web_ui() {
   # The passes above reclaim every connection to the in-cluster Forgejo.
   SCARAB_E2E_UI_CONNECTION="$(bash "$here/libs.sh" connection "$SCARAB_E2E_UI_ORG")" || return 1
   export SCARAB_E2E_UI_CONNECTION
-  npm --prefix "$ui" run test:e2e-live
+  npm --prefix "$ui" run test:e2e-live -- runs.spec.ts
 }
 case web-ui in
   *"$filter"*)
@@ -277,4 +283,10 @@ esac
 gate no_read_fell_outside_its_token
 pass crash_resume -p scarab-e2e --test crash_resume --test-threads 1
 gate no_read_fell_outside_its_token_and_a_foreign_one_is_counted
+case signed-in in
+  *"$filter"*)
+    echo "==> pass: signed-in"
+    bash "$here/signed-in.sh" || { rc=$?; echo "==> pass FAILED: signed-in"; } ;;
+  *) echo "==> pass: signed-in skipped (the filter '$filter' is not part of its name)" ;;
+esac
 exit "$rc"

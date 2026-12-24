@@ -2924,6 +2924,7 @@ dependencies = [
  "scarab-db-postgres",
  "scarab-executor-k8s",
  "scarab-forge",
+ "scarab-identity",
  "scarab-project",
  "serde",
  "serde_json",

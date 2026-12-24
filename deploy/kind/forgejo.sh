@@ -355,6 +355,16 @@ mkdir -p "$state/libs"
 # pins (scripts/pin_plugin_argocd.sh). It names the published image
 # repository, which plugin-verify.sh installs by digest.
 argocd_manifest="$(cat "$repo_root/deploy/kind/plugins/argocd-manifest.json")"
+# The MCP plugin's manifest, pinned the same way (deploy/kind/plugins/mcp.env),
+# and a copy whose `trigger_run` may not read Runs: signed-in.sh installs both.
+mcp_manifest="$(cat "$repo_root/deploy/kind/plugins/mcp-manifest.json")"
+mcp_manifest_without_run_read="$(printf '%s' "$mcp_manifest" | python3 -I -c '
+import json, sys
+m = json.load(sys.stdin)
+for e in m["extensions"]:
+    if e.get("path") == "mcp":
+        e["operations"]["trigger_run"]["may"].remove("run.read")
+json.dump(m, sys.stdout, indent=2)')"
 seeded_owners=""
 for o in "$owner" "$dev_org" "$verify_org"; do
   case " $seeded_owners " in *" $o "*) continue ;; esac
@@ -369,6 +379,10 @@ for o in "$owner" "$dev_org" "$verify_org"; do
   REPO_OWNER="$o" put_file "$libs_repo" "build.yaml" "$(cat "$libraries_dir/build.yaml")"
   REPO_OWNER="$o" put_file "$libs_repo" "notify.yaml" "$(cat "$repo_root/.scarab/lib/notify.yaml")"
   REPO_OWNER="$o" put_file "$libs_repo" "argocd/manifest.json" "$argocd_manifest"
+  if [ "$o" = "$verify_org" ]; then
+    REPO_OWNER="$o" put_file "$libs_repo" "mcp/manifest.json" "$mcp_manifest"
+    REPO_OWNER="$o" put_file "$libs_repo" "mcp-without-run-read/manifest.json" "$mcp_manifest_without_run_read"
+  fi
   commit="$(api "$base/api/v1/repos/$o/$libs_repo/branches/main" \
     | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["commit"]["id"])')"
   [ -n "$commit" ] || die "could not read the commit of $o/$libs_repo"
@@ -381,7 +395,8 @@ total=$((total + 1))
 # $verify_org, not to the admin, so it is not in the admin's /user/repos.
 # `deploy` runs in an Environment, takes an input and declares a secret; the
 # Step prints the input, a digest of the secret (the log masks its value), and
-# an id that differs for every Pod. `gate` waits for a decision.
+# an id that differs for every Pod. `gate` waits for a decision. `notes` takes a
+# file (deploy/kind/signed-in.sh).
 ui_repo=verify-ui
 echo "==> seeding $verify_org/$ui_repo (the browser cases)"
 REPO_OWNER="$verify_org" ensure_repo "$ui_repo" true
@@ -416,6 +431,20 @@ steps:
     security:
       run_as_user: 1000
     command: ["sh", "-c", "true"]
+YAML
+)"
+REPO_OWNER="$verify_org" put_file "$ui_repo" ".scarab/notes.yaml" "$(cat <<'YAML'
+on:
+  manual: {}
+interface:
+  inputs:
+    - { name: notes, type: file, path: notes/release.md }
+steps:
+  - id: read
+    image: busybox:latest
+    security:
+      run_as_user: 1000
+    command: ["sh", "-c", "test -s notes/release.md"]
 YAML
 )"
 libs_commit="$(cat "$state/libs/$owner.commit")"

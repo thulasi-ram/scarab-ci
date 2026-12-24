@@ -300,10 +300,11 @@ non-zero when any failed:
 | cluster | the executor's and the plugin runtime's live cluster suites, in namespace `scarab-kube-tests` |
 | plugin-argocd | `plugin-verify.sh`: runs the published Argo CD plugin (github.com/scarab-ci/plugin-argocd) at the commit `plugins/argocd.env` pins, by digest. It starts a fake Argo CD (`plugins/fake-argocd.py`, in a stock python image) as a Pod and Service in the release namespace, installs the plugin through the API from the manifest in `acme/scarab-libs` on the in-cluster Forgejo (fetch, then install with the reviewed hash and the image by digest), binds its connection, then checks the isolation probe, the Pod's read of Argo CD through the broker with the bound credential, and that the kill switch makes the broker answer 403 and scales the workload to 0. It deletes the fake Argo CD when it ends. `scripts/pin_plugin_argocd.sh <commit>` moves the pin |
 | web-ui | `ui/scarab-web-ui/e2e-live`: Playwright on Chromium against the web UI the release serves. A run started from the UI in an Environment that allows only `main` gets its input and its secret, and so does its rerun; a gate approved from the UI releases the step after it, and a rejected one ends the Run. The repository is `acme/verify-ui` on the in-cluster Forgejo. The first run downloads Chromium |
-| crash_resume | last, on its own: it kills the server every other case talks to |
+| crash_resume | on its own: it kills the server every other case talks to |
+| signed-in | `signed-in.sh`, last: turns login on for the same release (people sign in through the in-cluster Forgejo; the OAuth authorization server is on), runs the two cases below, and puts the e2e values back however it ends. A person signs in with Chromium, enrolls a passkey on a virtual authenticator, and confirms a secret write with it (`ui/scarab-web-ui/e2e-live/passkey.spec.ts`). The published MCP plugin (`plugins/mcp.env`, by digest) starts a Run with `run:<id>` and the Run has the source's file, while an installation whose `trigger_run` lacks `run.read` is refused with 403 (`crates/scarab-e2e/tests/mcp_file_reuse.rs`) |
 
 `just test e2e <filter>` passes a nextest filter to every nextest pass; the
-plugin-argocd and web-ui passes run only when the filter is part of their name
+plugin-argocd, web-ui and signed-in passes run only when the filter is part of their name
 (so `just test e2e argocd` runs that one alone, with the nextest passes matching
 nothing). The test binaries
 run on the host. `test-env.sh` gives them what the host cannot reach directly:
@@ -552,8 +553,8 @@ password in `.state/forgejo-admin-password`), a fresh API token (the earlier
 `.scarab/ci.yaml` (a seed file whose content changed is updated in place), 55 filler repos (more than the adapter's page
 size of 50, so the pick-list must page), an org repo reached by a team member
 and a collaborator (with a Pipeline for the case where that collaborator, who
-may only read, opens a pull request by a push to `refs/for/main`), the private repos of the forge_token cases, and `acme/verify-ui`, with the two
-pipelines of the browser cases. It writes
+may only read, opens a pull request by a push to `refs/for/main`), the private repos of the forge_token cases, and `acme/verify-ui`, with the
+pipelines of the browser and MCP cases. It writes
 `.state/forgejo.env` (mode 600), the `SCARAB_TEST_FORGEJO_*` values the tests
 read. Its hooks are stamped with `.state/forgejo-webhook-secret`, which the
 release gets as `secrets.forgejoWebhookSecret`.
@@ -604,7 +605,8 @@ pushed first.
   `scarab-admin`, the org of the forge_token cases.
 - The forgejo-onboarding case installs `notify.yaml` from the same repository
   through its own connection; `plugin-verify.sh` reads `argocd/manifest.json`
-  from `acme/scarab-libs` (`libs.sh connection acme`).
+  from `acme/scarab-libs` (`libs.sh connection acme`), and `signed-in.sh` reads
+  `mcp/manifest.json` and `mcp-without-run-read/manifest.json` there.
 
 Dogfood mode installs the clone and build libraries from github.com by hand
 (steps 3 to 5 of its checklist above), as a real install against GitHub
