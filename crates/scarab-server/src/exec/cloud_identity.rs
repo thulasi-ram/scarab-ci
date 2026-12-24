@@ -82,10 +82,13 @@ fn from_before_limits(name: &str, limit: &LibraryLimit) -> String {
 /// Environment scope resolves to nothing in a Run with no Environment. One
 /// limited to a library is refused: a Step checked here is the Pipeline's own.
 /// So is a Step whose identities set a variable twice
-/// ([`IdentityLookup::clashes`]).
+/// ([`IdentityLookup::clashes`]), unless the Run builds fork code (`fork`):
+/// its launch gives no identity, so the variables never meet, and the refusal
+/// would tell the fork's author what the org's identities are set up with.
 /// The identities a library's list gives a Step are not checked here:
 /// [`library_permissions::decide`](crate::launch::library_permissions::decide)
 /// did, with the same [`IdentityLookup`]. A store failure is an `Err`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn cloud_identity_refusals(
     store: Option<&dyn CloudIdentityStore>,
     signer: Option<&CloudIdentitySigner>,
@@ -94,6 +97,7 @@ pub(crate) async fn cloud_identity_refusals(
     environment: Option<&str>,
     ir: &scarab_pipeline::PipelineIr,
     guarded_off: &scarab_pipeline::GuardedOff,
+    fork: bool,
 ) -> Result<Vec<String>, String> {
     let mut lookup = IdentityLookup::new(store, signer, plugins, tenant, environment);
     let mut refusals = Vec::new();
@@ -120,7 +124,7 @@ pub(crate) async fn cloud_identity_refusals(
                 }
             }
         }
-        if refusals.len() == refused {
+        if refusals.len() == refused && !fork {
             refusals.extend(lookup.clashes(step).iter().map(|c| pipeline_clash(step, c)));
         }
     }

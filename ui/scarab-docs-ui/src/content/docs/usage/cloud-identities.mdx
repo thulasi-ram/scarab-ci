@@ -184,13 +184,10 @@ AWS identity. For a step of an installed library, the message names the library'
 admin chooses other identities on the library's page. That holds for optional entries too: Scarab does
 not leave one out for you.
 
-Run creation cannot tell whether a step will get its identities or be skipped later. So it also
-refuses these two, in which the variables would never have met:
-
-- a Run in which the Pipeline's own step would launch without its identities, such as one for a pull
-  request from a fork. (A library's step has no identity in a fork's Run, so it is not refused.)
-- a Run whose step would be skipped later: by its `skip_when`, or because a gate before it was
-  rejected or a step before it failed.
+Run creation cannot tell whether a step will be skipped later. So it also refuses a Run whose step
+would never have run: skipped by its `skip_when`, or because a gate before it was rejected or a step
+before it failed. A Run of code from a fork is not refused for this, because its steps get no
+identities.
 
 ## What a step gets
 

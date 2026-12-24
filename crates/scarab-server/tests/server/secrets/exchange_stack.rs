@@ -63,6 +63,13 @@ pub const TRUST_ANCHOR: &str = "anchor/acme-prod";
 pub const SESSION: &str =
     r#"{"AccessKeyId":"AKIDEXAMPLE","SecretAccessKey":"s3cr3t-from-the-cloud"}"#;
 
+fn web() -> RepoRef {
+    RepoRef {
+        owner: "acme".into(),
+        name: "web".into(),
+    }
+}
+
 /// Stands in for TokenReview: `tok-<id>` is installation `<id>`'s token.
 struct FakeTokenReview;
 
@@ -539,31 +546,50 @@ impl Stack {
     /// The Runs a push creates of a Pipeline in `prod` with `steps`, the
     /// lines under `steps:`.
     pub async fn trigger_steps(&self, steps: &str) -> Vec<RunId> {
-        let forge = FakeForge::new()
-            .with_minted_tokens()
-            .with_file(
-                ".scarab/ci.yaml",
-                format!("on:\n  push: {{}}\nenvironment: prod\nsteps:\n{steps}"),
-            )
-            .with_commit("refs/heads/main", SHA);
         let push = Event::Push {
             actor: "octocat".into(),
             actor_id: String::new(),
-            repo: RepoRef {
-                owner: "acme".into(),
-                name: "web".into(),
-            },
+            repo: web(),
             r#ref: "refs/heads/main".into(),
             after: SHA.into(),
             message: "ship it".into(),
             before: String::new(),
             changed_paths: Default::default(),
         };
+        self.trigger_event(steps, &push).await
+    }
+
+    /// The Runs a pull request from a fork creates of that Pipeline.
+    pub async fn trigger_from_fork(&self, steps: &str) -> Vec<RunId> {
+        let pull_request = Event::PullRequest {
+            actor: "mallory".into(),
+            actor_id: String::new(),
+            repo: web(),
+            number: 7,
+            head: SHA.into(),
+            title: "fix".into(),
+            base: "main".into(),
+            head_branch: "feature".into(),
+            fork: true,
+        };
+        self.trigger_event(steps, &pull_request).await
+    }
+
+    async fn trigger_event(&self, steps: &str, event: &Event) -> Vec<RunId> {
+        let on = "on:\n  push: {}\n  pull_request: {}\n";
+        let forge = FakeForge::new()
+            .with_minted_tokens()
+            .with_file(
+                ".scarab/ci.yaml",
+                format!("{on}environment: prod\nsteps:\n{steps}"),
+            )
+            .with_commit("refs/heads/main", SHA)
+            .with_commit("refs/heads/feature", SHA);
         let mut ports = AdmissionPorts::governance(Some(self.governance.as_ref()));
         ports.cloud_identities = Some(self.pg.as_ref());
         ports.cloud_identity_signer = Some(self.signer.as_ref());
         ports.plugins = Some(self.pg.as_ref());
-        trigger_run_from_event(&forge, self.db.as_ref(), self.clock.as_ref(), ports, &push)
+        trigger_run_from_event(&forge, self.db.as_ref(), self.clock.as_ref(), ports, event)
             .await
             .expect("admission answers")
     }

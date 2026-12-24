@@ -286,8 +286,9 @@ async fn run_creation_refuses_a_plugin_whose_exchange_connection_is_not_passthro
 /// `when:` leaves out is not checked.
 ///
 /// Kills: the clash found only at the launch, which may be long after; a
-/// secret that is a file only, or a variable no identity binds, taken for a
-/// clash.
+/// fork's pull request refused for one, or created when an identity it asks
+/// for is not defined; a secret that is a file only, or a variable no
+/// identity binds, taken for a clash.
 #[tokio::test]
 async fn run_creation_refuses_a_step_that_would_get_a_variable_twice() {
     let Some(stack) = Stack::new(Default::default()).await else {
@@ -322,7 +323,14 @@ async fn run_creation_refuses_a_step_that_would_get_a_variable_twice() {
         let why = stack.refusal().await;
         assert!(why.contains(refused), "{step}: {why}");
         assert_eq!(why.matches("step `build`").count(), 1, "{step}: {why}");
+        // Fork code launches without its identities, and its author is not
+        // told which variables they set.
+        assert_eq!(stack.trigger_from_fork(&step).await.len(), 1, "{step}");
     }
+    let undefined = build_step("nobodys", "");
+    assert!(stack.trigger_from_fork(&undefined).await.is_empty());
+    let why = stack.refusal().await;
+    assert!(why.contains("`nobodys`"), "{why}");
 
     let other = "  - { id: test, image: busybox, command: [\"true\"] }\n".to_string();
     for steps in [

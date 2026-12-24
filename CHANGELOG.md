@@ -24,11 +24,10 @@ release.yml uses that version's section as the GitHub Release text. See
   then `rollback/0166_revert.sql`. They drop a column that records the forge's id of each Run's repository, and an
   index. No stored output changes.
 - **A Run is refused when a step would get one variable from two cloud identities**, or from an identity and its own
-  `env:` or a secret it reads as a variable. Until now only the launch refused it, so two kinds of Run that worked are
-  refused now: one whose step is not given its identities anyway, such as a Run for a pull request from a fork, and one
-  whose step is skipped by its `skip_when`, by a rejected gate or because a step before it failed. Split the step, or
-  give one identity both permissions. A step that its `when:` leaves out is not checked, and a Rerun of an older Run is
-  checked at its launch, as before.
+  `env:` or a secret it reads as a variable. Until now only the launch refused it, so a Run that worked because the step
+  was skipped (by its `skip_when`, by a rejected gate or because a step before it failed) is refused now. Split the
+  step, or give one identity both permissions. A step that its `when:` leaves out is not checked, a Run of code from a
+  fork is not refused for this, and a Rerun of an older Run is checked at its launch, as before.
 
 ### Features
 

@@ -880,6 +880,7 @@ pub(crate) async fn library_admission(
         },
         None => forge_token::WriteGovernance::default(),
     };
+    let fork = event.is_fork_code() || gov.locked_out();
     let tokens = forge_token::forge_token_refusals(
         forge,
         ports.libraries,
@@ -888,7 +889,7 @@ pub(crate) async fn library_admission(
         clone_url.as_deref(),
         ir,
         guarded_off,
-        event.is_fork_code() || gov.locked_out(),
+        fork,
         write,
     )
     .await
@@ -922,6 +923,7 @@ pub(crate) async fn library_admission(
         gov.environment(),
         ir,
         guarded_off,
+        fork,
     )
     .await
     .map_err(|e| store(format!("cloud identity store: {e}")))?;
