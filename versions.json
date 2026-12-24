@@ -1,6 +1,10 @@
 {
-  "latest": "v0.28",
+  "latest": "v0.29",
   "versions": [
+    {
+      "version": "v0.29",
+      "tag": "v0.29.0"
+    },
     {
       "version": "v0.28",
       "tag": "v0.28.1"
