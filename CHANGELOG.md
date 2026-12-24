@@ -82,6 +82,8 @@ release.yml uses that version's section as the GitHub Release text. See
   it is, and the step says so and what to check. The cloud's own message is not on the page. The AWS plugin does this
   from its next release on; with an older one the step shows the 403 as before. See
   [When an exchange gives no credential](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#when-an-exchange-gives-no-credential).
+- **The server's log has no more `failed with status 500` lines from `kube_client`.** They were errors that did not
+  say which request failed. Scarab's own lines do. To see them again, name `kube_client` in `RUST_LOG`.
 
 ### Bug Fixes
 

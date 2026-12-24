@@ -357,7 +357,10 @@ impl<'a> Scheduler<'a> {
                     // no handle for this row. The write enqueued this unit's
                     // own teardown, which the drain retries until the unit
                     // is gone (git-bug 7f46a1a); this is its first try.
-                    let _ = self.executor.teardown_service(&handle).await;
+                    if let Err(e) = self.executor.teardown_service(&handle).await {
+                        tracing::warn!(unit = %handle.0, error = %e,
+                            "a shared service could not be torn down; it is tried again");
+                    }
                     return Ok(None);
                 }
                 Ok(Some(handle))

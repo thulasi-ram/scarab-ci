@@ -415,13 +415,17 @@ impl Executor for K8sExecutor {
         // 5eeceea). A dry run that fails or is denied leaves the answer to
         // the create below, whose errors are read as for any Pod.
         if made_for_process_sandbox(&pod) || !spec.identities.is_empty() {
-            if let Ok(would) = dry_run_stored(&pods, &pod).await {
-                let at = SandboxCheck::DryRun;
-                if let Some(why) = process_sandbox_refusal(&would, at)
-                    .or_else(|| cluster_token_refusal(&would, spec, &self.placement, at))
-                {
-                    return Err(ExecError::Refused(why));
+            match dry_run_stored(&pods, &pod).await {
+                Ok(would) => {
+                    let at = SandboxCheck::DryRun;
+                    if let Some(why) = process_sandbox_refusal(&would, at)
+                        .or_else(|| cluster_token_refusal(&would, spec, &self.placement, at))
+                    {
+                        return Err(ExecError::Refused(why));
+                    }
                 }
+                Err(e) => tracing::info!(pod = %name, error = %e,
+                    "a dry-run create of a step Pod failed"),
             }
         }
         match pods.create(&PostParams::default(), &pod).await {
@@ -455,6 +459,11 @@ impl Executor for K8sExecutor {
                                 .map(|(alias, _)| alias)
                                 .collect::<Vec<_>>()
                         });
+                    let unread = serving.as_ref().err().or(now.as_ref().err());
+                    if let Some(e) = unread {
+                        tracing::warn!(pod = %name, error = %e,
+                            "the shared services of a step Pod could not be read again");
+                    }
                     let refusal = match serving {
                         Ok(None) if host_aliases_hold(&aliases, now.as_deref().ok()) => None,
                         Ok(Some(name)) => Some(not_running(name)),

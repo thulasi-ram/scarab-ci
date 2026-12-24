@@ -641,6 +641,26 @@ enum Outcome {
     Stop,
 }
 
+/// What the backend says about `source` now, or `None` with the error in the
+/// log.
+async fn source_state(ctx: &Ctx, source: &TailSource) -> Option<LogSourceState> {
+    let asked = source.source_ref();
+    match ctx.executor.log_source_state(&asked).await {
+        Ok(state) => Some(state),
+        Err(e) => {
+            let of = match &asked {
+                LogSourceRef::Step(step) | LogSourceRef::Sidecar { step, .. } => {
+                    format!("{}/{}", step.run.0, step.step.0)
+                }
+                LogSourceRef::Service(handle) => handle.0.clone(),
+            };
+            tracing::warn!(source = %of, error = %e,
+                "log tail: the source's state could not be read");
+            None
+        }
+    }
+}
+
 /// Claim `resource`, a stream's tail lease, for this process. `Err`:
 /// another replica holds it.
 async fn claim(ctx: &Ctx, resource: &str) -> Result<LogWriter, ()> {
@@ -814,11 +834,7 @@ async fn read_stream(
             },
             None => None,
         };
-        let before = ctx
-            .executor
-            .log_source_state(&source.source_ref())
-            .await
-            .ok();
+        let before = source_state(ctx, source).await;
         let chunks = match source.open(ctx.executor.as_ref()).await {
             Ok(Some(c)) => c,
             Ok(None) => return Outcome::NoSource,
@@ -1296,11 +1312,7 @@ impl Read<'_> {
     }
 
     async fn state(&self) -> Option<LogSourceState> {
-        self.ctx
-            .executor
-            .log_source_state(&self.source.source_ref())
-            .await
-            .ok()
+        source_state(self.ctx, self.source).await
     }
 
     /// After a clean end at `t_e`: poll the source state for the

@@ -207,7 +207,10 @@ pub(crate) async fn debug_pod_step(
                         }
                     }
                     // Throwaway: tear the reproduction Pod down when the shell ends.
-                    let _ = launcher.teardown_debug(&dp.name).await;
+                    if let Err(e) = launcher.teardown_debug(&dp.name).await {
+                        tracing::warn!(pod = %dp.name, error = %e,
+                            "the debug Pod could not be deleted; it ends at its time limit");
+                    }
                 }
                 Err(e) => {
                     let why = shell_failed(&sr, "debug pod failed", &e);
