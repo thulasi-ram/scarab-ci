@@ -140,6 +140,18 @@ record-agit:
 record-denials:
     bash deploy/kind/record-denials.sh
 
+# Record the denials of admission policies that are not part of Kubernetes, for
+# the same tests (git-bug 1d983fd): Kyverno, Gatekeeper, and a ResourceQuota
+# with a scope. Kyverno and Gatekeeper install cluster-wide CRDs, roles and
+# webhooks, so this runs in a kind cluster of its own, `scarab-denials`, and
+# does not touch the kind stack. Pulls the two charts (pinned by sha256) and
+# their images. Deletes nothing: the cluster stays, and the last lines printed
+# are the command that deletes it. Review the diff and commit it. See
+# deploy/kind/record-webhook-denials.sh.
+[doc('Record the Kyverno, Gatekeeper and scoped quota denial fixtures from a kind cluster of their own')]
+record-webhook-denials:
+    bash deploy/kind/record-webhook-denials.sh
+
 # Probe whether rootless BuildKit runs with its process sandbox on the kind
 # node (git-bug dfa1b5f): the build library's BuildKit image, run the way the
 # executor runs a `rootless-buildkit` sandbox, once as today

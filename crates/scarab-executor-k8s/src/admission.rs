@@ -258,13 +258,37 @@ mod tests {
         serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
 
+    /// Classify the recorded denial `case` with the Pod without the overlay
+    /// passing. `the_overlays`: the step fails with the dry run's message;
+    /// otherwise it stays a launch error the scheduler retries. None is the
+    /// chart's step Pod policy. Returns the code the create was answered with.
+    fn check_recorded(case: &str, the_overlays: bool) -> u16 {
+        let create = recorded_denial(case);
+        let dry_run = recorded_denial(&format!("{case}.dry_run"));
+        assert_eq!(create.code, dry_run.code, "{case}");
+        let got = overlay_refusal(
+            create.code,
+            &create.message,
+            Some(&denied(dry_run.code, &dry_run.message)),
+            Some(true),
+        );
+        match (the_overlays, got) {
+            (true, Some(ExecError::Refused(m))) => {
+                assert!(m.contains(&dry_run.message), "{case}: {m}")
+            }
+            (false, None) => {}
+            (_, got) => panic!("{case}: {got:?}"),
+        }
+        let code = create.code;
+        let e = kube::Error::Api(create.boxed());
+        assert!(admission_policy_refusal(&e).is_none(), "{case}");
+        code
+    }
+
     // git-bug 1d983fd: the denials Kubernetes' built-in admission answers a
     // Pod create and a dry-run create with, as `just test record-denials`
-    // records them. Each is classified with the Pod without the overlay
-    // passing: a ValidatingAdmissionPolicy (403 or 422), a LimitRange and
-    // Pod Security fail the step with the dry run's message; a ResourceQuota
-    // stays a launch error the scheduler retries. None is the chart's step
-    // Pod policy.
+    // records them: a ValidatingAdmissionPolicy (403 or 422), a LimitRange
+    // and Pod Security are the overlay's; a ResourceQuota is not.
     #[test]
     fn recorded_builtin_denials_are_classified() {
         for (case, code, the_overlays) in [
@@ -274,25 +298,25 @@ mod tests {
             ("pod_security", 403, true),
             ("resource_quota", 403, false),
         ] {
-            let create = recorded_denial(case);
-            let dry_run = recorded_denial(&format!("{case}.dry_run"));
-            assert_eq!((create.code, dry_run.code), (code, code), "{case}");
-            let got = overlay_refusal(
-                create.code,
-                &create.message,
-                Some(&denied(dry_run.code, &dry_run.message)),
-                Some(true),
-            );
-            match (the_overlays, got) {
-                (true, Some(ExecError::Refused(m))) => {
-                    assert!(m.contains(&dry_run.message), "{case}: {m}")
-                }
-                (false, None) => {}
-                (_, got) => panic!("{case}: {got:?}"),
-            }
-            let e = kube::Error::Api(create.boxed());
-            assert!(admission_policy_refusal(&e).is_none(), "{case}");
+            assert_eq!(check_recorded(case, the_overlays), code, "{case}");
         }
+    }
+
+    // git-bug 1d983fd: the same for Kyverno, Gatekeeper and a ResourceQuota
+    // with a scope, as `just test record-webhook-denials` records them. The
+    // two webhooks' messages have the words "exceeded quota" and are the
+    // overlay's: a retry never passes. A quota with a scope is not, like one
+    // without; a Pod with no limit for a resource that quota counts is
+    // refused each time, so that one is the overlay's.
+    #[test]
+    fn recorded_webhook_and_scoped_quota_denials_are_classified() {
+        for case in ["kyverno", "gatekeeper"] {
+            let message = recorded_denial(case).message;
+            assert!(message.contains("exceeded quota"), "{case}: {message}");
+            check_recorded(case, true);
+        }
+        check_recorded("quota_scoped", false);
+        check_recorded("quota_scoped_unset", true);
     }
 
     // m8: the API server's message reaches the Run's author; both failures
