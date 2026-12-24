@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798072130,"nonce":"5NTgjsx38k+QgJKPfzqxuimTLX4=","message":"Fixed in PR #363: the terminal takes the keyboard focus when it opens.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798072130,"nonce":"xDy8MmmSzMr2OM/Smu6rE6aMS+M=","status":2}]}
