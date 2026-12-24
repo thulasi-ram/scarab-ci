@@ -2033,3 +2033,118 @@ test("the certificate form loads the plugins again after a failure", async ({ pa
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await expect(dialog.getByRole("combobox", { name: /^Plugin/ })).toBeVisible();
 });
+
+/** Fill a new token identity's form, all but its Environment. */
+async function fillIdentity(dialog: Locator, name: string) {
+  await dialog.getByRole("textbox", { name: "Name" }).fill(name);
+  await dialog.getByRole("textbox", { name: "Audience" }).fill("vault.acme.internal");
+}
+
+// Kills: the Environment missing from the form of an org that has none, which
+// left nobody to learn that an identity can be limited to one.
+test("a new cloud identity asks for its Environment, and says so when the org has none", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/cloud-identities?environments=none");
+  await page.getByRole("button", { name: "New cloud identity" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("combobox", { name: "Environment" })).toHaveText("Any, or none");
+  await expect(dialog.getByText("This org has no Environments.")).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "Environments" })).toHaveAttribute(
+    "href",
+    "/orgs/acme/settings/environments",
+  );
+  await fillIdentity(dialog, "vault-everywhere");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("row").filter({ hasText: "vault-everywhere" })).toContainText("Any, or none");
+  expect(errors).toEqual([]);
+});
+
+// Kills: a failed read taken for an org with no Environments, so an identity
+// meant for one is created for every Run.
+test("a new cloud identity waits for the Environments, and reads them again after a failure", async ({ page }) => {
+  // The mock replaces window.fetch when the app boots: wrap what it installs.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __environmentsDown: boolean };
+    w.__environmentsDown = true;
+    let inner = window.fetch;
+    Object.defineProperty(window, "fetch", {
+      configurable: true,
+      get: () => (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (w.__environmentsDown && url.endsWith("/v1/orgs/acme/environments")) {
+          return Promise.resolve(new Response("unavailable", { status: 503 }));
+        }
+        return inner(input, init);
+      },
+      set: (v: typeof fetch) => {
+        inner = v;
+      },
+    });
+  });
+  await page.goto("/orgs/acme/settings/cloud-identities");
+  await page.getByRole("button", { name: "New cloud identity" }).click();
+  const dialog = page.getByRole("dialog");
+  await fillIdentity(dialog, "vault-qa");
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  await expect(dialog.getByRole("alert")).toContainText("Could not load the Environments");
+  await expect(dialog.getByText("This org has no Environments.")).toHaveCount(0);
+  await expect(create).toBeDisabled();
+
+  await page.evaluate(() => {
+    (window as unknown as { __environmentsDown: boolean }).__environmentsDown = false;
+  });
+  await dialog.getByRole("button", { name: "Retry" }).click();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(create).toBeEnabled();
+  await choose(page, dialog.getByRole("combobox", { name: "Environment" }), "qa");
+  await create.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("row").filter({ hasText: "vault-qa" }).getByText("qa", { exact: true })).toBeVisible();
+});
+
+test("an Environment's page lists the cloud identities defined for it, and a new one is defined for it", async ({
+  page,
+}) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/environments/production/manage");
+  const table = page.getByRole("table", { name: "Cloud identities" });
+  const row = (name: string) => table.getByRole("row").filter({ hasText: name });
+  // The org's own and a project's; the header is a row too.
+  await expect(row("deploy-aws")).not.toContainText("only acme/");
+  await expect(row("deploy-eks")).toContainText("only acme/scarab");
+  await expect(table.getByRole("row")).toHaveCount(3);
+
+  await page.getByRole("button", { name: "New cloud identity" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("textbox", { name: "Environment" })).toHaveValue("production");
+  await expect(dialog.getByRole("combobox", { name: "Environment" })).toHaveCount(0);
+  await fillIdentity(dialog, "vault-production");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(row("vault-production")).toContainText("production");
+
+  // The org's page has it too, in the page: the mock keeps it until a reload.
+  const nav = page.getByRole("navigation", { name: "Settings" });
+  await nav.getByRole("link", { name: "Cloud identities", exact: true }).click();
+  const all = page.getByRole("table", { name: "Cloud identities of acme" });
+  await expect(all.getByRole("row").filter({ hasText: "vault-production" })).toContainText("production");
+  await expect(all.getByRole("columnheader", { name: "Environment" })).toBeVisible();
+
+  // A project that may no longer deploy here keeps its identity, not used.
+  await page.goto("/orgs/acme/settings/environments/staging/manage");
+  await expect(row("orders-db")).toContainText("not used");
+  await expect(row("orders-db")).toContainText("only acme/orders-api");
+  expect(errors).toEqual([]);
+});
+
+test("a repository's Cloud identities are its own, in every Environment", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/acme/scarab?tab=settings&section=cloud-identities");
+  const table = page.getByRole("table", { name: "Cloud identities" });
+  await expect(table.getByRole("row").filter({ hasText: "vault-read" })).toContainText("Any, or none");
+  await expect(table.getByRole("row").filter({ hasText: "deploy-eks" })).toContainText("production");
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(table).not.toContainText("only acme/scarab");
+  expect(errors).toEqual([]);
+});

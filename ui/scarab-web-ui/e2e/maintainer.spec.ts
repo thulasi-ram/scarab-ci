@@ -21,7 +21,16 @@ test("a maintainer changes the approvers of their environment and nothing else",
   await list.getByRole("link", { name: "Manage" }).click();
   await expect(main.getByText("You maintain this environment")).toBeVisible();
   await expect(main.getByRole("textbox", { name: "description" })).toBeDisabled();
-  for (const name of ["Duplicate", "Delete environment", "Grant privileges", "Add a maintainer"]) {
+  await expect(
+    main.getByText("An org admin sees and defines the cloud identities of this environment."),
+  ).toBeVisible();
+  for (const name of [
+    "Duplicate",
+    "Delete environment",
+    "Grant privileges",
+    "Add a maintainer",
+    "New cloud identity",
+  ]) {
     await expect(main.getByRole("button", { name })).toHaveCount(0);
   }
 

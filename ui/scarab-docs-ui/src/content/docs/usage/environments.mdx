@@ -58,16 +58,18 @@ Each Environment has one page, `/orgs/<org>/settings/environments/<name>/manage`
 **Manage** on its row. It holds the display name, the description, **Who approves**, the baseline, the
 approval gate settings and **Projects that may use** it as one form: **Save** sends only the parts you changed,
 and **Discard changes** puts back what is stored. Below the form, **Project overlays and grants**
-lists each project's overlay and privilege grant, with grant and withdraw, and the page ends with
-**Duplicate** and **Delete**. Deleting the Environment, or withdrawing a grant, asks you to type
-its name. While projects hold overlays, privilege grants or secrets in the Environment, a delete is
+lists each project's overlay and privilege grant, with grant and withdraw. **Cloud identities**
+lists, for an org admin, the [cloud identities](/scarab-ci/usage/cloud-identities/) defined for this
+Environment: the org's and each project's. One created there is defined for this Environment. The page
+ends with **Duplicate** and **Delete**. Deleting the Environment, or withdrawing a grant, asks you to type
+its name. While overlays, privilege grants, secrets or cloud identities are held in the Environment, a delete is
 refused and the dialog lists them; its button then deletes them with the Environment
 (`DELETE …?cascade=true`). The page's former addresses, `…/environments/<name>` and
 `…/<name>/edit`, open it.
 
 An Environment can also come from the
 [Helm values](/scarab-ci/usage/org-settings-from-helm/). It is then tagged **managed by
-configuration**, and its page is read-only except for its overlays.
+configuration**, and its page is read-only except for its overlays and cloud identities.
 
 ## Maintainers
 
@@ -77,7 +79,7 @@ The person needs a role on the org itself; Viewer is enough.
 
 Say Bob maintains `prod`. He finds it under **Settings › Environments**, and changes who approves and
 the other baseline rules there. He cannot change its description or the projects that may use it, or
-delete it, and he does not see its secrets. He adds a person as approver by their full handle, for
+delete it, and he does not see its secrets or its cloud identities. He adds a person as approver by their full handle, for
 example `github:carol`, or picks a group.
 
 **Make someone a maintainer only if you trust them with the Environment.** Bob can name himself an

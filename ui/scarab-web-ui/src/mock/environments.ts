@@ -136,6 +136,11 @@ export const orgEnvironments: OrgEnvironmentDto[] = [
   },
 ];
 
+/** `?environments=none`: an org with no Environments yet. */
+export function setEnvironmentsScene(scene: string | null) {
+  if (scene === "none") orgEnvironments.length = 0;
+}
+
 /** `POST …/environments/{env}/approvers/confirm`: the person counts from now;
  *  `false` when the chart does not wait for them. */
 export function confirmApprover(env: OrgEnvironmentDto, name: string): boolean {

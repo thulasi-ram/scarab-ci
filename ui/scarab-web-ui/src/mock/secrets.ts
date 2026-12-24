@@ -243,6 +243,40 @@ export const cloudIdentities: CloudIdentityDto[] = [
     updated_at: ago(4 * day),
     only_library: null,
   },
+  {
+    // A Project's, in an Environment it may deploy into.
+    id: "cie5k7s2q4w6r3t5y7u2p4a6d3",
+    org: "acme",
+    project: "scarab",
+    environment: "production",
+    project_eligible: true,
+    name: "deploy-eks",
+    form: "token",
+    audience: "sts.eks.acme.internal",
+    plugin: null,
+    settings: {},
+    created_at: ago(3 * day),
+    created_by: "a.kim",
+    updated_at: ago(3 * day),
+    only_library: null,
+  },
+  {
+    // A Project's, in an Environment it may no longer deploy into: not used.
+    id: "cio2r4d6e3r5s7a2p4i6x3c5v7",
+    org: "acme",
+    project: "orders-api",
+    environment: "staging",
+    project_eligible: false,
+    name: "orders-db",
+    form: "token",
+    audience: "vault.acme.internal",
+    plugin: null,
+    settings: {},
+    created_at: ago(12 * day),
+    created_by: "j.lee",
+    updated_at: ago(12 * day),
+    only_library: null,
+  },
 ];
 
 /** The identities defined at Environment `env`'s scopes, as a delete's 409
