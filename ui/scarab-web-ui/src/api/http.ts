@@ -142,7 +142,7 @@ export function csrfToken(): string | undefined {
     ?.slice("scarab_csrf=".length);
 }
 
-/** A request [`send`] made that the server refused, with its status. */
+/** A request the server refused, with its status. */
 export class RefusedError extends Error {
   constructor(
     message: string,
@@ -151,6 +151,9 @@ export class RefusedError extends Error {
     super(message);
   }
 }
+
+/** Whether `e` is the server's 403: the caller may not do this. */
+export const isForbidden = (e: unknown): boolean => e instanceof RefusedError && e.status === 403;
 
 /**
  * `fetch` with the CSRF header and a JSON body, throwing the SERVER's own

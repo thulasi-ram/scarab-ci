@@ -6,18 +6,20 @@
 import { Show } from "solid-js";
 import { A, Navigate, useLocation, useParams } from "@solidjs/router";
 import { HomeCrumb } from "../components/PageCrumbs";
+import { isRepoTab } from "../repo-settings-nav";
 import { repoTabHref } from "../repo-tab-address";
 import { decodeParam } from "../settings-nav";
-import { isRepoTab } from "./RepoView";
 
 /** `/:org/:repo/:tab`: a repository tab as a path segment. A tab the
- *  repository page has moves to its `?tab=` address (`runs` to the page
- *  itself), keeping the query; anything else is not found. */
+ *  repository page has, or had, moves to its `?tab=` address (`runs` to the
+ *  page itself), keeping the query and the anchor; anything else is not
+ *  found. */
 export function RepoTabRedirect() {
   const params = useParams<{ org: string; repo: string; tab: string }>();
   const location = useLocation();
   const tab = () => decodeParam(params.tab);
-  const href = () => repoTabHref(decodeParam(params.org), decodeParam(params.repo), tab(), location.search);
+  const href = () =>
+    `${repoTabHref(decodeParam(params.org), decodeParam(params.repo), tab(), location.search)}${location.hash}`;
   return (
     <Show when={isRepoTab(tab())} fallback={<NotFound />}>
       <Navigate href={href()} />

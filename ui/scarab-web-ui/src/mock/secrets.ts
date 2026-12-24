@@ -7,7 +7,7 @@
 // page.
 import type { components } from "../api/schema";
 import { ago, json, min } from "./base";
-import { leakCheckLimits } from "./identity";
+import { leakCheckLimits, me } from "./identity";
 import { SCARAB_LIBS } from "./libraries";
 import { orgEnvironments } from "./environments";
 import { cloudIdentityPlugins } from "./plugins";
@@ -268,6 +268,14 @@ const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const newId = () =>
   `ci${Array.from({ length: 24 }, () => ID_ALPHABET[Math.floor(Math.random() * 32)]).join("")}`;
 
+/** The server's answer to a read of `org`'s secrets or cloud identities by
+ *  someone who does not administer it (`?admin_orgs=globex` on an acme page):
+ *  a 403. `null` for an admin. */
+export function adminOnlyRead(org: string): Response | null {
+  if (me.admin_orgs.includes(org)) return null;
+  return new Response("you need the Administer capability here", { status: 403 });
+}
+
 /** `/v1/cloud-identities/trust`, `/v1/orgs/{org}/cloud-identities/plugins`
  *  and `/v1/orgs/{org}/cloud-identities[/{id}]`;
  *  `null` for any other path. */
@@ -310,6 +318,8 @@ export function cloudIdentityRoute(p: string, search: string, method: string, bo
     // Without a query, every identity of the org; with one, those at exactly
     // that scope; with a project and every_environment, the Project's in
     // every scope.
+    const refused = adminOnlyRead(org);
+    if (refused) return refused;
     const q = new URLSearchParams(search);
     const project = q.get("project");
     const environment = q.get("environment");

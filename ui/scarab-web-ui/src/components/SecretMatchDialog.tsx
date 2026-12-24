@@ -25,6 +25,7 @@ import {
   whereText,
   type SecretMatch,
 } from "../secret-match";
+import { repoSettingsHref } from "../repo-settings-nav";
 import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
@@ -91,7 +92,7 @@ export default function SecretMatchDialog(props: {
     const use = () => usageLine(p.m);
     const repoHref = () =>
       p.m.kind === "secret" && p.m.repo
-        ? `/${encodeURIComponent(props.org)}/${encodeURIComponent(p.m.repo)}?tab=secrets`
+        ? repoSettingsHref(props.org, p.m.repo, "secrets")
         : null;
     // An org-level key opens in the list behind the dialog, so only when the list shows it.
     const canOpen = () => p.m.kind === "secret" && (repoHref() !== null || props.hasKey(p.m.key));

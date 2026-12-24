@@ -82,7 +82,7 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   // Repository roles are read-only links to each repository's Access.
   await expect(page.getByRole("link", { name: "scarab", exact: true })).toHaveAttribute(
     "href",
-    "/acme/scarab?tab=settings",
+    "/acme/scarab?tab=settings&section=access",
   );
   await expect(page.getByText("granted in Scarab").first()).toBeVisible();
   await expect(page.getByText(/changed on that repository's Settings › Access/)).toHaveCount(1);
@@ -106,7 +106,7 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   await expect(page.locator(".kv").getByText("no org role")).toBeVisible();
 
   await page.getByRole("link", { name: "scarab", exact: true }).click();
-  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings$/);
+  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings&section=access$/);
   await expect(page.locator(".panel-h", { hasText: "Access" })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -222,7 +222,7 @@ test("an admin who is not an owner is offered roles up to admin, and no change t
   await expect(page.getByRole("combobox", { name: "Org role" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
 
-  await page.goto("/acme/scarab?tab=settings&org_role=admin");
+  await page.goto("/acme/scarab?tab=settings&section=access&org_role=admin");
   const row = (who: string) =>
     page.getByRole("table", { name: "Access to scarab" }).getByRole("row").filter({ hasText: who });
   await expect(row("Jordan Lee").getByRole("button", { name: "Revoke" })).toBeDisabled();
@@ -269,10 +269,11 @@ test("a repository's Access lists its roles and the org roles that reach it, and
   await page.goto("/acme/scarab?tab=settings");
   const view = page.locator("section.page");
   // The placeholder rows are gone; the connection comes from the server.
-  await expect(view.getByText("Default branch")).toHaveCount(0);
   await expect(view.getByRole("button", { name: "Disable repository" })).toBeVisible();
   await expect(view.getByRole("link", { name: "gh-acme" })).toBeVisible();
+  await expect(view.getByText("Default branch")).toHaveCount(0);
 
+  await view.getByRole("navigation", { name: "Repository settings" }).getByRole("link", { name: "Access" }).click();
   const access = view.locator(".panel", { has: page.locator(".panel-h", { hasText: "Access" }) });
   const table = access.getByRole("table", { name: "Access to scarab" });
   await expect(table.getByRole("row").first().getByRole("columnheader")).toHaveText(["Person", "Role", "Source", ""]);
@@ -313,7 +314,7 @@ test("a repository's Access lists its roles and the org roles that reach it, and
 
 test("Grant access opens a dialog from the Access header and the person joins the table", async ({ page }) => {
   const errors = collectErrors(page);
-  await page.goto("/acme/scarab?tab=settings");
+  await page.goto("/acme/scarab?tab=settings&section=access");
   const access = page.locator(".panel", { has: page.locator(".panel-h", { hasText: "Access" }) });
   await access.locator(".panel-h").getByRole("button", { name: "Grant access" }).click();
   const dialog = page.getByRole("dialog");

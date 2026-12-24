@@ -3,7 +3,7 @@
 //
 // This file is the barrel the app imports: the core lives in http.ts and each
 // domain's calls in their own file beside it. Nothing inside api/ imports it.
-export { api, rememberStepKeys, stepSegment, unauthenticated } from "./http";
+export { api, isForbidden, rememberStepKeys, stepSegment, unauthenticated } from "./http";
 export * from "./runs";
 export * from "./streams";
 export * from "./identity";

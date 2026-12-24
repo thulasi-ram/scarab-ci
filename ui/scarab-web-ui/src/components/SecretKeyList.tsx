@@ -9,6 +9,9 @@
 // Picking an Environment makes every row's summary say what a Run in that
 // Environment gets for the key, and where it comes from.
 //
+// Reading the list needs Administer on the repository, or on the org for the
+// org's: anyone else reads who can, and gets no New secret.
+//
 // Values are write-only: nothing here can display one. A line shows only which
 // scope a value lives at:
 //
@@ -20,6 +23,7 @@ import { createResource, createSignal, createUniqueId, For, Show } from "solid-j
 import {
   fetchOrgSecretMatrix,
   fetchSecretMatrix,
+  isForbidden,
   listSecrets,
   putSecret,
   deleteSecret,
@@ -92,23 +96,30 @@ export default function SecretKeyList(props: {
   onEnvironment: (environment: string) => void;
 }) {
   // The matrix carries every key the repo can resolve. Without it (a failed
-  // read), the list falls back to the repo scope's own names.
+  // read), the list falls back to the repo scope's own names. The read never
+  // throws: a resource in its error state throws wherever it is used.
   const isOrg = () => !props.repo;
   const [data, { refetch }] = createResource(
     () => ({ org: props.org, repo: props.repo }),
-    async (k): Promise<{ matrix: SecretMatrix; partial: boolean }> => {
+    async (k): Promise<{ matrix?: SecretMatrix; partial?: boolean; why?: "forbidden" | "failed" }> => {
       try {
         const matrix = k.repo
           ? await fetchSecretMatrix(k.org, k.repo)
           : await fetchOrgSecretMatrix(k.org);
-        return { matrix, partial: false };
-      } catch {
+        return { matrix };
+      } catch (e) {
+        if (isForbidden(e)) return { why: "forbidden" };
+      }
+      try {
         return { matrix: matrixFromNames(await listSecrets(k)), partial: true };
+      } catch {
+        return { why: "failed" };
       }
     },
   );
   // `latest` keeps the list on screen while a write refetches it.
   const matrix = () => data.latest?.matrix;
+  const forbidden = () => data.latest?.why === "forbidden";
   const envs = () => matrix()?.environments ?? [];
   const picked = () => (envs().includes(props.environment) ? props.environment : "");
   const names = () => (matrix() ? sortedKeys(matrix()!).map((r) => r.key) : []);
@@ -281,29 +292,38 @@ export default function SecretKeyList(props: {
         </Show>
       </div>
       <div class="secrets-body">
-        <div class="skey-bar">
-          <Show when={envs().length > 0}>
-            <SearchSelect
-              icon="shield-check"
-              clearable
-              placeholder="all environments"
-              searchPlaceholder="Search environments…"
-              value={picked()}
-              onChange={props.onEnvironment}
-              options={envs().map((e) => ({ value: e, label: e }))}
-            />
-          </Show>
-          <Show when={isOrg()}>
-            <button class="btn btn-ghost btn-sm skey-check" type="button" onClick={() => setChecking(true)}>
-              <Icon icon="search" size={14} /> Check a leaked value
+        <Show when={forbidden()}>
+          <p class="empty">
+            Only an admin of {isOrg() ? props.org : "this repository"} can see and change its secrets.
+          </p>
+        </Show>
+        {/* Once the list has answered: until then nobody knows whether the
+            caller may add to it. */}
+        <Show when={data.latest && !forbidden()}>
+          <div class="skey-bar">
+            <Show when={envs().length > 0}>
+              <SearchSelect
+                icon="shield-check"
+                clearable
+                placeholder="all environments"
+                searchPlaceholder="Search environments…"
+                value={picked()}
+                onChange={props.onEnvironment}
+                options={envs().map((e) => ({ value: e, label: e }))}
+              />
+            </Show>
+            <Show when={isOrg()}>
+              <button class="btn btn-ghost btn-sm skey-check" type="button" onClick={() => setChecking(true)}>
+                <Icon icon="search" size={14} /> Check a leaked value
+              </button>
+            </Show>
+            <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
+              <Icon icon="plus" size={14} /> New secret
             </button>
-          </Show>
-          <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
-            <Icon icon="plus" size={14} /> New secret
-          </button>
-        </div>
+          </div>
+        </Show>
 
-        <Show when={data.error && !data.latest}>
+        <Show when={data.latest?.why === "failed"}>
           <p class="error">
             Could not load {isOrg() ? "the org's" : "this repository's"} secrets.
           </p>
@@ -320,7 +340,7 @@ export default function SecretKeyList(props: {
         <Show
           when={matrix()}
           fallback={
-            <Show when={!data.error}>
+            <Show when={!data.latest}>
               <p class="empty">loading…</p>
             </Show>
           }

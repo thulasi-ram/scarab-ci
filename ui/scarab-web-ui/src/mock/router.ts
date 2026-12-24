@@ -118,6 +118,7 @@ import {
   plugins,
 } from "./plugins";
 import {
+  adminOnlyRead,
   cloudIdentityRoute,
   identitiesIn,
   forgetOrphanedSecret,
@@ -320,7 +321,9 @@ export function route(pathname: string, search: string, method: string, body = "
     });
   }
   // /v1/repos/{org}/{repo}/secrets/matrix
-  if (/^\/v1\/repos\/[^/]+\/[^/]+\/secrets\/matrix$/.test(p)) return json(secretMatrix);
+  if ((m = p.match(/^\/v1\/repos\/([^/]+)\/[^/]+\/secrets\/matrix$/))) {
+    return adminOnlyRead(decodeURIComponent(m[1]!)) ?? json(secretMatrix);
+  }
   // /v1/repos/{org}/{repo}/schedules
   if ((m = p.match(/^\/v1\/repos\/[^/]+\/([^/]+)\/schedules$/))) {
     return json({ schedules: m[1] === "scarab" ? schedules : [] });

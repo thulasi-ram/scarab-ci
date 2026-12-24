@@ -1,16 +1,18 @@
-// Cloud identities at the scopes a page holds, beside its secrets: Org
-// settings › Cloud identities lists the Org and Environment scopes, a
-// repository's Secrets tab its Project and Environment+Project scopes. One
+// Cloud identities at the scopes a page holds: Org settings › Cloud
+// identities lists the Org and Environment scopes, a repository's Settings ›
+// Cloud identities its Project and Environment+Project scopes. One
 // row per identity with its id, which the cloud's trust rule pins, so it can
 // be copied. Org settings also shows the trust material a cloud is given once.
 // An identity of a Project in an Environment the Project may no longer
 // deploy into stays listed on both pages, marked as not used. With no trust
 // material the server has no signing keys, and both pages say identities
-// are off.
+// are off. Reading a repository's list needs Administer on it: anyone else
+// reads who can, and gets no New cloud identity.
 import { createResource, createSignal, For, Show } from "solid-js";
 import {
   deleteCloudIdentity,
   getCloudIdentityTrust,
+  isForbidden,
   listCloudIdentities,
   listEnvironments,
   listOrgEnvironments,
@@ -40,6 +42,14 @@ async function pageEnvironments(org: string, project: string | undefined): Promi
   return (await listEnvironments(org, project)).map((e) => e.name).sort();
 }
 
+/** What reading a page's identities gave. `no-store`: this server has no
+ *  cloud identity store. */
+type IdentitiesRead =
+  | { state: "list"; rows: CloudIdentity[] }
+  | { state: "no-store" }
+  | { state: "forbidden" }
+  | { state: "failed" };
+
 export default function CloudIdentities(props: {
   org: string;
   /** The repository's Project; none is the Org's own list. */
@@ -53,19 +63,31 @@ export default function CloudIdentities(props: {
     () => ({ org: props.org, project: props.project }),
     (k) => pageEnvironments(k.org, k.project).catch(() => [] as string[]),
   );
+  // The read never throws: a resource in its error state throws wherever it
+  // is used.
   const [identities, { refetch }] = createResource(
     () => ({ org: props.org, project: props.project }),
-    async (k) => {
-      const list = await listCloudIdentities(k.org, k.project);
-      return list === null ? null : sortIdentities(k.project === undefined ? list.filter(onOrgPage) : list);
+    async (k): Promise<IdentitiesRead> => {
+      try {
+        const list = await listCloudIdentities(k.org, k.project);
+        if (list === null) return { state: "no-store" };
+        return { state: "list", rows: sortIdentities(k.project === undefined ? list.filter(onOrgPage) : list) };
+      } catch (e) {
+        return { state: isForbidden(e) ? "forbidden" : "failed" };
+      }
     },
   );
   // No trust material: the server has no signing keys, so a Run whose Steps
   // ask for an identity is refused. A trust read that failed says nothing.
   const [trust] = createResource(() => getCloudIdentityTrust().catch(() => undefined));
   // `latest` keeps the rows on screen while a write refetches them.
-  const rows = () => identities.latest ?? [];
-  const noStore = () => !identities.loading && !identities.error && identities.latest === null;
+  const read = () => identities.latest;
+  const rows = () => {
+    const r = read();
+    return r?.state === "list" ? r.rows : [];
+  };
+  const noStore = () => read()?.state === "no-store";
+  const forbidden = () => read()?.state === "forbidden";
   const off = () => trust() === null || noStore();
   // The install gives every Step a ServiceAccount, which one that asks for an
   // identity runs without: said here and in the dialog, before anyone writes
@@ -85,32 +107,40 @@ export default function CloudIdentities(props: {
             <span class="tok-count">{rows().length}</span>
           </Show>
         </span>
-        <Show when={!noStore()}>
+        {/* Once the list has answered: until then nobody knows whether the
+            caller may add to it. */}
+        <Show when={read() && !noStore() && !forbidden()}>
           <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
             <Icon icon="plus" size={14} /> New cloud identity
           </button>
         </Show>
       </div>
       <div class="secrets-body">
-        <Show when={identities.error && !identities.latest}>
+        <Show when={forbidden()}>
+          <p class="empty">
+            Only an admin of {isOrg() ? props.org : "this repository"} can see and change its cloud
+            identities.
+          </p>
+        </Show>
+        <Show when={read()?.state === "failed"}>
           <p class="error">
             Could not load {isOrg() ? "the org's" : "this repository's"} cloud identities.
           </p>
         </Show>
-        <Show when={off()}>
+        <Show when={off() && !forbidden()}>
           <OffNote />
         </Show>
-        <Show when={losesAccount()}>
+        <Show when={losesAccount() && !forbidden()}>
           <p class="plg-warn" role="status">
             <Icon icon="alert-triangle" size={12} /> <ServiceAccountNote />
           </p>
         </Show>
-        <Show when={identities.latest !== undefined || identities.error} fallback={<p class="empty">loading…</p>}>
-          <Show when={!noStore()}>
+        <Show when={read()} fallback={<p class="empty">loading…</p>}>
+          <Show when={!noStore() && !forbidden()}>
             <Show
               when={rows().length > 0}
               fallback={
-                <Show when={!identities.error && !off()}>
+                <Show when={read()?.state === "list" && !off()}>
                   <p class="empty">
                     No cloud identities {isOrg() ? "in the org" : "for this repository"} yet. A cloud
                     identity lets a Step that asks for it by name act as one role in an outside cloud,

@@ -310,7 +310,7 @@ describe("a member's page", () => {
   });
 
   it("links each repository to its Access settings", () => {
-    expect(repoAccessHref("acme", "web app")).toBe("/acme/web%20app?tab=settings");
+    expect(repoAccessHref("acme", "web app")).toBe("/acme/web%20app?tab=settings&section=access");
     expect(repoCountLabel(1)).toBe("1 repository");
     expect(repoCountLabel(0)).toBe("0 repositories");
   });

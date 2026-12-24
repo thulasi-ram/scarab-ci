@@ -1534,8 +1534,8 @@ test("Check a leaked value: on the org list only, matches with who gets them, no
   page,
 }) => {
   const errors = collectErrors(page);
-  // Not on a repository's Secrets tab.
-  await page.goto("/acme/scarab?tab=secrets");
+  // Not on a repository's Settings › Secrets.
+  await page.goto("/acme/scarab?tab=settings&section=secrets");
   await expect(page.getByRole("button", { name: "New secret" }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Check a leaked value" })).toHaveCount(0);
 
@@ -1745,7 +1745,7 @@ function outsideTheWindow(page: Page) {
 
 test("on a phone the Access and Members tables scroll inside their box, not the page", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
-  await page.goto("/acme/scarab?tab=settings");
+  await page.goto("/acme/scarab?tab=settings&section=access");
   await expect(page.getByRole("table", { name: "Access to scarab" })).toBeVisible();
   expect(await sticksOut(page)).toEqual([]);
   await page.goto("/orgs/acme/settings/members");
@@ -1760,6 +1760,10 @@ test("on a phone no page scrolls sideways, and the top bar keeps every link", as
     ["/orgs/acme", "acme"],
     ["/acme/orders-api", "orders-api"],
     ["/acme/orders-api?tab=settings", "orders-api"],
+    ["/acme/orders-api?tab=settings&section=access", "orders-api"],
+    ["/acme/orders-api?tab=settings&section=secrets", "orders-api"],
+    ["/acme/orders-api?tab=settings&section=cloud-identities", "orders-api"],
+    ["/acme/orders-api?tab=settings&section=policies", "orders-api"],
     ["/acme/scarab?tab=schedules", "scarab"],
     ["/acme/orders-api/runs/0190f8a2000071fb8c00a0760421aaaa", "Bump chart to 1.8.2"],
     ["/orgs/acme/settings/libraries", "Libraries"],
@@ -1782,12 +1786,128 @@ test("on a phone no page scrolls sideways, and the top bar keeps every link", as
   }
 });
 
-test("a repository's Access is for org admins", async ({ page }) => {
-  await page.goto("/acme/scarab?tab=settings&admin_orgs=globex");
+/** The menu of a repository's Settings tab. */
+const repoMenu = (page: Page) => page.getByRole("navigation", { name: "Repository settings" });
+
+test("a repository's Settings has a menu, and each section opens at its own address", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/acme/scarab");
+  await expect(page.locator(".tabs.repo-tabs").getByRole("button")).toHaveText([
+    "Runs",
+    "Schedules",
+    "Environments",
+    "Settings",
+  ]);
+  await page.locator(".tabs.repo-tabs").getByRole("button", { name: "Settings" }).click();
+  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings$/);
+  const menu = repoMenu(page);
+  await expect(menu.getByRole("link")).toHaveText(["General", "Access", "Secrets", "Cloud identities", "Policies"]);
+  await expect(menu.locator('[aria-current="page"]')).toHaveText("General");
+  await expect(page.getByRole("button", { name: "Disable repository" })).toBeVisible();
+
+  const access = page.getByRole("table", { name: "Access to scarab" });
+  const newSecret = page.getByRole("button", { name: "New secret" });
+  const newIdentity = page.getByRole("button", { name: "New cloud identity" });
+  const policies = page.locator("#library-policies");
+  for (const [label, section, content] of [
+    ["Access", "access", access],
+    ["Secrets", "secrets", newSecret],
+    ["Cloud identities", "cloud-identities", newIdentity],
+    ["Policies", "policies", policies],
+  ] as const) {
+    await menu.getByRole("link", { name: label, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/acme/scarab\\?tab=settings&section=${section}$`));
+    await expect(content).toBeVisible();
+    await expect(menu.locator('[aria-current="page"]')).toHaveText(label);
+    // One section at a time.
+    for (const other of [access, newSecret, newIdentity, policies]) {
+      if (other !== content) await expect(other).toHaveCount(0);
+    }
+    // The same address, opened.
+    await page.reload();
+    await expect(content).toBeVisible();
+  }
+
+  // Each section is a step in the history.
+  await menu.getByRole("link", { name: "General", exact: true }).click();
+  await menu.getByRole("link", { name: "Access", exact: true }).click();
+  await expect(access).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings$/);
+  await expect(page.getByRole("button", { name: "Disable repository" })).toBeVisible();
+  await expect(access).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+// Kills: a link sent before the menu existed that opens another section, and
+// its anchor kept, so Settings opens at Policies for the rest of the visit.
+test("the old addresses of a repository's settings open the section they named", async ({ page }) => {
+  const errors = collectErrors(page);
+  const here = repoMenu(page).locator('[aria-current="page"]');
+  await page.goto("/acme/scarab?tab=secrets&secret_env=production");
+  await expect(here).toHaveText("Secrets");
+  await expect(page.locator(".skey-bar").getByRole("combobox")).toContainText("production");
+  await page.goto("/acme/scarab/secrets");
+  await expect(here).toHaveText("Secrets");
+  for (const [anchor, panel] of [
+    ["library-policies", "#library-policies"],
+    ["project-lists", "#library-policies"],
+    ["plugin-policies", "#plugin-policies"],
+  ] as const) {
+    // From another page: from this one only the anchor would change.
+    await page.goto("/");
+    await page.goto(`/acme/scarab?tab=settings#${anchor}`);
+    await expect(here).toHaveText("Policies");
+    await expect(page.locator(panel)).toBeInViewport();
+  }
+  await page.locator(".tabs.repo-tabs").getByRole("button", { name: "Runs" }).click();
+  await expect(page).toHaveURL(/\/acme\/scarab$/);
+  await page.locator(".tabs.repo-tabs").getByRole("button", { name: "Settings" }).click();
+  await expect(here).toHaveText("General");
+  await page.goto("/acme/scarab?tab=settings&section=nope");
+  await expect(here).toHaveText("General");
+  expect(errors).toEqual([]);
+});
+
+test("on a narrow screen a repository's Settings menu is a dropdown", async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 900 });
+  await page.goto("/acme/scarab?tab=settings");
+  const section = page.getByRole("combobox", { name: "Repository settings section" });
+  await expect(section).toHaveText("General");
+  await expect(repoMenu(page).getByRole("link", { name: "Access" })).toBeHidden();
+  await choose(page, section, "Access");
+  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings&section=access$/);
+  await expect(section).toHaveText("Access");
+  await expect(page.getByRole("table", { name: "Access to scarab" })).toBeVisible();
+});
+
+// Each section names what an admin would find there first, so a section that
+// never opened does not pass for one that hides it.
+test("a repository's Access, Secrets and Cloud identities say who can see them", async ({ page }) => {
+  const errors = collectErrors(page);
   const view = page.locator("section.page");
-  await expect(view.getByText(/Only an admin of acme can see and change who has access/)).toBeVisible();
+  await page.goto("/acme/scarab?tab=settings&section=access&admin_orgs=globex");
+  await expect(view.getByText("Only an admin of acme can see and change who has access to scarab.")).toBeVisible();
   await expect(view.getByRole("button", { name: "Re-sync collaborators" })).toHaveCount(0);
+  await expect(view.getByRole("button", { name: "Grant access" })).toHaveCount(0);
+
+  await repoMenu(page).getByRole("link", { name: "Secrets", exact: true }).click();
+  await expect(view.getByText("Only an admin of this repository can see and change its secrets.")).toBeVisible();
+  await expect(view.getByRole("button", { name: "New secret" })).toHaveCount(0);
+  await expect(view.getByText(/Could not load/)).toHaveCount(0);
+
+  await repoMenu(page).getByRole("link", { name: "Cloud identities", exact: true }).click();
+  await expect(
+    view.getByText("Only an admin of this repository can see and change its cloud identities."),
+  ).toBeVisible();
+  await expect(view.getByRole("button", { name: "New cloud identity" })).toHaveCount(0);
+  await expect(view.getByText(/Could not load/)).toHaveCount(0);
+
+  await repoMenu(page).getByRole("link", { name: "General", exact: true }).click();
+  await expect(view.locator(".panel-h", { hasText: "Repository" })).toBeVisible();
+  await expect(view.getByRole("link", { name: /^https:\/\/github\.com\/acme\/scarab/ })).toBeVisible();
   await expect(view.getByRole("button", { name: "Disable repository" })).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 // The Settings tab's Disable is the org page's: the same typed-name

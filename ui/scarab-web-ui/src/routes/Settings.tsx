@@ -1,7 +1,8 @@
 // Settings (git-bug 734ffa1): one shell, an in-page sidebar, one URL per
 // section.
 //
-// The sidebar sits inside the usual 1200px `.page` column, not beside the
+// The sidebar (components/SettingsMenu.tsx, shared with a repository's
+// Settings tab) sits inside the usual 1200px `.page` column, not beside the
 // app: the top bar stays the only app-wide navigation. Two separate pages,
 // each listing only its own sections: Account settings (`/settings/<section>`,
 // everyone's) and Organization settings (`/orgs/<org>/settings/<section>`,
@@ -69,6 +70,7 @@ import {
 import Icon from "../components/Icon";
 import { HomeCrumb } from "../components/PageCrumbs";
 import SearchSelect, { type SelectOption } from "../components/SearchSelect";
+import SettingsMenu from "../components/SettingsMenu";
 
 const IDENTITY_ERROR = "Could not load your identity. Is the server up?";
 
@@ -168,7 +170,6 @@ export function SettingsFrame(props: {
   env?: string;
   children: JSX.Element;
 }) {
-  const nav = useNavigate();
   const location = useLocation();
   const group = createMemo(() => (me() ? navGroup(me()!, props.kind, props.org) : undefined));
   const active = createMemo(() => activeSectionHref(location.pathname));
@@ -180,52 +181,26 @@ export function SettingsFrame(props: {
       </Show>
       <Show when={group()} fallback={<Show when={!me.error}><p class="empty">loading…</p></Show>}>
         {(g) => (
-          <div class="settings">
-            <nav class="settings-nav" aria-label="Settings">
-              <div class="settings-nav-group">
-                <Show when={showsOrgPick(g())}>
-                  <OrgPick org={g().org} orgs={g().orgs ?? []} newOrg={!!g().newOrg} section={props.section} />
-                </Show>
-                <div class="settings-nav-h">{g().heading}</div>
-                <For each={g().items}>
-                  {(item) => (
-                    <A
-                      href={item.href}
-                      class="settings-nav-link"
-                      classList={{ on: active() === item.href }}
-                      aria-current={active() === item.href ? "page" : undefined}
-                    >
-                      {item.label}
-                    </A>
-                  )}
-                </For>
-              </div>
-            </nav>
-
-            <div class="settings-main">
-              <Show when={g().items.length > 0}>
-                <div class="settings-select">
-                  <SearchSelect
-                    class="ss-block"
-                    aria-label="Settings section"
-                    search={false}
-                    value={active() ?? ""}
-                    onChange={(href) => nav(href)}
-                    options={g().items.map((item) => ({ value: item.href, label: item.label }))}
-                  />
-                </div>
+          <SettingsMenu
+            label="Settings"
+            heading={g().heading}
+            items={g().items}
+            active={active()}
+            top={
+              <Show when={showsOrgPick(g())}>
+                <OrgPick org={g().org} orgs={g().orgs ?? []} newOrg={!!g().newOrg} section={props.section} />
               </Show>
-
-              <Switch fallback={props.children}>
-                <Match when={props.kind === "org" && props.org === undefined && !me()?.global_admin}>
-                  <NotGlobalAdmin />
-                </Match>
-                <Match when={props.kind === "org" && props.org !== undefined && !opensOrgSection(me(), props.org, props.section, props.env)}>
-                  <NotYours org={props.org!} />
-                </Match>
-              </Switch>
-            </div>
-          </div>
+            }
+          >
+            <Switch fallback={props.children}>
+              <Match when={props.kind === "org" && props.org === undefined && !me()?.global_admin}>
+                <NotGlobalAdmin />
+              </Match>
+              <Match when={props.kind === "org" && props.org !== undefined && !opensOrgSection(me(), props.org, props.section, props.env)}>
+                <NotYours org={props.org!} />
+              </Match>
+            </Switch>
+          </SettingsMenu>
         )}
       </Show>
     </section>
@@ -424,7 +399,7 @@ function orgBody(id: string, org: string): JSX.Element {
 /**
  * Org settings › Secrets: the org's key list, the Org default and the org's
  * value for each Environment. The picked Environment is in the URL
- * (`?secret_env=`), as on a repository's Secrets tab.
+ * (`?secret_env=`), as on a repository's Settings › Secrets.
  */
 function OrgSecrets(props: { org: string }) {
   const [search, setSearch] = useSearchParams();

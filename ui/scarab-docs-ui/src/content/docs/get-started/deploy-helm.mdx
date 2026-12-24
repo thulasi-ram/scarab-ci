@@ -222,7 +222,7 @@ is unreachable, its events are ignored like those of a repository that is not en
 run answers 409, and any other forge call for it (a status post, a clone) fails with an error that
 names the reason. The mark clears when GitHub covers the repository again (an
 `installation_repositories` delivery that adds it, or an `unsuspend`), or when a re-sync lists it.
-To stop its runs, disable the repository, on the org page or on its Settings tab.
+To stop its runs, disable the repository, on the org page or on its Settings › General page.
 
 #### Two spellings of one repository
 
@@ -303,7 +303,7 @@ another connection is answered `200 {"ignored": "repository not enabled"}` and l
 warning with its delivery id. An unknown connection id and a wrong signature are both answered
 401.
 
-**Register webhook** on a repository's Settings tab registers the hook again with the
+**Register webhook** on a repository's Settings › General page registers the hook again with the
 connection's secret. A **Re-sync** of the connection registers the hook of a repository it moves
 to the connection and of one whose hook is still on `/webhooks/forgejo`; it leaves a repository
 with no hook recorded alone. Scarab deletes the repository's older Scarab hooks once the new one
@@ -559,7 +559,7 @@ server refuses such a request with 403, or 409 for the only owner, and says why.
 in another case (`ACME` for `acme`) means the org Scarab knows.
 
 A role on one repository
-is managed on that repository's **Settings** tab, under **Access** (org admins only). It lists who
+is managed on that repository's **Settings › Access** page (org admins only). It lists who
 holds a role on the repository and whether it was granted in Scarab or came from the forge's
 collaborators, then, greyed, the people whose org role reaches it. **Re-sync collaborators**
 reads the repository's collaborators from the forge and gives each a role from their permission

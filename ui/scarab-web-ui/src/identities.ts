@@ -4,6 +4,7 @@
 // can still be linked, whether unlinking is allowed, what a link callback's
 // outcome means, how a flat binding list reads as one row per person, who
 // has access to one repository, and what a forge re-sync changed.
+import { repoSettingsHref } from "./repo-settings-nav";
 
 /** A configured login provider (`GET /v1/auth/providers`), structurally.
  * `login: false` = link-only: an account on it can be linked, nobody signs
@@ -400,9 +401,8 @@ export function grantableRoles(held: (string | null | undefined)[]): string[] {
 export const memberHref = (org: string, id: string) =>
   `/orgs/${encodeURIComponent(org)}/settings/members/${encodeURIComponent(id)}/manage`;
 
-/** A repository's Settings tab, whose Access section holds its roles. */
-export const repoAccessHref = (org: string, repo: string) =>
-  `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}?tab=settings`;
+/** A repository's Settings › Access, which holds its roles. */
+export const repoAccessHref = (org: string, repo: string) => repoSettingsHref(org, repo, "access");
 
 /** "N repositories", for a member's row. */
 export const repoCountLabel = (n: number) => `${n} ${n === 1 ? "repository" : "repositories"}`;
