@@ -29,10 +29,14 @@
   "devDependencies": {
     "lucide": "^1.24.0"
   },
-  "//overrides": "httpsnippet 3.0.10 (via starlight-openapi, the newest release) pins form-data 4.0.4, which has CVE-2026-12143 (high); 4.0.6 fixes it. Drop the override once httpsnippet takes form-data >= 4.0.6.",
+  "//overrides": "httpsnippet 3.0.10 (via starlight-openapi, the newest release) pins form-data 4.0.4, which has CVE-2026-12143 (high); 4.0.6 fixes it. Drop the override once httpsnippet takes form-data >= 4.0.6. svgo 4.1.0 (via astro, the newest release) takes css-select 6 and css-what 7, whose domutils and css-what have advisories (CVE-2026-145158 and others); css-select 7 and css-what 8.1 have the fixes. Drop these once svgo takes them.",
   "overrides": {
     "httpsnippet": {
       "form-data": "^4.0.6"
+    },
+    "svgo": {
+      "css-select": "^7.0.0",
+      "css-what": "^8.1.0"
     }
   }
 }
