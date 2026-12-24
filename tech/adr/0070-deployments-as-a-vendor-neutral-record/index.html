@@ -77,9 +77,9 @@ exactly one place: when a manual gate is approved and released
 target, no version, no digest and no outcome. A <strong>Deploy Run</strong> (a Run whose Pipeline
 names an <code dir="auto">environment:</code>) <em>governs</em> a deploy; it does not <em>record</em> one, and its success
 means only that its Steps succeeded.</p>
-<p>The motivating user is Treebo. Argo CD runs with auto-sync and <code dir="auto">selfHeal</code>, a sync retry
+<p>The motivating user is Acme. Argo CD runs with auto-sync and <code dir="auto">selfHeal</code>, a sync retry
 limit of 5 (about 31 minutes of backoff), database migrations as Sync hooks at wave 5,
-and image bumps made by PR to a shared <code dir="auto">devops-gitops</code> repository. A watcher
+and image bumps made by PR to a shared <code dir="auto">gitops</code> repository. A watcher
 (argo-watcher v0.10.7) waits 15 minutes and ignores <code dir="auto">operationState</code>, so a sync that is
 still retrying, or has already given up, reads as success or as an unrelated timeout.
 QA’s question is “what counts as a deployment?”: failures show up late, there is no
@@ -217,7 +217,7 @@ it, to the version it rendered, in the style of GitHub Deployments. The
 observed-only board (Implementation horizon, step 2) exists partly to gather that
 evidence before DeploymentGates bake a scheme into Steps.</p>
 <p><strong>This decision is provisional.</strong> The owner’s words: <em>“not grasping the gravity… once
-it’s used practically I will know.”</em> Revisit after the first real use against Treebo’s
+it’s used practically I will know.”</em> Revisit after the first real use against Acme’s
 Argo. The fold does not depend on the scheme. Only the reporter and the requester do.</p>
 <div class="sl-heading-wrapper level-h3"><h3 id="5-six-statuses-and-who-may-set-each">5. Six statuses, and who may set each</h3><a class="sl-anchor-link" href="#5-six-statuses-and-who-may-set-each"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “5. Six statuses, and who may set each”</span></a></div>
 <table>
