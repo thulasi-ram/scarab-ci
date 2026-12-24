@@ -34,11 +34,7 @@ pub(crate) async fn resolve_typed_subject(
         return Ok(subject.to_string());
     };
     scarab_identity::resolve_principal(store, subject)
-        .await
-        .map_err(|e| match e {
-            scarab_identity::IdentityError::Conflict(why) => ApiError::BadRequest(why),
-            e => ApiError::BadRequest(e.to_string()),
-        })?
+        .await?
         .ok_or_else(|| {
             ApiError::BadRequest(format!(
                 "`{subject}` is not a Scarab user. They must sign in once, or be imported \

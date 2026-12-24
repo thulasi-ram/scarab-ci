@@ -73,7 +73,7 @@ use futures::stream::{self, BoxStream, StreamExt};
 use scarab_engine::{AttemptId, AttemptOutcome, Db, LogChunkMeta, RunId, StepId};
 use tokio::time::Instant;
 
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, LOG_READ_FAILED};
 use crate::logs::{legacy_tail_lease_resource, LogError, LogService};
 
 /// The most bytes one `data` event carries (a single bigger chunk goes alone).
@@ -871,7 +871,8 @@ pub async fn sse(
             Ok(None) => None,
             Err(e) => {
                 s.end();
-                Some((Item::Error(format!("log storage read failed: {e}")), s))
+                tracing::error!(error = %e, "log stream: log storage read failed");
+                Some((Item::Error(LOG_READ_FAILED.to_string()), s))
             }
         }
     });

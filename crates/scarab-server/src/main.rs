@@ -597,13 +597,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The repositories `scarab.connections` binds: their schedules are
     // indexed once the server is up, below.
     let declared_repos = {
-        let provisioned = scarab_server::forge::connections_config::provision(
-            pg.as_ref(),
-            secrets.as_ref(),
-            &config.connections,
-        )
-        .await
+        use scarab_server::forge::connections_config::{keep, provision, without_connections};
+        let provisioned = match &config.connections {
+            Some(declared) => provision(pg.as_ref(), secrets.as_ref(), declared).await,
+            None => keep(pg.as_ref()).await,
+        }
         .map_err(|e| format!("refusing to start: {e}"))?;
+        if let Some(line) = without_connections(&provisioned.kept) {
+            tracing::warn!("startup: {line}");
+        }
         if !provisioned.owned.is_empty() {
             let bound: Vec<String> = provisioned
                 .bound

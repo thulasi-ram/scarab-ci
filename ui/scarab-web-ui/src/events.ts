@@ -414,6 +414,10 @@ export function infraReasonText(reason: string): string {
       return "cannot create its container";
     case "CrashLoopBackOff":
       return "container keeps crashing";
+    case "CloudIdentityNotGiven":
+      return "no credential for its cloud identity";
+    case "SecretNotSet":
+      return "a secret is not set";
   }
   const words = reason.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().trim();
   return words || "waiting on infrastructure";

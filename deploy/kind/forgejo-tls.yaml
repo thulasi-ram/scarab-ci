@@ -1,0 +1,85 @@
+# TLS in front of the in-cluster Forgejo, in e2e mode only (deploy/kind/up.sh
+# applies it, and deletes it in every other mode).
+#
+# Why: the forge_token cases (crates/scarab-e2e/tests/forgejo_https.rs). A forge
+# token is only sent to an https clone URL that the server Pod AND the step
+# Pods reach, over TLS the pinned clone image trusts. up.sh makes the
+# certificate (the Secret scarab-forgejo-tls) from a CA of the stack's own, and
+# gives that CA to the server and the step Pods. Nothing leaves the cluster.
+#
+# nginx ends the TLS and passes the bytes on, so Forgejo sees the request as
+# the client sent it. __CERT_SUM__ is the certificate's checksum: a new
+# certificate rolls the Pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scarab-forgejo-tls
+data:
+  nginx.conf: |
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr warn;
+    events {}
+    stream {
+      server {
+        listen 8443 ssl;
+        ssl_certificate /tls/tls.crt;
+        ssl_certificate_key /tls/tls.key;
+        proxy_pass scarab-forgejo:3000;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scarab-forgejo-tls
+  labels: { app: scarab-forgejo-tls }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: scarab-forgejo-tls }
+  template:
+    metadata:
+      labels: { app: scarab-forgejo-tls }
+      annotations: { scarab.dev/certificate-sha256: "__CERT_SUM__" }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+          command: ["nginx", "-c", "/conf/nginx.conf", "-g", "daemon off;"]
+          ports:
+            - { name: https, containerPort: 8443 }
+          readinessProbe:
+            tcpSocket: { port: https }
+            periodSeconds: 2
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: conf, mountPath: /conf }
+            - { name: tls, mountPath: /tls }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: conf
+          configMap: { name: scarab-forgejo-tls }
+        - name: tls
+          secret: { secretName: scarab-forgejo-tls }
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scarab-forgejo-tls
+  labels: { app: scarab-forgejo-tls }
+spec:
+  selector: { app: scarab-forgejo-tls }
+  ports:
+    - { name: https, port: 443, targetPort: https }

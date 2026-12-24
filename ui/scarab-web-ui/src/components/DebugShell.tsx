@@ -16,9 +16,12 @@ export default function DebugShell(props: {
   /** "attach" = shell into the live step Pod; "debug-pod" = reproduce a
    * finished step in a fresh ephemeral Pod and shell into that. */
   mode: "attach" | "debug-pod";
+  /** What had the focus when the shell was asked for. */
+  openedFrom: Element | null;
   onClose: () => void;
 }) {
   let host: HTMLDivElement | undefined;
+  let overlay: HTMLDivElement | undefined;
   let term: Terminal | undefined;
 
   onMount(() => {
@@ -61,16 +64,22 @@ export default function DebugShell(props: {
 
     const onResize = () => fit.fit();
     window.addEventListener("resize", onResize);
+    // Take the keyboard, unless the user went on to something else on the page
+    // while the shell was opening. The passkey dialog has given the focus back
+    // by now.
+    const at = document.activeElement;
+    if (!at || at === document.body || at === props.openedFrom) t.focus();
     onCleanup(() => window.removeEventListener("resize", onResize));
   });
 
   onCleanup(() => {
+    if (overlay?.contains(document.activeElement)) (props.openedFrom as HTMLElement | null)?.focus?.();
     props.socket.close();
     term?.dispose();
   });
 
   return (
-    <div class="shell-overlay" onClick={props.onClose}>
+    <div class="shell-overlay" ref={overlay} onClick={props.onClose}>
       <div class="shell-modal" onClick={(e) => e.stopPropagation()}>
         <div class="shell-h">
           <span class="mono">

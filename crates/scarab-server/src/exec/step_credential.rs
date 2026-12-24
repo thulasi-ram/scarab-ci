@@ -343,6 +343,18 @@ impl ExchangeFailure {
         }
     }
 
+    /// Whether the answer was no, and stays no until someone changes the
+    /// identity or the cloud's rules: the settings name no host, or the cloud
+    /// answered 401, 403 or 404. Any other 4xx can pass: a 400 is also how a
+    /// cloud says that it limits requests or that one is too old.
+    pub(crate) fn refused(&self) -> bool {
+        match &self.seen {
+            Seen::NoDestination => true,
+            Seen::CloudRefused(CloudRefusal { status, .. }) => [401, 403, 404].contains(status),
+            _ => false,
+        }
+    }
+
     /// The plugin's words, quoted, for the server's log.
     pub(crate) fn said(&self) -> String {
         match &self.said {
@@ -693,6 +705,33 @@ mod tests {
 
     fn none() -> CarriedStrings {
         CarriedStrings::default()
+    }
+
+    /// Kills: a throttled or expired exchange given up on as soon as a wrong
+    /// role; a wrong role tried as long as a cloud that is down.
+    #[test]
+    fn only_an_answer_that_stays_no_is_a_refusal() {
+        for (status, refused) in [
+            (400, false),
+            (401, true),
+            (403, true),
+            (404, true),
+            (408, false),
+            (429, false),
+            (500, false),
+        ] {
+            let seen = Seen::CloudRefused(CloudRefusal {
+                status,
+                error_type: None,
+            });
+            assert_eq!(
+                ExchangeFailure::new(seen, "").refused(),
+                refused,
+                "{status}"
+            );
+        }
+        assert!(ExchangeFailure::new(Seen::NoDestination, "").refused());
+        assert!(!ExchangeFailure::new(Seen::PluginSilent, "").refused());
     }
 
     /// Kills: a plugin that returns a credential it got in another

@@ -185,6 +185,9 @@ pub struct Provisioned {
     /// not disable its repositories.
     /// The operator can then delete it explicitly in the UI.
     pub released: Vec<String>,
+    /// Ids configuration owns from an earlier start, when this one was given
+    /// no list ([`keep`]). They stay read-only.
+    pub kept: Vec<String>,
     /// Repo bindings written this boot, each of which *is* a Project.
     pub bound: Vec<RepoRef>,
     /// Config-owned connections whose `base_url` changed this boot (flow
@@ -246,11 +249,39 @@ pub async fn provision(
     Ok(Provisioned {
         owned: specs.iter().map(|s| s.id.clone()).collect(),
         released: done.plan.released,
+        kept: Vec::new(),
         bound: done.bound,
         rehosted: done.plan.rehosted,
         refused_spellings: done.refused_spellings,
         declared_elsewhere: done.declared_elsewhere,
         twice_bound: twice_bound(store).await?,
+    })
+}
+
+/// A start whose configuration gives no list of connections: nothing is
+/// written, and what configuration owns stays its own. Values that lost the
+/// key, as in a `helm upgrade` without its values file, look like this.
+pub async fn keep(store: &dyn ForgeConnectionStore) -> Result<Provisioned, ProvisionError> {
+    Ok(Provisioned {
+        kept: store.config_owned_connection_ids().await?,
+        twice_bound: twice_bound(store).await?,
+        ..Provisioned::default()
+    })
+}
+
+/// What an operator has to know when `kept` connections stay the
+/// configuration's without being declared; `None` when there are none.
+pub fn without_connections(kept: &[String]) -> Option<String> {
+    (!kept.is_empty()).then(|| {
+        format!(
+            "neither SCARAB_CONNECTIONS nor SCARAB_CONNECTIONS_FILE gives a list of connections, \
+             and the configuration owns forge connections from before. They stay as they are and \
+             read-only, but one whose token came from `credential.env` or `credential.file` has \
+             no token now. If the values lost `scarab.connections`, put it back. To hand them \
+             back to the UI, set `scarab.connections: []` in the Helm values, or `connections: \
+             []` without the chart. They are: {}",
+            kept.join(", ")
+        )
     })
 }
 
@@ -330,12 +361,29 @@ pub(crate) async fn connection_adapter(
     forge_adapters: Option<&dyn scarab_forge::ForgeAdapters>,
     conn: &scarab_forge::ForgeConnection,
 ) -> Result<Arc<dyn scarab_forge::ForgePort>, ApiError> {
+    if forge.is_none() && forge_adapters.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    adapter_or_reason(forge, forge_adapters, conn)
+        .await
+        .map_err(ApiError::BadRequest)
+}
+
+/// [`connection_adapter`] for an answer that carries on without the adapter
+/// and shows a person why there is none.
+pub(crate) async fn adapter_or_reason(
+    forge: Option<&Arc<dyn scarab_forge::ForgePort>>,
+    forge_adapters: Option<&dyn scarab_forge::ForgeAdapters>,
+    conn: &scarab_forge::ForgeConnection,
+) -> Result<Arc<dyn scarab_forge::ForgePort>, String> {
     match forge_adapters {
         Some(factory) => factory
             .adapter_for_connection(conn)
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string())),
-        None => forge.cloned().ok_or(ApiError::NotFound),
+            .map_err(|e| super::logged_call(&e, "use the connection")),
+        None => forge
+            .cloned()
+            .ok_or_else(|| "no forge adapter is wired for this connection".to_string()),
     }
 }
 

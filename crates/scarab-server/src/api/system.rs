@@ -10,7 +10,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::auth::authenticate;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, ReadinessCheck};
 use crate::state::AppState;
 
 /// The git commit the server binary was built from, when the build recorded
@@ -116,18 +116,21 @@ pub(crate) async fn metrics(State(st): State<AppState>) -> Result<Response, ApiE
     Ok(resp)
 }
 
+static DB_CHECK: ReadinessCheck = ReadinessCheck::new("db: the database did not answer");
+static STORE_CHECK: ReadinessCheck = ReadinessCheck::new("store: the object store did not answer");
+
 /// `GET /readyz` (ADR-0053): readiness = can this replica actually serve —
 /// DB and object store reachable. Distinct from `/healthz` (liveness =
 /// process up): a server with a dead DB must leave rotation, not restart.
 #[utoipa::path(get, path = "/readyz", summary = "Readiness: DB + object store reachable", responses((status = 200, description = "ready"), (status = 503, description = "a dependency is unreachable")))]
 pub(crate) async fn readyz(State(st): State<AppState>) -> Response {
     if let Err(e) = st.db.run_status_counts().await {
-        return (StatusCode::SERVICE_UNAVAILABLE, format!("db: {e}")).into_response();
+        return DB_CHECK.unready(&e);
     }
     if let Some(store) = &st.artifact_store {
         // NotFound = reachable; only a backend error is unready.
         if let Err(scarab_storage::StorageError::Backend(e)) = store.get("readyz/probe").await {
-            return (StatusCode::SERVICE_UNAVAILABLE, format!("store: {e}")).into_response();
+            return STORE_CHECK.unready(&e);
         }
     }
     "ready".into_response()

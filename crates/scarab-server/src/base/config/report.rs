@@ -348,13 +348,13 @@ impl Config {
         // "which connections does config own?" is answerable from line one.
         .chain(std::iter::once(format!(
             "config-owned connections: {} (ADR-0060 part D; authoritative, read-only in the UI)",
-            if self.connections.is_empty() {
-                "none".to_string()
-            } else {
-                self.connections.len().to_string()
+            match &self.connections {
+                None => "not set".to_string(),
+                Some(declared) if declared.is_empty() => "none".to_string(),
+                Some(declared) => declared.len().to_string(),
             },
         )))
-        .chain(self.connections.iter().map(|c| {
+        .chain(self.connections.iter().flatten().map(|c| {
             format!(
                 "  connection {}: {} {} (credential: {}) → {} repo(s)",
                 c.id,

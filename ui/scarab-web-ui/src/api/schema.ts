@@ -4255,6 +4255,7 @@ export interface components {
              *     closed it. Also `null` when the log holds no such entry.
              */
             finished_at: number | null;
+            held_by?: null | components["schemas"]["HeldByDto"];
             id: string;
             /**
              * @description The attempt's recorded outcome: `running` |
@@ -6182,6 +6183,21 @@ export interface components {
              *     rules.
              */
             project?: string | null;
+        };
+        /** @description What holds an attempt back from starting. */
+        HeldByDto: {
+            /** @description The same for a person, when there is more to say. */
+            message?: string | null;
+            /**
+             * @description A stable token, such as `CloudIdentityNotGiven`, `SecretNotSet`,
+             *     `Unschedulable` or `ImagePullBackOff`.
+             */
+            reason: string;
+            /**
+             * Format: int64
+             * @description Since when (unix-ms).
+             */
+            since: number;
         };
         /** @description A merge waiting for a passkey of the Principal it folds in. */
         IdentityMergeDto: {

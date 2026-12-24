@@ -31,7 +31,8 @@ use scarab_identity::{Principal, Role};
 use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 use scarab_server::config::{connections_from_env, ConnectionSpec};
 use scarab_server::forge::connections_config::{
-    provision, resolve_connection_credential, CredentialOverrides, ProvisionError,
+    keep, provision, resolve_connection_credential, without_connections, CredentialOverrides,
+    ProvisionError,
 };
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{
@@ -62,6 +63,7 @@ fn specs_from_block(block: &'static str) -> Vec<ConnectionSpec> {
         _ => None,
     })
     .expect("the block is valid")
+    .expect("the block has a list")
 }
 
 /// An API stack over `db`, with auth on (an Owner token) and an empty secret
@@ -700,10 +702,23 @@ async fn undeclaring_a_connection_releases_ownership_without_deleting_it() {
         .await
         .unwrap();
 
+    // Without a list nothing changes: values that lost the key look the same.
+    let kept = keep(db.as_ref()).await.unwrap().kept;
+    assert_eq!(kept, ["forgejo-main"]);
+    assert!(without_connections(&kept)
+        .unwrap()
+        .contains("scarab.connections: []"));
+    assert_eq!(
+        db.config_owned_connection_ids().await.unwrap(),
+        ["forgejo-main"]
+    );
+
     let provisioned = provision(db.as_ref(), &FakeSecrets::new(), &[])
         .await
         .unwrap();
     assert_eq!(provisioned.released, vec!["forgejo-main".to_string()]);
+    let kept = keep(db.as_ref()).await.unwrap().kept;
+    assert_eq!(without_connections(&kept), None);
     assert!(db.get_connection("forgejo-main").await.unwrap().is_some());
     // The repo binding — the Project — survives.
     assert_eq!(db.repos_of("forgejo-main").await.unwrap().len(), 1);

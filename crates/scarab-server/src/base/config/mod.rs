@@ -81,7 +81,7 @@
 //! | `SCARAB_OAUTH_PROVIDERS` / `_FILE` | env | further login providers as a YAML/JSON list (ADR-0069): `{id, name, client_id, client_secret \| client_secret_env, authorize_url, token_url, userinfo_url, issuer?, scopes?, forge_url?, unqualified_ids?, login?}`. Ids are `[a-z0-9-]+` and prefix the Principal ids they mint. `login: false` (default `true`) makes a provider link-only: accounts on it can be linked, nobody signs in with it. Duplicate ids, two `unqualified_ids`, two providers on one `forge_url`, no provider with `login: true`, or an email owners entry qualified by a link-only provider refuse boot. Inline wins over `_FILE` |
 //! | `SCARAB_OAUTH_ALLOW_HTTP` | env | `1` accepts a login provider whose authorize, token, userinfo, issuer or forge URL is plain `http` on a host that is not loopback; each such provider gets a boot warning. Unset (default) refuses the boot, naming the provider and the field. Plain `http` on `localhost`, 127.0.0.0/8 or `::1` is accepted without it |
 //! | `SCARAB_OAUTH_LOGIN` | env | `true` (default) or `false`: whether people sign in with the legacy single provider. `false` makes it link-only. Setting it without the five above is partial config and refuses boot |
-//! | `SCARAB_CONNECTIONS` | env | the declarative `connections:` block inline (YAML/JSON, ADR-0060 part D): config-owned forge connections, provisioned at boot and read-only in the UI. Wins over `_FILE` |
+//! | `SCARAB_CONNECTIONS` | env | the declarative `connections:` block inline (YAML/JSON, ADR-0060 part D): config-owned forge connections, provisioned at boot and read-only in the UI. `connections: []` hands them all back; with neither variable set nothing changes. Wins over `_FILE` |
 //! | `SCARAB_CONNECTIONS_FILE` | env | path to a file holding the same `connections:` block (the GitOps shape: a ConfigMap mount). A bad path/parse/validation is a boot failure |
 //! | `SCARAB_ORG_SETTINGS` | env | the Environments and Policies the Helm chart owns, inline (YAML/JSON, `org_settings:`; ADR-0101): written at boot, read-only in the UI. `org_settings: []` hands them all back; with neither variable set nothing changes. Wins over `_FILE` |
 //! | `SCARAB_ORG_SETTINGS_FILE` | env | path to a file holding the same `org_settings:` list (a ConfigMap mount). A bad path/parse/validation, or an item the UI owns, is a boot failure |
@@ -401,10 +401,11 @@ pub struct Config {
     /// in [`Config::startup_report`] where an operator can actually read it.
     pub cas_concurrency: usize,
     /// Config-owned forge connections (ADR-0060 part D), parsed and fully
-    /// resolved at boot from `SCARAB_CONNECTIONS[_FILE]`. Empty = every
-    /// connection is DB-owned (the pre-0060 world). Each of these is
-    /// authoritative over its DB row and read-only in the UI.
-    pub connections: Vec<ConnectionSpec>,
+    /// resolved at boot from `SCARAB_CONNECTIONS[_FILE]`. Each of these is
+    /// authoritative over its DB row and read-only in the UI. `None` = no
+    /// list was given, so the start leaves every connection as it is; an
+    /// empty list releases the ones config owned.
+    pub connections: Option<Vec<ConnectionSpec>>,
     /// The Environments and Policies the Helm chart owns (ADR-0101), from
     /// `SCARAB_ORG_SETTINGS[_FILE]`.
     pub org_settings: Option<scarab_org_settings::OrgSettings>,

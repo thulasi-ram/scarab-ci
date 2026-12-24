@@ -96,7 +96,10 @@ pub(crate) async fn github_request_within(
             let body = error_text(resp).await;
             return Err(ForgeError::RateLimited {
                 retry_after_secs: retry_after.or(reset_in),
-                detail: format!("{status} after {attempt} attempts: {body}"),
+                detail: format!(
+                    "{status} after {attempt} attempts: {}",
+                    scarab_forge::error_body(body.as_bytes())
+                ),
             });
         }
         return Ok(resp);

@@ -504,6 +504,9 @@ test("run tabs: the Activity filter hides cleared Pod conditions, Artifacts show
   // The run tabs row counts the cells waiting for a node; the run opens on one.
   await expect(page.getByLabel("Needs attention")).toContainText("◷ 2 waiting for a node");
   await expect(page.locator(".sp-name")).toContainText("deploy-preview");
+  // The Logs tab says what holds the step back, not that it waits for output.
+  await expect(page.locator(".logpane")).toContainText("Not started yet: waiting for a node");
+  await expect(page.locator(".logpane")).toContainText("0/9 nodes are available: 9 Insufficient cpu");
 
   const runTabs = page.getByRole("tablist", { name: "Run" });
   await expect(runTabs.getByRole("tab", { name: /^Pipeline 5 steps/ })).toHaveAttribute("aria-selected", "true");
@@ -742,6 +745,9 @@ test("Debug pod asks for the passkey first and shows the terminal only after it"
       constructor() {
         setTimeout(() => this.onopen?.(), 50);
       }
+      send(data: string) {
+        document.body.dataset.sent = (document.body.dataset.sent ?? "") + data;
+      }
       close() {}
     } as unknown as typeof WebSocket;
   });
@@ -766,4 +772,23 @@ test("Debug pod asks for the passkey first and shows the terminal only after it"
   await question.getByRole("button", { name: "Confirm with passkey" }).click();
   await expect(terminal).toContainText("debug pod · deploy");
   await expect(question).toHaveCount(0);
+
+  // The terminal has the keyboard without a click; closing it gives the focus
+  // back to the button.
+  const keys = terminal.locator("textarea");
+  await expect(keys).toBeFocused();
+  await page.keyboard.type("ls");
+  await expect(page.locator("body")).toHaveAttribute("data-sent", "ls");
+  await terminal.getByTitle("close").click();
+  await expect(terminal).toHaveCount(0);
+  await expect(button).toBeFocused();
+
+  // It leaves the focus with a user who went on to something else meanwhile.
+  const other = page.locator("a[href]").first();
+  await button.evaluate((b: HTMLElement) => {
+    b.click();
+    document.querySelector<HTMLElement>("a[href]")!.focus();
+  });
+  await expect(terminal).toBeVisible();
+  await expect(other).toBeFocused();
 });

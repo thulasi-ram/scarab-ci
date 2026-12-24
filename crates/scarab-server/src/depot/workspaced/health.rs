@@ -3,11 +3,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use scarab_storage::{ObjectStore, StorageError};
 
+use crate::base::error::ReadinessCheck;
 use crate::depot::workspaced::{
     rate_limited, WorkspaceState, PACK_COPY_BAD, PACK_RECLAIM_ORPHAN_BYTES,
     PACK_RECLAIM_ORPHAN_OBJECTS, PACK_RECLAIM_PACKS, PACK_RECLAIM_PASS_SKIPPED, PACK_RECLAIM_ROWS,
@@ -22,6 +22,9 @@ use crate::depot::workspaced::{
 
 /// When `/readyz` last warned about a full warm tier (unix seconds).
 static READYZ_FULL_WARNED: AtomicU64 = AtomicU64::new(0);
+
+static WARM_CHECK: ReadinessCheck = ReadinessCheck::new("warm tier not writable");
+static COLD_CHECK: ReadinessCheck = ReadinessCheck::new("cold tier unreachable");
 
 pub(super) async fn healthz() -> &'static str {
     "ok"
@@ -65,21 +68,13 @@ pub(super) async fn readyz(State(state): State<WorkspaceState>) -> Response {
             }
         }
         Err(e) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("warm tier not writable: {e}"),
-            )
-                .into_response();
+            return WARM_CHECK.unready(&e);
         }
     }
     // NotFound = reachable; only a backend error means unready. Same convention
     // as the control plane's object-store probe.
     if let Err(StorageError::Backend(e)) = state.cold.get("readyz/probe").await {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("cold tier unreachable: {e}"),
-        )
-            .into_response();
+        return COLD_CHECK.unready(&e);
     }
     "ready".into_response()
 }

@@ -12,8 +12,9 @@ use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
     reject_gate, release_gate, rerun_step, AttemptOutcome, Clock, Db, EventKind, EventPayload,
-    Executor, OutboxId, OutboxMessage, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus,
-    Timestamp, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
+    ExecError, Executor, FailureKind, InfraCondition, LaunchHold, OutboxId, OutboxMessage, RunId,
+    RunStatus, Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp, LAUNCH_STEP,
+    MAX_DELIVERY_ATTEMPTS, REFUSED_LAUNCH_TRIES,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -1092,4 +1093,175 @@ async fn dead_lettering_a_run_tears_down_its_live_unit() {
         tick_all(&db, &clock, &exec).await;
     }
     assert_torn_down_through_its_intent(&db, &exec, &h).await;
+}
+
+fn held(why: &str, refused: bool) -> ExecError {
+    ExecError::Held(LaunchHold {
+        condition: InfraCondition::new("CloudIdentityNotGiven", Some(why.to_string())),
+        refused,
+    })
+}
+
+/// Every condition event of the log: its message, and whether it ends one.
+async fn conditions(db: &InMemoryDb) -> Vec<(String, bool)> {
+    events(db)
+        .await
+        .into_iter()
+        .filter_map(|e| match e {
+            EventPayload::StepInfraCondition {
+                message, held_ms, ..
+            } => Some((message.unwrap(), held_ms.is_some())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tick a one-step Run, whose `launch` calls return `errors` first, `ticks`
+/// times.
+async fn launched_with(errors: Vec<ExecError>, ticks: u32) -> (InMemoryDb, FakeExecutor, StepRun) {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed_one_step(&db, serde_json::json!({ "id": "s", "image": "img" })).await;
+    exec.fail_launches(errors);
+    for _ in 0..ticks {
+        Scheduler::new(&db, &clock, &exec, "sched")
+            .with_outbox_visibility_ms(0)
+            .tick(&run_id())
+            .await
+            .unwrap();
+    }
+    let step = db.steps_of_run(&run_id()).await.unwrap().remove(0);
+    (db, exec, step)
+}
+
+/// The server dies between failing a refused Step and the rest of giving up.
+/// The redelivered intent keeps the refusal as the reason, launches nothing,
+/// and ends what an earlier try may have created.
+///
+/// Kills: the unit's handle stored before the verdict, so that the
+/// redelivery launches again, or polls a unit that is not there.
+#[tokio::test]
+async fn a_crash_while_giving_up_keeps_the_refusal_as_the_reason() {
+    let (db, clock, exec) = (
+        InMemoryDb::new(),
+        FakeClock::new(1_000),
+        FakeExecutor::new(),
+    );
+    seed_one_step(&db, serde_json::json!({ "id": "s", "image": "img" })).await;
+    exec.fail_launches((0..REFUSED_LAUNCH_TRIES).map(|_| held("the cloud answered 403", true)));
+    for _ in 1..REFUSED_LAUNCH_TRIES {
+        tick(&db, &clock, &exec).await;
+    }
+    let reached = std::sync::Arc::new(tokio::sync::Notify::new());
+    let crash = reached.clone();
+    db.interleave_before_next(
+        "set_attempt_handle",
+        Box::new(move || {
+            Box::pin(async move {
+                crash.notify_one();
+                std::future::pending::<()>().await
+            })
+        }),
+    );
+    tokio::select! {
+        _ = tick(&db, &clock, &exec) => panic!("the last try stores the unit's handle"),
+        _ = reached.notified() => {}
+    }
+
+    for _ in 0..3 {
+        tick_all(&db, &clock, &exec).await;
+    }
+    let step = db.steps_of_run(&run_id()).await.unwrap().remove(0);
+    assert_eq!(step.status, StepStatus::Failed);
+    assert_eq!(step.attempts[0].failure, Some(FailureKind::Config));
+    let detail = step.attempts[0].failure_detail.as_deref().unwrap();
+    assert!(detail.contains("answered 403"), "{detail}");
+    let unit = FakeExecutor::handle_for(&step);
+    assert_eq!(exec.launch_count(&unit), 0);
+    assert!(exec.cancelled_handles().contains(&unit.0));
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Failed)
+    );
+}
+
+/// A launch that Scarab gives up on fails its Step with the reason (git-bug
+/// 8faa9f4), in one Attempt: a refusal soon and as a configuration error,
+/// anything else after the tries every failing launch gets, as the
+/// platform's failure.
+///
+/// Kills: a Step that ends `Cancelled` with no reason; a refusal tried ten
+/// times; a new Attempt for the same refusal.
+#[tokio::test]
+async fn a_step_that_could_not_be_launched_fails_with_the_reason() {
+    let never = FailureKind::Infra {
+        never_started: true,
+    };
+    let unknown = FailureKind::Infra {
+        never_started: false,
+    };
+    type Error = fn() -> ExecError;
+    let refused: Error = || held("the cloud answered 403", true);
+    let silent: Error = || held("the cloud answered 503", false);
+    let other: Error = || ExecError::Other("no route to the API".into());
+    for (error, tries, kind, run, why) in [
+        (
+            refused,
+            REFUSED_LAUNCH_TRIES,
+            FailureKind::Config,
+            RunStatus::Failed,
+            "answered 403",
+        ),
+        (
+            silent,
+            MAX_DELIVERY_ATTEMPTS,
+            never,
+            RunStatus::DeadLettered,
+            "answered 503",
+        ),
+        (
+            other,
+            MAX_DELIVERY_ATTEMPTS,
+            unknown,
+            RunStatus::DeadLettered,
+            "could not start the step, and gave up after 10 tries",
+        ),
+    ] {
+        let errors = |n: u32| (0..n).map(|_| error()).collect::<Vec<_>>();
+        let (_, _, step) = launched_with(errors(tries - 1), tries - 1).await;
+        assert_eq!(step.status, StepStatus::Running, "{why}: not given up yet");
+
+        let (db, _, step) = launched_with(errors(tries), tries + 1).await;
+        assert_eq!(step.status, StepStatus::Failed, "{why}");
+        assert_eq!(step.attempts.len(), 1, "{why}");
+        assert_eq!(step.attempts[0].failure, Some(kind), "{why}");
+        let detail = step.attempts[0].failure_detail.as_deref().unwrap();
+        assert!(detail.contains(why), "{detail}");
+        assert_eq!(db.run_status(&run_id()).await.unwrap(), Some(run), "{why}");
+    }
+}
+
+/// What holds a launch back is on the event log once while it stays the same,
+/// and is ended when it changes and when the Step launches. A launch that
+/// fails in any other way says why too.
+///
+/// Kills: a row for each try; a Step that runs and still reads as held.
+#[tokio::test]
+async fn a_held_launch_says_why_once_and_ends_it_when_the_step_launches() {
+    let errors = vec![
+        held("403", true),
+        held("403", true),
+        ExecError::Other("no route".into()),
+    ];
+    let (db, exec, step) = launched_with(errors, 4).await;
+    assert_eq!(step.status, StepStatus::Running);
+    assert_eq!(exec.launch_count(&FakeExecutor::handle_for(&step)), 1);
+    let other = "Scarab could not start the step. Scarab tries again";
+    let said: Vec<(String, bool)> = [("403", false), ("403", true), (other, false), (other, true)]
+        .map(|(message, ends)| (message.to_string(), ends))
+        .into();
+    assert_eq!(conditions(&db).await, said);
 }

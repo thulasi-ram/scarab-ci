@@ -37,6 +37,7 @@ use scarab_engine::{Clock, ScheduleEntry, ScheduleFire, ScheduleStore, Timestamp
 use scarab_forge::{Event, ForgeError, ForgePort, RepoRef};
 use scarab_pipeline::cron::Schedule;
 
+use crate::base::forge::shown_words;
 use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_refusal, CompileErrorDto,
@@ -934,10 +935,7 @@ impl CronScheduler {
             .retry_at
             .insert(key.clone(), failed_at + RETRY_AFTER_ERROR_MS);
         self.back_off(&key.0, &e, failed_at);
-        let why = match &e {
-            ForgeError::RateLimited { .. } => "the forge rate-limited Scarab".to_string(),
-            other => format!("the forge could not be read: {other}"),
-        };
+        let why = shown_words(&e);
         self.miss_overdue(rows, now, &why).await;
     }
 
@@ -963,8 +961,7 @@ impl CronScheduler {
             .iter()
             .filter(|r| r.next_fire_at.0 + MISS_AFTER_MS < now)
             .collect();
-        let message =
-            format!("the slot was skipped: {why}, so the default branch could not be read in time");
+        let message = format!("the slot was skipped, its default branch not read in time: {why}");
         self.record_skipped(&overdue, now, &message).await;
     }
 
@@ -1061,7 +1058,16 @@ impl CronScheduler {
                             sha: checked.sha.clone(),
                             schedule: first.schedule.clone(),
                         };
-                        let message = format!("the slot was skipped: {e}");
+                        let why = match &e {
+                            TriggerError::Forge(fe) => shown_words(fe),
+                            TriggerError::Db(_) => {
+                                "Scarab could not read or write its database. \
+                                                    An operator finds the error in the server's log"
+                                    .to_string()
+                            }
+                            own => own.to_string(),
+                        };
+                        let message = format!("the slot was skipped: {why}");
                         let errors = vec![CompileErrorDto::other(message.clone())];
                         record_refusal(
                             self.st.db.as_ref(),

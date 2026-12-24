@@ -550,11 +550,7 @@ pub(crate) async fn secret_matrix(
     let mut silenced: std::collections::BTreeSet<(String, String)> =
         std::collections::BTreeSet::new();
     if let Some(store) = st.secret_coverage.as_ref() {
-        for (column, key) in store
-            .silenced(&org, &repo)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?
-        {
+        for (column, key) in store.silenced(&org, &repo).await.map_err(ApiError::from)? {
             silenced.insert((column.unwrap_or_default(), key));
         }
     }
@@ -804,7 +800,7 @@ pub(crate) async fn silence_secret_cell(
     store
         .silence(&org, &repo, coverage_column(&req.environment), &req.key)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -841,7 +837,7 @@ pub(crate) async fn unsilence_secret_cell(
     store
         .unsilence(&org, &repo, coverage_column(&q.environment), &q.key)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

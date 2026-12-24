@@ -14,12 +14,13 @@ const MARKER: &str = "internal-body-marker";
 
 /// A server that answers every request 500 with [`MARKER`] in the body.
 async fn failing_forge() -> String {
-    let app = axum::Router::new().fallback(|| async {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{{\"message\":\"{MARKER}\"}}"),
-        )
-            .into_response()
+    forge_answering(StatusCode::INTERNAL_SERVER_ERROR).await
+}
+
+/// As [`failing_forge`], with `status`.
+async fn forge_answering(status: StatusCode) -> String {
+    let app = axum::Router::new().fallback(move || async move {
+        (status, format!("{{\"message\":\"{MARKER}\"}}")).into_response()
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -87,4 +88,24 @@ async fn a_failed_answer_is_reported_without_its_body() {
             .unwrap_err(),
         "register_webhook",
     );
+}
+
+/// Kills: a refusal whose status [`ForgeError::refused_status`] cannot read
+/// from this adapter's text, so an admin with a revoked token is told only
+/// that the log has the error.
+#[tokio::test]
+async fn a_refusals_status_is_read_from_its_text() {
+    for (status, read) in [
+        (401, Some(401)),
+        (403, Some(403)),
+        (404, Some(404)),
+        (500, None),
+    ] {
+        let base = forge_answering(StatusCode::from_u16(status).unwrap()).await;
+        let err = ForgejoForge::new(&base, "token")
+            .list_accessible_repos()
+            .await
+            .unwrap_err();
+        assert_eq!(err.refused_status(), read, "{err}");
+    }
 }

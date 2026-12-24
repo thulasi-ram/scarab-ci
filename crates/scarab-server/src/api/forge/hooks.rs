@@ -18,13 +18,14 @@ use scarab_forge::{
 };
 use scarab_secrets::SecretProvider;
 
-use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::connections_config::adapter_or_reason;
 use crate::launch::repo_identity::{
     pin_repo_identity, recreated_refusal, IdentityPorts, RepoIdentity,
 };
 use crate::state::AppState;
 
 use crate::base::forge::hooks::shared_webhook_url;
+use crate::base::forge::registry_words;
 
 /// What registering a Forgejo hook reads and writes.
 pub(crate) struct HookPorts<'a> {
@@ -131,7 +132,8 @@ pub(crate) async fn register_hook(
     {
         Ok(()) => HookOutcome::Registered,
         Err(e) => HookOutcome::NotRecorded(format!(
-            "the hook was registered but could not be recorded: {e}"
+            "the hook was registered but could not be recorded: {}",
+            registry_words(&e)
         )),
     }
 }
@@ -151,9 +153,10 @@ pub(crate) async fn try_register_webhook(
     repo: &scarab_forge::RepoRef,
     replaces: Vec<String>,
 ) -> HookOutcome {
-    let Ok(forge) = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
-    else {
-        return HookOutcome::Failed("no forge adapter is wired for this connection".into());
+    let forge = match adapter_or_reason(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
+    {
+        Ok(forge) => forge,
+        Err(why) => return HookOutcome::Failed(why),
     };
     if conn.kind != scarab_forge::ForgeKind::Forgejo {
         if let Err(e) = forge

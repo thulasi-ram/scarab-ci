@@ -20,8 +20,8 @@ use tower::ServiceExt;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    Db, EventPayload, Executor, OutboxId, OutboxMessage, RunId, RunStatus, Scheduler,
-    SchedulerError, TickHealth, Timestamp, SUPERSEDE_TEARDOWN,
+    Db, EventPayload, ExecError, Executor, OutboxId, OutboxMessage, RunId, RunStatus, Scheduler,
+    SchedulerError, TickHealth, Timestamp, MAX_DELIVERY_ATTEMPTS, SUPERSEDE_TEARDOWN,
 };
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb, InMemoryObjectStore};
@@ -185,6 +185,79 @@ async fn a_persistently_failing_run_dead_letters_at_the_bound() {
         "the diagnostic must distinguish a stuck TICK from a step dead-letter: {}",
         reasons[0]
     );
+    let error = db.steps_of_run(&poison).await.unwrap_err().to_string();
+    assert!(!reasons[0].contains(&error), "{} has {error}", reasons[0]);
+
+    // Nor does the page that fails on the same store say it.
+    let request = Request::get(format!("/v1/runs/{}", poison.0))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8(body.to_vec()).unwrap();
+    assert!(!body.contains(&error), "{body} has {error}");
+}
+
+/// What a launch error, or a store's, says about the installation is for its
+/// operators: everyone who can view the Run reads its events and its page.
+///
+/// Kills: a launch error shown from the first failed try, or in the Step's
+/// failure or the dead-letter reason after the last; a store error in the
+/// dead-letter reason of a stuck tick.
+#[tokio::test]
+async fn the_run_shows_no_text_of_an_error_scarab_did_not_write() {
+    const ADDRESS: &str = "10.1.2.3:6443";
+    const NAMESPACE: &str = "internal-ci-steps";
+    let text = || format!("dial {ADDRESS}: pods is forbidden in namespace {NAMESPACE}");
+    type Error = fn(String) -> ExecError;
+    let errors: [Error; 3] = [ExecError::Launch, ExecError::Other, |text| {
+        ExecError::NotLedgerComplete(text)
+    }];
+    for error in errors {
+        let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+        let clock: Arc<FakeClock> = Arc::new(FakeClock::new(START));
+        let exec = Arc::new(FakeExecutor::new());
+        let app = app(db.clone(), clock.clone());
+        let run = create_run(&app).await;
+        exec.fail_launches((0..MAX_DELIVERY_ATTEMPTS).map(|_| error(text())));
+        for failed in 1..=MAX_DELIVERY_ATTEMPTS {
+            Scheduler::new(&*db, &*clock, &*exec, "launch-errors")
+                .with_outbox_visibility_ms(0)
+                .tick(&run)
+                .await
+                .unwrap();
+            let page = page(&app, &db, &run).await;
+            let shown = match failed {
+                MAX_DELIVERY_ATTEMPTS => "Scarab could not start the step, and gave up after 10",
+                _ => "Scarab could not start the step. Scarab tries again",
+            };
+            assert!(page.contains(shown), "{failed}: {page}");
+            for secret in [ADDRESS, NAMESPACE] {
+                assert!(!page.contains(secret), "{failed}: {page}");
+            }
+        }
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::DeadLettered)
+        );
+    }
+}
+
+/// The Run as `GET /v1/runs/{id}` returns it, and its events.
+async fn page(app: &axum::Router, db: &InMemoryDb, run: &RunId) -> String {
+    let request = Request::get(format!("/v1/runs/{}", run.0))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let events = serde_json::to_string(&db.events(run).await.unwrap()).unwrap();
+    format!("{}{events}", String::from_utf8(body.to_vec()).unwrap())
 }
 
 /// The other half of the bound: a *transient* fault must self-heal. A clean

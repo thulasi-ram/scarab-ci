@@ -359,7 +359,7 @@ async fn mint_personal_token(
     store
         .put(&token, &token.stored_hash(&plaintext))
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
 
     Ok((
         StatusCode::CREATED,
@@ -490,10 +490,7 @@ pub(crate) async fn list_api_tokens(
     // This process's unwritten calls first, so the counts read here include
     // them.
     flush_api_token_uses(&st).await;
-    let mut tokens = store
-        .list(&org)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let mut tokens = store.list(&org).await.map_err(ApiError::from)?;
     sort_api_tokens(&mut tokens, q.sort.unwrap_or_default());
     let dtos: Vec<ApiTokenDto> = tokens.into_iter().map(ApiTokenDto::from).collect();
     Ok(Json(people::shown(st.identities.as_deref(), dtos).await))
@@ -521,7 +518,7 @@ pub(crate) async fn list_own_api_tokens(
     let tokens = store
         .list_owned(&caller.principal.subject)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     let dtos: Vec<ApiTokenDto> = tokens
         .into_iter()
         .filter(|t| caller_sees_own_token(&caller, t))
@@ -575,15 +572,11 @@ pub(crate) async fn revoke_own_api_token(
     let token = store
         .by_id(&id)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .filter(|t| caller_sees_own_token(&caller, t))
         .ok_or(ApiError::NotFound)?;
     let now = st.clock.now().await.0;
-    match store
-        .revoke(&token.id, now)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
-    {
+    match store.revoke(&token.id, now).await.map_err(ApiError::from)? {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(ApiError::NotFound),
     }
@@ -615,19 +608,12 @@ pub(crate) async fn revoke_api_token(
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     // Scoped by org BEFORE revoking: `id` alone is a global handle, and an
     // admin of one org must not be able to reach into another's by guessing.
-    let tokens = store
-        .list(&org)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let tokens = store.list(&org).await.map_err(ApiError::from)?;
     if !tokens.iter().any(|t| t.id == id) {
         return Err(ApiError::NotFound);
     }
     let now = st.clock.now().await.0;
-    match store
-        .revoke(&id, now)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
-    {
+    match store.revoke(&id, now).await.map_err(ApiError::from)? {
         true => Ok(StatusCode::NO_CONTENT),
         // Already revoked. Reported rather than smoothed over, so the stamp of
         // when the credential actually died is never quietly rewritten.

@@ -413,10 +413,7 @@ impl ForgePort for ForgejoForge {
             return Ok(false);
         };
         if !status.is_success() {
-            return Err(ForgeError::Api(format!(
-                "{status}: {}",
-                String::from_utf8_lossy(&body)
-            )));
+            return Err(refused(status, &body));
         }
         let sha = sha.to_string();
         tokio::task::spawn_blocking(move || compare_lists_child_of(&body, &sha))

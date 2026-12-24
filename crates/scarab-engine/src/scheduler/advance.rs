@@ -240,6 +240,9 @@ impl<'a> Scheduler<'a> {
     /// cancel its non-terminal steps, record diagnostics on the event log, and
     /// transition it to `DeadLettered` — the operator signal.
     ///
+    /// Everyone who can view the Run reads `reason`: no text of a store, a
+    /// forge or the backend, which goes to the server's log.
+    ///
     /// The Steps' cancels, the reason and the Run's `→ DeadLettered` are ONE
     /// commit against the guard read first (git-bug 05a9dc5); the
     /// services' units are torn down only after it won.
@@ -282,20 +285,24 @@ impl<'a> Scheduler<'a> {
             let steps = match self.db.steps_of_run(run).await {
                 Ok(steps) => steps,
                 Err(e) => {
-                    reason.push_str(&format!(
+                    tracing::error!(run = %run.0, error = %e,
+                        "the steps of a Run being dead-lettered could not be read");
+                    reason.push_str(
                         " (the Steps could not be read, so their rows may stay non-terminal \
-                         and their Pods may keep running: {e})"
-                    ));
+                         and their Pods may keep running)",
+                    );
                     Vec::new()
                 }
             };
             let services = match self.db.run_services(run).await {
                 Ok(rows) => Some(rows),
                 Err(e) => {
-                    reason.push_str(&format!(
+                    tracing::error!(run = %run.0, error = %e,
+                        "the shared services of a Run being dead-lettered could not be read");
+                    reason.push_str(
                         " (the shared services could not be read; their teardown is retried \
-                         until they can be: {e})"
-                    ));
+                         until they can be)",
+                    );
                     None
                 }
             };

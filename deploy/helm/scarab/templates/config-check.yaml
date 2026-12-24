@@ -74,7 +74,7 @@ metadata:
 data:
   org-settings.yaml: |
     {{- include "scarab.orgSettingsFile" . | nindent 4 }}
-  {{- if .Values.scarab.connections }}
+  {{- if include "scarab.connectionsSet" . }}
   connections.yaml: |
     {{- include "scarab.connectionsFile" . | nindent 4 }}
   {{- end }}
@@ -152,7 +152,7 @@ spec:
           env:
             - name: SCARAB_ORG_SETTINGS_FILE
               value: {{ include "scarab.orgSettingsPath" . | quote }}
-            {{- if .Values.scarab.connections }}
+            {{- if include "scarab.connectionsSet" . }}
             - name: SCARAB_CONNECTIONS_FILE
               value: {{ printf "%s/connections.yaml" (include "scarab.orgSettingsDir" .) | quote }}
             {{- end }}

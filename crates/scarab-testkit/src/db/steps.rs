@@ -605,6 +605,7 @@ impl StepStore for InMemoryDb {
         attempt: &AttemptId,
         handle: &str,
     ) -> Result<(), DbError> {
+        self.interleave_point("set_attempt_handle").await;
         self.state().set_attempt_handle(run, step, attempt, handle)
     }
 

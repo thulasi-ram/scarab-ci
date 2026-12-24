@@ -117,13 +117,13 @@ impl GithubAppClient {
         if status.is_server_error() {
             return Err(AppCallError::Unknown(format!(
                 "{status}: {}",
-                String::from_utf8_lossy(&bytes)
+                scarab_forge::error_body(&bytes)
             )));
         }
         if !status.is_success() {
             return Err(AppCallError::Refused {
                 status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).into_owned(),
+                body: scarab_forge::error_body(&bytes),
             });
         }
         if bytes.is_empty() {

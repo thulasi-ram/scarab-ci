@@ -308,6 +308,11 @@ scarab:
   # Every repo must be owned by that org; a repo of another owner, repos of
   # several owners without `org:`, or no repos and no `org:` fail the boot.
   #
+  # null, the default, is "not set": the server changes nothing, and a
+  # connection the chart owned stays read-only. To hand back the last ones
+  # write [] and do not delete the key. Values that lost this key then release
+  # nothing.
+  #
   # connections:
   #   - id: forgejo-main
   #     kind: forgejo                  # github | forgejo
@@ -317,7 +322,7 @@ scarab:
   #       env: FORGEJO_CI_TOKEN
   #     repos:
   #       - acme/widgets
-  connections: []
+  connections: null
 
   # --- org settings this chart owns (ADR-0101) -----------------------------
   # Environments and Policies kept here instead of in the UI. An item listed

@@ -194,7 +194,8 @@ async fn a_start_reads_the_ids_of_a_config_github_connections_repositories() {
         "GH_TOKEN" => Some("tok".to_string()),
         _ => None,
     })
-    .expect("the block is valid");
+    .expect("the block is valid")
+    .expect("the block has a list");
     scarab_server::forge::connections_config::provision(s.pg.as_ref(), s.secrets.as_ref(), &specs)
         .await
         .unwrap();

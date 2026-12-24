@@ -194,7 +194,10 @@ pub(crate) async fn upload(
     }
     let stored = match tokio::time::timeout(STORE_TIMEOUT, store.put(&object_key, bytes)).await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(format!("could not store the file: {e}")),
+        Ok(Err(e)) => {
+            tracing::error!(upload = %id, error = %e, "upload: object storage did not store a file");
+            Err("could not store the file in object storage".to_string())
+        }
         Err(_) => Err(format!(
             "could not store the file within {} seconds",
             STORE_TIMEOUT.as_secs()

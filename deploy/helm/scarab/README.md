@@ -351,6 +351,12 @@ them. Removing an entry hands ownership back to the UI. It never deletes the
 connection, because each of its repo bindings is a Project, and deleting it would
 disable those repositories.
 
+To hand back the last ones, write `connections: []`. The default, `null`, renders
+no file, and the server then changes nothing: the connections stay read-only and
+its log names them. An upgrade whose values file was forgotten looks like that. A
+connection whose token comes from `credential.env` or `credential.file` has no
+token until the values are back.
+
 **Credentials resolve by one path: env override, then Scarab's secret store.**
 `credential: {env: VAR}` / `{file: PATH}` supply the material from the deployment
 (missing or empty ⇒ boot failure); `credential: {secret_ref: HANDLE}` resolves the
@@ -1524,7 +1530,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `secrets.*` / `secrets.existingSecret` | — | sensitive `SCARAB_*` env |
 | `secrets.oauthClientSecret.name` / `.key` | — / `oauth-client-secret` | OAuth client secret by reference from your own Secret (above) |
 | `secrets.githubAppPemSecret.name` / `.key` | — / `github-app.pem` | mount the App PEM from your own Secret (above) |
-| `scarab.connections` | `[]` | declarative, config-owned forge connections (above) |
+| `scarab.connections` | `null` | declarative, config-owned forge connections (above). Not set: nothing changes. `[]`: every connection goes back to the UI |
 | `scarab.orgSettings` | `null` | each org's Environments and Policies that the chart owns (above). Not set: nothing changes. `[]`: every item goes back to the UI |
 | `configCheck` | `enabled: true` | the hook Job that checks `scarab.orgSettings` and `scarab.connections` before an upgrade; `podAnnotations` and `resources` for its Pod. No Job without an entry in `scarab.orgSettings` |
 | `scarab.placement` | `{}` | step Pod baseline + PlacementProfiles (above); required on an all-tainted cluster |

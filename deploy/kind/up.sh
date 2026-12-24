@@ -12,8 +12,8 @@
 #                             public hostname that serves only /webhooks/
 #   e2e      (`just test e2e`)     dev-insecure, database `scarab_e2e`, bucket
 #                             `scarab-e2e`, so test data never mixes with dev's;
-#                             a cloudflared quick tunnel in front of Forgejo only
-#                             when e2e.sh sets SCARAB_E2E_TUNNEL=1
+#                             TLS in front of Forgejo, with a certificate of
+#                             the stack's own (forgejo-tls.yaml)
 #   chaos    (`just test chaos`)   dev-insecure, database `scarab_chaos`, bucket
 #                             `scarab-chaos`, both reached through toxiproxy;
 #                             2 server replicas and 2 Depot replicas (ADR-0077)
@@ -35,9 +35,8 @@
 #      the host port of SCARAB_ADDR mapped to the API's node port, or recreate
 #      a `scarab-dev` cluster that lacks them;
 #   4. build the runtime image and the step helper images and load them;
-#   5. apply Postgres, MinIO and Forgejo, create the mode's database; under
-#      `just test e2e` (SCARAB_E2E_TUNNEL=1), start the Forgejo quick tunnel first
-#      (Forgejo's ROOT_URL is its URL);
+#   5. apply Postgres, MinIO and Forgejo, create the mode's database; in e2e
+#      mode, put TLS in front of Forgejo;
 #   6. helm upgrade --install the chart with deploy/kind/values.yaml plus the
 #      mode's values;
 #   7. seed Forgejo (deploy/kind/forgejo.sh).
@@ -58,7 +57,7 @@ mount="$here/.mount"           # gitignored: staged binaries + UI, mounted on th
 node_mount=/scarab             # where $mount appears on the kind node
 dogfood_env="${SCARAB_DOGFOOD_ENV:-$HOME/.config/scarab/dogfood.env}"
 
-need docker; need kind; need kubectl; need helm; need curl; need python3
+need docker; need kind; need kubectl; need helm; need curl; need python3; need openssl
 
 # `helm upgrade --force-conflicts` below exists only in Helm 4.
 helm_major="$(helm version --template '{{.Version}}' 2>/dev/null | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p')"
@@ -294,8 +293,8 @@ docker exec "$cluster-control-plane" sysctl -q -w fs.inotify.max_user_instances=
   || echo "warning: could not raise fs.inotify.max_user_instances on the kind node" >&2
 
 # The mode-switch guard, before anything is applied or deleted: a refused
-# switch must leave the running mode as it was (its toxiproxy, its Forgejo
-# tunnel and ROOT_URL, its release). A step Pod of the current mode would
+# switch must leave the running mode as it was (its toxiproxy, its Forgejo's
+# TLS and ROOT_URL, its release). A step Pod of the current mode would
 # carry on against the other mode's server, Depot, bucket and token secrets,
 # and its Attempt fails on resume. Step Pods carry the executor's
 # scarab.io/run label. A cluster created above has none.
@@ -438,48 +437,76 @@ else
   kc delete -n "$ns" -f "$here/toxiproxy.yaml" --ignore-not-found >/dev/null
 fi
 
-# Forgejo, in every mode. `just test e2e` (e2e.sh, which sets SCARAB_E2E_TUNNEL=1
-# and deletes the tunnel on exit) also puts a cloudflared quick tunnel in
-# front of it: Forgejo builds clone URLs and payload links from ROOT_URL, so
-# ROOT_URL must be the tunnel's https URL, which is known only once
-# cloudflared has registered. Each tunnel Pod gets a new URL, so every e2e run
-# starts a new one. Nothing else opens it: e2e mode without the flag (by hand)
-# runs without a tunnel, and every run deletes one an earlier run left.
+# Forgejo, in every mode. In e2e mode TLS goes in front of it (forgejo-tls.yaml),
+# with a certificate from a CA of the stack's own: the forge_token cases need an
+# https clone URL that the server Pod and the step Pods reach and trust. Forgejo
+# builds clone URLs and payload links from ROOT_URL, so there ROOT_URL is that
+# https address.
 # A random admin password and hook secret per stack, kept in .state (mode 600).
 for f in forgejo-admin-password forgejo-webhook-secret; do
   [ -s "$state/$f" ] || ( umask 077; head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/$f" )
 done
 forgejo_webhook_secret="$(cat "$state/forgejo-webhook-secret")"
-render_forgejo() { # $1 ROOT_URL, $2 REQUIRE_SIGNIN_VIEW
-  echo "==> Forgejo (ROOT_URL $1, sign-in required to view: $2)"
-  V_ROOT="$1" V_SIGNIN="$2" python3 -I -c '
+render_forgejo() { # $1 ROOT_URL
+  echo "==> Forgejo (ROOT_URL $1)"
+  V_ROOT="$1" python3 -I -c '
 import os, sys
-t = open(sys.argv[1]).read()
-sys.stdout.write(t.replace("__ROOT_URL__", os.environ["V_ROOT"]).replace("__SIGNIN_VIEW__", os.environ["V_SIGNIN"]))
+sys.stdout.write(open(sys.argv[1]).read().replace("__ROOT_URL__", os.environ["V_ROOT"]))
 ' "$here/forgejo.yaml" | kc apply -n "$ns" -f - >/dev/null
   kc rollout status -n "$ns" deploy/scarab-forgejo --timeout=180s
 }
-in_cluster_root="http://scarab-forgejo.$ns.svc.cluster.local:3000/"
-tunnel_url=""
+# forgejo_certificate HOST: a CA and a certificate for HOST signed by it, in
+# .state/forgejo-tls, made once. Written for OpenSSL and macOS's LibreSSL alike.
+forgejo_certificate() {
+  [ -s "$tls/tls.crt" ] && openssl x509 -in "$tls/tls.crt" -noout -checkend 604800 >/dev/null && return 0
+  echo "==> a certificate for $1"
+  rm -rf "$tls"
+  (
+    umask 077; mkdir -p "$tls"; cd "$tls"
+    printf '%s\n' '[req]' 'distinguished_name = dn' 'prompt = no' 'x509_extensions = ca' \
+      '[dn]' 'CN = Scarab kind stack CA' \
+      '[ca]' 'basicConstraints = critical, CA:TRUE' 'keyUsage = critical, keyCertSign, cRLSign' \
+      'subjectKeyIdentifier = hash' > ca.cnf
+    printf '%s\n' '[req]' 'distinguished_name = dn' 'prompt = no' \
+      '[dn]' 'CN = scarab-forgejo-tls' \
+      '[leaf]' 'basicConstraints = critical, CA:FALSE' 'keyUsage = critical, digitalSignature' \
+      'extendedKeyUsage = serverAuth' "subjectAltName = DNS:$1" \
+      'subjectKeyIdentifier = hash' 'authorityKeyIdentifier = keyid' > leaf.cnf
+    for key in ca tls; do openssl ecparam -name prime256v1 -genkey -noout -out "$key.key"; done
+    openssl req -x509 -new -key ca.key -sha256 -days 3650 -config ca.cnf -out ca.crt
+    openssl req -new -key tls.key -sha256 -config leaf.cnf -out tls.csr
+    openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -sha256 \
+      -extfile leaf.cnf -extensions leaf -out tls.new
+    mv tls.new tls.crt
+  ) 2>"$state/forgejo-tls.log" || { cat "$state/forgejo-tls.log" >&2; die "could not make a certificate for Forgejo"; }
+}
+# A public tunnel in front of Forgejo that an older version of this script left.
 kc delete deploy scarab-forgejo-tunnel -n "$ns" --ignore-not-found --wait=true >/dev/null
-if [ "$mode" = e2e ] && [ "${SCARAB_E2E_TUNNEL:-0}" = 1 ]; then
-  # Sign-in required BEFORE the tunnel makes Forgejo public.
-  render_forgejo "$in_cluster_root" true
-  echo "==> Forgejo quick tunnel (network calls; Forgejo is public while it runs)"
-  kc apply -n "$ns" -f "$here/forgejo-tunnel.yaml" >/dev/null
-  kc rollout status -n "$ns" deploy/scarab-forgejo-tunnel --timeout=120s
-  for _ in $(seq 1 60); do
-    tunnel_log="$(kc logs -n "$ns" deploy/scarab-forgejo-tunnel 2>&1 || true)"
-    tunnel_url="$(printf '%s\n' "$tunnel_log" | grep -ao 'https://[a-z0-9-]*\.trycloudflare\.com' | head -n 1 || true)"
-    if [ -n "$tunnel_url" ] && printf '%s\n' "$tunnel_log" | grep -aq "Registered tunnel connection"; then break; fi
-    tunnel_url=""
-    sleep 2
-  done
-  [ -n "$tunnel_url" ] || { printf '%s\n' "$tunnel_log" | tail -n 20 >&2; die "cloudflared did not register a quick tunnel"; }
-  echo "    $tunnel_url"
-  render_forgejo "$tunnel_url/" true
+tls="$state/forgejo-tls"
+forgejo_https=""
+ca_sum=""
+ca_hash=""
+if [ "$mode" = e2e ]; then
+  forgejo_host="scarab-forgejo-tls.$ns.svc.cluster.local"
+  forgejo_https="https://$forgejo_host"
+  forgejo_certificate "$forgejo_host"
+  ca_sum="$(shasum -a 256 "$tls/ca.crt" | cut -c1-16)"
+  # The name OpenSSL looks a CA up by in a directory (`<hash>.0`).
+  ca_hash="$(openssl x509 -in "$tls/ca.crt" -noout -subject_hash)"
+  # The server reads the CA from the mount that has its binary.
+  mkdir -p "$mount/ca"
+  cp "$tls/ca.crt" "$mount/ca/forgejo-ca.crt"
+  chmod 0755 "$mount/ca"; chmod 0644 "$mount/ca/forgejo-ca.crt"
+  render_forgejo "$forgejo_https/"
+  echo "==> TLS in front of Forgejo ($forgejo_https)"
+  kc create secret tls scarab-forgejo-tls -n "$ns" --cert="$tls/tls.crt" --key="$tls/tls.key" \
+    --dry-run=client -o yaml | kc apply -f - >/dev/null
+  sed "s/__CERT_SUM__/$(shasum -a 256 "$tls/tls.crt" | cut -c1-16)/" "$here/forgejo-tls.yaml" \
+    | kc apply -n "$ns" -f - >/dev/null
+  kc rollout status -n "$ns" deploy/scarab-forgejo-tls --timeout=120s
 else
-  render_forgejo "$in_cluster_root" false
+  kc delete -n "$ns" -f "$here/forgejo-tls.yaml" --ignore-not-found >/dev/null
+  render_forgejo "http://scarab-forgejo.$ns.svc.cluster.local:3000/"
 fi
 
 # --- 5. secrets ---------------------------------------------------------------
@@ -563,6 +590,7 @@ V_APP_ID="$app_id" V_PUBLIC_URL="https://${dogfood_host:-}" V_TIMEOUT="${timeout
 V_UI_URL="$ui_url" V_OAUTH_CLIENT_ID="$oauth_client_id" V_OWNER="${dogfood_owner:-}" \
 V_DATABASE_URL="$database_url" V_MASTER_KEY="$master_key" V_RESULTS="$results_secret" \
 V_WORKSPACE="$workspace_secret" V_WEBHOOK="$webhook_secret" V_FORGEJO_WEBHOOK="$forgejo_webhook_secret" \
+V_CA_SUM="$ca_sum" V_CA_HASH="$ca_hash" \
 python3 -I - > "$values" <<'PY2'
 import json, os, sys
 e = os.environ
@@ -586,6 +614,27 @@ if e["V_MODE"] == "e2e":
     # The address bind stamps onto a hook it registers: Forgejo delivers to
     # the server's Service.
     v["scarab"]["publicUrl"] = "http://scarab.scarab.svc.cluster.local"
+    # Trust the CA of Forgejo's certificate, beside the image's own CAs: the
+    # server from the mount (read at start, so a new CA rolls it), the step
+    # Pods as an operator with a private CA would, through the placement
+    # baseline. git reads GIT_SSL_CAPATH; the ConfigMap is made below, in the
+    # namespace the chart creates.
+    v["podAnnotations"]["scarab.dev/forgejo-ca-sha256"] = e["V_CA_SUM"]
+    v["scarab"]["extraEnv"] = {
+        "SSL_CERT_FILE": "/opt/scarab/ca/forgejo-ca.crt",
+        "SSL_CERT_DIR": "/etc/ssl/certs",
+    }
+    v["scarab"]["placement"] = {"baseline": {"spec": {
+        "containers": [{
+            "name": "step",
+            "env": [{"name": "GIT_SSL_CAPATH", "value": "/etc/scarab-forgejo-ca"}],
+            "volumeMounts": [{"name": "forgejo-ca", "mountPath": "/etc/scarab-forgejo-ca", "readOnly": True}],
+        }],
+        "volumes": [{"name": "forgejo-ca", "configMap": {
+            "name": "scarab-forgejo-ca",
+            "items": [{"key": "ca.crt", "path": e["V_CA_HASH"] + ".0"}],
+        }}],
+    }}}
 if e["V_MODE"] == "chaos":
     # ADR-0077 rank 1 and 2: two servers and two Depot replicas. Plugins off:
     # the plugin runtime would delete the Deployments of plugins the chaos
@@ -651,10 +700,16 @@ echo "==> helm upgrade --install $release (mode: $mode, database: $database, buc
 hc upgrade --install "$release" "$root/deploy/helm/scarab" -n "$ns" \
   -f "$here/values.yaml" -f "$values" ${extra_values:+-f "$extra_values"} --force-conflicts >/dev/null
 echo "$mode" > "$state/mode"
+if [ "$mode" = e2e ]; then
+  step_ns="$(kc get configmap "$release" -n "$ns" -o jsonpath='{.data.SCARAB_NAMESPACE}')"
+  [ -n "$step_ns" ] || die "configmap $release in $ns has no SCARAB_NAMESPACE: the step namespace is unknown"
+  kc create configmap scarab-forgejo-ca -n "$step_ns" --from-file="ca.crt=$tls/ca.crt" \
+    --dry-run=client -o yaml | kc apply -f - >/dev/null
+fi
 kc rollout status -n "$ns" deploy/"$release" --timeout=180s
 kc rollout status -n "$ns" statefulset/"$release-workspace" --timeout=180s
 
-FORGEJO_TUNNEL_URL="$tunnel_url" bash "$here/forgejo.sh"
+FORGEJO_HTTPS_URL="$forgejo_https" bash "$here/forgejo.sh"
 
 if [ "$mode" = dogfood ]; then
   tunnel_unchecked=1

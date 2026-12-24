@@ -322,6 +322,12 @@ upgrade, or registering its hook failed when it was enabled) gets no Runs. The o
 **Register webhook** on it; for a connection declared in `scarab.connections`, the next start
 registers it.
 
+To take a connection out of the values and manage it in the UI, remove its entry. To take out the
+last one, write `connections: []`: values without the key change nothing, so an upgrade that
+forgot a values file does not hand your connections to the UI. The server's log then names the
+connections that the values no longer declare. One whose token comes from `credential.env` or
+`credential.file` has no token until the values are back.
+
 #### Hooks from before each connection had its own secret
 
 Before, every Forgejo hook posted to `/webhooks/forgejo`, signed with the one server-wide
@@ -1372,6 +1378,11 @@ The server answers three health endpoints. The chart's probes use `/livez` and `
 | `/livez` | the process is up, and its scheduler is still making progress | liveness |
 | `/readyz` | the database and the object store answer | readiness |
 | `/healthz` | the process is up | none |
+
+When a check of `/readyz` fails, it answers 503 and names the check, `db` or `store`. The error itself
+is in the log of that server Pod: look for `readyz: a check failed`. The same error is logged once a
+minute for each check, and a different one at once, up to five lines a minute. The Data Depot's `/readyz` does the same for its warm and cold tier, in
+the log of the Depot Pod.
 
 The scheduler runs in a loop on each replica, and the replica that holds the scheduler lease
 starts Runs; the others wait to take over if it stops. A pass of the loop that makes no progress

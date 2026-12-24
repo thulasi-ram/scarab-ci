@@ -1065,7 +1065,10 @@ async fn a_connection_without_access_still_reads_a_public_source() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
     let msg = b.as_str().unwrap();
     assert!(msg.contains("connection `gh` could not read"), "{msg}");
-    assert!(msg.contains("404 Not Found"), "{msg}");
+    assert!(
+        msg.contains("Scarab could not read the repository") && !msg.contains("\"message\""),
+        "the forge's own text is in the log only: {msg}"
+    );
     assert!(msg.contains("give connection `gh` access"), "{msg}");
 }
 

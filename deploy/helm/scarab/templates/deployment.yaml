@@ -19,7 +19,7 @@ spec:
         # Roll pods when the rendered config/secret changes.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- if .Values.scarab.connections }}
+        {{- if include "scarab.connectionsSet" . }}
         # Roll pods when the declarative connections block changes — config is
         # authoritative for the connections it declares (ADR-0060 part D), so a
         # values edit must reach a running server.

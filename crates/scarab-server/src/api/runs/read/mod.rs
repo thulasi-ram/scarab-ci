@@ -681,6 +681,25 @@ pub struct AttemptDto {
     /// stored. Omitted when null.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    /// What holds a `running` attempt back from starting now: a credential the
+    /// cloud does not give, a secret that is not set, a Pod with no node, an
+    /// image that cannot be pulled. Omitted when nothing does. Once the attempt
+    /// failed, `failure_detail` has the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<HeldByDto>,
+}
+
+/// What holds an attempt back from starting.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HeldByDto {
+    /// A stable token, such as `CloudIdentityNotGiven`, `SecretNotSet`,
+    /// `Unschedulable` or `ImagePullBackOff`.
+    pub reason: String,
+    /// The same for a person, when there is more to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Since when (unix-ms).
+    pub since: i64,
 }
 
 /// When each attempt of one run ended, read from the run's event log. The
@@ -750,8 +769,14 @@ impl AttemptEnds {
 }
 
 /// Project a durable [`scarab_engine::Attempt`] to its wire DTO.
-/// `finished_at` comes from [`AttemptEnds::finished_at`].
-fn attempt_dto(a: &scarab_engine::Attempt, finished_at: Option<i64>) -> AttemptDto {
+/// `finished_at` comes from [`AttemptEnds::finished_at`], `held_by` from the
+/// run's `events`.
+fn attempt_dto(
+    step: &scarab_engine::StepId,
+    a: &scarab_engine::Attempt,
+    finished_at: Option<i64>,
+    events: &[EventKind],
+) -> AttemptDto {
     let failure = a.failure.as_ref().map(|f| {
         match f {
             scarab_engine::FailureKind::Infra { .. } => "infra",
@@ -775,6 +800,14 @@ fn attempt_dto(a: &scarab_engine::Attempt, finished_at: Option<i64>) -> AttemptD
         // `a.outcome` is authoritative here.
         outcome: a.outcome.as_str().to_string(),
         exit_code: a.exit_code,
+        held_by: (a.outcome == scarab_engine::AttemptOutcome::Running)
+            .then(|| scarab_engine::open_infra_condition(events, step, &a.id))
+            .flatten()
+            .map(|(condition, since)| HeldByDto {
+                reason: condition.reason,
+                message: condition.message,
+                since: since.0,
+            }),
     }
 }
 
@@ -1134,7 +1167,7 @@ pub(crate) async fn get_run(
         let attempt_list = s
             .attempts
             .iter()
-            .map(|a| attempt_dto(a, attempt_ends.finished_at(&s.step.0, a)))
+            .map(|a| attempt_dto(&s.step, a, attempt_ends.finished_at(&s.step.0, a), &events))
             .collect();
         let allowed_failure = s.is_allowed_failure();
         let waits_on_approvers = if origin_view.environment_approval_gate

@@ -8,9 +8,10 @@ use crate::drain::{
     DEPOT_WARM_FULL_CAUSE,
 };
 use crate::names::{
-    ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_ROOTS,
-    ANNOTATION_FILE_INPUTS, ANNOTATION_WS_DRAIN_DEPOT_FULL, ANNOTATION_WS_DRAIN_FIRST_FAILURE,
-    ANNOTATION_WS_IDENTITY, ANNOTATION_WS_OUTPUTS, ANNOTATION_WS_ROOT, WORKSPACE_EGRESS_CONTAINER,
+    pod_name_for, ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS,
+    ANNOTATION_CACHE_ROOTS, ANNOTATION_FILE_INPUTS, ANNOTATION_WS_DRAIN_DEPOT_FULL,
+    ANNOTATION_WS_DRAIN_FIRST_FAILURE, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_OUTPUTS,
+    ANNOTATION_WS_ROOT, WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::workspace::{EGRESS_RELEASE_CMD, HARVEST_ARTIFACTS_CMD};
 use crate::status::settle::{artifact_harvest_owed, init_container_running, step_terminated_exit};
@@ -148,13 +149,14 @@ impl K8sExecutor {
                     // record GET below asks for exactly the fence the helper's
                     // token claimed. (The Pod labels are sanitized and must
                     // not be used for this.)
-                    let Some((run, step_id, attempt)) = pod_fence(pod) else {
+                    let Some(fence) = pod_fence(pod) else {
                         return Err(DriveErr::OutputContract(
                             "workspace pod carries no fence env (SCARAB_RUN/STEP/ATTEMPT) \
                              on its step container — probable control-plane/pod skew"
                                 .to_string(),
                         ));
                     };
+                    let (run, step_id, attempt) = &fence;
                     // The drain itself, in-Pod (ADR-0061 s3-drain): argv in,
                     // exit code out. The helper walks /workspace where it
                     // lives, `/have`-dedups against the Depot, prunes and
@@ -172,14 +174,14 @@ impl K8sExecutor {
                     // frame is torn down with its container — see
                     // `exec_with_stdin` — so "the exec looked bad" must never
                     // override "the record says it worked").
-                    let record = match depot.drain_record(&run, &step_id, &attempt).await {
+                    let record = match depot.drain_record(run, step_id, attempt).await {
                         Ok(record) => record,
                         Err(e) => {
                             let depot_full = depot_full_evidence(false, &exec_outcome);
                             return Err(self
                                 .drain_failure(
                                     pods,
-                                    &name,
+                                    &fence,
                                     &annotations,
                                     format!("drain record fetch: {e}"),
                                     depot_full,
@@ -201,7 +203,12 @@ impl K8sExecutor {
                         // the Attempt as Config NOW — an old busybox image
                         // cannot be allowed to wedge the step to its budget.
                         DrainDecision::FatalConfig(cause) => {
-                            return Err(DriveErr::OutputContract(cause))
+                            tracing::error!(
+                                pod = %name, %run, step = %step_id, %attempt,
+                                exec = ?exec_outcome, helper = ?helper_line,
+                                "workspace drain: the egress container did not run the helper"
+                            );
+                            return Err(DriveErr::OutputContract(cause));
                         }
                         // The Depot is full: re-driven like any transient
                         // failure, and marked on the Pod, so a snapshot lost
@@ -211,7 +218,7 @@ impl K8sExecutor {
                             return Err(self
                                 .drain_failure(
                                     pods,
-                                    &name,
+                                    &fence,
                                     &annotations,
                                     DEPOT_WARM_FULL_CAUSE.to_string(),
                                     Some(true),
@@ -229,7 +236,7 @@ impl K8sExecutor {
                             return Err(self
                                 .drain_failure(
                                     pods,
-                                    &name,
+                                    &fence,
                                     &annotations,
                                     cause,
                                     depot_full_evidence(record.is_some(), &exec_outcome),
@@ -440,11 +447,15 @@ impl K8sExecutor {
     async fn drain_failure(
         &self,
         pods: &Api<Pod>,
-        name: &str,
+        fence: &(String, String, String),
         annotations: &std::collections::BTreeMap<String, String>,
         cause: String,
         depot_full: Option<bool>,
     ) -> DriveErr {
+        let (run, step, attempt) = fence;
+        // `pod_fence` gave the fence only for a Pod of this name.
+        let name = pod_name_for(run, step, attempt);
+        let name = name.as_str();
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -525,8 +536,17 @@ impl K8sExecutor {
             DrainVerdict::Transient => DriveErr::Transient(cause),
             DrainVerdict::EvidenceLost => {
                 self.forget_drain_anchor(name);
+                // The attempt's cause is shown to everyone who can view the
+                // Run, so the errors themselves are said here. An anchor that
+                // could not be recorded points at RBAC or admission, not at
+                // the Depot alone.
+                tracing::error!(
+                    pod = %name, %run, %step, %attempt, error = %cause,
+                    anchor_error = ?anchor_err,
+                    "workspace drain: gave up; the attempt fails and its workspace is lost"
+                );
                 DriveErr::EvidenceLost {
-                    cause: evidence_lost_cause(cause, anchor_err),
+                    cause: evidence_lost_cause(depot_full).to_string(),
                 }
             }
         }

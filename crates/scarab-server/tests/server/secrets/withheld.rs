@@ -406,19 +406,28 @@ async fn a_governed_fork_run_lists_everything_withheld_as_fork_code() {
     );
 }
 
-/// A declared secret set in no scope: the launch fails as before (the
-/// scheduler tries it again at each tick, then dead-letters the Run), and
-/// the Step names the secret (S3), once however often the launch is tried.
+/// A declared secret set in no scope: the scheduler tries the launch again at
+/// each tick, then fails the Step, and the Step names the secret (S3), once
+/// however often the launch is tried: as withheld, as what holds the Attempt
+/// back while it is tried, and as why the Step failed.
 #[tokio::test]
 async fn a_missing_secret_is_named_on_its_step() {
     let s = Stack::new(Store::InMemory, MISSING_SECRET_YAML, Default::default())
         .await
         .unwrap();
     let run = s.trigger(&push()).await;
-    // The scheduler isolates the failed launch from the tick and tries it
-    // again at each one.
-    for _ in 0..4 {
-        let _ = s.tick(&run, 1).await;
+    // The scheduler isolates the failed launch from the tick and, holding no
+    // claim, tries it again at each one.
+    let exec = s.executor();
+    let sched = Scheduler::new(
+        s.db.as_ref(),
+        s.clock.as_ref() as &dyn Clock,
+        exec.as_ref(),
+        "sched",
+    )
+    .with_outbox_visibility_ms(0);
+    for _ in 1..scarab_engine::REFUSED_LAUNCH_TRIES {
+        sched.tick(&run).await.unwrap();
     }
     let ship =
         s.db.steps_of_run(&run)
@@ -441,6 +450,23 @@ async fn a_missing_secret_is_named_on_its_step() {
         why.contains("`DEPLOY_TOKEN`") && why.contains("Environment `prod`"),
         "{why}"
     );
+    let attempt = |detail: &Value| {
+        let steps = detail["steps"].as_array().unwrap();
+        let ship = steps.iter().find(|st| st["id"] == "ship").unwrap();
+        ship["attempt_list"][0].clone()
+    };
+    let waiting = attempt(&detail);
+    assert_eq!(waiting["held_by"]["reason"], "SecretNotSet", "{waiting}");
+    assert_eq!(waiting["held_by"]["message"], why.as_str(), "{waiting}");
+
+    for _ in 0..2 {
+        sched.tick(&run).await.unwrap();
+    }
+    let ended = attempt(&s.detail(&run).await);
+    assert_eq!(ended["failure"], "config", "{ended}");
+    assert!(ended["held_by"].is_null(), "{ended}");
+    let detail = ended["failure_detail"].as_str().unwrap();
+    assert!(detail.starts_with(why.as_str()), "{detail}");
 }
 
 /// Two Steps, no Environment: what a Run an earlier release stored is

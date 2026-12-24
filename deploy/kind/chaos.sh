@@ -219,10 +219,15 @@ cleanup() {
   # They run in the step namespace, read after the switch; read here when the
   # recipe stopped before that (in a subshell: read_step_ns dies on failure).
   # No step namespace, no delete: the release namespace runs no step Pod.
+  # With the 30 s grace of the server's own cancel (CANCEL_GRACE_SECS). The Run
+  # of depot-authz-control is only just cancelled, so this delete can come before
+  # the server's, and without a grace it is the Pod's own 600 s: the workspace
+  # sidecar ignores SIGTERM. Seen once (git-bug 12269e7): the kubelet waited all
+  # of the 600 s, though the server had asked for 30 s after that.
   [ -n "${step_ns:-}" ] || step_ns="$( (read_step_ns && printf '%s' "$step_ns") 2>/dev/null || true)"
   if [ -n "$step_ns" ]; then
     ( kc delete pods -n "$step_ns" -l scarab.io/run --field-selector=status.phase!=Succeeded,status.phase!=Failed \
-        --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
+        --grace-period=30 --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
   else
     echo "warning: could not read the step namespace; leftover step Pods were not deleted" >&2
   fi

@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use scarab_cloud_identity::{CloudIdentity, CloudIdentityStore, LibraryLimit};
 use scarab_engine::ports::ExecState;
-use scarab_engine::{RunStatus, MAX_DELIVERY_ATTEMPTS};
+use scarab_engine::{RunStatus, StepStatus, MAX_DELIVERY_ATTEMPTS};
 use scarab_plugin::{PluginConnection, PluginStore};
 use scarab_server::plugin::broker_proxy::CONNECTION_HEADER;
 
@@ -397,7 +397,7 @@ async fn the_run_page_has_the_clouds_answer_and_the_log_the_plugins_words() {
             vec![(no, "Access denied!", REFUSAL)],
             says.clone(),
             shown.as_str(),
-            "the cloud answered 403.",
+            "the cloud answered 403\"",
         ),
         (
             "refused, then throttled",
@@ -407,7 +407,7 @@ async fn the_run_page_has_the_clouds_answer_and_the_log_the_plugins_words() {
             ],
             says.clone(),
             shown.as_str(),
-            "the cloud answered 429.",
+            "the cloud answered 429\"",
         ),
         (
             "a JSON session",
@@ -478,7 +478,7 @@ async fn the_run_page_has_the_clouds_answer_and_the_log_the_plugins_words() {
         assert_eq!(log.contains(WORDS), logged == shown, "{case}: {log}");
         assert!(stack.launched(&run).await.1.is_none(), "{case}");
         let page = stack.page(&run).await;
-        let note = format!("step `build`: cloud identity `deploy`: {seen}");
+        let note = format!("\"message\":\"cloud identity `deploy`: {seen}");
         assert!(page.contains(&note), "{case}: {page}");
         for text in [WORDS, "internal.vendor", "Another"] {
             assert!(!page.contains(text), "{case}: {page}");
@@ -653,10 +653,12 @@ async fn a_step_served_at_the_third_try_was_given_everything() {
     let admitted = launched.expect("`build` was launched").admitted_identities;
     assert_eq!(admitted.len(), 1);
     let page = stack.page(&run).await;
-    let entries = page.matches("CloudIdentityExchangeFailed").count();
-    assert_eq!(entries, 1, "{page}");
+    // Once when it began, and once when the Step launched.
+    let entries = page.matches("CloudIdentityNotGiven").count();
+    assert_eq!(entries, 2, "{page}");
+    assert!(!page.contains("held_by"), "nothing holds it now: {page}");
     assert!(
-        page.contains("step `build`: cloud identity `deploy`: plugin `cloud` gave no usable"),
+        page.contains("cloud identity `deploy`: plugin `cloud` gave no usable"),
         "{page}"
     );
     for text in ["StepWithheld", WORDS] {
@@ -739,18 +741,28 @@ async fn the_run_page_says_why_in_cores_words_only() {
         let run = stack.push(name).await;
         for _ in 0..MAX_DELIVERY_ATTEMPTS {
             stack.launch_again(&run).await;
+            let page = stack.page(&run).await;
+            if stack.launched(&run).await.0.status == StepStatus::Running {
+                assert!(page.contains("\"held_by\":{"), "{case}: {page}");
+            }
         }
-        assert_eq!(
-            stack.status(&run).await,
-            Some(RunStatus::DeadLettered),
-            "{case}"
-        );
+        // Settings that name no host stay wrong until someone changes them.
+        let ended = match case {
+            "no destination" => RunStatus::Failed,
+            _ => RunStatus::DeadLettered,
+        };
+        assert_eq!(stack.status(&run).await, Some(ended), "{case}");
+        let step = stack.launched(&run).await.0;
+        assert_eq!(step.status, StepStatus::Failed, "{case}");
         let page = stack.page(&run).await;
-        // The dead-letter reason, and the activity log's one entry.
+        // On the Step, and in the activity log.
         let why = format!("cloud identity `{name}`: {why}");
-        assert!(page.matches(&why).count() >= 2, "{case}: {page}");
-        let entries = page.matches("CloudIdentityExchangeFailed").count();
-        assert_eq!(entries, 1, "{case}: {page}");
+        let detail = step.attempts[0].failure_detail.as_deref().unwrap();
+        assert!(detail.starts_with(&why), "{case}: {detail}");
+        assert!(
+            page.contains(&format!("\"failure_detail\":\"{why}")),
+            "{case}: {page}"
+        );
         for text in [MARK, pattern, nowhere] {
             assert!(!page.contains(text), "{case}: {page}");
         }

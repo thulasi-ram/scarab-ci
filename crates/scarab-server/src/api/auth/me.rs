@@ -94,7 +94,7 @@ pub(crate) async fn me(
         Some(store) => store
             .identities_of(&caller.principal.subject)
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+            .map_err(ApiError::from)?
             .into_iter()
             .map(|i| PrincipalIdentityDto {
                 provider: i.provider,
@@ -185,10 +185,7 @@ pub(crate) async fn administrable_orgs(
     let Some(connections) = st.connections.as_ref() else {
         return Ok(Vec::new()); // no registry wired (dev): no orgs exist yet
     };
-    let orgs = connections
-        .list_orgs()
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let orgs = connections.list_orgs().await.map_err(ApiError::from)?;
     if caller.may_globally(Action::Administer) {
         return Ok(orgs);
     }

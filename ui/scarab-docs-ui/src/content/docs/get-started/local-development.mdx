@@ -90,9 +90,8 @@ just test e2e crash_resume  # the same, narrowed by a nextest filter
 `just test e2e` switches the release to its e2e mode, with its own database (`scarab_e2e`) and
 bucket (`scarab-e2e`), so dev data is not touched, and leaves it there; `just stack up` switches back.
 It runs the full-stack suite (`crates/scarab-e2e`), the Forgejo adapter and onboarding against
-the Forgejo that runs in the cluster, the forge_token cases through a cloudflared quick tunnel
-(network calls; Forgejo is public while it runs), the executor's and the plugin runtime's live
-cluster suites, the Argo CD plugin against a fake Argo CD, and the control-plane crash test last.
+the Forgejo that runs in the cluster, the forge_token cases over https with a
+certificate of the stack's own, the executor's and the plugin runtime's live cluster suites, the Argo CD plugin against a fake Argo CD, and the control-plane crash test last.
 The test binaries run on your machine. CI runs the same recipe on PRs labelled `ci:full`.
 `just test` runs the workspace suite against a separate compose Postgres and MinIO
 (`deploy/test-services/`), then the UI no-DOM suite; `just test rust <filter>` runs one test or a

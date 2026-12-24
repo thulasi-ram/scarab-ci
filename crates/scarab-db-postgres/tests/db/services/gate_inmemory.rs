@@ -541,6 +541,11 @@ async fn failed_service_teardown_is_retried_not_recorded() {
         "the diagnostic says the unit may still run: {}",
         abandoned[0]
     );
+    assert!(
+        !abandoned[0].contains("scripted"),
+        "the backend's error is in the server's log only: {}",
+        abandoned[0]
+    );
 }
 
 /// The reasons of the `TeardownAbandoned` events on `run`'s event log.

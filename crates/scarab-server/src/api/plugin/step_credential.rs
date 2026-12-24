@@ -90,7 +90,7 @@ pub(crate) async fn sign(
     let exchange = exchanges
         .open_exchange(&token_sha256, &installation.id, now)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Db(scarab_engine::DbError::Other(e.to_string())))?
         .ok_or_else(no_exchange)?;
     if exchange.certificate_der.is_some() {
         return Err(ApiError::Conflict(
@@ -108,12 +108,19 @@ pub(crate) async fn sign(
         )
         .map_err(|e| match e {
             scarab_cloud_identity::signing::SigningError::Refused(m) => ApiError::BadRequest(m),
-            other => ApiError::Internal(other.to_string()),
+            other => {
+                tracing::error!(error = %other, "a step credential could not be signed");
+                ApiError::Internal(
+                    "the certificate could not be signed. An operator finds the error in the \
+                     server's log"
+                        .into(),
+                )
+            }
         })?;
     if !exchanges
         .record_exchange_certificate(&token_sha256, &installation.id, &leaf.der, now)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Db(scarab_engine::DbError::Other(e.to_string())))?
     {
         // Another call signed first, or the exchange ended or expired.
         return Err(ApiError::Conflict(

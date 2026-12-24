@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
+use crate::base::forge::logged_words;
 use crate::launch::admission::{
     installed_libraries, prefetch_libs_and_compile, CompileErrorResponse,
 };
@@ -167,7 +168,12 @@ pub(crate) async fn list_pipelines(
     let entries = forge
         .list_dir_at_ref(&repo, &sha, CONFIG_DIR)
         .await
-        .map_err(|e| ApiError::BadRequest(format!("could not list `{CONFIG_DIR}/`: {e}")))?;
+        .map_err(|e| {
+            ApiError::BadRequest(format!(
+                "could not list `{CONFIG_DIR}/`: {}",
+                logged_words(&e)
+            ))
+        })?;
     let mut paths: Vec<String> = entries
         .into_iter()
         .filter(|p| is_pipeline_file(p))
@@ -221,7 +227,7 @@ pub(crate) async fn list_pipelines(
                 name,
                 manual: false,
                 api: false,
-                error: Some(format!("could not read the file: {e}")),
+                error: Some(format!("could not read the file: {}", logged_words(&e))),
             },
         };
         pipelines.push(entry);
@@ -270,7 +276,7 @@ pub(crate) async fn list_refs(
     let mut refs = forge
         .list_refs(&repo, q.q.as_deref())
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(|e| ApiError::BadRequest(logged_words(&e)))?;
 
     // Branches before tags, each group name-sorted — a stable picker order.
     let rank = |k: &scarab_forge::RefKind| matches!(k, scarab_forge::RefKind::Tag) as u8;

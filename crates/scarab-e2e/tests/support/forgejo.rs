@@ -1,6 +1,6 @@
 //! Helpers for the live Forgejo tier (`just test e2e`): the connection,
 //! the bind, real pushes through the contents API, and waits on what they
-//! produce. Shared by `forgejo_onboarding.rs` and `forgejo_tunnel.rs`.
+//! produce. Shared by `forgejo_onboarding.rs` and `forgejo_https.rs`.
 
 use std::time::{Duration, Instant};
 
@@ -80,13 +80,13 @@ pub async fn reclaim_connections_for(client: &reqwest::Client, base: &str, forge
     reclaim_connections_where(client, base, move |url| url == want).await;
 }
 
-/// Delete the connections a quick tunnel of an EARLIER run left. Every
-/// `just test e2e` run gets a new `https://<name>.trycloudflare.com` URL, so
-/// `reclaim_connections_for` (which matches the current URL) never sees them,
-/// and the repo they still have bound refuses the new bind with 409.
-pub async fn reclaim_quick_tunnel_connections(client: &reqwest::Client, base: &str) {
+/// Delete the https connection the forge_token case (`forgejo_https.rs`) of an
+/// EARLIER run left: an org takes connections to one Forgejo address only, and
+/// the repo it still has bound refuses the new bind with 409. An address at
+/// `trycloudflare.com` is from before the stack had a certificate of its own.
+pub async fn reclaim_https_connections(client: &reqwest::Client, base: &str) {
     reclaim_connections_where(client, base, |url| {
-        url.starts_with("https://") && url.ends_with(".trycloudflare.com")
+        url.starts_with("https://scarab-forgejo-tls.") || url.ends_with(".trycloudflare.com")
     })
     .await;
 }
@@ -146,7 +146,7 @@ pub async fn connect_and_bind(
 ) -> (String, String) {
     // An org takes connections to one Forgejo address only.
     reclaim_connections_for(http, base, forgejo).await;
-    reclaim_quick_tunnel_connections(http, base).await;
+    reclaim_https_connections(http, base).await;
     let created = json_ok(
         http.post(format!("{base}/v1/connections"))
             .json(&serde_json::json!({ "org": owner, "kind": "forgejo", "base_url": forgejo, "credential": token }))

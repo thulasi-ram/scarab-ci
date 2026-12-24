@@ -15,7 +15,8 @@ use crate::api::forge::hooks::{try_register_webhook, HookOutcome};
 use crate::api::forge::repo_identity::identity_ports;
 use crate::auth::authenticate;
 use crate::base::error::{ApiError, StrictJson};
-use crate::base::forge::connections_config::connection_adapter;
+use crate::base::forge::connections_config::{adapter_or_reason, connection_adapter};
+use crate::base::forge::logged_call;
 use crate::base::orgs::refuse_reserved_org;
 use crate::launch::repo_identity::pin_repo_identity;
 use crate::launch::schedules::index_enabled_repo;
@@ -74,19 +75,15 @@ pub(crate) async fn list_projects(
     let conns = connections
         .list_connections()
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     let mut out = Vec::new();
     for conn in conns {
         let repos = connections
             .repos_of(&conn.id)
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            .map_err(ApiError::from)?;
         for repo in repos {
-            let Some(resolved) = connections
-                .resolve(&repo)
-                .await
-                .map_err(|e| ApiError::BadRequest(e.to_string()))?
-            else {
+            let Some(resolved) = connections.resolve(&repo).await.map_err(ApiError::from)? else {
                 continue;
             };
             // Tenancy (ADR-0049): scoped callers see only their projects, and
@@ -290,12 +287,17 @@ pub(crate) async fn available_repos(
                 conn.kind.as_str()
             )))
         }
-        Err(e) => return Err(ApiError::BadRequest(e.to_string())),
+        Err(e) => {
+            return Err(ApiError::BadRequest(logged_call(
+                &e,
+                "list the connection's repositories",
+            )))
+        }
     };
     let bound: std::collections::BTreeSet<scarab_forge::RepoRef> = connections
         .repos_of(&id)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .into_iter()
         .collect();
     // Listed as the forge reports them. Only those owned by the connection's
@@ -488,7 +490,7 @@ pub(crate) async fn org_repos(
     let global_admin = caller.may_globally(Action::Administer);
     let can_administer = global_admin || caller.may(&st, Action::Administer, &scope).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
-    let registry = |e: scarab_forge::RegistryError| ApiError::BadRequest(e.to_string());
+    let registry = |e: scarab_forge::RegistryError| ApiError::from(e);
     let config_owned: std::collections::BTreeSet<String> = connections
         .config_owned_connection_ids()
         .await
@@ -553,11 +555,15 @@ pub(crate) async fn org_repos(
         .filter(|c| c.org.as_deref() == Some(org.as_str()) && only.is_none_or(|id| c.id == id))
     {
         let reported =
-            match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await {
+            match adapter_or_reason(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await {
                 Ok(forge) => forge.list_accessible_repos().await,
-                Err(_) => Err(scarab_forge::ForgeError::Api(
-                    "no forge adapter is wired for this connection".into(),
-                )),
+                Err(reason) => {
+                    unlisted.push(UnlistedConnectionDto {
+                        connection_id: conn.id.clone(),
+                        reason,
+                    });
+                    continue;
+                }
             };
         let reported = match reported {
             Ok(repos) => repos,
@@ -574,7 +580,7 @@ pub(crate) async fn org_repos(
             Err(e) => {
                 unlisted.push(UnlistedConnectionDto {
                     connection_id: conn.id.clone(),
-                    reason: e.to_string(),
+                    reason: logged_call(&e, "list the connection's repositories"),
                 });
                 continue;
             }
@@ -708,10 +714,7 @@ pub(crate) async fn bind_repo(
     // registry allows (git-bug 19b0a45), which is how a repo leaves a legacy
     // connection for its own Org's. The registry checks the same rule in the
     // write itself, so a concurrent bind is refused too.
-    let existing = connections
-        .resolve(&repo)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let existing = connections.resolve(&repo).await.map_err(ApiError::from)?;
     if let Some(existing) = &existing {
         if existing.connection.id != id
             && existing.connection.org.as_deref() == Some(repo.owner.as_str())
@@ -742,7 +745,7 @@ pub(crate) async fn bind_repo(
     if let Some(bound) = connections
         .project_named(&repo.owner, &repo.name)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
     {
         if bound != repo.name {
             return Err(ApiError::Conflict(format!(
@@ -765,7 +768,7 @@ pub(crate) async fn bind_repo(
             | scarab_forge::RegistryError::SpelledOtherwise { .. } => {
                 ApiError::Conflict(e.to_string())
             }
-            e => ApiError::BadRequest(e.to_string()),
+            e => ApiError::from(e),
         })?;
     // Which repository on the forge this Project is (flow audit B11),
     // recorded now when none is. A Forgejo hook's registration reads it
@@ -809,15 +812,17 @@ async fn index_schedules(
     repo: &scarab_forge::RepoRef,
 ) -> Option<String> {
     let store = st.schedules.as_deref()?;
-    let Ok(forge) = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
-    else {
-        let why = "no forge adapter is wired for this connection";
-        tracing::warn!(
-            org = %repo.owner,
-            project = %repo.name,
-            "cron: the schedules of an enabled repository could not be read: {why}"
-        );
-        return Some(why.into());
+    let forge = match adapter_or_reason(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await
+    {
+        Ok(forge) => forge,
+        Err(why) => {
+            tracing::warn!(
+                org = %repo.owner,
+                project = %repo.name,
+                "cron: the schedules of an enabled repository could not be read: {why}"
+            );
+            return Some(why);
+        }
     };
     index_enabled_repo(identity_ports(st, connections), forge.as_ref(), store, repo)
         .await
@@ -863,7 +868,7 @@ pub(crate) async fn register_repo_webhook(
     let resolved = connections
         .resolve(&repo)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .filter(|r| r.connection.id == id)
         .ok_or(ApiError::NotFound)?;
 
@@ -927,13 +932,13 @@ pub(crate) async fn unbind_repo(
     connections
         .resolve(&repo)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .filter(|r| r.connection.id == id)
         .ok_or(ApiError::NotFound)?;
     connections
         .unbind_repo(&id, &repo)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     // A Diagnosis of the Project closes with it.
     crate::api::forge::repo_identity::sweep_diagnoses(&st).await;
     Ok(StatusCode::NO_CONTENT)

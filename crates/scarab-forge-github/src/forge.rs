@@ -269,7 +269,7 @@ impl GithubForge {
                 _ => {
                     return Err(ForgeError::Api(format!(
                         "{status}: {}",
-                        error_text(resp).await
+                        scarab_forge::error_body(error_text(resp).await.as_bytes())
                     )))
                 }
             }
@@ -301,7 +301,7 @@ impl GithubForge {
         if !status.is_success() {
             return Err(ForgeError::Api(format!(
                 "{status}: {}",
-                String::from_utf8_lossy(&body)
+                scarab_forge::error_body(&body)
             )));
         }
         serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
@@ -359,7 +359,7 @@ impl GithubForge {
         if !status.is_success() {
             return Err(ForgeError::Api(format!(
                 "{status}: {}",
-                String::from_utf8_lossy(&body)
+                scarab_forge::error_body(&body)
             )));
         }
         serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
@@ -654,7 +654,7 @@ impl ForgePort for GithubForge {
         if !status.is_success() {
             return Err(ForgeError::Api(format!(
                 "{status}: {}",
-                String::from_utf8_lossy(&bytes)
+                scarab_forge::error_body(&bytes)
             )));
         }
         Ok(bytes)
@@ -801,7 +801,7 @@ impl ForgePort for GithubForge {
         if !status.is_success() {
             return Err(ForgeError::Api(format!(
                 "{status}: {}",
-                String::from_utf8_lossy(&body)
+                scarab_forge::error_body(&body)
             )));
         }
         #[derive(serde::Deserialize)]
@@ -854,7 +854,7 @@ impl ForgePort for GithubForge {
         if !status.is_success() {
             return Err(ForgeError::Api(format!(
                 "{status}: {}",
-                String::from_utf8_lossy(&body)
+                scarab_forge::error_body(&body)
             )));
         }
         let body: Value =
@@ -1210,7 +1210,7 @@ impl ForgePort for GithubForge {
             }
             status => Err(ForgeError::Api(format!(
                 "{status}: {}",
-                error_text(resp).await
+                scarab_forge::error_body(error_text(resp).await.as_bytes())
             ))),
         }
     }
@@ -1283,7 +1283,7 @@ impl ForgePort for GithubForge {
                 let status = resp.status();
                 return Err(ForgeError::Api(format!(
                     "{status}: {}",
-                    error_text(resp).await
+                    scarab_forge::error_body(error_text(resp).await.as_bytes())
                 )));
             }
             next = next_link(resp.headers());
@@ -1526,7 +1526,7 @@ impl ForgePort for GithubForge {
             if status.as_u16() == 403 && body.to_ascii_lowercase().contains("rate limit") {
                 return Err(ForgeError::RateLimited {
                     retry_after_secs: None,
-                    detail: format!("{status}: {body}"),
+                    detail: format!("{status}: {}", scarab_forge::error_body(body.as_bytes())),
                 });
             }
             return Ok(false);

@@ -7,8 +7,9 @@
 //! repository before the binding moves.
 
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgePort, HookRegistration, RepoRef};
-use scarab_secrets::SecretProvider;
+use scarab_secrets::{SecretError, SecretProvider};
 
+use super::registry_words;
 use super::webhook_secrets::{delete_webhook_secret, ensure_webhook_secret, webhook_secret};
 
 /// The shared endpoint hooks posted to before each connection had its own.
@@ -54,6 +55,15 @@ pub(crate) fn is_loopback_callback(url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// What a person is told when the secret store failed on a connection's
+/// webhook secret; its error goes to the log.
+fn secret_words(e: &SecretError) -> String {
+    tracing::error!(error = %e, "a connection's webhook secret could not be read or changed");
+    "the connection's webhook secret could not be read or stored. An operator finds the error in \
+     the server's log"
+        .to_string()
+}
+
 /// Put a hook posting to `conn`'s own endpoint, signed with its secret (made
 /// now when it has none), on `repo` through `forge` (the connection's
 /// adapter), and remove the repository's hooks posting to a
@@ -77,7 +87,7 @@ pub(crate) async fn put_hook(
 ) -> Result<(), String> {
     let secret = ensure_webhook_secret(secrets, &conn.id)
         .await
-        .map_err(|e| format!("the connection's webhook secret could not be read or stored: {e}"))?;
+        .map_err(|e| secret_words(&e))?;
     let callback = connection_webhook_url(public_url, &conn.id);
     if is_loopback_callback(&callback) {
         tracing::warn!(
@@ -99,16 +109,18 @@ pub(crate) async fn put_hook(
         )
         .await;
     // Also after an error: the host may have taken the request.
-    let url = connections
-        .settled_base_url(&conn.id)
-        .await
-        .map_err(|e| format!("whether the connection still has its host is not known: {e}"))?;
+    let url = connections.settled_base_url(&conn.id).await.map_err(|e| {
+        format!(
+            "whether the connection still has its host is not known: {}",
+            registry_words(&e)
+        )
+    })?;
     if url.is_some_and(|url| url != conn.base_url) {
         let stored = webhook_secret(secrets, &conn.id).await;
-        if stored.map_err(|e| e.to_string())?.as_ref() == Some(&secret) {
+        if stored.map_err(|e| secret_words(&e))?.as_ref() == Some(&secret) {
             delete_webhook_secret(secrets, &conn.id)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| secret_words(&e))?;
         }
         return Err(
             "the connection moved to another host while its webhook was registered; register \

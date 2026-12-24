@@ -7,8 +7,8 @@
 #   - the working repos with a `.scarab/ci.yaml` on `main`
 #   - an org repo reached by a team member and a collaborator (ADR-0069 s7)
 #   - the empty repo the Cache probe of `just test chaos` writes its pipeline to
-#   - with FORGEJO_TUNNEL_URL set (e2e mode): the private repos of the
-#     forge_token cases, one with a submodule at the tunnel URL
+#   - with FORGEJO_HTTPS_URL set (e2e mode): the private repos of the
+#     forge_token cases, one with a submodule at that URL
 #   - `<owner>/scarab-libs` for each org the stack installs libraries or
 #     plugins into (the admin `scarab-admin`, SCARAB_DEV_ORG and
 #     PLUGIN_VERIFY_ORG): the pinned copies of Scarab's clone and build
@@ -39,7 +39,7 @@ need curl; need python3; need git
 
 owner=scarab-admin
 admin_email=scarab-admin@verify.invalid
-# Random per stack, kept in .state: in e2e mode the instance is public.
+# Random per stack, kept in .state.
 password="$(cat "$state/forgejo-admin-password")"
 webhook_secret="$(cat "$state/forgejo-webhook-secret")"
 # MUST exceed the adapter's page size (50), so `list_accessible_repos` is forced
@@ -53,15 +53,14 @@ onboard_repo="verify-onboard"
 library_repo="verify-library"
 private_repo="verify-private"
 sub_repo="verify-sub"
-tunnel_url="${FORGEJO_TUNNEL_URL:-}"
+https_url="${FORGEJO_HTTPS_URL:-}"
 server_base="http://scarab-forgejo.$ns.svc.cluster.local:3000"
 
 forward scarab-forgejo 3000
 base="http://127.0.0.1:$fwd_port"
 
 echo "==> waiting for the Forgejo API"
-# Any answer below 500 means Forgejo is serving: with sign-in required to view,
-# an anonymous /api/v1/version gets 401 or 403.
+# Any answer below 500 means Forgejo is serving.
 forgejo_up() {
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' "$base/api/v1/version" 2>/dev/null || true)"
@@ -117,32 +116,17 @@ token="$(fj admin user generate-access-token --username "$owner" \
            --token-name "scarab-kind-$(date +%s)-$$" --scopes all --raw | tr -d '[:space:]')"
 [ -n "$token" ] || die "could not mint a Forgejo access token"
 
-if [ -n "$tunnel_url" ]; then
-  echo "==> waiting for Forgejo through the tunnel ($tunnel_url)"
-  for _ in $(seq 1 90); do
-    if curl -sf -H "authorization: token $token" "$tunnel_url/api/v1/version" >/dev/null 2>&1; then break; fi
-    sleep 2
-  done
-  if ! curl -sf -H "authorization: token $token" "$tunnel_url/api/v1/version" >/dev/null; then
-    # Say why before the EXIT trap deletes the tunnel: curl's own error and
-    # HTTP status, the address as the runner resolves it, and cloudflared's log.
-    echo "--- last probe:" >&2
-    curl -sS -o /dev/null -w 'HTTP %{http_code}\n' --max-time 15 \
-      -H "authorization: token $token" "$tunnel_url/api/v1/version" >&2 || true
-    echo "--- DNS for ${tunnel_url#https://}:" >&2
-    host="${tunnel_url#https://}"
-    if command -v getent >/dev/null 2>&1; then
-      getent hosts "$host" >&2 || echo "(does not resolve)" >&2
-    elif command -v python3 >/dev/null 2>&1; then
-      python3 -c 'import socket, sys; print(socket.gethostbyname(sys.argv[1]))' "$host" >&2 \
-        || echo "(does not resolve)" >&2
-    else
-      echo "(no resolver tool: neither getent nor python3)" >&2
-    fi
-    echo "--- cloudflared log (last 40 lines):" >&2
-    kc logs -n "$ns" deploy/scarab-forgejo-tunnel --tail 40 >&2 || true
-    die "Forgejo is not reachable at $tunnel_url"
-  fi
+if [ -n "$https_url" ]; then
+  # Through its own certificate, under the name in it, as the server and the
+  # step Pods reach it.
+  echo "==> checking Forgejo at $https_url"
+  https_host="${https_url#https://}"
+  forward scarab-forgejo-tls 443
+  curl -sS -o /dev/null -f --retry 5 --retry-delay 1 --retry-all-errors --max-time 10 \
+    --cacert "$state/forgejo-tls/ca.crt" --connect-to "$https_host:443:127.0.0.1:$fwd_port" \
+    -H "authorization: token $token" "$https_url/api/v1/version" \
+    || { kc logs -n "$ns" deploy/scarab-forgejo-tls --tail 20 >&2 || true
+         die "Forgejo does not answer at $https_url with the stack's certificate"; }
 fi
 
 api() { curl -s -H "authorization: token $token" -H "content-type: application/json" "$@"; }
@@ -296,14 +280,14 @@ total=$((total + 2))
 # only the chaos run created would change the count the pagination case expects.
 ensure_repo chaos-cache true
 total=$((total + 1))
-if [ -n "$tunnel_url" ]; then
-  # The forge_token cases (crates/scarab-e2e/tests/forgejo_tunnel.rs). `ci`
+if [ -n "$https_url" ]; then
+  # The forge_token cases (crates/scarab-e2e/tests/forgejo_https.rs). `ci`
   # clones the private repo through the clone library (the case installs it
   # and trusts its source) and reads a
   # file; `own` asks for forge_token in its own Step (refused on a connection
   # with a long-lived token); `sub` clones with submodules, and its one
   # submodule is ANOTHER private repo (no credential).
-  echo "==> seeding $private_repo and $sub_repo for the tunnel cases"
+  echo "==> seeding $private_repo and $sub_repo for the forge_token cases"
   put_file "$private_repo" "marker.txt" "scarab private clone ok"
   put_file "$private_repo" ".scarab/ci.yaml" "$(cat <<'YAML'
 on:
@@ -341,11 +325,10 @@ steps:
 YAML
 )"
   # The contents API cannot write a gitlink, so commit the submodule with git.
-  # Its URL is the tunnel's (a new one each run): the same host as the clone
-  # URL, another repo.
+  # Its URL has the same host as the clone URL, and names another repo.
   sub_sha="$(api "$base/api/v1/repos/$owner/$sub_repo/branches/main" \
     | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["commit"]["id"])')"
-  gitmodules="$(printf '[submodule "sub"]\n\tpath = sub\n\turl = %s/%s/%s.git\n' "$tunnel_url" "$owner" "$sub_repo")"
+  gitmodules="$(printf '[submodule "sub"]\n\tpath = sub\n\turl = %s/%s/%s.git\n' "$https_url" "$owner" "$sub_repo")"
   work="$(mktemp -d "$state/forgejo-git.XXXXXX")"
   auth=(-c "http.extraHeader=Authorization: token $token")
   git "${auth[@]}" clone -q "$base/$owner/$private_repo.git" "$work/repo"
@@ -427,10 +410,10 @@ SCARAB_TEST_CLONE_SOURCE=$server_host/$owner/$libs_repo//clone.yaml@$libs_commit
 SCARAB_TEST_CLONE_HASH=$(printf '%s' "$clone_lib" | shasum -a 256 | awk '{print $1}')
 EOF
 )
-if [ -n "$tunnel_url" ]; then
+if [ -n "$https_url" ]; then
   cat >> "$out" <<EOF
 # The https URL a connection uses for the forge_token cases.
-SCARAB_TEST_FORGEJO_HTTPS_URL=$tunnel_url
+SCARAB_TEST_FORGEJO_HTTPS_URL=$https_url
 EOF
 fi
 echo "==> Forgejo seeded (admin: $owner, $total repos)"

@@ -64,7 +64,7 @@ pub struct ConnectionSpec {
 #[serde(deny_unknown_fields)]
 struct RawConnectionsDoc {
     #[serde(default)]
-    connections: Vec<RawConnection>,
+    connections: Option<Vec<RawConnection>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,11 +117,16 @@ struct RawCredential {
 /// error, an unknown field, an invalid entry, or credential material the
 /// deployment promised (`env:`/`file:`) but did not deliver.
 ///
+/// `None` when no list is given: neither variable is set, or the document is
+/// empty or has no `connections:`. The start then changes nothing, because
+/// values that lost the key look the same. Only a list that is there and empty
+/// releases the connections configuration owned.
+///
 /// Public with an injectable environment so the block can be exercised end-to-end
 /// (YAML → specs → registry → API) without mutating the process environment.
 pub fn connections_from_env(
     env: &impl Fn(&str) -> Option<String>,
-) -> Result<Vec<ConnectionSpec>, ConfigError> {
+) -> Result<Option<Vec<ConnectionSpec>>, ConfigError> {
     read_connections(env, Material::Required)
 }
 
@@ -129,7 +134,7 @@ pub fn connections_from_env(
 /// check`: it runs where they are not, and compares names and orgs.
 pub fn connections_without_credentials(
     env: &impl Fn(&str) -> Option<String>,
-) -> Result<Vec<ConnectionSpec>, ConfigError> {
+) -> Result<Option<Vec<ConnectionSpec>>, ConfigError> {
     read_connections(env, Material::NotRead)
 }
 
@@ -144,7 +149,7 @@ enum Material {
 fn read_connections(
     env: &impl Fn(&str) -> Option<String>,
     material: Material,
-) -> Result<Vec<ConnectionSpec>, ConfigError> {
+) -> Result<Option<Vec<ConnectionSpec>>, ConfigError> {
     let (raw, source) = match env("SCARAB_CONNECTIONS").filter(|v| !v.trim().is_empty()) {
         Some(inline) => (inline, "SCARAB_CONNECTIONS".to_string()),
         None => match env("SCARAB_CONNECTIONS_FILE").filter(|v| !v.is_empty()) {
@@ -156,16 +161,16 @@ fn read_connections(
                 })?;
                 (raw, format!("SCARAB_CONNECTIONS_FILE {path}"))
             }
-            None => return Ok(Vec::new()),
+            None => return Ok(None),
         },
     };
 
-    // An empty document, or one with every line commented out, declares no
-    // connections: an install that mounts an empty placeholder file boots.
+    // An empty document, or one with every line commented out, gives no list:
+    // an install that mounts an empty placeholder file boots.
     // The YAML reader refuses a text with no document, so this is checked
     // first.
     if yaml::holds_no_document(&raw) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     // YAML is a superset of JSON, so one reader accepts both shapes. The shape
     // is checked before the reader reports on fields: a block quoted by
@@ -180,7 +185,7 @@ fn read_connections(
         })
     })?;
     if shape.is_null() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     if !shape.is_object() {
         return Err(ConfigError::InvalidConnections(format!(
@@ -195,11 +200,15 @@ fn read_connections(
         ))
     })?;
 
+    let Some(declared) = doc.connections else {
+        return Ok(None);
+    };
+
     // Errors name the entry by its place in the list and the field, never a
     // value: a value written in the wrong field can be a secret, and a boot
     // error goes to the Pod log.
-    let mut out: Vec<ConnectionSpec> = Vec::with_capacity(doc.connections.len());
-    for (n, raw_conn) in doc.connections.into_iter().enumerate() {
+    let mut out: Vec<ConnectionSpec> = Vec::with_capacity(declared.len());
+    for (n, raw_conn) in declared.into_iter().enumerate() {
         let app_mode = env("SCARAB_GITHUB_APP_ID").is_some_and(|v| !v.is_empty());
         let spec = resolve_connection(raw_conn, env, app_mode, material).map_err(|e| {
             ConfigError::InvalidConnections(format!("{source}: connection {}: {e}", n + 1))
@@ -215,7 +224,7 @@ fn read_connections(
         }
         out.push(spec);
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Validate one raw entry into a fully-resolved [`ConnectionSpec`]. Errors are

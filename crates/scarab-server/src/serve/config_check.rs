@@ -15,7 +15,7 @@ use crate::base::clock::SystemClock;
 use crate::base::config::{
     connections_without_credentials, org_settings_from_env, Cli, ConfigError, DepotExpiry,
 };
-use crate::base::forge::connections_config::declared_connection;
+use crate::base::forge::connections_config::{declared_connection, without_connections};
 use crate::serve::boot::without_settings;
 
 /// How long the database is tried: a short restart is waited out. The
@@ -86,9 +86,12 @@ pub async fn check(
     let (Some(settings), Some(connections)) = (settings, connections) else {
         return out;
     };
-    let connections: Vec<DeclaredConnection> =
-        connections.iter().map(declared_connection).collect();
-    let connected = count(connections.len(), "forge connection", "forge connections");
+    let connections: Option<Vec<DeclaredConnection>> =
+        connections.map(|specs| specs.iter().map(declared_connection).collect());
+    let connected = match &connections {
+        Some(declared) => count(declared.len(), "forge connection", "forge connections"),
+        None => "no list of forge connections".to_string(),
+    };
     out.notes.push(match &settings {
         Some(settings) => format!(
             "The configuration has {}, {} and {connected}.",
@@ -100,7 +103,7 @@ pub async fn check(
     let compared = match open(database.url, database.reach).await {
         Err(why) => Err(why),
         Ok(db) => {
-            out.compare(&db, settings.as_ref(), &connections, now_ms)
+            out.compare(&db, settings.as_ref(), connections.as_deref(), now_ms)
                 .await
         }
     };
@@ -229,7 +232,7 @@ impl Checked {
         &mut self,
         db: &PostgresDb,
         settings: Option<&OrgSettings>,
-        connections: &[DeclaredConnection],
+        connections: Option<&[DeclaredConnection]>,
         now_ms: i64,
     ) -> Result<(), NoAnswer> {
         let schema = db.schema_version().await.map_err(NoAnswer::unreadable)?;
@@ -249,8 +252,9 @@ impl Checked {
             )));
         }
         let nothing = OrgSettings::default();
+        let declared = connections.unwrap_or_default();
         let items = db
-            .plan_chart_items(settings.unwrap_or(&nothing), connections, now_ms)
+            .plan_chart_items(settings.unwrap_or(&nothing), declared, now_ms)
             .await
             .map_err(NoAnswer::unreadable)?
             .ok_or_else(|| NoAnswer::NotCompared {
@@ -258,10 +262,14 @@ impl Checked {
                 act: TOO_OLD,
             })?;
         let plan = db
-            .plan_declared(connections)
+            .plan_declared(declared)
             .await
             .map_err(NoAnswer::unreadable)?;
-        self.connections(&plan);
+        match connections {
+            Some(_) => self.connections(&plan),
+            // What an empty list would release is what the configuration owns.
+            None => self.notes.extend(without_connections(&plan.released)),
+        }
         match settings {
             Some(_) => self.items(&items),
             None => self.notes.extend(without_settings(&items)),

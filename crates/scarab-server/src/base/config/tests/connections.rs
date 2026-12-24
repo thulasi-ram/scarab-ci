@@ -28,7 +28,7 @@ connections:
 #[test]
 fn no_connections_declared_by_default() {
     let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), dev_env(&[])).unwrap();
-    assert!(cfg.connections.is_empty());
+    assert!(cfg.connections.is_none());
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn config_declared_connection_resolves_its_credential_from_an_env_var() {
         ]),
     )
     .unwrap();
-    let conn = &cfg.connections[0];
+    let conn = &cfg.connections.as_ref().unwrap()[0];
     assert_eq!(conn.id, "forgejo-main");
     assert_eq!(conn.kind, scarab_forge::ForgeKind::Forgejo);
     // The trailing slash is normalized away — the adapter joins paths onto it.
@@ -148,7 +148,7 @@ connections:
         )]),
     )
     .unwrap();
-    let conn = &cfg.connections[0];
+    let conn = &cfg.connections.as_ref().unwrap()[0];
     assert!(conn.credential_material.is_none());
     assert_eq!(conn.credential_ref, "forgejo-token");
     assert_eq!(conn.credential_source, "secret forgejo-token");
@@ -312,7 +312,7 @@ connections:
 "#,
     )
     .unwrap();
-    assert_eq!(cfg.connections[0].org, "initech");
+    assert_eq!(cfg.connections.as_ref().unwrap()[0].org, "initech");
 
     for (block, expect) in [
         // A declared repo of another owner.
@@ -464,7 +464,10 @@ connections:
 "#;
     let err = specs(unnamed, true).unwrap_err().to_string();
     assert!(err.contains("set `installation_id`"), "{err}");
-    assert_eq!(specs(unnamed, false).unwrap()[0].installation_id, None);
+    assert_eq!(
+        specs(unnamed, false).unwrap().unwrap()[0].installation_id,
+        None
+    );
 
     let declared = r#"
 connections:
@@ -475,7 +478,10 @@ connections:
     base_url: https://api.github.com
     credential: { secret_ref: github-app }
 "#;
-    assert_eq!(specs(declared, true).unwrap()[0].installation_id, Some(55));
+    assert_eq!(
+        specs(declared, true).unwrap().unwrap()[0].installation_id,
+        Some(55)
+    );
 
     let named = r#"
 connections:
@@ -485,7 +491,10 @@ connections:
     base_url: https://api.github.com
     credential: { secret_ref: github-app }
 "#;
-    assert_eq!(specs(named, true).unwrap()[0].installation_id, Some(77));
+    assert_eq!(
+        specs(named, true).unwrap().unwrap()[0].installation_id,
+        Some(77)
+    );
 
     let disagree = r#"
 connections:
@@ -542,7 +551,7 @@ connections:
         _ => None,
     };
     let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap();
-    assert_eq!(cfg.connections[0].id, "from-file");
+    assert_eq!(cfg.connections.as_ref().unwrap()[0].id, "from-file");
 
     // Inline wins, mirroring SCARAB_GITHUB_APP_PEM vs ..._FILE.
     let p = path_s.clone();
@@ -563,16 +572,18 @@ connections:
         _ => None,
     };
     let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap();
-    assert_eq!(cfg.connections.len(), 1);
-    assert_eq!(cfg.connections[0].id, "from-inline");
+    let declared = cfg.connections.unwrap();
+    assert_eq!(declared.len(), 1);
+    assert_eq!(declared[0].id, "from-inline");
 
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// An empty placeholder file, a file with every entry commented out, and an
-/// inline value of comments only declare no connections; the boot goes on.
+/// An empty placeholder file, a file with every entry commented out, an
+/// inline value of comments only and a key without a value give no list, so
+/// the boot goes on and releases nothing. Only `[]` is an empty list.
 #[test]
-fn an_empty_or_comment_only_document_declares_no_connections() {
+fn only_a_list_that_is_there_and_empty_declares_no_connections() {
     let dir = std::env::temp_dir().join(format!("scarab-conn-empty-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (name, text) in [
@@ -590,16 +601,23 @@ fn an_empty_or_comment_only_document_declares_no_connections() {
             _ => None,
         })
         .unwrap();
-        assert!(specs.is_empty(), "{name}: {specs:?}");
+        assert!(specs.is_none(), "{name}: {specs:?}");
     }
     std::fs::remove_dir_all(&dir).ok();
 
-    let specs = connections_from_env(&|k: &str| match k {
-        "SCARAB_CONNECTIONS" => Some("# connections: []\n".to_string()),
-        _ => None,
-    })
-    .unwrap();
-    assert!(specs.is_empty(), "{specs:?}");
+    for (text, declared) in [
+        ("# connections: []\n", None),
+        ("connections:\n", None),
+        ("{}", None),
+        ("connections: []\n", Some(0)),
+    ] {
+        let specs = connections_from_env(&|k: &str| match k {
+            "SCARAB_CONNECTIONS" => Some(text.to_string()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(specs.map(|s| s.len()), declared, "{text:?}");
+    }
 }
 
 #[test]
@@ -639,7 +657,7 @@ connections:
     };
     let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap();
     assert_eq!(
-        cfg.connections[0]
+        cfg.connections.as_ref().unwrap()[0]
             .credential_material
             .as_ref()
             .map(Redacted::expose),

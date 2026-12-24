@@ -4,9 +4,9 @@
 //! to mint for any other, and the pinned clone image's askpass refuses to hand
 //! it to git. The clone URL comes from the connection's base URL, which the
 //! server Pod and the step Pods must both reach, over TLS that image trusts.
-//! `just test e2e` puts the in-cluster Forgejo behind a cloudflared quick tunnel
-//! for that, and runs this file in a pass of its own. It is the
-//! one live tier that makes network calls.
+//! `just test e2e` puts TLS in front of the in-cluster Forgejo for that, with a
+//! certificate from a CA that it gives to the server and the step Pods, and
+//! runs this file in a pass of its own.
 //!
 //! On one push to a private repository, with a PAT connection (one long-lived
 //! token) and the clone library installed from its source on the in-cluster
@@ -47,7 +47,7 @@ fn forge_token_secrets() -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a seeded Forgejo behind a tunnel; run `just test e2e`"]
+#[ignore = "needs a seeded Forgejo with TLS in front of it; run `just test e2e`"]
 async fn a_private_repo_clones_with_the_forge_token_and_nothing_else_gets_it() {
     enter_tier();
     let base = base_url();
@@ -75,9 +75,9 @@ async fn a_private_repo_clones_with_the_forge_token_and_nothing_else_gets_it() {
     assert_eq!(meta["private"], true, "{repo} must be private");
 
     // One connection serves this Forgejo: drop the kind-network one the
-    // other cases made, then connect through the tunnel.
+    // other cases made, then connect over https.
     reclaim_connections_for(&http, &base, &server_side).await;
-    reclaim_quick_tunnel_connections(&http, &base).await;
+    reclaim_https_connections(&http, &base).await;
     let (org, project) = connect_and_bind(&http, &base, &https, &token, &owner, &name).await;
 
     // --- 1. the clone library is installed, and its source trusted ---------

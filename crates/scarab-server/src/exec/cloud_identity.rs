@@ -23,8 +23,8 @@ use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore, LibraryLimit,
 };
 use scarab_engine::{
-    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, EventKind, EventPayload,
-    ExecError, LibraryStep, StepRun, Timestamp, Withheld, WithheldCause as Cause, EVENT_VERSION,
+    AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, InfraCondition,
+    LaunchHold, LibraryStep, StepRun, Withheld, WithheldCause as Cause,
 };
 use scarab_plugin::PluginInstallation;
 use scarab_policy::library::{LibraryStore, VersionHolds};
@@ -648,6 +648,7 @@ pub(crate) async fn decide_cloud_identities(
                         CloudIdentityDecision::Undecided(ExchangeGaveNone {
                             identity: name.to_string(),
                             seen: why,
+                            refused: false,
                         })
                     }
                     Err(NotServing::Withheld(why)) => {
@@ -693,6 +694,20 @@ pub(crate) struct ExchangeGaveNone {
     pub identity: String,
     /// [`ExchangeFailure::seen`](crate::exec::step_credential::ExchangeFailure::seen).
     pub seen: String,
+    /// [`ExchangeFailure::refused`](crate::exec::step_credential::ExchangeFailure::refused).
+    pub refused: bool,
+}
+
+impl ExchangeGaveNone {
+    /// What holds the launch back for it. The Step is not marked as given less
+    /// than it declares ([`Withheld`]): one that starts at a later try with
+    /// its credential was given everything.
+    pub(crate) fn hold(&self) -> LaunchHold {
+        LaunchHold {
+            condition: InfraCondition::new("CloudIdentityNotGiven", Some(self.to_string())),
+            refused: self.refused,
+        }
+    }
 }
 
 impl std::fmt::Display for ExchangeGaveNone {
@@ -713,61 +728,6 @@ pub(crate) enum NotAdmitted {
 impl From<ExecError> for NotAdmitted {
     fn from(e: ExecError) -> Self {
         Self::Exec(e)
-    }
-}
-
-/// The `event` of the Run event [`record_exchange_failure`] appends.
-pub(crate) const IDENTITY_EXCHANGE_FAILED: &str = "CloudIdentityExchangeFailed";
-
-/// Say on `step`'s Run's event log that its launch got no credential, for
-/// `failure`: once per Attempt and identity, though the launch is retried. A
-/// `Raw` entry with a `note`, which the activity log shows as text. It is not
-/// a [`Withheld`] record: a Step that starts at a later try with its
-/// credential was given everything. Best effort: a failed read or write is
-/// logged, and the launch fails for its own reason.
-pub(crate) async fn record_exchange_failure(
-    db: &dyn Db,
-    step: &StepRun,
-    failure: &ExchangeGaveNone,
-    at: Timestamp,
-) {
-    let Some(attempt) = step.current_attempt() else {
-        return;
-    };
-    let payload = serde_json::json!({
-        "event": IDENTITY_EXCHANGE_FAILED,
-        "step": step.step.0,
-        "attempt": attempt.id.0,
-        "identity": failure.identity,
-        "note": format!("step `{}`: {failure}. Scarab tries again", step.step.0),
-    });
-    let said = |held: &serde_json::Value| {
-        ["event", "step", "attempt", "identity"]
-            .iter()
-            .all(|key| held[key] == payload[key])
-    };
-    let appended = match db.events(&step.run).await {
-        Ok(events)
-            if events
-                .iter()
-                .any(|e| matches!(&e.kind, EventPayload::Raw(held) if said(held))) =>
-        {
-            return
-        }
-        Ok(_) => {
-            db.append_event(&EventKind {
-                version: EVENT_VERSION,
-                run: step.run.clone(),
-                kind: EventPayload::Raw(payload),
-                at,
-            })
-            .await
-        }
-        Err(e) => Err(e),
-    };
-    if let Err(e) = appended {
-        tracing::warn!(run = %step.run.0, step = %step.step.0, error = %e,
-            "recording why a step got no credential failed; the activity log does not show it");
     }
 }
 
@@ -866,6 +826,7 @@ pub(crate) async fn admit_credentials(
                         NotAdmitted::Exchange(ExchangeGaveNone {
                             identity: identity.name.to_string(),
                             seen,
+                            refused: e.refused(),
                         })
                     })?;
                 (

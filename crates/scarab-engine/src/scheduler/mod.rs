@@ -96,6 +96,15 @@ const NEVER_STARTED_AUTO_ATTEMPTS: u32 = 3;
 /// errors do — so this only trips on a permanently-failing message.
 pub const MAX_DELIVERY_ATTEMPTS: u32 = 10;
 
+/// How many failed tries in a row, the refused one included, a launch gets
+/// when it is refused ([`LaunchHold::refused`]): about two minutes at the
+/// default outbox window of 30 s. A trust rule or a secret changed just before
+/// the Run can take that long to apply. The tries that failed for another
+/// reason count too, so a refusal that comes after four of them is final.
+///
+/// [`LaunchHold::refused`]: crate::LaunchHold::refused
+pub const REFUSED_LAUNCH_TRIES: u32 = 5;
+
 /// How long a shared service's teardown keeps its address for a Step of
 /// the Run that may still run, counted from when the Run ended (its
 /// teardown intent's `at`), before the teardown is abandoned: the longest
@@ -226,6 +235,10 @@ pub enum SchedulerError {
     Db(#[from] DbError),
     #[error(transparent)]
     Exec(#[from] ExecError),
+    /// [`Executor::launch`](crate::Executor::launch) failed, and the launch is
+    /// tried again.
+    #[error(transparent)]
+    Launch(ExecError),
     #[error(transparent)]
     Transition(#[from] TransitionError),
     #[error("run {0:?} not found")]
@@ -892,9 +905,9 @@ impl<'a> Scheduler<'a> {
     /// Apply ADR-0059's bound to one isolated per-run tick failure.
     ///
     /// Returns the error for the driver to log, or `None` when the run was
-    /// dead-lettered instead — then the diagnosis lives on the run's event log,
-    /// which is the durable operator signal, and re-logging it would just be
-    /// noise. Deliberately infallible: a failure *inside* the dead-lettering is
+    /// dead-lettered instead: the run's event log says that, and the error is
+    /// in the server's log only, since everyone who can view the Run reads the
+    /// other. Deliberately infallible: a failure *inside* the dead-lettering is
     /// reported as this run's isolated error rather than propagated, because
     /// propagating would abort the tick for every other run — the exact stall
     /// this method exists to prevent.
@@ -907,9 +920,11 @@ impl<'a> Scheduler<'a> {
         }
         let reason = format!(
             "scheduler tick failed continuously for {failing_ms}ms (bound: {}ms, ADR-0059) — \
-             this run cannot be driven forward; last error: {e}",
+             this run cannot be driven forward. An operator finds the error in the server's log",
             self.cfg.tick_failure_deadline_ms
         );
+        tracing::error!(run = %run.0, failing_ms, error = %e,
+            "a Run's scheduler tick kept failing; the Run is dead-lettered");
         match self.dead_letter_run(run, reason).await {
             // Streak closed: the run is terminal, so `retain_active` drops it
             // next tick — clear now so a same-tick straggler can't re-trip this.

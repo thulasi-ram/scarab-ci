@@ -54,7 +54,7 @@ pub use delivery::{
     UNFINISHED_CREATION_BOUND_MS,
 };
 pub use event::{
-    gate_rejection, guarded_off_steps, skip_when_reach, skipped_by_condition,
+    gate_rejection, guarded_off_steps, open_infra_condition, skip_when_reach, skipped_by_condition,
     skipped_by_condition_cascade, DelegationTrail, EventKind, EventPayload, GateAskedAgain,
     GateCondition, GateConditionNotApproved, SkipWhenAskedAnyway, SkipWhenNotSkipped,
     SkipWhenReach, StepGuardedOff, StepSkippedByCondition, WorkspaceCollision, GATE_ASKED_AGAIN,
@@ -99,8 +99,8 @@ pub use scheduler::{
     PluginGateVerdict, RerunError, RerunPlan, Scheduler, SchedulerError, Supervision,
     TeardownAttempt, TickHealth, CANCEL_ATTEMPT, CANCEL_RUN, CANCEL_SERVICES,
     GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS, PROVISIONING_DEADLINE_SECS,
-    RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS, SUPERSEDE_TEARDOWN,
-    UNRECORDED_HANDLE_WAIT_MS,
+    REFUSED_LAUNCH_TRIES, RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS,
+    SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 pub use withheld::{
@@ -1522,6 +1522,32 @@ impl InfraCondition {
     }
 }
 
+/// A launch that created nothing because something the Step needs is not there
+/// yet: the cloud gives no credential for its identity, a secret is not set
+/// (git-bug 8faa9f4). The scheduler shows `condition` on the Step, launches it
+/// again, and fails the Step with it when it gives up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchHold {
+    /// Everyone who can view the Run reads it: no text of a cloud or a plugin.
+    pub condition: InfraCondition,
+    /// The answer was no, and stays no until a person changes something: the
+    /// scheduler gives up once [`REFUSED_LAUNCH_TRIES`] tries failed in a row,
+    /// for this reason or another, and the Step fails as a configuration error. Otherwise it tries as often as it does any
+    /// launch that fails ([`MAX_DELIVERY_ATTEMPTS`]).
+    pub refused: bool,
+}
+
+impl std::fmt::Display for LaunchHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            self.condition
+                .message
+                .as_deref()
+                .unwrap_or(&self.condition.reason),
+        )
+    }
+}
+
 /// What the backend observed while **provisioning** a Step's input workspace
 /// (ticket 2e1a458), read back at settle by
 /// [`Executor::workspace_provisioning`](ports::Executor::workspace_provisioning).
@@ -1906,8 +1932,15 @@ pub enum ExecError {
     /// reason buried. The `String` is the operator-facing reason.
     #[error("launch refused: {0}")]
     Refused(String),
+    /// The launch created nothing, and a later try may: see [`LaunchHold`].
+    #[error("{0}")]
+    Held(LaunchHold),
     #[error("execution backend unavailable")]
     Unavailable,
+    /// The unit was made and did not start in the time a caller waits for
+    /// it (a debug shell's Pod).
+    #[error("{unit} did not start within {secs} seconds")]
+    NotStartedInTime { unit: String, secs: u64 },
     #[error("exec error: {0}")]
     Other(String),
     /// The unit's log may not be read: it was not made by a server that

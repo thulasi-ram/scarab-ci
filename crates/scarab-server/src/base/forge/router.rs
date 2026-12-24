@@ -85,7 +85,7 @@ impl RegistryForge {
             (None, None) => None,
         };
         let overrides = Arc::new(
-            CredentialOverrides::from_specs(&config.connections)
+            CredentialOverrides::from_specs(config.connections.as_deref().unwrap_or_default())
                 .with_github_app_pem(pem.clone(), config.github_app_id.is_some()),
         );
         let forge = Self::new(connections, secrets, config.github_app_id.clone(), pem)
@@ -120,14 +120,22 @@ impl RegistryForge {
             let credential =
                 resolve_connection_credential(&self.overrides, Some(self.secrets.as_ref()), conn)
                     .await
-                    .map_err(|e| {
-                        ForgeError::Api(format!(
+                    .map_err(|e| match e {
+                        scarab_secrets::SecretError::NotFound => not_asked(format!(
+                            "the credential of connection `{}` is unavailable: none is stored",
+                            conn.id
+                        )),
+                        e => ForgeError::Api(format!(
                             "credential `{}` for connection `{}` unavailable: {e}",
                             conn.credential_ref, conn.id
-                        ))
+                        )),
                     })?;
-            String::from_utf8(credential)
-                .map_err(|_| ForgeError::Api("credential is not valid UTF-8".into()))
+            String::from_utf8(credential).map_err(|_| {
+                not_asked(format!(
+                    "the credential of connection `{}` is not valid UTF-8",
+                    conn.id
+                ))
+            })
         };
         // A connection of a GitHub App an Org registered mints with that
         // App, whatever the server's own App is (git-bug 0765b19); its
@@ -194,7 +202,7 @@ impl RegistryForge {
                     .await
                     .map_err(|e| ForgeError::Api(e.to_string()))?
                     .ok_or_else(|| {
-                        ForgeError::Api(format!(
+                        not_asked(format!(
                             "connection `{}` names GitHub App {app}, which is not registered",
                             conn.id
                         ))
@@ -229,7 +237,7 @@ impl RegistryForge {
             .await
             .map_err(|e| ForgeError::Api(e.to_string()))?
             .ok_or_else(|| {
-                ForgeError::Api(format!(
+                not_asked(format!(
                     "repo {}/{} is not registered with any ForgeConnection",
                     repo.owner, repo.name
                 ))
@@ -238,7 +246,7 @@ impl RegistryForge {
         // stopped covering it): say so rather than send a call the forge
         // answers with a 404.
         if let Some(since) = resolved.unreachable_since {
-            return Err(ForgeError::Api(format!(
+            return Err(not_asked(format!(
                 "repo {}/{} is unreachable since {since} (unix ms): connection `{}` no longer \
                  covers it",
                 repo.owner, repo.name, resolved.connection.id
@@ -249,13 +257,32 @@ impl RegistryForge {
         // asked of the forge if a row says otherwise.
         if let Some(org) = &resolved.connection.org {
             if *org != repo.owner {
-                return Err(ForgeError::Api(format!(
+                return Err(not_asked(format!(
                     "connection `{}` serves org `{org}`, not the owner of {}/{}",
                     resolved.connection.id, repo.owner, repo.name
                 )));
             }
         }
         self.cached_adapter(&resolved.connection).await
+    }
+}
+
+/// How the text of a [`not_asked`] error starts. No forge's text does: the
+/// adapters write the status or their own words first.
+const NOT_ASKED: &str = "the forge was not asked: ";
+
+/// Why the router sent no call, in Scarab's own words, which a person may
+/// read. It is an [`Api`](ForgeError::Api) error, as a call that failed is:
+/// a delivery whose files it could not read stays open for a redelivery.
+pub(super) fn not_asked(why: impl std::fmt::Display) -> ForgeError {
+    ForgeError::Api(format!("{NOT_ASKED}{why}"))
+}
+
+/// The reason of a [`not_asked`] error.
+pub(super) fn not_asked_reason(e: &ForgeError) -> Option<&str> {
+    match e {
+        ForgeError::Api(text) => text.strip_prefix(NOT_ASKED),
+        _ => None,
     }
 }
 

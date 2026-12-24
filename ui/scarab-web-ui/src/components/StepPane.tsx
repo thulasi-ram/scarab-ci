@@ -1112,7 +1112,11 @@ export default function StepPane(props: {
                             <div class="lgrow empty">
                               <span class="lgln" />
                               <span class="lgtx">
-                                {logState() === "storing" ? storingText() : "waiting for output…"}
+                                {logState() === "storing"
+                                  ? storingText()
+                                  : heldHere()
+                                    ? `Not started yet: ${heldHere()!.text}${heldHere()!.message ? `\n${heldHere()!.message}` : ""}`
+                                    : "waiting for output…"}
                               </span>
                             </div>
                           }

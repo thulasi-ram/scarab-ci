@@ -297,7 +297,8 @@ async fn a_yaml_and_a_yml_of_one_name_are_told_apart() {
 
 /// A forge error reading a pipeline file is the forge's error, never "no
 /// pipeline" or a pipeline left out of the catalog (flow audit 0.14.0 L8,
-/// old C7). Only the forge's "not found" means the file is absent.
+/// old C7). Only the forge's "not found" means the file is absent. The
+/// forge's own text goes to the server's log.
 #[tokio::test]
 async fn a_forge_error_reading_a_pipeline_is_not_a_missing_pipeline() {
     let forge = scarab_testkit::FakeForge::new()
@@ -308,7 +309,8 @@ async fn a_forge_error_reading_a_pipeline_is_not_a_missing_pipeline() {
 
     let (status, text) = get_text(&app, "/v1/repos/acme/web/pipelines/deploy/interface").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-    assert!(text.contains("502 Bad Gateway"), "{text}");
+    assert!(text.contains("could not read the repository"), "{text}");
+    assert!(!text.contains("502 Bad Gateway"), "{text}");
 
     let (status, body) = get_json(&app, "/v1/repos/acme/web/pipelines").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -318,11 +320,7 @@ async fn a_forge_error_reading_a_pipeline_is_not_a_missing_pipeline() {
         .iter()
         .find(|p| p["name"] == "deploy")
         .unwrap_or_else(|| panic!("the catalog lists deploy: {body}"));
-    assert!(
-        deploy["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("502 Bad Gateway"),
-        "{deploy}"
-    );
+    let error = deploy["error"].as_str().unwrap_or("");
+    assert!(error.starts_with("could not read the file"), "{deploy}");
+    assert!(!error.contains("502 Bad Gateway"), "{deploy}");
 }

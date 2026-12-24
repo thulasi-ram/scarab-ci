@@ -205,7 +205,7 @@ pub(crate) async fn link_callback(
                 query_escape(&why)
             )
         }
-        Err(e) => return Err(ApiError::BadRequest(e.to_string())),
+        Err(e) => return Err(ApiError::from(e)),
     };
     let mut resp = (StatusCode::FOUND, ()).into_response();
     if let Ok(v) = axum::http::HeaderValue::from_str(&location) {
@@ -529,7 +529,7 @@ pub(crate) async fn confirm_identity_merge(
             )))
         }
         Err(scarab_identity::IdentityError::Conflict(why)) => Err(ApiError::Conflict(why)),
-        Err(e) => Err(ApiError::BadRequest(e.to_string())),
+        Err(e) => Err(ApiError::from(e)),
     }
 }
 
@@ -588,6 +588,6 @@ pub(crate) async fn unlink_identity(
     {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(scarab_identity::IdentityError::Conflict(why)) => Err(ApiError::Conflict(why)),
-        Err(e) => Err(ApiError::BadRequest(e.to_string())),
+        Err(e) => Err(ApiError::from(e)),
     }
 }

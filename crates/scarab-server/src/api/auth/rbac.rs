@@ -12,6 +12,7 @@ use utoipa::ToSchema;
 use crate::api::auth::org_people::OrgPeople;
 use crate::auth::{authenticate, authorize_caller, Caller};
 use crate::base::error::{ApiError, StrictJson};
+use crate::base::forge::logged_call;
 use crate::base::orgs::{
     canonical_org_of, note_org, rbac_scope, refuse_reserved_org, resolve_typed_subject,
     stored_project_name, KnownOrg,
@@ -158,7 +159,7 @@ pub(crate) async fn get_member(
             store
                 .principal(&id)
                 .await
-                .map_err(|e| ApiError::BadRequest(e.to_string()))?
+                .map_err(ApiError::from)?
                 .ok_or(ApiError::NotFound)?,
         ),
         None => None,
@@ -382,7 +383,7 @@ pub(crate) async fn search_principals(
     if q.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let store_err = |e: scarab_identity::IdentityError| ApiError::BadRequest(e.to_string());
+    let store_err = |e: scarab_identity::IdentityError| ApiError::from(e);
     let among = OrgPeople::everyone(&st, &org).await?.ids();
     let mut found = store
         .search(q, &among, PRINCIPAL_SEARCH_LIMIT)
@@ -522,7 +523,7 @@ pub(crate) async fn import_bindings(
     let resolved = connections
         .resolve(&repo_ref)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .map_err(ApiError::from)?
         .ok_or_else(|| {
             ApiError::BadRequest(format!("{org}/{repo} is not bound to a forge connection"))
         })?;
@@ -547,7 +548,12 @@ pub(crate) async fn import_bindings(
                 "this forge adapter does not support {what}"
             )))
         }
-        Err(e) => return Err(ApiError::BadRequest(format!("forge collaborators: {e}"))),
+        Err(e) => {
+            return Err(ApiError::BadRequest(logged_call(
+                &e,
+                "read the repository's collaborators",
+            )))
+        }
     };
     let filtered = !req.subjects.is_empty();
     let now = st.clock.now().await.0;
@@ -586,7 +592,7 @@ pub(crate) async fn import_bindings(
                 now,
             )
             .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+            .map_err(ApiError::from)?
             .id;
         match seeds.iter_mut().find(|(s, _)| *s == principal) {
             Some((_, r)) => *r = (*r).max(role),
@@ -599,7 +605,7 @@ pub(crate) async fn import_bindings(
     let prune = !filtered && !listed.is_empty();
     rbac.import_seeds(&scope, provider.provider_id(), &seeds, prune)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(ApiError::from)?;
     let people = st.people(seeds.iter().map(|(s, _)| s.as_str())).await;
     Ok(Json(
         seeds

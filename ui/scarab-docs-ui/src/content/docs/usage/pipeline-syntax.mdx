@@ -2226,7 +2226,8 @@ admits the Pod without the overlay, fails the step. Rerun the step once the reas
 The dry runs go through the same admission webhooks as a real create. A webhook that does not
 declare `sideEffects: None` or `NoneOnDryRun` refuses every dry run, so on a cluster with such a
 webhook on Pods the Pod without the overlay never passes: a refusal the overlay caused stays a
-launch error, and the launch is retried until it dead-letters. To get the configuration error
+launch error, and the launch is retried until it dead-letters. The step then says only that Scarab
+could not start it; Kubernetes' message is in the server's log. To get the configuration error
 instead, make every validating and mutating webhook that matches Pods in the step namespace
 support dry run.
 

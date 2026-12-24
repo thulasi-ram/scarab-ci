@@ -26,6 +26,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Servers of 0.28 do not know maintainers.** If someone lost their role or left the org while old and new servers
   ran together, or if an old server took an Environment over for the Helm chart or gave it back, check
   **Maintainers** on the Environment's page: grants that should have ended there can still count.
+- **To hand the last forge connection back to the UI, write `scarab.connections: []`.** Removing the key no
+  longer does it. Values without the key, as in a `helm upgrade` that forgot a `-f` file, now change nothing:
+  the connections stay managed by configuration, and the server's log names them and says how to release them.
+  Before, such an upgrade released every connection the chart owned. Without the chart, the same holds for
+  `SCARAB_CONNECTIONS` and a file that is empty or has no `connections:`.
 
 ### Features
 
@@ -55,6 +60,35 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **Scarab's Postgres sessions say which version opened them.** `application_name` is `scarab-server/<version>`,
   followed by your own `PGAPPNAME` if you set one.
+
+### Enhancement
+
+- **A step that cannot start says why, on the step.** When the cloud refuses a step's cloud identity, or a secret it
+  declares is not set, the step's Logs tab shows the reason while Scarab tries again and after it gives up, in place
+  of "waiting for output" and "No log output". The step then ends failed, not cancelled. `GET /v1/runs/{id}` has
+  the reason in the attempt's new `held_by` and in `failure_detail`. When a launch fails for any other cause, the step
+  says that Scarab could not start it and tries again.
+- **Errors of the cluster, the database, storage and the forge stay in the server's log.** They can name addresses,
+  namespaces and buckets. People who can view a Run or a repository, and org admins, now read what failed and what
+  to do, not the raw error. An operator finds it in the log of the server Pod. `/readyz` names the check that
+  failed, without its error. A request that fails on the database now answers 500; some answered 400.
+- **Scarab gives up on a refused step sooner, and only on that step.** When the cloud answers 401, 403 or 404, or a
+  secret is not set, the step fails once 5 tries failed in a row (about two minutes) instead of 10. The Run's other
+  steps, except those that need it, now run on instead of being cancelled, and the Run ends failed, not
+  dead-lettered. See
+  [When an exchange gives no credential](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#when-an-exchange-gives-no-credential).
+
+### Bug Fixes
+
+- **The debug terminal takes your typing as soon as it opens.** Before, you had to click it first. Closing it puts
+  the focus back on the button that opened it.
+
+### Tests
+
+- **`just test e2e` needs no Cloudflare tunnel.** The stack's Forgejo has an https address inside the cluster, with a
+  certificate the recipe makes, so the run no longer waits for a public DNS name and Forgejo is no longer public.
+- **`just test chaos` and `just test e2e` clean up in 30 seconds.** A step Pod that was cancelled just after it
+  started could stay for 10 minutes.
 
 ## [0.28.1] - 2026-12-24
 
