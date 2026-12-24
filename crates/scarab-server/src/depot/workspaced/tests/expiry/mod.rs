@@ -1,5 +1,8 @@
 //! Committed-fence retention expiry (git-bug 6499fb1).
 
+mod modes;
+mod snapshots;
+
 use std::collections::HashSet;
 
 use axum::http::StatusCode;

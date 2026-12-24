@@ -1,7 +1,7 @@
 //! Batch existence: which of a list of hashes the Depot already holds, and
 //! the claim a success record makes on the packs its closure stands on.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::State;
 use axum::Json;
@@ -229,6 +229,42 @@ pub(super) enum DurableFor<'a> {
     Publishing { key: &'a str, run: &'a str },
 }
 
+/// Is this tree (bare hex) in one of `packs`, the packs of finished drains of
+/// its Run ([`run_packs`])? Then a later drain of the Run does not store it
+/// again (git-bug 0bd6b39): most directories do not change from one Step to
+/// the next, and one that did not was in a pack of each.
+///
+/// Only the Run's own packs count. A tree borrowed from another Run keeps the
+/// packs of that Run, and the empty one is in nearly every Run.
+///
+/// Asked at each PUT and not kept: when the holder goes before this drain's
+/// record commits, the record stands on another Run's copy or is refused. The
+/// re-driven drain then PUTs its trees again, and the answer is no by then.
+///
+/// The scalar subquery makes Postgres probe the `(address, pack_key)` key once
+/// for each pack. As a join, or with `pack_key = ANY`, it walks every pack
+/// that has the tree, one for each Run of the repository (measured: 113 ms for
+/// a tree in 20,000 packs).
+pub(super) async fn is_in_packs(
+    db: &sqlx::PgPool,
+    packs: &[String],
+    tree: &str,
+) -> Result<bool, WsError> {
+    if packs.is_empty() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM unnest($2::text[]) AS r(pack_key) \
+           WHERE (SELECT m.kind = 'tree' FROM depot_pack_members m \
+             WHERE m.address = $1 AND m.pack_key = r.pack_key))",
+    )
+    .bind(tagged_address(HashAlgo::Sha256, tree))
+    .bind(packs)
+    .fetch_one(db)
+    .await
+    .map_err(|e| pack_rows_error("look for a tree in the packs of its Run", e))
+}
+
 /// The packs `p` the fence `$2` of Run `$3` may stand on: its own, and the
 /// committed ones of its Run or its Org (git-bug 0543d7c).
 ///
@@ -350,8 +386,13 @@ pub(super) enum Claim {
 /// So every member stays in at least one pack for as long as the record
 /// lives: expiry passes over a fence that a living record borrows from. One
 /// edge is enough for that. An edge to every holder is not only waste: the
-/// empty tree is in the packs of nearly every drain, so each record borrowed
+/// empty tree is in the packs of nearly every Run, so each record borrowed
 /// from all the earlier ones and the table grew with their square.
+///
+/// **An owner of the same Run comes first** ([`claim_of_run`], git-bug
+/// 0bd6b39). A drain does not store the trees its Run has ([`is_in_packs`]).
+/// With the newest holder of any Run as the owner, the empty tree would tie
+/// each Run to the one before, and expiry could delete none of them.
 ///
 /// **The choice of an owner and the lock on its pack are one statement.** Do
 /// not read the owners first and lock them after: at READ COMMITTED expiry can
@@ -410,7 +451,10 @@ pub(super) async fn claim_closure(
         });
     }
 
-    // Newest first keeps the claim away from the packs expiry works on.
+    let mut owners = claim_of_run(tx, run, &mut addresses, &mut kinds).await?;
+
+    // The rest from anyone. Newest first keeps the claim away from the packs
+    // expiry works on.
     let claimed: Vec<(String, String, String)> = sqlx::query_as(&format!(
         "SELECT w.address, w.kind, o.fence_key \
          FROM unnest($1::text[], $4::text[]) AS w(address, kind) \
@@ -446,13 +490,9 @@ pub(super) async fn claim_closure(
         }
     }
 
-    let owners: Vec<String> = claimed
-        .into_iter()
-        .map(|(_, _, owner)| owner)
-        .filter(|owner| owner != fence_key)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
+    owners.extend(claimed.into_iter().map(|(_, _, owner)| owner));
+    owners.remove(fence_key);
+    let owners: Vec<String> = owners.into_iter().collect();
     sqlx::query(
         "INSERT INTO depot_fence_borrows (borrower_fence, owner_fence, run, created_at) \
          SELECT $1, owner, $2, $3 FROM unnest($4::text[]) AS o(owner) \
@@ -469,4 +509,75 @@ pub(super) async fn claim_closure(
         own: own_members,
         owners: owners.len(),
     })
+}
+
+/// The first choice of [`claim_closure`]: of the wanted members (`addresses`
+/// with their `kinds`), those a finished drain of `run` has stored. Takes them
+/// off the two lists and answers the fences that hold them.
+///
+/// Locks the packs of the Run first and reads what is in them after, in two
+/// statements. That is safe here: a locked pack stays, and a pack that went
+/// before the lock is not among them, so its members stay on the lists for the
+/// choice among all holders.
+///
+/// It reads the packs and looks for the members, because the other way round
+/// each member leads to its holders in every Run. `m.address || ''` keeps
+/// Postgres from choosing that way.
+async fn claim_of_run(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run: &str,
+    addresses: &mut Vec<String>,
+    kinds: &mut Vec<&'static str>,
+) -> Result<HashSet<String>, WsError> {
+    let packs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT p.pack_key, p.fence_key FROM depot_packs p \
+         WHERE p.committed AND p.kind = 'body' AND p.fence_key = ANY(ARRAY( \
+           SELECT d.fence_key FROM depot_drain_records d WHERE d.run = $1)) \
+         ORDER BY p.pack_key FOR SHARE OF p",
+    )
+    .bind(run)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| pack_rows_error("lock the packs of the Run", e))?;
+    if packs.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let (packs, fences): (Vec<String>, Vec<String>) = packs.into_iter().unzip();
+    let held: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT m.address, m.kind, m.pack_key FROM depot_pack_members m \
+         WHERE m.pack_key = ANY($1) AND m.address || '' = ANY($2)",
+    )
+    // Planned for these addresses each time: only an array the planner sees
+    // is hashed, and a plan kept for any array compares each member with all
+    // of them.
+    .persistent(false)
+    .bind(&packs)
+    .bind(&*addresses)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| pack_rows_error("claim members of the Run", e))?;
+    // One holder each: the last by pack key, so two drains choose alike.
+    let mut holder: HashMap<(String, String), String> = HashMap::new();
+    for (address, kind, pack) in held {
+        let chosen = holder.entry((address, kind)).or_default();
+        if *chosen < pack {
+            *chosen = pack;
+        }
+    }
+    let fence_of: HashMap<&String, &String> = packs.iter().zip(&fences).collect();
+    let mut owners = HashSet::new();
+    let wanted = std::mem::take(addresses).into_iter();
+    for (address, kind) in wanted.zip(std::mem::take(kinds)) {
+        let member = (address, kind.to_string());
+        match holder.get(&member).and_then(|pack| fence_of.get(pack)) {
+            Some(fence) => {
+                owners.insert((*fence).clone());
+            }
+            None => {
+                addresses.push(member.0);
+                kinds.push(kind);
+            }
+        }
+    }
+    Ok(owners)
 }

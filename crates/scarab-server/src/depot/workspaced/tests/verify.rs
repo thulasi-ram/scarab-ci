@@ -50,7 +50,7 @@ pub(super) async fn borrower(h: &DepotHarness, run: &str, blob: &[u8]) -> String
 }
 
 /// Flip the byte `at` of `blob` in `pack`.
-async fn corrupt(h: &DepotHarness, pack: &str, blob: &str, at: usize) {
+pub(super) async fn corrupt(h: &DepotHarness, pack: &str, blob: &str, at: usize) {
     let offset: i64 = sqlx::query_scalar(
         "SELECT byte_offset FROM depot_pack_members WHERE pack_key = $1 AND address = $2",
     )

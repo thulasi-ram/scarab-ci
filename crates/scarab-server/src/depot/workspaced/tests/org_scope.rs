@@ -121,6 +121,17 @@ impl<'h> Drain<'h> {
         call_on(state, &self.token, "POST", "/v1/drains", Some(record)).await
     }
 
+    pub(super) async fn post_body(&self, record: serde_json::Value) -> (StatusCode, String) {
+        call_on(
+            &self.h.state,
+            &self.token,
+            "POST",
+            "/v1/drains",
+            Some(record),
+        )
+        .await
+    }
+
     /// Publish `root`, all of which was PUT: its packs are committed after.
     pub(super) async fn publish(&self, root: &Tree) {
         let (status, body) = self.post(root).await;

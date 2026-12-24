@@ -133,6 +133,10 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY depot_drain_records_success_idx \
          ON depot_drain_records (posted_at) WHERE (record->>'error') IS NULL",
     ),
+    (
+        "depot_drain_records_run_idx",
+        "CREATE INDEX CONCURRENTLY depot_drain_records_run_idx ON depot_drain_records (run)",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]

@@ -30,7 +30,7 @@ use crate::depot::workspaced::tests::{call_on, DepotHarness};
 const EMPTY: &[u8] = b"[]";
 
 /// The fences `borrower` has an edge to, sorted.
-async fn owners_of(h: &DepotHarness, borrower: &Fence) -> Vec<String> {
+pub(super) async fn owners_of(h: &DepotHarness, borrower: &Fence) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT owner_fence FROM depot_fence_borrows WHERE borrower_fence = $1 \
          ORDER BY owner_fence",
@@ -61,7 +61,7 @@ pub(super) async fn holder(h: &DepotHarness, run: &str, blob: &[u8], age: i64) -
 
 /// Another replica: the same database and bucket, an empty warm volume of its
 /// own. What it serves comes from the packs.
-fn replica(h: &DepotHarness) -> (tempfile::TempDir, WorkspaceState) {
+pub(super) fn replica(h: &DepotHarness) -> (tempfile::TempDir, WorkspaceState) {
     let warm = tempfile::tempdir().expect("tempdir");
     let state = open_state(
         warm.path(),
@@ -82,8 +82,8 @@ async fn read(h: &DepotHarness, state: &WorkspaceState, kind: &str, hex: &str) -
 
 // --- how many edges ---------------------------------------------------------
 
-/// Every drain PUTs all its trees, so the empty tree is in the packs of nearly
-/// every fence. A drain that has it does not borrow it.
+/// Every Run stores all its trees, so the empty tree is in the packs of nearly
+/// every Run. A drain that has it does not borrow it.
 ///
 /// Mutation killed: own members that also get an owner (one edge here, and as
 /// many as there are records in a Depot that has run for a while).
@@ -165,7 +165,7 @@ async fn a_blob_of_another_org_is_never_an_owner() {
 
 /// `drain` posts `root` while an expiry transaction that has deleted `owner`
 /// is still open. The transaction commits once the POST waits for its lock.
-async fn post_while_expiry_deletes(
+pub(super) async fn post_while_expiry_deletes(
     h: &DepotHarness,
     owner: &str,
     drain: &Drain<'_>,
@@ -448,7 +448,7 @@ async fn a_file_that_reads_as_an_empty_tree_survives_a_restart_and_reads_back() 
 }
 
 /// Seal the fence's open pack, so that its rows are staged and not committed.
-async fn seal(h: &DepotHarness, fence: &Fence) {
+pub(super) async fn seal(h: &DepotHarness, fence: &Fence) {
     pack_session(&h.state, &fence_key(fence))
         .lock()
         .await
@@ -662,11 +662,26 @@ struct Record {
     living: bool,
 }
 
+/// A directory below the root, with the files in it.
+#[derive(Clone)]
+struct Sub {
+    tree: Arc<Tree>,
+    blobs: Vec<Vec<u8>>,
+}
+
 /// One random drain of `run`, as the helper does it: ask `/have`, send the
 /// blobs that are missing (and some that are not), send every tree, post. Its
 /// blobs come from a small pool, so most drains share most of their content.
-async fn random_drain(h: &DepotHarness, rng: &mut StdRng, run: &str) -> Record {
-    let drain = Drain::of(h, run, "build");
+/// It keeps about half of the directories `before` has, those of the Step
+/// before it, and leaves its own there.
+async fn random_drain(
+    h: &DepotHarness,
+    rng: &mut StdRng,
+    run: &str,
+    step: usize,
+    before: &mut Vec<Sub>,
+) -> Record {
+    let drain = Drain::of(h, run, &format!("step{step}"));
     let mut blobs = Vec::new();
     let level = |rng: &mut StdRng, blobs: &mut Vec<Vec<u8>>, own: bool| {
         let mut entries = Vec::new();
@@ -682,16 +697,22 @@ async fn random_drain(h: &DepotHarness, rng: &mut StdRng, run: &str) -> Record {
         }
         entries
     };
-    let mut trees = Vec::new();
     let mut root = level(rng, &mut blobs, true);
-    for i in 0..rng.gen_range(0..3) {
+    before.retain(|_| rng.gen_bool(0.5));
+    for _ in 0..rng.gen_range(0..3) {
         // A sub-directory without files is the empty tree.
-        let sub = Tree::of(level(rng, &mut blobs, false));
-        let target = TreeTarget::Tree(TreeHash(sub.hash.clone()));
-        root.push(TreeEntry::new(format!("d{i}"), target));
-        trees.push(sub);
+        let mut files = Vec::new();
+        let tree = Arc::new(Tree::of(level(rng, &mut files, false)));
+        before.push(Sub { tree, blobs: files });
     }
-    trees.push(Tree::of(root));
+    let mut trees = Vec::new();
+    for (i, sub) in before.iter().enumerate() {
+        let target = TreeTarget::Tree(TreeHash(sub.tree.hash.clone()));
+        root.push(TreeEntry::new(format!("d{i}"), target));
+        trees.push(sub.tree.clone());
+        blobs.extend(sub.blobs.iter().cloned());
+    }
+    trees.push(Arc::new(Tree::of(root)));
 
     let hashes: Vec<String> = blobs.iter().map(|b| hash_hex(b)).collect();
     let asked: Vec<&str> = hashes.iter().map(String::as_str).collect();
@@ -720,7 +741,7 @@ async fn random_drain(h: &DepotHarness, rng: &mut StdRng, run: &str) -> Record {
 
 /// Expire until nothing more goes, then scan the bucket twice. Answers how
 /// many fences and objects went.
-async fn expire_and_scan(h: &DepotHarness) -> (u32, u64) {
+pub(super) async fn expire_and_scan(h: &DepotHarness) -> (u32, u64) {
     let db = &h.state.db;
     let mut fences = 0;
     loop {
@@ -751,7 +772,11 @@ async fn expire_and_scan(h: &DepotHarness) -> (u32, u64) {
 }
 
 /// Every member of the closure at `root` that `state` does not serve.
-async fn unreadable(h: &DepotHarness, state: &WorkspaceState, root: &str) -> Vec<String> {
+pub(super) async fn unreadable(
+    h: &DepotHarness,
+    state: &WorkspaceState,
+    root: &str,
+) -> Vec<String> {
     let mut lost = Vec::new();
     let mut todo = vec![("tree", root.to_string())];
     while let Some((kind, hex)) = todo.pop() {
@@ -771,8 +796,8 @@ async fn unreadable(h: &DepotHarness, state: &WorkspaceState, root: &str) -> Vec
     lost
 }
 
-/// Random drains that share content, in two Orgs and outside any, with Runs
-/// that end in between and expiry and the byte scan run on real rows and
+/// Random drains that share content, one to three Steps a Run, in two Orgs and
+/// outside any, with Runs that end in between and expiry and the byte scan run on real rows and
 /// objects. After each round every record of a living Run reads back whole,
 /// through a replica that has nothing warm.
 ///
@@ -781,7 +806,8 @@ async fn unreadable(h: &DepotHarness, state: &WorkspaceState, root: &str) -> Vec
 /// edge hides a wrong one.
 ///
 /// Mutations killed: no edges at all; an edge to a fence other than the chosen
-/// one; an own member of a fence taken for a foreign one's.
+/// one; an own member of a fence taken for a foreign one's; a directory of the
+/// Run that is neither stored nor borrowed.
 #[tokio::test]
 async fn every_living_record_reads_back_after_everything_else_expired() {
     let Some(h) = DepotHarness::start().await else {
@@ -795,13 +821,16 @@ async fn every_living_record_reads_back_after_everything_else_expired() {
             let run = format!("s{seed}-r{i}");
             let org = [Some("acme"), Some("acme"), Some("globex"), None];
             h.run_of(&run, org[rng.gen_range(0..4)]).await;
-            records.push(random_drain(&h, &mut rng, &run).await);
+            let mut before = Vec::new();
+            for step in 0..rng.gen_range(1..4) {
+                records.push(random_drain(&h, &mut rng, &run, step, &mut before).await);
+            }
         }
         // Most Runs end, those of earlier rounds too.
-        for record in records.iter_mut().filter(|r| r.living) {
-            if rng.gen_bool(0.8) {
-                record.living = false;
-                seed_run(&h.state.db, &record.run, "succeeded", 3600, false).await;
+        for steps in records.chunk_by_mut(|a, b| a.run == b.run) {
+            if steps[0].living && rng.gen_bool(0.8) {
+                seed_run(&h.state.db, &steps[0].run, "succeeded", 3600, false).await;
+                steps.iter_mut().for_each(|step| step.living = false);
             }
         }
         let gone = expire_and_scan(&h).await;

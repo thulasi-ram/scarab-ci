@@ -663,7 +663,7 @@ pub(super) async fn post_drain(
 
     let commit = if record.error.is_none() {
         let effective = record.pruned_root.as_deref().unwrap_or(&record.root);
-        write_commit_pack(&state, &fence, &record.root, effective, &sealed).await?
+        Some(write_commit_pack(&state, &fence, &record.root, effective, &sealed).await?)
     } else {
         None
     };
