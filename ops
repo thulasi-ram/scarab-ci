@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798072130,"nonce":"Fw/unOo+zHqNgXp03sqN234SAjI=","message":"Fixed in PR #363: the end-to-end tests reach the test Forgejo over https with a certificate of the stack's own. No tunnel is needed.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798072131,"nonce":"xyTL8JIybMjaDiwO6A7biPd8+TU=","status":2}]}
