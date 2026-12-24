@@ -164,5 +164,84 @@ active_step_pods() {
     --field-selector=status.phase!=Succeeded,status.phase!=Failed -o name | wc -l | tr -d ' '
 }
 
+# The databases of the stack's modes, all on the one Postgres (up.sh).
+mode_databases="scarab scarab_dogfood scarab_e2e scarab_chaos"
+
+# ended_runs DB GRACE_MS IDS: which of IDS (Run ids joined by `,`, UUIDs only)
+# are Runs of DB that ended at least GRACE_MS ago, one a line. A database with
+# no `runs` table (its mode never started here) has none. Fails when psql does.
+ended_runs() {
+  kc exec -i -n "$ns" deploy/scarab-postgres -- \
+    psql -U scarab -d "$1" -v ON_ERROR_STOP=1 -v grace_ms="$2" -qtA <<EOF
+\\set ids '$3'
+SELECT to_regclass('public.runs') IS NOT NULL AS migrated \\gset
+\\if :migrated
+SELECT id FROM runs
+ WHERE id = ANY (string_to_array(:'ids', ','))
+   AND status IN ('succeeded', 'failed', 'cancelled', 'dead_lettered')
+   AND updated_at <= extract(epoch FROM now()) * 1000 - :grace_ms;
+\\endif
+EOF
+}
+
+# clear_finished_step_pods DB [keep-failed]: delete the finished step Pods
+# whose Run has ended. DB is the database of the mode the release runs in.
+#
+# A finished Pod keeps its address in its status, and kind gives the address
+# out again. While the new Pod is still Pending, kind's network plugin
+# (kindnetd) may take it for the finished one and apply that one's policies, or
+# none (git-bug b152f93). Fixed upstream in kube-network-policies v1.1.3: drop
+# this function and its calls once kind's node image has a kindnetd with it.
+#
+# The rule is the server's own sweep's (exec/step_pods.rs), asked of every
+# mode's database, since a server asks only its own. A Pod goes only when one
+# of them says its Run has ended. A Pod of a live Run stays: the server reads
+# it when its mode comes back, and would run the Step again without it. A Pod
+# whose Run no database knows stays too, and when a query fails nothing is
+# deleted. A Run of a mode that is switched off must have ended an hour ago,
+# the sweep's default. With `keep-failed` every Failed Pod stays, for
+# `kubectl describe`.
+#
+# Returns 0 whatever happens: a caller's tests can run without it. The calls
+# run in subshells because kc exits when the cluster is gone.
+clear_finished_step_pods() {
+  local current="$1" phases='Succeeded|Failed' finished ids present db grace_ms found ended="" doomed pod_ns
+  local uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+  [ "${2:-}" != keep-failed ] || phases=Succeeded
+  # One line a Pod: phase, Run, namespace, name.
+  finished="$(kc get pods -A -l scarab.io/run -o go-template='{{range .items}}{{.status.phase}} {{index .metadata.labels "scarab.io/run"}} {{.metadata.namespace}} {{.metadata.name}}{{"\n"}}{{end}}')" \
+    || { echo "warning: could not list the step Pods; no finished one is deleted" >&2; return 0; }
+  finished="$(printf '%s\n' "$finished" | grep -E "^($phases) $uuid " || true)"
+  [ -n "$finished" ] || return 0
+  ids="$(printf '%s\n' "$finished" | awk '{ print $2 }' | sort -u | paste -sd , -)"
+
+  present="$(kc exec -n "$ns" deploy/scarab-postgres -- \
+      psql -U scarab -d scarab -v ON_ERROR_STOP=1 -tAc 'SELECT datname FROM pg_database')" \
+    || { echo "warning: could not list the databases; no finished step Pod is deleted" >&2; return 0; }
+  for db in $mode_databases; do
+    printf '%s\n' "$present" | grep -xF "$db" >/dev/null || continue
+    grace_ms=3600000
+    [ "$db" != "$current" ] || grace_ms=0
+    found="$(ended_runs "$db" "$grace_ms" "$ids")" \
+      || { echo "warning: could not read the Runs of $db; no finished step Pod is deleted" >&2; return 0; }
+    ended="$ended$found"$'\n'
+  done
+
+  # Namespace and name of each finished Pod whose Run is in $ended.
+  doomed="$(printf '%s\n--\n%s\n' "$ended" "$finished" | awk '
+    $1 == "--" { pods = 1; next }
+    !pods { if ($1 != "") ended[$1] = 1; next }
+    $2 in ended { print $3, $4 }')"
+  [ -n "$doomed" ] || return 0
+  echo "==> deleting $(printf '%s\n' "$doomed" | wc -l | tr -d ' ') finished step Pods of Runs that have ended"
+  for pod_ns in $(printf '%s\n' "$doomed" | awk '{ print $1 }' | sort -u); do
+    # Unquoted on purpose: one word a Pod name.
+    # shellcheck disable=SC2046
+    ( kc delete pods -n "$pod_ns" --ignore-not-found --timeout=120s \
+        $(printf '%s\n' "$doomed" | awk -v pod_ns="$pod_ns" '$1 == pod_ns { print $2 }') >/dev/null ) \
+      || echo "warning: could not delete every finished step Pod in namespace $pod_ns" >&2
+  done
+}
+
 kc() { verify_kubeconfig; KUBECONFIG="$kubeconfig" kubectl --context "kind-$cluster" "$@"; }
 hc() { verify_kubeconfig; KUBECONFIG="$kubeconfig" helm --kube-context "kind-$cluster" "$@"; }
