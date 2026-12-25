@@ -230,6 +230,17 @@ describe("a dispatch with an idempotency key", () => {
     });
   });
 
+  // The server's own 503 is not a gateway's: nothing was started.
+  it("shows the server's words when it cannot keep a key to one run now", async () => {
+    net.answer = () => json(503, { code: "idempotency_unavailable", message: "no run was started" });
+    expect(await dispatchRun("acme", "web", body, start)).toEqual({
+      ok: false,
+      status: 503,
+      code: "idempotency_unavailable",
+      message: "no run was started",
+    });
+  });
+
   it("shows the server's words for a key of another request", async () => {
     net.answer = () => json(409, { code: "idempotency_key_reused", message: "the server's words", run: "r0" });
     expect(await dispatchRun("acme", "web", body, start)).toMatchObject({ ok: false, message: "the server's words" });
