@@ -94,14 +94,13 @@ import AsciiScene from '../../components/AsciiScene.astro';
 ## Why
 
 We couldn't find a free, open-source CI that we wanted to run.
-[Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common denominator: it
-supports six forges and three places to run a step, so it keeps to what they share. It can
-[hold a whole pipeline](https://woodpecker-ci.org/docs/usage/project-settings#require-approval-for)
-before it starts, but it can't build, test, and then
-[wait for someone to approve the deploy](https://github.com/woodpecker-ci/woodpecker/discussions/3638).
+[Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common denominator of
+the forges and backends it supports.
 
-Scarab can. You name the approvers on an [Environment](/scarab-ci/usage/environments/), and the
-Step that deploys there waits for them.
+We wanted a deploy that waits for the right people to approve it, and a run that survives a server
+restart. In Scarab you name the approvers on an [Environment](/scarab-ci/usage/environments/), and
+the Step that deploys there waits for them. If the server restarts, the run carries on from its last
+completed step.
 
 ![The Scarab dashboard: the Runs waiting for your approval, your pinned and recently visited repositories with their latest results, and the list of repositories](../../assets/dashboard.jpg)
 
