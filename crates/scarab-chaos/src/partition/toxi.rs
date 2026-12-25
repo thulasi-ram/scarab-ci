@@ -13,10 +13,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-/// The server replicas' way to Postgres.
-pub const SERVERS_PROXY: &str = "postgres";
-/// The Depot replicas' way to Postgres.
-pub const DEPOT_PROXY: &str = "postgres-depot";
+use crate::scenario::{DEPOT_PROXY, SERVERS_PROXY};
 
 /// The API as the recipe forwards it (`http://127.0.0.1:<port>`).
 const API_VAR: &str = "SCARAB_CHAOS_TOXIPROXY";
@@ -40,6 +37,11 @@ impl Proxy {
     /// It passes everything through.
     fn clear(&self) -> bool {
         self.enabled && self.toxics.is_empty()
+    }
+
+    /// It drops every byte, both ways.
+    fn cut(&self) -> bool {
+        self.toxics.len() == 2
     }
 }
 
@@ -90,7 +92,7 @@ impl Toxi {
             self.send(self.http.post(url).json(&toxic)).await?;
         }
         let now = self.proxy(proxy).await?;
-        if now.toxics.len() != 2 {
+        if !now.cut() {
             return Err(format!("toxiproxy: {proxy} is not cut: {now:?}"));
         }
         Ok(())

@@ -10,6 +10,8 @@
 //! fetches and back after `scenario::DEPOT_DOWN_SECS`; `two-replicas` fires
 //! nothing.
 
+mod settle;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -41,10 +43,12 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
         crate::node::unpause_on_signal()?;
     }
     if scenario.kind.cut_proxy().is_some() {
-        crate::toxi::heal_on_signal()?;
+        crate::partition::toxi::heal_on_signal()?;
     }
     // Every scenario: a harness killed during a cut leaves Postgres cut off.
-    crate::toxi::Toxi::from_env()?.start_clear().await?;
+    crate::partition::toxi::Toxi::from_env()?
+        .start_clear()
+        .await?;
 
     // One watcher on the step namespace (step Pods), one on the release
     // namespace (Depot Pods), into one `pods.jsonl` and one map of views.
@@ -321,7 +325,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
         Kind::StopLeader => Duration::from_secs(5),
         _ => Duration::ZERO,
     };
-    let note = crate::settle::wait(stack, &views, &waited, quiet).await;
+    let note = settle::wait(stack, &views, &waited, quiet).await;
     scenario.notes.extend(note);
     // Again: a server may have restarted after it had recovered.
     if let Some(cut) = scenario.faults.iter_mut().find_map(|f| f.pg_cut.as_mut()) {

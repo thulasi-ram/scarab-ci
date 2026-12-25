@@ -5,6 +5,8 @@
 //! Every other invariant is judged as usual. P1 adds that the release rode
 //! the cut out in the same processes.
 
+pub mod toxi;
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -12,14 +14,14 @@ use k8s_openapi::api::core::v1::Pod;
 use kube::api::Api as KubeApi;
 use sqlx::Connection as _;
 
+use self::toxi::{HealGuard, Toxi};
 use crate::env::{fence_pack_rows, log, Stack};
 use crate::fault::{Fault, PgCut, Trigger};
-use crate::pod_proxy;
 use crate::pods::{PodRecord, PodView, Views};
-use crate::scenario::{Kind, PG_CUT_SECS};
+use crate::probes::pod_proxy;
+use crate::scenario::{Kind, PG_CUT_SECS, SERVERS_PROXY};
 use crate::servers::{scheduler_lease, server_pods, ServerPod};
 use crate::time::now_ms;
-use crate::toxi::{self, HealGuard, Toxi};
 
 /// How long after the cut every server must be ready and the scheduler lease
 /// renewed.
@@ -28,7 +30,7 @@ pub const RECOVERY_SECS: u64 = 60;
 /// The database through each proxy, as the recipe forwards it.
 fn proxied_url(proxy: &str) -> Result<String, String> {
     let var = match proxy {
-        toxi::SERVERS_PROXY => "SCARAB_CHAOS_SERVERS_DATABASE_URL",
+        SERVERS_PROXY => "SCARAB_CHAOS_SERVERS_DATABASE_URL",
         _ => "SCARAB_CHAOS_DEPOT_DATABASE_URL",
     };
     std::env::var(var).map_err(|_| format!("{var} is not set (run through `just test chaos`)"))

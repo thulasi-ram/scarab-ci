@@ -72,6 +72,13 @@ pub const DRAIN_ESCALATION_SECS: u64 = 300;
 pub const DEPOT_DOWN_SECS: u64 = 240;
 const _: () = assert!(DEPOT_DOWN_SECS > 3 * 60 && DEPOT_DOWN_SECS < DRAIN_ESCALATION_SECS);
 
+/// The server replicas' way to Postgres, a proxy in
+/// `deploy/kind/toxiproxy.yaml`.
+pub const SERVERS_PROXY: &str = "postgres";
+/// The Depot replicas' way to Postgres, a proxy in
+/// `deploy/kind/toxiproxy.yaml`.
+pub const DEPOT_PROXY: &str = "postgres-depot";
+
 /// How long `pg-servers` and `pg-depot` cut Postgres off. Past the scheduler
 /// lease, the outbox claim window and sqlx's 30 s wait for a connection, so
 /// all three run out during it. Short of what ends a server or a drain: a
@@ -202,8 +209,8 @@ impl Kind {
     /// The toxiproxy proxy a rank 3 scenario cuts.
     pub fn cut_proxy(self) -> Option<&'static str> {
         match self {
-            Kind::PgServers => Some(crate::toxi::SERVERS_PROXY),
-            Kind::PgDepot => Some(crate::toxi::DEPOT_PROXY),
+            Kind::PgServers => Some(SERVERS_PROXY),
+            Kind::PgDepot => Some(DEPOT_PROXY),
             _ => None,
         }
     }

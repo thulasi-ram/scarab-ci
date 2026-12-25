@@ -1,5 +1,5 @@
 //! The Depot's Pods, read one by one through the API server's Pod proxy
-//! ([`crate::pod_proxy`]). What is read goes into a [`Record`].
+//! ([`crate::probes::pod_proxy`]). What is read goes into a [`Record`].
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -11,9 +11,9 @@ use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, ListParams, LogParams};
 use tokio::task::JoinSet;
 
-use crate::pod_proxy;
 use crate::pods::PodView;
 use crate::probes::depot_authz::{Counters, Reading, Record};
+use crate::probes::pod_proxy;
 use crate::time::now_ms;
 
 /// The header a Step presents its workspace token in.
