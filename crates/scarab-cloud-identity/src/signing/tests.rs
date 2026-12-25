@@ -352,10 +352,12 @@ fn a_leaf_with_no_environment_says_none() {
     assert_eq!(ou, [NO_ENVIRONMENT]);
 }
 
-/// A Project name of 128 characters is the L whole; a longer one gives no L,
-/// and a repository with no recorded id no ST. Kills: a name cut to fit, which
+/// A Project name of 128 characters is the L whole; a longer one, an empty one
+/// and one with a character no repository's name has give no L, and a
+/// repository with no recorded id no ST. Kills: a name cut to fit, which
 /// another repository can have; an empty or made-up value, which every such
-/// repository would share.
+/// repository would share; a name that is a pattern or a path in the cloud's
+/// rule.
 #[test]
 fn a_leaf_leaves_out_a_project_or_repository_id_it_cannot_name() {
     let signer = signer(&rsa_pem(2048));
@@ -363,8 +365,17 @@ fn a_leaf_leaves_out_a_project_or_repository_id_it_cannot_name() {
     let csr = CertificateParams::default()
         .serialize_request(&leaf_key)
         .unwrap();
-    for (length, id, named) in [(128, None, true), (129, Some(7), false)] {
-        let project = "w".repeat(length);
+    for (project, id, named) in [
+        ("w".repeat(128), None, true),
+        ("Web_app-2.0".into(), Some(7), true),
+        ("w".repeat(129), Some(7), false),
+        (String::new(), None, false),
+        ("web/api".into(), None, false),
+        ("*".into(), None, false),
+        ("${aws:username}".into(), None, false),
+        ("web\n".into(), None, false),
+        ("w\u{e9}b".into(), None, false),
+    ] {
         let of = CredentialStep {
             project: project.clone(),
             repository_id: id,
@@ -386,7 +397,7 @@ fn a_leaf_leaves_out_a_project_or_repository_id_it_cannot_name() {
             .map(|a| a.as_str().unwrap())
             .collect();
         let expected: Vec<&str> = named.then_some(project.as_str()).into_iter().collect();
-        assert_eq!(locality, expected, "{length} characters");
+        assert_eq!(locality, expected, "{project:?}");
         assert_eq!(
             subject.iter_state_or_province().count(),
             usize::from(id.is_some())

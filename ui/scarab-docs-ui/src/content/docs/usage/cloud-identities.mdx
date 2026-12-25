@@ -390,17 +390,26 @@ its own name:
 "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/${aws:PrincipalTag/x509Subject/L}"
 ```
 
-**The role's trust policy must still pin CN.** Neither field is unique in an install:
+**The role's trust policy must still pin CN and OU**, as in [What the trust rule
+pins](#what-the-trust-rule-pins). An identity that many repositories use is at Org scope, and is also
+given in Runs with no Environment. Without OU in the trust policy, anyone who can push a branch to a
+repository could push its images. L and ST do not replace CN, because neither is unique in an
+install:
 
 - a Project's name repeats across Orgs. `acme/web` and `beta/web` both have `L=web`, so a role that
   reads only L gives a step of `beta` the ECR repository of `acme`. CN is the id of one identity,
   which belongs to one Org;
 - a repository's id is unique on one forge host only, and a renamed repository keeps its id. Use ST
   together with L, never alone. A certificate has no ST in the cases a token has no
-  [`scarab.repository_id`](#the-repository-id), such as a Run created before the upgrade.
+  [`scarab.repository_id`](#the-repository-id), such as a Run created by a version before 0.30.
 
 Before you use them:
 
+- A Project gets the resource of its own name. Before you enable a repository in Scarab, check that
+  no other team's ECR repository has that name. A repository that was deleted and made again under
+  the same name can get L with no ST when Scarab had no id recorded for the first one. To refuse a
+  certificate with no ST, add `"Null": { "aws:PrincipalTag/x509Subject/ST": "false" }` to the
+  trust policy's `Condition`. We have not tried this condition on AWS.
 - Use them only to allow, with "equals". A certificate can lack either field, and a condition such as
   "not equals" can pass when the field is missing.
 - ECR repository names are lowercase. Scarab puts the Project's name in L as it is, so a Project
@@ -415,8 +424,8 @@ Before you use them:
 
 We tried L and ST on AWS with a rule like the one above. A certificate could start an upload to the
 repository of its own name and to no other, and one without L to none. We did not try a whole image
-push, a name of more than 100 characters, or one with letters outside ASCII. Check on your account
-that a certificate of one repository is refused the resources of another before you rely on them.
+push or a name of more than 100 characters. Check on your account that a certificate of one
+repository is refused the resources of another before you rely on them.
 
 ## GCP: Workload Identity Federation
 
@@ -787,10 +796,10 @@ For each step and each refresh:
 2. The plugin makes a key and sends `POST /_scarab/plugin/v1/step-credential/sign` to the broker,
    with its broker token and `{"exchange_token", "csr"}` (the CSR's DER, base64). Scarab answers
    `{"certificate", "chain", "expires_at"}`. The certificate's subject is Scarab's, never the
-   CSR's: CN is the identity id, OU the Environment id or `none`, O the org, L
-   the Project's name and ST the forge's id of the repository. L is left out when the name is longer
-   than 128 characters, and ST in the cases a token has no [`scarab.repository_id`](#the-repository-id).
-   A token signs once.
+   CSR's: CN is the identity id, OU the Environment id or `none`, O the org, L the Project's name
+   and ST the forge's id of the repository. L is left out when the name is longer than 128
+   characters or has a character other than ASCII letters, digits, `-`, `_` and `.`, and ST in
+   the cases a token has no [`scarab.repository_id`](#the-repository-id). A token signs once.
 3. The plugin sends its signed request to
    `/_scarab/plugin/v1/step-credential/connections/<slot>/<path>` on the broker, with its broker
    token in `x-scarab-broker-token` (its `Authorization` header is the cloud's) and the exchange

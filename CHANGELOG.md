@@ -93,8 +93,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **A cloud identity certificate names the repository.** Its subject has the Project's name as L and the forge's id of
   the repository as ST, so one AWS role can give each repository its own resources. The role's trust policy must still
-  pin the identity id (CN): two Orgs can each have a Project `web`. Projects' names then show in the cloud's records.
-  With `strategy.type: RollingUpdate`, add a rule on the two fields once every server Pod is new.
+  pin the identity id (CN), as two Orgs can each have a Project `web`, and the Environment id (OU). Projects' names
+  then show in the cloud's records. With `strategy.type: RollingUpdate`, add a rule on the two fields once every
+  server Pod is new.
   See [One role for many repositories](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#one-role-for-many-repositories).
 
 ### Enhancement

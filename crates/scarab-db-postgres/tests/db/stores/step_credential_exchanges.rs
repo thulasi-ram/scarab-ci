@@ -1,4 +1,4 @@
-//! Step credential exchanges (ADR-0090, migrations 0138 and 0168) against real
+//! Step credential exchanges (ADR-0090, migrations 0138 and 0170) against real
 //! Postgres: the call budget is counted in the row, so every replica sees
 //! one count. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is
 //! unset.

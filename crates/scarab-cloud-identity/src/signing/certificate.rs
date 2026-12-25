@@ -128,7 +128,7 @@ impl CertificateAuthority {
     /// nothing else in it is used. Its subject and extensions are ignored:
     /// the leaf's subject is CN = the identity id, OU = the Environment id
     /// or `none`, O = the org, L = the Project, ST = the forge's id of the
-    /// repository. A Project whose name an L cannot hold gives no L, and a
+    /// repository. A Project whose name is not fit for L gives no L, and a
     /// Step with no repository id no ST: a name cut short or a placeholder
     /// could be another repository's. Only a P-256 ECDSA or
     /// an RSA key of at least 2048 bits is accepted.
@@ -147,7 +147,7 @@ impl CertificateAuthority {
             dn.push(DnType::OrganizationName, step.org.as_str());
             dn.push(DnType::OrganizationalUnitName, step.environment_id());
             dn.push(DnType::CommonName, identity.as_str());
-            if (1..=MAX_LOCALITY_CHARS).contains(&step.project.chars().count()) {
+            if names_a_repository(&step.project) {
                 dn.push(DnType::LocalityName, step.project.as_str());
             }
             if let Some(id) = step.repository_id {
@@ -271,4 +271,15 @@ pub(super) fn modulus_bits(modulus: &[u8]) -> usize {
         Some(top) => digits.len() * 8 - top.leading_zeros() as usize,
         None => 0,
     }
+}
+
+/// Whether L may hold `project`: the characters GitHub and Forgejo allow in a
+/// repository's name, and no more of them than an L takes. A cloud's rule
+/// puts L into the name of a resource, where `/`, `*` or `$` could reach
+/// another one.
+fn names_a_repository(project: &str) -> bool {
+    (1..=MAX_LOCALITY_CHARS).contains(&project.len())
+        && project
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
