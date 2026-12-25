@@ -105,13 +105,39 @@ pub struct LeaseObservation {
     pub probes: Vec<String>,
 }
 
+/// Rank 3: Postgres cut off through toxiproxy (`crate::partition`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PgCut {
+    /// The proxy that was cut: the servers' or the Depot's.
+    pub proxy: String,
+    pub planned_secs: u64,
+    /// A query over a connection opened before the cut got an answer during
+    /// it.
+    pub answered_during_cut: bool,
+    /// The scheduler lease's `expires_at` 2 s into the cut and at its end.
+    pub lease_early: Option<i64>,
+    pub lease_late: Option<i64>,
+    /// How long after the cut every server was ready and the lease renewed;
+    /// `None` when it took longer than
+    /// [`RECOVERY_SECS`](crate::partition::RECOVERY_SECS).
+    pub recovered_ms: Option<i64>,
+    /// The servers whose container restarted or whose Pod was gone after it.
+    pub restarted_servers: Vec<String>,
+    /// The servers that answered `/livez` with 503 during the cut, each with
+    /// its first such answer. The kubelet restarts a server that goes on
+    /// failing: after 45 s with the chart's defaults, 120 s in chaos mode.
+    #[serde(default)]
+    pub livez_failed: Vec<String>,
+}
+
 /// One fault, as fired.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Fault {
     /// `delete-pod`: a Pod delete with `gracePeriodSeconds: 0`. `kill-server`:
     /// SIGKILL from the kind node. `stop-leader`: SIGSTOP, then SIGCONT, from
     /// the kind node. `pause-node`: `docker pause`, then `docker unpause`, of
-    /// the kind node container.
+    /// the kind node container. `cut-postgres`: every byte through one
+    /// toxiproxy proxy dropped, then its connections closed.
     pub action: String,
     pub pod: String,
     pub pod_uid: Option<String>,
@@ -138,7 +164,7 @@ pub struct Fault {
     #[serde(default)]
     pub victim_role: Option<String>,
     /// Rank 4: when the SIGCONT was sent. `pause-node`: when the unpause
-    /// returned.
+    /// returned. `cut-postgres`: when the proxy passed everything again.
     #[serde(default)]
     pub resumed_at_ms: Option<i64>,
     #[serde(default)]
@@ -152,6 +178,10 @@ pub struct Fault {
     /// whether its owner kept writing after.
     #[serde(default)]
     pub tail: Option<TailObservation>,
+    /// `pg-servers` and `pg-depot`: the cut as done. Its end is
+    /// `resumed_at_ms`.
+    #[serde(default)]
+    pub pg_cut: Option<PgCut>,
 }
 
 impl Fault {

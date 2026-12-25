@@ -210,6 +210,7 @@ mod tests {
                     }})),
                     registry_auth_only: false,
                     privileged_only: false,
+                    allow_fork_code: None,
                 },
                 scarab_pipeline::PlacementProfile {
                     name: "gpu".into(),
@@ -217,6 +218,7 @@ mod tests {
                     k8s: Some(serde_json::json!({"spec": {"nodeSelector": {"gpu": "a100"}}})),
                     registry_auth_only: false,
                     privileged_only: false,
+                    allow_fork_code: None,
                 },
             ],
             ..Default::default()
@@ -361,6 +363,7 @@ mod tests {
                 k8s: Some(serde_json::json!({"spec": {"hostNetwork": true}})),
                 registry_auth_only: false,
                 privileged_only: false,
+                allow_fork_code: None,
             }],
             ..Default::default()
         };

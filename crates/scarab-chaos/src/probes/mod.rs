@@ -5,3 +5,4 @@
 pub mod cache;
 pub mod depot_authz;
 pub mod logs;
+pub mod pod_proxy;

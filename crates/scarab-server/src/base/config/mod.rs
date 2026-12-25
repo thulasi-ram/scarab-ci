@@ -673,9 +673,11 @@ impl Config {
                         "true" => true,
                         "false" => false,
                         _ => {
-                            return Err(ConfigError::InvalidOAuthProviders(format!(
-                                "SCARAB_OAUTH_LOGIN must be `true` or `false`, got {v:?}"
-                            )))
+                            // The value is not named: it may be a secret set
+                            // in the wrong variable, and this error is logged.
+                            return Err(ConfigError::InvalidOAuthProviders(
+                                "SCARAB_OAUTH_LOGIN must be `true` or `false`".into(),
+                            ));
                         }
                     },
                 },

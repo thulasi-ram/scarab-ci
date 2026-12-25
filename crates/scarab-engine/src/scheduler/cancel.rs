@@ -9,8 +9,9 @@ use super::services::{cancel_services_intent, current_service_take, unread_servi
 use super::*;
 
 /// Cancel a run from the API (ADR-0054): drive its non-terminal steps and
-/// the run itself to `Cancelled` durably, release its concurrency slot, and
-/// leave the driver an attempt-scoped [`CANCEL_ATTEMPT`] per in-flight unit
+/// the run itself to `Cancelled` durably, release its concurrency slot
+/// (unless it keeps it until its step Pods are gone), and leave the driver
+/// an attempt-scoped [`CANCEL_ATTEMPT`] per in-flight unit
 /// (SIGTERM + grace — the executor's `cancel`) and a [`CANCEL_SERVICES`] for the
 /// Run's shared services. Returns `Ok(false)` when the run is unknown or
 /// already terminal (nothing to do).
@@ -167,12 +168,13 @@ pub(super) fn cancel_request_stands(events: &[EventKind]) -> bool {
 /// The [`CANCEL_ATTEMPT`] intent for one attempt of `step` whose unit must
 /// go: the driver tears down exactly that attempt's unit, until it is gone.
 ///
-/// Keyed by the attempt: an attempt is stamped `Cancelled` at most once (its
-/// step leaves `Running` with that commit, and a rerun mints a new attempt),
-/// so no two cancels share a key — not the several commits of one cancel
-/// (red team R2-E2b: one shared key retired by a drain between them made a
-/// later step's insert a no-op), not a cancel after a rerun (R2-E1/E3), not
-/// a cancel by a binary that never bumped the reopen generation (R2-E8).
+/// Keyed by the attempt: an attempt is stopped at most once, by a cancel or by
+/// [`stop_attempt`](Scheduler::stop_attempt) (its step then leaves `Running`,
+/// and a rerun mints a new attempt), so no two cancels share a key — not the
+/// several commits of one cancel (red team R2-E2b: one shared key retired by a
+/// drain between them made a later step's insert a no-op), not a cancel after
+/// a rerun (R2-E1/E3), not a cancel by a binary that never bumped the reopen
+/// generation (R2-E8).
 pub(super) fn cancel_attempt_intent(
     run: &RunId,
     step: &StepId,
@@ -263,6 +265,27 @@ impl<'a> Scheduler<'a> {
         Ok(true)
     }
 
+    /// Stop the unit of an Attempt the scheduler is about to settle, although
+    /// the unit may still run. The teardown is written first, so a Run that
+    /// ends with this Attempt has one pending from the moment it ends: that
+    /// is what keeps its concurrency slot until the unit is gone, and what
+    /// tries the stop again when this one fails. Written again after a crash
+    /// it adds nothing, since its key names the Attempt.
+    pub(super) async fn stop_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &ExecHandle,
+    ) -> Result<(), SchedulerError> {
+        let now = self.clock.now().await;
+        self.db
+            .enqueue_outbox(&cancel_attempt_intent(run, step, attempt, now))
+            .await?;
+        self.stop_unit(handle).await;
+        Ok(())
+    }
+
     /// Ask the backend to stop a unit whose Attempt has ended or is about to.
     /// An error is logged and changes nothing: a teardown or the sweep of the
     /// Run's Pods removes the unit later.
@@ -287,7 +310,8 @@ impl<'a> Scheduler<'a> {
 
     /// Cancel a run: drive its non-terminal steps and the run itself to
     /// `Cancelled` durably (no half-cancelled limbo, ADR-0020) and release its
-    /// concurrency slot. Terminating the underlying Pods (SIGTERM + grace →
+    /// concurrency slot, unless it keeps it until its step Pods are gone.
+    /// Terminating the underlying Pods (SIGTERM + grace →
     /// kill) is the executor's job on the k8s-live path; the durable terminal
     /// state recorded here is the guarantee the control plane owns.
     ///
@@ -322,8 +346,8 @@ impl<'a> Scheduler<'a> {
                 return Ok(true);
             }
         }
-        // A run that ended by another writer holds no slot it may keep:
-        // `release_slot` frees only the slot of a settled run.
+        // Another writer may have ended the run. `release_slot` frees the
+        // slot only of an ended run whose step Pods no longer keep it.
         if let Some((group, _)) = self.db.run_concurrency(run).await? {
             self.db.release_slot(&group, run).await?;
         }

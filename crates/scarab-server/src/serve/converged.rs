@@ -170,7 +170,7 @@ async fn tick_cycle(
         // Status posting is best-effort within a tick; a failed post stays on the
         // outbox for the next cycle (at-least-once, idempotent).
         driver.enter("forge status drain");
-        if let Err(e) = crate::launch::forge_status::drain_forge_statuses(
+        if let Err(e) = crate::launch::forge_status::drain_forge_statuses_telling(
             &**forge,
             &**identities,
             &**db,
@@ -178,6 +178,7 @@ async fn tick_cycle(
             32,
             30_000,
             public_url,
+            &|| driver.enter("forge status drain"),
         )
         .await
         {

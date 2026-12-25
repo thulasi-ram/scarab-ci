@@ -56,6 +56,12 @@ policy_struct! {
         /// `has(step.allow_failure)`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub allow_failure: Option<AllowFailure>,
+        /// The Check lane the Step counts toward: its failure fails that
+        /// lane and not the Run. Absent for a Step of the default lane and
+        /// from inputs recorded before it existed, so a rule reads it as
+        /// `has(step.check_lane) && step.check_lane == "advisory"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub check_lane: Option<String>,
     }
 }
 

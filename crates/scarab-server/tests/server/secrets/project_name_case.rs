@@ -132,6 +132,7 @@ fn spec_with_secret() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }
@@ -238,6 +239,7 @@ async fn delivered_to_web_api(secrets: Arc<PostgresSecrets>) -> Vec<(String, Vec
         Arc::new(LogService::new(Arc::new(InMemoryObjectStore::new()), db)),
     );
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId("s1".into()),

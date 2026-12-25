@@ -927,6 +927,18 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "POST",
+        "/v1/orgs/{org}/diagnoses/bulk-moves",
+        "diagnosis.moves.check",
+        "NG",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/diagnoses/bulk-moves/repair",
+        "diagnosis.moves.repair",
+        "CJ-A",
+    ),
+    (
+        "POST",
         "/v1/orgs/{org}/diagnoses/{id}/repair",
         "diagnosis.repair",
         "CJ-A",
@@ -1704,6 +1716,15 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
         ("POST", "/v1/orgs/{org}/diagnoses/moves") => {
             Some(json!({"owner": "acme", "name": "web", "to_connection_id": "c"}))
         }
+        ("POST", "/v1/orgs/{org}/diagnoses/bulk-moves") => {
+            Some(json!({"from_connection_id": "a", "to_connection_id": "b"}))
+        }
+        ("POST", "/v1/orgs/{org}/diagnoses/bulk-moves/repair") => Some(json!({
+            "from_connection_id": "a", "to_connection_id": "b", "account_id": 7,
+            "projects": [{
+                "diagnosis_id": "dg_1", "owner": "acme", "name": "web", "forge_repo_id": 11,
+            }],
+        })),
         ("PUT", "/v1/connections/{id}/org") => Some(json!({"org": "acme"})),
         ("POST", "/v1/orgs/{org}/library-installations") => {
             Some(json!({"name": "acme::libs::deploy", "content_hash": "a".repeat(64)}))
@@ -1800,8 +1821,8 @@ async fn min_role_is_exactly_the_lowest_role_the_handler_accepts() {
     }
 }
 
-/// A member cannot ask for a Project's move to another connection: the
-/// check reads the forge through the Org's connections and records a
+/// A member cannot ask for the move of a Project, or of every Project of a
+/// connection, to another connection: the check reads the forge through the Org's connections and records a
 /// Diagnosis. Not a step-up: the handler refuses the role.
 #[tokio::test]
 async fn a_member_cannot_check_a_move() {
@@ -1809,21 +1830,26 @@ async fn a_member_cannot_check_a_move() {
     h.grant("mia", Scope::Org("acme".into()), Role::Member)
         .await;
     let s = h.browser_session(scoped("mia")).await;
-    let (st, b) = h
-        .cookie(
-            "POST",
-            "/v1/orgs/acme/diagnoses/moves",
-            Some(json!({"owner": "acme", "name": "web", "to_connection_id": "c"})),
-            &s,
-        )
-        .await;
-    assert_eq!(
-        (st, b),
+    for (uri, body) in [
         (
-            StatusCode::FORBIDDEN,
-            Value::String("insufficient role".into())
-        )
-    );
+            "/v1/orgs/acme/diagnoses/moves",
+            json!({"owner": "acme", "name": "web", "to_connection_id": "c"}),
+        ),
+        (
+            "/v1/orgs/acme/diagnoses/bulk-moves",
+            json!({"from_connection_id": "a", "to_connection_id": "c"}),
+        ),
+    ] {
+        let (st, b) = h.cookie("POST", uri, Some(body), &s).await;
+        assert_eq!(
+            (st, b),
+            (
+                StatusCode::FORBIDDEN,
+                Value::String("insufficient role".into())
+            ),
+            "{uri}"
+        );
+    }
 }
 
 /// (f) Tightenings and ungoverned routes never answer `step_up_required`.

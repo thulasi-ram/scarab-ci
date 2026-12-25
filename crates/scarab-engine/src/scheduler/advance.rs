@@ -32,6 +32,7 @@ impl<'a> Scheduler<'a> {
             return Ok(());
         }
         let steps = self.db.steps_of_run(run).await?;
+        self.tell_check_lanes(run, &guard, &steps).await?;
         if steps.is_empty() || !steps.iter().all(|s| s.status.is_terminal()) {
             return Ok(());
         }
@@ -42,8 +43,8 @@ impl<'a> Scheduler<'a> {
         let failed = steps.iter().any(StepRun::fails_run);
         // Verdict-less failures (ADR-0047): a failed step whose last attempt
         // ended in infra (never/post-start) or Lost — no code verdict exists.
-        // An allowed failure is a `Step` verdict, so it is never one; the
-        // filter says so rather than relying on it.
+        // An allowed failure is never one: its exit code is a verdict, or its
+        // Check lane answers for it.
         let dead: Vec<String> = steps
             .iter()
             .filter(|s| s.status == StepStatus::Failed && s.fails_run())
@@ -105,6 +106,43 @@ impl<'a> Scheduler<'a> {
             Vec::new()
         };
         self.settle_run(run, &guard, outcome, journal).await?;
+        Ok(())
+    }
+
+    /// Write what the forge is told of each Check lane of `run`
+    /// ([`check_lane_messages`](crate::check_lane_messages)), from `steps`
+    /// read after `guard`. Every pass compares them with what this process
+    /// wrote last ([`TickHealth`]) and writes them when they differ, so a lane
+    /// that settles, or that a Rerun reopens while the Run goes on, is told by
+    /// the next pass whatever crashed before it; a message already written
+    /// adds nothing. A Run that has not started is told of when it does.
+    async fn tell_check_lanes(
+        &self,
+        run: &RunId,
+        guard: &RunGuard,
+        steps: &[StepRun],
+    ) -> Result<(), SchedulerError> {
+        if guard.status == RunStatus::Pending {
+            return Ok(());
+        }
+        let lanes = crate::check_lanes(steps, guard.status);
+        if lanes.is_empty() {
+            return Ok(());
+        }
+        let told = LanesTold {
+            generation: guard.generation,
+            rearm_seq: guard.rearm_seq,
+            verdicts: lanes.iter().map(|l| (l.name.clone(), l.verdict)).collect(),
+        };
+        if self.health.told_lanes(run, &told) {
+            return Ok(());
+        }
+        let now = self.clock.now().await;
+        for msg in crate::check_lane_messages(run, guard, &lanes, now) {
+            self.db.enqueue_outbox(&msg).await?;
+        }
+        // Only now: after a failed write the next pass writes them all again.
+        self.health.record_lanes(run, told);
         Ok(())
     }
 

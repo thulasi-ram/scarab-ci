@@ -344,11 +344,15 @@ impl InMemoryState {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         started_at: Timestamp,
         at: Timestamp,
     ) -> Result<Option<Attempt>, DbError> {
         // One lock = the Postgres transaction with the step row locked.
         self.holds_leader_term(leader)?;
+        if self.rearm_seq(run) != rearm_seq {
+            return Ok(None);
+        }
         let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) else {
             return Ok(None);
         };
@@ -406,7 +410,7 @@ impl InMemoryState {
     ) -> Result<Option<Attempt>, DbError> {
         // One lock = the Postgres transaction.
         self.holds_leader_term(leader)?;
-        if self.run_rearm_seqs.get(run).copied().unwrap_or(0) != rearm_seq {
+        if self.rearm_seq(run) != rearm_seq {
             return Ok(None);
         }
         let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) else {
@@ -438,7 +442,7 @@ impl InMemoryState {
                     .and_then(|r| r.attempts.iter().find(|a| a.id == id).cloned()))
             }
             scarab_engine::GateReach::Waits(decided) => {
-                let opened = self.open_gate_wait(leader, run, step, started_at, at)?;
+                let opened = self.open_gate_wait(leader, run, step, rearm_seq, started_at, at)?;
                 if opened.is_some() {
                     self.events.push(EventKind {
                         version: scarab_engine::EVENT_VERSION,
@@ -587,11 +591,12 @@ impl GateStore for InMemoryDb {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         started_at: Timestamp,
         at: Timestamp,
     ) -> Result<Option<Attempt>, DbError> {
         self.state()
-            .open_gate_wait(leader, run, step, started_at, at)
+            .open_gate_wait(leader, run, step, rearm_seq, started_at, at)
     }
 
     async fn resolve_gate_wait(

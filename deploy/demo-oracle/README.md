@@ -122,7 +122,9 @@ It also handles the two steps an upgrade used to need by hand:
 
 - **A dump first.** When the Helm release already exists, it runs the nightly
   backup Job once with its own key, `pg/pre-deploy/<UTC time>-<tag>.dump`, and
-  waits for it. The seven nightly slots are not touched. If the dump fails, the
+  waits for it, before it changes Postgres or the release. (When Postgres is not
+  ready, or the CronJob is not there yet, the dump comes after `postgres.yaml`
+  is applied.) The seven nightly slots are not touched. If the dump fails, the
   deploy stops before `helm upgrade`. These dumps are not pruned: delete old
   ones under `pg/pre-deploy/` yourself.
 - **The 0.2.1 StatefulSet.** If `scarab-workspace` still has the chart version

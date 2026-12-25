@@ -225,7 +225,7 @@ impl InMemoryState {
         Ok(self.runs.get(run).map(|status| RunGuard {
             status: *status,
             generation: self.run_reopen_generations.get(run).copied().unwrap_or(0),
-            rearm_seq: self.run_rearm_seqs.get(run).copied().unwrap_or(0),
+            rearm_seq: self.rearm_seq(run),
         }))
     }
 
@@ -294,11 +294,7 @@ impl InMemoryState {
         for w in &iv.writes {
             match w {
                 InterventionWrite::Step(c) => self.check_step_transition(run, &c.step, c.from)?,
-                InterventionWrite::CloseWait { step, .. } if matches!(&self.gate_resolve_race, Some((s, _)) if s == step) =>
-                {
-                    let (_, at) = self.gate_resolve_race.take().expect("matched above");
-                    self.resolve_gate_wait(run, step, &super::steps::released_at(at));
-                }
+                InterventionWrite::CloseWait { step, .. } => self.land_gate_resolve_race(run, step),
                 _ => {}
             }
         }

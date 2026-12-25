@@ -3,7 +3,7 @@
 //! scenario lost data, dead-lettered or tested nothing). Pure: no cluster.
 
 use scarab_chaos::check::*;
-use scarab_chaos::fault::{Fault, Landing, LeaseObservation, NodeSignal, Trigger};
+use scarab_chaos::fault::{Fault, Landing, LeaseObservation, NodeSignal, PgCut, Trigger};
 use scarab_chaos::finding::{Finding, Severity};
 use scarab_chaos::pods::{ContainerView, PodRecord, PodView, STEP_CONTAINER};
 use scarab_chaos::probes::depot_authz::{Counters, Reading, Record};
@@ -1009,4 +1009,143 @@ fn a_restarted_source_stored_whole_again_passes() {
         v.findings,
         v.inconclusive
     );
+}
+
+// --- rank 3: Postgres cut off ---------------------------------------------------
+
+/// `clean()` under a cut that held 45 s, with both Depot Pods ready after it.
+fn cut_off(kind: Kind) -> Facts {
+    let mut f = clean();
+    f.kind = Some(kind);
+    f.faults = vec![Fault {
+        action: "cut-postgres".into(),
+        pod: kind.cut_proxy().unwrap().into(),
+        resumed_at_ms: Some(18 + 45_000),
+        pg_cut: Some(PgCut {
+            proxy: kind.cut_proxy().unwrap().into(),
+            planned_secs: 45,
+            answered_during_cut: false,
+            lease_early: Some(1_000),
+            lease_late: Some(1_000),
+            recovered_ms: Some(4_000),
+            restarted_servers: vec![],
+            livez_failed: vec![],
+        }),
+        ..fault("mid-drain", true)
+    }];
+    f.pod_records.push(depot_record(10, true, 0));
+    f.pod_records.push(depot_record(46_000, true, 0));
+    f
+}
+
+fn depot_record(at_ms: i64, ready: bool, restarts: i64) -> PodRecord {
+    let mut r = pod("d0", "", 1, 2);
+    r.at_ms = at_ms;
+    r.pod.name = "scarab-workspace-0".into();
+    (r.pod.run, r.pod.step, r.pod.attempt) = (None, None, None);
+    r.pod.component = Some("workspace".into());
+    r.pod.phase = "Running".into();
+    r.pod.ready = ready;
+    r.pod.containers[0].restarts = restarts;
+    r
+}
+
+/// Each row changes one thing in a cut that passes: what does not hold after
+/// it fails P1, and what shows that nothing was cut is inconclusive.
+#[test]
+fn a_postgres_cut_is_judged_by_what_the_release_did_after_it() {
+    type Change = fn(&mut Facts);
+    fn cut(f: &mut Facts) -> &mut PgCut {
+        f.faults[0].pg_cut.as_mut().unwrap()
+    }
+    use Outcome::{Fail, Inconclusive, Pass};
+    let rows: [(&str, Kind, Change, Outcome); 14] = [
+        ("servers cut", Kind::PgServers, |_| {}, Pass),
+        ("Depot cut", Kind::PgDepot, |_| {}, Pass),
+        // The servers renew it as usual while only the Depot is cut.
+        (
+            "lease renewed",
+            Kind::PgDepot,
+            |f| cut(f).lease_late = Some(9_000),
+            Pass,
+        ),
+        (
+            "server restarted",
+            Kind::PgServers,
+            |f| cut(f).restarted_servers.push("scarab-1 restarted".into()),
+            Fail,
+        ),
+        (
+            "/livez answered 503",
+            Kind::PgServers,
+            |f| {
+                cut(f)
+                    .livez_failed
+                    .push("scarab-1 10 s into the cut".into())
+            },
+            Fail,
+        ),
+        (
+            "never recovered",
+            Kind::PgServers,
+            |f| cut(f).recovered_ms = None,
+            Fail,
+        ),
+        (
+            "Depot unready",
+            Kind::PgDepot,
+            |f| f.pod_records.push(depot_record(30_000, false, 0)),
+            Fail,
+        ),
+        (
+            "Depot restarted",
+            Kind::PgDepot,
+            |f| f.pod_records.push(depot_record(50_000, true, 1)),
+            Fail,
+        ),
+        (
+            "no cut recorded",
+            Kind::PgServers,
+            |f| f.faults[0].pg_cut = None,
+            Inconclusive,
+        ),
+        (
+            "no fault",
+            Kind::PgDepot,
+            |f| f.faults.clear(),
+            Inconclusive,
+        ),
+        (
+            "Postgres answered",
+            Kind::PgDepot,
+            |f| cut(f).answered_during_cut = true,
+            Inconclusive,
+        ),
+        (
+            "too short",
+            Kind::PgServers,
+            |f| f.faults[0].resumed_at_ms = Some(18 + 44_000),
+            Inconclusive,
+        ),
+        (
+            "lease renewed",
+            Kind::PgServers,
+            |f| cut(f).lease_late = Some(9_000),
+            Inconclusive,
+        ),
+        (
+            "drain over",
+            Kind::PgServers,
+            |f| f.faults[0].landing.as_mut().unwrap().class = "after-window".into(),
+            Inconclusive,
+        ),
+    ];
+    for (what, kind, change, want) in rows {
+        let mut f = cut_off(kind);
+        change(&mut f);
+        let v = evaluate(&f);
+        let why = format!("{kind:?}, {what}: {:?} {:?}", v.findings, v.inconclusive);
+        assert_eq!(v.outcome, want, "{why}");
+        assert_eq!(!fails_of(&v, "P1").is_empty(), want == Fail, "{why}");
+    }
 }

@@ -1089,6 +1089,15 @@
         "kind": "struct",
         "of": "AllowFailure"
        }
+      },
+      {
+       "doc": "The Check lane the Step counts toward: its failure fails that lane and not the Run. Absent for a Step of the default lane and from inputs recorded before it existed, so a rule reads it as `has(step.check_lane) && step.check_lane == \"advisory\"`.",
+       "max_len": 1024,
+       "name": "check_lane",
+       "optional": true,
+       "ty": {
+        "kind": "string"
+       }
       }
      ],
      "name": "AdmittedStep"

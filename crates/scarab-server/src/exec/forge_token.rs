@@ -415,7 +415,7 @@ pub struct ForgeCredentialExecutor {
     logs: Arc<crate::logs::LogService>,
     /// The operator's placement config: which profiles carry a registry
     /// credential (`registry_auth_only`), so a Step that names one is not
-    /// told it runs without one.
+    /// told it runs without one, and which a Run of fork code may not name.
     placement: Option<Arc<scarab_executor_k8s::PlacementConfig>>,
 }
 
@@ -445,8 +445,9 @@ impl ForgeCredentialExecutor {
         }
     }
 
-    /// Read which placement profiles carry a registry credential from the
-    /// operator's `placement` config, the one the k8s executor applies.
+    /// Read which placement profiles carry a registry credential, and which a
+    /// Run of fork code may not name, from the operator's `placement` config,
+    /// the one the k8s executor applies.
     pub fn with_placement(mut self, placement: Arc<scarab_executor_k8s::PlacementConfig>) -> Self {
         self.placement = Some(placement);
         self
@@ -1261,6 +1262,17 @@ impl Executor for ForgeCredentialExecutor {
         // ledger by the innermost layer, from the final spec, before the
         // backend writes it anywhere (`log_ledger`).
         let result: Result<ExecHandle, ExecError> = async {
+            // Run creation refuses a profile the operator does not give to
+            // fork code (git-bug 952b9d8). A Rerun or Retry of a Run from
+            // before that check, or from before the operator changed the
+            // profile, is refused here, before any credential is asked for.
+            if let Some(reason) = self.placement.as_ref().and_then(|placement| {
+                placement.fork_code_refusal(&step.step.0, &spec.placement_profiles)
+            }) {
+                if self.run_is_fork_code(step).await? {
+                    return Err(ExecError::Refused(reason));
+                }
+            }
             // Only a forge-token, sandboxed or `registry_auth` Step asks for a
             // credential or a trust here; the yank check for every other Step is
             // SecretInjecting's.

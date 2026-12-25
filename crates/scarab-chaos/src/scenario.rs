@@ -72,10 +72,31 @@ pub const DRAIN_ESCALATION_SECS: u64 = 300;
 pub const DEPOT_DOWN_SECS: u64 = 240;
 const _: () = assert!(DEPOT_DOWN_SECS > 3 * 60 && DEPOT_DOWN_SECS < DRAIN_ESCALATION_SECS);
 
+/// The server replicas' way to Postgres, a proxy in
+/// `deploy/kind/toxiproxy.yaml`.
+pub const SERVERS_PROXY: &str = "postgres";
+/// The Depot replicas' way to Postgres, a proxy in
+/// `deploy/kind/toxiproxy.yaml`.
+pub const DEPOT_PROXY: &str = "postgres-depot";
+
+/// How long `pg-servers` and `pg-depot` cut Postgres off. Past the scheduler
+/// lease, the outbox claim window and sqlx's 30 s wait for a connection, so
+/// all three run out during it. Short of what ends a server or a drain: a
+/// driver counts as stalled after 60 s, `/livez` answers 503 after 90 s, and a
+/// drain is given up after [`DRAIN_ESCALATION_SECS`].
+pub const PG_CUT_SECS: u64 = 45;
+const _: () = assert!(PG_CUT_SECS > LEASE_TTL_SECS && PG_CUT_SECS > CLAIM_WINDOW_SECS);
+
+/// The longest cut a scenario file may have planned: the driver's stall limit.
+/// A file with a longer one is refused ([`Scenario::read`]).
+pub const MAX_PG_CUT_SECS: u64 = 60;
+const _: () = assert!(PG_CUT_SECS < MAX_PG_CUT_SECS);
+
 /// The scenarios. Rank 1 (ADR-0077 §3): one Depot Pod deleted with grace 0,
 /// at two moments. Rank 2: two server replicas with no fault, one server
-/// SIGKILLed mid-drain, and one SIGKILLed while it stores a step's log. Rank 4: the scheduler leader SIGSTOPped past the
-/// lease TTL, then resumed. The server signals are sent from the kind
+/// SIGKILLed mid-drain, and one SIGKILLed while it stores a step's log. Rank 3: Postgres cut off from the
+/// servers, or from the Depot, for longer than the lease TTL. Rank 4: the
+/// scheduler leader SIGSTOPped past the lease TTL, then resumed. The server signals are sent from the kind
 /// node's PID namespace (`crate::node`): in its container the server is PID
 /// 1 with no init and ignores them. `pause-node` is not one of ADR-0077's
 /// ranks: it checks that a host freeze shorter than the producer Pod's grace
@@ -104,6 +125,16 @@ pub enum Kind {
     /// container, takes the lease over and goes on storing the log. See
     /// `crate::probes::logs`.
     KillTailer,
+    /// Rank 3: while a producer's workspace drain is owed or running (the
+    /// `mid-drain` trigger), drop every byte between the server replicas and
+    /// Postgres for [`PG_CUT_SECS`], then close those connections and let new
+    /// ones through (`crate::partition`). No server may restart, and every
+    /// Run must still succeed.
+    PgServers,
+    /// Rank 3: the same between the Depot replicas and Postgres. The drain's
+    /// record cannot be written meanwhile, and the Depot must stay ready: it
+    /// serves what it has without Postgres.
+    PgDepot,
     /// Rank 4: SIGSTOP the scheduler leader while a producer runs, keep it
     /// stopped until a peer takes the lease over (past the 30 s TTL), then
     /// SIGCONT it.
@@ -132,6 +163,8 @@ impl Kind {
             Kind::TwoReplicas => "two-replicas",
             Kind::KillServer => "kill-server",
             Kind::KillTailer => "kill-tailer",
+            Kind::PgServers => "pg-servers",
+            Kind::PgDepot => "pg-depot",
             Kind::StopLeader => "stop-leader",
             Kind::PauseNode => "pause-node",
             Kind::DepotDown => "depot-down",
@@ -150,7 +183,11 @@ impl Kind {
     /// class; `None` for a scenario with no window.
     pub fn window(self) -> Option<Kind> {
         match self {
-            Kind::MidDrain | Kind::KillServer | Kind::PauseNode => Some(Kind::MidDrain),
+            Kind::MidDrain
+            | Kind::KillServer
+            | Kind::PgServers
+            | Kind::PgDepot
+            | Kind::PauseNode => Some(Kind::MidDrain),
             Kind::MidFeed | Kind::DepotDown => Some(Kind::MidFeed),
             Kind::TwoReplicas | Kind::StopLeader | Kind::KillTailer => None,
         }
@@ -169,6 +206,15 @@ impl Kind {
         )
     }
 
+    /// The toxiproxy proxy a rank 3 scenario cuts.
+    pub fn cut_proxy(self) -> Option<&'static str> {
+        match self {
+            Kind::PgServers => Some(SERVERS_PROXY),
+            Kind::PgDepot => Some(DEPOT_PROXY),
+            _ => None,
+        }
+    }
+
     /// The seeded delay range after the trigger, in ms. Measured 2026-11-01
     /// at 2+2 on colima (2 vCPU) with 64 x 2 MiB per producer: the drain
     /// window (step exit to root annotation) was 63 s, the feed 8 s. The
@@ -183,9 +229,9 @@ impl Kind {
             // Early in the step's print time, so the takeover (the tail
             // lease's 45 s TTL) happens while it still prints.
             Kind::KillTailer => 0..=3_000,
-            // Early in the drain window: the pause must start before the
+            // Early in the drain window: the fault must start before the
             // drain records its root.
-            Kind::PauseNode => 0..=2_000,
+            Kind::PauseNode | Kind::PgServers | Kind::PgDepot => 0..=2_000,
             // Early in the fetch, so its first attempt fails on the outage.
             Kind::DepotDown => 0..=2_000,
             Kind::TwoReplicas => 0..=0,
@@ -339,8 +385,8 @@ pub struct Scenario {
     pub quiesced_at_ms: Option<i64>,
     pub notes: Vec<String>,
     /// The Cache probe (`crate::probes::cache`, invariant C1): its Runs are not in
-    /// `runs`. `None` in a file written before it existed; a replay of such a
-    /// file runs no probe.
+    /// `runs`. `None` for rank 3, and in a file written before it existed; a
+    /// replay of such a file runs no probe.
     #[serde(default)]
     pub cache: Option<crate::probes::cache::CacheProbe>,
     /// `kill-tailer`'s log workload: the step's line count and the planted
@@ -370,7 +416,12 @@ impl Scenario {
         depot_replicas: u32,
     ) -> Self {
         let quiesce_bound_secs = quiesce_bound_secs(&workload);
-        let cache = Some(crate::probes::cache::CacheProbe::new(&workload.image));
+        // Rank 3 leaves the probe out: its seed Run takes about a minute, and a
+        // Cache missed during the cut says nothing.
+        let cache = kind
+            .cut_proxy()
+            .is_none()
+            .then(|| crate::probes::cache::CacheProbe::new(&workload.image));
         let logs = (kind == Kind::KillTailer)
             .then(|| crate::probes::logs::LogProbe::new(seed, &workload.image));
         Self {
@@ -441,6 +492,18 @@ impl Scenario {
                 p.planned_secs
             ));
         }
+        if let Some(c) = s
+            .faults
+            .iter()
+            .filter_map(|f| f.pg_cut.as_ref())
+            .find(|c| c.planned_secs > MAX_PG_CUT_SECS)
+        {
+            return Err(format!(
+                "{}: a cut-postgres fault planned {} s, above the {MAX_PG_CUT_SECS} s maximum",
+                path.display(),
+                c.planned_secs
+            ));
+        }
         Ok(s)
     }
 
@@ -492,7 +555,7 @@ pub fn classify(window: Kind, fired_at_ms: i64, start: Option<i64>, end: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fault::NodePause;
+    use crate::fault::{NodePause, PgCut};
 
     #[test]
     fn a_seed_gives_the_same_plan_and_stays_in_range() {
@@ -706,5 +769,44 @@ mod tests {
         assert_eq!(Kind::DepotDown.window(), Some(Kind::MidFeed));
         assert_eq!(Kind::DepotDown.target_step(), "consume");
         assert!(Kind::DepotDown.has_fault() && !Kind::DepotDown.targets_servers());
+    }
+
+    /// Rank 3 parses from the recipe's argument, keeps the mid-drain trigger
+    /// and window, cuts one proxy each, and runs no Cache probe. A file that
+    /// planned a longer cut than the maximum is refused.
+    #[test]
+    fn rank_3_cuts_one_proxy_mid_drain() {
+        use clap::ValueEnum as _;
+        for (name, kind, proxy) in [
+            ("pg-servers", Kind::PgServers, "postgres"),
+            ("pg-depot", Kind::PgDepot, "postgres-depot"),
+        ] {
+            assert_eq!(Kind::from_str(name, false), Ok(kind));
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            assert_eq!(kind.as_str(), name);
+            assert_eq!(kind.window(), Some(Kind::MidDrain));
+            assert_eq!(kind.target_step(), "produce");
+            assert!(kind.has_fault() && !kind.targets_servers());
+            assert_eq!(kind.cut_proxy(), Some(proxy));
+        }
+        assert_eq!(Kind::MidDrain.cut_proxy(), None);
+
+        let mut s = Scenario::new(Kind::PgDepot, 1, Workload::default(), 2, 2);
+        assert_eq!(s.cache, None);
+        let dir = std::env::temp_dir().join(format!("scarab-chaos-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("scenario.json");
+        for (planned_secs, reads) in [(PG_CUT_SECS, true), (MAX_PG_CUT_SECS + 1, false)] {
+            s.faults = vec![Fault {
+                pg_cut: Some(PgCut {
+                    planned_secs,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }];
+            s.write(&file).unwrap();
+            assert_eq!(Scenario::read(&file).is_ok(), reads, "{planned_secs} s");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

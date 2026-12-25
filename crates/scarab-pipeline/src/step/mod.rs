@@ -21,7 +21,8 @@ pub use credentials::{
     MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 pub use failure::{
-    AllowFailure, ExitCodes, Retry, RetryOn, MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE,
+    is_check_lane_name, AllowFailure, ExitCodes, Retry, RetryOn, CHECK_LANE_NAME_MAX,
+    MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE, MAX_CHECK_LANES,
 };
 pub(crate) use gate::{is_connection_name, sha256_hex};
 pub use gate::{
@@ -258,6 +259,15 @@ pub struct StepSpec {
     /// matrix expands, so a compiled Step never holds a `when`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_failure: Option<AllowFailure>,
+    /// The **Check lane** this Step counts toward: a verdict of the Run
+    /// posted as its own commit status, `scarab/<pipeline>/<lane>`. Absent =
+    /// the default lane, whose verdict is the Run's status. A failure of a
+    /// Step in another lane, for any reason, fails that lane and not the
+    /// Run. The name is checked by
+    /// [`is_check_lane_name`](crate::is_check_lane_name). Not allowed on a
+    /// gate, a `deploy: true` Step or an invoke step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_lane: Option<String>,
     /// Authoring-only fan-out modifier; `None` on every compiled step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<Matrix>,

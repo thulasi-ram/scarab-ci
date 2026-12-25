@@ -85,6 +85,7 @@ import {
   connections,
   orgRepos,
   orgReposPage,
+  bulkMovesRoute,
   checkMoveRoute,
   repairsRoute,
   setRepoEnabled,
@@ -931,6 +932,8 @@ export function route(pathname: string, search: string, method: string, body = "
   }
   if (/^\/v1\/orgs\/[^/]+\/secrets\/matrix$/.test(p)) return json(orgSecretMatrix());
   if (/^\/v1\/orgs\/[^/]+\/secrets\/orphaned$/.test(p)) return json(orphanedSecretsList());
+  const bulk = bulkMovesRoute(p, method, body);
+  if (bulk) return bulk;
   const moved = checkMoveRoute(p, method, body);
   if (moved) return moved;
   const repairs = repairsRoute(p, method);

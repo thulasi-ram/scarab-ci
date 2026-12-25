@@ -854,6 +854,7 @@ impl Executor for RecordingExec {
 
 fn secret_step() -> (StepRun, StepSpec) {
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId("ship".into()),
@@ -896,6 +897,7 @@ fn secret_step() -> (StepRun, StepSpec) {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     (step, spec)
@@ -1416,7 +1418,7 @@ async fn a_fork_pull_requests_k8s_overlay_is_refused_at_run_creation() {
     assert!(spec.k8s_overlay.is_some(), "the overlay is kept");
 
     let db = InMemoryDb::new();
-    let err = trigger_runs_from_event(
+    let outcome = trigger_runs_from_event(
         &forge,
         &db,
         &FakeClock::new(1_000),
@@ -1424,10 +1426,12 @@ async fn a_fork_pull_requests_k8s_overlay_is_refused_at_run_creation() {
         &pull_request(true),
     )
     .await
-    .expect_err("a fork's overlay is refused");
+    .expect("a refusal decides the Pipeline");
+    assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run");
+    assert_eq!(outcome.refused.len(), 1, "{outcome:?}");
     assert!(
-        err.to_string()
+        outcome.refused[0].reason
             .contains("a fork pull request's Run (or a Run locked out of its Environment) may not use `k8s_overlay`"),
-        "{err}"
+        "{outcome:?}"
     );
 }

@@ -36,6 +36,7 @@ async fn workspace_flows_from_a_to_b_through_the_cas() {
     // One unique run id for both steps: they share the run's workspace.
     let run = unique_run("run-ws");
     let step_run = |id: &str, attempt: &str| StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run.clone()),
         step: StepId(id.into()),
@@ -86,6 +87,7 @@ async fn workspace_flows_from_a_to_b_through_the_cas() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     async fn settle(exec: &K8sExecutor, h: &ExecHandle) -> ExecState {
@@ -260,6 +262,7 @@ async fn a_green_attempt_is_backed_by_a_durable_snapshot_at_the_instant_it_goes_
         .with_workspace_service(ws.fetch.clone());
 
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(unique_run("run-ws-durable")),
         step: StepId("produce".into()),
@@ -314,6 +317,7 @@ async fn a_green_attempt_is_backed_by_a_durable_snapshot_at_the_instant_it_goes_
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
 
@@ -471,6 +475,7 @@ async fn a_missing_input_snapshot_fails_the_attempt_instead_of_hanging() {
         .with_workspace_service(ws.fetch.clone());
 
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(unique_run("run-ws-missing")),
         step: StepId("consume".into()),
@@ -523,6 +528,7 @@ async fn a_missing_input_snapshot_fails_the_attempt_instead_of_hanging() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
 
@@ -577,6 +583,7 @@ async fn a_step_with_inputs_is_refused_when_no_workspace_service_is_configured()
     let exec = K8sExecutor::with_client(ns, client).with_workspace_cas(cas);
 
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(unique_run("run-ws-unconfigured")),
         step: StepId("consume".into()),
@@ -627,6 +634,7 @@ async fn a_step_with_inputs_is_refused_when_no_workspace_service_is_configured()
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let pods: kube::Api<k8s_openapi::api::core::v1::Pod> = kube::Api::namespaced(
@@ -701,6 +709,7 @@ async fn declared_outputs_publish_only_those_paths_through_the_cas() {
         .with_workspace_service(ws.fetch.clone());
 
     let step_run = |id: &str| StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId(id.into()),
@@ -751,6 +760,7 @@ async fn declared_outputs_publish_only_those_paths_through_the_cas() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
 
@@ -866,6 +876,7 @@ async fn fanin_collision_summary_survives_the_termination_log_as_uid_65532() {
 
     let run_id = unique_run("run-fanin");
     let step_run = |id: &str| StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId(id.into()),
@@ -916,6 +927,7 @@ async fn fanin_collision_summary_survives_the_termination_log_as_uid_65532() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     async fn settle(exec: &K8sExecutor, h: &ExecHandle) -> ExecState {

@@ -11,6 +11,8 @@ use scarab_engine::{ExecError, Executor, RunId, StepRun, StepSpec};
 struct FakeExecState {
     /// Scripted outcomes a test wants `poll` to return, in order.
     scripted: Vec<ExecState>,
+    /// What every poll of a handle reports ([`FakeExecutor::settle`]).
+    settled: HashMap<String, ExecState>,
     /// The forge credential each launched unit holds (ADR-0076 §9), as the
     /// k8s per-Pod token Secret holds it, until `delete_unit_secrets`.
     forge_credentials: HashMap<String, scarab_engine::MountedForgeCredential>,
@@ -68,6 +70,9 @@ struct FakeExecState {
     /// The most recent spec each handle was launched with — lets a test assert
     /// launch-time interpolation (ADR-0041) rewrote `${{ … }}` before launch.
     launched_specs: HashMap<String, StepSpec>,
+    /// The upstream steps each handle was last launched with
+    /// (`StepRun::needs`), which the k8s backend places the unit by.
+    launched_needs: HashMap<String, Vec<scarab_engine::StepId>>,
     /// The cloud identities each handle's refreshes wrote, in call order
     /// (`Executor::refresh_identity_tokens`). A handle whose credentials
     /// `delete_unit_secrets` deleted, or that was never launched, is gone.
@@ -222,6 +227,18 @@ impl FakeExecutor {
     /// test scripts is the next one `poll` reports.
     pub fn clear_scripted_outcomes(&self) {
         self.inner.lock().unwrap().scripted.clear();
+    }
+
+    /// What every poll of `handle` reports from now on. Unlike
+    /// [`script_outcome`](Self::script_outcome), a poll does not use it up:
+    /// a unit that ended keeps its exit code, also for a caller that asks
+    /// again.
+    pub fn settle(&self, handle: &str, state: ExecState) {
+        self.inner
+            .lock()
+            .unwrap()
+            .settled
+            .insert(handle.to_string(), state);
     }
 
     /// Declare that `handle` has died (the backend lost it).
@@ -437,6 +454,17 @@ impl FakeExecutor {
             .cloned()
     }
 
+    /// The upstream steps `handle` was last launched with; `None` if it was
+    /// never launched.
+    pub fn launched_needs(&self, handle: &ExecHandle) -> Option<Vec<scarab_engine::StepId>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .launched_needs
+            .get(&handle.0)
+            .cloned()
+    }
+
     /// How many times the given handle was launched (0 if never).
     pub fn launch_count(&self, handle: &ExecHandle) -> u32 {
         self.inner
@@ -614,6 +642,8 @@ impl Executor for FakeExecutor {
         }
         *st.launches.entry(handle.0.clone()).or_insert(0) += 1;
         st.launched_specs.insert(handle.0.clone(), spec.clone());
+        st.launched_needs
+            .insert(handle.0.clone(), step.needs.clone());
         // A re-drive writes its credential over the unit's, as the k8s
         // executor replaces the Secret.
         if let Some(f) = &spec.forge_token {
@@ -659,6 +689,9 @@ impl Executor for FakeExecutor {
         let mut st = self.inner.lock().unwrap();
         if st.dead.contains(handle) {
             return Ok(ExecState::Lost);
+        }
+        if let Some(state) = st.settled.get(&handle.0) {
+            return Ok(state.clone());
         }
         // Consume the next scripted outcome; default to Running while unscripted.
         if st.scripted.is_empty() {

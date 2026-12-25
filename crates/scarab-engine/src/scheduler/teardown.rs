@@ -18,6 +18,25 @@ fn log_teardown_error(msg: &OutboxMessage, error: &dyn std::fmt::Display) {
     );
 }
 
+/// How long after each check of a unit that is still terminating the next one
+/// comes, in seconds, at the default outbox window of 30 s: ten checks in five
+/// minutes. The first ones are close together, because most units go within
+/// seconds of the cancel and the next Run of a concurrency group may wait for
+/// it; one comes soon after the 30 s grace a cancel gives a Pod; and the last
+/// ones leave a slow node its time before the teardown is abandoned.
+const TEARDOWN_CHECK_GAPS_SECS: [i64; MAX_DELIVERY_ATTEMPTS as usize - 1] =
+    [3, 4, 8, 20, 20, 45, 60, 70, 70];
+
+/// The gap after check `checks` (counted from 1) of a unit that is still
+/// terminating, for an outbox window of `visibility_ms`. Counted in checks and
+/// not from the age of the message: a control plane that was down for five
+/// minutes still makes every check.
+fn teardown_check_gap_ms(checks: u32, visibility_ms: i64) -> i64 {
+    let last = TEARDOWN_CHECK_GAPS_SECS.len() - 1;
+    let i = (checks.saturating_sub(1) as usize).min(last);
+    TEARDOWN_CHECK_GAPS_SECS[i] * 1000 * visibility_ms / 30_000
+}
+
 /// What one pass of a teardown message over its units reached (git-bug
 /// f22056d; review correctness LOW `cancel_until_gone`). A genuine failure
 /// outranks a unit still terminating, which outranks every unit gone.
@@ -435,8 +454,9 @@ impl<'a> Scheduler<'a> {
     /// message dead-letters (stops redelivering) and a diagnostic lands on the
     /// run's event log, so an unreachable backend can't spin teardown forever.
     /// A unit that is merely still terminating ([`TeardownPass::StillTerminating`])
-    /// is retried the same way, and its diagnostic says so rather than calling
-    /// it a failed teardown. Teardown is idempotent, so a redelivery after a partial success re-cancels
+    /// is retried up to the same ceiling, sooner at first
+    /// ([`teardown_check_gap_ms`]), and its diagnostic says so rather than
+    /// calling it a failed teardown. Teardown is idempotent, so a redelivery after a partial success re-cancels
     /// the already-gone Pods harmlessly. The run's own state is never touched —
     /// this is pure resource hygiene; fencing already keeps the durable state
     /// correct whether or not the stale Pod dies.
@@ -446,6 +466,7 @@ impl<'a> Scheduler<'a> {
         outcome: TeardownPass,
     ) -> Result<(), SchedulerError> {
         let mut error = None;
+        let terminating = matches!(outcome, TeardownPass::StillTerminating(_));
         let why = match outcome {
             TeardownPass::Gone => {
                 self.db.mark_dispatched(msg.id).await?;
@@ -514,6 +535,11 @@ impl<'a> Scheduler<'a> {
                 log_teardown_error(msg, e);
             }
             self.abandon_teardown(msg, why).await?;
+        } else if terminating {
+            // Best-effort: without it the next check comes after the whole
+            // window, which is only slower.
+            let gap = teardown_check_gap_ms(failures, self.cfg.outbox_visibility_ms);
+            let _ = self.db.renew_outbox_claim(msg.id, &self.owner, gap).await;
         }
         Ok(())
     }
@@ -548,5 +574,30 @@ impl<'a> Scheduler<'a> {
             now,
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminating_unit_is_checked_soon_then_less_often_for_five_minutes() {
+        let mut at = 0;
+        let checks: Vec<i64> = (1..MAX_DELIVERY_ATTEMPTS)
+            .map(|n| {
+                at += teardown_check_gap_ms(n, 30_000);
+                at
+            })
+            .collect();
+        assert!(checks[0] <= 5_000, "{checks:?}");
+        assert!(
+            checks.iter().any(|at| (30_001..=40_000).contains(at)),
+            "one soon after a cancel's 30 s grace: {checks:?}"
+        );
+        assert_eq!(checks.last(), Some(&300_000), "{checks:?}");
+        // It follows the outbox window, down to none.
+        assert_eq!(teardown_check_gap_ms(1, 10_000), 1_000);
+        assert_eq!(teardown_check_gap_ms(9, 0), 0);
     }
 }

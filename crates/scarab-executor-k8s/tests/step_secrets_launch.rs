@@ -178,6 +178,7 @@ fn executor(url: &str) -> K8sExecutor {
 
 fn step() -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId("deploy".into()),
@@ -248,6 +249,7 @@ fn spec() -> StepSpec {
         forge_token: None,
         sandbox: None,
         registry_auth: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

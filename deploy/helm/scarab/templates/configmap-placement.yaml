@@ -46,13 +46,13 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $profileKeys := list "name" "default" "k8s" "registry_auth_only" "privileged_only" -}}
+{{- $profileKeys := list "name" "default" "k8s" "registry_auth_only" "privileged_only" "allow_fork_code" -}}
 {{- range $p := .Values.scarab.placement.profiles }}
 {{- range $key, $value := $p }}
 {{- if not (has $key $profileKeys) }}
 {{- fail (printf "scarab.placement profile %q: unknown key %q — a profile has %s (snake_case). Pod fields go in its `k8s: {spec: {...}}`." (toString $p.name) $key (join ", " $profileKeys)) }}
 {{- end }}
-{{- if and (has $key (list "default" "registry_auth_only" "privileged_only")) (not (has (lower (toString $value)) (list "true" "false"))) }}
+{{- if and (has $key (list "default" "registry_auth_only" "privileged_only" "allow_fork_code")) (not (has (lower (toString $value)) (list "true" "false"))) }}
 {{- fail (printf "scarab.placement profile %q: `%s` is %s; it takes true or false" (toString $p.name) $key (toJson $value)) }}
 {{- end }}
 {{- end }}
@@ -60,6 +60,9 @@
 {{- $names := list -}}
 {{- range $p := .Values.scarab.placement.profiles }}{{- $names = append $names (toString $p.name) }}{{- end }}
 {{- range $p := .Values.scarab.placement.profiles }}
+{{- if and (eq (lower (toString $p.default)) "true") (eq (lower (toString $p.allow_fork_code)) "false") }}
+{{- fail (printf "scarab.placement: profile %q sets both `default` and `allow_fork_code: false`; a fork's step that names no profile would run on it" $p.name) }}
+{{- end }}
 {{- if eq (lower (toString $p.privileged_only)) "true" }}
 {{- $spec := ($p.k8s | default dict).spec | default dict }}
 {{- $node := ($spec.affinity | default dict).nodeAffinity | default dict }}

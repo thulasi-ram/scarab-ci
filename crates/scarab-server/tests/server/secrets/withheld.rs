@@ -25,6 +25,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecState, Executor};
 use scarab_engine::{Attempt, AttemptId, AttemptOutcome, Clock, Db, RunId, Scheduler, Timestamp};
 use scarab_forge::{Event, RepoRef};
+use scarab_identity::{ForkRunApproval, ForkRunApprovalStore};
 use scarab_project::EnvironmentProtectionRules;
 use scarab_server::forge_token::ForgeCredentialExecutor;
 use scarab_server::{
@@ -790,6 +791,7 @@ steps:
             k8s: Some(serde_json::json!({"spec": {"serviceAccountName": "ecr-pusher"}})),
             registry_auth_only: true,
             privileged_only: false,
+            allow_fork_code: None,
         }],
         ..Default::default()
     }));
@@ -1065,6 +1067,86 @@ async fn the_warning_names_run_and_step_once_per_step() {
     let spec = s.db.step_spec(&run, &step.step).await.unwrap().unwrap();
     s.executor().launch(&step, &spec).await.unwrap();
     assert_eq!(out.lines(), first, "no warning at the second Attempt");
+}
+
+// Attack: a fork's Run stored before the operator's config gave `deployer` a
+// ServiceAccount (or before Run creation checked it) is rerun. Safe outcome:
+// the launch asks again, and the Step fails with no Pod, also once somebody
+// released the Run's Fork Run approval. The repository's own Run launches
+// with the same profile (git-bug 952b9d8).
+#[tokio::test]
+async fn a_stored_fork_run_does_not_launch_with_a_profile_forks_may_not_have() {
+    let yaml = "on: { push: {}, pull_request: {} }\nsteps:\n  \
+                - { id: ship, image: busybox, placement_profiles: [deployer] }\n";
+    let mut s = Stack::new(Store::InMemory, yaml, Default::default())
+        .await
+        .unwrap();
+    let fork = s.trigger(&fork_pr()).await;
+    let own = s.trigger(&push()).await;
+    let approval = scarab_testkit::InMemoryForkRunApproval::new();
+    approval
+        .put_fork_run_approval(
+            "acme",
+            ForkRunApproval::default(),
+            ForkRunApproval::All,
+            "seed",
+            0,
+        )
+        .await
+        .unwrap();
+    // Another pull request, so neither Run replaces the other.
+    let mut second = fork_pr();
+    if let Event::PullRequest { number, .. } = &mut second {
+        *number = 8;
+    }
+    let released = trigger_run_from_event(
+        s.forge.as_ref(),
+        s.db.as_ref(),
+        s.clock.as_ref(),
+        AdmissionPorts {
+            fork_run_approval: Some(&approval),
+            ..AdmissionPorts::default()
+        },
+        &second,
+    )
+    .await
+    .unwrap()
+    .remove(0);
+    s.tick(&released, 2).await.unwrap();
+    let steps = s.db.steps_of_run(&released).await.unwrap();
+    let gate = steps.iter().find(|s| s.is_gate()).expect("the gate");
+    scarab_engine::release_gate(s.db.as_ref(), s.clock.as_ref(), &released, &gate.step, None)
+        .await
+        .unwrap();
+    s.placement = Some(Arc::new(
+        serde_json::from_value(serde_json::json!({ "profiles": [
+            { "name": "deployer", "k8s": { "spec": { "serviceAccountName": "prod-sa" } } }
+        ] }))
+        .unwrap(),
+    ));
+    s.tick(&fork, 4).await.unwrap();
+    s.tick(&released, 4).await.unwrap();
+    s.tick(&own, 4).await.unwrap();
+
+    for (run, case) in [(&fork, "no gate"), (&released, "released")] {
+        let steps = s.db.steps_of_run(run).await.unwrap();
+        let step = steps.iter().find(|s| s.step.0 == "ship").unwrap();
+        let attempt = step.attempts.last().expect(case);
+        assert_eq!(
+            attempt.failure,
+            Some(scarab_engine::FailureKind::Config),
+            "{case}"
+        );
+        let why = attempt.failure_detail.as_deref().unwrap_or_default();
+        assert!(
+            why.contains("`deployer`") && why.contains("from a fork") && !why.contains("prod-sa"),
+            "{case}: {why}"
+        );
+    }
+    assert_eq!(
+        s.db.run_status(&own).await.unwrap(),
+        Some(scarab_engine::RunStatus::Succeeded)
+    );
 }
 
 /// git-bug dfa1b5f: with the backend making build Pods for BuildKit's

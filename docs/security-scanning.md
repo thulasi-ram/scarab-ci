@@ -66,14 +66,22 @@ that PR adds, so new problems still show up in review.
 
 - **A dependency advisory:** `cargo update -p <crate>`, or bump the parent
   crate. If no fix exists and the code path is not reachable, add the id to
-  `ignore` in `deny.toml` with the reason and a date to look again.
+  `ignore` in `deny.toml` with the reason and a date to look again. Trivy also
+  reports a crate that is in `Cargo.lock` and never built; that one goes in
+  `.trivyignore.yaml`, by package version.
+- **A Trivy check that does not apply:** add it to `.trivyignore.yaml` with the
+  files it is about and the reason.
 - **A secret:** rotate it first. Then add the finding's fingerprint to
   `.betterleaksignore` so the old commit stops failing the scan. A fake value
   in a test can carry a `betterleaks:allow` comment. On a pull request both
   are read from the base branch, and allow comments are ignored, so an
   exemption takes effect only after it is merged.
-- **An Opengrep or CodeQL false positive:** dismiss it in the Security tab
-  with the reason. If a rule is wrong more often than right, fix the rule and
+- **An Opengrep false positive:** put a `nosemgrep: <rule>` comment with the
+  reason on the line. The scan leaves that finding out of the report and of
+  what it uploads, and prints how many it left out for each tool, as in
+  `opengrep     no findings (2 suppressed, left out)`.
+- **A CodeQL false positive:** dismiss it in the Security tab with the
+  reason. If a rule is wrong more often than right, fix the rule and
   add the case to `.opengrep/rules/scarab.rs`.
 
 ## Pinned versions

@@ -1036,6 +1036,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/diagnoses/bulk-moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check the moves of a connection's Projects to another connection, for review (admin) */
+        post: operations["check_moves"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/diagnoses/bulk-moves/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move several Projects to another connection (admin; one passkey for the named Projects) */
+        post: operations["repair_moves"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/diagnoses/moves": {
         parameters: {
             query?: never;
@@ -4521,6 +4555,90 @@ export interface components {
              */
             name: string;
         };
+        /**
+         * @description A Check lane of the Run beside the default one, whose verdict is the
+         *     Run's `status`. The forge shows it as the commit status
+         *     `scarab/<pipeline>/<name>`.
+         */
+        CheckLaneDto: {
+            /** @description The ids of the lane's steps that failed it. Omitted when none. */
+            failed?: string[];
+            name: string;
+            /**
+             * @description The ids of the lane's steps that did not run because a step before
+             *     them failed the Run. They fail the lane too. Omitted when none.
+             */
+            not_run?: string[];
+            verdict: components["schemas"]["CheckLaneVerdict"];
+        };
+        /**
+         * @description The verdict of a Check lane: `pending` until each of its steps finished.
+         * @enum {string}
+         */
+        CheckLaneVerdict: "pending" | "succeeded" | "failed" | "cancelled";
+        /**
+         * @description `POST …/diagnoses/bulk-moves` body: the connections to move Projects
+         *     from and to.
+         */
+        CheckMovesRequest: {
+            /**
+             * @description Check only the Projects whose name sorts after this one: the last
+             *     answer's `resume_after`.
+             */
+            after?: string | null;
+            /** @description A connection of the Org: the Projects bound through it are checked. */
+            from_connection_id: string;
+            /** @description Another connection of the Org, on the same forge and account. */
+            to_connection_id: string;
+        };
+        /** @description What a check of the Projects of a connection found. */
+        CheckMovesResultDto: {
+            /**
+             * Format: int64
+             * @description How many Projects one Repair, and so one passkey, moves at most.
+             */
+            moved_per_request: number;
+            /** @description What to know of the moves beside what they change, one line each. */
+            notes: string[];
+            /** @description The Projects of this answer, by name. */
+            results: components["schemas"]["CheckedMoveDto"][];
+            /**
+             * @description Ask again with this as `after` for the Projects not checked yet.
+             *     Absent when none is left, or, beside `stopped`, to start again from
+             *     the first.
+             */
+            resume_after?: string | null;
+            /**
+             * @description Why the check stopped before the last Project: the forge is limiting
+             *     requests or does not answer. Every Project after that is in `results`
+             *     as `not_checked`. Wait before you ask again.
+             */
+            stopped?: string | null;
+            /**
+             * Format: int64
+             * @description How many Projects of the Org are bound through the connection.
+             */
+            total: number;
+        };
+        /** @description One Project of a check. */
+        CheckedMoveDto: {
+            /**
+             * @description Why it is not `ready`: a code of the single move's check, `not_found`
+             *     (the Org has no such Project any more) or `store_failed` (the
+             *     database failed).
+             */
+            code?: string | null;
+            diagnosis?: null | components["schemas"]["DiagnosisDto"];
+            message?: string | null;
+            name: string;
+            outcome: components["schemas"]["CheckedMoveOutcome"];
+            owner: string;
+        };
+        /**
+         * @description What the check of one Project found.
+         * @enum {string}
+         */
+        CheckedMoveOutcome: "ready" | "refused" | "not_checked";
         ChooseLibraryIdentityRequest: {
             /** @description The name of the cloud identity it gets. */
             identity: string;
@@ -4700,6 +4818,18 @@ export interface components {
              *     Principal being merged in.
              */
             credential: Record<string, never>;
+        };
+        /** @description One Project of a Repair, as the check showed it. */
+        ConfirmedMove: {
+            /** @description The open Diagnosis of its move. */
+            diagnosis_id: string;
+            /**
+             * Format: int64
+             * @description The repository id the Project records.
+             */
+            forge_repo_id: number;
+            name: string;
+            owner: string;
         };
         /**
          * @description One registered forge connection, as global Settings renders it.
@@ -7097,6 +7227,11 @@ export interface components {
          */
         MissingGateModeDto: "add" | "refuse";
         /**
+         * @description How the Repair of one Project ended.
+         * @enum {string}
+         */
+        MoveOutcome: "moved" | "refused" | "not_applied" | "unknown";
+        /**
          * @description `POST …/diagnoses/moves` body: the Project and the connection it is to
          *     be bound through.
          */
@@ -7106,6 +7241,25 @@ export interface components {
             owner: string;
             /** @description A connection of the Org, on the same forge and account. */
             to_connection_id: string;
+        };
+        /** @description One Project of a Repair, and how it ended. */
+        MovedProjectDto: {
+            /**
+             * @description Why it did not move: a code of the single Repair, `not_found` (the Org
+             *     has no such Diagnosis), `not_confirmed` (its Diagnosis has other facts
+             *     than the ones confirmed) or `store_failed` (the database failed).
+             */
+            code?: string | null;
+            diagnosis_id: string;
+            /**
+             * @description What is left for a person to do for this Project, one line each (a
+             *     webhook that could not be removed).
+             */
+            follow_up: string[];
+            message?: string | null;
+            name: string;
+            outcome: components["schemas"]["MoveOutcome"];
+            owner: string;
         };
         /**
          * @description What a human is asked to confirm: the server-rendered, redacted
@@ -8894,8 +9048,9 @@ export interface components {
              * @description `compile`, `when` (a `when:` that could not be decided), `yanked`,
              *     `policy`, `environment`, `event_field`, `forge_token`, `sandbox`,
              *     `registry_credential`, `cloud_identity`, `approval_gate`,
-             *     `plugin_connection`, `schedule` or `upstream` (a loop or too long a
-             *     chain of follow-ups).
+             *     `plugin_connection`, `step_privileges` (a privilege, a `k8s_overlay`
+             *     or a placement profile a Step may not have), `schedule` or `upstream`
+             *     (a loop or too long a chain of follow-ups).
              */
             reason_kind: string;
             sha?: string | null;
@@ -8945,6 +9100,45 @@ export interface components {
                 string
             ][];
             image: string;
+        };
+        /** @description `POST …/diagnoses/bulk-moves/repair` body: every fact the admin confirms. */
+        RepairMovesRequest: {
+            /**
+             * Format: int64
+             * @description The account both connections serve.
+             */
+            account_id: number;
+            /** @description The connection the Projects are bound through now. */
+            from_connection_id: string;
+            /** @description The Projects to move, at most 100. No other Project moves. */
+            projects: components["schemas"]["ConfirmedMove"][];
+            /** @description The connection they move to. */
+            to_connection_id: string;
+            /**
+             * Format: int64
+             * @description The registered GitHub App the new connection uses.
+             */
+            to_github_app_id?: number | null;
+            /**
+             * Format: int64
+             * @description The GitHub installation the new connection uses.
+             */
+            to_installation_id?: number | null;
+        };
+        /**
+         * @description What a Repair of several moves did. Some Projects may have moved and
+         *     others not.
+         */
+        RepairMovesResultDto: {
+            /** @description What to know of the moved Projects, one line each. */
+            notes: string[];
+            /** @description Every Project of the request, in its order. */
+            results: components["schemas"]["MovedProjectDto"][];
+            /**
+             * @description Why the Repair stopped before the last Project. Every Project after
+             *     that is `not_applied`.
+             */
+            stopped?: string | null;
         };
         /**
          * @description `POST …/repair` body: the facts the admin confirms, as the Diagnosis
@@ -9197,6 +9391,12 @@ export interface components {
             number?: number | null;
         };
         RunStatusResponse: {
+            /**
+             * @description The Run's Check lanes beside the default one, by name, each with its
+             *     own verdict. `status` is the default lane's. Omitted when the Run
+             *     has none.
+             */
+            check_lanes?: components["schemas"]["CheckLaneDto"][];
             environment?: null | components["schemas"]["RunEnvironmentDto"];
             /**
              * @description The files the Run took for its `type: file` inputs, one per input,
@@ -9296,8 +9496,8 @@ export interface components {
             /**
              * Format: int32
              * @description How many of the run's steps are allowed failures: failed with an
-             *     exit code their `allow_failure` lists, so the run does not fail.
-             *     Omitted when none.
+             *     exit code their `allow_failure` lists, or in a Check lane other than
+             *     the default one, so the run does not fail. Omitted when none.
              */
             allowed_failures?: number;
             /** Format: int64 */
@@ -9974,9 +10174,10 @@ export interface components {
         };
         StepStatusDto: {
             /**
-             * @description A `failed` step whose failure its author allowed: its last attempt
-             *     exited with a code its `allow_failure` lists, so the step does not
-             *     fail the Run. Omitted when false.
+             * @description A `failed` step whose failure does not fail the Run: its last
+             *     attempt exited with a code its `allow_failure` lists, or the step
+             *     counts toward another Check lane (`check_lane`), which it fails
+             *     instead. Omitted when false.
              */
             allowed_failure?: boolean;
             /**
@@ -10007,6 +10208,12 @@ export interface components {
              */
             attempt_list?: components["schemas"]["AttemptDto"][];
             attempts: number;
+            /**
+             * @description The Check lane the step counts toward (`check_lanes` has its
+             *     verdict). Absent for a step of the default lane, whose verdict is
+             *     the Run's status.
+             */
+            check_lane?: string | null;
             /**
              * @description This Step is marked `deploy: true` — the Step of a deploy
              *     Run that deploys. Omitted when false.
@@ -12890,6 +13097,118 @@ export interface operations {
             };
             /** @description this server keeps no Diagnoses */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    check_moves: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckMovesRequest"];
+            };
+        };
+        responses: {
+            /** @description what was found of each Project; some may be refused or not checked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckMovesResultDto"];
+                };
+            };
+            /** @description both ids name one connection (plain text) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an admin of the org */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such connection in the org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description JSON `{code, message}`: no Project can move between these connections: `connection_mismatch`, `app_webhook_unconfirmed` or `forge_unread` (see the single Repair's answer); or `check_running`: another check of the org's Projects has not ended, ask again when it has. Nothing was recorded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    repair_moves: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepairMovesRequest"];
+            };
+        };
+        responses: {
+            /** @description how each Project ended; some may not have moved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairMovesResultDto"];
+                };
+            };
+            /** @description no Project, more than 100, one named twice, or both ids name one connection (plain text); nothing changed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an admin of the org, or `step_up_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description this server keeps no Diagnoses or no connections */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19468,7 +19787,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created */
+            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created */
             403: {
                 headers: {
                     [name: string]: unknown;

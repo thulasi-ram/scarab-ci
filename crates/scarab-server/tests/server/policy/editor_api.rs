@@ -66,6 +66,7 @@ fn step_admit_input(image: &str) -> Value {
             registry_auth: None,
             uses_environment_authority: false,
             origin: Capped::new(Vec::new()).unwrap(),
+            check_lane: None,
             allow_failure: None,
         },
         attempt: 1,

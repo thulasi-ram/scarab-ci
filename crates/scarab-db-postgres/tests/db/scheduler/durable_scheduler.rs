@@ -46,6 +46,7 @@ fn spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }
@@ -211,6 +212,7 @@ async fn named_result_flows_into_a_downstream_interpolation() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     db.create_step_run(

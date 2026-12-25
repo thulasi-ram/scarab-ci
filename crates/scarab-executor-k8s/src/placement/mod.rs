@@ -2,10 +2,13 @@
 //! and the named PlacementProfiles a step may ask for.
 
 use crate::author_overlay::AuthorOverlayConfig;
+use fork_code::fork_code_refusal;
 use privileged_only::GivenBy;
 use scarab_engine::StepSpec;
 use service_account::{beside_identities_refusal, shared_layer_for, without_service_account};
 
+mod fork_code;
+pub(crate) mod fragment;
 mod node_metadata;
 mod privileged_only;
 pub(crate) mod service_account;
@@ -106,8 +109,9 @@ impl PlacementConfig {
     /// zero; a profile that carries a registry credential
     /// (`registry_auth_only`) cannot be the `default`, which a Step gets
     /// without naming any; each `author_overlay` entry is a key,
-    /// `prefix/*` or `*`; and a `privileged_only` profile says where its Pods
-    /// run and is not another kind of profile too.
+    /// `prefix/*` or `*`; a `privileged_only` profile says where its Pods
+    /// run and is not another kind of profile too; and the `default` profile
+    /// is not kept from fork code.
     pub fn validate(&self) -> Result<(), String> {
         let problems = self.default_resources.problems();
         if !problems.is_empty() {
@@ -126,7 +130,8 @@ impl PlacementConfig {
                 ));
             }
         }
-        self.validate_privileged_only()
+        self.validate_privileged_only()?;
+        self.validate_fork_code()
     }
 
     /// What the server warns about when it loads the config: an
@@ -135,7 +140,8 @@ impl PlacementConfig {
     /// `default: true` profile (only the first is applied), a baseline or
     /// default profile that sets a ServiceAccount or mounts its token (every
     /// Step it applies to gets it, a fork pull request's included, except a
-    /// Step that asks for cloud identities), and Steps with a privileged
+    /// Step that asks for cloud identities), the same two layers when they
+    /// give a container a Secret, and Steps with a privileged
     /// grant beside other Pods (`placement/privileged_only.rs`).
     pub fn warnings(&self) -> Vec<String> {
         let mut out = self.author_overlay.warnings();
@@ -159,6 +165,7 @@ impl PlacementConfig {
             ));
         }
         out.extend(self.service_account_warnings());
+        out.extend(self.secret_warnings());
         out.extend(self.privileged_only_warnings());
         out
     }
@@ -186,11 +193,50 @@ impl PlacementConfig {
         )]
     }
 
+    /// The Pod fragments a Step gets without naming them, the baseline and
+    /// the default profile, each with its name and the Steps it applies to,
+    /// as a warning says them.
+    fn layers_no_step_names(&self) -> Vec<(String, &'static str, &serde_json::Value)> {
+        let baseline = self
+            .baseline
+            .as_ref()
+            .map(|layer| ("the baseline".to_string(), "every step", layer));
+        let default = self.default_profile().and_then(|p| {
+            Some((
+                format!("the default profile `{}`", p.name),
+                "every step that names no placement profile",
+                p.k8s.as_ref()?,
+            ))
+        });
+        baseline.into_iter().chain(default).collect()
+    }
+
+    /// The warnings for a Secret that a layer gives every Step it applies to.
+    /// A fork may not name a profile with one, but it gets these two layers
+    /// without naming them.
+    fn secret_warnings(&self) -> Vec<String> {
+        self.layers_no_step_names()
+            .into_iter()
+            .filter_map(|(source, steps, layer)| {
+                let given = fragment::secrets_given(layer);
+                (!given.is_empty()).then(|| {
+                    format!(
+                        "placement config: {source} sets {}, from which a container can read a \
+                         Secret; it applies to {steps}, fork pull requests' steps included",
+                        given.join(", ")
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// What Run creation refuses in a Step's `placement_profiles`, one
     /// message per name, each naming the Step: a name the registry does not
     /// hold, a `registry_auth_only` profile on a Step without
-    /// `registry_auth`, and a profile that sets a ServiceAccount on a Step
-    /// with `identities:`. With none of these, one message when the Step's
+    /// `registry_auth`, a profile that sets a ServiceAccount on a Step
+    /// with `identities:`, and in a Run that builds fork code a profile a fork
+    /// may not have (`placement/fork_code.rs`). With none of these, one
+    /// message when the Step's
     /// privileged grants and its profiles do not go together
     /// ([`Self::privileged_only_refusal`]). They come from the Pipeline file
     /// or, for a privileged grant, from an operator config that has no profile
@@ -209,6 +255,9 @@ impl PlacementConfig {
                 }
                 Some(_) if asks.identities && self.profile_names_service_account(name) => {
                     Some(beside_identities_refusal(step, name))
+                }
+                Some(p) if asks.fork_code && !self.allows_fork_code(p) => {
+                    Some(fork_code_refusal(step, name))
                 }
                 Some(_) => None,
             })
@@ -427,6 +476,8 @@ pub struct StepAsks<'a> {
     pub privileged: bool,
     /// The capabilities admitted.
     pub add_capabilities: &'a [String],
+    /// Its Run builds fork code.
+    pub fork_code: bool,
 }
 
 /// Whether Pod fragment `layer` sets the step container's `resources`.
@@ -690,6 +741,71 @@ mod tests {
         );
     }
 
+    /// A Secret in the baseline or the default profile reaches a fork's Step
+    /// that asks for nothing. Pull Secrets do not: no container reads them.
+    #[test]
+    fn a_secret_every_step_gets_is_warned_about() {
+        let warnings = |config: serde_json::Value| {
+            serde_json::from_value::<PlacementConfig>(config)
+                .unwrap()
+                .warnings()
+        };
+        let baseline =
+            |spec: &serde_json::Value| serde_json::json!({ "baseline": { "spec": spec } });
+        let profile = |default: bool, spec: &serde_json::Value| {
+            serde_json::json!({ "profiles": [
+                { "name": "base", "default": default, "k8s": { "spec": spec } }
+            ] })
+        };
+        for (spec, what) in [
+            (
+                serde_json::json!({ "volumes": [{ "name": "v", "secret": { "secretName": "s" } }] }),
+                "a `secret` volume",
+            ),
+            (
+                serde_json::json!({ "volumes": [{ "name": "v", "projected": { "sources": [
+                    { "secret": { "name": "s" } }
+                ] } }] }),
+                "a `secret` volume",
+            ),
+            (
+                serde_json::json!({ "volumes": [{ "name": "v", "csi": { "driver": "d" } }] }),
+                "a `csi` volume",
+            ),
+            (
+                serde_json::json!({ "containers": [{ "name": "step", "env": [
+                    { "name": "T", "valueFrom": { "secretKeyRef": { "name": "s", "key": "k" } } }
+                ] }] }),
+                "`secretKeyRef`",
+            ),
+            (
+                serde_json::json!({ "containers": [{ "name": "step", "envFrom": [
+                    { "secretRef": { "name": "s" } }
+                ] }] }),
+                "`secretRef`",
+            ),
+        ] {
+            for (config, source) in [
+                (baseline(&spec), "the baseline"),
+                (profile(true, &spec), "the default profile `base`"),
+            ] {
+                let got = warnings(config);
+                assert_eq!(got.len(), 1, "{spec}: {got:?}");
+                assert!(
+                    got[0].contains(&format!("{source} sets {what}"))
+                        && got[0].contains("fork pull requests' steps included"),
+                    "{got:?}"
+                );
+            }
+            assert_eq!(warnings(profile(false, &spec)), Vec::<String>::new());
+        }
+        let ordinary = serde_json::json!({
+            "imagePullSecrets": [{ "name": "registry" }],
+            "volumes": [{ "name": "ca", "configMap": { "name": "ca" } }],
+        });
+        assert_eq!(warnings(baseline(&ordinary)), Vec::<String>::new());
+    }
+
     /// A default profile that sets a ServiceAccount, or mounts its token,
     /// is warned about: every Step that names no profile gets it, a fork
     /// pull request's included. A profile that is not the default, and a
@@ -706,6 +822,7 @@ mod tests {
                 k8s: Some(serde_json::json!({ "spec": spec })),
                 registry_auth_only: false,
                 privileged_only: false,
+                allow_fork_code: None,
             }],
             ..Default::default()
         };

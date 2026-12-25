@@ -8,8 +8,9 @@ use crate::common::{blocked_count, fresh_db, wait_until_blocked};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, rerun_step, Attempt, AttemptId, AttemptOutcome, DbError, RunGuard, RunId,
-    RunStatus, StepId, StepLaunch, StepRun, StepStatus, Timestamp, SCHEDULER_LEASE,
+    cancel_run_request, rerun_step, Attempt, AttemptFrontier, AttemptId, AttemptOutcome, DbError,
+    RunGuard, RunId, RunStatus, StepId, StepLaunch, StepRun, StepStatus, Timestamp,
+    SCHEDULER_LEASE,
 };
 use scarab_testkit::FakeClock;
 use sqlx::PgPool;
@@ -155,6 +156,95 @@ async fn a_rerun_that_commits_first_makes_the_settle_lose() {
         Some(RunStatus::Running)
     );
     assert_eq!(status_of(&db, "test").await, StepStatus::Pending);
+    tdb.cleanup().await;
+}
+
+/// Admission's three writes of a Step, each decided before a Rerun and
+/// reaching Postgres while the Rerun's transaction holds the Run's row and
+/// the Steps' rows: each waits for it, reads the count it committed and
+/// writes nothing, though its Step is still `Pending`.
+/// Kills: a guard folded into the write's own UPDATE (`AND EXISTS (SELECT …
+/// rearm_seq = …)`), which waits on the Step's row and then checks the count
+/// against the snapshot from before the Rerun.
+#[tokio::test]
+async fn an_admission_write_that_waits_for_a_rerun_writes_nothing() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    db.migrate().await.unwrap();
+    let term = db
+        .lease(SCHEDULER_LEASE, "leader", 60_000)
+        .await
+        .unwrap()
+        .held_by(SCHEDULER_LEASE, "leader")
+        .expect("the lease is free");
+    let run = run_id();
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    for s in ["promoted", "skipped", "unchanged"] {
+        db.create_step_run(&run, &id(s), None, &[], Timestamp(0))
+            .await
+            .unwrap();
+        db.set_step_input(&run, &id(s), Some("sig")).await.unwrap();
+    }
+    let (read, _) = db.steps_with_rearm_seq(&run).await.unwrap();
+
+    // The Rerun's transaction: the Run's row, the Steps' rows, the count.
+    let mut rerun = hold_run_row(&tdb.pool).await;
+    sqlx::query("SELECT step_id FROM step_runs WHERE run_id = $1 FOR NO KEY UPDATE")
+        .bind(&run.0)
+        .execute(&mut *rerun)
+        .await
+        .unwrap();
+    let (d, t, r) = (db.clone(), term.clone(), run.clone());
+    let promote = tokio::spawn(async move {
+        d.promote_step(&t, &r, &id("promoted"), read, "sig-2", &[])
+            .await
+    });
+    let (d, t, r) = (db.clone(), term.clone(), run.clone());
+    let unchanged = tokio::spawn(async move {
+        d.skip_unchanged_step(&t, &r, &id("unchanged"), read, "sig", &[])
+            .await
+    });
+    let (d, r) = (db.clone(), run.clone());
+    let skip = tokio::spawn(async move {
+        d.commit_step_transition(
+            &r,
+            &id("skipped"),
+            StepStatus::Pending,
+            StepStatus::Skipped,
+            AttemptFrontier::Any,
+            Some(read),
+            None,
+            &[],
+            &[],
+        )
+        .await
+    });
+    until_blocked(&tdb.pool, 3).await;
+    sqlx::query("UPDATE runs SET rearm_seq = rearm_seq + 1 WHERE id = $1")
+        .bind(&run.0)
+        .execute(&mut *rerun)
+        .await
+        .unwrap();
+    rerun.commit().await.unwrap();
+
+    for (what, write) in [
+        ("promote", promote),
+        ("skip unchanged", unchanged),
+        ("transition", skip),
+    ] {
+        let wrote = write.await.unwrap();
+        assert!(matches!(wrote, Err(DbError::Conflict)), "{what}: {wrote:?}");
+    }
+    for s in db.steps_of_run(&run).await.unwrap() {
+        assert_eq!(s.status, StepStatus::Pending, "{s:?}");
+    }
+    assert_eq!(
+        db.step_input(&run, &id("promoted")).await.unwrap(),
+        Some("sig".into())
+    );
     tdb.cleanup().await;
 }
 

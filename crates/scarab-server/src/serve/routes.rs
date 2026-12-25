@@ -504,6 +504,20 @@ fn route_list(routes: Routes) -> Routes {
             crate::api::repairs::connection_move::check_move,
         )
         .strict_body::<crate::api::repairs::MoveRequest>()
+        // The moves of many Projects at once (git-bug cab52ae): checked a
+        // page at a time, repaired with one passkey for the Projects named.
+        .post(
+            "/v1/orgs/{org}/diagnoses/bulk-moves",
+            &ops::DIAGNOSIS_MOVES_CHECK,
+            crate::api::repairs::bulk_moves::check_moves,
+        )
+        .strict_body::<crate::api::repairs::CheckMovesRequest>()
+        .post(
+            "/v1/orgs/{org}/diagnoses/bulk-moves/repair",
+            &ops::DIAGNOSIS_MOVES_REPAIR,
+            crate::api::repairs::bulk_moves::repair_moves,
+        )
+        .strict_body::<crate::api::repairs::RepairMovesRequest>()
         .post(
             "/v1/orgs/{org}/members/{id}/passkeys/reset",
             &ops::PASSKEY_RESET,

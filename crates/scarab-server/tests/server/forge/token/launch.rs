@@ -20,6 +20,7 @@ use scarab_testkit::{FakeExecutor, FakeForge, InMemoryDb, InMemoryLibraries, InM
 
 fn step_run(id: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId(id.into()),
@@ -133,6 +134,7 @@ fn token_spec(access: ForgeToken) -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

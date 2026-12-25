@@ -21,8 +21,8 @@ const Q: &str = "f52da8232bcb617721cc9d2cc16647fd959d044812e34bf5f855c04a32372d9
 
 /// A signer for `https://scarab.example`, with a CA of its own.
 pub fn signer() -> Arc<CloudIdentitySigner> {
-    let prime = |hex: &str| rsa::BigUint::parse_bytes(hex.as_bytes(), 16).unwrap();
-    let token_key = rsa::RsaPrivateKey::from_p_q(prime(P), prime(Q), 65_537u32.into())
+    let prime = |hex: &str| rsa::BoxedUint::from_be_hex(hex, 1024).unwrap();
+    let token_key = rsa::PrivateKey::from_p_q(prime(P), prime(Q), 65_537u32.into())
         .unwrap()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap();

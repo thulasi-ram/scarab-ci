@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `just test chaos [<scenario>|<rank>|all] [seed]` and `just test chaos replay <file>`:
-# ADR-0077 ranks 1, 2 and 4 on the kind release (Amendment 2026-11-01 §4).
+# ADR-0077 ranks 1 to 4 on the kind release (Amendment 2026-11-01 §4).
 #
 # Scenarios (each runs three chained Runs, then the invariant checker):
 #   mid-drain     rank 1: delete a Depot Pod (grace 0) while a producer drains
@@ -15,6 +15,14 @@
 #                 the secret must be in no stored object (LG1-LG3). Its Runs
 #                 are dispatched from the Forgejo repo the Cache probe uses,
 #                 in Environment chaos-logs; about 6 minutes.
+#   pg-servers    rank 3: while a producer drains, drop every byte between the
+#                 servers and Postgres for 45 s (longer than the 30 s lease TTL
+#                 and claim window), then close those connections and let new
+#                 ones through. No server may restart or answer /livez with
+#                 503, every server must be ready again within 60 s and every
+#                 Run must still succeed; about 3 minutes.
+#   pg-depot      rank 3: the same between the Depot and Postgres; the Depot
+#                 must stay ready; about 3 minutes.
 #   stop-leader   rank 4: SIGSTOP the scheduler leader until a peer takes the
 #                 lease over (past the 30 s TTL), then SIGCONT it
 #   pause-node    `docker pause` the whole kind node while a producer's drain
@@ -29,8 +37,8 @@
 #                 succeed, none dead-lettered. Not an ADR-0077 rank; about
 #                 12 minutes.
 # Groups: rank1 (mid-drain mid-feed), rank2 (two-replicas kill-server
-# kill-tailer), rank4 (stop-leader), all (the six ranked scenarios, then
-# depot-down and pause-node). The server signals go from the kind node's PID
+# kill-tailer), rank3 (pg-servers pg-depot), rank4 (stop-leader), all (the eight
+# ranked scenarios, then depot-down and pause-node). The server signals go from the kind node's PID
 # namespace (`docker exec <node> kill`), because the server is PID 1 in its
 # container; see crates/scarab-chaos/src/node.rs.
 #
@@ -63,7 +71,8 @@
 #   3. unpauses the kind node if it is paused (an interrupted pause-node run
 #      must not leave it paused; the harness unpauses on its own paths too),
 #      sends SIGCONT to every server container on the node (an interrupted
-#      stop-leader run must not leave a server stopped), cancels the chaos
+#      stop-leader run must not leave a server stopped), clears toxiproxy (an
+#      interrupted rank 3 run must not leave Postgres cut off), cancels the chaos
 #      database's non-terminal Runs through the API (a scenario refuses to
 #      start while one is left), then switches the release back to the mode
 #      that was active before (dev or dogfood; e2e and anything else go back
@@ -90,16 +99,17 @@ cd "$root"
 . "$here/test-env.sh"
 
 case "$what" in
-  mid-drain|mid-feed|two-replicas|kill-server|kill-tailer|stop-leader|depot-down|pause-node) kinds=("$what") ;;
+  mid-drain|mid-feed|two-replicas|kill-server|kill-tailer|pg-servers|pg-depot|stop-leader|depot-down|pause-node) kinds=("$what") ;;
   rank1) kinds=(mid-drain mid-feed) ;;
   rank2) kinds=(two-replicas kill-server kill-tailer) ;;
+  rank3) kinds=(pg-servers pg-depot) ;;
   rank4) kinds=(stop-leader) ;;
-  all) kinds=(mid-drain mid-feed two-replicas kill-server kill-tailer stop-leader depot-down pause-node) ;;
+  all) kinds=(mid-drain mid-feed two-replicas kill-server kill-tailer pg-servers pg-depot stop-leader depot-down pause-node) ;;
   replay)
     [ -f "$arg" ] || die "just test chaos replay <scenario.json>: '$arg' does not exist"
     replay_file="$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")"
     ;;
-  *) die "unknown scenario '$what' (expected mid-drain, mid-feed, two-replicas, kill-server, kill-tailer, stop-leader, depot-down, pause-node, rank1, rank2, rank4, all or replay <file>)" ;;
+  *) die "unknown scenario '$what' (expected mid-drain, mid-feed, two-replicas, kill-server, kill-tailer, pg-servers, pg-depot, stop-leader, depot-down, pause-node, rank1, rank2, rank3, rank4, all or replay <file>)" ;;
 esac
 if [ "$what" != replay ]; then
   case "$arg" in ''|*[!0-9]*) die "seed must be a non-negative integer, got '$arg'" ;; esac
@@ -133,6 +143,19 @@ resume_servers() {
       if [ -n "$pid" ] && [ "$pid" != 0 ]; then kill -CONT "$pid" || true; fi
     done' || echo "warning: could not send SIGCONT to the server containers on $node" >&2
 }
+# Enable every toxiproxy proxy and remove every toxic. A rank 3 scenario ends
+# its cut on every path it controls; this covers a harness that was SIGKILLed.
+# The proxies are in the ConfigMap, so a restart clears them too.
+toxi_port=""   # set once its API is forwarded
+clear_toxiproxy() {
+  if [ -n "$toxi_port" ] && curl -fsS -m 10 -X POST "http://127.0.0.1:$toxi_port/reset" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "==> restarting toxiproxy, to clear any fault left in it"
+  { kc rollout restart -n "$ns" deploy/scarab-toxiproxy \
+      && kc rollout status -n "$ns" deploy/scarab-toxiproxy --timeout=120s; } >/dev/null \
+    || echo "error: could not clear toxiproxy; the release may be cut off from Postgres" >&2
+}
 # `docker unpause` the kind node when it is paused. pause-node unpauses it on
 # every path it controls (a Drop guard, SIGINT and SIGTERM); this covers a
 # harness that was SIGKILLed, and runs first on exit, before anything that
@@ -150,11 +173,11 @@ unpause_node() {
 # stop_forwards ends the loop, which ends its port-forward.
 forward_pidfiles=""
 chaos_pid=$$
-forward_kept() { # $1 Service name, $2 its port
+forward_kept() { # $1 Service name, $2 its port, $3 a name when $1 is forwarded twice
   local log pidfile
   fwd_port="$(free_port)"
-  log="$kind_dir/.state/forward-$1.log"
-  pidfile="$kind_dir/.state/forward-$1.pid"
+  log="$kind_dir/.state/forward-${3:-$1}.log"
+  pidfile="$kind_dir/.state/forward-${3:-$1}.pid"
   : >"$log"
   # The loop ends when chaos.sh is gone ($$ is chaos.sh's PID in the
   # subshell too), so a chaos.sh killed with SIGKILL, whose EXIT trap never
@@ -195,6 +218,7 @@ cleanup() {
     exit "$rc"
   fi
   resume_servers
+  clear_toxiproxy
   # depot-down scales the workspace StatefulSet back on its own paths; a
   # harness stopped while the Depot was down left it at zero.
   if [ -n "${depot_replicas:-}" ] \
@@ -266,6 +290,14 @@ fresh_depot_counts
 # not under test.
 forward_kept scarab-postgres 5432; pg_port="$fwd_port"
 forward_kept scarab-minio 9000; s3_port="$fwd_port"
+# Rank 3 cuts Postgres off through toxiproxy's API and asks through each proxy
+# whether the cut holds.
+forward_kept scarab-toxiproxy 8474; toxi_port="$fwd_port"
+export SCARAB_CHAOS_TOXIPROXY="http://127.0.0.1:$toxi_port"
+forward_kept scarab-toxiproxy 15432 toxiproxy-postgres
+export SCARAB_CHAOS_SERVERS_DATABASE_URL="postgres://scarab:scarab@127.0.0.1:$fwd_port/scarab_chaos"
+forward_kept scarab-toxiproxy 15433 toxiproxy-postgres-depot
+export SCARAB_CHAOS_DEPOT_DATABASE_URL="postgres://scarab:scarab@127.0.0.1:$fwd_port/scarab_chaos"
 export SCARAB_CHAOS_API="$base"
 export SCARAB_CHAOS_KUBECONFIG="$kubeconfig"
 export SCARAB_CHAOS_NAMESPACE="$ns"

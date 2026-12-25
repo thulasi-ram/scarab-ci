@@ -15,10 +15,15 @@ use std::collections::BTreeMap;
 
 use scarab_engine::stores::*;
 use scarab_engine::{EventPayload, RunId};
-use scarab_forge::{PullRequestOrigin, RepoRef};
+use scarab_forge::{Event, PullRequestOrigin, RepoRef};
+use scarab_identity::{ForkRunApproval, ForkRunApprovalStore};
 use scarab_project::EnvironmentProtectionRules;
-use scarab_server::{dispatch_run, AdmissionPorts, DispatchError, DispatchKind};
-use scarab_testkit::{FakeClock, FakeForge, InMemoryDb, InMemoryEnvironmentGovernance};
+use scarab_server::{
+    dispatch_run, trigger_runs_from_event, AdmissionPorts, DispatchError, DispatchKind,
+};
+use scarab_testkit::{
+    FakeClock, FakeForge, InMemoryDb, InMemoryEnvironmentGovernance, InMemoryForkRunApproval,
+};
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const FORK: &str = "2222222222222222222222222222222222222222";
@@ -299,6 +304,81 @@ async fn a_deploy_dispatched_on_fork_code_is_refused() {
         "{err}"
     );
     assert!(db.list_runs(100).await.unwrap().is_empty(), "no Run");
+}
+
+/// git-bug 952b9d8: a Pipeline that names an operator profile with a
+/// ServiceAccount. Dispatched on fork code it is refused, whether or not the
+/// org asks for a Fork Run approval: there is no Run for anyone to release.
+/// On a branch of the repository, and started by a comment, which reads the
+/// repository's own Pipeline, it runs.
+/// Kills: the profile rule asked of a pull request only; an approval gate
+/// taken for a permission.
+#[tokio::test]
+async fn a_profile_forks_may_not_have_is_refused_to_a_dispatch_of_fork_code() {
+    let placement: scarab_executor_k8s::PlacementConfig =
+        serde_json::from_value(serde_json::json!({ "profiles": [
+            { "name": "deployer", "k8s": { "spec": { "serviceAccountName": "prod-sa" } } }
+        ] }))
+        .unwrap();
+    let yaml = "on: { manual: {}, comment: {} }\nsteps:\n  \
+                - { id: ship, image: busybox, placement_profiles: [deployer] }\n";
+    let forge = FakeForge::new()
+        .with_file(".scarab/deploy.yaml", yaml)
+        .with_commit(FORK, FORK)
+        .with_branch("main", HEAD);
+    for setting in [ForkRunApproval::Off, ForkRunApproval::All] {
+        let store = InMemoryForkRunApproval::new();
+        store
+            .put_fork_run_approval("acme", ForkRunApproval::default(), setting, "seed", 0)
+            .await
+            .unwrap();
+        let ports = AdmissionPorts {
+            placement: Some(&placement),
+            fork_run_approval: Some(&store),
+            ..AdmissionPorts::default()
+        };
+        for (git_ref, runs) in [(FORK, false), ("refs/heads/main", true)] {
+            let db = InMemoryDb::new();
+            let run = dispatch_run(
+                &forge,
+                &db,
+                &FakeClock::new(1_000),
+                ports,
+                "alice".into(),
+                repo(),
+                git_ref.into(),
+                "deploy".into(),
+                BTreeMap::new(),
+                DispatchKind::Manual,
+                None,
+            )
+            .await;
+            let case = format!("{setting:?} {git_ref}");
+            match run {
+                Ok(_) => assert!(runs, "{case}: created"),
+                Err(e) => {
+                    let said = e.to_string();
+                    assert!(!runs, "{case}: {said}");
+                    assert!(said.contains("`deployer`"), "{case}: {said}");
+                    assert!(!said.contains("prod-sa"), "{case}: {said}");
+                    assert!(db.active_runs().await.unwrap().is_empty(), "{case}");
+                }
+            }
+        }
+        let comment = Event::Comment {
+            actor: "mallory".into(),
+            actor_id: String::new(),
+            repo: repo(),
+            issue: 7,
+            body: "/deploy".into(),
+            pull_request: true,
+        };
+        let db = InMemoryDb::new();
+        let created = trigger_runs_from_event(&forge, &db, &FakeClock::new(1_000), ports, &comment)
+            .await
+            .expect("a comment reads the repository's own Pipeline");
+        assert_eq!(created.runs.len(), 1, "{:?}", created.refused);
+    }
 }
 
 #[tokio::test]

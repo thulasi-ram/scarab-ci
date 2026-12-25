@@ -20,8 +20,9 @@ use crate::step::{
     MAX_STEP_TIMEOUT_SECS,
 };
 use crate::validate::checks::{
-    validate_allow_failure, validate_cache, validate_identities, validate_output_reads,
-    validate_results, validate_secrets,
+    validate_allow_failure, validate_cache, validate_check_lane, validate_check_lane_count,
+    validate_deploy_needs_no_lane, validate_identities, validate_output_reads, validate_results,
+    validate_secrets,
 };
 use crate::validate::interface::{is_dns_label, validate_ready_probe};
 use crate::validate::lint::{command_values, script_templates, Severity};
@@ -143,6 +144,8 @@ pub(crate) fn validate_with(
     }
     diagnostics.extend(sidecar_separator_errors(ir));
     diagnostics.extend(secrets_without_environment(ir));
+    validate_check_lane_count(&ir.steps, &mut diagnostics);
+    validate_deploy_needs_no_lane(&ir.steps, &mut diagnostics);
 
     let mut retired_builds = BTreeSet::new();
     for step in &ir.steps {
@@ -669,6 +672,7 @@ pub(crate) fn validate_with(
         // Declared results (ADR-0070 §7) and the fields ADR-0074 removed.
         validate_results(step, &mut diagnostics);
         validate_allow_failure(step, &mut diagnostics);
+        validate_check_lane(step, &mut diagnostics);
         // Dangling needs.
         for need in &step.needs.0 {
             if !ids.contains(need.as_str()) {

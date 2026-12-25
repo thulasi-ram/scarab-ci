@@ -642,16 +642,12 @@ kc create secret generic scarab-backup -n "$NS" \
 echo "==> step namespace + LimitRange"
 kc apply -f "$ROOT/deploy/demo-oracle/steps.yaml"
 
-echo "==> in-cluster Postgres (+ nightly dump to R2)"
-kc apply -n "$NS" -f "$ROOT/deploy/demo-oracle/postgres.yaml"
-kc rollout status -n "$NS" deploy/scarab-postgres --timeout=180s
-
 # Before upgrading an existing release, dump the database under a key of its
 # own, so a bad upgrade can be rolled back to the moment before it. The Job is
-# the nightly CronJob's, with BACKUP_KEY set: the seven day-of-week slots are
-# left alone. A dump that fails stops the deploy before anything is upgraded.
+# made from the nightly CronJob on the cluster, with BACKUP_KEY set: the seven
+# day-of-week slots are left alone. A dump that fails stops the deploy.
 # These dumps are never pruned; delete old ones under pg/pre-deploy/ by hand.
-if hc status scarab -n "$NS" >/dev/null 2>&1; then
+predeploy_dump() {
   backup_job="scarab-predeploy-$DEPLOY_NONCE"
   backup_key="pg/pre-deploy/$(date -u +%Y%m%dT%H%M%SZ)-$TAG.dump"
   echo "==> pre-upgrade dump -> s3://$SCARAB_S3_BUCKET/$backup_key"
@@ -674,6 +670,26 @@ if hc status scarab -n "$NS" >/dev/null 2>&1; then
       exit 1
       ;;
   esac
+}
+
+# The dump comes before the new Postgres manifest too: if Postgres does not
+# start with it, the data is already saved. The first deploy after the CronJob
+# was added, or one that repairs a Postgres that is down, dumps afterwards.
+dumped=""
+if hc status scarab -n "$NS" >/dev/null 2>&1; then
+  pg_ready="$(kc get deploy scarab-postgres -n "$NS" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
+  if [ "${pg_ready:-0}" -ge 1 ] && kc get cronjob scarab-postgres-backup -n "$NS" >/dev/null 2>&1; then
+    predeploy_dump
+    dumped=1
+  fi
+fi
+
+echo "==> in-cluster Postgres (+ nightly dump to R2)"
+kc apply -n "$NS" -f "$ROOT/deploy/demo-oracle/postgres.yaml"
+kc rollout status -n "$NS" deploy/scarab-postgres --timeout=180s
+
+if [ -z "$dumped" ] && hc status scarab -n "$NS" >/dev/null 2>&1; then
+  predeploy_dump
 fi
 
 # Chart 0.2.1 and earlier put the chart version in the workspace StatefulSet's

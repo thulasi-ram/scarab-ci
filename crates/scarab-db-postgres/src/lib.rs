@@ -639,16 +639,16 @@ const TENANT_SCOPE_CONDITION: &str = "($1::boolean
          (SELECT o, p FROM unnest($3::text[], $4::text[]) AS t(o, p)))";
 
 /// SQL predicate over a `step_runs` row aliased `s`: the step is an allowed
-/// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and its
-/// latest attempt carries the mark).
+/// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and it
+/// counts toward a Check lane or its latest attempt carries the mark).
 const STEP_IS_ALLOWED_FAILURE: &str = concat!(
-    "(s.status = 'failed' AND COALESCE((
+    "(s.status = 'failed' AND (s.check_lane IS NOT NULL OR COALESCE((
     SELECT l.allowed_failure FROM attempts l
     WHERE l.run_id = s.run_id AND l.step_id = s.step_id
     ORDER BY ",
     attempts_latest_first!(),
     "
-    LIMIT 1), false))"
+    LIMIT 1), false)))"
 );
 
 /// SQL sort key over a `step_runs` row aliased `s`: where the step's latest
@@ -1264,6 +1264,28 @@ async fn insert_event<'e, E: sqlx::PgExecutor<'e>>(
         .await
         .map_err(db_err)?;
     Ok(())
+}
+
+/// Whether `run`'s intervention count is still `rearm_seq`, holding the run
+/// row `FOR SHARE` for the rest of `conn`'s transaction. An intervention
+/// takes that row `FOR NO KEY UPDATE`, so it waits for this transaction, or
+/// this waits for it and reads the count it committed. A subquery in the
+/// caller's own UPDATE would not do: an UPDATE that waited for the
+/// intervention's lock on a step row checks that row again, and the rest of
+/// its `WHERE` against the snapshot it started with.
+///
+/// Call it before taking a step row: an intervention locks in that order.
+async fn holds_rearm_seq(
+    conn: &mut sqlx::PgConnection,
+    run: &RunId,
+    rearm_seq: u64,
+) -> Result<bool, DbError> {
+    let seq: Option<i64> = sqlx::query_scalar("SELECT rearm_seq FROM runs WHERE id = $1 FOR SHARE")
+        .bind(&run.0)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(seq == Some(rearm_seq as i64))
 }
 
 /// Lock step `step`'s row for the rest of `conn`'s transaction and report

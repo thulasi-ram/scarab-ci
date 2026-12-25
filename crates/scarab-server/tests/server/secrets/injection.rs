@@ -120,6 +120,7 @@ impl Executor for CapturingExec {
 
 fn step(run: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run.into()),
         step: StepId("s1".into()),
@@ -204,6 +205,7 @@ fn spec_with_secret() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }
@@ -489,6 +491,7 @@ fn plain_spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

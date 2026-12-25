@@ -893,7 +893,7 @@ both!(a_legacy_cancel_run_pending_across_a_rerun_still_tears_down_a1);
 // run's `Running` post failed once (lease 1.5 s). The run settles. Replica A
 // claims the terminal post and the forge accepts it; before A marks it
 // dispatched, replica B (the Running post's lease expired) asks
-// `status_post_superseded` — the terminal post is still "pending" — and
+// whether it is superseded — the terminal post is still "pending" — and
 // posts `Running` after it. The forge's last word for a green Run is
 // `pending`, forever.
 // ---------------------------------------------------------------------------
@@ -978,9 +978,9 @@ both!(two_replicas_cannot_leave_a_settled_runs_check_pending);
 // ---------------------------------------------------------------------------
 // F10 — R2-E5's own shape on one replica, plus a cancel: the Running post
 // fails once, the run is CANCELLED and its Cancelled post delivered; the
-// redelivered Running post is retired unposted. Forge ends on the verdict.
+// redelivered Running post says Cancelled too. Forge ends on the verdict.
 // ---------------------------------------------------------------------------
-async fn a_redelivered_start_post_after_a_cancel_is_retired(w: World) {
+async fn a_redelivered_start_post_after_a_cancel_is_not_pending(w: World) {
     w.seed_plain("rp").await;
     w.forge_trigger("rp").await;
     w.running_on("rp", "build", "a1").await;
@@ -1031,4 +1031,4 @@ async fn a_redelivered_start_post_after_a_cancel_is_retired(w: World) {
     );
     w.finish().await;
 }
-both!(a_redelivered_start_post_after_a_cancel_is_retired);
+both!(a_redelivered_start_post_after_a_cancel_is_not_pending);

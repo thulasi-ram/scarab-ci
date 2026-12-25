@@ -79,15 +79,23 @@ export type TakeView = {
    * Take reused keeps the attempt an earlier Take ran. */
   asOf: Record<string, string>;
   /** Per-step: up to this Take's boundary, the step's last status change was
-   * the failure its author allowed (`AttemptFinished.allowed_failure`, then
-   * its transition). Any later status change of the step drops the mark, as
-   * the server does. Absent: not allowed. */
+   * a failure that does not fail the Run: the exit code its author allowed
+   * (`AttemptFinished.allowed_failure`, then its transition), or any failure
+   * of a step that counts toward a Check lane. Any later status change of the
+   * step drops the mark, as the server does. Absent: not allowed. */
   allowed: Record<string, boolean>;
 };
 
 /** Replay the event log up to `take`'s boundary. Pure function of the log —
- * the same replay the durable engine could do, done in the browser. */
-export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeView {
+ * the same replay the durable engine could do, done in the browser. `inLane`:
+ * the ids of the steps that count toward a Check lane (the log does not name
+ * a step's lane). */
+export function replayTake(
+  events: RunEvent[],
+  takes: Take[],
+  take: Take,
+  inLane: ReadonlySet<string> = new Set(),
+): TakeView {
   const status: Record<string, string> = {};
   const frontier: Record<string, string> = {};
   const attempts: Record<string, number> = {};
@@ -115,7 +123,7 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
       case "StepTransitioned":
         if (step) {
           status[step] = eventStatus(k.v.to);
-          if (allowedNext[step] && status[step] === "failed") allowed[step] = true;
+          if ((allowedNext[step] || inLane.has(step)) && status[step] === "failed") allowed[step] = true;
           else delete allowed[step];
           delete allowedNext[step];
         }
@@ -596,12 +604,13 @@ export function versionRows(
   selectedN: number | null,
   startedAt: number | null,
   trigger?: string | null,
+  inLane?: ReadonlySet<string>,
 ): VersionRow[] {
   const latest = takes.length;
   const selN = selectedN ?? latest;
   return takes.map((t) => {
     const isLatest = t.n === latest;
-    const view = isLatest ? null : replayTake(events, takes, t);
+    const view = isLatest ? null : replayTake(events, takes, t, inLane);
     const steps = view
       ? Object.entries(view.status).map(([id, status]) => ({ status, allowed_failure: view.allowed[id] }))
       : latestSteps;

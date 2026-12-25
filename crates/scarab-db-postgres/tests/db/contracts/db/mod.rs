@@ -63,6 +63,7 @@ macro_rules! contract_test {
 }
 
 mod concurrent_indexes;
+mod ended_holder_slot;
 mod gate_lists;
 mod gate_reach;
 mod intervention;
@@ -322,6 +323,7 @@ async fn fail_step(db: &dyn Db, run: &RunId, step: &StepId, attempt: &AttemptId,
         StepStatus::Running,
         StepStatus::Failed,
         scarab_engine::AttemptFrontier::Is(Some(attempt)),
+        None,
         Some((attempt, &stamp)),
         &[],
         &[],
@@ -337,6 +339,7 @@ async fn move_step(db: &dyn Db, run: &RunId, step: &StepId, from: StepStatus, to
         from,
         to,
         scarab_engine::AttemptFrontier::Any,
+        None,
         None,
         &[],
         &[],
@@ -427,6 +430,43 @@ async fn allowed_failure_mark_and_exit_code(db: &dyn Db) {
 }
 
 contract_test!(allowed_failure_mark, allowed_failure_mark_and_exit_code);
+
+/// A Step's Check lane is read from its stored spec, and a failure in one is
+/// an allowed failure without the attempt's mark, in the Run list too.
+async fn a_step_reads_its_check_lane_from_its_spec(db: &dyn Db) {
+    let run = RunId("lane-run".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    let spec: StepSpec = serde_json::from_value(serde_json::json!({
+        "image": "img", "command": [], "env": [], "check_lane": "security",
+    }))
+    .unwrap();
+    let scan = StepId("scan".into());
+    db.create_step_run(&run, &scan, Some(&spec), &[], Timestamp(0))
+        .await
+        .unwrap();
+    for (from, to) in [
+        (StepStatus::Pending, StepStatus::Running),
+        (StepStatus::Running, StepStatus::Failed),
+    ] {
+        db.record_step_transition(&run, &scan, from, to)
+            .await
+            .unwrap();
+    }
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert_eq!(steps[0].check_lane.as_deref(), Some("security"));
+    assert!(steps[0].is_allowed_failure() && !steps[0].is_allowed_code());
+
+    db.record_transition(&run, RunStatus::Pending, RunStatus::Running)
+        .await
+        .unwrap();
+    db.record_transition(&run, RunStatus::Running, RunStatus::Failed)
+        .await
+        .unwrap();
+    let row = db.list_runs(50).await.unwrap().remove(0);
+    assert_eq!((row.allowed_failures, row.failed_steps), (1, 0));
+}
+
+contract_test!(check_lane, a_step_reads_its_check_lane_from_its_spec);
 
 /// A server built before migration 0119 knows neither column. During a
 /// rolling upgrade it can Retry a step the new server marked, insert the new
@@ -965,6 +1005,7 @@ async fn transitions_are_guarded_by_frontier_and_generation(db: &dyn Db) {
             StepStatus::Running,
             StepStatus::Cancelled,
             frontier,
+            None,
             stamp,
             &[],
             &[],

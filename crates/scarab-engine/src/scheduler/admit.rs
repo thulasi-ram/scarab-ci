@@ -44,8 +44,9 @@ impl<'a> Scheduler<'a> {
             return Ok(());
         }
         // Start a Pending run — subject to its concurrency group (ADR-0011,
-        // 0032). If the group's slot is held by another active run, `queue`
-        // waits (retry next tick) and `cancel-in-progress` cancels the holder
+        // 0032). If another run keeps the group's slot (it is active, or it
+        // ended and its step Pods are still being torn down), `queue` waits
+        // (retry next tick) and `cancel-in-progress` cancels the holder
         // first (this run then acquires once the holder releases). A run that
         // has already started holds its slot, so we only gate on entry.
         //
@@ -168,7 +169,12 @@ impl<'a> Scheduler<'a> {
         // so the dependent is Skipped and the run can settle rather than
         // deadlock (default all-success join, ADR-0023). Richer join policies
         // (all-complete / any-success) and gate/skip nuances are Slice 4.
-        let steps = self.db.steps_of_run(run).await?;
+        //
+        // `seq` is the Run's intervention count in the same snapshot. Every
+        // Step this pass moves names it: a Rerun or a Retry committed since
+        // may have left that Step `Pending` and re-armed what it needs, and
+        // the pass must then move nothing for reasons that no longer hold.
+        let (seq, steps) = self.db.steps_with_rearm_seq(run).await?;
         // A need is met when it Succeeded or is an allowed failure.
         let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
         let deps_satisfied = |step: &StepRun| {
@@ -200,8 +206,14 @@ impl<'a> Scheduler<'a> {
                 continue;
             }
             if dep_dead(step) {
-                self.transition_step(run, &step.step, StepStatus::Pending, StepStatus::Skipped)
-                    .await?;
+                self.transition_step(
+                    run,
+                    &step.step,
+                    seq,
+                    StepStatus::Pending,
+                    StepStatus::Skipped,
+                )
+                .await?;
             }
         }
 
@@ -264,8 +276,14 @@ impl<'a> Scheduler<'a> {
             // on another branch that has not run yet.
             let hold = holds.fork_hold(&step.step);
             if hold == ForkHold::Refused {
-                self.transition_step(run, &step.step, StepStatus::Pending, StepStatus::Skipped)
-                    .await?;
+                self.transition_step(
+                    run,
+                    &step.step,
+                    seq,
+                    StepStatus::Pending,
+                    StepStatus::Skipped,
+                )
+                .await?;
                 continue;
             }
             let gate_waits = hold == ForkHold::Waits;
@@ -373,6 +391,7 @@ impl<'a> Scheduler<'a> {
                         self.transition_step_with(
                             run,
                             &step.step,
+                            seq,
                             StepStatus::Pending,
                             StepStatus::Failed,
                             vec![EventPayload::StepServicesUnready {
@@ -435,7 +454,8 @@ impl<'a> Scheduler<'a> {
                     && prev.as_deref() == Some(cur.as_str())
                     && !self.must_remake_output(run, step, &steps, through).await?;
                 if let Some(prev) = prev.as_deref().filter(|_| unchanged) {
-                    self.skip_unchanged(leader, run, &step.step, prev).await?;
+                    self.skip_unchanged(leader, run, &step.step, seq, prev)
+                        .await?;
                 } else {
                     // Will run: record the input it consumes and promote, as one
                     // fenced commit. A lost CAS is benign, as in
@@ -452,7 +472,7 @@ impl<'a> Scheduler<'a> {
                     )];
                     match self
                         .db
-                        .promote_step(leader, run, &step.step, &cur, &promoted)
+                        .promote_step(leader, run, &step.step, seq, &cur, &promoted)
                         .await
                     {
                         Ok(()) | Err(DbError::Conflict) => {}
@@ -460,8 +480,14 @@ impl<'a> Scheduler<'a> {
                     }
                 }
             } else if dep_dead(step) {
-                self.transition_step(run, &step.step, StepStatus::Pending, StepStatus::Skipped)
-                    .await?;
+                self.transition_step(
+                    run,
+                    &step.step,
+                    seq,
+                    StepStatus::Pending,
+                    StepStatus::Skipped,
+                )
+                .await?;
             }
         }
 

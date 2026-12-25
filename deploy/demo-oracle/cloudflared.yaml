@@ -47,13 +47,18 @@ spec:
       # cloudflared holds long-lived connections to the edge; give it time to
       # drain them rather than cutting live requests on every roll.
       terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: cloudflared
-          # ⚠ Pin this before you care about the demo. `latest` is used here
-          # because cloudflared's images are multi-arch (arm64 runs on Ampere), but this
-          # container is the demo's front door: a bad `latest` takes the whole
-          # site down with no local change to blame. `cloudflare/cloudflared:2025.x.y`.
-          image: cloudflare/cloudflared:latest
+          # Pinned: this container is the demo's front door, and a bad
+          # `latest` would take the site down with no local change to blame.
+          # Multi-arch (arm64 runs on Ampere). Pick a release at least two
+          # weeks old; Cloudflare supports one for a year.
+          image: cloudflare/cloudflared:2026.12.0
           args:
             - tunnel
             # The container is immutable and rolled by k8s; an in-place
@@ -92,8 +97,6 @@ spec:
             requests: { cpu: 20m, memory: 48Mi }
             limits: { memory: 128Mi }
           securityContext:
-            runAsNonRoot: true
-            runAsUser: 65532
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:

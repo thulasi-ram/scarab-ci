@@ -259,6 +259,9 @@ pub(crate) enum AdmissionRefusal {
     /// holds no `default` when the Step names none, or a name not decided
     /// when the Run is created. Each message names the Step.
     PluginConnection { messages: Vec<String> },
+    /// A Step asks for a privilege, a `k8s_overlay` or a placement profile
+    /// the Run may not have ([`admit_steps`]). Each message names the Step.
+    StepPrivileges { messages: Vec<String> },
 }
 
 /// What admission fixed for a Run besides its governance (ADR-0076 §9),
@@ -589,7 +592,8 @@ pub(crate) fn admission_refusal_message(
         }
         AdmissionRefusal::ApprovalGate { messages }
         | AdmissionRefusal::FileInput { messages }
-        | AdmissionRefusal::PluginConnection { messages } => messages.join("; "),
+        | AdmissionRefusal::PluginConnection { messages }
+        | AdmissionRefusal::StepPrivileges { messages } => messages.join("; "),
     }
 }
 
@@ -700,19 +704,30 @@ pub(crate) fn admit_k8s_overlay(
     }
 }
 
+/// What the operator's placement config lets a Run's Steps ask for.
+#[derive(Clone, Copy)]
+pub(crate) struct PlacementAdmission<'a> {
+    /// The keys a step author's `k8s_overlay` may set.
+    pub(crate) author_overlay: &'a scarab_executor_k8s::AuthorOverlayConfig,
+    /// The profile registry; `None` when this server runs no k8s executor.
+    pub(crate) config: Option<&'a scarab_executor_k8s::PlacementConfig>,
+    /// Whether the Run builds fork code, whose Steps may not name every
+    /// profile (git-bug 952b9d8).
+    pub(crate) fork_code: bool,
+}
+
 /// Admit one Step's privilege request ([`admit_step_grants`]), its
 /// `k8s_overlay` ([`admit_k8s_overlay`]) and its `placement_profiles`
 /// ([`placement_profile_refusals`]) under the Run's governance, against
 /// `image` as Run creation renders it. `Err` is the refusal, naming the Step.
-/// Run creation ([`write_run_from_ir`]) and the policy test
-/// ([`step_privilege_refusals`]) both decide through it, so `validate
-/// --server` reports what Run creation refuses.
+/// Admission and the policy test decide through it before any row of the Run
+/// exists ([`admit_steps`]), and Run creation once more for the grants it
+/// stores ([`write_run_from_ir`]).
 pub(crate) fn admit_step_privileges(
     step: &scarab_pipeline::StepSpec,
     gov: &RunGovernance,
     image: &str,
-    allowed: &scarab_executor_k8s::AuthorOverlayConfig,
-    placement: Option<&scarab_executor_k8s::PlacementConfig>,
+    placement: PlacementAdmission<'_>,
 ) -> Result<(scarab_project::AdmittedGrants, Option<serde_json::Value>), String> {
     let locked_out = gov.locked_out();
     let grants = admit_step_grants(
@@ -732,7 +747,7 @@ pub(crate) fn admit_step_privileges(
         gov.privilege_grant_scope(),
         step.k8s_overlay.as_ref(),
         locked_out,
-        allowed,
+        placement.author_overlay,
     )
     .map_err(|v| format!("step `{}`: {}", step.id, v.join("; ")))?;
     // A map left by a Step that was not inlined is refused when the Run is
@@ -743,8 +758,9 @@ pub(crate) fn admit_step_privileges(
             identities: !step.identities.is_empty(),
             privileged: grants.privileged,
             add_capabilities: &grants.add_capabilities,
+            fork_code: placement.fork_code || locked_out,
         };
-        let refused = placement_profile_refusals(placement, &step.id, names, asks);
+        let refused = placement_profile_refusals(placement.config, &step.id, names, asks);
         if !refused.is_empty() {
             return Err(refused.join("; "));
         }
@@ -755,7 +771,8 @@ pub(crate) fn admit_step_privileges(
 /// What the operator's placement config refuses in a Step's
 /// `placement_profiles` (RT-R2-2): a name its registry does not hold, a
 /// `registry_auth_only` profile on a Step without `registry_auth`, a profile
-/// that sets a ServiceAccount on a Step with `identities:`, a
+/// that sets a ServiceAccount on a Step with `identities:`, a profile the
+/// operator does not give to fork code (git-bug 952b9d8), a
 /// `privileged_only` profile on a Step with no privileged grant, and a Step
 /// with one that has no such profile to run on (git-bug 625c337). Each
 /// message names the Step. They come from the Pipeline file or, for a
@@ -773,20 +790,22 @@ pub(crate) fn placement_profile_refusals(
         .unwrap_or_default()
 }
 
-/// What [`admit_step_privileges`] refuses across `ir`'s Steps (gates launch
-/// nothing and are skipped, and so are the Steps in `guarded_off`, which
-/// never run, ADR 0093), each refusal naming its Step: the policy test
-/// reports them as the refusal Run creation would make (git-bug C5).
-pub(crate) fn step_privilege_refusals(
+/// Refuse a Run for what [`admit_step_privileges`] refuses across `ir`'s
+/// Steps (gates launch nothing and are skipped, and so are the Steps in
+/// `guarded_off`, which never run, ADR 0093), each message naming its Step.
+/// Admission asks before the Run's first row is written, so every way to
+/// start a Run records the same refusal and none leaves a Failed Run behind;
+/// the policy test reports it (git-bug C5).
+pub(crate) fn admit_steps(
     ir: &scarab_pipeline::PipelineIr,
     guarded_off: &scarab_pipeline::GuardedOff,
     gov: &RunGovernance,
     params: &std::collections::BTreeMap<String, serde_json::Value>,
     event: &serde_json::Map<String, serde_json::Value>,
-    allowed: &scarab_executor_k8s::AuthorOverlayConfig,
-    placement: Option<&scarab_executor_k8s::PlacementConfig>,
-) -> Vec<String> {
-    ir.steps
+    placement: PlacementAdmission<'_>,
+) -> Result<(), AdmissionRefusal> {
+    let messages: Vec<String> = ir
+        .steps
         .iter()
         .filter(|step| step.gate.is_none() && !guarded_off.contains(&step.id))
         .filter_map(|step| {
@@ -797,9 +816,14 @@ pub(crate) fn step_privilege_refusals(
                 params,
                 event,
             );
-            admit_step_privileges(step, gov, &image, allowed, placement).err()
+            admit_step_privileges(step, gov, &image, placement).err()
         })
-        .collect()
+        .collect();
+    if messages.is_empty() {
+        Ok(())
+    } else {
+        Err(AdmissionRefusal::StepPrivileges { messages })
+    }
 }
 
 /// What a run triggered by `event` may use of its Environment (ADR-0015,

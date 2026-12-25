@@ -122,12 +122,12 @@ pub const SERVICE_HOLD_LIMIT_MS: i64 = (600 + 5 * 60) * 1000;
 /// (git-bug 7f46a1a).
 pub const UNRECORDED_HANDLE_WAIT_MS: i64 = 90 * 1000;
 
-/// Slack the engine-side timeout backstop waits past a step's deadline before
-/// enforcing it (ADR-0047). The backend's own enforcement (kubelet
-/// `activeDeadlineSeconds`, the local kill-timer) is primary — it survives
-/// control-plane downtime and surfaces a classified `Timeout`; the backstop
-/// only fires when the backend could not enforce (hung kubelet, lost node),
-/// and the grace keeps the two from racing in the normal case.
+/// How long past a step's `timeout:` the engine waits before it stops the step
+/// itself (ADR-0047). The local backend's kill-timer fires at the timeout, and
+/// the slack keeps the two from racing. On Kubernetes the engine is what
+/// enforces `timeout:`: the Pod's `activeDeadlineSeconds` is the timeout plus
+/// [`PROVISIONING_DEADLINE_SECS`], counted from the Pod's start, so the kubelet
+/// ends the step itself only when no control plane did.
 const TIMEOUT_BACKSTOP_GRACE_MS: i64 = 60_000;
 
 /// How long an attempt may take, from its claim, to get its step process
@@ -198,6 +198,14 @@ pub const CANCEL_ATTEMPT: &str = "cancel_attempt";
 /// (step, attempt) handles** — the run itself stays alive. Processed by the
 /// driver (which owns the executor). Payload: [`AttemptTeardown`].
 pub const SUPERSEDE_TEARDOWN: &str = "supersede_teardown";
+
+/// The teardowns of step Pods: while one of a Run is pending, a Pod of the
+/// Run may still run. An ended Run that queued for its concurrency group
+/// keeps the group's slot that long
+/// ([`AdmissionStore::acquire_slot`](crate::stores::AdmissionStore::acquire_slot)).
+/// Not its shared services' ([`CANCEL_SERVICES`]): a service deploys nothing,
+/// and its address is kept only while a step Pod that uses it runs.
+pub const STEP_TEARDOWNS: [&str; 2] = [CANCEL_ATTEMPT, SUPERSEDE_TEARDOWN];
 
 /// Payload of an attempt-scoped teardown ([`CANCEL_ATTEMPT`],
 /// [`SUPERSEDE_TEARDOWN`]): the specific attempts whose units to tear down.
@@ -591,10 +599,26 @@ impl LeaderPulse {
 /// pass it in via [`with_tick_health`](Scheduler::with_tick_health). A
 /// per-cycle map would make every failure look like the first one, and the
 /// bound would never be reached.
+///
+/// It also remembers what this process last wrote of each run's Check lanes,
+/// so a tick that changes no lane writes nothing. That memory saves writes and
+/// decides nothing: after a restart, or on another replica, the messages are
+/// written once more, and their keys make that add no row.
 #[derive(Clone, Default)]
-pub struct TickHealth(
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<RunId, Timestamp>>>,
-);
+pub struct TickHealth {
+    failing: std::sync::Arc<std::sync::Mutex<HashMap<RunId, Timestamp>>>,
+    lanes_told: std::sync::Arc<std::sync::Mutex<HashMap<RunId, LanesTold>>>,
+}
+
+/// The Check lanes of a run as a process last wrote them to the outbox. The
+/// round is part of it, because a Rerun can leave every verdict as it was and
+/// the forge must still be told in the new round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LanesTold {
+    generation: u64,
+    rearm_seq: u64,
+    verdicts: Vec<(String, crate::LaneVerdict)>,
+}
 
 impl TickHealth {
     pub fn new() -> Self {
@@ -605,7 +629,7 @@ impl TickHealth {
     /// streak started (`now` itself if this is the first failure).
     fn failing_since(&self, run: &RunId, now: Timestamp) -> Timestamp {
         *self
-            .0
+            .failing
             .lock()
             .expect("tick health map poisoned")
             .entry(run.clone())
@@ -614,16 +638,40 @@ impl TickHealth {
 
     /// End `run`'s failure streak — a clean per-run tick, or the run is gone.
     fn healthy(&self, run: &RunId) {
-        self.0.lock().expect("tick health map poisoned").remove(run);
+        self.failing
+            .lock()
+            .expect("tick health map poisoned")
+            .remove(run);
     }
 
-    /// Forget runs that are no longer active, so the map cannot grow for the
+    /// Whether `lanes` is what this process last wrote of `run`'s lanes.
+    fn told_lanes(&self, run: &RunId, lanes: &LanesTold) -> bool {
+        self.lanes_told
+            .lock()
+            .expect("lanes told map poisoned")
+            .get(run)
+            == Some(lanes)
+    }
+
+    /// Remember that every message of `lanes` was written.
+    fn record_lanes(&self, run: &RunId, lanes: LanesTold) {
+        self.lanes_told
+            .lock()
+            .expect("lanes told map poisoned")
+            .insert(run.clone(), lanes);
+    }
+
+    /// Forget runs that are no longer active, so neither map can grow for the
     /// life of the process.
     fn retain_active(&self, active: &[RunId]) {
         let live: std::collections::HashSet<&RunId> = active.iter().collect();
-        self.0
+        self.failing
             .lock()
             .expect("tick health map poisoned")
+            .retain(|run, _| live.contains(run));
+        self.lanes_told
+            .lock()
+            .expect("lanes told map poisoned")
             .retain(|run, _| live.contains(run));
     }
 }
@@ -993,10 +1041,10 @@ impl<'a> Scheduler<'a> {
     /// inputs, every run transition, and shared-service rows. Its other
     /// writes are step transitions, Attempt closes and gate resolutions,
     /// each a compare-and-set on the state it read (status, Attempt
-    /// frontier, open wait), so a late commit lands only where it is still
+    /// frontier, intervention count, open wait), so a late commit lands only where it is still
     /// the move this leader's successor makes; and `release_slot`, which
-    /// frees only the slot a settled run holds. A refused write ends the leg
-    /// ([`leader_leg`]).
+    /// frees only the slot of an ended run that may not keep it. A refused
+    /// write ends the leg ([`leader_leg`]).
     fn as_leader(&self, term: LeaderTerm) -> Scheduler<'a> {
         Scheduler {
             db: self.db,
@@ -1033,15 +1081,18 @@ impl<'a> Scheduler<'a> {
     }
 
     /// A guarded step transition and its `StepTransitioned` as one commit
-    /// (git-bug 586187a). A lost CAS is benign (`Ok`, nothing written).
+    /// (git-bug 586187a). It lands only while the Run's intervention count is
+    /// still `rearm_seq`, the one read with the steps that decided it. A lost
+    /// CAS is benign (`Ok`, nothing written).
     async fn transition_step(
         &self,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         from: StepStatus,
         to: StepStatus,
     ) -> Result<(), SchedulerError> {
-        self.transition_step_with(run, step, from, to, Vec::new())
+        self.transition_step_with(run, step, rearm_seq, from, to, Vec::new())
             .await
     }
 
@@ -1052,6 +1103,7 @@ impl<'a> Scheduler<'a> {
         &self,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         from: StepStatus,
         to: StepStatus,
         preceding: Vec<EventPayload>,
@@ -1074,6 +1126,7 @@ impl<'a> Scheduler<'a> {
                 from,
                 to,
                 AttemptFrontier::Any,
+                Some(rearm_seq),
                 None,
                 &events,
                 &[],

@@ -1,4 +1,4 @@
-//! The invariant checker (ADR-0077 §2), for the invariants ranks 1, 2 and 4
+//! The invariant checker (ADR-0077 §2), for the invariants ranks 1 to 4
 //! exercise.
 //!
 //! [`gather()`] reads the recorded state: Postgres (`runs`, `step_runs`,
@@ -22,6 +22,7 @@
 //! | I10  | no `committed = FALSE` pack row older than the linger for a fence whose drain has a record; every committed pack's object exists at its recorded size. The fences are every Attempt's and every Run-level file's |
 //! | L1   | rank 4: a takeover of the scheduler lease increments `leases.term`, and the term never goes back (only where the column exists) |
 //! | L2   | rank 4: a peer takes the stopped leader's lease over within the TTL + 30 s, wherever the stop landed (inside a fenced write too: the fence's stall bound releases the lease row) |
+//! | P1   | rank 3 (`crate::partition`): after Postgres was cut off, no server or Depot container has restarted, no server has answered `/livez` with 503 during the cut, every server is ready and the scheduler lease renewed within 60 s of the cut's end, and no Depot Pod went unready |
 //! | W1   | the workload's own outcome: every scenario Run that ended, ended `succeeded`, and every green Attempt has an output snapshot |
 //! | N1   | `pause-node` (a freeze shorter than the Pod's grace): no Attempt of a scenario Run finished with a lost-node verdict ("workspace snapshot lost", "egress sidecar died"); the node was paused, not lost. A snapshot lost to a full Data Depot warm tier fails too, named as such. Any other failed Attempt is a warning |
 //! | D1   | `two-replicas` (git-bug 068cc0b): no two different server replicas ran a drain of the same scenario Pod over overlapping time. Each drain's interval comes from the replica's `ws-timing` line with `leg: drain` (end = the line's timestamp, start = end − `total_ms`). A re-drive by another replica after the first drain ended is allowed |
@@ -61,6 +62,7 @@ mod facts;
 mod gather;
 mod verdict;
 
+pub(crate) use evaluate::past_linger;
 pub use evaluate::{
     drain_spans, evaluate, exercised, lost_node_verdicts, minimums, second_drain_drivers,
     DrainSpan, DEFAULT_GRACE_SECS, DRAIN_RECORD_POST_FAILED, I1B_SLACK_SECS, LINGER_BOUND_MS,
@@ -68,4 +70,5 @@ pub use evaluate::{
 };
 pub use facts::Facts;
 pub use gather::{gather, Sources};
+pub(crate) use gather::{labelled, uncommitted_recorded_packs};
 pub use verdict::{Outcome, SnapshotSummary, Verdict};

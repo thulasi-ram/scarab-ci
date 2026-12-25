@@ -100,17 +100,18 @@ group, and `just test ui` adds the Playwright browser specs.
 ### Fault scenarios
 
 ```sh
-just test chaos             # mid-drain, then mid-feed, seed 1
+just test chaos             # every scenario, seed 1
 just test chaos mid-feed 7  # one scenario, another seed
 just test chaos replay deploy/kind/.chaos/<dir>/scenario.json
 ```
 
-`just test chaos` runs the first fault scenario of
+`just test chaos` runs fault scenarios of
 [ADR-0077](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) on the same
-release. It switches the release to its chaos mode: its own database (`scarab_chaos`) and bucket
-(`scarab-chaos`) on the same Postgres and MinIO, reached through toxiproxy, with two servers and
-two Depot replicas. It deletes the Depot's PVCs first, so no warm cache from another bucket can
-hide a fault. Then it submits three chained Runs whose producers write 128 MiB each, and deletes
+release. [`deploy/kind/README.md`](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/kind/README.md)
+lists every scenario; this section describes `mid-drain` and `mid-feed`. The recipe switches the
+release to its chaos mode: its own database (`scarab_chaos`) and bucket (`scarab-chaos`) on the same
+Postgres and MinIO, reached through toxiproxy, with two servers and two Depot replicas. It deletes
+the Depot's PVCs first, so no warm cache from another bucket can hide a fault. Then it submits three chained Runs whose producers write 128 MiB each, and deletes
 one Depot Pod with grace 0 while a producer's workspace drain is in flight, and in a second run
 while a consumer's fetcher is pulling its inputs. A seed picks the Run, the delay and the replica.
 

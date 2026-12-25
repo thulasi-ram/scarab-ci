@@ -141,6 +141,7 @@ fn invoke_step_extra_fields(step: &StepSpec) -> Vec<&'static str> {
         ("cache", step.cache.is_some()),
         ("retry", step.retry.is_some()),
         ("allow_failure", step.allow_failure.is_some()),
+        ("check_lane", step.check_lane.is_some()),
         ("k8s_overlay", step.k8s_overlay.is_some()),
         ("matrix_values", !step.matrix_values.is_empty()),
         ("services", !step.services.is_empty()),

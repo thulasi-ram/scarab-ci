@@ -10,6 +10,7 @@
 //! ([`PlacementConfig::validate_privileged_only`]) or warned about
 //! ([`PlacementConfig::privileged_only_warnings`]).
 
+use super::fragment::{container_grants, privileged_grants};
 use super::PlacementConfig;
 use crate::author_overlay::listed;
 use scarab_engine::StepSpec;
@@ -17,49 +18,12 @@ use scarab_pipeline::PlacementProfile;
 use serde_json::Value;
 use std::path::Path;
 
-/// The capabilities Docker gives a container that asks for none (moby `daemon/pkg/oci/caps/defaults.go`). Any other one, and any
-/// other spelling, is a privileged grant.
-const CONTAINER_DEFAULT_CAPABILITIES: [&str; 14] = [
-    "AUDIT_WRITE",
-    "CHOWN",
-    "DAC_OVERRIDE",
-    "FOWNER",
-    "FSETID",
-    "KILL",
-    "MKNOD",
-    "NET_BIND_SERVICE",
-    "NET_RAW",
-    "SETFCAP",
-    "SETGID",
-    "SETPCAP",
-    "SETUID",
-    "SYS_CHROOT",
-];
-
 /// Where the kubelet keeps the volumes of the Pods on its node, their Secrets
 /// among them.
 const KUBELET_DIR: &str = "/var/lib/kubelet";
 
 /// A privileged grant, as every message here says it.
 const A_GRANT: &str = "`privileged` or a capability beyond Docker's default set";
-
-/// The privileged grants among a container's: `privileged`, then each
-/// capability not in [`CONTAINER_DEFAULT_CAPABILITIES`], as the Pipeline
-/// spells it. Empty: the Step needs no privileged-only profile.
-pub(super) fn privileged_grants(privileged: bool, add_capabilities: &[String]) -> Vec<String> {
-    // ASCII only: `to_uppercase` maps `ſ` to `S`, and `ſETUID` is no name in
-    // the list.
-    let is_default = |capability: &String| {
-        let name = capability.to_ascii_uppercase();
-        let name = name.strip_prefix("CAP_").unwrap_or(&name);
-        CONTAINER_DEFAULT_CAPABILITIES.contains(&name)
-    };
-    privileged
-        .then(|| "privileged".to_string())
-        .into_iter()
-        .chain(add_capabilities.iter().filter(|c| !is_default(c)).cloned())
-        .collect()
-}
 
 /// `` `a`, `b` and `c` ``.
 fn quoted(items: &[String]) -> String {
@@ -429,8 +393,10 @@ impl PlacementConfig {
                 } else if default == Some(&p.name) {
                     "every step that names it or names no placement profile, a fork pull request's \
                      included,"
-                } else {
+                } else if self.allows_fork_code(p) {
                     "any step that names it, a fork pull request's included,"
+                } else {
+                    "any step that names it, except a fork pull request's,"
                 };
                 Some((
                     format!("placement profile `{}`", p.name),
@@ -533,31 +499,6 @@ fn opens_the_node(k8s: &Value) -> Vec<String> {
         .collect();
     if !paths.is_empty() {
         out.push(format!("adds a hostPath volume of {}", quoted(&paths)));
-    }
-    out
-}
-
-/// The privileged grants that Pod fragment `k8s` itself gives a container.
-fn container_grants(k8s: &Value) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for container in ["/spec/containers", "/spec/initContainers"]
-        .into_iter()
-        .filter_map(|list| k8s.pointer(list)?.as_array())
-        .flatten()
-    {
-        let privileged = container.pointer("/securityContext/privileged") == Some(&true.into());
-        let added: Vec<String> = container
-            .pointer("/securityContext/capabilities/add")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|c| c.as_str().map(str::to_string))
-            .collect();
-        for grant in privileged_grants(privileged, &added) {
-            if !out.contains(&grant) {
-                out.push(grant);
-            }
-        }
     }
     out
 }
@@ -856,9 +797,12 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(
             got[0].contains("placement profile `dind` gives a container `privileged`")
-                && got[0].contains("fork pull request's included"),
+                && got[0].contains("except a fork pull request's"),
             "{got:?}"
         );
+        dind["allow_fork_code"] = json!(true);
+        let got = with_profiles(json!([dind])).warnings();
+        assert!(got[0].contains("fork pull request's included"), "{got:?}");
 
         // The same in the baseline, and the other ways to those Secrets. A
         // hostPath a cache uses is not one.

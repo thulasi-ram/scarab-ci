@@ -228,13 +228,18 @@ impl Stack {
     /// The message of the latest refused Run, which must be refused for a
     /// cloud identity.
     async fn refusal(&self) -> String {
+        self.refusal_of_kind("cloud_identity").await
+    }
+
+    /// The message of the latest refused Run, which must be of `kind`.
+    async fn refusal_of_kind(&self, kind: &str) -> String {
         let refused = self
             .db
             .refused_runs_for_tenant("acme", "web", 10)
             .await
             .unwrap();
         let latest = refused.first().expect("a refused Run");
-        assert_eq!(latest.reason_kind, "cloud_identity", "{}", latest.message);
+        assert_eq!(latest.reason_kind, kind, "{}", latest.message);
         latest.message.clone()
     }
 
@@ -499,7 +504,8 @@ async fn the_run_page_names_the_service_account_an_identity_step_does_not_get() 
     assert_eq!(s.withheld(&run).await, []);
 
     let named = yaml.replace(" }\n", ", placement_profiles: [tofu] }\n");
-    let refused = s.try_trigger(&named, &push()).await.expect_err("refused");
+    assert_eq!(s.try_trigger(&named, &push()).await, Ok(vec![]));
+    let refused = s.refusal_of_kind("step_privileges").await;
     assert!(
         refused.contains("step `build`")
             && refused.contains("`tofu`")

@@ -9,21 +9,24 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::Deserialize;
+use tokio::time::Instant;
 use utoipa::ToSchema;
 
 use scarab_forge::RepoRef;
 use scarab_identity::security_event_kind as kind;
 use scarab_project::repair::{
-    ConnectionMove, Diagnosis, DiagnosisFacts, DiagnosisState, Noted, RepairHow,
+    ConnectionMove, Diagnosis, DiagnosisFacts, DiagnosisState, DiagnosisStore, Noted, RepairHow,
 };
 
 use super::{
     conflict, diagnosis_of, org_admin, refusal, store_err, DiagnosisDetailDto, DiagnosisReviewDto,
     Repairing,
 };
+use crate::auth::Caller;
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::connection_move::{self as moves, MovePorts, MoveRefusal, RefusalCode};
 use crate::state::AppState;
+use crate::step_up::ops::Op;
 
 /// `POST …/diagnoses/moves` body: the Project and the connection it is to
 /// be bound through.
@@ -51,10 +54,36 @@ pub(crate) fn ports(st: &AppState) -> Option<MovePorts<'_>> {
     })
 }
 
-fn refused(r: MoveRefusal) -> ApiError {
+pub(super) fn refused(r: MoveRefusal) -> ApiError {
     match r.code {
         RefusalCode::NotFound => ApiError::NotFound,
         code => conflict(code.as_str(), r.message),
+    }
+}
+
+/// Why a move was not checked or not applied.
+pub(super) struct MoveError {
+    pub(super) error: ApiError,
+    /// The forge would answer a move of another repository the same way now
+    /// ([`RefusalCode::ForgeBusy`]).
+    pub(super) forge_busy: bool,
+}
+
+impl From<ApiError> for MoveError {
+    fn from(error: ApiError) -> Self {
+        Self {
+            error,
+            forge_busy: false,
+        }
+    }
+}
+
+impl From<MoveRefusal> for MoveError {
+    fn from(r: MoveRefusal) -> Self {
+        Self {
+            forge_busy: r.code == RefusalCode::ForgeBusy,
+            error: refused(r),
+        }
     }
 }
 
@@ -86,61 +115,134 @@ pub(crate) async fn check_move(
     let caller = org_admin(&st, &headers, &org).await?;
     let store = crate::api::forge::repo_identity::diagnoses(&st).ok_or(ApiError::NotFound)?;
     let ports = ports(&st).ok_or(ApiError::NotFound)?;
+    let checking = Checking {
+        st: &st,
+        store: store.as_ref(),
+        ports,
+        caller: &caller,
+        op: &crate::step_up::ops::DIAGNOSIS_MOVE_CHECK,
+        org: &org,
+        to: &req.to_connection_id,
+        among: None,
+    };
     let repo = RepoRef {
         owner: req.owner,
         name: req.name,
     };
+    let recorded = check_and_record(checking, repo)
+        .await
+        .map_err(|e| e.error)?;
+    let status = match recorded.opened {
+        true => StatusCode::CREATED,
+        false => StatusCode::OK,
+    };
+    Ok((
+        status,
+        Json(DiagnosisDetailDto {
+            diagnosis: (&recorded.diagnosis).into(),
+            review: Some(DiagnosisReviewDto {
+                forge_answers_id: Some(recorded.forge_repo_id),
+                recorded_repository_now: None,
+                blocked: None,
+                notes: recorded.notes,
+            }),
+        }),
+    ))
+}
+
+/// What the check of a move needs beside the Project.
+#[derive(Clone, Copy)]
+pub(super) struct Checking<'a> {
+    pub(super) st: &'a AppState,
+    pub(super) store: &'a dyn DiagnosisStore,
+    pub(super) ports: MovePorts<'a>,
+    /// The org admin who asked.
+    pub(super) caller: &'a Caller,
+    /// The operation the record names.
+    pub(super) op: &'static Op,
+    pub(super) org: &'a str,
+    /// The connection to move to.
+    pub(super) to: &'a str,
+    /// Set when the Project is one of several checked in one request.
+    pub(super) among: Option<Among<'a>>,
+}
+
+/// What the check of several Projects adds to each one's.
+#[derive(Clone, Copy)]
+pub(super) struct Among<'a> {
+    /// The connection they are bound through; one bound through another by
+    /// now is refused.
+    pub(super) from: &'a str,
+    /// When to give up on the forge.
+    pub(super) by: Instant,
+    /// The Org's Diagnoses as the request began, read once for all of them.
+    pub(super) diagnoses: &'a [Diagnosis],
+}
+
+/// A move the forge confirmed, recorded as an open Diagnosis.
+pub(super) struct RecordedMove {
+    pub(super) diagnosis: Diagnosis,
+    /// Whether the Diagnosis is new; `false`: the same move was open.
+    opened: bool,
+    /// The id the forge answered.
+    forge_repo_id: u64,
+    notes: Vec<String>,
+}
+
+/// Check the move of `repo` on the forge and record it as an open
+/// Diagnosis.
+pub(super) async fn check_and_record(
+    c: Checking<'_>,
+    repo: RepoRef,
+) -> Result<RecordedMove, MoveError> {
+    let Checking { store, org, .. } = c;
     // Another Org's Diagnosis is not disclosed: its Project is not found.
     let recreated = store.open_recreated_for(&repo).await.map_err(store_err)?;
     if let Some(open) = recreated.filter(|d| d.org == org) {
-        return Err(conflict("repair_blocked", recreated_first(&repo, &open.id)));
+        return Err(conflict("repair_blocked", recreated_first(&repo, &open.id)).into());
     }
-    let checked = moves::check(ports, &org, &repo, &req.to_connection_id)
-        .await
-        .map_err(refused)?;
+    let checked = match c.among {
+        Some(among) => moves::check_from(c.ports, org, &repo, among.from, c.to, among.by).await?,
+        None => moves::check(c.ports, org, &repo, c.to).await?,
+    };
     let facts = checked.facts;
     // The move of this Project open before, which a move to another
     // connection replaces: named in the record.
-    let open_before = store
-        .list(Some(&org), 0)
+    let open_before = match c.among {
+        Some(among) => open_move(among.diagnoses, &facts),
+        None => open_move(&store.list(Some(org), 0).await.map_err(store_err)?, &facts),
+    };
+    let now = c.st.clock.now().await.0;
+    let noted = store
+        .note(&DiagnosisFacts::ConnectionMove(facts.clone()), now)
         .await
-        .map_err(store_err)?
-        .into_iter()
-        .find(|d| {
-            d.state == DiagnosisState::Open
-                && matches!(&d.facts, DiagnosisFacts::ConnectionMove(m)
-                    if m.owner == facts.owner && m.name == facts.name)
-        })
-        .map(|d| d.id);
-    let now = st.clock.now().await.0;
-    let (id, status) =
-        match store
-            .note(&DiagnosisFacts::ConnectionMove(facts.clone()), now)
-            .await
-            .map_err(store_err)?
-        {
-            Noted::Opened(id) => (id, StatusCode::CREATED),
-            Noted::Seen(id) => (id, StatusCode::OK),
-            Noted::NotHeld => return Err(conflict(
-                "diagnosis_stale",
-                "the Project or a connection changed while the move was checked; check it again"
-                    .to_string(),
-            )),
-        };
-    if let Some(log) = st.security_events.as_deref() {
+        .map_err(store_err)?;
+    let (id, opened) = match noted {
+        Noted::Opened(id) => (id, true),
+        Noted::Seen(id) => (id, false),
+        Noted::NotHeld => {
+            let why =
+                "the Project or a connection changed while the move was checked; check it again";
+            return Err(conflict("diagnosis_stale", why.to_string()).into());
+        }
+    };
+    // Checking a connection's Projects again asks for nothing new: a record
+    // for each would let one admin fill the Org's log.
+    let record = opened || c.among.is_none();
+    if let Some(log) = c.st.security_events.as_deref().filter(|_| record) {
         let mut ev = crate::step_up::event(
             kind::MOVE_REQUESTED,
-            &caller.principal.subject,
-            caller.event_label(),
-            Some(org.clone()),
+            &c.caller.principal.subject,
+            c.caller.event_label(),
+            Some(org.to_string()),
             now,
         );
-        ev.op = Some(crate::step_up::ops::DIAGNOSIS_MOVE_CHECK.id.to_string());
+        ev.op = Some(c.op.id.to_string());
         ev.target = Some(target(&facts));
-        ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
+        ev.session_hash = c.caller.session.as_ref().map(|s| s.id_hash.clone());
         ev.detail = serde_json::json!({
             "diagnosis": id,
-            "opened": status == StatusCode::CREATED,
+            "opened": opened,
             "replaced": open_before.filter(|before| *before != id),
         });
         // The Diagnosis is stored; this record is best effort.
@@ -148,19 +250,24 @@ pub(crate) async fn check_move(
             tracing::error!(error = %e, org, "diagnosis.move_requested could not be recorded");
         }
     }
-    let d = diagnosis_of(store.as_ref(), &org, &id).await?;
-    Ok((
-        status,
-        Json(DiagnosisDetailDto {
-            diagnosis: (&d).into(),
-            review: Some(DiagnosisReviewDto {
-                forge_answers_id: Some(facts.forge_repo_id),
-                recorded_repository_now: None,
-                blocked: None,
-                notes: checked.notes,
-            }),
-        }),
-    ))
+    Ok(RecordedMove {
+        diagnosis: diagnosis_of(store, org, &id).await?,
+        opened,
+        forge_repo_id: facts.forge_repo_id,
+        notes: checked.notes,
+    })
+}
+
+/// The open move of the Project of `f` among `diagnoses`, by id.
+fn open_move(diagnoses: &[Diagnosis], f: &ConnectionMove) -> Option<String> {
+    diagnoses
+        .iter()
+        .find(|d| {
+            d.state == DiagnosisState::Open
+                && matches!(&d.facts, DiagnosisFacts::ConnectionMove(m)
+                    if m.owner == f.owner && m.name == f.name)
+        })
+        .map(|d| d.id.clone())
 }
 
 fn recreated_first(repo: &RepoRef, id: &str) -> String {
@@ -213,22 +320,39 @@ pub(super) fn target(f: &ConnectionMove) -> String {
     )
 }
 
-/// Repair the move `f`: confirm it on the forge (for a Forgejo target, put
-/// the new connection's webhook on the repository), apply it, then remove
-/// the old webhook. What is left for a person. A Repair refused here is
-/// recorded (`repair.refused`), with what was done to the webhook.
+/// Repair the move `f` ([`apply`]). What is left for a person.
 pub(super) async fn repair(
-    mut r: Repairing<'_>,
+    r: Repairing<'_>,
     f: &ConnectionMove,
 ) -> Result<(Diagnosis, Vec<String>), ApiError> {
     let ports = ports(r.st).ok_or(ApiError::NotFound)?;
+    let (repaired, mut follow_up) = apply(r, ports, f, None).await.map_err(|e| e.error)?;
+    follow_up.extend(moves::left_after(ports, f).await);
+    Ok((repaired, follow_up))
+}
+
+/// Confirm the move `f` on the forge, until `by` at most when it is given
+/// (for a Forgejo target, put the new connection's webhook on the
+/// repository), apply it, then remove the old webhook. What went wrong with
+/// the webhooks. A Repair refused here is recorded (`repair.refused`), with
+/// what was done to the webhook.
+pub(super) async fn apply(
+    mut r: Repairing<'_>,
+    ports: MovePorts<'_>,
+    f: &ConnectionMove,
+    by: Option<Instant>,
+) -> Result<(Diagnosis, Vec<String>), MoveError> {
     r.event.detail = moves::config_detail(ports.connections, f).await;
     if let Some(id) = recreated_open(r.st, f).await {
         let err = conflict("repair_blocked", recreated_first(&f.repo(), &id));
         record_refused(&r, &err, &moves::Settled::default()).await;
-        return Err(err);
+        return Err(err.into());
     }
-    let hook_ready = match moves::confirm(ports, r.org, f).await {
+    let confirmed = match by {
+        Some(by) => moves::confirm_by(ports, r.org, f, by).await,
+        None => moves::confirm(ports, r.org, f).await,
+    };
+    let hook_ready = match confirmed {
         Ok(ready) => ready,
         Err(refusal) => {
             // A move no longer bound as checked is closed now, as the hourly
@@ -236,8 +360,8 @@ pub(super) async fn repair(
             if refusal.code == moves::RefusalCode::DiagnosisStale {
                 crate::api::forge::repo_identity::sweep_diagnoses(r.st).await;
             }
-            let err = refused(refusal);
-            record_refused(&r, &err, &moves::Settled::default()).await;
+            let err = MoveError::from(refusal);
+            record_refused(&r, &err.error, &moves::Settled::default()).await;
             return Err(err);
         }
     };
@@ -265,7 +389,7 @@ pub(super) async fn repair(
         Err(e) => store_err(e),
     };
     record_refused(&r, &err, &settled).await;
-    Err(err)
+    Err(err.into())
 }
 
 /// Record a refused Repair of a move: its reason, and what was done to the

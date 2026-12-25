@@ -497,6 +497,7 @@ fn the_shared_profile_registry_helper_serves_both_profile_kinds() {
             k8s: None,
             registry_auth_only: false,
             privileged_only: false,
+            allow_fork_code: None,
         },
         PlacementProfile {
             name: "big".into(),
@@ -504,6 +505,7 @@ fn the_shared_profile_registry_helper_serves_both_profile_kinds() {
             k8s: None,
             registry_auth_only: false,
             privileged_only: false,
+            allow_fork_code: None,
         },
     ];
     assert_eq!(

@@ -26,6 +26,7 @@ fn step(id: &str, status: StepStatus, gate: Option<&str>, attempts: &[&str]) -> 
         attempts: attempts.iter().map(|a| attempt(a, outcome)).collect(),
         needs: Vec::new(),
         gate_kind: gate.map(str::to_string),
+        check_lane: None,
         key: None,
     }
 }

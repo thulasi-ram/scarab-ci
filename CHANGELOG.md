@@ -18,6 +18,106 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **A Run of a fork's code may name only placement profiles that choose nodes.** Until now the author of a fork's pull
+  request could name any profile that is not `registry_auth_only` or `privileged_only`. A profile now stays open to
+  forks only when each of its fields is on a list: node selection, tolerations, affinity, priority, resources, DNS,
+  shutdown times, pull secrets, `emptyDir` and ConfigMap volumes, plain environment variables. Any other field closes
+  it: a ServiceAccount, a Secret, a `securityContext`, a `runtimeClassName`, a label, most annotations, an init
+  container, an NFS, CSI, `hostPath` or PersistentVolumeClaim volume, a misspelled key.
+  **Before you upgrade**, look at each profile that pipelines of fork pull requests name. If one has a field outside
+  the list and forks need it, set `allow_fork_code: true` on it in the same `helm upgrade`: 0.30 does not know the key,
+  so you cannot set it earlier. After the upgrade the server logs at start which profiles without a mark are closed,
+  and the field that closes each. `allow_fork_code: false` closes any other profile to forks, except the default one.
+  In a profile that stays open, a fork can read a literal `env` value, and can pull and copy any image an
+  `imagePullSecrets` reaches.
+  See [Profiles in a Run of a fork's code](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#profiles-in-a-run-of-a-forks-code).
+- **On a cluster that refuses a seccomp profile, or where OpenShift picks the user ids, change your values before you
+  upgrade.** The chart's `podSecurityContext` now sets `seccompProfile: RuntimeDefault` and `runAsGroup: 65532`, and helm
+  merges both into the `podSecurityContext` in your values. If the cluster refuses the profile, set
+  `seccompProfile: null`; `Unconfined` is refused by the `baseline` Pod Security level. If you set `runAsUser` and
+  `fsGroup` to null for OpenShift, set `runAsGroup` and `seccompProfile` to null too. If you set `runAsUser` and no
+  `runAsGroup`, the Pods now run with group 65532: set `runAsGroup` if they need another.
+- **The server refuses a few unusual RSA private keys that 0.30 took.** They are keys with a prime longer than half the
+  modulus, with a private exponent as large as the modulus or larger, or with two equal primes. The server then stops at
+  start with `block N is not an RSA private key`, where N is the key's place in the file. Keys made with
+  `scarab-server identity keygen` are not affected. If your key was made by another tool, start the new version with it
+  on a test install first; to replace it, make a new key and update what trusts the old one.
+- **An API token that lists its operations needs two more for the bulk move.** One that lists `diagnosis.move.check`
+  needs `diagnosis.moves.check` to check many Projects at once, and one that lists `diagnosis.repair` needs
+  `diagnosis.moves.repair` to move them. The operations for a single Project are as before.
+- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0168_revert.sql`. It
+  drops the column that records the check lane of each step, so the lanes of existing steps are lost: after another
+  upgrade, a failure in one of them fails its Run. Take `allow_fork_code` out of the placement config too: a 0.30 server
+  does not start with it. Every profile that is not `registry_auth_only` or `privileged_only` is then open to forks
+  again.
+
+### Features
+
+- **An org admin moves every Project of a connection to another one with one passkey.** Before, each Project needed its
+  own. Settings › Repairs › **Move Projects** checks each Project on the forge and lists which can move; the passkey
+  covers the Projects it lists, with their repository ids, and no other. Each moves or is refused on its own. A
+  server replica runs one check of an org at a time and answers a second one with 409.
+  See [Moving every Project of a connection](https://thulasi-ram.github.io/scarab-ci/usage/repairs/#moving-every-project-of-a-connection).
+
+- **A pipeline can post more than one commit status.** A step with `check_lane: security` counts toward
+  `scarab/<pipeline>/security` instead of the Run's status, so your branch protection rule decides whether a merge needs
+  it. Its failure, whatever the cause, fails that lane and not the Run. The Run page shows each lane beside the Run's
+  status, and a follow-up pipeline reads them as `event.check_lanes`. A `deploy: true` step cannot need a step of a lane:
+  it would deploy after that step failed. A follow-up pipeline that deploys when `event.status` is `succeeded` also runs
+  after a lane failed: let it read `event.check_lanes` too. Finish the server upgrade before a pipeline uses the key: a
+  0.30 server refuses the pipeline, or fails a Run already started when a lane's step fails.
+  See [Check lanes](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#check-lanes-check_lane).
+
+### Enhancement
+
+- **The server and Depot Pods run with a seccomp profile and their own group.** See Breaking changes for the clusters
+  that need other values.
+
+### Bug Fixes
+
+- **A step with one upstream step prefers the node that one ran on.** The placement setting `prefer_upstream_node` had
+  no effect: the scheduler launched every step without the steps it needs. Its Pod now has the soft node affinity the
+  setting describes. `prefer_upstream_node: false` turns it off.
+
+- **A Rerun or Retry while the Run goes on no longer leaves a later step skipped or started too early.** When it landed
+  while the scheduler was deciding on a step that waited for the rerun one, that decision still went through. The step
+  stayed skipped in a green Run, was skipped as unchanged on the old output, or started before the rerun step finished.
+  In a Run of a fork's code it could start before the new Fork Run approval. The scheduler now decides again.
+
+- **A commit status no longer stays on an old state when the forge answers slowly.** With two server replicas, a
+  finished or cancelled Run could keep a `pending` status on its commit, and a required check then blocked the merge
+  for good. The same held for the status of a check lane. The server now reads the status again after it posts it, and
+  posts again when it has changed.
+
+- **A Run refused for what a step asks for gets a failed check.** When a push or a pull request started a pipeline with
+  a step that may not have its privilege, its `k8s_overlay` or its placement profile, the webhook was answered with 502:
+  the forge reported a failed delivery and the commit showed nothing. The Run is now listed as refused, with the step
+  and the reason, and its commit status fails. A fork's pull request that names a profile closed to forks is refused
+  the same way.
+
+- **The next run of a concurrency group waits until the Pods of the run before it are gone.** A run that was
+  cancelled, or that ended because its `budget:` or a step's `timeout:` ran out or a step's Pod was lost, gave up its
+  place in the group at once, while a step's Pod could still be shutting down, so two deploys could overlap for that
+  time. A run with `policy: queue` or `replace-waiting` now keeps its place until its step Pods are gone, and the next
+  run usually starts seconds after that. Scarab stops checking after about five minutes. `cancel-in-progress` still
+  starts the next run at once.
+  See [Deploys](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#deploys-deploy-true).
+
+### Tests
+
+- `just test model` runs the Stateright models in `experiments/gate-model`. They now cover a Rerun that lands while the
+  scheduler is admitting steps, a guarded-off step in a Run with no Fork Run approval gate, and two servers that post
+  a check lane's status at once.
+- **The fault tier cuts Postgres off.** `just test chaos rank3` drops every byte between Postgres and the servers, or
+  Postgres and the Data Depot, for 45 s while a workspace drains. Every Run must still succeed, with no server or Depot
+  restarted, and no server may fail its liveness check meanwhile.
+- **Tests lose the answer to the writes of a Run.** They cut the connection as Postgres answers the first write, then
+  the second, and so on, for a Run, a cancel and a workspace drain. Each must end as it does with nothing lost. They
+  try each transaction's commit and each single insert, update or delete, and not the writes inside a query that starts
+  with `WITH`.
+
 ## [0.30.0] - 2026-12-25
 
 ### Breaking changes

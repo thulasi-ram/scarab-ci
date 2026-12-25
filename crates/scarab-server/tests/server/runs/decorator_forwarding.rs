@@ -158,6 +158,7 @@ async fn the_production_stack_forwards_log_source_state() {
         },
     );
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId("s".into()),

@@ -294,6 +294,7 @@ The follow-up Run:
 - sees `event.pipeline`, `event.status`, `event.run`, `event.ref`, `event.branch`, `event.sha`,
   `event.chain` (the pipeline names that led to it), `event.allowed_failures` (the ids of the
   upstream Run's [allowed failures](#allowing-a-step-to-fail-allow_failure), at most 100),
+  `event.check_lanes` (the verdict of each of its [Check lanes](#check-lanes-check_lane), by name),
   `event.skipped_by_condition` (the ids of its Steps
   [skipped by condition](#skipping-by-condition-skip_when), then of the Steps skipped behind them,
   at most 100, those with the condition first) and `event.skipped_by_condition_truncated` (`true`
@@ -318,7 +319,8 @@ refused runs. Only pipelines in the same repository can be followed.
 Each pipeline posts its own commit status to the forge, named `scarab/<pipeline>` (its `name:`,
 or its file name), so two pipelines on one commit do not overwrite each other. Two pipelines with
 the same `name:` share one status. A branch protection rule requires `scarab/<pipeline>` for each
-pipeline it waits for. A Run started by a tag or a release, and every follow-up in its chain, posts
+pipeline it waits for. Each [Check lane](#check-lanes-check_lane) of a pipeline posts one more,
+`scarab/<pipeline>/<lane>`. A Run started by a tag or a release, and every follow-up in its chain, posts
 under `scarab/<pipeline> (tag)` or `scarab/<pipeline> (release)` instead: anyone who can push a tag
 can point it at any commit, a pull request's head included, and such a Run must not set the status
 the rule requires of that pipeline. A deploy pipeline whose Environment does not exist or does not admit the
@@ -970,7 +972,8 @@ run.steps.plan = [ { "matrix": { "phase": "base" }, "status": "succeeded" },
 ```
 
 In `outputs`, `status` is `succeeded` or `failed`. A `failed` instance is an
-[allowed failure](#allowing-a-step-to-fail-allow_failure), because any other failure fails the
+[allowed failure](#allowing-a-step-to-fail-allow_failure) or counts toward a
+[Check lane](#check-lanes-check_lane), because any other failure fails the
 Run before the reading step starts, and its `results` is `{}`. A step that lists `results:`
 fails when one does not arrive, so an instance that succeeded has every result it lists. Check
 `i.status == 'succeeded'` before you read `i.results`.
@@ -2023,6 +2026,15 @@ group, for example `concurrency: { group: deploy-prod-payments-api }`. A group h
 and it is scoped to the repository, so two repositories that deploy one service do not wait for
 each other.
 
+A run can end while a step's Pod still runs, because the Pod gets time to shut down: when it is
+cancelled, when its `budget:` or a step's `timeout:` ran out, or when Scarab lost a step's Pod.
+Under `queue`, the default, and `replace-waiting`, the next run of the group starts when those Pods
+are gone, usually within seconds of it, so two deploys do not overlap. Scarab stops checking after
+about five minutes; the run's events then say that a Pod may still be running, and the next run
+starts.
+Under `cancel-in-progress` the next run starts at once. The policy of the run that ended decides,
+not the policy of the run that waits.
+
 ### Replacing runs that have not started deploying
 
 When pushes arrive faster than people approve, runs queue behind the one waiting at its approval
@@ -2383,6 +2395,27 @@ launch did not find eligible, and on a library step whose `registry_auth` input 
 marked profile cannot be the `default` ([Building an image](#building-an-image) shows the map form
 that routes one to the push step).
 
+### Profiles in a Run of a fork's code
+
+A step in a fork's pull request, or in another Run that builds fork code, may not name every profile.
+Profiles that only choose nodes, such as `arm64`, work for forks unless the operator marked them
+`allow_fork_code: false`. Beside the nodes, such a profile may set resources, scheduling, DNS and
+shutdown fields, pull secrets, `emptyDir` and ConfigMap volumes, and plain environment variables.
+Scarab refuses the Run when a step names a profile with any other field: a ServiceAccount, a Secret,
+a `securityContext`, a label, another container, a volume of another kind, or a field Scarab does not
+know. The operator can open any profile to forks with `allow_fork_code: true`. The
+[chart README](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md) lists
+the fields.
+
+For operators: a fork's step chooses its image, so it can pull any image that the profile's
+`imagePullSecrets` reaches and copy what is in it. It can also read a literal `env` value of the
+profile.
+
+A `registry_auth_only` profile does not refuse a fork's Run: the push step runs without it. A
+refused Run is in the repository's list of refused runs, and its commit gets a failed status.
+`scarab validate --server` and the policy test report the refusal too, and it is checked again at
+launch.
+
 ### Placement of a privileged step
 
 A step with `privileged`, or with a capability beyond Docker's default set, may be able to read the
@@ -2497,7 +2530,8 @@ Listing 0, a negative code, or a code of 128 or more is a compile error. A proce
 signal exits with 128 plus the signal's number (137 for a SIGKILL, 139 for a segfault), so a step
 that crashed is never an allowed failure.
 
-Only the step's own exit can be allowed. These always fail the Run:
+Only the step's own exit can be allowed. These always fail the Run, except that a step of a
+[Check lane](#check-lanes-check_lane) fails its lane instead, unless it was cancelled:
 
 - a timeout;
 - an infrastructure failure: an image that cannot be pulled, a Pod that cannot be scheduled, a
@@ -2601,6 +2635,121 @@ published nothing.
   none: `has(step.allow_failure) && 1 in step.allow_failure.exit_codes`. An org can refuse it,
   for example on Runs of `main`. See
   [Policies](/scarab-ci/usage/policies/#where-a-policy-is-checked).
+
+## Check lanes: `check_lane`
+
+A pipeline can post more than one commit status. Give a step a `check_lane`, and it counts toward
+that lane's status instead of the Run's:
+
+```yaml
+name: ci
+on:
+  pull_request: {}
+steps:
+  - id: test
+    image: rust:1-bookworm
+    command: ["cargo", "test"]
+
+  - id: scan
+    image: aquasec/trivy
+    command: ["trivy", "fs", "--exit-code", "1", "."]
+    check_lane: security
+```
+
+This Run posts two statuses on the commit: `scarab/ci`, which `test` decides, and
+`scarab/ci/security`, which `scan` decides. When `scan` fails, `scarab/ci` is still green and
+`scarab/ci/security` is red. Your branch protection rule says which of the two a merge needs, so
+making the scan required later is a change on the forge and not in the pipeline.
+
+A step counts toward one lane. A step without `check_lane` counts toward the default one, which is
+the Run's own status.
+
+A lane's name is 1 to 32 lowercase letters, digits, `-` or `_`, and starts with a letter or a
+digit. `default` is refused: leave the key out. A pipeline has at most 10 lanes beside the default
+one, its libraries' included.
+
+### What fails a lane
+
+A failed step fails its lane whatever the cause: an exit code, a crash, a timeout, an image that
+cannot be pulled, a missing input, a Policy refusal. [`allow_failure`](#allowing-a-step-to-fail-allow_failure) allows
+only exit codes; use a lane when nothing the step does may fail the Run. A step may set both: an
+allowed exit code then fails neither the Run nor the lane.
+
+For the Run, a failed step of a lane is an allowed failure. The steps that need it run, on the
+workspace it was given, and it publishes no results
+([The steps after it](#the-steps-after-it)). The Run's status counts the failure: `Succeeded, 1
+allowed failure`.
+
+A lane also fails when one of its steps did not run because a step before it failed the Run: a scan
+that never started must not read as passed. A lane whose steps were all skipped by their own
+conditions succeeds, as a Run whose steps were all skipped does.
+
+### When a lane posts
+
+- `pending` when the Run starts.
+- Its verdict when its own steps have finished, which can be before the Run ends.
+- `pending` again when a Rerun or a Retry brings one of its steps back, then the new verdict.
+- `error` when the Run was cancelled before the lane finished.
+
+A pipeline that is refused (it does not compile, or may not deploy) starts no Run and posts
+`scarab/<pipeline>` only. A lane your rule requires then has no status, and the forge keeps the
+merge blocked.
+
+Tag and release Runs add the same suffix as for the Run's own status: `scarab/ci/security (tag)`.
+
+### Where it is refused
+
+`check_lane` is a compile error on:
+
+- a gate, a [plugin gate](#plugin-gates) included, because a rejected gate must fail the Run;
+- a [`deploy: true`](#deploys-deploy-true) step, so that a failed deploy never posts green;
+- an `invoke:` step.
+
+A `deploy: true` step cannot list a step of a lane in its `needs`, a library's step included,
+because the deploy would run after that step failed. Only the deploy's own `needs` are checked: if
+the deploy needs `build` and `build` needs a step of a lane, a failure in the lane does not stop
+the deploy. Leave `check_lane` out of a check that must pass before a deploy. A deploy in another
+pipeline is not checked either: see [Reading a lane](#reading-a-lane).
+
+A library's own step may set it, and it is kept: the step counts toward the lane of that name in
+your pipeline, together with your own steps of that lane. A library cannot decide the Run's status
+through it, and your lane stays as strict as your own steps make it.
+
+Two files that one event starts cannot post the same status. If `ci` has a lane `security` and
+another pipeline is named `ci/security`, `ci` is refused with a message that names both. A run you
+start by hand or over the API is not checked for this.
+
+### Reading a lane
+
+- The Run page shows each lane and its verdict beside the Run's status, and a failed step names its
+  lane.
+- An [`on: upstream`](#after-another-pipeline-on-upstream) follower reads `event.check_lanes`, a map
+  of lane name to `succeeded`, `failed` or `cancelled`:
+
+  ```yaml
+  on:
+    upstream:
+      pipeline: ci
+      when: "'security' in event.check_lanes && event.check_lanes['security'] == 'failed'"
+  ```
+
+  `event.status` is the Run's own, and `event.allowed_failures` lists the failed steps of every
+  lane. A follower with `when: "event.status == 'succeeded'"` also runs after a lane failed. If it
+  deploys, let it read the lane too, or refuse every allowed failure:
+
+  ```yaml
+  on:
+    upstream:
+      pipeline: ci
+      when: "event.status == 'succeeded' && size(event.allowed_failures) == 0"
+  ```
+
+- A [`step.admit` policy](/scarab-ci/usage/policies/#where-a-policy-is-checked) reads
+  `step.check_lane`, absent for the default lane:
+  `has(step.check_lane) && step.check_lane == 'security'`.
+
+A step cannot read a lane's verdict: there is no template for it. Read the step's own status with
+[`run.steps`](#reading-a-steps-status-runsteps).
 
 ## References
 

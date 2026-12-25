@@ -774,7 +774,9 @@ impl<'a> Scheduler<'a> {
 
     /// What follows a won commit that ended `run`: tear down its services'
     /// units of Takes up to `services_through` and free its concurrency
-    /// slot. The teardown is a first try: the commit's [`CANCEL_SERVICES`]
+    /// slot, unless it keeps it for its step Pods
+    /// ([`release_slot`](crate::stores::AdmissionStore::release_slot)). The
+    /// teardown is a first try: the commit's [`CANCEL_SERVICES`]
     /// intent retries it until each unit is gone, so an executor error here
     /// is left to it (the Run has already left the active set, and no tick
     /// would retry it otherwise).

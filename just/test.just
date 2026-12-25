@@ -35,6 +35,15 @@ rust filter="":
       cargo test --workspace ${filter:+-- "$filter"}
     fi
 
+# The Stateright models in experiments/gate-model (gates, Reruns, shared
+# services; how a Check lane's verdict reaches the forge): every fixed model
+# passes and every seeded bug is found. A Cargo workspace of its own, not part
+# of `just test` or CI; run it after a change to admission, gates, Reruns or the
+# forge status drain, and bring the model up to date with the change.
+[doc('The Stateright models of the scheduler (experiments/gate-model)')]
+model:
+    cargo test --release --manifest-path experiments/gate-model/Cargo.toml
+
 # UI no-DOM suite (test-strategy Phase 3, base of the UI pyramid): vitest over
 # the run-detail derivations — event folding, Takes, attempts, logs, DAG layout.
 # No jsdom, no browser, no server; runs in under a second.
@@ -78,14 +87,16 @@ ui: _vitest
 e2e filter="":
     bash deploy/kind/e2e.sh "{{filter}}"
 
-# ADR-0077 ranks 1, 2 and 4 on the kind release: switch it to chaos mode
+# ADR-0077 ranks 1 to 4 on the kind release: switch it to chaos mode
 # (database `scarab_chaos` and bucket `scarab-chaos` through toxiproxy, 2
 # servers, 2 Depot replicas), run three chained Runs under one fault per
 # scenario, and check the invariants (crates/scarab-chaos). Rank 1 deletes a
 # Depot Pod with grace 0 mid-drain and mid-feed; rank 2 runs two server
 # replicas with no fault, then SIGKILLs the replica driving a drain, then
 # (`kill-tailer`) the replica storing a printing step's log, and checks the
-# log is whole or marked and its secret stored nowhere; rank 4
+# log is whole or marked and its secret stored nowhere; rank 3 cuts Postgres
+# off for 45 s mid-drain, from the servers (`pg-servers`) or from the Depot
+# (`pg-depot`), and no server or Depot may restart; rank 4
 # SIGSTOPs the scheduler leader past its lease; `pause-node` freezes the kind
 # node mid-drain for longer than the lease but shorter than the Pod's grace;
 # `depot-down` scales the Depot StatefulSet to zero for 240 s while a consumer
@@ -93,17 +104,17 @@ e2e filter="":
 # Every scenario also checks that no Step read a blob its workspace token does
 # not cover, on any Depot replica (B1, `workspace.blobAuthz`), and the recipe
 # ends with one such read made on purpose, which each replica must count.
-# `all` runs those eight, in that order (about 75 minutes); `rank1`, `rank2` and
+# `all` runs those ten (about 80 minutes); `rank1`, `rank2`, `rank3` and
 # `rank4` run one rank. Switches back to the mode that was active before (dev or dogfood; else dev)
 # and runs `just stack demo` there. Scenario files land in deploy/kind/.chaos
 # (or $SCARAB_CHAOS_DIR). Exit 1 means a verdict failed, 3 that a scenario was
 # inconclusive (its fault did not land in its window). See deploy/kind/chaos.sh.
 # Usage: `just test chaos` | `just test chaos rank2` | `just test chaos mid-feed 7` |
-# `just test chaos kill-tailer` |
+# `just test chaos kill-tailer` | `just test chaos rank3` (about 6 minutes) |
 # `just test chaos pause-node` (about 8-10 minutes) |
 # `just test chaos depot-down` (about 12 minutes) |
 # `just test chaos replay <scenario.json>`.
-[doc('Fault tier (ADR-0077 ranks 1, 2, 4): one fault per scenario, then the invariant checker')]
+[doc('Fault tier (ADR-0077 ranks 1 to 4): one fault per scenario, then the invariant checker')]
 chaos what="all" seed="1":
     bash deploy/kind/chaos.sh "{{what}}" "{{seed}}"
 

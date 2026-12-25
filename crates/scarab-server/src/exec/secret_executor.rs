@@ -633,6 +633,7 @@ fn step_admit_input(
             uses_environment_authority: rc::uses_environment_authority(ir, s),
             origin: rc::origin_of(&s.origin, &what).map_err(|e| e.to_string())?,
             allow_failure: s.allow_failure.as_ref().map(admitted_allow_failure),
+            check_lane: s.check_lane.clone(),
         },
         attempt: u64::from(attempt_number(step)),
         run: sa::AdmittedRun {

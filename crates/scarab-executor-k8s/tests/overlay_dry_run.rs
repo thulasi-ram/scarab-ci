@@ -109,6 +109,7 @@ fn executor(url: &str) -> K8sExecutor {
 
 fn step() -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId("deploy".into()),
@@ -164,6 +165,7 @@ fn overlay_spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

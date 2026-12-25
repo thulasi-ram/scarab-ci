@@ -317,7 +317,9 @@ refuses "a privileged_only profile with another's name" "another profile has the
   --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\"},{$shed,$on_nodes}]}"
 refuses "a misspelled mark" 'unknown key "privilegedOnly"' \
   --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\",\"privilegedOnly\":true,$on_nodes}]}"
-for mark in privileged_only registry_auth_only default; do
+refuses "a default profile kept from forks" 'sets both `default` and `allow_fork_code: false`' \
+  --set-json 'scarab.placement={"profiles":[{"name":"base","default":true,"allow_fork_code":false}]}'
+for mark in privileged_only registry_auth_only allow_fork_code default; do
   for value in '"yes"' 1 null; do
     refuses "$mark: $value" "\`$mark\` is $value; it takes true or false" \
       --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\",\"$mark\":$value,$on_nodes}]}"

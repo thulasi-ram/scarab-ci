@@ -10,23 +10,16 @@
 //! and `Executor` fakes carry the scaffolding a test configures, while the
 //! port method bodies remain stubs for this skeleton.
 
-/// An in-memory `EnvironmentGovernanceStore` (ADR-0071), with a helper that
-/// seeds one Project's overlay.
-mod environment_governance;
-pub use environment_governance::{environment_id_for, InMemoryEnvironmentGovernance};
+mod governance;
+pub use governance::{
+    environment_id_for, InMemoryEnvironmentGovernance, InMemoryForkRunApproval,
+    InMemoryLeakCheckLimits, InMemoryPolicies,
+};
 
 /// In-memory `MemberGroupStore` and `ForgeGroupStore` (ADR-0098).
 mod groups;
 pub use groups::{InMemoryForgeGroups, InMemoryMemberGroups};
 
-/// An in-memory `PolicyStore` (ADR-0075) with the Postgres adapter's
-/// versioning, name and concurrency rules.
-mod policies;
-pub use policies::InMemoryPolicies;
-// In-memory stores of what an org sets for itself: its Fork Run approval
-// (ADR-0086 §9) and its leak check limits.
-mod org_settings;
-pub use org_settings::{InMemoryForkRunApproval, InMemoryLeakCheckLimits};
 // The in-memory `LibraryStore` (ADR-0076).
 mod libraries;
 pub use libraries::InMemoryLibraries;
@@ -44,15 +37,17 @@ mod executor;
 mod forge;
 mod identity;
 mod object_store;
+mod pg_cut;
 mod secrets;
 
 pub use clock::FakeClock;
 pub use db::{seed_log_row, DbHook, InMemoryDb};
 pub use executor::{FakeExecutor, LaunchHook};
-pub use forge::{fake_commit_sha, FakeForge, ForgeGate, RegisteredHook, TeamAnswer};
+pub use forge::{fake_commit_sha, FakeForge, ForgeGate, HeldStatus, RegisteredHook, TeamAnswer};
 pub use identity::{
     FakeAuthenticator, InMemoryApiTokens, InMemoryIdentities, InMemoryOAuth, InMemoryRbac,
     InMemorySessions, SeedRoles,
 };
 pub use object_store::InMemoryObjectStore;
+pub use pg_cut::PgCut;
 pub use secrets::FakeSecrets;

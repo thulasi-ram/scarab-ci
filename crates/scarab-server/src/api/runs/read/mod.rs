@@ -1,6 +1,8 @@
 //! Reading Runs: the Run list, one Run's status with its Steps and
 //! attempts, and its event log.
 
+/// The verdicts of a Run's Check lanes.
+pub(crate) mod check_lanes;
 /// The files a Run took for its file inputs.
 pub(crate) mod file_params;
 /// The Run page's gate resolution per step.
@@ -44,6 +46,11 @@ pub struct RunStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_number: Option<i64>,
     pub steps: Vec<StepStatusDto>,
+    /// The Run's Check lanes beside the default one, by name, each with its
+    /// own verdict. `status` is the default lane's. Omitted when the Run
+    /// has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_lanes: Vec<check_lanes::CheckLaneDto>,
     /// The run's frozen launch parameters, `name → typed value`.
     /// A run-level constant resolved once at creation; non-secret by contract,
     /// so safe to expose. Empty when the run took none. Lets the UI's
@@ -323,8 +330,8 @@ pub struct RunSummaryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_steps_count: Option<u32>,
     /// How many of the run's steps are allowed failures: failed with an
-    /// exit code their `allow_failure` lists, so the run does not fail.
-    /// Omitted when none.
+    /// exit code their `allow_failure` lists, or in a Check lane other than
+    /// the default one, so the run does not fail. Omitted when none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub allowed_failures: u32,
     /// For a `suspended` Run, the gate it is held at: of its waiting gates,
@@ -506,11 +513,17 @@ pub struct StepStatusDto {
     /// skipped step, or Ask anyway on a gate. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_by_condition_need: Option<String>,
-    /// A `failed` step whose failure its author allowed: its last attempt
-    /// exited with a code its `allow_failure` lists, so the step does not
-    /// fail the Run. Omitted when false.
+    /// A `failed` step whose failure does not fail the Run: its last
+    /// attempt exited with a code its `allow_failure` lists, or the step
+    /// counts toward another Check lane (`check_lane`), which it fails
+    /// instead. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allowed_failure: bool,
+    /// The Check lane the step counts toward (`check_lanes` has its
+    /// verdict). Absent for a step of the default lane, whose verdict is
+    /// the Run's status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_lane: Option<String>,
     pub attempts: usize,
     /// Per-attempt detail — the rerun/retry history in append order.
     /// `attempts` is the count; this is the list, so the UI can show retries (a
@@ -1099,6 +1112,7 @@ pub(crate) async fn get_run(
     // What `forge_token:` each Step asked for, read from the stored Pipeline
     // only when a Step's stored config is locked to `read`.
     let mut asked_forge_tokens = None;
+    let check_lanes = check_lanes::check_lane_dtos(&steps, status);
     let mut step_dtos = Vec::with_capacity(steps.len());
     for s in steps {
         let view = gate_views.remove(&s.step.0).unwrap_or_default();
@@ -1221,6 +1235,7 @@ pub(crate) async fn get_run(
             guarded_off_need: step_guarded_off_need,
             skipped_by_condition_need,
             allowed_failure,
+            check_lane: s.check_lane,
             attempts: s.attempts.len(),
             attempt_list,
             needs: s.needs.into_iter().map(|n| n.0).collect(),
@@ -1272,6 +1287,7 @@ pub(crate) async fn get_run(
         status: run_status_name(status).to_string(),
         run_number,
         steps: step_dtos,
+        check_lanes,
         params,
         file_params,
         pipeline,

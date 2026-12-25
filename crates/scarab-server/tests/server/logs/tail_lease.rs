@@ -144,6 +144,7 @@ impl Executor for TwoChunkExec {
 
 fn running_step() -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId("s1".into()),
@@ -299,6 +300,7 @@ async fn sse_live_tail_is_replica_agnostic() {
 
 fn running_step_with_run(run: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run.into()),
         step: StepId("s1".into()),

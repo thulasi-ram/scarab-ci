@@ -554,9 +554,11 @@ impl OAuthServerConfig {
                     refresh_key: Redacted::new(&key),
                 }))
             }
-            Some(other) => Err(ConfigError::InvalidOAuthServer(format!(
-                "SCARAB_OAUTH_SERVER must be `on` or `off`, got {other:?}"
-            ))),
+            // The value is not named: it may be the refresh key, set in the
+            // wrong variable, and this error is logged.
+            Some(_) => Err(ConfigError::InvalidOAuthServer(
+                "SCARAB_OAUTH_SERVER must be `on` or `off`".into(),
+            )),
         }
     }
 }

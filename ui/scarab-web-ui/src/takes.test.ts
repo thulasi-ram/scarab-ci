@@ -217,6 +217,19 @@ describe("replayTake", () => {
     expect(rows[0].summary).toMatchObject({ allowed: 1, failed: 1 });
   });
 
+  // The log does not name a step's lane, so an older version is told which
+  // steps count toward one: their failure does not fail the Run there either.
+  it("marks a failure of a step in a Check lane", () => {
+    const evs = [
+      started(1000, "scan", "a1"),
+      finished(2000, "scan", "a1", "infra"),
+      transitioned(2100, "scan", "Running", "Failed"),
+    ];
+    const ts = deriveTakes(evs);
+    expect(replayTake(evs, ts, ts[0]).allowed).toEqual({});
+    expect(replayTake(evs, ts, ts[0], new Set(["scan"])).allowed).toEqual({ scan: true });
+  });
+
   // The server clears the mark when the step fails again without a new try
   // (a shared service that never became ready): a hard failure.
   it("drops the mark on a later status change of the step", () => {

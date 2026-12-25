@@ -1036,8 +1036,18 @@ fn form(yaml: &str, trigger: Value) -> Value {
     })
 }
 
-// git-bug C5: Run creation admits a Step's privilege request and
-// `k8s_overlay` after its Policies are consulted, and the policy test did
+/// The one refusal of an event that started no Run.
+fn refused_reason(
+    created: Result<scarab_server::TriggerOutcome, scarab_server::TriggerError>,
+) -> String {
+    let created = created.expect("a refusal decides the Pipeline");
+    assert!(created.runs.is_empty(), "{:?}", created.runs);
+    assert_eq!(created.refused.len(), 1, "{:?}", created.refused);
+    created.refused[0].reason.clone()
+}
+
+// git-bug C5: Run creation refuses a Step's privilege request and
+// `k8s_overlay` by itself, whatever its Policies say, and the policy test did
 // not run either check, so `validate --server` answered allow for a Run that
 // Run creation then fails. It now runs the same check and answers a deny
 // with the reason Run creation gives.
@@ -1056,16 +1066,17 @@ async fn policy_test_denies_a_run_that_run_creation_refuses_for_its_k8s_overlay(
     let forge = FakeForge::new()
         .with_file(".scarab/ci.yaml", yaml.as_str())
         .with_commit("refs/heads/main", SHA);
-    let err = trigger_runs_from_event(
-        &forge,
-        h.db.as_ref(),
-        &FakeClock::new(1_000),
-        AdmissionPorts::governance(Some(governance.as_ref())),
-        &push(),
-    )
-    .await
-    .expect_err("Run creation refuses the overlay");
-    assert!(err.to_string().contains("`spec.hostNetwork`"), "{err}");
+    let err = refused_reason(
+        trigger_runs_from_event(
+            &forge,
+            h.db.as_ref(),
+            &FakeClock::new(1_000),
+            AdmissionPorts::governance(Some(governance.as_ref())),
+            &push(),
+        )
+        .await,
+    );
+    assert!(err.contains("`spec.hostNetwork`"), "{err}");
 
     // The policy test answers a deny with the same reason.
     let push_trigger = json!({ "kind": "push", "ref": "refs/heads/main", "sha": SHA });
@@ -1080,8 +1091,7 @@ async fn policy_test_denies_a_run_that_run_creation_refuses_for_its_k8s_overlay(
     assert_eq!(st, StatusCode::OK, "{b}");
     assert_eq!(b["decision"]["outcome"]["kind"], "deny", "{b}");
     let refusal = b["refusal"].as_str().expect("a refusal").to_string();
-    assert!(refusal.contains("`spec.hostNetwork`"), "{b}");
-    assert!(err.to_string().contains(&refusal), "{err} / {refusal}");
+    assert_eq!(err, refusal);
 
     // An allowed overlay from a fork pull request is refused for the
     // lock-out; the same pull request from the repository is allowed.
@@ -1316,16 +1326,16 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
         let forge = FakeForge::new()
             .with_file(".scarab/ci.yaml", yaml)
             .with_commit("refs/heads/main", SHA);
-        let err = trigger_runs_from_event(
-            &forge,
-            h.db.as_ref(),
-            &FakeClock::new(1_000),
-            ports,
-            &push(),
-        )
-        .await
-        .expect_err("Run creation refuses the profile");
-        let err = err.to_string();
+        let err = refused_reason(
+            trigger_runs_from_event(
+                &forge,
+                h.db.as_ref(),
+                &FakeClock::new(1_000),
+                ports,
+                &push(),
+            )
+            .await,
+        );
         for want in &says {
             assert!(err.contains(want), "{want}: {err}");
         }
@@ -1345,8 +1355,7 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
             .await;
         assert_eq!(st, StatusCode::OK, "{b}");
         assert_eq!(b["decision"]["outcome"]["kind"], "deny", "{b}");
-        let refusal = b["refusal"].as_str().expect("a refusal").to_string();
-        assert!(err.contains(&refusal), "{err} / {refusal}");
+        assert_eq!(b["refusal"], json!(err), "{b}");
     }
 
     // A name the registry holds, and the push profile on a `registry_auth`
@@ -1414,6 +1423,89 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
     .await
     .expect("admitted");
     assert_eq!(created.runs.len(), 1, "{:?}", created.refused);
+}
+
+// git-bug 952b9d8. Attack: the author of a fork's pull request writes the
+// Pipeline its Run reads and names an operator profile with a ServiceAccount.
+// Safe outcome: Run creation refuses it, and the policy test says the same.
+// The profile that only chooses nodes stays open to the fork.
+#[tokio::test]
+async fn a_forks_run_may_not_name_a_profile_with_a_service_account() {
+    let config: scarab_executor_k8s::PlacementConfig = serde_json::from_value(json!({
+        "profiles": [
+            { "name": "big", "k8s": { "spec": { "nodeSelector": { "pool": "big" } } } },
+            { "name": "deployer", "k8s": { "spec": { "serviceAccountName": "prod-sa" } } }
+        ]
+    }))
+    .unwrap();
+    let h = harness_with(|st| {
+        st.with_policies(Arc::new(InMemoryPolicies::new()))
+            .with_placement(config.clone())
+    });
+    let (s, _) = admin(&h).await;
+    for (profile, fork, refused) in [
+        ("deployer", true, true),
+        ("deployer", false, false),
+        ("big", true, false),
+    ] {
+        let yaml = format!(
+            "on: {{ pull_request: {{}} }}\nsteps:\n  - {{ id: b, image: busybox, \
+             placement_profiles: [{profile}] }}\n"
+        );
+        // The head branch at the head commit: a pull request that says it is
+        // the repository's own is believed only when the forge has that.
+        let forge = FakeForge::new()
+            .with_file(".scarab/ci.yaml", yaml.as_str())
+            .with_commit("refs/heads/main", SHA)
+            .with_branch("feature", SHA);
+        let event = Event::PullRequest {
+            actor: "mallory".into(),
+            actor_id: String::new(),
+            repo: RepoRef {
+                owner: "acme".into(),
+                name: "web".into(),
+            },
+            number: 7,
+            head: SHA.into(),
+            title: "fix".into(),
+            base: "main".into(),
+            head_branch: "feature".into(),
+            fork,
+        };
+        let created = trigger_runs_from_event(
+            &forge,
+            h.db.as_ref(),
+            &FakeClock::new(1_000),
+            AdmissionPorts {
+                placement: Some(&config),
+                ..AdmissionPorts::default()
+            },
+            &event,
+        )
+        .await;
+        let trigger = json!({
+            "kind": "pull_request", "ref": "refs/pull/7/head", "sha": SHA, "fork": fork
+        });
+        let (st, b) = h
+            .cookie(
+                "POST",
+                "/v1/orgs/acme/policy-test",
+                Some(form(&yaml, trigger)),
+                &s,
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        if refused {
+            let refusal = b["refusal"].as_str().expect("a refusal");
+            assert!(refusal.contains("`deployer`"), "{refusal}");
+            assert!(!refusal.contains("prod-sa"), "{refusal}");
+            assert_eq!(refused_reason(created), refusal);
+        } else {
+            let created = created.unwrap_or_else(|e| panic!("{profile}, fork {fork}: {e}"));
+            assert_eq!(created.runs.len(), 1, "{:?}", created.refused);
+            assert!(b.get("refusal").is_none(), "{profile}, fork {fork}: {b}");
+        }
+    }
 }
 
 // git-bug 625c337: a Step with an admitted `privileged` or `SYS_ADMIN` runs
@@ -1627,19 +1719,17 @@ async fn run_creation_on_app_state_reads_the_operators_author_overlay_keys() {
     assert_eq!(created.runs.len(), 1);
 
     let st = state(false);
-    let err = trigger_runs_from_event(
-        &forge,
-        st.db.as_ref(),
-        &FakeClock::new(1_000),
-        st.admission_ports(),
-        &push(),
-    )
-    .await
-    .expect_err("the shipped default lists no label key");
-    assert!(
-        err.to_string().contains("author_overlay.label_keys"),
-        "{err}"
+    let err = refused_reason(
+        trigger_runs_from_event(
+            &forge,
+            st.db.as_ref(),
+            &FakeClock::new(1_000),
+            st.admission_ports(),
+            &push(),
+        )
+        .await,
     );
+    assert!(err.contains("author_overlay.label_keys"), "{err}");
 }
 
 // RT-R2-5: the policy test rendered a Step's image with no launch

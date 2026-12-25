@@ -217,7 +217,8 @@ export default function StepPane(props: {
   runId: string;
   step: StepStatus | null;
   /** The try the step's allowed mark is about in the version in view
-   * (run-page `allowedTryOf`); its header says "Failed (allowed)". */
+   * (run-page `allowedTryOf`); its header says "Failed (allowed)", or names the
+   * step's Check lane. */
   allowedTry?: string | null;
   /** Full event log — the attempt-cause and re-adoption source. */
   events: RunEvent[];
@@ -455,7 +456,14 @@ export default function StepPane(props: {
   // status (pending, waiting) or that it was reused from an earlier version.
   const status = () => {
     const t = selTry();
-    if (t) return tryStatusWords(t, props.now ?? Date.now(), heldHere()?.text ?? null, props.allowedTry === t.id);
+    if (t)
+      return tryStatusWords(
+        t,
+        props.now ?? Date.now(),
+        heldHere()?.text ?? null,
+        props.allowedTry === t.id,
+        props.step?.check_lane,
+      );
     if (carried()) return { text: "○ Not run in this version", tone: "muted" };
     return { text: `○ ${statusWord(props.step?.status ?? "")}`, tone: "muted" };
   };

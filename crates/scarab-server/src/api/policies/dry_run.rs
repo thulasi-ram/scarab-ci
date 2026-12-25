@@ -352,6 +352,7 @@ fn test_event(
             allowed_failures: Vec::new(),
             skipped_by_condition: Vec::new(),
             skipped_by_condition_truncated: false,
+            check_lanes: Default::default(),
         },
     })
 }
@@ -405,7 +406,7 @@ struct PipelineInput {
 /// credential refusal (a yanked version, a forge credential, the build
 /// sandbox) comes from the same check Run creation runs
 /// (`library_admission`), and so does a Step's privilege request or
-/// `k8s_overlay` refusal (`step_privilege_refusals`); each is returned to be
+/// `k8s_overlay` refusal (`admit_steps`); each is returned to be
 /// answered as a deny. An input
 /// that cannot be built (a Run over a list or string cap) is an `Err`
 /// evaluated as admission evaluates it, with the Pipeline's plugin gates.
@@ -613,24 +614,23 @@ async fn pipeline_input(
             .map_err(|messages| {
                 crate::launch::governance::AdmissionRefusal::EventField { messages }
             })?;
-            Ok(crate::launch::governance::step_privilege_refusals(
+            crate::launch::governance::admit_steps(
                 &ir,
                 &guarded_off,
                 &gov,
                 &params,
                 &facts,
-                &st.author_overlay,
-                st.placement.as_deref(),
-            ))
+                crate::launch::governance::PlacementAdmission {
+                    author_overlay: &st.author_overlay,
+                    config: st.placement.as_deref(),
+                    fork_code: event.is_fork_code(),
+                },
+            )
         })
-        .map_or_else(
-            |refusal| {
-                Some(crate::launch::governance::admission_refusal_message(
-                    &refusal, org, &repo.name,
-                ))
-            },
-            |refused| (!refused.is_empty()).then(|| refused.join("; ")),
-        );
+        .err()
+        .map(|refusal| {
+            crate::launch::governance::admission_refusal_message(&refusal, org, &repo.name)
+        });
     let compiled = PolicyTestCompiledDto {
         steps: ir.steps.len(),
         ir_version: ir.ir_version,

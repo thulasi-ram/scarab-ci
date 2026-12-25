@@ -41,12 +41,14 @@ impl<'a> Scheduler<'a> {
     /// the stored input signature admission compared: the skip lands only
     /// while it is still stored, so a Rerun that named the step since (and
     /// cleared it) makes the skip a `Conflict` and the step runs
-    /// (git-bug 05a9dc5). A lost skip is benign: the next pass decides again.
+    /// (git-bug 05a9dc5). So does any other Rerun or Retry committed since
+    /// the count `rearm_seq` was read. A lost skip is benign: the next pass decides again.
     pub(super) async fn skip_unchanged(
         &self,
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
     ) -> Result<(), SchedulerError> {
         // The CAS and its events are one commit (git-bug 586187a): a failure
@@ -66,7 +68,7 @@ impl<'a> Scheduler<'a> {
         .map(|kind| event(run, kind, now));
         won(self
             .db
-            .skip_unchanged_step(leader, run, step, signature, &events)
+            .skip_unchanged_step(leader, run, step, rearm_seq, signature, &events)
             .await)
         .map(|_| ())
     }
@@ -316,6 +318,7 @@ impl<'a> Scheduler<'a> {
                 // attempt and re-arm it on this attempt's stale failure.
                 AttemptFrontier::Is(Some(attempt)),
                 None,
+                None,
                 &events,
                 &[],
             )
@@ -455,6 +458,7 @@ impl<'a> Scheduler<'a> {
                 // on a newer attempt, whose `Running` a status-only CAS would
                 // match — finalizing the rerun's step on a stale verdict.
                 AttemptFrontier::Is(Some(attempt)),
+                None,
                 stamp.as_ref().map(|s| (attempt, s)),
                 &events,
                 &[],

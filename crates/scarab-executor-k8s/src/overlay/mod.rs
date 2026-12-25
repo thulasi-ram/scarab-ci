@@ -1701,6 +1701,7 @@ mod tests {
                 k8s: Some(serde_json::json!({"spec": {"nodeSelector": selector}})),
                 registry_auth_only: false,
                 privileged_only: false,
+                allow_fork_code: None,
             }
         };
         let placement = PlacementConfig {

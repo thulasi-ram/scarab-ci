@@ -3,7 +3,7 @@
 // key goes up once and never comes back); and the Diagnoses of an org's
 // repositories with their Repairs.
 import type { components } from "./schema";
-import { api, errorText } from "./http";
+import { api, errorText, send } from "./http";
 
 export type Project = components["schemas"]["ProjectDto"];
 
@@ -445,4 +445,34 @@ export async function checkMove(
     throw new Error(errorText(error) || `the move was not checked (${response.status})`);
   }
   return data;
+}
+
+// --- The moves of many Projects from one connection of the org to another. ---
+
+export type CheckedMove = components["schemas"]["CheckedMoveDto"];
+export type CheckMovesResult = components["schemas"]["CheckMovesResultDto"];
+export type RepairMovesBody = components["schemas"]["RepairMovesRequest"];
+export type RepairMovesResult = components["schemas"]["RepairMovesResultDto"];
+
+/** `POST /v1/orgs/{org}/diagnoses/bulk-moves`: check the moves of the
+ *  Projects bound through `from`, a page at a time by name. Moves nothing. */
+export async function checkMoves(
+  org: string,
+  from: string,
+  to: string,
+  after?: string,
+): Promise<CheckMovesResult> {
+  const res = await send(`/v1/orgs/${encodeURIComponent(org)}/diagnoses/bulk-moves`, "POST", {
+    from_connection_id: from,
+    to_connection_id: to,
+    ...(after ? { after } : {}),
+  });
+  return (await res.json()) as CheckMovesResult;
+}
+
+/** `POST /v1/orgs/{org}/diagnoses/bulk-moves/repair`: move exactly the
+ *  Projects `body` names. Always asks for a passkey. */
+export async function repairMoves(org: string, body: RepairMovesBody): Promise<RepairMovesResult> {
+  const res = await send(`/v1/orgs/${encodeURIComponent(org)}/diagnoses/bulk-moves/repair`, "POST", body);
+  return (await res.json()) as RepairMovesResult;
 }

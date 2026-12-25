@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 /// held by another active run (ADR-0011, 0032).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConcurrencyPolicy {
-    /// Wait: the new run stays Pending until the holder settles (serialize).
+    /// Wait: the new run stays Pending until the holder has ended and its
+    /// step Pods are gone (serialize).
     Queue,
     /// Cancel the in-progress holder, then the new run takes the slot.
     CancelInProgress,
@@ -60,6 +61,14 @@ impl ConcurrencyPolicy {
             ConcurrencyPolicy::CancelInProgress => "cancel-in-progress",
             ConcurrencyPolicy::ReplaceWaiting => "replace-waiting",
         }
+    }
+
+    /// Whether a holder stored with this policy keeps the slot after it ends
+    /// until its step Pods are gone: the next Run must not deploy beside a
+    /// Pod that is still stopping. A `cancel-in-progress` holder gives it up
+    /// at once, which is what the policy asks for.
+    pub fn keeps_slot_for_step_pods(self) -> bool {
+        self != ConcurrencyPolicy::CancelInProgress
     }
 
     /// Parse the wire token; anything unrecognized defaults to the safe `Queue`.

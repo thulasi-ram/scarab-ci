@@ -7,19 +7,32 @@
 // Settings tab. The server reads the forge again before it applies a
 // Repair, and every Repair asks for a passkey.
 //
+// Move Projects, for an org with two connections to one forge and account,
+// moves the Projects of one to the other with one passkey (MoveProjects).
+//
 // The list is the one the sidebar counts (open-repairs.ts), so the count
 // follows a Repair wherever its review was opened.
 import { createResource, createSignal, For, onMount, Show } from "solid-js";
-import { getDiagnosis, repairDiagnosis } from "../api/client";
+import { getDiagnosis, listConnections, repairDiagnosis } from "../api/client";
+import { moveSources } from "../bulk-moves";
 import { absTime, relTime } from "../fmt";
 import { diagnoses, refetchDiagnoses } from "../open-repairs";
 import { diagnosedRepo, factRows, repairBlocked, reviewCopy, stateLabel, untilRepaired } from "../repairs";
 import BusyButton, { useBusy } from "./BusyButton";
 import { DetailItem, DetailRow, DetailRows, RowAction } from "./DetailRows";
 import Modal, { ModalMessage } from "./Modal";
+import MoveProjects from "./MoveProjects";
+import PageAction from "./PageAction";
 
 export default function Repairs(props: { org: string }) {
   const [reviewing, setReviewing] = createSignal<string | null>(null);
+  const [moving, setMoving] = createSignal(false);
+  // Without the list the page still works; only Move Projects is not offered.
+  const [connections, { refetch: refetchConnections }] = createResource(
+    () => props.org,
+    (org) => listConnections(org),
+  );
+  const conns = () => (connections.error ? [] : (connections.latest ?? []));
   // The sidebar may have read the list long ago: read it again on arrival.
   onMount(() => {
     if (!diagnoses.loading) void refetchDiagnoses();
@@ -31,6 +44,13 @@ export default function Repairs(props: { org: string }) {
   const closed = () => (list()?.closed ?? []).filter((d) => d.org === props.org);
   return (
     <>
+      <Show when={moveSources(conns()).length > 0}>
+        <PageAction>
+          <button class="btn btn-ghost btn-sm" type="button" onClick={() => setMoving(true)}>
+            Move Projects
+          </button>
+        </PageAction>
+      </Show>
       <div class="panel">
         <Show when={diagnoses.error}>
           <p class="panel-note error">
@@ -94,6 +114,16 @@ export default function Repairs(props: { org: string }) {
       </Show>
       <Show when={reviewing()}>
         {(id) => <RepairReview org={props.org} id={id()} onClose={() => setReviewing(null)} />}
+      </Show>
+      <Show when={moving()}>
+        <MoveProjects
+          org={props.org}
+          connections={conns()}
+          onClose={() => {
+            setMoving(false);
+            void refetchConnections();
+          }}
+        />
       </Show>
     </>
   );

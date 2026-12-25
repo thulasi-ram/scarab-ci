@@ -194,8 +194,11 @@ impl<'a> Scheduler<'a> {
                             );
                         }
                     }
+                    let contained = self.failed_in_its_lane(&msg).await?;
                     self.db.dead_letter_outbox(msg.id).await?;
-                    self.dead_letter_run(&msg.run, reason).await?;
+                    if !contained {
+                        self.dead_letter_run(&msg.run, reason).await?;
+                    }
                 }
             }
         }
@@ -368,6 +371,7 @@ impl<'a> Scheduler<'a> {
             }],
             needs: Vec::new(),
             gate_kind: None,
+            check_lane: None,
             key: None,
         };
         let Some(handle) = self.executor.unit_handle(&fenced) else {
@@ -480,6 +484,20 @@ impl<'a> Scheduler<'a> {
         .await
     }
 
+    /// Whether the step of a launch Scarab gave up on is failed and counts
+    /// toward a Check lane other than the default one: the lane has the
+    /// failure, and the Run goes on.
+    async fn failed_in_its_lane(&self, msg: &OutboxMessage) -> Result<bool, SchedulerError> {
+        // A message that names no step has none to fail.
+        let Ok((run, step, _)) = launch_target(msg) else {
+            return Ok(false);
+        };
+        let steps = self.db.steps_of_run(&run).await?;
+        Ok(steps
+            .iter()
+            .any(|s| s.step == step && s.is_allowed_failure()))
+    }
+
     /// Record the unit of a launch intent Scarab gives up on
     /// (git-bug d1b5f72), when no handle is stored yet, and owe its teardown.
     /// See [`adopt_unit_of_refused_launch`](Self::adopt_unit_of_refused_launch),
@@ -584,9 +602,14 @@ impl<'a> Scheduler<'a> {
                     // order. The executor materializes them into `/workspace`
                     // before the step starts. Deterministic on re-drive: the
                     // outputs are re-read from the store.
+                    //
+                    // The step's `needs` go to the executor too, which
+                    // places a step with one upstream near it (GH 287).
+                    let mut needs = Vec::new();
                     {
                         let all = self.db.steps_of_run(&run).await?;
                         if let Some(me) = all.iter().find(|s| s.step == step) {
+                            needs = me.needs.clone();
                             // The explicit `inputs:` subset (if declared) or all
                             // needs (None). `workspace_inputs` resolves the same
                             // way as the skip-signature, so the materialized
@@ -760,8 +783,9 @@ impl<'a> Scheduler<'a> {
                             exit_code: None,
                             allowed_failure: false,
                         }],
-                        needs: Vec::new(),
+                        needs,
                         gate_kind: None,
+                        check_lane: None,
                         key,
                     };
                     let handle = match self.executor.launch(&step_run, &spec).await {
@@ -965,7 +989,7 @@ impl<'a> Scheduler<'a> {
                             | FailureClass::MissingInputs
                             | FailureClass::DepotUnavailable
                     ) {
-                        self.stop_unit(&handle).await;
+                        self.stop_attempt(&run, &step, &attempt, &handle).await?;
                     }
                     // The adapter classified the failure (ADR-0047); the engine
                     // consumes the class verbatim and applies retry policy.
@@ -996,8 +1020,13 @@ impl<'a> Scheduler<'a> {
                 // The backend lost a launched execution (ADR-0047): vanished
                 // Pod / dead process. Conservatively post-start — settle it
                 // (assertion-gated retry on a NEW fence, budget consumed).
-                // No artifact harvest: the backend object is gone.
+                // No artifact harvest: the backend object is gone, or on a
+                // node nobody can reach, where the process may still run. So
+                // the unit is stopped like the others: a cancel of one that is
+                // gone answers Ok, and its teardown is retired at the first
+                // check.
                 ExecState::Lost => {
+                    self.stop_attempt(&run, &step, &attempt, &handle).await?;
                     self.settle_failed_attempt(
                         &run,
                         &step,
@@ -1066,7 +1095,7 @@ impl<'a> Scheduler<'a> {
                         }
                     };
                     if let Some((kind, cause)) = verdict {
-                        self.stop_unit(&handle).await;
+                        self.stop_attempt(&run, &step, &attempt, &handle).await?;
                         self.settle_failed_attempt(
                             &run,
                             &step,

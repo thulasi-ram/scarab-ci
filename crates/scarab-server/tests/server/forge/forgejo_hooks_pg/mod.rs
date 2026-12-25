@@ -14,7 +14,7 @@
 //! hooks it is given, with their secrets. Skips cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +38,7 @@ use scarab_server::forgejo_hook_move::{
 use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
 
+mod bulk_moves;
 mod connection_moves;
 mod endpoints;
 mod identity;
@@ -95,6 +96,8 @@ struct StubState {
     owner_ids: BTreeMap<String, u64>,
     /// Every hook create is answered 500.
     refuse_hooks: bool,
+    /// `owner/name` whose `GET /repos/{owner}/{name}` is answered 429.
+    limited: BTreeSet<String>,
 }
 
 /// Holds the first `left` hook creates for `repo`, each until all of them
@@ -155,6 +158,10 @@ async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
                         Vec::new()
                     };
                     axum::Json(items).into_response()
+                }
+                // `retry-after: 0`: the adapter's retries do not sleep.
+                (Method::GET, ["repos", o, n]) if st.limited.contains(&format!("{o}/{n}")) => {
+                    (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")]).into_response()
                 }
                 (Method::GET, ["repos", o, n]) => match st.repo_ids.get(&format!("{o}/{n}")) {
                     Some(id) => axum::Json(json!({

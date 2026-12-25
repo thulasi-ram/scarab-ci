@@ -246,7 +246,7 @@ async fn run_failure_posts_failure_status() {
     .await
     .unwrap();
     // The run settled before the drain, so its `Running` post is retired
-    // unposted: the verdict is the newer word (git-bug 1074fde).
+    // unposted: the verdict's own post says it (git-bug 1074fde).
     let states: Vec<StatusState> = forge.statuses().iter().map(|s| s.state).collect();
     assert_eq!(states, vec![StatusState::Failure]);
 }
@@ -355,9 +355,8 @@ async fn rejected_status_posts_are_retried_then_dead_lettered_not_silently_dropp
 /// Red team R2-E5, within one generation: delivery is at-least-once, so the
 /// run's `Running` post can fail at the forge, its terminal post land, and
 /// the `Running` post be redelivered after its lease — leaving a finished
-/// Run's required check `pending` for good. A non-terminal post whose run
-/// has since settled in the same generation is retired unposted, whatever
-/// state its terminal post is in (git-bug 1074fde).
+/// Run's required check `pending` for good. A redelivered post says what the
+/// Run's status is by then (git-bug 1074fde).
 #[tokio::test]
 async fn a_redelivered_start_post_never_lands_after_the_runs_verdict() {
     let healthy = Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML));
@@ -422,9 +421,9 @@ async fn a_redelivered_start_post_never_lands_after_the_runs_verdict() {
     )
     .await
     .unwrap();
-    assert_eq!(late, 0, "the superseded start post is retired unposted");
+    assert_eq!(late, 1, "the start post is redelivered once");
     let states: Vec<StatusState> = healthy.statuses().iter().map(|s| s.state).collect();
-    assert_eq!(states, vec![StatusState::Success]);
+    assert_eq!(states, vec![StatusState::Success; 2]);
     drain_followups_once(healthy.as_ref(), &db, &clock).await;
     assert_eq!(db.outbox_depth().await.unwrap(), 0, "and never redelivered");
 }

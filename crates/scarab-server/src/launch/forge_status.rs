@@ -1,10 +1,15 @@
-//! Commit statuses on the forge: the outbox drain that posts a Run's status
-//! and a refusal's status, and what each post says.
+//! Commit statuses on the forge: the outbox drain that posts a Run's status,
+//! its Check lanes' and a refusal's, and what each post says.
+
+use std::collections::HashMap;
+use std::time::Duration;
 
 use scarab_engine::{
-    Clock, Db, DbError, EventPayload, RunId, RunStatus, StepStatus, Timestamp,
+    CheckLane, CheckLaneChanged, Clock, Db, DbError, EventPayload, LaneVerdict, OutboxMessage,
+    RunGuard, RunId, RunStatus, StepRun, StepStatus, Timestamp, CHECK_LANE_CHANGED,
     MAX_DELIVERY_ATTEMPTS, RUN_STATUS_CHANGED,
 };
+use scarab_forge::ForgeError;
 
 use crate::launch::origin::{origin_sha, run_id_for};
 
@@ -14,6 +19,22 @@ use crate::launch::origin::{origin_sha, run_id_for};
 /// posts it beside the Runs' statuses, with the same retries and
 /// dead-lettering.
 pub const REFUSAL_STATUS: &str = "refusal_status";
+
+/// How long one `set_status` may take, token mint included, before the drain
+/// counts it as failed. Shorter than the shortest stall cutoff an operator may
+/// give the driver (30 s), so a forge that does not answer costs its post and
+/// not the driver's cycle.
+const POST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a message stays claimed from just before its post: longer than
+/// [`POST_TIMEOUT`] and the reads around it, so no other replica takes the
+/// message while its post is on the way. It is also how long the status waits
+/// when this replica dies during the post, so it is not much longer.
+const POST_CLAIM_MS: i64 = 45_000;
+
+/// How often one delivery posts a status that keeps changing under it. Then
+/// the message waits for its next delivery, and the drain goes on.
+const POSTS_PER_DELIVERY: usize = 3;
 
 /// Queue a `failure` commit status on the event's commit for a pipeline
 /// that `event` did not start, under the context a Run of the pipeline
@@ -115,14 +136,42 @@ pub(crate) fn refusal_status_message(
 }
 
 /// Drain "run status changed" outbox notifications and post the matching commit
-/// status back to the forge (ADR-0010, 0013). Exactly-once by the outbox: a
-/// message is retired (`mark_dispatched`) only after a successful post; a post
-/// that fails is left for redelivery (at-least-once, and `set_status` is
-/// idempotent on the forge). Returns how many statuses were posted.
+/// status back to the forge (ADR-0010, 0013). Every replica runs this. A
+/// message says *whose* status changed; the post says what that status is
+/// when it is made, so a redelivered message never posts an old one. Returns
+/// how many statuses were posted.
+///
+/// **The last status on the forge is the current one.** The status can change
+/// while its post is on the way, and another replica can post the new one
+/// first; the old one then lands last. So a message is retired
+/// (`mark_dispatched`) only once its status, read again after the post, is
+/// the one posted. If it changed, the drain posts again, at most
+/// [`POSTS_PER_DELIVERY`] times, and then leaves the message for redelivery.
+/// It converges: each further post needs a further change of the Run. The
+/// drain renews its claim before each message and each post
+/// ([`POST_CLAIM_MS`]) and leaves a message another replica has claimed.
+/// Not covered: a request whose answer the drain gave up on and that the
+/// forge applies later still, after the redelivery.
+///
+/// Of several messages for one status in a batch, only the newest is posted.
+///
+/// Cost, beyond what a post needs to say: one update by primary key per
+/// message for the claim, and after each post one read of the Run's row by
+/// primary key, for a Check lane also its Run's Steps.
+///
+/// A post that fails is left for redelivery (at-least-once, and `set_status`
+/// is idempotent on the forge).
 ///
 /// It posts the [`REFUSAL_STATUS`] messages the same way: the `failure` on a
 /// commit whose pipeline the event did not start (it did not compile, or was
-/// refused).
+/// refused). A refusal posts the default context only: no Run started, so
+/// a Check lane a branch protection rule requires stays absent, which keeps
+/// the merge blocked.
+///
+/// And the [`CHECK_LANE_CHANGED`] messages: the verdict of each Check lane
+/// under its own context. The scheduler writes them as lanes settle; each
+/// Run status message drained here writes them too ([`tell_check_lanes`]),
+/// so the lanes are told of a Run's start and of every way it can end.
 ///
 /// `public_url` is Scarab's public base URL: every status carries the
 /// **required** deep-link back to its run (`{public_url}/<org>/<repo>/runs/{id}`,
@@ -142,122 +191,425 @@ pub async fn drain_forge_statuses(
     visibility_ms: i64,
     public_url: &str,
 ) -> Result<usize, DbError> {
+    drain_forge_statuses_telling(
+        forge,
+        identities,
+        db,
+        owner,
+        limit,
+        visibility_ms,
+        public_url,
+        &|| {},
+    )
+    .await
+}
+
+/// [`drain_forge_statuses`], calling `progress` before each post, of which
+/// one message may take [`POSTS_PER_DELIVERY`]. A batch against a slow forge
+/// can take longer than the driver's stall cutoff, and each post is progress.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn drain_forge_statuses_telling(
+    forge: &dyn scarab_forge::ForgePort,
+    identities: &dyn scarab_identity::IdentityStore,
+    db: &dyn Db,
+    owner: &str,
+    limit: u32,
+    visibility_ms: i64,
+    public_url: &str,
+    progress: &(dyn Fn() + Sync),
+) -> Result<usize, DbError> {
     let mut msgs = db
         .claim_outbox(owner, Some(RUN_STATUS_CHANGED), limit, visibility_ms)
         .await?;
-    msgs.extend(
-        db.claim_outbox(owner, Some(REFUSAL_STATUS), limit, visibility_ms)
-            .await?,
-    );
+    for msg in &msgs {
+        tell_check_lanes(db, msg).await?;
+    }
+    for kind in [REFUSAL_STATUS, CHECK_LANE_CHANGED] {
+        msgs.extend(
+            db.claim_outbox(owner, Some(kind), limit, visibility_ms)
+                .await?,
+        );
+    }
+    let newest = newest_of_each(&msgs);
+    let drain = Drain {
+        forge,
+        identities,
+        db,
+        public_url,
+        progress,
+    };
     let mut posted = 0;
-    for msg in msgs {
-        let post = if msg.kind == REFUSAL_STATUS {
-            refusal_status_post(&msg, public_url)
-        } else {
-            run_status_post(db, identities, &msg, public_url).await?
-        };
-        // Nothing to post (no forge trigger, a superseded or malformed
-        // message): retire it.
-        let Some((repo, commit, status)) = post else {
+    for msg in &msgs {
+        // The claim was taken for the whole batch; the posts before this one
+        // may have outlasted it.
+        if !db.renew_outbox_claim(msg.id, owner, POST_CLAIM_MS).await? {
+            continue;
+        }
+        let subject = Subject::of(msg);
+        if newest.get(&(&msg.run, subject.clone())) != Some(&msg.id.0) {
             db.mark_dispatched(msg.id).await?;
             continue;
-        };
-        // Post the status. A failed post stays on the outbox for redelivery
-        // (at-least-once; set_status is idempotent on the forge) but is no
-        // longer SILENT: log it, count the failed delivery, and dead-letter the
-        // MESSAGE after MAX_DELIVERY_ATTEMPTS so a permanently-rejected post —
-        // e.g. HTTP 403 "Resource not accessible by integration" when the App
-        // lacks statuses:write — surfaces instead of retrying forever. Mirrors
-        // scheduler::reconcile poison handling (ADR-0047), but never dead-letters
-        // the run: the run's verdict is independent of the forge accepting it.
-        match forge.set_status(&repo, &commit, status).await {
-            Ok(()) => {
-                db.mark_dispatched(msg.id).await?;
-                posted += 1;
+        }
+        let delivery = drain.deliver(msg, &subject, owner).await?;
+        posted += delivery.posted;
+        match delivery.end {
+            End::Retired => db.mark_dispatched(msg.id).await?,
+            // Back to the pause every redelivery has.
+            End::StillChanging => {
+                db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
             }
-            Err(e) => {
-                let failures = db.record_outbox_failure(msg.id).await?;
-                crate::base::metrics::record_forge_status_failure();
-                tracing::warn!(
-                    run = %msg.run.0,
-                    kind = %msg.kind,
-                    repo = %format!("{}/{}", repo.owner, repo.name),
-                    sha = %commit.sha,
-                    failures,
-                    error = %e,
-                    "forge set_status failed; left on outbox for redelivery"
-                );
-                if failures >= MAX_DELIVERY_ATTEMPTS {
-                    db.dead_letter_outbox(msg.id).await?;
-                    crate::base::metrics::record_forge_status_dead_lettered();
-                    tracing::error!(
-                        run = %msg.run.0,
-                        kind = %msg.kind,
-                        repo = %format!("{}/{}", repo.owner, repo.name),
-                        sha = %commit.sha,
-                        failures,
-                        error = %e,
-                        "forge set_status dead-lettered as poison — status will NOT be \
-                         posted; check the forge App's statuses:write permission"
-                    );
-                }
+            End::Failed(repo, sha, e) => {
+                count_failed_post(db, msg, &repo, &sha, &e).await?;
+                db.renew_outbox_claim(msg.id, owner, visibility_ms).await?;
             }
         }
     }
     Ok(posted)
 }
 
-/// The status a [`RUN_STATUS_CHANGED`] message posts, or `None` when it
-/// posts nothing: a Run with no forge trigger (API, manual), a malformed
-/// payload, or a post a newer verdict superseded.
-async fn run_status_post(
+/// Count a post the forge did not take. It stays on the outbox for
+/// redelivery but is no longer SILENT: log it, count the failed delivery, and
+/// dead-letter the MESSAGE after MAX_DELIVERY_ATTEMPTS so a
+/// permanently-rejected post — e.g. HTTP 403 "Resource not accessible by
+/// integration" when the App lacks statuses:write — surfaces instead of
+/// retrying forever. Mirrors scheduler::reconcile poison handling (ADR-0047),
+/// but never dead-letters the run: the run's verdict is independent of the
+/// forge accepting it.
+async fn count_failed_post(
     db: &dyn Db,
-    identities: &dyn scarab_identity::IdentityStore,
-    msg: &scarab_engine::OutboxMessage,
-    public_url: &str,
-) -> Result<
-    Option<(
-        scarab_forge::RepoRef,
-        scarab_forge::Commit,
-        scarab_forge::Status,
-    )>,
-    DbError,
-> {
-    let Some((repo, sha, trigger)) = run_forge_coords(db, &msg.run).await? else {
-        return Ok(None);
-    };
-    let to = msg
-        .payload
-        .get("to")
-        .and_then(|v| serde_json::from_value::<RunStatus>(v.clone()).ok());
-    let Some(to) = to else {
-        return Ok(None); // malformed payload → drop, don't loop
-    };
-    // A superseded post is retired unposted (red team R2-E5): delivery
-    // is at-least-once, so a post that failed and is redelivered after
-    // its lease can land AFTER a newer verdict and leave the forge on the
-    // old one — a green rerun's required check stuck red. A post with no
-    // generation (written before it was carried) cannot be ordered, and
-    // is posted as before.
-    if let Some(generation) = msg.payload.get("generation").and_then(|g| g.as_u64()) {
-        if status_post_superseded(db, &msg.run, generation, to).await? {
-            return Ok(None);
+    msg: &OutboxMessage,
+    repo: &scarab_forge::RepoRef,
+    sha: &str,
+    e: &ForgeError,
+) -> Result<(), DbError> {
+    let failures = db.record_outbox_failure(msg.id).await?;
+    crate::base::metrics::record_forge_status_failure();
+    tracing::warn!(
+        run = %msg.run.0,
+        kind = %msg.kind,
+        repo = %format!("{}/{}", repo.owner, repo.name),
+        sha = %sha,
+        failures,
+        error = %e,
+        "forge set_status failed; left on outbox for redelivery"
+    );
+    if failures >= MAX_DELIVERY_ATTEMPTS {
+        db.dead_letter_outbox(msg.id).await?;
+        crate::base::metrics::record_forge_status_dead_lettered();
+        tracing::error!(
+            run = %msg.run.0,
+            kind = %msg.kind,
+            repo = %format!("{}/{}", repo.owner, repo.name),
+            sha = %sha,
+            failures,
+            error = %e,
+            "forge set_status dead-lettered as poison — status will NOT be \
+             posted; check the forge App's statuses:write permission"
+        );
+    }
+    Ok(())
+}
+
+/// Whose status a message is about, within its Run.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Subject {
+    /// The Run's own status.
+    Run,
+    /// The verdict of the Check lane of this name.
+    Lane(String),
+    /// A refusal, by its idempotency key: it never changes.
+    Refusal(String),
+    /// A lane message with a payload that does not parse: retired.
+    Malformed,
+}
+
+impl Subject {
+    fn of(msg: &OutboxMessage) -> Self {
+        match msg.kind.as_str() {
+            REFUSAL_STATUS => Self::Refusal(msg.idempotency_key.clone()),
+            CHECK_LANE_CHANGED => {
+                match serde_json::from_value::<CheckLaneChanged>(msg.payload.clone()) {
+                    Ok(changed) => Self::Lane(changed.lane),
+                    Err(_) => Self::Malformed,
+                }
+            }
+            _ => Self::Run,
         }
     }
-    let status = scarab_forge::Status {
-        context: status_context(
-            db.run_pipeline(&msg.run).await?.as_deref(),
-            &status_origin(db, &trigger).await,
-        ),
-        state: run_status_to_forge(to),
-        target_url: run_page_url(public_url, &repo, &msg.run),
-        description: run_status_description(db, identities, &msg.run, to).await?,
+}
+
+/// The id of the newest message of each subject in `msgs`. Its post says what
+/// every older one would.
+fn newest_of_each(msgs: &[OutboxMessage]) -> HashMap<(&RunId, Subject), i64> {
+    let mut newest = HashMap::new();
+    for msg in msgs {
+        let id = newest
+            .entry((&msg.run, Subject::of(msg)))
+            .or_insert(msg.id.0);
+        *id = msg.id.0.max(*id);
+    }
+    newest
+}
+
+/// What a post says about its subject, and what is read again after it.
+enum Standing {
+    /// A refusal.
+    Refused,
+    Run(RunGuard),
+    Lane {
+        guard: RunGuard,
+        lane: CheckLane,
+        steps: Vec<StepRun>,
+    },
+}
+
+impl Standing {
+    /// Whether a post made of `self` still says what a post of `now` would.
+    /// Every unfinished Run and lane says `pending`. A verdict is compared
+    /// with its round: a Rerun can end in the same one.
+    fn says_the_same_as(&self, now: &Standing) -> bool {
+        match (self, now) {
+            (Self::Refused, Self::Refused) => true,
+            (Self::Run(was), Self::Run(now)) => {
+                was == now || !(was.status.is_terminal() || now.status.is_terminal())
+            }
+            (
+                Self::Lane {
+                    guard: was,
+                    lane: old,
+                    ..
+                },
+                Self::Lane {
+                    guard: now,
+                    lane: new,
+                    ..
+                },
+            ) => {
+                let round = |g: &RunGuard| (g.generation, g.rearm_seq);
+                (old.verdict == LaneVerdict::Pending && new.verdict == LaneVerdict::Pending)
+                    || (round(was) == round(now) && old == new)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// How one message's delivery ended, and how many statuses it posted.
+struct Delivery {
+    posted: usize,
+    end: End,
+}
+
+enum End {
+    /// The forge has the current status, or there is none to post.
+    Retired,
+    /// The status changed under every post.
+    StillChanging,
+    /// The forge did not take the post to this repository and commit.
+    Failed(scarab_forge::RepoRef, String, ForgeError),
+}
+
+struct Drain<'a> {
+    forge: &'a dyn scarab_forge::ForgePort,
+    identities: &'a dyn scarab_identity::IdentityStore,
+    db: &'a dyn Db,
+    public_url: &'a str,
+    progress: &'a (dyn Fn() + Sync),
+}
+
+impl Drain<'_> {
+    /// Post `subject`'s status until a read after the post finds it as
+    /// posted ([`drain_forge_statuses`]). The caller holds the claim.
+    async fn deliver(
+        &self,
+        msg: &OutboxMessage,
+        subject: &Subject,
+        owner: &str,
+    ) -> Result<Delivery, DbError> {
+        let mut posted = 0;
+        let done = |posted, end| Ok(Delivery { posted, end });
+        let mut standing = self.standing(&msg.run, subject).await?;
+        for _ in 0..POSTS_PER_DELIVERY {
+            let Some(at) = standing else {
+                return done(posted, End::Retired);
+            };
+            let Some((repo, commit, status)) = self.post(msg, &at).await? else {
+                return done(posted, End::Retired);
+            };
+            if posted > 0 {
+                // Whoever has the message now: the post before this one may
+                // have covered a newer status, so it is corrected here.
+                self.db
+                    .renew_outbox_claim(msg.id, owner, POST_CLAIM_MS)
+                    .await?;
+            }
+            (self.progress)();
+            let answer =
+                tokio::time::timeout(POST_TIMEOUT, self.forge.set_status(&repo, &commit, status))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(ForgeError::Api(format!(
+                            "no answer within {} s",
+                            POST_TIMEOUT.as_secs()
+                        )))
+                    });
+            if let Err(e) = answer {
+                return done(posted, End::Failed(repo, commit.sha, e));
+            }
+            posted += 1;
+            standing = self.standing(&msg.run, subject).await?;
+            if standing
+                .as_ref()
+                .is_some_and(|now| at.says_the_same_as(now))
+            {
+                return done(posted, End::Retired);
+            }
+        }
+        done(posted, End::StillChanging)
+    }
+
+    /// What `subject` stands at, or `None` when there is no such status. The
+    /// guard is read before the Steps, so a Rerun in between shows in the
+    /// next read of the guard.
+    async fn standing(&self, run: &RunId, subject: &Subject) -> Result<Option<Standing>, DbError> {
+        let name = match subject {
+            Subject::Refusal(_) => return Ok(Some(Standing::Refused)),
+            Subject::Malformed => return Ok(None),
+            Subject::Run => return Ok(self.db.run_guard(run).await?.map(Standing::Run)),
+            Subject::Lane(name) => name,
+        };
+        let Some(guard) = self.db.run_guard(run).await? else {
+            return Ok(None);
+        };
+        let steps = self.db.steps_of_run(run).await?;
+        let lane = scarab_engine::check_lanes(&steps, guard.status)
+            .into_iter()
+            .find(|l| &l.name == name);
+        Ok(lane.map(|lane| Standing::Lane { guard, lane, steps }))
+    }
+
+    /// The post that says `at`, or `None` when there is nothing to post: a
+    /// malformed refusal, a Run with no forge trigger (API, manual), a lane
+    /// of a Run stamped with no pipeline name (it has no context of its own),
+    /// or a Run a redelivery replaced, whose posts are older than every post
+    /// of its replacement (ADR-0083 §4).
+    async fn post(&self, msg: &OutboxMessage, at: &Standing) -> Result<Option<Post>, DbError> {
+        let (db, run) = (self.db, &msg.run);
+        if matches!(at, Standing::Refused) {
+            return Ok(refusal_status_post(msg, self.public_url));
+        }
+        let Some((repo, sha, trigger)) = run_forge_coords(db, run).await? else {
+            return Ok(None);
+        };
+        if run_replaced(db, run).await? {
+            return Ok(None);
+        }
+        let pipeline = db.run_pipeline(run).await?;
+        let (name, state, description) = match at {
+            Standing::Refused => return Ok(None),
+            Standing::Run(guard) => (
+                pipeline,
+                run_status_to_forge(guard.status),
+                run_status_description(db, self.identities, run, guard.status).await?,
+            ),
+            Standing::Lane { lane, steps, .. } => {
+                let Some(pipeline) = pipeline.filter(|p| !p.trim().is_empty()) else {
+                    return Ok(None);
+                };
+                (
+                    Some(format!("{}/{}", pipeline.trim(), lane.name)),
+                    lane_verdict_to_forge(lane.verdict),
+                    check_lane_description(db, run, steps, lane).await?,
+                )
+            }
+        };
+        let status = scarab_forge::Status {
+            context: status_context(name.as_deref(), &status_origin(db, &trigger).await),
+            state,
+            target_url: run_page_url(self.public_url, &repo, run),
+            description,
+        };
+        let commit = scarab_forge::Commit {
+            sha,
+            message: String::new(),
+        };
+        Ok(Some((repo, commit, status)))
+    }
+}
+
+/// One commit status, and the repository and commit it goes to.
+type Post = (
+    scarab_forge::RepoRef,
+    scarab_forge::Commit,
+    scarab_forge::Status,
+);
+
+/// Write the messages that tell the forge each Check lane of the Run whose
+/// status `msg` reports ([`check_lane_messages`]). The guard is read before
+/// the steps, as those messages need. One already written adds nothing.
+///
+/// [`check_lane_messages`]: scarab_engine::check_lane_messages
+async fn tell_check_lanes(db: &dyn Db, msg: &OutboxMessage) -> Result<(), DbError> {
+    let Some(guard) = db.run_guard(&msg.run).await? else {
+        return Ok(());
     };
-    let commit = scarab_forge::Commit {
-        sha,
-        message: String::new(),
+    let lanes = scarab_engine::check_lanes(&db.steps_of_run(&msg.run).await?, guard.status);
+    for told in scarab_engine::check_lane_messages(&msg.run, &guard, &lanes, msg.at) {
+        db.enqueue_outbox(&told).await?;
+    }
+    Ok(())
+}
+
+/// What a lane's status says: which Steps failed it, or for a lane that
+/// succeeded what [`succeeded_description`] says of the lane's own Steps.
+async fn check_lane_description(
+    db: &dyn Db,
+    run: &RunId,
+    steps: &[StepRun],
+    lane: &CheckLane,
+) -> Result<Option<String>, DbError> {
+    let names = |ids: &[scarab_engine::StepId]| {
+        let ids: Vec<&str> = ids.iter().map(|s| s.0.as_str()).collect();
+        plain_text(&ids.join(", "))
     };
-    Ok(Some((repo, commit, status)))
+    match lane.verdict {
+        LaneVerdict::Succeeded => {
+            let skipped: Vec<&StepRun> = steps
+                .iter()
+                .filter(|s| s.status == StepStatus::Skipped)
+                .filter(|s| s.check_lane.as_deref() == Some(lane.name.as_str()))
+                .collect();
+            // Read only when a Step could be skipped: the journal is longer.
+            let by_condition = if skipped.is_empty() {
+                0
+            } else {
+                scarab_engine::skipped_by_condition_cascade(&db.events(run).await?, steps)
+                    .iter()
+                    .filter(|id| skipped.iter().any(|s| &s.step == *id))
+                    .count()
+            };
+            Ok(succeeded_description(
+                lane.allowed_failures.len(),
+                by_condition,
+            ))
+        }
+        LaneVerdict::Failed => {
+            let mut parts = Vec::new();
+            if !lane.failed.is_empty() {
+                parts.push(format!("Failed: {}", names(&lane.failed)));
+            }
+            if !lane.not_run.is_empty() {
+                parts.push(format!(
+                    "Not run, a step before failed: {}",
+                    names(&lane.not_run)
+                ));
+            }
+            Ok(Some(scarab_forge::cap_status_description(
+                &parts.join(". "),
+            )))
+        }
+        LaneVerdict::Pending | LaneVerdict::Cancelled => Ok(None),
+    }
 }
 
 /// The description a Run's status carries, read when the post is made: for
@@ -386,14 +738,7 @@ fn run_page_url(public_url: &str, repo: &scarab_forge::RepoRef, run: &RunId) -> 
 
 /// The `failure` status a [`REFUSAL_STATUS`] message posts
 /// ([`enqueue_refusal_status`]), or `None` for a malformed payload.
-fn refusal_status_post(
-    msg: &scarab_engine::OutboxMessage,
-    public_url: &str,
-) -> Option<(
-    scarab_forge::RepoRef,
-    scarab_forge::Commit,
-    scarab_forge::Status,
-)> {
+fn refusal_status_post(msg: &OutboxMessage, public_url: &str) -> Option<Post> {
     let p = &msg.payload;
     let field = |v: &serde_json::Value| v.as_str().map(str::to_string);
     let repo = scarab_forge::RepoRef {
@@ -417,53 +762,21 @@ fn refusal_status_post(
     Some((repo, commit, status))
 }
 
-/// Whether a `to` post of `run` from reopen generation `generation` is
-/// superseded by a newer verdict the forge already has (red team R2-E5):
-///
-/// - it is from an older generation than the run's current one — the run
-///   was reopened since, and the newer generation's posts own the forge; or
-/// - it is a non-terminal post of the current generation and the run has
-///   settled in it: a run goes non-terminal → terminal once per generation,
-///   so the terminal post is the newer word. This holds whatever state the
-///   terminal post's delivery is in. Asking whether the terminal post is
-///   still pending is check-then-act across replicas: replica A can have
-///   the forge accept the terminal post and not yet mark it dispatched
-///   while replica B sees it pending and posts `pending` after it (red team
-///   F9), leaving a settled Run's check pending for good; or
-/// - a redelivery replaced the run (ADR-0083 §4): a `failure` post still on
-///   the outbox would otherwise land after its replacement's `success`.
-async fn status_post_superseded(
-    db: &dyn Db,
-    run: &RunId,
-    generation: u64,
-    to: RunStatus,
-) -> Result<bool, DbError> {
-    // A Run a redelivery replaced (ADR-0083 §4): its posts are older than
-    // every post of its replacement, which was created after it.
-    if db
+/// Whether a redelivery replaced `run` (ADR-0083 §4): its posts are older
+/// than every post of its replacement, which was created after it.
+async fn run_replaced(db: &dyn Db, run: &RunId) -> Result<bool, DbError> {
+    Ok(db
         .run_creation_state(run)
         .await?
-        .is_some_and(|s| s.replaced_by.is_some())
-    {
-        return Ok(true);
-    }
-    let current = db.run_reopen_generation(run).await?;
-    if generation < current {
-        return Ok(true);
-    }
-    if to.is_terminal() || generation != current {
-        return Ok(false);
-    }
-    Ok(db
-        .run_status(run)
-        .await?
-        .is_some_and(|settled| settled.is_terminal()))
+        .is_some_and(|s| s.replaced_by.is_some()))
 }
 
 /// The commit-status context a Run posts under: `scarab/<pipeline>`, one per
 /// pipeline, so two pipelines on one commit do not overwrite each other's
 /// status. `<pipeline>` is the Run's pipeline name (its `name:`, else the
-/// file name). A Run with no stamped name posts under `scarab`.
+/// file name). A Run with no stamped name posts under `scarab`. A Check
+/// lane posts under `scarab/<pipeline>/<lane>`: its caller passes
+/// `<pipeline>/<lane>` as the name.
 ///
 /// A Run whose chain started from a tag or a release (`origin`,
 /// [`status_origin`]) posts under `scarab/<pipeline> (tag)` or
@@ -547,6 +860,16 @@ fn run_status_to_forge(s: RunStatus) -> scarab_forge::StatusState {
         RunStatus::Succeeded => StatusState::Success,
         RunStatus::Failed | RunStatus::DeadLettered => StatusState::Failure,
         RunStatus::Cancelled => StatusState::Error,
+    }
+}
+
+fn lane_verdict_to_forge(v: LaneVerdict) -> scarab_forge::StatusState {
+    use scarab_forge::StatusState;
+    match v {
+        LaneVerdict::Pending => StatusState::Pending,
+        LaneVerdict::Succeeded => StatusState::Success,
+        LaneVerdict::Failed => StatusState::Failure,
+        LaneVerdict::Cancelled => StatusState::Error,
     }
 }
 

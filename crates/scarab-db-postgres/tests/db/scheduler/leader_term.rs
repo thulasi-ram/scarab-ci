@@ -134,6 +134,12 @@ async fn renewal_keeps_the_term_and_takeover_increments_it(db: &dyn Db) {
         a2, a1,
         "the same owner on a later term is a different fence"
     );
+    // A leads again, and a write of its first term is still refused.
+    // Kills: a fence that checks the lease's owner and not its term.
+    seed_ready(db).await;
+    let late = admit_run(db, &a1).await;
+    assert!(matches!(late, Err(DbError::NotLeader)), "{late:?}");
+    admit_run(db, &a2).await.expect("the term A holds writes");
 }
 
 /// A leads; its lease expires; B takes over. Every fenced write on A's old
@@ -162,7 +168,7 @@ async fn deposed_leader_writes_are_refused(db: &dyn Db) {
         "acquire_slot",
     );
     refused(
-        db.promote_step(&a, &run_id(), &StepId("p".into()), "sig", &[])
+        db.promote_step(&a, &run_id(), &StepId("p".into()), 0, "sig", &[])
             .await,
         "promote_step",
     );
@@ -199,7 +205,7 @@ async fn deposed_leader_writes_are_refused(db: &dyn Db) {
         db.claim_ready_steps(&b, 10, &launch).await.unwrap().len(),
         1
     );
-    db.promote_step(&b, &run_id(), &StepId("p".into()), "sig", &[])
+    db.promote_step(&b, &run_id(), &StepId("p".into()), 0, "sig", &[])
         .await
         .unwrap();
     admit_run(db, &b).await.unwrap();
@@ -754,6 +760,7 @@ fn spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

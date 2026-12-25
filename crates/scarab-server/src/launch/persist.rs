@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 
 use crate::launch::file_inputs::CheckedFiles;
 use crate::launch::governance::{
-    admit_step_privileges, cache_config, AdmittedFacts, RunGovernance,
+    admit_step_privileges, cache_config, AdmittedFacts, PlacementAdmission, RunGovernance,
 };
 use crate::launch::origin::{
     config_ref, origin_pr_base, origin_pr_head, origin_pr_number, origin_sha, run_pipeline_name,
@@ -680,6 +680,9 @@ async fn write_run_from_ir(
                     // Decided at each launch, never at Run creation.
                     credential_eligible: false,
                 });
+            // Admission refused the Run already if a Step may not have what
+            // it asks for; what is left to refuse here would be a mistake in
+            // admission, and must not run.
             let (granted, k8s_overlay) = if off {
                 (scarab_project::AdmittedGrants::default(), None)
             } else {
@@ -687,8 +690,11 @@ async fn write_run_from_ir(
                     step,
                     gov,
                     &image,
-                    admitted.author_overlay,
-                    admitted.placement,
+                    PlacementAdmission {
+                        author_overlay: admitted.author_overlay,
+                        config: admitted.placement,
+                        fork_code: event.is_fork_code(),
+                    },
                 )
                 .map_err(TriggerError::Pipeline)?
             };
@@ -772,6 +778,7 @@ async fn write_run_from_ir(
                 // The scheduler decides after the retry budget is
                 // spent whether the exit code is one the author allowed.
                 allow_failure: step.allow_failure.clone(),
+                check_lane: step.check_lane.clone(),
                 // Filled at each launch from the Run's stored file roots.
                 run_file_roots: Vec::new(),
                 org: None,
@@ -827,6 +834,7 @@ async fn write_run_from_ir(
                 StepStatus::Pending,
                 StepStatus::Skipped,
                 scarab_engine::AttemptFrontier::Any,
+                None,
                 None,
                 &[transitioned, marker],
                 &[],

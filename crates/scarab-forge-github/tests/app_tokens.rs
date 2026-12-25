@@ -137,8 +137,8 @@ fn app_key() -> &'static AppKey {
     static KEY: OnceLock<AppKey> = OnceLock::new();
     KEY.get_or_init(|| {
         use rsa::pkcs8::EncodePrivateKey;
-        let mut rng = rsa::rand_core::OsRng;
-        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("generate key");
+        let mut rng = getrandom::SysRng;
+        let private = rsa::PrivateKey::new(&mut rng, 2048).expect("generate key");
         AppKey {
             app: GithubApp {
                 app_id: "4323648".into(),

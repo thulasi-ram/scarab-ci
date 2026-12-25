@@ -482,6 +482,7 @@ impl GateStore for PostgresDb {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         started_at: Timestamp,
         at: Timestamp,
     ) -> Result<Option<Attempt>, DbError> {
@@ -489,7 +490,9 @@ impl GateStore for PostgresDb {
         // cancel of this gate waits for the mint, or the mint sees its result.
         // An early return drops `tx`, which rolls it back.
         let mut tx = self.begin_fenced(leader).await?;
-        if !lock_pending_step(&mut tx, run, step).await? {
+        if !holds_rearm_seq(&mut tx, run, rearm_seq).await?
+            || !lock_pending_step(&mut tx, run, step).await?
+        {
             return Ok(None);
         }
         let attempts = attempts_on(&mut *tx, run, step).await?;
@@ -537,15 +540,9 @@ impl GateStore for PostgresDb {
         policy_decision: Option<&serde_json::Value>,
     ) -> Result<Option<Attempt>, DbError> {
         let mut tx = self.begin_fenced(leader).await?;
-        // FOR SHARE: an intervention's FOR NO KEY UPDATE waits for this
-        // decision, or this sees its count and writes nothing.
-        let seq: Option<i64> =
-            sqlx::query_scalar("SELECT rearm_seq FROM runs WHERE id = $1 FOR SHARE")
-                .bind(&run.0)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        if seq != Some(rearm_seq as i64) || !lock_pending_step(&mut tx, run, step).await? {
+        if !holds_rearm_seq(&mut tx, run, rearm_seq).await?
+            || !lock_pending_step(&mut tx, run, step).await?
+        {
             return Ok(None);
         }
         let attempts = attempts_on(&mut *tx, run, step).await?;

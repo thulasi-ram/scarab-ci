@@ -424,6 +424,12 @@ scarab:
   #       k8s:                 # the launch found eligible for one; named on
   #         spec:              # any other step it fails the launch. Cannot be
   #           serviceAccountName: ecr-pusher   # combined with `default: true`.
+  #     - name: gpu
+  #       allow_fork_code: false   # a Run of a fork's code may not name it.
+  #       k8s:                 # Unset: it may when the profile only chooses
+  #         spec:              # nodes and the like. The chart README lists
+  #           nodeSelector:    # the fields; one outside the list closes the
+  #             gpu: a100      # profile to forks. `true` allows any field
   #     - name: shed           # the only nodes a step with a privileged grant
   #       privileged_only: true   # runs on; no other step may name it
   #       k8s:
@@ -1301,7 +1307,15 @@ readinessProbe:
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532
+  runAsGroup: 65532
   fsGroup: 65532
+  # The container runtime's default system call filter. On a cluster that
+  # refuses the field, set `seccompProfile: null`, which leaves it out. Do not
+  # use `type: Unconfined`: the `baseline` Pod Security level refuses it. Where
+  # OpenShift picks the ids and you set `runAsUser` and `fsGroup` to null, set
+  # `runAsGroup` and `seccompProfile` to null too.
+  seccompProfile:
+    type: RuntimeDefault
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true

@@ -158,7 +158,7 @@ base64 = "0.22"
 # 10.3+ fixes CVE-2026-25537. 10 makes the crypto backend a feature: exactly
 # one of `aws_lc_rs` / `rust_crypto` must be on, or signing panics at run
 # time. aws-lc-rs is already linked (object_store, reqwest); `rust_crypto`
-# would sign RS256 with the `rsa` crate (RUSTSEC-2023-0071), so never add it.
+# would link an `rsa` before 0.10 (RUSTSEC-2023-0071), so never add it.
 jsonwebtoken = { version = "10.4", features = ["aws_lc_rs"] }
 tar = "0.4"
 tempfile = "3"
@@ -168,7 +168,10 @@ tempfile = "3"
 # loop) and Windows ReFS. Currently unreferenced by any crate on purpose.
 # NOT the `reflink` crate — that one has been abandoned since 2019.
 reflink-copy = "0.1"
-rsa = { version = "0.9", features = ["pem"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+# The OS random source, as the rand_core 0.10 trait that rsa 0.10 key
+# generation takes; `rand` 0.8 above implements the older one.
+getrandom = { version = "0.4", features = ["sys_rng"] }
 # ADR-0073 step-up: the WebAuthn relying party (`crates/scarab-webauthn`)
 # verifies ES256 / EdDSA / RS256 assertion signatures with ring. webauthn-rs
 # was rejected because it needs OpenSSL. TLS and certificates use aws-lc-rs

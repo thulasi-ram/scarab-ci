@@ -921,6 +921,7 @@ pub(super) mod tests {
             }],
             needs: Vec::new(),
             gate_kind: None,
+            check_lane: None,
             key: None,
         };
         let spec: StepSpec =

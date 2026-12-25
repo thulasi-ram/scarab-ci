@@ -16,7 +16,7 @@
 //! whether an upstream is a gate, so a gate as the sole upstream costs one
 //! LIST that finds no Pod and gives no preference.
 
-use super::privileged_only::privileged_grants;
+use super::fragment::privileged_grants;
 use super::PlacementConfig;
 use crate::names::{pod_name_for, sanitize_label, STEP_CONTAINER};
 use k8s_openapi::api::core::v1::{

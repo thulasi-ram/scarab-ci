@@ -7,7 +7,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey};
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey, PublicKey};
 use serde::Serialize;
 
 use super::{CredentialStep, SigningError};
@@ -17,7 +17,7 @@ use crate::CloudIdentityId;
 pub const TOKEN_LIFETIME_SECS: i64 = 10 * 60;
 
 /// The smallest RSA modulus, in bits, a token key may have.
-const MIN_RSA_KEY_BITS: usize = 2048;
+const MIN_RSA_KEY_BITS: u32 = 2048;
 
 /// The `iss` of every token: an `https://` URL naming the install. Nothing
 /// fetches it; a cloud is given the JWKS directly.
@@ -54,9 +54,9 @@ struct PublicJwk {
 }
 
 impl PublicJwk {
-    fn of(public: &RsaPublicKey) -> Self {
-        let n = URL_SAFE_NO_PAD.encode(public.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(public.e().to_bytes_be());
+    fn of(public: &PublicKey) -> Self {
+        let n = URL_SAFE_NO_PAD.encode(public.n_bytes());
+        let e = URL_SAFE_NO_PAD.encode(public.e_bytes());
         Self {
             kid: jwk_thumbprint(&n, &e),
             n,
@@ -107,8 +107,8 @@ impl TokenKeys {
         for (i, block) in blocks.iter().enumerate() {
             let n = i + 1;
             let key = match block.tag() {
-                "PRIVATE KEY" => RsaPrivateKey::from_pkcs8_der(block.contents()).ok(),
-                "RSA PRIVATE KEY" => RsaPrivateKey::from_pkcs1_der(block.contents()).ok(),
+                "PRIVATE KEY" => PrivateKey::from_pkcs8_der(block.contents()).ok(),
+                "RSA PRIVATE KEY" => PrivateKey::from_pkcs1_der(block.contents()).ok(),
                 other => {
                     return Err(err(format!(
                         "block {n} is `{other}`; only RSA private keys are accepted"
@@ -116,7 +116,7 @@ impl TokenKeys {
                 }
             }
             .ok_or_else(|| err(format!("block {n} is not an RSA private key")))?;
-            let bits = key.n().bits();
+            let bits = key.n().bit_width();
             if bits < MIN_RSA_KEY_BITS {
                 return Err(err(format!(
                     "block {n} is a {bits}-bit RSA key; at least {MIN_RSA_KEY_BITS} bits are required"
@@ -133,7 +133,7 @@ impl TokenKeys {
         let signing = EncodingKey::from_rsa_der(der.as_bytes());
         let mut published: Vec<PublicJwk> = Vec::with_capacity(keys.len());
         for key in &keys {
-            let jwk = PublicJwk::of(&RsaPublicKey::from(key));
+            let jwk = PublicJwk::of(key.as_public_key());
             if !published.iter().any(|p| p.kid == jwk.kid) {
                 published.push(jwk);
             }
@@ -247,11 +247,10 @@ mod tests {
     #[test]
     fn kid_is_the_rfc_7638_thumbprint() {
         assert_eq!(jwk_thumbprint(RFC7638_N, RFC7638_E), RFC7638_THUMBPRINT);
-        let key = RsaPublicKey::new(
-            rsa::BigUint::from_bytes_be(&URL_SAFE_NO_PAD.decode(RFC7638_N).unwrap()),
-            rsa::BigUint::from_bytes_be(&URL_SAFE_NO_PAD.decode(RFC7638_E).unwrap()),
-        )
-        .unwrap();
+        let uint = |b64: &str| {
+            rsa::BoxedUint::from_be_slice_vartime(&URL_SAFE_NO_PAD.decode(b64).unwrap())
+        };
+        let key = PublicKey::new(uint(RFC7638_N), uint(RFC7638_E)).unwrap();
         assert_eq!(PublicJwk::of(&key).kid, RFC7638_THUMBPRINT);
     }
 

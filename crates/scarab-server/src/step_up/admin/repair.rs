@@ -534,10 +534,14 @@ pub async fn apply_move(
     };
     let refused = match applied {
         Ok(Ok(d)) => {
+            let mut follow_up = settled.follow_up;
+            if let Some(ports) = forge {
+                follow_up.extend(moves::left_after(ports, f).await);
+            }
             return Ok(OperatorMove::Moved {
                 diagnosis: Box::new(d),
                 confirmed_on_forge: forge.is_some(),
-                follow_up: settled.follow_up,
+                follow_up,
             });
         }
         Ok(Err(refused)) => refused,

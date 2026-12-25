@@ -3790,6 +3790,12 @@ a.lgtog { text-decoration: none; }
 /* The status badge of a Run that succeeded with allowed failures, as a
    button to the first of them. */
 .rh-status-btn { all: unset; flex: none; cursor: pointer; line-height: 0; }
+/* A Check lane beside the Run's status: its name, then its verdict's badge.
+   A button when a step failed the lane. */
+.rh-lane { all: unset; display: inline-flex; align-items: center; gap: 6px; min-width: 0; font: var(--t-mono); color: var(--sage); }
+button.rh-lane { cursor: pointer; }
+button.rh-lane:hover { color: var(--soft-white); }
+button.rh-lane:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: 4px; }
 .rh-status-btn:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: 4px; }
 /* The notices card under the header: the waiting gates, then what
    a Policy blocked. With neither there is no card. */

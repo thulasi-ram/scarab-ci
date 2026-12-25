@@ -24,13 +24,15 @@ use scarab_storage_s3::S3Storage;
 
 use super::TestPg;
 use crate::depot::workspaced::pack::{pack_append, pack_session};
-use crate::depot::workspaced::{fence_key, hash_hex, open_state, WorkspaceState};
+use crate::depot::workspaced::{fence_key, hash_hex, open_state, WorkspaceState, WsError};
 
 /// The local backend, slow where a test arms it.
 ///
 /// - `stall_next_part`: the next part handed to a multipart upload takes its
 ///   slot (S3 numbers parts as they are handed over) and its upload never
 ///   finishes: the object store is slow and the client gives up first.
+/// - `fail_next_part`: the upload of the next part returns an error, as when
+///   the store closes the connection.
 /// - `before_commit`: the next commit pack is stored only after this work is
 ///   done.
 /// - `before_read`: the next read is answered only after this work is done.
@@ -40,6 +42,7 @@ use crate::depot::workspaced::{fence_key, hash_hex, open_state, WorkspaceState};
 pub(super) struct StallingStore {
     inner: Arc<dyn OsObjectStore>,
     stall_next_part: Arc<AtomicBool>,
+    fail_next_part: Arc<AtomicBool>,
     stalled: Arc<Notify>,
     pub(super) before_commit: Arc<OnceBefore>,
     pub(super) before_read: Arc<OnceBefore>,
@@ -56,6 +59,7 @@ impl StallingStore {
                 object_store::local::LocalFileSystem::new_with_prefix(dir).expect("local backend"),
             ),
             stall_next_part: Arc::default(),
+            fail_next_part: Arc::default(),
             stalled: Arc::default(),
             before_commit: Arc::default(),
             before_read: Arc::default(),
@@ -117,6 +121,7 @@ impl OsObjectStore for StallingStore {
         Ok(Box::new(StallingUpload {
             inner: self.inner.put_multipart_opts(location, opts).await?,
             stall_next_part: self.stall_next_part.clone(),
+            fail_next_part: self.fail_next_part.clone(),
             stalled: self.stalled.clone(),
         }))
     }
@@ -174,6 +179,7 @@ impl OsObjectStore for StallingStore {
 struct StallingUpload {
     inner: Box<dyn MultipartUpload>,
     stall_next_part: Arc<AtomicBool>,
+    fail_next_part: Arc<AtomicBool>,
     stalled: Arc<Notify>,
 }
 
@@ -185,6 +191,13 @@ impl MultipartUpload for StallingUpload {
             drop(part);
             self.stalled.notify_one();
             return Box::pin(futures::future::pending());
+        }
+        if self.fail_next_part.swap(false, Ordering::SeqCst) {
+            drop(part);
+            return Box::pin(futures::future::ready(Err(object_store::Error::Generic {
+                store: "test",
+                source: "the store closed the connection".into(),
+            })));
         }
         part
     }
@@ -203,6 +216,7 @@ struct Cut {
     state: WorkspaceState,
     cold: Arc<S3Storage>,
     stall_next_part: Arc<AtomicBool>,
+    fail_next_part: Arc<AtomicBool>,
     stalled: Arc<Notify>,
     fence: Fence,
     _tmp: tempfile::TempDir,
@@ -219,6 +233,7 @@ impl Cut {
         std::fs::create_dir_all(&cold_dir).expect("mkdir cold");
         let store = StallingStore::over(&cold_dir);
         let stall_next_part = store.stall_next_part.clone();
+        let fail_next_part = store.fail_next_part.clone();
         let stalled = store.stalled.clone();
         let cold = Arc::new(S3Storage::with_backend("stalling", Arc::new(store)));
         let state = open_state(
@@ -232,6 +247,7 @@ impl Cut {
             state,
             cold,
             stall_next_part,
+            fail_next_part,
             stalled,
             fence: Fence {
                 run: "r-cut".into(),
@@ -245,6 +261,10 @@ impl Cut {
 
     /// A durable PUT of `data` reaching the pack, as the blob route sends it.
     async fn put(&self, data: &[u8]) {
+        self.try_put(data).await.expect("the PUT is filed");
+    }
+
+    async fn try_put(&self, data: &[u8]) -> Result<(), WsError> {
         pack_append(
             &self.state,
             &self.fence,
@@ -253,7 +273,6 @@ impl Cut {
             data,
         )
         .await
-        .expect("the PUT is filed");
     }
 
     /// Run `work` until the next part handed to the store stalls, then drop
@@ -376,4 +395,48 @@ async fn a_seal_dropped_mid_upload_forgets_its_members() {
     cut.put(&b).await;
     let sealed = cut.seal().await;
     cut.assert_holds(&sealed, &[&a, &b]).await;
+}
+
+/// The object store refuses one part, once while a blob is filed and once
+/// while the pack is sealed. The caller sees the error, no pack is sealed
+/// from what was left, and the client's next PUTs file every member again.
+///
+/// Mutation killed: keep the writer whose part failed. The retried blob is
+/// filed behind a missing part, so the readback or the size check in
+/// `PackWriter::finish` fails.
+#[tokio::test]
+async fn a_part_the_store_refuses_leaves_no_corrupt_pack() {
+    let Some(cut) = Cut::start().await else {
+        return;
+    };
+    let (first, big) = (b"filed before the error".to_vec(), big_blob());
+    let session = pack_session(&cut.state, &fence_key(&cut.fence));
+
+    cut.put(&first).await;
+    cut.fail_next_part.store(true, Ordering::SeqCst);
+    let refused = cut
+        .try_put(&big)
+        .await
+        .expect_err("the PUT must report the refused part");
+    let refused = format!("{refused:?}");
+    assert!(refused.contains("closed the connection"), "{refused}");
+    cut.put(&first).await;
+    cut.put(&big).await;
+
+    cut.fail_next_part.store(true, Ordering::SeqCst);
+    session
+        .lock()
+        .await
+        .seal_open()
+        .await
+        .expect_err("the last part was refused");
+    assert!(
+        session.lock().await.sealed.is_empty(),
+        "nothing sealed from a refused upload"
+    );
+
+    cut.put(&first).await;
+    cut.put(&big).await;
+    let sealed = cut.seal().await;
+    cut.assert_holds(&sealed, &[&first, &big]).await;
 }

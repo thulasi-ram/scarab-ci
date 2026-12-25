@@ -28,7 +28,7 @@ fn app() -> RepoRef {
 /// id 11; B = another connection to the same Forgejo, made for `beta` and
 /// assigned to `acme` by a global admin (an org admin's create refuses a
 /// second connection to one host). Both serve account 7.
-async fn two_connections(s: &Stack, stub: &Stub, base: &str) -> (String, String) {
+pub(super) async fn two_connections(s: &Stack, stub: &Stub, base: &str) -> (String, String) {
     {
         let mut st = stub.lock().unwrap();
         st.org_id = Some(OWNER_ID);
@@ -91,7 +91,7 @@ async fn records(s: &Stack) -> i64 {
 }
 
 /// The detail of each security event of `kind`, oldest first.
-async fn events(s: &Stack, kind: &str) -> Vec<Value> {
+pub(super) async fn events(s: &Stack, kind: &str) -> Vec<Value> {
     sqlx::query_scalar("SELECT detail FROM org_security_events WHERE kind = $1 ORDER BY seq")
         .bind(kind)
         .fetch_all(&s.tdb.pool)

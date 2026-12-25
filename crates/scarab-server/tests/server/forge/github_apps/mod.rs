@@ -48,9 +48,10 @@ fn keys() -> &'static [(String, String); 2] {
     static KEYS: OnceLock<[(String, String); 2]> = OnceLock::new();
     KEYS.get_or_init(|| {
         let one = || {
-            let key = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
+            let key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
             let private = key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
-            let public = rsa::RsaPublicKey::from(&key)
+            let public = key
+                .to_public_key()
                 .to_public_key_pem(LineEnding::LF)
                 .unwrap();
             (private, public)

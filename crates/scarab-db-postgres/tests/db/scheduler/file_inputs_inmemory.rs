@@ -56,6 +56,7 @@ fn spec(scope: Option<Scope>) -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope,
+        check_lane: None,
         allow_failure: None,
     }
 }

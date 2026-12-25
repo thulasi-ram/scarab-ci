@@ -82,7 +82,8 @@ fi
 step "trivy: dependencies and configuration"
 # deploy/kind, deploy/local*, deploy/test-services and dev/ run only on a
 # developer's machine; their manifests trade hardening for a quick start.
-"$BIN/trivy" fs --quiet --scanners vuln,misconfig \
+# .trivyignore.yaml lists the checks that do not apply, each with its reason.
+"$BIN/trivy" fs --quiet --scanners vuln,misconfig --ignorefile .trivyignore.yaml \
   --skip-dirs target --skip-dirs .workspaces --skip-dirs '**/node_modules' \
   --skip-dirs deploy/kind --skip-dirs 'deploy/local*' --skip-dirs deploy/test-services --skip-dirs dev \
   --format sarif --output "$SARIF/trivy.sarif" .

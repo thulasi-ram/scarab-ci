@@ -202,6 +202,14 @@ pub struct PlacementProfile {
     /// `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub privileged_only: bool,
+    /// Whether a Step of a Run that builds fork code may name this profile.
+    /// Absent: it may when every field of `k8s` is one the server lists as
+    /// doing no more than choose nodes and the like; any other field (a
+    /// ServiceAccount, a Secret, a `securityContext`, a label, a key it does
+    /// not know) closes the profile to forks. `false` on the `default`
+    /// profile is refused: a fork's Step that names none gets that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_fork_code: Option<bool>,
 }
 
 /// A **RetentionProfile** (ADR-0065 s2, git-bug 82c5775): an operator-owned,

@@ -65,6 +65,7 @@ async fn results_sidecar_captures_a_named_result_end_to_end() {
     );
 
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId("emit".into()),
@@ -119,6 +120,7 @@ async fn results_sidecar_captures_a_named_result_end_to_end() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch");
@@ -288,6 +290,7 @@ async fn artifacts_are_harvested_post_step() {
         .with_artifact_store(storage.clone());
 
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId("emit".into()),
@@ -345,6 +348,7 @@ async fn artifacts_are_harvested_post_step() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch");
@@ -441,6 +445,7 @@ async fn artifacts_are_harvested_from_a_failed_step() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch");

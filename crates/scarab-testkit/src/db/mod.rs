@@ -148,11 +148,18 @@ impl StepRec {
     /// [`StepRun::is_allowed_failure`] on the stored row.
     fn is_allowed_failure(&self) -> bool {
         self.status == Some(StepStatus::Failed)
-            && self
-                .attempts
-                .iter()
-                .max_by_key(|a| attempt_order_key(a))
-                .is_some_and(|a| a.allowed_failure)
+            && (self.check_lane().is_some()
+                || self
+                    .attempts
+                    .iter()
+                    .max_by_key(|a| attempt_order_key(a))
+                    .is_some_and(|a| a.allowed_failure))
+    }
+
+    /// The Check lane in the stored spec. The Postgres store keeps it in a
+    /// column of its own, written with the spec.
+    fn check_lane(&self) -> Option<String> {
+        self.spec.as_ref().and_then(|s| s.check_lane.clone())
     }
 }
 
@@ -445,6 +452,9 @@ pub struct InMemoryDb {
     /// How often each Step's launch spec was read
     /// ([`step_spec_reads`](Self::step_spec_reads)).
     spec_reads: Mutex<HashMap<(RunId, StepId), usize>>,
+    /// How often `enqueue_outbox` was called
+    /// ([`outbox_enqueues`](Self::outbox_enqueues)).
+    outbox_enqueues: AtomicU64,
 }
 
 /// Work a test runs at a chosen point inside a sequence of [`Db`] calls.
@@ -463,7 +473,15 @@ impl InMemoryDb {
             clock: Mutex::new(None),
             policy_log: Mutex::new(None),
             spec_reads: Mutex::default(),
+            outbox_enqueues: AtomicU64::new(0),
         }
+    }
+
+    /// How many times `enqueue_outbox` was called, a message whose key was
+    /// already there included: a write each on Postgres, for a caller that
+    /// writes on every pass.
+    pub fn outbox_enqueues(&self) -> u64 {
+        self.outbox_enqueues.load(Ordering::Relaxed)
     }
 
     /// How many times `step_spec` was asked for this Step: a query each on
@@ -565,7 +583,8 @@ impl InMemoryDb {
     /// `commit_step_transition`, `append_event`, `commit_intervention`,
     /// `commit_run_transition`, `run_services`, `create_run_service`,
     /// `record_service_handle`, `set_attempt_handle`,
-    /// `skip_unchanged_step`, `steps_of_run`,
+    /// `promote_step`, `skip_unchanged_step`, `steps_of_run` (which
+    /// `steps_with_rearm_seq` also fires),
     /// `begin_delivery_try`,
     /// `delivery_outcomes`, `begin_run_creation` (also the first row of a
     /// delivery's Run), `finish_run_creation`, `record_delivery_refusal`.
@@ -1030,6 +1049,41 @@ impl InMemoryState {
             return Err(DbError::Conflict);
         }
         Ok(())
+    }
+
+    /// `run`'s intervention count (`runs.rearm_seq`).
+    fn rearm_seq(&self, run: &RunId) -> u64 {
+        self.run_rearm_seqs.get(run).copied().unwrap_or(0)
+    }
+
+    /// `Conflict` once an intervention was committed on `run` since
+    /// `rearm_seq` was read.
+    fn holds_rearm_seq(&self, run: &RunId, rearm_seq: u64) -> Result<(), DbError> {
+        if self.rearm_seq(run) != rearm_seq {
+            return Err(DbError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Fire the [`InMemoryDb::arm_gate_resolve_race`] seam when it is armed for
+    /// `step`: a peer's release, a pass with no fence, lands first.
+    fn land_gate_resolve_race(&mut self, run: &RunId, step: &StepId) {
+        let Some((_, at)) = self.gate_resolve_race.take_if(|(s, _)| s == step) else {
+            return;
+        };
+        let released = scarab_engine::GateResolution {
+            passed: true,
+            reason: "released".to_string(),
+            expired: false,
+            by: None,
+            via: None,
+            fence: None,
+            legacy_started_at: at,
+            at,
+            outputs: None,
+            condition: None,
+        };
+        self.resolve_gate_wait(run, step, &released);
     }
 
     /// [`GateStore::resolve_gate_wait`] under the caller's lock — shared by the port and

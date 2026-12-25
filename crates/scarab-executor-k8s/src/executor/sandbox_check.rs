@@ -112,6 +112,7 @@ impl K8sExecutor {
     /// answer itself; one that fails to apply leaves the Pod without it.
     fn sandbox_check_pod(&self) -> Result<Pod, ProcessSandboxCheck> {
         let step = StepRun {
+            check_lane: None,
             key: None,
             run: RunId("sandbox-check".into()),
             step: StepId("build".into()),
@@ -183,6 +184,7 @@ fn check_spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

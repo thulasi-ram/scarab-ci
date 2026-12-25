@@ -9,9 +9,10 @@
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, reject_gate, rerun_step_widened, retry_step_widened, Attempt, AttemptId,
-    AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor, FailureKind, RerunError, RunId,
-    RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp, EVENT_VERSION,
+    cancel_run_request, reject_gate, release_gate, rerun_step_widened, retry_step_widened, Attempt,
+    AttemptId, AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor, FailureKind,
+    RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
+    EVENT_VERSION,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -575,25 +576,22 @@ async fn a_rerun_inside_a_dead_letter_keeps_the_run_going() {
     assert_eq!(w.status().await, RunStatus::Succeeded);
 }
 
-/// (ix) Admission read `test` re-armed with unchanged inputs and is about
-/// to skip it; a Rerun naming `test` commits first and clears its stored
-/// input signature. The skip must not land: `test` runs again.
-/// Kills: a skip decided on a stale signature, which marked the Rerun's
-/// own target Succeeded without running it.
-#[tokio::test]
-async fn a_stale_skip_never_skips_a_re_armed_target() {
-    let w = World::new();
-    w.create_with(
-        json!({
-            "ir_version": 2,
-            "steps": [
-                { "id": "build", "image": "busybox" },
-                { "id": "test", "image": "busybox", "needs": ["build"] }
-            ],
-        }),
-        &[],
-    )
-    .await;
+/// The IR of `build` → `test` with no shared service.
+fn plain_ir() -> serde_json::Value {
+    json!({
+        "ir_version": 2,
+        "steps": [
+            { "id": "build", "image": "busybox" },
+            { "id": "test", "image": "busybox", "needs": ["build"] }
+        ],
+    })
+}
+
+/// Both Steps succeeded, then a Rerun of `build` made the same output again:
+/// `test` is Pending with its input signature kept, and the next pass skips
+/// it as unchanged.
+async fn about_to_skip_unchanged_test(w: &World) {
+    w.create_with(plain_ir(), &[]).await;
     w.exec.set_output("build", "o-build");
     w.exec.set_output("test", "o-test");
     w.exec.script_outcome(ExecState::Succeeded);
@@ -601,7 +599,6 @@ async fn a_stale_skip_never_skips_a_re_armed_target() {
     w.tick_to_end().await;
     assert_eq!(w.status().await, RunStatus::Succeeded);
 
-    // A Rerun of `build`: `test` re-armed with it, its signature kept.
     w.rerun("build").await.unwrap();
     w.exec.script_outcome(ExecState::Succeeded);
     for _ in 0..5 {
@@ -612,7 +609,17 @@ async fn a_stale_skip_never_skips_a_re_armed_target() {
     }
     assert_eq!(w.step("build").await.status, Succeeded);
     assert_eq!(w.step("test").await.status, Pending);
+}
 
+/// (ix) Admission read `test` re-armed with unchanged inputs and is about
+/// to skip it; a Rerun naming `test` commits first and clears its stored
+/// input signature. The skip must not land: `test` runs again.
+/// Kills: a skip decided on a stale signature, which marked the Rerun's
+/// own target Succeeded without running it.
+#[tokio::test]
+async fn a_stale_skip_never_skips_a_re_armed_target() {
+    let w = World::new();
+    about_to_skip_unchanged_test(&w).await;
     w.inside("skip_unchanged_step", |d, c, _| async move {
         rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None)
             .await
@@ -624,6 +631,60 @@ async fn a_stale_skip_never_skips_a_re_armed_target() {
     w.tick_to_end().await;
     assert_eq!(w.status().await, RunStatus::Succeeded);
     assert_eq!(w.step("test").await.attempts.len(), 2, "test ran again");
+}
+
+/// (x) The other Rerun in that window: of `build`, which leaves `test`
+/// `Pending` with its signature. `build` makes another output this time, and
+/// `test` must run on it.
+/// Kills: a skip guarded by the signature alone, which left `test` Succeeded
+/// on the output `build` was about to replace.
+#[tokio::test]
+async fn a_stale_skip_never_skips_a_step_whose_need_was_rerun() {
+    let w = World::new();
+    about_to_skip_unchanged_test(&w).await;
+    w.inside("skip_unchanged_step", |d, c, e| async move {
+        e.set_output("build", "o-build-2");
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("build"), None, None)
+            .await
+            .unwrap();
+    });
+    w.tick().await;
+    assert!(!w.db.interleave_armed(), "the Rerun ran inside the skip");
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+    assert_eq!(w.step("build").await.attempts.len(), 3);
+    assert_eq!(w.step("test").await.attempts.len(), 2, "test ran again");
+}
+
+/// (xi) A pass read `build` Failed and is about to skip `test` behind it; a
+/// Rerun of `build` commits first and finds `test` already `Pending`, so it
+/// changes nothing on it the skip's own check can see. `test` must run once
+/// `build` passes.
+/// Kills: a skip guarded by the Step's status alone. Nothing brings a
+/// Skipped Step back, so the Run ended green without ever running `test`.
+#[tokio::test]
+async fn a_stale_skip_behind_a_failed_need_loses_to_its_rerun() {
+    let w = World::new();
+    w.create_with(plain_ir(), &[]).await;
+    w.db.record_step_transition(&run_id(), &id("build"), Pending, Failed)
+        .await
+        .unwrap();
+    w.inside("commit_step_transition", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("build"), None, None)
+            .await
+            .unwrap();
+    });
+    w.tick().await;
+    assert!(!w.db.interleave_armed(), "the Rerun ran inside the skip");
+    assert_eq!(w.step("test").await.status, Pending);
+
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+    assert_eq!(w.step("test").await.attempts.len(), 1, "test ran");
 }
 
 // --- A Run with a Fork Run approval gate (9e01721) -------------------------
@@ -721,6 +782,44 @@ async fn a_failed_rerun_writes_nothing_and_a_re_armed_fork_gate_leaves_no_old_ta
     w.sched().reconcile_cancellations().await.unwrap();
     assert_eq!(w.status().await, RunStatus::Failed);
     assert!(w.live_services().is_empty(), "{:?}", w.live_services());
+}
+
+/// (xii) A pass read the Fork Run approval gate released and `build` done,
+/// and is about to start `test`; a Rerun of `build` commits first and puts
+/// the gate back to waiting. Nothing behind the gate starts until it is
+/// released again.
+/// Kills: a promotion guarded by the Step's status alone, which ran the
+/// fork's code in the new Take before anyone approved it.
+#[tokio::test]
+async fn a_stale_promotion_never_starts_a_step_behind_a_re_armed_fork_gate() {
+    let w = World::new();
+    fork_run_released(&w).await;
+    let run = run_id();
+    w.db.record_step_transition(&run, &id("test"), Succeeded, Pending)
+        .await
+        .unwrap();
+    w.inside("promote_step", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("build"), None, None)
+            .await
+            .unwrap();
+    });
+    w.tick().await;
+    assert!(!w.db.interleave_armed(), "the Rerun ran inside the pass");
+    w.tick().await;
+    for s in ["approve", "build", "test"] {
+        assert_eq!(w.step(s).await.status, Pending, "{s}");
+    }
+    assert!(w.step("test").await.attempts.is_empty(), "test started");
+
+    release_gate(&*w.db, &*w.clock, &run, &id("approve"), None)
+        .await
+        .unwrap();
+    w.ready(2);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+    assert_eq!(w.step("test").await.attempts.len(), 1);
 }
 
 /// Every commit of a Rerun finds the Run changed since its reads (a

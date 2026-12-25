@@ -76,7 +76,7 @@ fn err(msg: impl Into<String>) -> SoftError {
 enum Key {
     Ec(EcdsaKeyPair),
     Ed(Ed25519KeyPair),
-    Rsa(Box<rsa::RsaPrivateKey>),
+    Rsa(Box<rsa::PrivateKey>),
 }
 
 struct Credential {
@@ -239,7 +239,7 @@ impl SoftPasskey {
                     .map(Key::Ed)
                     .map_err(|_| err("ed25519 load"))
             }
-            SoftAlg::Rs256 => rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, self.rsa_bits)
+            SoftAlg::Rs256 => rsa::PrivateKey::new(&mut getrandom::SysRng, self.rsa_bits)
                 .map(|k| Key::Rsa(Box::new(k)))
                 .map_err(|e| err(format!("rsa keygen: {e}"))),
         }
@@ -278,7 +278,7 @@ impl SoftPasskey {
             }
             Key::Rsa(k) => {
                 use rsa::traits::PublicKeyParts;
-                let (n, pe) = tamper(k.n().to_bytes_be(), k.e().to_bytes_be());
+                let (n, pe) = tamper(k.n_bytes().into_vec(), k.e_bytes().into_vec());
                 // kty RSA, alg, n, e.
                 e.map(4).map_err(enc)?;
                 e.i64(1).map_err(enc)?.i64(3).map_err(enc)?;

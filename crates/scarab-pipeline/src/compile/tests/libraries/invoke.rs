@@ -495,6 +495,7 @@ fn an_invoke_step_refuses_each_field_it_cannot_carry() {
         ("cache", "cache: { key: [Cargo.lock], dirs: [target] }"),
         ("retry", "retry: { on: failure, max: 2 }"),
         ("allow_failure", "allow_failure: { exit_codes: [1] }"),
+        ("check_lane", "check_lane: advisory"),
         ("k8s_overlay", "k8s_overlay: { spec: {} }"),
         ("services", "services: [{ image: postgres:16 }]"),
         ("uses", "uses: [db]"),

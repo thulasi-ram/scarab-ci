@@ -16,6 +16,12 @@ use crate::scenario::Kind;
 /// for a slow seal on a 2-vCPU VM.
 pub const LINGER_BOUND_MS: i64 = 60_000;
 
+/// Whether a pack created at `created_at` (unix seconds) is older than
+/// [`LINGER_BOUND_MS`].
+pub(crate) fn past_linger(created_at: i64, now_ms: i64) -> bool {
+    created_at < (now_ms - LINGER_BOUND_MS) / 1000
+}
+
 /// A step container's (start, finish), unix ms.
 type Interval = (Option<i64>, Option<i64>);
 
@@ -311,6 +317,11 @@ pub fn exercised(kind: Kind, faults: &[Fault]) -> Vec<String> {
                 None => why.push(format!("{} {}: no signal was recorded", x.action, x.pod)),
             }
         }
+        why.extend(
+            crate::partition::not_cut(kind, x)
+                .into_iter()
+                .map(|w| format!("{} {}: {w}", x.action, x.pod)),
+        );
         let role = x.victim_role.as_deref().unwrap_or("unknown");
         match kind {
             Kind::KillTailer if role != "tail-owner" => why.push(format!(
@@ -852,9 +863,8 @@ pub fn evaluate(f: &Facts) -> Verdict {
     checked.insert("I8".into(), f.runs.len());
 
     // I10: no stale uncommitted pack rows; committed packs have their object.
-    let cutoff_s = (f.now_ms - LINGER_BOUND_MS) / 1000;
     for p in &f.packs {
-        if !p.committed && p.created_at < cutoff_s {
+        if !p.committed && past_linger(p.created_at, f.now_ms) {
             let age = f.now_ms / 1000 - p.created_at;
             if f.recorded_fences.contains(&p.fence_key) {
                 findings.push(fail(
@@ -961,6 +971,13 @@ pub fn evaluate(f: &Facts) -> Verdict {
     }
     if f.kind == Some(Kind::StopLeader) {
         checked.insert("L2".into(), l2);
+    }
+
+    // P1: the release rode the Postgres cut out.
+    if f.kind.is_some_and(|k| k.cut_proxy().is_some()) {
+        let (n, broken) = crate::partition::p1(&f.faults, &f.pod_records);
+        findings.extend(broken.into_iter().map(|d| fail("P1", d)));
+        checked.insert("P1".into(), n);
     }
 
     // N1: no lost-node verdict across a freeze shorter than the Pod's grace.

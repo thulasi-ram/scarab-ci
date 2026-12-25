@@ -651,6 +651,33 @@ them yourself, and tolerate that taint in this profile alone. The docs page "Dep
 `allow_privileged_on_shared_nodes: true` lets these steps run beside other Pods while no profile is
 `privileged_only`.
 
+**Code from a fork may not name every profile.** The author of a fork's pull request writes the
+pipeline its Run reads, so they choose its profiles. A fork may name a profile that has only the
+fields in this table. Any other field closes the profile to forks, a misspelled one or one set to
+`null` included, and a Run of fork code whose step names it is refused.
+
+| In the fragment | What a fork's profile may have |
+|---|---|
+| `metadata` | the annotations `karpenter.sh/do-not-disrupt` and `cluster-autoscaler.kubernetes.io/safe-to-evict`; no labels |
+| `spec` | `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `schedulerName`, `priorityClassName`, `priority`, `preemptionPolicy`, `resources`, `terminationGracePeriodSeconds`, `activeDeadlineSeconds`, `dnsPolicy`, `dnsConfig`, `hostAliases`, `enableServiceLinks`, `imagePullSecrets` |
+| `spec`, with these values only | `serviceAccountName` as `default` or empty; `automountServiceAccountToken`, `hostPID`, `hostIPC` and `hostNetwork` as `false` |
+| `spec.volumes` | `emptyDir`, `configMap`, `downwardAPI`, and `projected` with sources of the last two |
+| `spec.containers` | only `step`, with `resources` (requests and limits), `imagePullPolicy`, `env` and `envFrom` that read no Secret, and `volumeMounts` of volumes the same profile declares |
+
+So a profile with a ServiceAccount, a Secret, any `securityContext`, a `runtimeClassName`, a label, a
+cloud role annotation, an init container, or an NFS, CSI, `hostPath` or PersistentVolumeClaim volume
+is closed. At start the server logs each closed profile that has no `allow_fork_code` mark, with the
+first field that closes it. Set `allow_fork_code: true` on a profile a fork may have whatever it
+holds, and `allow_fork_code: false` on one it may not, such as nodes that cost much.
+
+Two things in the table are given to the fork. It chooses the image, so it can pull any image an
+`imagePullSecrets` reaches and copy what is in it. It can also read a literal `env` value, so keep
+tokens out of those. Scarab does not see what a node can reach, so mark such profiles yourself.
+
+A fork's step gets the baseline and the `default: true` profile without naming them; the server
+warns at start when one of them sets a ServiceAccount, gives a Secret or opens the node.
+`allow_fork_code: false` on the default profile is refused.
+
 **`baseline` and `k8s` are Pod fragments, not pod-spec fragments.** They are
 strategic-merged onto the whole Pod, as Kubernetes does, so tolerations live
 under `spec:`. Containers, volumes and env merge by name; a profile's
@@ -707,8 +734,8 @@ A step with exactly one upstream step gets a soft node affinity (`preferredDurin
 weight 50) for the node its upstream's latest successful Pod ran on, where the images the upstream
 pulled may already be cached. The workspace is not node-local: a step fetches it from the Depot.
 A step with no upstream or several gets none, and neither does one whose upstream is a gate or
-whose upstream Pod is gone. The term is added to any affinity the
-baseline or a profile sets; it never replaces one. Set `false` to turn it off.
+whose upstream Pod is gone. The term is added to any affinity the baseline or a profile sets; it
+never replaces one. Set `false` to turn it off.
 
 ### Keys a step's own overlay may set (`author_overlay`)
 

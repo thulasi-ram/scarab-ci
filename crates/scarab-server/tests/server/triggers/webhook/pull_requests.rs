@@ -11,7 +11,7 @@ use scarab_engine::RunId;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryDb, InMemoryObjectStore};
 
-use crate::triggers::webhook::checks::multi_forge_app_arc;
+use crate::triggers::webhook::checks::{multi_forge_app_arc, multi_forge_state, statuses_on_push};
 use crate::triggers::webhook::repos::json_of;
 use crate::triggers::webhook::{
     enable_app, forgejo_request, multi_forge_app_with, webhook_request, SECRET,
@@ -79,6 +79,55 @@ fn github_pr_request(delivery: &str, body: &[u8]) -> Request<Body> {
         )
         .body(Body::from(body.to_vec()))
         .unwrap()
+}
+
+/// git-bug 952b9d8, through the webhook: a fork's pull request whose Pipeline
+/// names an operator profile with a ServiceAccount. It is decided once: no
+/// Run is created, the refused Run is listed, the check fails instead of
+/// waiting for good, and nothing says what the profile gives.
+/// Kills: the refusal leaving the pull request's required check absent, and
+/// answering an error the forge sends the delivery again for.
+#[tokio::test]
+async fn a_forks_pull_request_that_names_a_refused_profile_fails_its_check() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
+    let yaml = "on: { pull_request: {} }\nsteps:\n  \
+                - { id: ship, image: busybox, placement_profiles: [deployer] }\n";
+    let forge = Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", yaml));
+    let placement = serde_json::from_value(serde_json::json!({ "profiles": [
+        { "name": "deployer", "k8s": { "spec": { "serviceAccountName": "prod-sa" } } }
+    ] }))
+    .unwrap();
+    let app = router(multi_forge_state(db.clone(), forge.clone()).with_placement(placement));
+
+    let mut body: serde_json::Value =
+        serde_json::from_slice(&pr_payload("opened", serde_json::Value::Null, false)).unwrap();
+    body["pull_request"]["head"]["repo"]["full_name"] = "mallory/app".into();
+    let body = serde_json::to_vec(&body).unwrap();
+    let resp = app
+        .oneshot(github_pr_request("gh-fork-profile-1", &body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let answer = json_of(resp).await;
+    assert_eq!(answer["refused"][0]["pipeline"], ".scarab/ci.yaml");
+    let answer = answer["refused"].to_string();
+    assert!(
+        answer.contains("`deployer`") && !answer.contains("prod-sa"),
+        "{answer}"
+    );
+
+    statuses_on_push(&forge, &db).await;
+    let last = forge.statuses_on(PR_HEAD).pop().expect("a status");
+    assert_eq!(
+        (last.context.as_str(), last.state),
+        ("scarab/ci", scarab_forge::StatusState::Failure)
+    );
+    assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run");
+    let rows = db.refused_runs_for_tenant("acme", "app", 10).await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].reason_kind, "step_privileges");
+    assert!(!rows[0].message.contains("prod-sa"), "{}", rows[0].message);
 }
 
 /// Closing or merging a pull request re-ran its `pull_request` Pipelines,

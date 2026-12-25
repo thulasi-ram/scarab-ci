@@ -2,6 +2,8 @@
 //! trigger, what each delivery records (a Run, a refusal, a quiet outcome),
 //! and the follow-up events a finished Run sends.
 
+use std::collections::BTreeSet;
+
 use scarab_engine::{
     Clock, Db, DbError, EventKind, EventPayload, RunId, RunStatus, Timestamp, EVENT_VERSION,
 };
@@ -21,6 +23,71 @@ use crate::launch::origin::{
     read_event_pipelines, repo_page_path, run_id_for, run_pipeline_name, TriggerError,
 };
 use crate::launch::persist::PipelineRead;
+
+/// The compiled files whose Check lanes post under contexts of their own.
+/// One with a lane that posts under another file's context, `ci` with a lane
+/// `lint` beside a pipeline named `ci/lint`, goes to `broken`: each would
+/// overwrite the other's status on the commit.
+///
+/// The other file is any Pipeline file among `files`, also one that did not
+/// compile, whose refusal posts under its name, and one an earlier try of
+/// the delivery decided. Names are compared trimmed, as the status context
+/// holds them.
+fn refuse_taken_lanes<'f>(
+    files: &[(String, String)],
+    compiled: Vec<CompiledFile<'f>>,
+    broken: &mut Vec<(&'f String, &'f str, String, Option<RunId>)>,
+) -> Vec<CompiledFile<'f>> {
+    let has_lane =
+        |(_, _, ir, _): &CompiledFile<'_>| ir.steps.iter().any(|s| s.check_lane.is_some());
+    if !compiled.iter().any(has_lane) {
+        return compiled;
+    }
+    let names: BTreeSet<String> = files
+        .iter()
+        .filter(|(_, yaml)| !scarab_pipeline::is_library(yaml))
+        .map(|(path, yaml)| {
+            let name = cap_pipeline_name(&declared_pipeline_name(yaml, path));
+            name.trim().to_string()
+        })
+        .collect();
+    let mut kept = Vec::with_capacity(compiled.len());
+    for (path, yaml, ir, replaces) in compiled {
+        let name = run_pipeline_name(&ir, path);
+        let name = name.trim();
+        let lanes: BTreeSet<&str> = ir
+            .steps
+            .iter()
+            .filter_map(|s| s.check_lane.as_deref())
+            .collect();
+        let taken: Vec<String> = lanes
+            .into_iter()
+            .filter(|lane| names.contains(&format!("{name}/{lane}")))
+            .map(|lane| {
+                format!(
+                    "the check lane `{lane}` posts the commit status `scarab/{name}/{lane}`, \
+                     which the pipeline named `{name}/{lane}` posts too; rename one of them"
+                )
+            })
+            .collect();
+        if taken.is_empty() {
+            kept.push((path, yaml, ir, replaces));
+        } else {
+            let text = scarab_pipeline::PipelineError::Validation(taken).to_string();
+            broken.push((path, yaml, text, replaces));
+        }
+    }
+    kept
+}
+
+/// A compiled Pipeline file: its path, its text, what it compiled to, and
+/// the unfinished Run it replaces, if any (ADR-0083 §4).
+type CompiledFile<'f> = (
+    &'f String,
+    &'f str,
+    scarab_pipeline::PipelineIr,
+    Option<RunId>,
+);
 
 /// Record on `run` the files among `files` whose `on: upstream:` follows
 /// the pipeline `name`, so its `run_finished` reads only those (none: no
@@ -572,9 +639,8 @@ pub(crate) async fn trigger_runs_from_files(
             None => Default::default(),
         };
     let now = clock.now().await;
-    // Every Pipeline file is compiled before any Run is created. Each
-    // carries the unfinished Run it replaces, if any (ADR-0083 §4).
-    let mut compiled: Vec<(&String, &str, scarab_pipeline::PipelineIr, Option<RunId>)> = Vec::new();
+    // Every Pipeline file is compiled before any Run is created.
+    let mut compiled: Vec<CompiledFile<'_>> = Vec::new();
     let mut broken: Vec<(&String, &str, String, Option<RunId>)> = Vec::new();
     for (path, yaml) in files {
         let yaml = yaml.as_str();
@@ -626,6 +692,7 @@ pub(crate) async fn trigger_runs_from_files(
             Err(e) => return Err(e),
         }
     }
+    let compiled = refuse_taken_lanes(files, compiled, &mut broken);
     // A file this try could not read and no try decided.
     if let Some(d) = delivery {
         outcome.undecided.extend(
@@ -1030,7 +1097,8 @@ fn refused_pipeline_entry(
         | AdmissionRefusal::LibraryPermission { messages }
         | AdmissionRefusal::ApprovalGate { messages }
         | AdmissionRefusal::FileInput { messages }
-        | AdmissionRefusal::PluginConnection { messages } => {
+        | AdmissionRefusal::PluginConnection { messages }
+        | AdmissionRefusal::StepPrivileges { messages } => {
             tracing::warn!(
                 org = %repo.owner,
                 project = %repo.name,
@@ -1051,7 +1119,7 @@ fn refused_pipeline_entry(
 
 /// The `name:` a Pipeline file declares, read without compiling it, else its
 /// file name: the name a Run of it would post its status under. For a file
-/// that did not compile.
+/// that did not compile, or that this try did not compile.
 fn declared_pipeline_name(yaml: &str, path: &str) -> String {
     #[derive(Deserialize)]
     struct ShallowName {

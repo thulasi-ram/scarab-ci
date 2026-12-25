@@ -1,5 +1,7 @@
 //! The raw webhook delivery and the canonical [`Event`] it normalizes to.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::caps::cap_trigger_title;
@@ -263,7 +265,8 @@ pub enum Event {
         #[serde(default)]
         chain: Vec<String>,
         /// The ids of the upstream Run's allowed failures: steps that failed
-        /// with an exit code their author allowed (ADR-0088). Empty when
+        /// and did not fail the Run (ADR-0088), for their exit code or
+        /// because they count toward another Check lane. Empty when
         /// there were none, and on events recorded before it existed. At most
         /// [`ALLOWED_FAILURES_MAX`](crate::ALLOWED_FAILURES_MAX) ids, the
         /// first by step id, so a test for one id past them is false.
@@ -283,6 +286,12 @@ pub enum Event {
         /// `false` on events recorded before it existed.
         #[serde(default)]
         skipped_by_condition_truncated: bool,
+        /// The verdict of each of the upstream Run's Check lanes, by lane
+        /// name: `succeeded`, `failed` or `cancelled`. The default lane's is
+        /// [`status`](Event::Upstream::status) and is not listed. Empty when
+        /// the Run had none, and on events recorded before it existed.
+        #[serde(default)]
+        check_lanes: BTreeMap<String, String>,
     },
 }
 
@@ -683,6 +692,7 @@ impl Event {
                 allowed_failures,
                 skipped_by_condition,
                 skipped_by_condition_truncated,
+                check_lanes,
                 ..
             } => {
                 e.insert("run".into(), json!(run));
@@ -701,6 +711,7 @@ impl Event {
                     "skipped_by_condition_truncated".into(),
                     json!(skipped_by_condition_truncated),
                 );
+                e.insert("check_lanes".into(), json!(check_lanes));
             }
         }
         json!({ "event": serde_json::Value::Object(e) })
@@ -828,6 +839,7 @@ mod tests {
                     allowed_failures: Vec::new(),
                     skipped_by_condition: Vec::new(),
                     skipped_by_condition_truncated: false,
+                    check_lanes: Default::default(),
                 },
                 TriggerKind::Upstream,
             ),
@@ -1106,6 +1118,7 @@ mod tests {
             allowed_failures: Vec::new(),
             skipped_by_condition: Vec::new(),
             skipped_by_condition_truncated: false,
+            check_lanes: Default::default(),
         };
         assert_eq!(
             upstream("refs/heads/main").protection_ref().as_deref(),

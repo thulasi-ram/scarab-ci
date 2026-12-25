@@ -65,6 +65,7 @@ fn now_ms() -> i64 {
 
 fn step_run(outcome: AttemptOutcome) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: run(),
         step: StepId(STEP.into()),
@@ -126,6 +127,7 @@ fn spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

@@ -128,15 +128,16 @@ product feature.
 The home page answers "is this AI slop?" by naming what checks the code. Keep each item to what
 exists:
 
-- ✅ The counts, while they hold: 7 faults (the `just test chaos` scenarios without
-  `two-replicas`, which has none), 11 invariants (P1 to P11 of the model), and 5,000+ tests (the Rust
+- ✅ The counts, while they hold: 9 faults (the ten `just test chaos` scenarios without
+  `two-replicas`, which has none), 14 invariants (P1 to P13 of the gate model and L1 of the lane
+  model), nine pipelines (S1 to S9 of the gate model), and 5,000+ tests (the Rust
   suite in `ci.yml`, 5,388 on 2026-12-25). Change the page when they change.
 - ✅ "Jepsen-style fault tests" (`crates/scarab-chaos`, `just test chaos`), run by hand on a kind
   cluster. Not "Jepsen-tested": Jepsen did not test Scarab.
 - ✅ "A model checker" (`experiments/gate-model`, Stateright), run by hand, on a model of the gate
-  and rerun rules.
-- ✅ "Formal invariants, model-checked": P1 to P11 are all `always` properties, checked in every state
-  the model can reach. Say beside it that this proves the model, not the Rust code.
+  and rerun rules and one of how a Check lane's verdict reaches the forge.
+- ✅ "Formal invariants, model-checked": P1 to P13 and L1 are all `always` properties, checked
+  in every state the model can reach. Say beside it that this proves the model, not the Rust code.
 - ❌ "Formally verified", "Lean proofs", or any proof about the Rust code. There are none.
 
 The home page's "Why now" names one AI integration, the MCP plugin, and two directions: more human

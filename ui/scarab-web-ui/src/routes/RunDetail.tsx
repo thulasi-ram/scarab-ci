@@ -118,6 +118,7 @@ import { runTrigger, triggerText } from "../trigger";
 import RunFacts from "../components/RunFacts";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
+import CheckLaneBadge from "../components/CheckLaneBadge";
 import { RunPolicyBlocks, RunPolicyDecisions, useRunPolicyDecisions } from "../components/RunPolicies";
 import { policyBlocks, type PolicyBlock } from "../policies";
 import { RunWithheldNotices } from "../components/Withheld";
@@ -263,11 +264,13 @@ export default function RunDetail() {
     setViewTake(n);
     setFocusSidecar(null);
   };
+  // The steps that count toward a Check lane.
+  const inLane = () => new Set((run()?.steps ?? []).filter((s) => s.check_lane).map((s) => s.id));
   // A closed version's view is a replay of the log up to the rerun that
   // closed it. Null on the latest version.
   const takeView = (): TakeView | null => {
     const t = viewing();
-    return t ? replayTake(events(), takes(), t) : null;
+    return t ? replayTake(events(), takes(), t, inLane()) : null;
   };
   // The version whose tries the page shows, the latest included.
   const selectedTake = (): Take | null => {
@@ -281,7 +284,7 @@ export default function RunDetail() {
   // window runs from the last rerun to now, so streaming tries fold in live.
   const scopedView = (): TakeView | null => {
     const t = selectedTake();
-    return t ? replayTake(events(), takes(), t) : null;
+    return t ? replayTake(events(), takes(), t, inLane()) : null;
   };
   // The selected version's tries of a step: `[]` for a step carried forward
   // untouched, so it reads as "didn't run in this version".
@@ -380,17 +383,17 @@ export default function RunDetail() {
     return selectedStep()?.status;
   };
   const selectedRunning = () => selectedStatus() === "running" && !timeTraveling();
-  // Rerun/retry are blocked when a prerequisite FAILED: only {succeeded,
-  // skipped} prerequisites permit the action. Uses live statuses (the action
-  // targets the latest version).
+  // Rerun/retry are blocked when a prerequisite failed the Run: a succeeded
+  // or skipped one, or an allowed failure, permits the action. Uses live
+  // statuses (the action targets the latest version).
   const prereqBlocker = (stepId: string | null): string | null => {
     if (!stepId) return null;
-    const by = new Map(stepList().map((s) => [s.id, s.status]));
+    const by = new Map(stepList().map((s) => [s.id, s]));
     const s = stepList().find((x) => x.id === stepId);
     return (
       (s?.needs ?? []).find((d) => {
-        const st = by.get(d);
-        return st !== "succeeded" && st !== "skipped";
+        const need = by.get(d);
+        return !need || !(["succeeded", "skipped"].includes(need.status) || isAllowedFailure(need));
       }) ?? null
     );
   };
@@ -472,6 +475,7 @@ export default function RunDetail() {
         gate: s.gate,
         deploy: s.deploy,
         // An older version reads the mark from its own last try's verdict.
+        checkLane: s.check_lane,
         allowedFailure: isAllowedFailure({ status, allowed_failure: tv ? tv.allowed[s.id] : s.allowed_failure }),
         // The gate verdict line describes the run NOW, so it is dropped while
         // viewing an older version.
@@ -1055,6 +1059,7 @@ export default function RunDetail() {
       viewTake(),
       startedAt(),
       triggerWords(),
+      inLane(),
     );
 
   // What the older version in view did differently from the latest.
@@ -1183,6 +1188,12 @@ export default function RunDetail() {
                       </button>
                     )}
                   </Show>
+                  {/* The Run's Check lanes, each with its own verdict beside
+                      the Run's: a button to the step that failed it. They are
+                      the latest version's, so an older one shows none. */}
+                  <For each={timeTraveling() ? [] : (r().check_lanes ?? [])}>
+                    {(lane) => <CheckLaneBadge lane={lane} onOpen={openStep} />}
+                  </For>
                   <Show when={live() && !timeTraveling()}>
                     <span class="live-dot" title="live">
                       <span class="dot" /> Live
@@ -1412,7 +1423,7 @@ export default function RunDetail() {
                     <button
                       type="button"
                       class="rd-attn-part allowed"
-                      title="These steps failed, and their failures were allowed: they do not fail the Run"
+                      title="These steps failed and do not fail the Run: their exit codes are allowed, or they count toward a Check lane"
                       onClick={() => openStep(sid())}
                     >
                       ✕ {allowedFailuresText(summary().allowed)}

@@ -329,6 +329,7 @@ mod debug_pod_tests {
             attempts: Vec::new(),
             needs: Vec::new(),
             gate_kind: None,
+            check_lane: None,
             key: None,
         };
         let slow = ExecError::NotStartedInTime {

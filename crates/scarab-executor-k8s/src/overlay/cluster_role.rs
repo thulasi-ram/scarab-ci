@@ -4,7 +4,7 @@
 //! a token of the one it runs as.
 
 use crate::names::STEP_CONTAINER;
-use crate::placement::service_account::DEFAULT_ACCOUNT;
+use crate::placement::fragment::DEFAULT_ACCOUNT;
 use crate::placement::PlacementConfig;
 use crate::pod::process_sandbox::SandboxCheck;
 use k8s_openapi::api::core::v1::{Pod, Volume};

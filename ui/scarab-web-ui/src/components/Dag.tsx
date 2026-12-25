@@ -64,9 +64,11 @@ export type DagStep = {
   origin?: OriginLink[] | null;
   /** An Environment approval gate: its approvers release it. */
   approvalGate?: boolean;
-  /** A failed step whose failure its author allowed: drawn failed, its words
-   * say "(allowed)". */
+  /** A failed step whose failure does not fail the Run: drawn failed, its
+   * words say "(allowed)", or name its Check lane. */
   allowedFailure?: boolean;
+  /** The Check lane the step counts toward. */
+  checkLane?: string | null;
   /** For the gate the Environment added to the Run: "added by <Environment>";
    * for the gate Fork Run approval added: "added by Fork Run approval". */
   addedBy?: string | null;
@@ -461,6 +463,7 @@ export default function Dag(props: {
         gate: s.gate,
         approvalGate: s.approvalGate,
         allowedFailure: s.allowedFailure,
+        checkLane: s.checkLane,
       },
       now(),
     );

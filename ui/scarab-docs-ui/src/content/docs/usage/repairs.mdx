@@ -113,9 +113,46 @@ What does not move:
   bound elsewhere and leaves it where it is; moved onto one, only the configuration can disable
   it.
 
+### Moving every Project of a connection
+
+When a whole connection is replaced, for example by a GitHub App your org registered, an org
+admin moves its Projects with one passkey. On **Organization settings › Repairs**, press **Move
+Projects**, and pick the connection to move from and the one to move to. The button is there when
+the org has a connection with Projects and another one on the same forge and account.
+
+1. **Check the moves** checks each Project as a single move is checked, 20 to a request and five
+   at a time. Each Project gets its own line: it can move, it cannot (with the reason), or it was
+   not checked. One that cannot move stops no other. Each that can is an open Diagnosis on the
+   Repairs page, which closes after a day. While another check of the org runs, yours is refused;
+   try again when it has ended.
+2. **Move** asks for a passkey, and the passkey dialog lists the Projects it covers: both
+   connections, and each repository with its id. Only these Projects move. One enabled after
+   the check stays where it is, and one whose repository or connection changed since is refused.
+3. Each Project is then moved as a single move is, with its own checks, webhook and
+   `repair.applied` record. Some may move and others not: the list says how each ended.
+
+A passkey covers at most 100 Projects. With more, the button says how many of them it moves, and
+you confirm again for the rest.
+
+When the forge limits Scarab's requests, the check or the move stops there. The Projects left are
+shown as not checked, or stay able to move, and nothing is assumed of them. Wait a few minutes,
+then go on with **Check the rest** or **Move**. The server also starts on no further Project
+once a request has run for 30 seconds, so a long list may need more than one **Move** with a
+passkey each.
+
+If the server stops during a move, each Project has either moved or not. Check again: those that
+moved are not listed any more. As with a single move, a Forgejo repository may be left with both
+connections' webhooks.
+
+Over the API these are `POST /v1/orgs/{org}/diagnoses/bulk-moves` and
+`POST /v1/orgs/{org}/diagnoses/bulk-moves/repair`. An API token whose list of operations names
+`diagnosis.move.check` needs `diagnosis.moves.check` too for the first, and one that names
+`diagnosis.repair` needs `diagnosis.moves.repair` too for the second. A server replica runs one bulk
+check of an org at a time and answers a second one with 409.
+
 ### From the command line
 
-`scarab-server admin repair apply <id>` applies a move too. It reads the forge through the new
+`scarab-server admin repair apply <id>` applies a move too, one Diagnosis at a time. It reads the forge through the new
 connection the way the server does: it resolves the server's own configuration from the same
 flags and environment and opens the secret store with the server's master keys, so run it where
 the server runs. When it cannot, or when `SCARAB_PUBLIC_URL` is not set there (the webhook would

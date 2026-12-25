@@ -16,6 +16,7 @@ jsonwebtoken = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+getrandom = { workspace = true }
 rsa = { workspace = true }
 # The stub GitHub that `tests/app_preflight.rs` serves over a real socket. The
 # forge is a true external (ADR-0017), so it is a real HTTP server rather than

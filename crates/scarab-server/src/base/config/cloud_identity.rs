@@ -147,8 +147,7 @@ pub fn generate_cloud_identity_keys(
              characters"
         ));
     }
-    let mut rng = rand::rngs::OsRng;
-    let token_key = rsa::RsaPrivateKey::new(&mut rng, TOKEN_KEY_BITS)
+    let token_key = rsa::PrivateKey::new(&mut getrandom::SysRng, TOKEN_KEY_BITS)
         .map_err(|e| format!("generating the token key: {e}"))?
         .to_pkcs8_pem(LineEnding::LF)
         .map_err(|e| format!("encoding the token key: {e}"))?
@@ -157,7 +156,7 @@ pub fn generate_cloud_identity_keys(
         .map_err(|e| format!("generating the CA key: {e}"))?
         .serialize_pem();
     let mut serial = [0u8; 16];
-    rand::RngCore::fill_bytes(&mut rng, &mut serial);
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut serial);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| format!("the clock is before 1970: {e}"))?

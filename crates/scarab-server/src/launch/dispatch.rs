@@ -183,6 +183,10 @@ pub enum DispatchError {
     /// A plugin gate names a connection the Run cannot use (ADR 0097 §2).
     #[error("{}", .0.join("; "))]
     PluginConnection(Vec<String>),
+    /// A Step asks for a privilege, a `k8s_overlay` or a placement profile
+    /// the Run may not have.
+    #[error("{}", .0.join("; "))]
+    StepPrivileges(Vec<String>),
     #[error(transparent)]
     Db(DbError),
 }
@@ -240,7 +244,8 @@ impl From<DispatchError> for ApiError {
             | DispatchError::CloudIdentity(_)
             | DispatchError::LibraryPermission(_)
             | DispatchError::ApprovalGate(_)
-            | DispatchError::PluginConnection(_)) => ApiError::Denied(refused.to_string()),
+            | DispatchError::PluginConnection(_)
+            | DispatchError::StepPrivileges(_)) => ApiError::Denied(refused.to_string()),
             DispatchError::Forge(e) => ApiError::BadRequest(logged_words(&e)),
             other => ApiError::BadRequest(other.to_string()),
         }
@@ -901,5 +906,6 @@ pub async fn dispatch_run_via(
         AdmissionRefusal::PluginConnection { messages } => {
             DispatchError::PluginConnection(messages)
         }
+        AdmissionRefusal::StepPrivileges { messages } => DispatchError::StepPrivileges(messages),
     })
 }

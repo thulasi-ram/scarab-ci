@@ -133,13 +133,22 @@ export function statusGlyph(status: string): string {
   }
 }
 
-/** A step status in words: "Passed", "Failed", "Not run". */
-export function statusWord(status: string, allowedFailure = false): string {
+/** What follows "Failed" for a step whose failure does not fail the Run:
+ * " (security lane)" when it counts toward a Check lane, which has the
+ * failure, or " (allowed)". "" for a step that fails the Run. */
+export function failureMark(allowedFailure: boolean | undefined, checkLane?: string | null): string {
+  if (!allowedFailure) return "";
+  return checkLane ? ` (${checkLane} lane)` : " (allowed)";
+}
+
+/** A step status in words: "Passed", "Failed", "Not run". `checkLane`: the
+ * Check lane the step counts toward. */
+export function statusWord(status: string, allowedFailure = false, checkLane?: string | null): string {
   switch (status) {
     case "succeeded":
       return "Passed";
     case "failed":
-      return allowedFailure ? "Failed (allowed)" : "Failed";
+      return `Failed${failureMark(allowedFailure, checkLane)}`;
     case "running":
       return "Running";
     case "not_run":
@@ -150,7 +159,8 @@ export function statusWord(status: string, allowedFailure = false): string {
   return status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ");
 }
 
-/** A step that failed with a failure its author allowed: `failed`, with the
+/** A step whose failure does not fail the Run (its exit code is allowed, or
+ * it counts toward a Check lane, which has the failure): `failed`, with the
  * mark. A mark on a step that did not fail means nothing. */
 export function isAllowedFailure(s: { status: string; allowed_failure?: boolean | null }): boolean {
   return s.status === "failed" && !!s.allowed_failure;
@@ -162,6 +172,16 @@ export function allowedFailuresText(count: number, compact = false): string {
   if (count <= 0) return "";
   if (compact) return `${count} allowed`;
   return count === 1 ? "1 allowed failure" : `${count} allowed failures`;
+}
+
+/** What a Check lane's badge says on hover: its verdict and the steps behind
+ * it. */
+export function checkLaneTitle(l: { name: string; verdict: string; failed?: string[]; not_run?: string[] }): string {
+  const parts: string[] = [];
+  if (l.failed?.length) parts.push(`failed: ${l.failed.join(", ")}`);
+  if (l.not_run?.length) parts.push(`not run, a step before failed: ${l.not_run.join(", ")}`);
+  const why = parts.length ? parts.join("; ") : l.verdict;
+  return `Check lane ${l.name}: ${why}. It has its own commit status and does not change the Run's`;
 }
 
 /** A failure class (`AttemptDto.failure`) in words. */
@@ -228,7 +248,7 @@ function failsRun(s: StepLike): boolean {
 
 /** The steps the List view's "Failed" filter shows and counts: those that
  * fail the Run, as the summary line counts them. An allowed failure is left
- * out; the All view shows it as "Failed (allowed)". */
+ * out; the All view shows it as "Failed (allowed)" or with its lane. */
 export function failedSteps<T extends { status: string; allowedFailure?: boolean }>(steps: T[]): T[] {
   return steps.filter((s) => failsRun({ id: "", status: s.status, allowed_failure: s.allowedFailure }));
 }
@@ -490,8 +510,10 @@ export type NodeMetaInput = {
   note?: { tone: MetaTone; text: string; since?: number | null } | null;
   gate?: string | null;
   approvalGate?: boolean;
-  /** A failed step whose failure its author allowed: the Run does not fail. */
+  /** A failed step whose failure does not fail the Run. */
   allowedFailure?: boolean;
+  /** The Check lane the step counts toward. */
+  checkLane?: string | null;
 };
 
 /** The line under a graph node's name. */
@@ -513,7 +535,7 @@ export function nodeMeta(s: NodeMetaInput, now: number): { text: string; tone: M
       return { text: s.tries > 1 ? `passed on try ${s.tries}${d}` : `passed${d}`, tone: null };
     }
     const failed = s.failedTries ?? s.tries;
-    const allowed = s.allowedFailure ? " (allowed)" : "";
+    const allowed = failureMark(s.allowedFailure, s.checkLane);
     return {
       text: s.tries > 1 ? `failed${allowed} ${failed} of ${s.tries} tries${d}` : `failed${allowed}${d}`,
       tone: "failed",
@@ -585,12 +607,14 @@ export type TryLike = {
  * "✕ Failed after 2m06s: step error", "● Running for 1m12s", or, while an
  * infra condition holds the try back, "◷ Waiting for a node". `allowed`: the
  * try is the last of a step whose failure was allowed ("✕ Failed (allowed)
- * after 2m06s: step error"). */
+ * after 2m06s: step error"); `checkLane`: the lane that has it instead of the
+ * Run ("✕ Failed (security lane) after 2m06s: step error"). */
 export function tryStatusWords(
   t: TryLike | null,
   now: number,
   held?: string | null,
   allowed = false,
+  checkLane?: string | null,
 ): { text: string; tone: "passed" | "failed" | "running" | "warning" | "muted" } {
   if (!t) return { text: "○ Not run in this version", tone: "muted" };
   if (held) return { text: `◷ ${held.charAt(0).toUpperCase()}${held.slice(1)}`, tone: "warning" };
@@ -605,7 +629,7 @@ export function tryStatusWords(
       return { text: took ? `✓ Passed in ${took}` : "✓ Passed", tone: "passed" };
     case "failed":
       return {
-        text: `✕ Failed${allowed ? " (allowed)" : ""}${took ? ` after ${took}` : ""}: ${failureWords(t.failure)}`,
+        text: `✕ Failed${failureMark(allowed, checkLane)}${took ? ` after ${took}` : ""}: ${failureWords(t.failure)}`,
         tone: "failed",
       };
     case "superseded":

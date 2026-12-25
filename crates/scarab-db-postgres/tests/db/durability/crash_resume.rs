@@ -71,6 +71,7 @@ async fn crash_mid_run_resumes_and_runs_step_exactly_once() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
@@ -85,6 +86,7 @@ async fn crash_mid_run_resumes_and_runs_step_exactly_once() {
 
     // The deterministic launch fence/handle for this step's first attempt.
     let fenced = StepRun {
+        check_lane: None,
         key: None,
         run: run.clone(),
         step: step.clone(),
