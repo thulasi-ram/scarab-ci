@@ -78,8 +78,10 @@ pub async fn run(
                 one_run = Some(true);
                 eprintln!("run: {}", words(&answer));
             }
-            // The message names the Run that has the key.
-            (409, Some("idempotency_key_reused")) => {
+            // Another request started the Run that has the key, which the
+            // message names, or the server cannot keep a key to one Run now.
+            // Nothing was started.
+            (409, Some("idempotency_key_reused")) | (503, Some("idempotency_unavailable")) => {
                 eprintln!("dispatch refused: {}", words(&answer));
                 return 1;
             }

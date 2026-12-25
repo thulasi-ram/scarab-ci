@@ -60,13 +60,13 @@ fn refused(status: u16) -> Reply {
     Reply::new(status, "text/plain", "the server's words")
 }
 
-fn conflict(code: &str, message: &str) -> Value {
+fn refusal(code: &str, message: &str) -> Value {
     json!({ "code": code, "message": message })
 }
 
 /// The key's Run is still being created; ask again after `after` seconds.
 fn in_progress(after: &str) -> Reply {
-    let body = conflict("idempotency_key_in_progress", "the Run is being created");
+    let body = refusal("idempotency_key_in_progress", "the Run is being created");
     Reply::with_header(
         409,
         "application/json",
@@ -307,12 +307,15 @@ async fn a_command_has_the_key_it_is_given_or_one_of_its_own() {
     assert_ne!(key(first), key(second));
 }
 
-/// The first answer to a key that an earlier command used.
+/// The first answer decides: a key that an earlier command used, or a server
+/// that cannot take one now.
 /// Kills: a failed Run reported as a success, a missing status taken for
-/// one, and a key of another request that starts or repeats something.
+/// one, a key of another request that starts or repeats something, and a 503
+/// that says nothing was started taken for a gateway's.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_key_that_was_used_before() {
-    let reused = conflict("idempotency_key_reused", "the key started run `r0`");
+async fn a_key_the_first_answer_decides_on() {
+    let reused = refusal("idempotency_key_reused", "the key started run `r0`");
+    let unavailable = refusal("idempotency_unavailable", "no run was started");
     let id_only = json!({ "id": "r1", "already_started": true });
     for (answer, exit, prints, says) in [
         (repeat("succeeded"), 0, "r1\n", "now succeeded\n"),
@@ -325,6 +328,13 @@ async fn a_key_that_was_used_before() {
             1,
             "",
             "refused: the key started run `r0`\n",
+        ),
+        // The server cannot keep a key to one Run now.
+        (
+            Reply::json(503, unavailable),
+            1,
+            "",
+            "refused: no run was started\n",
         ),
     ] {
         let given = &["--idempotency-key", "release-1.4"];
