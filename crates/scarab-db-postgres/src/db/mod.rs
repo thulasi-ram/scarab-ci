@@ -9,6 +9,7 @@ mod gates;
 mod journal;
 mod leases;
 mod logs;
+pub mod outbox_sql;
 mod retention;
 mod run_creation;
 mod run_facts;

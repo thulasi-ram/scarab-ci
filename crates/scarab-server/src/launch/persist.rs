@@ -335,7 +335,7 @@ where
 /// when there is one.
 fn trigger_record(
     event: &scarab_forge::Event,
-    started_by: Option<&crate::base::policy_checkpoints::Named>,
+    started_by: Option<&crate::govern::policy_checkpoints::Named>,
 ) -> serde_json::Value {
     let mut record = serde_json::json!({ "trigger": event.context() });
     if let Some(actor) = event.actor() {

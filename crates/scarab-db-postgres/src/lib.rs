@@ -66,7 +66,6 @@ mod identity;
 mod libraries;
 /// `OrgEnvironmentStore` (ADR-0071): the org-level Environment.
 mod org_environments;
-pub mod outbox_sql;
 /// `PluginStore` (ADR-0072): PluginInstallations, the kill switch, their
 /// PluginConnections and the broker journal; and `PluginFrameSessionStore`,
 /// the sessions a browser shows a Plugin's UI page in a frame with.
@@ -78,6 +77,7 @@ mod schedules;
 /// exchanges, by the SHA-256 of their token.
 mod step_credential_exchanges;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
+pub use db::outbox_sql;
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`

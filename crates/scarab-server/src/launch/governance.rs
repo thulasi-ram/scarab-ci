@@ -6,8 +6,9 @@
 use scarab_engine::{DbError, RunId};
 use std::sync::Arc;
 
-use crate::base::{oauth, policy_checkpoints};
+use crate::base::oauth;
 use crate::exec::forge_token;
+use crate::govern::policy_checkpoints;
 use crate::govern::refusal::Refusal;
 use crate::launch::file_inputs::FileStorage;
 use crate::launch::origin::TriggerError;
