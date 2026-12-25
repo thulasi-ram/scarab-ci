@@ -38,6 +38,7 @@ fn spec(uses: &[&str]) -> StepSpec {
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
         org: None,
+        project: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         library: Default::default(),

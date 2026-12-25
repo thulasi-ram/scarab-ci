@@ -1114,7 +1114,7 @@ impl SecretInjectingExecutor {
             return Ok(());
         };
         let other = |e: &dyn std::fmt::Display| ExecError::Other(e.to_string());
-        let Some(facts) = crate::base::policy_checkpoints::GateResolveFacts::load(
+        let Some(facts) = crate::govern::policy_checkpoints::GateResolveFacts::load(
             self.db.as_ref(),
             self.identities.as_deref(),
             Some(policies),
@@ -1137,9 +1137,9 @@ impl SecretInjectingExecutor {
         .await;
         let people =
             crate::base::people::People::lookup(identities, ids.iter().map(String::as_str)).await;
-        let approvals: Vec<crate::base::policy_checkpoints::Named> = ids
+        let approvals: Vec<crate::govern::policy_checkpoints::Named> = ids
             .iter()
-            .map(|id| crate::base::policy_checkpoints::Named {
+            .map(|id| crate::govern::policy_checkpoints::Named {
                 id: id.clone(),
                 handle: people.handle(id),
             })
@@ -1479,7 +1479,7 @@ impl Executor for SecretInjectingExecutor {
                 .run_deploy_context(&gate.run)
                 .await
                 .map_err(|e| other(&e))?;
-            let facts = crate::base::policy_checkpoints::GateResolveFacts::load(
+            let facts = crate::govern::policy_checkpoints::GateResolveFacts::load(
                 self.db.as_ref(),
                 self.identities.as_deref(),
                 Some(policies),

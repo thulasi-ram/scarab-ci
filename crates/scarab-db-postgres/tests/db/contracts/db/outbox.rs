@@ -344,3 +344,104 @@ contract_test!(
     outbox_lapsed_claim_order,
     outbox_lapsed_claims_go_oldest_lapse_first
 );
+
+// ---------------------------------------------------------------------------
+// The plans of the statements that look for pending messages. Of Postgres
+// alone, so not a contract.
+// ---------------------------------------------------------------------------
+
+/// `plan` and every node below it.
+fn nodes(plan: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let below = plan["Plans"].as_array().into_iter().flatten();
+    std::iter::once(plan).chain(below.flat_map(nodes)).collect()
+}
+
+/// The indexes `plan` reads.
+fn indexes(plan: &serde_json::Value) -> Vec<&str> {
+    nodes(plan)
+        .iter()
+        .filter_map(|n| n["Index Name"].as_str())
+        .collect()
+}
+
+/// Each statement reads `outbox_pending_kind_idx` in the plan Postgres keeps
+/// for every value of its parameters, and a claim looks its kind up in it, in
+/// the order it needs.
+/// Kills: a statement edited so that it no longer repeats the index's
+/// predicate; `$4 IS NULL OR kind = $4` back in the claim, which reads the
+/// pending messages of every kind.
+#[tokio::test]
+async fn the_pending_statements_read_the_pending_index() {
+    use scarab_db_postgres::outbox_sql::{CLAIM_OF_KIND, COUNT_PENDING, RUN_HAS_PENDING};
+    const INDEX: &str = "outbox_pending_kind_idx";
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    // A few pending messages of two kinds behind many dispatched ones.
+    sqlx::raw_sql(
+        "INSERT INTO outbox (run_id, kind, payload, idempotency_key, created_at, dispatched_at)
+         SELECT 'r' || i % 100, CASE i % 2 WHEN 0 THEN 'launch_step' ELSE 'post_status' END,
+                '{}'::jsonb, 'k' || i, 1, CASE WHEN i <= 20000 THEN 2 END
+         FROM generate_series(1, 20020) i",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE outbox")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let mut tx = tdb.pool.begin().await.unwrap();
+    sqlx::raw_sql("SET LOCAL enable_seqscan = off; SET LOCAL plan_cache_mode = force_generic_plan")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut plans = Vec::new();
+    for (name, sql, values) in [
+        ("claim", CLAIM_OF_KIND, "('a', 16, 60000, 'launch_step')"),
+        ("slot", RUN_HAS_PENDING, "('r1', '{launch_step}')"),
+        ("count", COUNT_PENDING, ""),
+    ] {
+        sqlx::raw_sql(&format!("PREPARE plan_{name} AS {sql}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let explain = format!("EXPLAIN (FORMAT JSON) EXECUTE plan_{name}{values}");
+        let row = sqlx::raw_sql(&explain).fetch_one(&mut *tx).await.unwrap();
+        let out: serde_json::Value = sqlx::Row::get(&row, 0);
+        plans.push(out[0]["Plan"].clone());
+    }
+    // The prepared statements outlive the transaction; the pool ends with
+    // the test.
+    tx.rollback().await.unwrap();
+
+    let [claim, slot, count] = &plans[..] else {
+        unreachable!("one plan per statement")
+    };
+    assert_eq!(indexes(slot), [INDEX], "{slot:#}");
+    assert_eq!(indexes(count), [INDEX], "{count:#}");
+    for class in ["CTE fresh", "CTE lapsed"] {
+        let scan = nodes(claim)
+            .into_iter()
+            .find(|n| n["Subplan Name"] == class)
+            .unwrap_or_else(|| panic!("{class} in {claim:#}"));
+        assert_eq!(indexes(scan), [INDEX], "{class}: {scan:#}");
+        let by_kind = nodes(scan).iter().any(|n| {
+            n["Index Cond"]
+                .as_str()
+                .is_some_and(|c| c.contains("kind = $4"))
+        });
+        assert!(by_kind, "{class}: {scan:#}");
+        if class == "CTE fresh" {
+            let sorts = nodes(scan)
+                .iter()
+                .any(|n| n["Node Type"].as_str().is_some_and(|t| t.contains("Sort")));
+            assert!(!sorts, "the index gives the order: {scan:#}");
+        }
+    }
+    tdb.cleanup().await;
+}

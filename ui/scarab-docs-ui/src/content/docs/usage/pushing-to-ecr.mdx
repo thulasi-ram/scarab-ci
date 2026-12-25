@@ -36,8 +36,10 @@ This page uses IAM Roles for Service Accounts (IRSA). EKS Pod Identity is covere
 part 1. The AWS details (IAM actions, trust policies, the IRSA webhook) are AWS's; we name them so
 you know what to look up, and the AWS docs are the reference for each.
 
-We have not run this flow on EKS. Scarab's tests cover the page's blocks only: that they parse
-and compile, how Run creation admits them, and how the profile merges into the push step's Pod.
+We have not run this page's blocks as written on EKS. One EKS cluster with IRSA pushed images
+through a profile with a login init container and `skip-containers` (Scarab 0.28.0 and 0.28.1).
+Scarab's tests cover the blocks: that they parse and compile, how Run creation admits them, and how
+the profile merges into the push step's Pod.
 
 ## Before you start: the ServiceAccount every step shares
 
@@ -406,8 +408,10 @@ If the annotation names only `step`, Scarab's three containers get the role too.
 images, not your code, but the role's token is then in four containers instead of one. The build
 step's Pod does not run as `scarab-ecr-push`, so nothing in it gets the role.
 
-We have not tested `skip-containers` on an EKS cluster (git-bug a501c6e). Check it on yours
-([below](#check-that-it-works)).
+We checked `skip-containers` on an EKS cluster with IRSA on 2026-12-24, in the spec of a push Pod
+after the webhook had changed it: only the login init container had the role and the token file. The
+`step` container and Scarab's own containers had neither. We have not checked it with EKS Pod
+Identity (git-bug a501c6e). To check your cluster, see [below](#check-that-it-works).
 
 ## An org Policy (optional)
 
@@ -698,8 +702,8 @@ Scarab has no pull credential of its own for the build step.
 
 ## Check that it works
 
-This flow has not been run on EKS: the tests cover parsing, compiling, admission and the Pod merge
-only. Check each of these on your cluster before you rely on it.
+The blocks of this page have not been run as written on EKS: the tests cover parsing, compiling,
+admission and the Pod merge only. Check each of these on your cluster before you rely on it.
 
 - The push step's Pod runs as the ServiceAccount:
   `kubectl -n <namespace> get pod <pod> -o jsonpath='{.spec.serviceAccountName}'`.

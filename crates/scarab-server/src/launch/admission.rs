@@ -9,10 +9,10 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::base::error::{ApiError, JsonBody};
-use crate::base::policy_checkpoints;
 use crate::base::run_facts::trigger_is_fork_code;
 use crate::exec::forge_token;
 use crate::govern::libraries;
+use crate::govern::policy_checkpoints;
 use crate::launch::connections::GateConnections;
 use crate::launch::file_inputs::CheckedFiles;
 use crate::launch::governance::{
@@ -692,6 +692,7 @@ async fn admit_unrecorded(
             author_overlay,
             config: ports.placement,
             fork_code: event.is_fork_code(),
+            repo: Some(repo),
         },
     ) {
         return Ok(Admission::Refused(refusal));

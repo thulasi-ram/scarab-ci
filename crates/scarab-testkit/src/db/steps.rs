@@ -216,9 +216,13 @@ impl InMemoryState {
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.spec.clone())
-            .map(|spec| StepSpec {
-                org: self.run_tenant.get(run).map(|(org, _)| org.clone()),
-                ..spec
+            .map(|spec| {
+                let (org, project) = self.run_tenant.get(run).cloned().unzip();
+                StepSpec {
+                    org,
+                    project,
+                    ..spec
+                }
             }))
     }
 

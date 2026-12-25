@@ -57,6 +57,7 @@ pub(crate) fn busybox() -> StepSpec {
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
         org: None,
+        project: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         library: Default::default(),
@@ -79,6 +80,7 @@ pub(crate) fn profile(name: &str, k8s: serde_json::Value) -> scarab_pipeline::Pl
         registry_auth_only: false,
         privileged_only: false,
         allow_fork_code: None,
+        only_for: None,
     }
 }
 

@@ -9,6 +9,7 @@ pub mod clock;
 pub mod config;
 /// The error every handler answers with.
 pub mod error;
+pub(crate) mod etag;
 /// Forge connections: the config-declared ones and their credentials, the
 /// router that picks a connection's adapter, and each Forgejo connection's
 /// webhook secret.
@@ -20,7 +21,6 @@ pub mod oauth;
 /// or a repo, and a typed subject resolved to a Principal.
 pub mod orgs;
 pub mod people;
-pub(crate) mod policy_checkpoints;
 pub mod process;
 /// Facts read back from a stored Run: what triggered it, whether that was
 /// fork code, and the wire names of its statuses.

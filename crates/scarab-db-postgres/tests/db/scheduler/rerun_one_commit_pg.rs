@@ -8,11 +8,12 @@ use crate::common::{blocked_count, fresh_db, wait_until_blocked};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, rerun_step, Attempt, AttemptFrontier, AttemptId, AttemptOutcome, DbError,
-    RunGuard, RunId, RunStatus, StepId, StepLaunch, StepRun, StepStatus, Timestamp,
-    SCHEDULER_LEASE,
+    cancel_run_request, rearm, rerun_step, Attempt, AttemptFrontier, AttemptId, AttemptOutcome,
+    DbError, EventPayload, RearmKind, RearmRequest, Rearmed, RerunError, RunGuard, RunId,
+    RunStatus, StepId, StepLaunch, StepRun, StepStatus, Timestamp, SCHEDULER_LEASE,
 };
-use scarab_testkit::FakeClock;
+use scarab_testkit::{FakeClock, PgCut};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -156,6 +157,100 @@ async fn a_rerun_that_commits_first_makes_the_settle_lose() {
         Some(RunStatus::Running)
     );
     assert_eq!(status_of(&db, "test").await, StepStatus::Pending);
+    tdb.cleanup().await;
+}
+
+/// A Rerun of `test` in a Run the caller read at intervention count `read`.
+async fn rerun_test_at(db: &PostgresDb, read: u64) -> Result<Rearmed, RerunError> {
+    let (run, step, counts) = (run_id(), id("test"), [read]);
+    let request = RearmRequest {
+        run: &run,
+        step: &step,
+        kind: RearmKind::Rerun,
+        unchanged_since: Some(&counts),
+        by: None,
+        via: None,
+    };
+    rearm(db, &FakeClock::new(1_000), None, request).await
+}
+
+/// The Reruns in the Run's journal.
+async fn reruns(db: &PostgresDb) -> usize {
+    db.events(&run_id())
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e.kind, EventPayload::RunRerunRequested { .. }))
+        .count()
+}
+
+/// Two Reruns that name the same count, both planned before either commits:
+/// one lands and the other, which plans again, is refused.
+/// Kills: the count compared once before the replan loop, where both pass.
+#[tokio::test]
+async fn two_reruns_that_name_one_count_land_once() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    db.migrate().await.unwrap();
+    let read = about_to_settle(&db).await.rearm_seq;
+    let holder = hold_run_row(&tdb.pool).await;
+    let sent = [db.clone(), db.clone()]
+        .map(|d| tokio::spawn(async move { rerun_test_at(&d, read).await }));
+    until_blocked(&tdb.pool, 2).await;
+    holder.rollback().await.unwrap();
+
+    let mut landed = 0;
+    for answer in sent {
+        match answer.await.unwrap() {
+            Ok(done) => {
+                landed += 1;
+                assert_eq!(done.rearm_seq, read + 1);
+            }
+            Err(e) => assert!(matches!(e, RerunError::ChangedSinceRead), "{e:?}"),
+        }
+    }
+    assert_eq!(landed, 1);
+    assert_eq!(reruns(&db).await, 1);
+    tdb.cleanup().await;
+}
+
+/// The answer to a Rerun's COMMIT is lost: the caller sees an error, the
+/// Rerun landed, and the same request sent again is refused.
+/// Kills: a request sent again that plans a second Rerun on the Run as the
+/// first one left it.
+#[tokio::test]
+async fn a_rerun_sent_again_after_its_commit_lost_its_answer_is_refused() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let read = about_to_settle(&db).await.rearm_seq;
+    let cut = PgCut::before(&tdb.url()).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(cut.url())
+        .await
+        .expect("connect through the proxy");
+    let through = PostgresDb::with_pool(pool.clone());
+    cut.arm(1);
+
+    let first = rerun_test_at(&through, read).await;
+    assert!(matches!(first, Err(RerunError::Db(_))), "{first:?}");
+    let lost = cut.lost().expect("the COMMIT's answer was lost");
+    assert_eq!(reruns(&db).await, 1, "the Rerun landed: {lost}");
+
+    let again = rerun_test_at(&db, read).await;
+    assert!(
+        matches!(again, Err(RerunError::ChangedSinceRead)),
+        "{again:?}"
+    );
+    assert_eq!(reruns(&db).await, 1);
+    pool.close().await;
     tdb.cleanup().await;
 }
 

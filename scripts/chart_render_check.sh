@@ -16,8 +16,9 @@
 #      Namespace; an explicit scarab.namespace is used as given with no
 #      Namespace; a derived name over 63 characters fails the render.
 #   4. scarab.placement.author_overlay and allow_privileged_on_shared_nodes
-#      reach the placement ConfigMap. The render fails on each mistake in a
-#      `privileged_only` profile the server refuses to start with.
+#      reach the placement ConfigMap, and so does a profile's `only_for`. The
+#      render fails on each mistake in a `privileged_only` profile or an
+#      `only_for` the server refuses to start with.
 #   5. The step Pod admission policy (git-bug 07f0de3). It renders when the
 #      cluster serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy
 #      (here: --api-versions) or scarab.admissionPolicy.force is set, and not
@@ -334,6 +335,29 @@ for spec in \
     "scarab.placement={\"profiles\":[{$shed,\"default\":\"false\",\"k8s\":{\"spec\":{$spec}}},{\"name\":\"base\",\"default\":\"true\"}]}" \
     >/dev/null || fail "a valid privileged_only profile does not render: $spec"
 done
+only_for() { # <what> <text of the refusal> <the JSON value of only_for>
+  refuses "only_for: $1" "$2" --set-json "scarab.placement={\"profiles\":[{\"name\":\"gpu\",\"only_for\":$3}]}"
+}
+only_for "null" 'profile "gpu" has `only_for` as null' null
+only_for "empty" 'profile "gpu" has an empty `only_for`' '{}'
+only_for "an empty list" 'profile "gpu" has an empty `only_for`' '{"orgs":[]}'
+only_for "a misspelled key" 'profile "gpu": unknown key "org" in `only_for`' '{"org":["acme"]}'
+only_for "null for a list" '`only_for.projects` is null; it takes a list' '{"orgs":["acme"],"projects":null}'
+only_for "text for a list" '`only_for.orgs` is "acme"; it takes a list' '{"orgs":"acme"}'
+only_for "a number for a name" 'lists 1234 in `only_for.orgs`, which is not text' '{"orgs":["acme",1234]}'
+only_for "a Project in orgs" 'lists "acme/web" in `only_for.orgs`' '{"orgs":["acme/web"]}'
+for entry in web 'acme/*' acme/ acme/web/api acme/web.git 'acme/ web'; do
+  only_for "$entry in projects" "lists \"$entry\" in \`only_for.projects\`" "{\"projects\":[\"acme/web\",\"$entry\"]}"
+done
+refuses "only_for on the default profile" 'sets both `default` and `only_for`' \
+  --set-json 'scarab.placement={"profiles":[{"name":"gpu","default":true,"only_for":{"orgs":["acme"]}}]}'
+refuses "only_for on one of two profiles of a name" 'another profile has the same name' \
+  --set-json 'scarab.placement={"profiles":[{"name":"gpu"},{"name":"gpu","only_for":{"orgs":["acme"]}}]}'
+got=$(helm template t "$chart" "${base[@]}" "${vap_api[@]}" --set-json \
+  'scarab.placement={"profiles":[{"name":"gpu","only_for":{"orgs":["Acme"],"projects":["globex/web.js"]}}]}' \
+  | yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-placement") | .data["placement.yaml"]' \
+  | yq -o=json -I=0 '.profiles[0].only_for')
+[ "$got" = '{"orgs":["Acme"],"projects":["globex/web.js"]}' ] || fail "only_for renders '$got'"
 
 # 6. The startupProbe: /livez, and at least 30 minutes before liveness counts.
 probe=$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].startupProbe' <<<"$plain")

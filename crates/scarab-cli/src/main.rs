@@ -20,9 +20,11 @@ mod files;
 mod identity;
 mod security;
 mod sse;
+mod step_action;
 mod validate;
 
 use clap::{Args, Parser, Subcommand};
+use step_action::{RerunArgs, StepAction};
 
 #[derive(Debug, Parser)]
 #[command(name = "scarab", about = "Scarab durable CI — developer CLI")]
@@ -90,25 +92,6 @@ struct FileArgs {
 struct LogsArgs {
     /// The run id.
     run: String,
-    #[arg(
-        long,
-        env = "SCARAB_SERVER",
-        hide_env_values = true,
-        default_value = "http://localhost:8080"
-    )]
-    server: String,
-    #[arg(long, env = "SCARAB_TOKEN", hide_env_values = true)]
-    token: Option<String>,
-}
-
-/// `scarab rerun|retry <run> <step>`.
-#[derive(Debug, Args)]
-struct RerunArgs {
-    /// The run id.
-    run: String,
-    /// The step: rerun runs its descendants again too (ADR-0027); retry
-    /// tries the failed step again.
-    step: String,
     #[arg(
         long,
         env = "SCARAB_SERVER",
@@ -241,8 +224,8 @@ async fn main() {
         Command::Lint(args) => lint(&args),
         Command::Validate(args) => validate::run(args).await,
         Command::Logs(args) => logs(args).await,
-        Command::Rerun(args) => step_action(args, StepAction::Rerun).await,
-        Command::Retry(args) => step_action(args, StepAction::Retry).await,
+        Command::Rerun(args) => step_action::run(args, StepAction::Rerun).await,
+        Command::Retry(args) => step_action::run(args, StepAction::Retry).await,
         Command::Security(cmd) => security::run(cmd).await,
         Command::Identity(cmd) => identity::run(cmd).await,
         Command::Config(cmd) => config_export::run(cmd).await,
@@ -364,74 +347,6 @@ async fn logs(args: LogsArgs) -> i32 {
             }
         }
     }
-}
-
-/// What `scarab rerun` and `scarab retry` ask of a step.
-#[derive(Debug, Clone, Copy)]
-enum StepAction {
-    /// Re-arm the step and its dependents (ADR-0027).
-    Rerun,
-    /// A new attempt of the failed step.
-    Retry,
-}
-
-impl StepAction {
-    fn as_str(self) -> &'static str {
-        match self {
-            StepAction::Rerun => "rerun",
-            StepAction::Retry => "retry",
-        }
-    }
-}
-
-/// `scarab rerun|retry <run> <step>`: `POST /v1/runs/{run}/steps/{step}/rerun`
-/// or `…/retry`, with no body, as the Run page sends it.
-async fn step_action(args: RerunArgs, action: StepAction) -> i32 {
-    let base = args.server.trim_end_matches('/');
-    let client = api_client();
-    let run = scarab_pipeline::url_path_segment(&args.run);
-    // The URL names the step by its key, read from the run: a Step id can
-    // hold `/`, `[`, `]`, `,` or `=` (an invoked library's Steps, a matrix
-    // Step), and a proxy may turn an encoded `/` back into a path separator.
-    // Without a key (the run's read failed, or a server from before keys)
-    // the id goes as one encoded path segment.
-    let run_url = format!("{base}/v1/runs/{run}");
-    let detail = match with_auth(client.get(&run_url), &args.token).send().await {
-        Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok(),
-        _ => None,
-    };
-    let step = step_segment(detail.as_ref(), &args.step);
-    let verb = action.as_str();
-    let url = format!("{base}/v1/runs/{run}/steps/{step}/{verb}");
-    let resp = match with_auth(client.post(&url), &args.token).send().await {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: request to {url} failed: {e}");
-            return 1;
-        }
-    };
-    if resp.status().is_success() {
-        println!("{verb} accepted: {}/{}", args.run, args.step);
-        0
-    } else {
-        let status = resp.status().as_u16();
-        let text = resp.text().await.unwrap_or_default();
-        security::print_failure(verb, base, status, &text);
-        1
-    }
-}
-
-/// The `{step}` path segment for the step `id` of a run: its key from the
-/// run's detail (`GET /v1/runs/{id}`), or the id percent-encoded when the
-/// detail is missing or names no key for it.
-fn step_segment(detail: Option<&serde_json::Value>, id: &str) -> String {
-    detail
-        .and_then(|d| d["steps"].as_array())
-        .and_then(|steps| steps.iter().find(|s| s["id"].as_str() == Some(id)))
-        .and_then(|s| s["key"].as_str())
-        .filter(|k| !k.is_empty())
-        .map(scarab_pipeline::url_path_segment)
-        .unwrap_or_else(|| scarab_pipeline::url_path_segment(id))
 }
 
 /// Attach the bearer token, when one is configured, to a request.
@@ -676,28 +591,6 @@ mod tests {
             &mut leaks,
         );
         assert!(leaks.is_empty(), "env values shown in --help: {leaks:?}");
-    }
-
-    #[test]
-    fn rerun_names_the_step_by_its_key() {
-        let detail = serde_json::json!({
-            "id": "r1",
-            "steps": [
-                {"id": "build", "key": "b2qzk7aamx3d"},
-                {"id": "amd64/image", "key": "q4mmz2c7eh5a"},
-                {"id": "test[os=linux]"}
-            ]
-        });
-        assert_eq!(
-            super::step_segment(Some(&detail), "amd64/image"),
-            "q4mmz2c7eh5a"
-        );
-        // No key for the step, or no detail: the id, encoded.
-        assert_eq!(
-            super::step_segment(Some(&detail), "test[os=linux]"),
-            "test%5Bos%3Dlinux%5D"
-        );
-        assert_eq!(super::step_segment(None, "amd64/image"), "amd64%2Fimage");
     }
 
     use super::*;

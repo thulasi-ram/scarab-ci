@@ -653,8 +653,8 @@ them yourself, and tolerate that taint in this profile alone. The docs page "Dep
 
 **Code from a fork may not name every profile.** The author of a fork's pull request writes the
 pipeline its Run reads, so they choose its profiles. A fork may name a profile that has only the
-fields in this table. Any other field closes the profile to forks, a misspelled one or one set to
-`null` included, and a Run of fork code whose step names it is refused.
+fields in this table and no `only_for`. Any other field closes the profile to forks, a misspelled one
+or one set to `null` included, and a Run of fork code whose step names it is refused.
 
 | In the fragment | What a fork's profile may have |
 |---|---|
@@ -667,8 +667,8 @@ fields in this table. Any other field closes the profile to forks, a misspelled 
 So a profile with a ServiceAccount, a Secret, any `securityContext`, a `runtimeClassName`, a label, a
 cloud role annotation, an init container, or an NFS, CSI, `hostPath` or PersistentVolumeClaim volume
 is closed. At start the server logs each closed profile that has no `allow_fork_code` mark, with the
-first field that closes it. Set `allow_fork_code: true` on a profile a fork may have whatever it
-holds, and `allow_fork_code: false` on one it may not, such as nodes that cost much.
+first field that closes it, or `only_for`. Set `allow_fork_code: true` on a profile a fork may have
+whatever it holds, and `allow_fork_code: false` on one it may not, such as nodes that cost much.
 
 Two things in the table are given to the fork. It chooses the image, so it can pull any image an
 `imagePullSecrets` reaches and copy what is in it. It can also read a literal `env` value, so keep
@@ -677,6 +677,50 @@ tokens out of those. Scarab does not see what a node can reach, so mark such pro
 A fork's step gets the baseline and the `default: true` profile without naming them; the server
 warns at start when one of them sets a ServiceAccount, gives a Secret or opens the node.
 `allow_fork_code: false` on the default profile is refused.
+
+**`only_for` opens a profile to some Orgs and Projects only.** Without it a step of any Project may
+name the profile:
+
+```yaml
+scarab:
+  placement:
+    profiles:
+      - name: gpu
+        only_for:
+          orgs: [acme]               # every Project of the Org
+          projects: [globex/render]  # and this one
+        k8s:
+          spec:
+            nodeSelector: { gpu: a100 }
+```
+
+A Run whose step names the profile in another Project is refused when it is created. The refusal
+names the step and the profile and does not say who may have it. Each launch checks again, so a step
+of another Project's Run from before you added the list fails. A Run with no repository gets no
+profile that has `only_for`.
+
+`only_for` limits who may name the profile, not who can reach its nodes. Taint the nodes and tolerate
+the taint in this profile. If `author_overlay.toleration_keys` lists the taint's key, a step of any
+Project can tolerate it in its own `k8s_overlay` where its Environment permits one.
+
+- **Names.** They are the names on the forge, in any case. After you rename or move a repository, its
+  new Runs are refused until you edit the list. Remove the old name: whoever has a repository of that
+  name later gets the profile. A Rerun uses the name its Run was created with.
+- **Code from a fork.** A fork's pull request runs in the Project it is opened on, so in a listed one.
+  It may still not name the profile, whatever the profile holds, unless you set
+  `allow_fork_code: true`. A `registry_auth_only` profile does not refuse the Run: a fork's push step
+  runs and the profile is left out, as without `only_for`.
+- **On a `privileged_only` profile.** Scarab adds only a profile that is open to the Project. When the
+  install has such profiles and none is open to the Project, its steps with a privileged grant are
+  refused, also with `allow_privileged_on_shared_nodes: true`.
+- **What the chart and the server refuse.** `only_for` on the `default: true` profile, on a profile
+  that shares its name with another, empty or without a value, and an entry that is not a name:
+  `acme/*` (write `orgs: [acme]`), `acme/web.git` or a URL.
+- **Upgrade and rollback.** Finish the upgrade to a version that has `only_for` before you add the
+  key: a server Pod of the older version that is still running does not check it. While that second
+  change rolls out, a server Pod with the old config does not check it either. An older server
+  does not start with a config that has it, so remove `only_for` before you install an older version.
+  The profile is then open to every Project; remove the whole profile if it must not be.
 
 **`baseline` and `k8s` are Pod fragments, not pod-spec fragments.** They are
 strategic-merged onto the whole Pod, as Kubernetes does, so tolerations live

@@ -2399,8 +2399,10 @@ that routes one to the push step).
 
 A step in a fork's pull request, or in another Run that builds fork code, may not name every profile.
 Profiles that only choose nodes, such as `arm64`, work for forks unless the operator marked them
-`allow_fork_code: false`. Beside the nodes, such a profile may set resources, scheduling, DNS and
-shutdown fields, pull secrets, `emptyDir` and ConfigMap volumes, and plain environment variables.
+`allow_fork_code: false` or limited them with
+[`only_for`](#profiles-for-some-orgs-or-projects). Beside the nodes, such a profile may set
+resources, scheduling, DNS and shutdown fields, pull secrets, `emptyDir` and ConfigMap volumes, and
+plain environment variables.
 Scarab refuses the Run when a step names a profile with any other field: a ServiceAccount, a Secret,
 a `securityContext`, a label, another container, a volume of another kind, or a field Scarab does not
 know. The operator can open any profile to forks with `allow_fork_code: true`. The
@@ -2411,10 +2413,25 @@ For operators: a fork's step chooses its image, so it can pull any image that th
 `imagePullSecrets` reaches and copy what is in it. It can also read a literal `env` value of the
 profile.
 
-A `registry_auth_only` profile does not refuse a fork's Run: the push step runs without it. A
-refused Run is in the repository's list of refused runs, and its commit gets a failed status.
+A `registry_auth_only` profile does not refuse a fork's Run: the push step runs without it. A refused Run is in the repository's list of refused runs, and its commit gets a failed
+status.
 `scarab validate --server` and the policy test report the refusal too, and it is checked again at
 launch.
+
+### Profiles for some Orgs or Projects
+
+An operator can open a profile to some Orgs and Projects only, with `only_for`. A step of another
+Project that names it refuses the Run, with the k8s executor, and the reason says that the profile is
+not open to this Project. It does not say who may use it; ask the operator. `scarab validate --server`
+and the policy test report the refusal too, and it is checked again at launch, where it fails the
+step as a configuration error.
+
+In a Project that may use the profile, a fork's pull request still may not name it, unless the
+operator set `allow_fork_code: true` on it.
+
+After you rename a repository, or move it to another Org, its Runs are refused until the operator
+lists the new name. An operator sets this up as in
+[Profiles for some Orgs or Projects](/scarab-ci/get-started/deploy-helm/#profiles-for-some-orgs-or-projects).
 
 ### Placement of a privileged step
 
@@ -2428,6 +2445,10 @@ Secrets of every Pod on its node. It runs only on a profile the operator marked
   operator.
 - When it has none, the Run is refused when it is created, unless the operator allows such steps on
   shared nodes.
+- When it has some and none is open to your Project ([`only_for`](#profiles-for-some-orgs-or-projects)),
+  the Run is refused, on an install that allows shared nodes too.
+
+Only the profiles open to your Project count as one or several.
 
 You may name ordinary profiles beside it. The privileged-only one is merged last, whatever order you
 write, so another profile cannot move the step to other nodes. A step without such a grant that names

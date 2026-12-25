@@ -37,7 +37,7 @@ pub use permissions::{
 };
 pub use profiles::{
     default_profile, profile_named, validate_profile_registry, NamedProfile, PlacementProfile,
-    PlacementProfiles, RetentionProfile,
+    PlacementProfiles, ProfileOnlyFor, RetentionProfile,
 };
 pub use resources::{Resources, MAX_STEP_TIMEOUT_SECS};
 pub use security::{Sandbox, StepSecurity};

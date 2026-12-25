@@ -12818,6 +12818,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -12832,13 +12844,16 @@
             }
           },
           "400": {
-            "description": "a body was sent; the route takes none"
+            "description": "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"
           },
           "404": {
             "description": "no such run or step"
           },
           "409": {
             "description": "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
+          },
+          "412": {
+            "description": "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"
           }
         },
         "security": [
@@ -13926,6 +13941,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -13940,13 +13967,16 @@
             }
           },
           "400": {
-            "description": "a body was sent; the route takes none"
+            "description": "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"
           },
           "404": {
             "description": "no such run or step"
           },
           "409": {
             "description": "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
+          },
+          "412": {
+            "description": "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"
           }
         },
         "security": [
@@ -14155,6 +14185,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -14169,13 +14211,16 @@
             }
           },
           "400": {
-            "description": "a body was sent; the route takes none"
+            "description": "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"
           },
           "404": {
             "description": "no such run or step"
           },
           "409": {
             "description": "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`"
+          },
+          "412": {
+            "description": "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"
           }
         },
         "security": [
@@ -24513,6 +24558,13 @@
             },
             "description": "Every step that would re-execute, sorted — the invalidation set after any\nwidening."
           },
+          "rerun_etag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Run's `rerun_etag` after an accepted Rerun, Retry or ask anyway,\nto send with the next one. Absent on the preview."
+          },
           "starts_from": {
             "type": "array",
             "items": {
@@ -24787,6 +24839,7 @@
         "required": [
           "id",
           "status",
+          "rerun_etag",
           "steps",
           "snapshot_retention"
         ],
@@ -24861,6 +24914,10 @@
                 "description": "For a `failed` Run whose every failed step is a gate someone rejected\n(a person, an agent acting for one, or an external gate's token):\nthe rejection. The Run reads Rejected. Absent for any other Run."
               }
             ]
+          },
+          "rerun_etag": {
+            "type": "string",
+            "description": "The tag a Rerun, a Retry or ask anyway sends as `If-Match`, quotes\nincluded, to be accepted only while the Run is as it was read. It\nchanges with every intervention on the Run (a Rerun, a Retry, a\ncancel, a Run the server ended with its steps) and not as its steps\nprogress. Read together with `steps`."
           },
           "run_number": {
             "type": [

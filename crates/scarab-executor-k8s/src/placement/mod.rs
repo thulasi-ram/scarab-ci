@@ -3,6 +3,7 @@
 
 use crate::author_overlay::AuthorOverlayConfig;
 use fork_code::fork_code_refusal;
+use only_for::{is_open_to, only_for_refusal};
 use privileged_only::GivenBy;
 use scarab_engine::StepSpec;
 use service_account::{beside_identities_refusal, shared_layer_for, without_service_account};
@@ -10,9 +11,11 @@ use service_account::{beside_identities_refusal, shared_layer_for, without_servi
 mod fork_code;
 pub(crate) mod fragment;
 mod node_metadata;
+mod only_for;
 mod privileged_only;
 pub(crate) mod service_account;
 mod upstream_node;
+pub use only_for::RunProject;
 pub use privileged_only::PrivilegedPlacement;
 pub use service_account::SharedServiceAccount;
 pub(crate) use upstream_node::UpstreamNodes;
@@ -110,8 +113,9 @@ impl PlacementConfig {
     /// (`registry_auth_only`) cannot be the `default`, which a Step gets
     /// without naming any; each `author_overlay` entry is a key,
     /// `prefix/*` or `*`; a `privileged_only` profile says where its Pods
-    /// run and is not another kind of profile too; and the `default` profile
-    /// is not kept from fork code.
+    /// run and is not another kind of profile too; the `default` profile
+    /// is not kept from fork code; and an `only_for` names Orgs and Projects
+    /// and is not on the `default` profile.
     pub fn validate(&self) -> Result<(), String> {
         let problems = self.default_resources.problems();
         if !problems.is_empty() {
@@ -131,7 +135,8 @@ impl PlacementConfig {
             }
         }
         self.validate_privileged_only()?;
-        self.validate_fork_code()
+        self.validate_fork_code()?;
+        self.validate_only_for()
     }
 
     /// What the server warns about when it loads the config: an
@@ -232,7 +237,8 @@ impl PlacementConfig {
 
     /// What Run creation refuses in a Step's `placement_profiles`, one
     /// message per name, each naming the Step: a name the registry does not
-    /// hold, a `registry_auth_only` profile on a Step without
+    /// hold, a profile the operator did not open to the Run's Project
+    /// (`placement/only_for.rs`), a `registry_auth_only` profile on a Step without
     /// `registry_auth`, a profile that sets a ServiceAccount on a Step
     /// with `identities:`, and in a Run that builds fork code a profile a fork
     /// may not have (`placement/fork_code.rs`). With none of these, one
@@ -250,6 +256,7 @@ impl PlacementConfig {
             .iter()
             .filter_map(|name| match self.profile(name) {
                 None => Some(self.unknown_profile(step, name)),
+                Some(p) if !is_open_to(p, asks.project) => Some(only_for_refusal(step, name)),
                 Some(p) if p.registry_auth_only && !asks.registry_auth => {
                     Some(registry_auth_only_refusal(step, name))
                 }
@@ -268,6 +275,7 @@ impl PlacementConfig {
                 names,
                 asks.privileged,
                 asks.add_capabilities,
+                asks.project,
             ));
         }
         refused
@@ -300,6 +308,32 @@ impl PlacementConfig {
         scarab_pipeline::default_profile(&self.profiles)
     }
 
+    /// Why no launch of `step` can have its profiles: one it names is not
+    /// open to its Run's Project, or its privileged grants do not go with
+    /// them, the profile Scarab would add included
+    /// ([`Self::privileged_only_refusal`]). [`Self::step_layers`] refuses the
+    /// Step with it, and the forge layer asks here before it asks for a
+    /// credential. `None` too for a name the registry does not hold: that
+    /// launch is tried again, and `step_layers` says so.
+    pub fn launch_refusal(&self, step: &str, spec: &StepSpec) -> Option<String> {
+        let names = &spec.placement_profiles;
+        let named = names
+            .iter()
+            .map(|name| self.profile(name))
+            .collect::<Option<Vec<_>>>()?;
+        let project = RunProject::of(spec);
+        match named.into_iter().find(|p| !is_open_to(p, project)) {
+            Some(closed) => Some(only_for_refusal(step, &closed.name)),
+            None => self.privileged_only_refusal(
+                step,
+                names,
+                spec.privileged,
+                &spec.add_capabilities,
+                project,
+            ),
+        }
+    }
+
     /// The operator's Pod fragments the Pod of `step` gets, in the order they
     /// are merged, each with its name for an error: the baseline, then the
     /// profiles of [`Self::profiles_for`]. The caller merges them and decides
@@ -309,7 +343,8 @@ impl PlacementConfig {
     ///   Step did not name, for a Step that asks for cloud identities
     ///   (git-bug 5eeceea), and a `registry_auth_only` profile on a Step that
     ///   gets no registry credential ([`registry_auth_only_applies`]).
-    /// - Refused: a profile the registry does not hold, privileged grants
+    /// - Refused: a profile the registry does not hold, one not open to the
+    ///   Run's Project, privileged grants
     ///   that do not go with the profiles
     ///   ([`Self::privileged_only_refusal`]), a `registry_auth_only` profile
     ///   on a Step without `registry_auth`, and a named one that sets a
@@ -325,9 +360,7 @@ impl PlacementConfig {
         if let Some(name) = names.iter().find(|name| self.profile(name).is_none()) {
             return Err(LayerRefusal::Config(self.unknown_profile(step, name)));
         }
-        if let Some(refusal) =
-            self.privileged_only_refusal(step, names, spec.privileged, &spec.add_capabilities)
-        {
+        if let Some(refusal) = self.launch_refusal(step, spec) {
             return Err(LayerRefusal::Step(refusal));
         }
         let mut layers = Vec::new();
@@ -453,9 +486,10 @@ pub struct TakenFromStep {
 /// Why [`PlacementConfig::step_layers`] gives a Step no layers.
 #[derive(Debug)]
 pub(crate) enum LayerRefusal {
-    /// The Step as the Pipeline file wrote it, or a privileged grant the
-    /// operator's config has no profile for. The Step fails once. In the
-    /// second case a person's Retry works after the operator adds one.
+    /// The Step as the Pipeline file wrote it, or a privileged grant or a
+    /// Project the operator's config has no profile for. The Step fails once.
+    /// In the last two cases a person's Retry works after the operator adds or
+    /// opens one.
     Step(String),
     /// The operator's config. The operator removed the profile after the Run
     /// was created, or two replicas hold different config during a roll,
@@ -478,6 +512,9 @@ pub struct StepAsks<'a> {
     pub add_capabilities: &'a [String],
     /// Its Run builds fork code.
     pub fork_code: bool,
+    /// The Project of its Run. `None`, the default, may name no profile that
+    /// has `only_for`.
+    pub project: Option<RunProject<'a>>,
 }
 
 /// Whether Pod fragment `layer` sets the step container's `resources`.
@@ -543,7 +580,10 @@ fn registry_auth_only_refusal(step: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{registry_auth_only_refusal, PlacementConfig, StepAsks};
+    use super::{
+        fork_code_refusal, only_for_refusal, registry_auth_only_refusal, PlacementConfig,
+        RunProject, StepAsks,
+    };
     use crate::names::{
         RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
         WORKSPACE_INIT_CONTAINER,
@@ -823,6 +863,7 @@ mod tests {
                 registry_auth_only: false,
                 privileged_only: false,
                 allow_fork_code: None,
+                only_for: None,
             }],
             ..Default::default()
         };
@@ -1514,6 +1555,112 @@ mod tests {
         assert!(placement
             .profile_refusals("image/push", &["ecr-push".into(), "big".into()], asks)
             .is_empty());
+    }
+
+    /// The server's config with these profiles, as it parses the file.
+    fn with_profiles(profiles: serde_json::Value) -> PlacementConfig {
+        serde_json::from_value(serde_json::json!({ "profiles": profiles })).unwrap()
+    }
+
+    // Attack: the author of a Project the operator did not list names a
+    // profile that has `only_for`, or a Run of no repository does. Safe
+    // outcome: refused, and an unknown Project never counts as every Project.
+    // Every other rule still holds for a Project that is listed.
+    #[test]
+    fn a_profile_with_only_for_takes_only_the_projects_it_lists() {
+        let placement = with_profiles(serde_json::json!([
+            { "name": "open" },
+            { "name": "gpu", "only_for": { "orgs": ["Acme"], "projects": ["globex/Web"] } },
+            { "name": "shared", "only_for": { "orgs": ["acme"] }, "allow_fork_code": true },
+            { "name": "push", "only_for": { "orgs": ["acme"] }, "registry_auth_only": true },
+        ]));
+        let of = |org, project| StepAsks {
+            project: Some(RunProject { org, project }),
+            ..StepAsks::default()
+        };
+        let refused = |name: &str, asks| placement.profile_refusals("s", &[name.into()], asks);
+
+        for (org, project) in [("acme", "api"), ("ACME", "web"), ("Globex", "web")] {
+            assert!(
+                refused("gpu", of(org, project)).is_empty(),
+                "{org}/{project}"
+            );
+        }
+        for asks in [
+            of("globex", "api"),
+            of("acme-labs", "web"),
+            of("web", "acme"),
+            StepAsks::default(),
+        ] {
+            assert_eq!(
+                refused("gpu", asks),
+                [only_for_refusal("s", "gpu")],
+                "{asks:?}"
+            );
+            assert!(refused("open", asks).is_empty(), "{asks:?}");
+        }
+
+        let fork = StepAsks {
+            fork_code: true,
+            ..of("acme", "web")
+        };
+        assert_eq!(refused("gpu", fork), [fork_code_refusal("s", "gpu")]);
+        assert!(refused("shared", fork).is_empty());
+        assert_eq!(
+            refused("push", of("acme", "web")),
+            [registry_auth_only_refusal("s", "push")]
+        );
+    }
+
+    /// Each mistake would leave the profile open to more Runs than the
+    /// operator meant, or to none.
+    #[test]
+    fn a_mistake_in_only_for_is_refused_at_start() {
+        let refusal = |only_for: serde_json::Value| {
+            with_profiles(serde_json::json!([{ "name": "gpu", "only_for": only_for }])).validate()
+        };
+        for valid in [
+            serde_json::json!({ "orgs": ["acme"] }),
+            serde_json::json!({ "projects": ["acme/web.js", "a-b/c_d"] }),
+        ] {
+            assert_eq!(refusal(valid), Ok(()));
+        }
+        let in_orgs = |name: &str| serde_json::json!({ "orgs": ["acme", name] });
+        let in_projects = |name: &str| serde_json::json!({ "orgs": ["acme"], "projects": [name] });
+        for (only_for, says) in [
+            (serde_json::json!({}), "an empty `only_for`"),
+            (serde_json::json!({ "orgs": [] }), "an empty `only_for`"),
+            (in_orgs("*"), "lists `*` in `only_for.orgs`"),
+            (in_orgs("acme/web"), "lists `acme/web` in `only_for.orgs`"),
+            (in_orgs(""), "lists `` in `only_for.orgs`"),
+            (in_projects("web"), "write a Project as `org/name`"),
+            (in_projects("acme/*"), "list the Org in `only_for.orgs`"),
+            (in_projects("acme/"), "lists `acme/`"),
+            (in_projects("acme/web/api"), "lists `acme/web/api`"),
+            (in_projects("acme/web.git"), "without `.git`"),
+            (in_projects("acme/ web"), "lists `acme/ web`"),
+        ] {
+            let refused = refusal(only_for).unwrap_err();
+            assert!(
+                refused.contains("placement profile `gpu`") && refused.contains(says),
+                "{says}: {refused}"
+            );
+        }
+
+        let only_for = serde_json::json!({ "orgs": ["acme"] });
+        for (profiles, says) in [
+            (
+                serde_json::json!([{ "name": "gpu", "default": true, "only_for": only_for }]),
+                "both `default` and `only_for`",
+            ),
+            (
+                serde_json::json!([{ "name": "gpu" }, { "name": "gpu", "only_for": only_for }]),
+                "another profile has the same name",
+            ),
+        ] {
+            let refused = with_profiles(profiles).validate().unwrap_err();
+            assert!(refused.contains(says), "{refused}");
+        }
     }
 
     /// P3 (git-bug 869e9e3): an operator profile that sets the step

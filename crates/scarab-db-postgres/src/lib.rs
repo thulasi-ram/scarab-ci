@@ -77,6 +77,7 @@ mod schedules;
 /// exchanges, by the SHA-256 of their token.
 mod step_credential_exchanges;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
+pub use db::outbox_sql;
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
 
 /// The embedded, ordered set of forward-only migrations. `MIGRATOR.run(pool)`
@@ -88,7 +89,7 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 /// the statement that builds each. A build that fails or is killed leaves
 /// an invalid index of that name behind; the migration's `IF NOT EXISTS`
 /// passes over it when it runs again, and the planner never uses it, so
-/// [`PostgresDb::migrate`] drops and builds each invalid one again.
+/// [`PostgresDb::migrate`] builds each invalid or missing one again.
 const CONCURRENT_INDEXES: &[(&str, &str)] = &[
     (
         "attempts_started_at_idx",
@@ -136,6 +137,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
     (
         "depot_drain_records_run_idx",
         "CREATE INDEX CONCURRENTLY depot_drain_records_run_idx ON depot_drain_records (run)",
+    ),
+    (
+        "outbox_pending_kind_idx",
+        "CREATE INDEX CONCURRENTLY outbox_pending_kind_idx ON outbox (kind, id) \
+         WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL",
     ),
 ];
 
@@ -353,8 +359,10 @@ impl PostgresDb {
 
     /// Apply all pending migrations (the production expand-contract path),
     /// then build again any index of [`CONCURRENT_INDEXES`] an earlier
-    /// build left invalid. On one connection, under [`MIGRATE_LOCK`]. Then
-    /// warns of the rows [`Self::set_aside_rows`] counts, at every start.
+    /// build left invalid or never made, and drop the outbox index 0169's
+    /// replaces. On one connection, under [`MIGRATE_LOCK`], with no
+    /// `statement_timeout`. Then warns of the rows [`Self::set_aside_rows`]
+    /// counts, at every start.
     pub async fn migrate(&self) -> Result<(), DbError> {
         self.apply_migrations().await?;
         match self.set_aside_rows().await {
@@ -406,20 +414,38 @@ impl PostgresDb {
         let mut conn = self.pool().acquire().await.map_err(db_err)?;
         take_migrate_lock(&mut conn).await?;
         let result = async {
+            // A database or role may set a limit that a build of an index on
+            // a large table passes at every start, and no server would start.
+            sqlx::raw_sql("SET statement_timeout = 0")
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
             MIGRATOR
                 .run(&mut *conn)
                 .await
                 .map_err(|e| DbError::Other(e.to_string()))?;
-            rebuild_invalid_indexes(&mut conn).await
+            build_missing_indexes(&mut conn).await?;
+            if let Err(e) = drop_replaced_outbox_index(&mut conn).await {
+                tracing::warn!(
+                    error = %e,
+                    "dropping idx_outbox_pending failed; it costs writes only, and the next \
+                     start tries again"
+                );
+            }
+            Ok::<(), DbError>(())
         }
         .await;
+        let reset = sqlx::raw_sql("RESET statement_timeout; RESET lock_timeout")
+            .execute(&mut *conn)
+            .await;
         let unlocked = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
             .bind(MIGRATE_LOCK)
             .execute(&mut *conn)
             .await;
-        if result.is_err() || unlocked.is_err() {
+        if result.is_err() || reset.is_err() || unlocked.is_err() {
             // It may still hold a lock (the migrator's own is not let go
-            // when a migration fails): closed, not handed back to the pool.
+            // when a migration fails) or have no `statement_timeout`: closed,
+            // not handed back to the pool.
             conn.close_on_drop();
         }
         result
@@ -462,10 +488,13 @@ impl PostgresDb {
         attempts_on(self.pool(), run, step).await
     }
 
-    /// Kinds of the currently-pending (undispatched) outbox rows for a run.
+    /// Kinds of the pending outbox rows (neither dispatched nor
+    /// dead-lettered) of a run.
     pub async fn pending_outbox_kinds(&self, run: &RunId) -> Result<Vec<String>, DbError> {
         let rows = sqlx::query(
-            "SELECT kind FROM outbox WHERE run_id = $1 AND dispatched_at IS NULL ORDER BY id",
+            "SELECT kind FROM outbox
+             WHERE run_id = $1 AND dispatched_at IS NULL AND dead_lettered_at IS NULL
+             ORDER BY id",
         )
         .bind(&run.0)
         .fetch_all(self.pool())
@@ -1426,24 +1455,26 @@ async fn take_migrate_lock(conn: &mut sqlx::PgConnection) -> Result<(), DbError>
     }
 }
 
-/// Drop and build again each index of [`CONCURRENT_INDEXES`] that is
-/// invalid (a `CONCURRENTLY` build failed or was killed). Each statement
-/// alone, outside a transaction, as `CONCURRENTLY` requires.
-async fn rebuild_invalid_indexes(conn: &mut sqlx::PgConnection) -> Result<(), DbError> {
+/// Build each index of [`CONCURRENT_INDEXES`] that is invalid (a
+/// `CONCURRENTLY` build failed or was killed) or missing (this was killed
+/// between its two statements). Run after the migrations, so every table is
+/// there. Each statement alone, outside a transaction, as `CONCURRENTLY`
+/// requires.
+async fn build_missing_indexes(conn: &mut sqlx::PgConnection) -> Result<(), DbError> {
     for (name, create) in CONCURRENT_INDEXES {
-        let invalid: Option<bool> = sqlx::query_scalar(
-            "SELECT NOT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass($1)",
+        let valid: Option<bool> = sqlx::query_scalar(
+            "SELECT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass($1)",
         )
         .bind(name)
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;
-        if invalid != Some(true) {
+        if valid == Some(true) {
             continue;
         }
         tracing::warn!(
             index = name,
-            "an earlier build of this index failed and left it invalid: building it again"
+            "an earlier build of this index did not finish: building it again"
         );
         sqlx::raw_sql(&format!("DROP INDEX CONCURRENTLY IF EXISTS {name}"))
             .execute(&mut *conn)
@@ -1453,6 +1484,34 @@ async fn rebuild_invalid_indexes(conn: &mut sqlx::PgConnection) -> Result<(), Db
             .execute(&mut *conn)
             .await
             .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Drop `idx_outbox_pending`, which 0169's `outbox_pending_kind_idx` replaces,
+/// once the new index is valid: the outbox is never without one. Here and not
+/// in a migration, which would drop it after a build that failed. Alone,
+/// outside a transaction, as `CONCURRENTLY` requires.
+///
+/// The drop waits for every transaction that has read the outbox (a dump, a
+/// psql session left open), so it gives up after a while and the start goes
+/// on. The index is then left invalid, and the next start drops it. The caller
+/// resets `lock_timeout`.
+async fn drop_replaced_outbox_index(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+    let replaced: bool = sqlx::query_scalar(
+        "SELECT to_regclass('idx_outbox_pending') IS NOT NULL AND EXISTS (
+             SELECT 1 FROM pg_index i
+             WHERE i.indexrelid = to_regclass('outbox_pending_kind_idx') AND i.indisvalid)",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if replaced {
+        sqlx::raw_sql("SET lock_timeout = '10s'")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::raw_sql("DROP INDEX CONCURRENTLY IF EXISTS idx_outbox_pending")
+            .execute(&mut *conn)
+            .await?;
     }
     Ok(())
 }

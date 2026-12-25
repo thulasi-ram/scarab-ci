@@ -4,14 +4,16 @@
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use scarab_engine::{RerunError, RunId, StepId};
+use scarab_engine::{RearmKind, RearmRequest, RerunError, RunId, StepId};
 use scarab_identity::Action;
+use scarab_project::WritePrecondition;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::runs::read::{snapshot_retention_dto, SnapshotRetentionDto};
+use crate::api::runs::read::{rerun_etag, snapshot_retention_dto, SnapshotRetentionDto};
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
+use crate::base::etag::write_precondition;
 use crate::base::people;
 use crate::base::run_facts::run_scope;
 use crate::exec::retention;
@@ -40,7 +42,8 @@ fn refuse_body(body: &axum::body::Bytes) -> Result<(), ApiError> {
 /// `202` body, git-bug 4afaa3e). `404` for an unknown step; `409` when the
 /// request conflicts with the step's state (ADR-0056 amendment: rerunning a step
 /// whose dependency has not succeeded, or retrying a non-failed step), or the
-/// Run kept changing under every plan (git-bug 05a9dc5). Generic
+/// Run kept changing under every plan (git-bug 05a9dc5). `412` when the Run
+/// was changed since the caller read it (git-bug 1fc77ae). Generic
 /// so the error mapping is never forked per handler.
 pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError> {
     match res {
@@ -51,6 +54,7 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
             Err(ApiError::Conflict(e.to_string()))
         }
         Err(e @ RerunError::NotFailed { .. }) => Err(ApiError::Conflict(e.to_string())),
+        Err(e @ RerunError::ChangedSinceRead) => Err(ApiError::PreconditionFailed(e.to_string())),
         Err(
             e @ (RerunError::CreationUnfinished
             | RerunError::Replaced(_)
@@ -89,6 +93,93 @@ fn file_expired(e: RerunError) -> ApiError {
     }
 }
 
+/// The intervention counts a Rerun, a Retry or ask anyway accepts the Run
+/// at, from its `If-Match`: a list of the tags `GET /v1/runs/{id}` answers
+/// as `rerun_etag`. `None` for no header, and for `*`, which holds for any
+/// Run there is. A weak tag (`W/"5"`) never matches. A value that is no
+/// list of tags, or holds none this server could have given, is 400 rather
+/// than no requirement: the request would go unguarded.
+fn unchanged_since(headers: &HeaderMap) -> Result<Option<Vec<u64>>, ApiError> {
+    let tags = match write_precondition(headers)? {
+        WritePrecondition::Any => return Ok(None),
+        WritePrecondition::Absent => {
+            return Err(ApiError::BadRequest(
+                "this route takes no `If-None-Match`".into(),
+            ))
+        }
+        WritePrecondition::Matches(tags) => tags,
+    };
+    if tags.iter().any(|t| t == "*") {
+        return Ok(None);
+    }
+    let malformed = || {
+        ApiError::BadRequest(
+            "`If-Match` takes the `rerun_etag` of the Run, quotes included".to_string(),
+        )
+    };
+    let mut counts = Vec::new();
+    let mut weak = false;
+    for tag in &tags {
+        let quoted = tag.strip_prefix("W/").unwrap_or(tag);
+        let value = quoted
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .ok_or_else(malformed)?;
+        weak |= tag.starts_with("W/");
+        counts.extend(value.parse().ok().filter(|c| &rerun_etag(*c) == tag));
+    }
+    if counts.is_empty() && !weak {
+        return Err(malformed());
+    }
+    Ok(Some(counts))
+}
+
+/// What the three POST handlers share. The refusals come in this order:
+/// 401/403, 400 (a body, a malformed `If-Match`), 404, 409 for a Run whose
+/// creation did not finish, 412, then the 409s of the plan.
+async fn rearm_step(
+    st: &AppState,
+    headers: &HeaderMap,
+    run: String,
+    step: String,
+    body: &axum::body::Bytes,
+    kind: RearmKind,
+) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
+    let run = RunId(run);
+    let scope = run_scope(st.db.as_ref(), &run).await;
+    // Bind the principal (ADR-0056): a rerun is a Take boundary and the
+    // event it emits carries WHO pressed it — the same attribution pattern as
+    // gate approval — and how the request arrived (ADR-0086 §6).
+    let caller = authorize_scoped_caller(st, headers, Action::Write, scope.as_ref()).await?;
+    refuse_body(body)?;
+    let unchanged_since = unchanged_since(headers)?;
+    let via = caller.delegation_trail();
+    let oracle = snapshot_oracle(st);
+    // The EXECUTED plan comes back as the body (git-bug 4afaa3e): the preview →
+    // confirm window is a real TOCTOU (a snapshot can expire between the two),
+    // and returning what actually happened lets the UI disclose a divergence
+    // instead of silently showing a stale scope.
+    let done = rerun_outcome(
+        scarab_engine::rearm(
+            &*st.db,
+            &*st.clock,
+            oracle.as_deref(),
+            RearmRequest {
+                run: &run,
+                step: &StepId(step),
+                kind,
+                unchanged_since: unchanged_since.as_deref(),
+                by: Some(&caller.principal.subject),
+                via: via.as_ref(),
+            },
+        )
+        .await,
+    )?;
+    let mut plan = plan_response(done.plan);
+    plan.rerun_etag = Some(rerun_etag(done.rearm_seq));
+    Ok((StatusCode::ACCEPTED, Json(plan)))
+}
+
 /// Rerun a step and its transitive descendants (smart invalidation) —
 /// **forks a new Take**. The target and every step depending on it are
 /// re-armed and re-run in dependency order; siblings and ancestors are left
@@ -99,12 +190,14 @@ fn file_expired(e: RerunError) -> ApiError {
     path = "/v1/runs/{id}/steps/{step}/rerun",
     params(
         ("id" = String, Path, description = "run id"),
-        ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded")
+        ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded"),
+        ("If-Match" = Option<String>, Header, description = "accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice")
     ),
     responses(
         (status = 202, description = "rerun accepted — the body is the EXECUTED plan", body = RerunPlanResponse),
-        (status = 400, description = "a body was sent; the route takes none"),
+        (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
+        (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
         (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
     )
 )]
@@ -114,32 +207,7 @@ pub(crate) async fn rerun_step(
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
-    let run = RunId(id);
-    let scope = run_scope(st.db.as_ref(), &run).await;
-    // Bind the principal (ADR-0056): a rerun is a Take boundary and the
-    // event it emits carries WHO pressed it — the same attribution pattern as
-    // gate approval — and how the request arrived (ADR-0086 §6).
-    let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
-    refuse_body(&body)?;
-    let via = caller.delegation_trail();
-    let oracle = snapshot_oracle(&st);
-    // The EXECUTED plan comes back as the body (git-bug 4afaa3e): the preview →
-    // confirm window is a real TOCTOU (a snapshot can expire between the two),
-    // and returning what actually happened lets the UI disclose a divergence
-    // instead of silently showing a stale scope.
-    let plan = rerun_outcome(
-        scarab_engine::rerun_step_widened(
-            &*st.db,
-            &*st.clock,
-            oracle.as_deref(),
-            &run,
-            &StepId(step),
-            Some(caller.principal.subject),
-            via,
-        )
-        .await,
-    )?;
-    Ok((StatusCode::ACCEPTED, Json(plan_response(plan))))
+    rearm_step(&st, &headers, id, step, &body, RearmKind::Rerun).await
 }
 
 /// **Ask anyway** on a gate that is Skipped by condition: re-arm it without
@@ -155,12 +223,14 @@ pub(crate) async fn rerun_step(
     path = "/v1/runs/{id}/gates/{step}/ask-anyway",
     params(
         ("id" = String, Path, description = "run id"),
-        ("step" = String, Path, description = "the gate step's key (preferred) or its authored step id, percent-encoded")
+        ("step" = String, Path, description = "the gate step's key (preferred) or its authored step id, percent-encoded"),
+        ("If-Match" = Option<String>, Header, description = "accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice")
     ),
     responses(
         (status = 202, description = "the gate is re-armed: the body is the EXECUTED plan", body = RerunPlanResponse),
-        (status = 400, description = "a body was sent; the route takes none"),
+        (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
+        (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
         (status = 409, description = "the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
     )
 )]
@@ -170,25 +240,7 @@ pub(crate) async fn ask_anyway(
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
-    let run = RunId(id);
-    let scope = run_scope(st.db.as_ref(), &run).await;
-    let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
-    refuse_body(&body)?;
-    let via = caller.delegation_trail();
-    let oracle = snapshot_oracle(&st);
-    let plan = rerun_outcome(
-        scarab_engine::ask_anyway(
-            &*st.db,
-            &*st.clock,
-            oracle.as_deref(),
-            &run,
-            &StepId(step),
-            Some(caller.principal.subject),
-            via,
-        )
-        .await,
-    )?;
-    Ok((StatusCode::ACCEPTED, Json(plan_response(plan))))
+    rearm_step(&st, &headers, id, step, &body, RearmKind::AskAnyway).await
 }
 
 /// The ADR-0061 s5 snapshot-availability oracle, when this deployment has a
@@ -217,12 +269,14 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
     path = "/v1/runs/{id}/steps/{step}/retry",
     params(
         ("id" = String, Path, description = "run id"),
-        ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded")
+        ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded"),
+        ("If-Match" = Option<String>, Header, description = "accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice")
     ),
     responses(
         (status = 202, description = "retry accepted — the body is the EXECUTED plan", body = RerunPlanResponse),
-        (status = 400, description = "a body was sent; the route takes none"),
+        (status = 400, description = "a body was sent (the route takes none), or `If-Match` is not a `rerun_etag`"),
         (status = 404, description = "no such run or step"),
+        (status = 412, description = "`If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish"),
         (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: \"file_expired\", message}`")
     )
 )]
@@ -232,25 +286,7 @@ pub(crate) async fn retry_step(
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
-    let run = RunId(id);
-    let scope = run_scope(st.db.as_ref(), &run).await;
-    let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
-    refuse_body(&body)?;
-    let via = caller.delegation_trail();
-    let oracle = snapshot_oracle(&st);
-    let plan = rerun_outcome(
-        scarab_engine::retry_step_widened(
-            &*st.db,
-            &*st.clock,
-            oracle.as_deref(),
-            &run,
-            &StepId(step),
-            Some(caller.principal.subject),
-            via,
-        )
-        .await,
-    )?;
-    Ok((StatusCode::ACCEPTED, Json(plan_response(plan))))
+    rearm_step(&st, &headers, id, step, &body, RearmKind::Retry).await
 }
 
 /// `GET …/steps/{step}/rerun-plan` body: what a rerun/retry of this step would
@@ -284,6 +320,10 @@ pub struct RerunPlanResponse {
     /// member's WHY (git-bug 4afaa3e) — computed by the engine, identically for
     /// this preview and for the plan a POST rerun/retry executes and returns.
     pub steps: Vec<PlannedStepDto>,
+    /// The Run's `rerun_etag` after an accepted Rerun, Retry or ask anyway,
+    /// to send with the next one. Absent on the preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerun_etag: Option<String>,
 }
 
 /// Why a step is in a rerun plan (git-bug 4afaa3e).
@@ -356,6 +396,7 @@ fn plan_response(plan: scarab_engine::RerunPlan) -> RerunPlanResponse {
                 is_gate: s.is_gate,
             })
             .collect(),
+        rerun_etag: None,
     }
 }
 

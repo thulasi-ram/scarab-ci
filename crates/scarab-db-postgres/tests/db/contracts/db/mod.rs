@@ -1317,10 +1317,10 @@ contract_test!(
     repository_lists_read_any_spelling_of_its_name
 );
 
-/// A launch reads the Run's org with the step's spec, and a shared service's
-/// with the compiled Pipeline, each in the one read it made before (git-bug
-/// dc03e80). A Run of no repository has none, and the org is not stored in
-/// the spec.
+/// A launch reads the Run's org and Project with the step's spec, and a shared
+/// service's org with the compiled Pipeline, each in the one read it made
+/// before (git-bug dc03e80, 9045415). A Run of no repository has neither, and
+/// they are not stored in the spec.
 async fn a_launch_reads_the_runs_org(db: &dyn Db) {
     let step = StepId("build".into());
     for (id, org) in [("r-acme", Some("acme")), ("r-inline", None)] {
@@ -1334,6 +1334,7 @@ async fn a_launch_reads_the_runs_org(db: &dyn Db) {
         .unwrap();
         let stored = StepSpec {
             org: Some("of-the-writer".into()),
+            project: Some("of-the-writer".into()),
             ..stored
         };
         db.create_step_run(&run, &step, Some(&stored), &[], Timestamp(7))
@@ -1342,9 +1343,13 @@ async fn a_launch_reads_the_runs_org(db: &dyn Db) {
         if let Some(org) = org {
             db.set_run_tenant(&run, org, "web").await.unwrap();
         }
+        let project = org.map(|_| "web".to_string());
         let org = org.map(str::to_string);
         let spec = db.step_spec(&run, &step).await.unwrap().unwrap();
-        assert_eq!((spec.image.as_str(), &spec.org), ("busybox", &org));
+        assert_eq!(
+            (spec.image.as_str(), &spec.org, &spec.project),
+            ("busybox", &org, &project)
+        );
         assert_eq!(db.run_ir_and_org(&run).await.unwrap(), Some((ir, org)));
     }
     let unknown = RunId("r-none".into());

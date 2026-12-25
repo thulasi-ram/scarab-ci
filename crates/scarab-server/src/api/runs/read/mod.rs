@@ -45,6 +45,12 @@ pub struct RunStatusResponse {
     /// untenanted inline runs and pre-allocation runs. Distinct from `id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_number: Option<i64>,
+    /// The tag a Rerun, a Retry or ask anyway sends as `If-Match`, quotes
+    /// included, to be accepted only while the Run is as it was read. It
+    /// changes with every intervention on the Run (a Rerun, a Retry, a
+    /// cancel, a Run the server ended with its steps) and not as its steps
+    /// progress. Read together with `steps`.
+    pub rerun_etag: String,
     pub steps: Vec<StepStatusDto>,
     /// The Run's Check lanes beside the default one, by name, each with its
     /// own verdict. `status` is the default lane's. Omitted when the Run
@@ -967,6 +973,11 @@ pub(crate) async fn list_runs(
     }))
 }
 
+/// The `rerun_etag` of a Run with `rearm_seq` interventions on it.
+pub(crate) fn rerun_etag(rearm_seq: u64) -> String {
+    format!("\"{rearm_seq}\"")
+}
+
 /// Current status of a run and its steps.
 #[utoipa::path(
     get,
@@ -985,8 +996,10 @@ pub(crate) async fn get_run(
     if let Some(scarab_identity::Scope::Project { org, .. }) = scope.as_ref() {
         st.note_org_visit(&caller, org).await;
     }
+    // The tag comes with the steps in one read, and before the rest: a tag
+    // newer than the steps shown would let a Rerun confirmed on them through.
+    let (rearm_seq, steps) = st.db.steps_with_rearm_seq(&run).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
-    let steps = st.db.steps_of_run(&run).await?;
     let params = st.db.run_params(&run).await?;
     let pipeline = st.db.run_pipeline(&run).await?;
     let trigger_title = st.db.run_trigger_title(&run).await?;
@@ -1286,6 +1299,7 @@ pub(crate) async fn get_run(
         id: run.0,
         status: run_status_name(status).to_string(),
         run_number,
+        rerun_etag: rerun_etag(rearm_seq),
         steps: step_dtos,
         check_lanes,
         params,

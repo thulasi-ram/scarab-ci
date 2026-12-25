@@ -468,6 +468,7 @@ const runBase = (id: string, n: number, status: string, pipeline: string, title:
   origin_pr_base: null,
   params: {},
   snapshot_retention: { retention_days: 14, expired: false, pinned: false },
+  rerun_etag: '"0"',
   steps,
 });
 

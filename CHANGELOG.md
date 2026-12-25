@@ -47,11 +47,18 @@ release.yml uses that version's section as the GitHub Release text. See
 - **An API token that lists its operations needs two more for the bulk move.** One that lists `diagnosis.move.check`
   needs `diagnosis.moves.check` to check many Projects at once, and one that lists `diagnosis.repair` needs
   `diagnosis.moves.repair` to move them. The operations for a single Project are as before.
-- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0168_revert.sql`. It
-  drops the column that records the check lane of each step, so the lanes of existing steps are lost: after another
-  upgrade, a failure in one of them fails its Run. Take `allow_fork_code` out of the placement config too: a 0.30 server
-  does not start with it. Every profile that is not `registry_auth_only` or `privileged_only` is then open to forks
-  again.
+- **The first start builds an index on the `outbox` table.** The build reads the whole table twice and waits for
+  transactions that were open before it. With `strategy.type: Recreate`, the chart's default, no server runs while it
+  builds. With `RollingUpdate` the old servers go on meanwhile. The startup probe allows 30 minutes, then the Pod
+  starts again and the build with it. If your table is large, build the index while 0.30 still runs, and the upgrade
+  finds it:
+  `CREATE INDEX CONCURRENTLY outbox_pending_kind_idx ON outbox (kind, id) WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL;`
+- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0169_revert.sql`, then
+  `rollback/0168_revert.sql`. The first builds the old index on `outbox` again. The second drops the column that records
+  the check lane of each step, so the lanes of existing steps are lost: after another upgrade, a failure in one of them
+  fails its Run. Take `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does not start
+  with them. Every profile that is not `registry_auth_only` or `privileged_only` is then open to forks and to every
+  Project again.
 
 ### Features
 
@@ -70,10 +77,30 @@ release.yml uses that version's section as the GitHub Release text. See
   0.30 server refuses the pipeline, or fails a Run already started when a lane's step fails.
   See [Check lanes](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#check-lanes-check_lane).
 
+- **A placement profile can be limited to some Orgs and Projects.** With
+  `only_for: { orgs: [acme], projects: [globex/render] }` on a profile, a Run of another Project whose step names it is
+  refused, and each launch checks it again. A step of a fork's code may not name such a profile either, unless it also has
+  `allow_fork_code: true`. Finish the upgrade before you add the key: a 0.30 server does not start with it.
+  With `strategy.type: RollingUpdate` the limit holds once every server Pod has restarted with the new config.
+  See [Profiles for some Orgs or Projects](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#profiles-for-some-orgs-or-projects).
+
+- **A Rerun or a Retry whose answer was lost can be sent again without running twice.** `GET /v1/runs/{id}` answers
+  `rerun_etag`. A Rerun, a Retry or an ask anyway that sends it as `If-Match` is accepted only while the Run was not
+  changed since (a Rerun, a Retry, a cancel or another intervention), and otherwise gets 412. The web UI sends it.
+  `scarab rerun` and `scarab retry` send it too, and try up to three times when the answer is lost. They exit with 3, a
+  new code, when the server may have accepted the request and the command cannot tell. With `strategy.type: RollingUpdate` this holds once every
+  server Pod is new. See [From the CLI](https://thulasi-ram.github.io/scarab-ci/usage/runs/#from-the-cli).
+
 ### Enhancement
 
 - **The server and Depot Pods run with a seccomp profile and their own group.** See Breaking changes for the clusters
   that need other values.
+
+- **Messages the server gave up on no longer slow down its queue.** Scarab keeps them in the `outbox` table, and each
+  look for work read all of them again. A new index holds the waiting messages only, by kind.
+
+- **A Postgres `statement_timeout` no longer stops an upgrade.** The migrations and the index builds at start run
+  without one. An index whose build was cut off is built again at the next start, also when it is missing.
 
 ### Bug Fixes
 

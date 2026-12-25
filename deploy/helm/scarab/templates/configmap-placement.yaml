@@ -23,8 +23,9 @@
 
        The server refuses to start with a mistake in a `privileged_only` profile.
        The chart refuses the same ones (placement/privileged_only.rs), because its
-       default strategy stops the old server before the new one starts. So does it
-       refuse a profile key the server does not know (`PlacementProfile`), a
+       default strategy stops the old server before the new one starts. The same
+       holds for a mistake in an `only_for` (placement/only_for.rs). It also
+       refuses a profile key the server does not know (`PlacementProfile`), a
        misspelled mark for one, and a mark the server cannot read. The server
        reads `"true"` in quotes too. */ -}}
 {{- $known := list "baseline" "default_resources" "omit_step_cpu_limit" "prefer_upstream_node" "profiles" "author_overlay" "allow_privileged_on_shared_nodes" -}}
@@ -46,7 +47,7 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $profileKeys := list "name" "default" "k8s" "registry_auth_only" "privileged_only" "allow_fork_code" -}}
+{{- $profileKeys := list "name" "default" "k8s" "registry_auth_only" "privileged_only" "allow_fork_code" "only_for" -}}
 {{- range $p := .Values.scarab.placement.profiles }}
 {{- range $key, $value := $p }}
 {{- if not (has $key $profileKeys) }}
@@ -63,13 +64,46 @@
 {{- if and (eq (lower (toString $p.default)) "true") (eq (lower (toString $p.allow_fork_code)) "false") }}
 {{- fail (printf "scarab.placement: profile %q sets both `default` and `allow_fork_code: false`; a fork's step that names no profile would run on it" $p.name) }}
 {{- end }}
+{{- $same := 0 }}
+{{- range $names }}{{- if eq . (toString $p.name) }}{{- $same = add1 $same }}{{- end }}{{- end }}
+{{- if hasKey $p "only_for" }}
+{{- if not (kindIs "map" $p.only_for) }}
+{{- fail (printf "scarab.placement: profile %q has `only_for` as %s; list `orgs` or `projects` under it, or remove the key to open the profile to every Project" (toString $p.name) (toJson $p.only_for)) }}
+{{- end }}
+{{- if eq (lower (toString $p.default)) "true" }}
+{{- fail (printf "scarab.placement: profile %q sets both `default` and `only_for`; a step of any Project that names no profile would run on it" (toString $p.name)) }}
+{{- end }}
+{{- if gt (int $same) 1 }}
+{{- fail (printf "scarab.placement: profile %q sets `only_for` and another profile has the same name; list every Org and Project in one profile" (toString $p.name)) }}
+{{- end }}
+{{- range $key, $entries := $p.only_for }}
+{{- if not (has $key (list "orgs" "projects")) }}
+{{- fail (printf "scarab.placement: profile %q: unknown key %q in `only_for` — it has orgs, projects" (toString $p.name) $key) }}
+{{- end }}
+{{- if not (kindIs "slice" $entries) }}
+{{- fail (printf "scarab.placement: profile %q: `only_for.%s` is %s; it takes a list" (toString $p.name) $key (toJson $entries)) }}
+{{- end }}
+{{- range $entry := $entries }}
+{{- if not (kindIs "string" $entry) }}
+{{- fail (printf "scarab.placement: profile %q lists %s in `only_for.%s`, which is not text; put a name such as \"1234\" or \"true\" in quotes" (toString $p.name) (toJson $entry) $key) }}
+{{- end }}
+{{- if and (eq $key "orgs") (not (regexMatch "^[A-Za-z0-9._-]+$" (toString $entry))) }}
+{{- fail (printf "scarab.placement: profile %q lists %s in `only_for.orgs`; write an Org's name, such as `acme`" (toString $p.name) (toJson $entry)) }}
+{{- end }}
+{{- if and (eq $key "projects") (or (not (regexMatch "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$" (toString $entry))) (regexMatch "(?i)[.]git$" (toString $entry))) }}
+{{- fail (printf "scarab.placement: profile %q lists %s in `only_for.projects`; write a Project as `org/name`, such as `acme/web`, without `.git`. For every Project of an Org, list the Org in `only_for.orgs`" (toString $p.name) (toJson $entry)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not (or $p.only_for.orgs $p.only_for.projects) }}
+{{- fail (printf "scarab.placement: profile %q has an empty `only_for`; list `orgs` or `projects` under it, or remove the key to open the profile to every Project" (toString $p.name)) }}
+{{- end }}
+{{- end }}
 {{- if eq (lower (toString $p.privileged_only)) "true" }}
 {{- $spec := ($p.k8s | default dict).spec | default dict }}
 {{- $node := ($spec.affinity | default dict).nodeAffinity | default dict }}
 {{- $chooses := or $spec.runtimeClassName ($node.requiredDuringSchedulingIgnoredDuringExecution | default dict).nodeSelectorTerms }}
 {{- range $_, $value := $spec.nodeSelector }}{{- if not (kindIs "invalid" $value) }}{{- $chooses = true }}{{- end }}{{- end }}
-{{- $same := 0 }}
-{{- range $names }}{{- if eq . (toString $p.name) }}{{- $same = add1 $same }}{{- end }}{{- end }}
 {{- if not $chooses }}
 {{- fail (printf "scarab.placement: profile %q is marked `privileged_only` and does not say where its Pods run; set `spec.nodeSelector`, a required node affinity or `spec.runtimeClassName` in its `k8s`" $p.name) }}
 {{- end }}

@@ -171,6 +171,7 @@ fn spec() -> StepSpec {
         registry_auth_decided_off: false,
         run_file_roots: vec![],
         org: None,
+        project: None,
         identities: vec!["deploy-aws".into()],
         admitted_identities: vec![AdmittedCloudIdentity {
             name: "deploy-aws".into(),

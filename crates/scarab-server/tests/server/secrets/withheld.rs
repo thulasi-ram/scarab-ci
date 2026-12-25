@@ -792,6 +792,7 @@ steps:
             registry_auth_only: true,
             privileged_only: false,
             allow_fork_code: None,
+            only_for: None,
         }],
         ..Default::default()
     }));

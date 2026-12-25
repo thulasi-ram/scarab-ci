@@ -6,8 +6,9 @@
 use scarab_engine::{DbError, RunId};
 use std::sync::Arc;
 
-use crate::base::{oauth, policy_checkpoints};
+use crate::base::oauth;
 use crate::exec::forge_token;
+use crate::govern::policy_checkpoints;
 use crate::govern::refusal::Refusal;
 use crate::launch::file_inputs::FileStorage;
 use crate::launch::origin::TriggerError;
@@ -714,6 +715,9 @@ pub(crate) struct PlacementAdmission<'a> {
     /// Whether the Run builds fork code, whose Steps may not name every
     /// profile (git-bug 952b9d8).
     pub(crate) fork_code: bool,
+    /// The Run's repository: the operator may open a profile to some Orgs
+    /// and Projects only (git-bug 9045415).
+    pub(crate) repo: Option<&'a scarab_forge::RepoRef>,
 }
 
 /// Admit one Step's privilege request ([`admit_step_grants`]), its
@@ -759,6 +763,10 @@ pub(crate) fn admit_step_privileges(
             privileged: grants.privileged,
             add_capabilities: &grants.add_capabilities,
             fork_code: placement.fork_code || locked_out,
+            project: placement.repo.map(|r| scarab_executor_k8s::RunProject {
+                org: &r.owner,
+                project: &r.name,
+            }),
         };
         let refused = placement_profile_refusals(placement.config, &step.id, names, asks);
         if !refused.is_empty() {
@@ -770,6 +778,7 @@ pub(crate) fn admit_step_privileges(
 
 /// What the operator's placement config refuses in a Step's
 /// `placement_profiles` (RT-R2-2): a name its registry does not hold, a
+/// profile not open to the Run's Project (git-bug 9045415), a
 /// `registry_auth_only` profile on a Step without `registry_auth`, a profile
 /// that sets a ServiceAccount on a Step with `identities:`, a profile the
 /// operator does not give to fork code (git-bug 952b9d8), a

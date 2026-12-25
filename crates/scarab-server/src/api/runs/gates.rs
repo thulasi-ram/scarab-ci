@@ -18,9 +18,10 @@ use crate::api::runs::rerun::rerun_outcome;
 use crate::auth::authorize_scoped_caller;
 use crate::base::approvers::forge_teams::approver_group_unread;
 use crate::base::error::ApiError;
+use crate::base::people;
 use crate::base::run_facts::run_scope;
-use crate::base::{people, policy_checkpoints};
 use crate::govern::gate_release::{gate_reject_reason, ApprovalRule, GateRelease};
+use crate::govern::policy_checkpoints;
 use crate::state::AppState;
 
 /// The answer to a gate approval.

@@ -1,5 +1,5 @@
 //! [`PostgresDb::migrate`]: an index a failed `CONCURRENTLY` build left
-//! invalid is built again, and servers that start at once take turns. Of
+//! invalid, or that is missing, is built again, and servers that start at once take turns. Of
 //! Postgres alone, so not a contract.
 
 use super::{attempt, seed_run_and_step};
@@ -43,7 +43,7 @@ async fn break_index(pool: &sqlx::PgPool, name: &str, table: &str, column: &str)
 /// `migrate` builds it again, when the migration runs again (the failed run
 /// was not recorded) and when it is recorded already. `seed` writes two rows
 /// with one value of the column. Kills: an invalid index left in place,
-/// which the planner never uses; an index left out of `CONCURRENT_INDEXES`.
+/// which the planner never uses; a missing one never built; an index left out of `CONCURRENT_INDEXES`.
 async fn rebuilds_an_invalid_concurrent_index(
     name: &str,
     table: &str,
@@ -74,6 +74,15 @@ async fn rebuilds_an_invalid_concurrent_index(
 
     // The migration recorded with the index invalid.
     break_index(&tdb.pool, name, table, column).await;
+    db.migrate().await.unwrap();
+    assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+
+    // Recorded with no index: a server killed between the drop of the invalid
+    // one and the build.
+    sqlx::raw_sql(&format!("DROP INDEX {name}"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
     db.migrate().await.unwrap();
     assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
     tdb.cleanup().await;
@@ -204,6 +213,85 @@ async fn migrate_builds_the_drain_record_indexes_again_when_they_are_invalid() {
         )
         .await;
     }
+}
+
+/// 0169's `outbox_pending_kind_idx` replaces `idx_outbox_pending`, which the
+/// server drops at start and no migration does.
+/// Kills: the old index left to cost a write per message; the new one left
+/// invalid with the old one dropped, so no claim has an index.
+#[tokio::test]
+async fn migrate_leaves_the_outbox_with_its_new_index_only() {
+    const NEW: &str = "outbox_pending_kind_idx";
+    const OLD: &str = "idx_outbox_pending";
+    rebuilds_an_invalid_concurrent_index(NEW, "outbox", "kind", 169, |db| {
+        Box::pin(async move {
+            for key in ["m1", "m2"] {
+                db.enqueue_outbox(&super::msg(&RunId("r".into()), "launch_step", key))
+                    .await
+                    .unwrap();
+            }
+        })
+    })
+    .await;
+
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    assert_eq!(index_state(&tdb.pool, NEW).await, Some((true, false)));
+    assert_eq!(index_state(&tdb.pool, OLD).await, None);
+
+    // An upgrade whose build failed: the new index invalid, the old one there.
+    for key in ["m1", "m2"] {
+        db.enqueue_outbox(&super::msg(&RunId("r".into()), "launch_step", key))
+            .await
+            .unwrap();
+    }
+    break_index(&tdb.pool, NEW, "outbox", "kind").await;
+    sqlx::raw_sql("CREATE INDEX idx_outbox_pending ON outbox (id) WHERE dispatched_at IS NULL")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    assert_eq!(index_state(&tdb.pool, NEW).await, Some((true, false)));
+    assert_eq!(index_state(&tdb.pool, OLD).await, None);
+    tdb.cleanup().await;
+}
+
+/// The old index cannot be dropped: here a table has its name, so Postgres
+/// refuses the statement. The server starts, and its connection keeps no
+/// timeout of the migration's.
+/// Kills: a failed drop that stops every start.
+#[tokio::test]
+async fn a_failed_drop_of_the_replaced_index_does_not_stop_the_start() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    // One connection, so the one asked below is the one that migrated.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&tdb.url())
+        .await
+        .unwrap();
+    let db = PostgresDb::with_pool(pool.clone());
+    db.migrate().await.unwrap();
+    sqlx::raw_sql("CREATE TABLE idx_outbox_pending ()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let timeouts = "SELECT current_setting('statement_timeout') || current_setting('lock_timeout')";
+    db.migrate().await.unwrap();
+    let after: String = sqlx::query_scalar(timeouts).fetch_one(&pool).await.unwrap();
+    let default: String = sqlx::query_scalar(timeouts)
+        .fetch_one(&tdb.pool)
+        .await
+        .unwrap();
+    assert_eq!(after, default);
+    pool.close().await;
+    tdb.cleanup().await;
 }
 
 /// Two servers start at once with one index to build and one that an earlier

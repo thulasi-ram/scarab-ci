@@ -6,9 +6,11 @@
 //! name. Any other could give a stranger a credential or a way to the node,
 //! so the Step is refused, unless the operator says with `allow_fork_code`
 //! that a fork may have the profile. What counts as choosing nodes is a list
-//! ([`beyond_node_choice`]): a field it does not hold closes the profile. The
-//! mark works the other way too: `false` keeps a fork off nodes that only cost
-//! money.
+//! ([`beyond_node_choice`]): a field it does not hold closes the profile. So
+//! does `only_for`: a fork's pull request runs in the Project it is opened on,
+//! and the operator gave the profile to that Project, not to the fork's
+//! author. The mark works the other way too: `false` keeps a fork off nodes
+//! that only cost money.
 //!
 //! What a fork's Step gets without naming it, the baseline and the default
 //! profile, is not decided here: the server warns of it when it loads the
@@ -32,18 +34,32 @@ impl PlacementConfig {
     }
 
     /// Whether a Step of fork code may name `profile`: as the operator
-    /// marked it, else when every field of it is known to do no more than
-    /// choose nodes and the like. Two unmarked profiles are allowed whatever they hold: the
-    /// default one, which the Step gets when it names none, and a
-    /// `registry_auth_only` one, which a fork's push Step runs without.
+    /// marked it, else when nothing in it closes it.
     pub(super) fn allows_fork_code(&self, profile: &PlacementProfile) -> bool {
-        profile.allow_fork_code.unwrap_or_else(|| {
-            profile.registry_auth_only
-                || self
-                    .default_profile()
-                    .is_some_and(|default| default.name == profile.name)
-                || profile.k8s.as_ref().and_then(beyond_node_choice).is_none()
-        })
+        profile
+            .allow_fork_code
+            .unwrap_or_else(|| self.closed_by(profile).is_none())
+    }
+
+    /// What closes `profile` to fork code while it has no `allow_fork_code`
+    /// mark: `only_for`, or else the first field not known to do no more than
+    /// choose nodes and the like. Two profiles stay open whatever they hold:
+    /// a `registry_auth_only` one, which a fork's push Step runs without, and
+    /// the default one, which the Step gets when it names none.
+    fn closed_by(&self, profile: &PlacementProfile) -> Option<String> {
+        if profile.registry_auth_only {
+            return None;
+        }
+        if profile.only_for.is_some() {
+            return Some("only_for".to_string());
+        }
+        let is_default = self
+            .default_profile()
+            .is_some_and(|default| default.name == profile.name);
+        if is_default {
+            return None;
+        }
+        beyond_node_choice(profile.k8s.as_ref()?)
     }
 
     /// The profiles without an `allow_fork_code` mark that a Step of fork
@@ -53,8 +69,8 @@ impl PlacementConfig {
     pub fn closed_to_fork_code(&self) -> Vec<(&str, String)> {
         self.profiles
             .iter()
-            .filter(|p| p.allow_fork_code.is_none() && !self.allows_fork_code(p))
-            .filter_map(|p| Some((p.name.as_str(), beyond_node_choice(p.k8s.as_ref()?)?)))
+            .filter(|p| p.allow_fork_code.is_none())
+            .filter_map(|p| Some((p.name.as_str(), self.closed_by(p)?)))
             .collect()
     }
 
@@ -118,7 +134,19 @@ mod tests {
             with(json!({ "containers": [c] }))
         };
         let meta = |m: Value| profile(json!({ "metadata": m }));
+        let acme = json!({ "orgs": ["acme"] });
         for (closed, by) in [
+            // A fork's Run is in the listed Project. `only_for` closes the
+            // profile with no other field, and with one that is open alone.
+            (json!({ "name": "p", "only_for": acme }), "only_for"),
+            (
+                json!({
+                    "name": "p",
+                    "only_for": acme,
+                    "k8s": { "spec": { "nodeSelector": { "gpu": "a100" } } },
+                }),
+                "only_for",
+            ),
             (
                 with(json!({ "serviceAccountName": "deployer" })),
                 "spec.serviceAccountName",
@@ -316,6 +344,9 @@ mod tests {
         assert!(!refused(
             json!({ "name": "p", "allow_fork_code": true, "k8s": account })
         ));
+        assert!(!refused(json!({
+            "name": "p", "allow_fork_code": true, "only_for": { "orgs": ["acme"] }, "k8s": account
+        })));
         assert!(refused(
             json!({ "name": "p", "allow_fork_code": false, "k8s": nodes })
         ));
@@ -328,6 +359,9 @@ mod tests {
         assert!(!refused(
             json!({ "name": "p", "registry_auth_only": true, "k8s": account })
         ));
+        assert!(!refused(json!({
+            "name": "p", "registry_auth_only": true, "only_for": { "orgs": ["acme"] }
+        })));
         let err = config(json!([{ "name": "p", "default": true, "allow_fork_code": false }]))
             .validate()
             .unwrap_err();

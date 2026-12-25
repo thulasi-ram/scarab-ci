@@ -335,7 +335,7 @@ where
 /// when there is one.
 fn trigger_record(
     event: &scarab_forge::Event,
-    started_by: Option<&crate::base::policy_checkpoints::Named>,
+    started_by: Option<&crate::govern::policy_checkpoints::Named>,
 ) -> serde_json::Value {
     let mut record = serde_json::json!({ "trigger": event.context() });
     if let Some(actor) = event.actor() {
@@ -694,6 +694,7 @@ async fn write_run_from_ir(
                         author_overlay: admitted.author_overlay,
                         config: admitted.placement,
                         fork_code: event.is_fork_code(),
+                        repo: event.repo(),
                     },
                 )
                 .map_err(TriggerError::Pipeline)?
@@ -782,6 +783,7 @@ async fn write_run_from_ir(
                 // Filled at each launch from the Run's stored file roots.
                 run_file_roots: Vec::new(),
                 org: None,
+                project: None,
             };
             db.create_step_run(run, &step_id, Some(&spec), &needs, now)
                 .await?;

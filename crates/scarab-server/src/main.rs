@@ -968,10 +968,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .with_environment_governance(db.clone(), pg.clone())
                     .with_identities(pg.clone())
                     .with_member_groups(pg.clone(), pg.clone())
-                    .with_forge_teams(forge_teams.clone())
-                    // A Step whose placement profile carries its registry
-                    // login is not told it has none.
-                    .with_placement(Arc::new(placement.clone()));
+                    .with_forge_teams(forge_teams.clone());
+                    // A Step that may not have its placement profile is
+                    // refused before its credential is asked for, and one
+                    // whose profile carries its registry login is not told it
+                    // has none. Another executor applies no placement.
+                    if matches!(config.executor, ExecutorKind::K8s) {
+                        forge_exec = forge_exec.with_placement(Arc::new(placement.clone()));
+                    }
                     // As above, before a forge credential is asked for.
                     if !config.oauth.is_empty() {
                         forge_exec = forge_exec.with_approver_standing(

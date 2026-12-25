@@ -216,6 +216,25 @@ The pipeline is its file name without `.yaml` (`deploy`), its file name (`deploy
 starting a Run. `scarab retry <run> <step>` tries a failed step again, and `scarab rerun <run>
 <step>` runs a step and the steps after it again.
 
+Both commands read the Run first and send its tag, `rerun_etag` in the answer of `GET /v1/runs/{id}`,
+as `If-Match`. The server accepts the request only while the Run is as it was read, so when the
+answer is lost (the connection drops, the answer is 500, 502, 503 or 504, or nothing comes for 60
+seconds) the command can send the same request again, at most three times in all. It reads the Run
+again before each further try and sends the request only while the tag is the same. The exit code says
+what happened:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Accepted. Also when the answer was lost and the Run shows this Rerun or Retry as its one change since, which may be another person's request for the same step. |
+| 1 | Refused or never sent; the message says which. When the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention), look at it and run the command again. |
+| 3 | No usable answer, and the server may have accepted it: the answer was lost, or it was not the server's (a proxy's login page). Look at the Run before you run the command again. |
+
+The API takes the tag on Rerun, Retry and ask anyway. With `If-Match` it answers 412 when the Run was
+changed since, and the answer to an accepted request holds the next `rerun_etag`. Without the header
+a request is accepted as often as it is sent, and so it is behind a proxy that removes the header.
+When the Run it reads has no tag (an older server, or the read failed), the CLI sends the request
+once, and exits 3 when the answer is lost.
+
 A Rerun or a Retry never brings back a step its own `when:` skipped when the Run was created, and
 a Rerun of such a step is refused: start a new Run whose event or inputs make its `when:` true.
 The Run page disables **Rerun from here** on it and says why. See

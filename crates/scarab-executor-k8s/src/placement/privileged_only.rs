@@ -11,7 +11,8 @@
 //! ([`PlacementConfig::privileged_only_warnings`]).
 
 use super::fragment::{container_grants, privileged_grants};
-use super::PlacementConfig;
+use super::only_for::is_open_to;
+use super::{PlacementConfig, RunProject};
 use crate::author_overlay::listed;
 use scarab_engine::StepSpec;
 use scarab_pipeline::PlacementProfile;
@@ -46,7 +47,10 @@ pub(super) enum PrivilegedOnlyRefusal {
     NotEntitled { profile: String },
     /// It has a privileged grant, and the config holds no such profile.
     NoProfile,
-    /// It has a privileged grant and names none of several such profiles.
+    /// It has a privileged grant, and no such profile is open to its Project.
+    NoneOpen,
+    /// It has a privileged grant and names none of several such profiles open
+    /// to its Project.
     SeveralProfiles,
 }
 
@@ -71,6 +75,10 @@ impl PrivilegedOnlyRefusal {
             PrivilegedOnlyRefusal::NoProfile => {
                 format!("{} none. Ask the operator to add one", needs())
             }
+            PrivilegedOnlyRefusal::NoneOpen => format!(
+                "{} none open to this Project. Ask the operator to open one to it",
+                needs()
+            ),
             PrivilegedOnlyRefusal::SeveralProfiles => format!(
                 "{} more than one. Name one in `placement_profiles`; the operator has the names",
                 needs()
@@ -108,13 +116,18 @@ impl PlacementConfig {
         self.profiles.iter().filter(|p| p.privileged_only)
     }
 
-    /// Checks the profiles `names` against the grants a Step holds, and
-    /// returns the privileged-only profile Scarab adds to them. `Ok(None)`:
-    /// nothing to add.
+    /// Checks the profiles `names` against the grants a Step of `project`
+    /// holds, and returns the privileged-only profile Scarab adds to them.
+    /// `Ok(None)`: nothing to add. Only the profiles open to `project` count.
+    /// With none of them open, `allow_privileged_on_shared_nodes` does not
+    /// apply: the operator closed the profile to this Project, and other
+    /// Pods' nodes give it more, not less. The caller refuses a closed profile
+    /// in `names`.
     fn privileged_only_to_add(
         &self,
         names: &[String],
         grants: &[String],
+        project: Option<RunProject<'_>>,
     ) -> Result<Option<&PlacementProfile>, PrivilegedOnlyRefusal> {
         let named = names
             .iter()
@@ -130,27 +143,33 @@ impl PlacementConfig {
         if named.is_some() {
             return Ok(None);
         }
-        let mut profiles = self.privileged_only_profiles();
-        match (profiles.next(), profiles.next()) {
+        let mut open = self
+            .privileged_only_profiles()
+            .filter(|p| is_open_to(p, project));
+        match (open.next(), open.next()) {
             (Some(only), None) => Ok(Some(only)),
             (Some(_), Some(_)) => Err(PrivilegedOnlyRefusal::SeveralProfiles),
+            (None, _) if self.privileged_only_profiles().next().is_some() => {
+                Err(PrivilegedOnlyRefusal::NoneOpen)
+            }
             (None, _) if self.allow_privileged_on_shared_nodes => Ok(None),
             (None, _) => Err(PrivilegedOnlyRefusal::NoProfile),
         }
     }
 
-    /// Why `step`, which names the profiles `names` and was admitted with
-    /// these grants, cannot be placed. Run creation and the launch both ask
-    /// here.
+    /// Why `step` of `project`, which names the profiles `names` and was
+    /// admitted with these grants, cannot be placed. Run creation and the
+    /// launch both ask here.
     pub(super) fn privileged_only_refusal(
         &self,
         step: &str,
         names: &[String],
         privileged: bool,
         add_capabilities: &[String],
+        project: Option<RunProject<'_>>,
     ) -> Option<String> {
         let grants = privileged_grants(privileged, add_capabilities);
-        self.privileged_only_to_add(names, &grants)
+        self.privileged_only_to_add(names, &grants, project)
             .err()
             .map(|refusal| refusal.message(step, &grants))
     }
@@ -159,18 +178,24 @@ impl PlacementConfig {
     /// the ones it names, or the default one, then the privileged-only one,
     /// whose choice of nodes no other profile may replace. The default one is
     /// left out when Scarab adds one: the two could choose nodes no node is
-    /// both of. Names the registry does not hold are left out, and nothing is
-    /// added to a Step that is refused; `step_layers` refuses both first.
+    /// both of. Names the registry does not hold or that are not open to the
+    /// Run's Project are left out, and nothing is added to a Step that is
+    /// refused; `step_layers` refuses all three first.
     pub(super) fn profiles_for(&self, spec: &StepSpec) -> Vec<(&PlacementProfile, GivenBy)> {
         let names = &spec.placement_profiles;
         let grants = privileged_grants(spec.privileged, &spec.add_capabilities);
-        let added = self.privileged_only_to_add(names, &grants).ok().flatten();
+        let project = RunProject::of(spec);
+        let added = self
+            .privileged_only_to_add(names, &grants, project)
+            .ok()
+            .flatten();
         let default = self
             .default_profile()
             .filter(|_| names.is_empty() && added.is_none());
         let (privileged_only, others): (Vec<_>, Vec<_>) = names
             .iter()
             .filter_map(|name| self.profile(name))
+            .filter(|p| is_open_to(p, project))
             .map(|p| (p, GivenBy::Step))
             .partition(|(p, _)| p.privileged_only);
         others
@@ -181,12 +206,14 @@ impl PlacementConfig {
             .collect()
     }
 
-    /// Whether the registry holds every profile the Step with `spec` names.
-    /// The launch refuses it otherwise, so it runs nowhere.
-    fn knows_the_profiles_of(&self, spec: &StepSpec) -> bool {
+    /// Whether every profile the Step with `spec` names is in the registry
+    /// and open to its Run's Project. The launch refuses it otherwise, so it
+    /// runs nowhere.
+    fn may_have_the_profiles_of(&self, spec: &StepSpec) -> bool {
+        let project = RunProject::of(spec);
         spec.placement_profiles
             .iter()
-            .all(|name| self.profile(name).is_some())
+            .all(|name| self.profile(name).is_some_and(|p| is_open_to(p, project)))
     }
 
     /// The privileged-only profile a Step with `spec` gets. Of two it names,
@@ -194,7 +221,7 @@ impl PlacementConfig {
     /// privileged grant, or no such profile can be given to it.
     pub fn privileged_placement(&self, spec: &StepSpec) -> Option<PrivilegedPlacement> {
         let because = privileged_grants(spec.privileged, &spec.add_capabilities);
-        if because.is_empty() || !self.knows_the_profiles_of(spec) {
+        if because.is_empty() || !self.may_have_the_profiles_of(spec) {
             return None;
         }
         let (profile, by) = self
@@ -214,9 +241,9 @@ impl PlacementConfig {
     pub fn runs_privileged_on_shared_nodes(&self, spec: &StepSpec) -> bool {
         let grants = privileged_grants(spec.privileged, &spec.add_capabilities);
         !grants.is_empty()
-            && self.knows_the_profiles_of(spec)
+            && self.may_have_the_profiles_of(spec)
             && self
-                .privileged_only_to_add(&spec.placement_profiles, &grants)
+                .privileged_only_to_add(&spec.placement_profiles, &grants, RunProject::of(spec))
                 .is_ok()
             && self.privileged_placement(spec).is_none()
     }
@@ -670,6 +697,51 @@ mod tests {
             placement.allow_privileged_on_shared_nodes = true;
             assert_eq!(node_selector(&step(true, &[], &[]), &placement), want);
             assert!(!placement.runs_privileged_on_shared_nodes(&step(true, &[], &["gone"])));
+        }
+    }
+
+    // Attack: the operator opens a privileged-only profile to one Project, and
+    // a Step with a privileged grant of another Project names none. Safe
+    // outcome: Scarab adds only a profile open to that Project; with none it
+    // refuses the Step, on an install that allows shared nodes too, and the
+    // Run page names no closed profile.
+    #[test]
+    fn a_privileged_step_gets_only_a_privileged_only_profile_open_to_its_project() {
+        let only_for = |name: &str, project: &str| {
+            let mut profile = shed();
+            profile["name"] = json!(name);
+            profile["only_for"] = json!({ "projects": [project] });
+            profile
+        };
+        let mut placement = with_profiles(json!([
+            only_for("acme-shed", "acme/web"),
+            only_for("globex-shed", "globex/web"),
+        ]));
+        placement.allow_privileged_on_shared_nodes = true;
+        let of = |org: &str, profiles: &[&str]| StepSpec {
+            org: Some(org.into()),
+            project: Some("web".into()),
+            ..step(true, &[], profiles)
+        };
+
+        let placed = placement.privileged_placement(&of("acme", &[])).unwrap();
+        assert_eq!((placed.profile.as_str(), placed.added), ("acme-shed", true));
+        assert_eq!(node_selector(&of("acme", &[]), &placement)["pool"], "shed");
+
+        for (spec, says) in [
+            (of("other", &[]), "has none open to this Project"),
+            (step(true, &[], &[]), "has none open to this Project"),
+            (of("acme", &["globex-shed"]), "`globex-shed`"),
+        ] {
+            assert_eq!(placement.privileged_placement(&spec), None);
+            assert!(!placement.runs_privileged_on_shared_nodes(&spec));
+            let refused = apply_placement(pod_for(&spec), "flash", &spec, &placement)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refused.contains(says) && !refused.contains("acme"),
+                "{refused}"
+            );
         }
     }
 
