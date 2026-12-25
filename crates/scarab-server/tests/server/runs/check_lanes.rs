@@ -11,7 +11,10 @@ use tower::ServiceExt;
 
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
-use scarab_engine::{RunId, RunStatus, Scheduler, StepId};
+use scarab_engine::{
+    cancel_run_request, OutboxMessage, RunId, RunStatus, Scheduler, StepId, CHECK_LANE_CHANGED,
+    RUN_STATUS_CHANGED,
+};
 use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::{
     drain_forge_statuses, router, trigger_runs_from_event, AdmissionPorts, AppState, LogService,
@@ -94,17 +97,73 @@ impl World {
     }
 
     async fn drain_to(&self, forge: &FakeForge) {
+        self.drain_as("drainer", forge, LEASE_MS).await;
+    }
+
+    /// One pass of the replica `owner`. A claim taken with a `lease_ms` of 0
+    /// has lapsed at once: any other replica may take the message.
+    async fn drain_as(&self, owner: &str, forge: &FakeForge, lease_ms: i64) {
         drain_forge_statuses(
             forge,
             &scarab_testkit::InMemoryIdentities::new(),
             self.db.as_ref(),
-            "drainer",
+            owner,
             32,
-            LEASE_MS,
+            lease_ms,
             "http://scarab.test",
         )
         .await
         .unwrap();
+    }
+
+    /// `scan` crashes and `test` passes: the Run is green, the lane red.
+    async fn finish(&self, run: &RunId) {
+        self.exec.script_outcome(crash());
+        self.exec.script_outcome(ExecState::Succeeded);
+        self.ticks(run, 10).await;
+        assert_eq!(
+            self.db.run_status(run).await.unwrap(),
+            Some(RunStatus::Succeeded)
+        );
+    }
+
+    async fn cancel(&self, run: &RunId) {
+        assert!(
+            cancel_run_request(self.db.as_ref(), self.clock.as_ref(), run, None, None)
+                .await
+                .unwrap()
+        );
+    }
+
+    async fn rerun_scan(&self, run: &RunId) {
+        scarab_engine::rerun_step(
+            self.db.as_ref(),
+            self.clock.as_ref(),
+            run,
+            &StepId("scan".into()),
+            None,
+        )
+        .await
+        .expect("rerun");
+    }
+
+    /// The last status posted under `context`.
+    fn last(&self, context: &str) -> Option<StatusState> {
+        self.posted(context).last().map(|(state, _)| *state)
+    }
+
+    /// The status messages a replica could take now.
+    async fn claimable(&self) -> Vec<OutboxMessage> {
+        let mut msgs = Vec::new();
+        for kind in [RUN_STATUS_CHANGED, CHECK_LANE_CHANGED] {
+            msgs.extend(
+                self.db
+                    .claim_outbox("probe", Some(kind), 100, 0)
+                    .await
+                    .unwrap(),
+            );
+        }
+        msgs
     }
 
     /// The statuses posted so far under `context`, in order.
@@ -208,7 +267,7 @@ async fn a_lane_posts_its_own_status_and_a_rerun_reopens_it() {
 }
 
 /// The forge refuses the lane's `failure`; a Rerun turns the lane green
-/// before that post is delivered again. The old verdict is dropped.
+/// before that post is delivered again, and it then says so.
 #[tokio::test]
 async fn a_stale_lane_post_does_not_overwrite_a_newer_verdict() {
     let (w, runs) = World::start(&[(".scarab/ci.yaml", CI)]).await;
@@ -240,7 +299,110 @@ async fn a_stale_lane_post_does_not_overwrite_a_newer_verdict() {
         .into_iter()
         .map(|(state, _)| state)
         .collect();
-    assert_eq!(states, [StatusState::Success]);
+    assert_eq!(states, [StatusState::Success; 2]);
+}
+
+/// Two replicas post for one Run whose status changes while a post of the
+/// first is on its way: the second posts the new status, and the first's old
+/// one lands after it. Whatever the change, and whether the first hears the
+/// forge's answer or not, both contexts end on the current status, and no
+/// message is left.
+/// Kills: a message retired without a read after its post (a finished Run's
+/// required check stays `pending`); a redelivered message dropped because its
+/// round is over or its verdict has changed (the rows that lose the answer).
+#[tokio::test]
+async fn a_status_that_changes_while_its_post_is_on_the_way_is_posted_again() {
+    use StatusState::{Error, Failure, Pending, Success};
+    const RUN: &str = "scarab/ci";
+    const LANE: &str = "scarab/ci/advisory";
+    #[derive(Debug, Clone, Copy)]
+    enum Meanwhile {
+        /// The Run finishes, its first posts on the way.
+        Finishes,
+        /// The Run is cancelled, its first posts on the way.
+        IsCancelled,
+        /// The Run had finished, and `scan` is rerun.
+        IsRerun,
+    }
+    use Meanwhile::*;
+    for (held, meanwhile, answered, run_says, lane_says) in [
+        (RUN, Finishes, true, Success, Failure),
+        (LANE, Finishes, true, Success, Failure),
+        (RUN, IsCancelled, true, Error, Error),
+        (LANE, IsCancelled, true, Error, Error),
+        (RUN, IsRerun, true, Pending, Pending),
+        (LANE, IsRerun, true, Pending, Pending),
+        (RUN, Finishes, false, Success, Failure),
+        (LANE, IsCancelled, false, Error, Error),
+        (LANE, IsRerun, false, Pending, Pending),
+    ] {
+        let case = format!("{held} {meanwhile:?} answered: {answered}");
+        let (w, runs) = World::start(&[(".scarab/ci.yaml", CI)]).await;
+        let run = &runs[0];
+        w.ticks(run, 3).await;
+        if matches!(meanwhile, IsRerun) {
+            w.finish(run).await;
+        }
+
+        let mut post = w.forge.hold_next_status(held);
+        tokio::join!(w.drain_as("replica-a", &w.forge, 0), async {
+            post.sent().await;
+            match meanwhile {
+                Finishes => w.finish(run).await,
+                IsCancelled => w.cancel(run).await,
+                IsRerun => w.rerun_scan(run).await,
+            }
+            w.drain_as("replica-b", &w.forge, 0).await;
+            assert_eq!(w.last(RUN), Some(run_says), "{case}: B posts the Run's");
+            assert_eq!(w.last(LANE), Some(lane_says), "{case}: B posts the lane's");
+            post.land(answered);
+        });
+        w.drain_as("replica-b", &w.forge, 0).await;
+
+        assert_eq!(w.last(RUN), Some(run_says), "{case}: {:?}", w.posted(RUN));
+        assert_eq!(
+            w.last(LANE),
+            Some(lane_says),
+            "{case}: {:?}",
+            w.posted(LANE)
+        );
+        assert!(w.claimable().await.is_empty(), "{case}: a message is left");
+    }
+}
+
+/// A replica's claims were taken for its whole batch, and its first post is
+/// slow. The message being posted stays its own for as long as the post is on
+/// the way; the ones behind it another replica may take, and then the first
+/// leaves them alone.
+/// Kills: no renewal before a post (the other replica retires the message,
+/// and nothing is left to correct the late post if the first replica dies);
+/// a post made for a message whose claim is lost.
+#[tokio::test]
+async fn a_replica_keeps_its_claim_while_it_posts_and_leaves_what_it_lost() {
+    let (w, runs) = World::start(&[(".scarab/ci.yaml", CI)]).await;
+    w.ticks(&runs[0], 3).await;
+    let mut post = w.forge.hold_next_status("scarab/ci");
+    tokio::join!(w.drain_as("replica-a", &w.forge, 0), async {
+        post.sent().await;
+        let free = w.claimable().await;
+        assert!(
+            !free.is_empty() && free.iter().all(|m| m.kind == CHECK_LANE_CHANGED),
+            "only the messages behind the post: {free:?}"
+        );
+        w.drain_as("replica-b", &w.forge, 0).await;
+        assert_eq!(
+            w.posted("scarab/ci/advisory"),
+            [(StatusState::Pending, None)]
+        );
+        post.land(true);
+    });
+    assert_eq!(w.posted("scarab/ci"), [(StatusState::Pending, None)]);
+    assert_eq!(
+        w.posted("scarab/ci/advisory"),
+        [(StatusState::Pending, None)],
+        "replica A posts nothing for the message it lost"
+    );
+    assert!(w.claimable().await.is_empty());
 }
 
 /// Two pipelines of one commit must not post the same context: the one whose

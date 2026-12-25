@@ -49,7 +49,7 @@ mod secrets;
 pub use clock::FakeClock;
 pub use db::{seed_log_row, DbHook, InMemoryDb};
 pub use executor::{FakeExecutor, LaunchHook};
-pub use forge::{fake_commit_sha, FakeForge, ForgeGate, RegisteredHook, TeamAnswer};
+pub use forge::{fake_commit_sha, FakeForge, ForgeGate, HeldStatus, RegisteredHook, TeamAnswer};
 pub use identity::{
     FakeAuthenticator, InMemoryApiTokens, InMemoryIdentities, InMemoryOAuth, InMemoryRbac,
     InMemorySessions, SeedRoles,

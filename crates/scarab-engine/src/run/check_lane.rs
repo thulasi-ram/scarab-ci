@@ -141,7 +141,8 @@ fn skipped_behind(step: &StepRun, by_id: &HashMap<&StepId, &StepRun>, by: StepSt
 /// The payload of a [`CHECK_LANE_CHANGED`] message: the verdict of `lane` in
 /// one round of the Run. A round is a pair of the Run's reopen generation
 /// and its intervention count, so a Rerun, a Retry or a cancel starts the
-/// next one, and a message of an earlier round is out of date.
+/// next one. The drainer reads the lane's name from it and posts the verdict
+/// the lane has by then, also for a message of an earlier round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckLaneChanged {
     pub lane: String,
@@ -150,19 +151,12 @@ pub struct CheckLaneChanged {
     pub rearm_seq: u64,
 }
 
-impl CheckLaneChanged {
-    /// Whether the Run of `guard` is in a later round than this message.
-    pub fn is_before(&self, guard: &RunGuard) -> bool {
-        (self.generation, self.rearm_seq) < (guard.generation, guard.rearm_seq)
-    }
-}
-
 /// The messages that tell the forge the verdict of each of `lanes` in the
 /// round of `guard`. The caller reads `guard` before the steps the lanes
 /// come from: a Rerun committed in between then leaves messages of an
-/// earlier round, which are dropped, and never an old verdict under the new
-/// round. The key is unique per (round, lane, verdict), so writing them
-/// again adds nothing.
+/// earlier round, and never an old verdict under the new round, whose key
+/// would keep the new round's own message out. The key is unique per (round,
+/// lane, verdict), so writing them again adds nothing.
 pub fn check_lane_messages(
     run: &RunId,
     guard: &RunGuard,

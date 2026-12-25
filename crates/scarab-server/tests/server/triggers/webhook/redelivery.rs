@@ -918,8 +918,8 @@ async fn a_stalled_try_cannot_finish_a_replaced_run() {
 
 /// S9 (red team A4): the old `b` Run's `failure` post fails while the forge
 /// is failing and stays queued. The new Run's `success` lands; the retried
-/// old post is dropped. Kills: `status_post_superseded` blind to
-/// `replaced_by` (a red required check on a green commit).
+/// old post is dropped. Kills: a drain blind to `replaced_by` (a red
+/// required check on a green commit).
 #[tokio::test(start_paused = true)]
 async fn a_replaced_runs_queued_status_is_dropped() {
     let (t, _first, _release, old_b, new_b) = replaced_b().await;

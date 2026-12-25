@@ -60,6 +60,11 @@ release.yml uses that version's section as the GitHub Release text. See
   stayed skipped in a green Run, was skipped as unchanged on the old output, or started before the rerun step finished.
   In a Run of a fork's code it could start before the new Fork Run approval. The scheduler now decides again.
 
+- **A commit status no longer stays on an old state when the forge answers slowly.** With two server replicas, a
+  finished or cancelled Run could keep a `pending` status on its commit, and a required check then blocked the merge
+  for good. The same held for the status of a check lane. The server now reads the status again after it posts it, and
+  posts again when it has changed.
+
 ## [0.30.0] - 2026-12-25
 
 ### Breaking changes

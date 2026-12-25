@@ -18,6 +18,35 @@ pub struct RegisteredHook {
     pub replaces: Vec<String>,
 }
 
+/// The forge's end of a [`HeldStatus`].
+struct HeldPost {
+    arrived: tokio::sync::oneshot::Sender<()>,
+    answer: tokio::sync::oneshot::Receiver<bool>,
+}
+
+/// One status post on its way to the forge
+/// ([`FakeForge::hold_next_status`]).
+pub struct HeldStatus {
+    sent: tokio::sync::oneshot::Receiver<()>,
+    land: tokio::sync::oneshot::Sender<bool>,
+}
+
+impl HeldStatus {
+    /// Wait until the post is on its way; panics when none is within 10 s.
+    pub async fn sent(&mut self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), &mut self.sent)
+            .await
+            .expect("no status was posted under the held context")
+            .expect("the forge is gone");
+    }
+
+    /// Land the post on the commit. With `answered` false the answer is
+    /// lost: `set_status` fails, though the forge has the status.
+    pub fn land(self, answered: bool) {
+        self.land.send(answered).expect("nobody waits for the post");
+    }
+}
+
 /// An in-memory [`ForgePort`]: serves seeded in-repo files (by path, e.g.
 /// `.scarab/ci.yaml`) and records the statuses/comments pushed back, so trigger
 /// and check-posting tests need no network (ADR-0017).
@@ -56,6 +85,9 @@ pub struct FakeForge {
     /// When set, [`set_status`](ForgePort::set_status) fails — models a forge
     /// rejecting the post (e.g. an App missing `statuses:write` → HTTP 403).
     fail_status: Mutex<bool>,
+    /// The next status posted under each of these contexts is held
+    /// ([`hold_next_status`](FakeForge::hold_next_status)).
+    held_statuses: Mutex<HashMap<String, HeldPost>>,
     /// Seeded branches/tags for [`list_refs`](ForgePort::list_refs) — the ref
     /// picker's source. Empty (default) models a repo with nothing to list.
     refs: Mutex<Vec<ForgeRef>>,
@@ -378,6 +410,18 @@ impl FakeForge {
     /// Make [`set_status`](ForgePort::set_status) fail (`true`) or work again.
     pub fn set_failing_status(&self, failing: bool) {
         *self.fail_status.lock().unwrap() = failing;
+    }
+
+    /// Hold the next status posted under `context` until the test lands it:
+    /// a slow forge, with whatever the test does in between.
+    pub fn hold_next_status(&self, context: &str) -> HeldStatus {
+        let (arrived, sent) = tokio::sync::oneshot::channel();
+        let (land, answer) = tokio::sync::oneshot::channel();
+        self.held_statuses
+            .lock()
+            .unwrap()
+            .insert(context.to_string(), HeldPost { arrived, answer });
+        HeldStatus { sent, land }
     }
 
     /// The commit `git_ref` resolves to: a seeded mapping for that spelling,
@@ -1146,10 +1190,19 @@ impl ForgePort for FakeForge {
                 "resource not accessible by integration".into(),
             ));
         }
+        let held = self.held_statuses.lock().unwrap().remove(&status.context);
+        let mut answered = true;
+        if let Some(held) = held {
+            let _ = held.arrived.send(());
+            answered = held.answer.await.unwrap_or(true);
+        }
         self.statuses
             .lock()
             .unwrap()
             .push((commit.sha.clone(), status));
+        if !answered {
+            return Err(ForgeError::Api("the answer was lost".into()));
+        }
         Ok(())
     }
 

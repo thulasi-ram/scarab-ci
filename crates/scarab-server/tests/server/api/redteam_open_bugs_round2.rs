@@ -751,8 +751,7 @@ async fn a_redelivered_stale_post_does_not_end_the_forge_on_the_old_verdict(w: W
     );
     w.finish().await;
 }
-// Fixed round 3: posts carry their generation; the drainer retires a stale
-// one unposted.
+// Fixed round 3: a redelivered post says the Run's status as it stands.
 both!(a_redelivered_stale_post_does_not_end_the_forge_on_the_old_verdict);
 
 // ---------------------------------------------------------------------------
