@@ -789,6 +789,7 @@ steps:
             default: false,
             k8s: Some(serde_json::json!({"spec": {"serviceAccountName": "ecr-pusher"}})),
             registry_auth_only: true,
+            privileged_only: false,
         }],
         ..Default::default()
     }));

@@ -209,12 +209,14 @@ mod tests {
                         "serviceAccountName": "pusher"
                     }})),
                     registry_auth_only: false,
+                    privileged_only: false,
                 },
                 scarab_pipeline::PlacementProfile {
                     name: "gpu".into(),
                     default: false,
                     k8s: Some(serde_json::json!({"spec": {"nodeSelector": {"gpu": "a100"}}})),
                     registry_auth_only: false,
+                    privileged_only: false,
                 },
             ],
             ..Default::default()
@@ -358,6 +360,7 @@ mod tests {
                 default: true,
                 k8s: Some(serde_json::json!({"spec": {"hostNetwork": true}})),
                 registry_auth_only: false,
+                privileged_only: false,
             }],
             ..Default::default()
         };

@@ -363,7 +363,8 @@ pub(crate) async fn create_run(
             admit_k8s_overlay(None, step.k8s_overlay.as_ref(), false, &st.author_overlay).map_err(
                 |v| ApiError::BadRequest(format!("step `{}`: {}", step.id, v.join("; "))),
             )?;
-        // An inline step has no `registry_auth` and no `identities`.
+        // An inline step has no `registry_auth`, no `identities` and no
+        // privileged grant (refused above).
         let refused = placement_profile_refusals(
             st.placement.as_deref(),
             &step.id,

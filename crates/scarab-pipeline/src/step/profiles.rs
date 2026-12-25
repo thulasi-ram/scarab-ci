@@ -192,6 +192,16 @@ pub struct PlacementProfile {
     /// It cannot be the `default` profile. Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub registry_auth_only: bool,
+    /// Only a Step with a privileged grant runs on this profile:
+    /// `privileged`, or a capability beyond Docker's default set. Such a
+    /// Step runs on no other profile, and any other Step that names this one
+    /// is refused. The operator says with it that the nodes this profile
+    /// chooses run only such Steps, or that its runtimeClass gives each Pod a
+    /// VM; Scarab does not look at the nodes. Merged after the Step's other
+    /// profiles. It cannot be `default` or `registry_auth_only`. Absent:
+    /// `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub privileged_only: bool,
 }
 
 /// A **RetentionProfile** (ADR-0065 s2, git-bug 82c5775): an operator-owned,

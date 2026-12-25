@@ -358,6 +358,20 @@ impl Executor for K8sExecutor {
                 );
             }
         }
+        // The Run page says what the config says now; this line is the record
+        // of where the Step went (git-bug 625c337).
+        if let Some(placed) = self.placement.privileged_placement(spec) {
+            if first_attempt {
+                tracing::info!(
+                    run = %step.run.0,
+                    step = %step.step.0,
+                    profile = %placed.profile,
+                    added = placed.added,
+                    because = %placed.because.join(", "),
+                    "a step with a privileged grant runs on a privileged-only placement profile"
+                );
+            }
+        }
         // A profile that carries a registry credential, named by a Step the
         // launch found not eligible for one, was left out: the Step runs
         // without it (git-bug 869e9e3). Said here, where the Run is known.

@@ -741,6 +741,8 @@ pub(crate) fn admit_step_privileges(
         let asks = scarab_executor_k8s::StepAsks {
             registry_auth: step.registry_auth.asks(),
             identities: !step.identities.is_empty(),
+            privileged: grants.privileged,
+            add_capabilities: &grants.add_capabilities,
         };
         let refused = placement_profile_refusals(placement, &step.id, names, asks);
         if !refused.is_empty() {
@@ -752,8 +754,10 @@ pub(crate) fn admit_step_privileges(
 
 /// What the operator's placement config refuses in a Step's
 /// `placement_profiles` (RT-R2-2): a name its registry does not hold, a
-/// `registry_auth_only` profile on a Step without `registry_auth`, and a
-/// profile that sets a ServiceAccount on a Step with `identities:`. Each
+/// `registry_auth_only` profile on a Step without `registry_auth`, a profile
+/// that sets a ServiceAccount on a Step with `identities:`, a
+/// `privileged_only` profile on a Step with no privileged grant, and a Step
+/// with one that has no such profile to run on (git-bug 625c337). Each
 /// message names the Step. All come from the Pipeline file, so the Run is
 /// refused when it is created instead of failing at every launch. `None`:
 /// this server runs no k8s executor, and nothing is checked.
@@ -761,7 +765,7 @@ pub(crate) fn placement_profile_refusals(
     placement: Option<&scarab_executor_k8s::PlacementConfig>,
     step: &str,
     names: &[String],
-    asks: scarab_executor_k8s::StepAsks,
+    asks: scarab_executor_k8s::StepAsks<'_>,
 ) -> Vec<String> {
     placement
         .map(|p| p.profile_refusals(step, names, asks))

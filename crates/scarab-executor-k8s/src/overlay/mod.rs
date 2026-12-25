@@ -22,7 +22,7 @@ use scarab_engine::{ExecError, StepSpec};
 /// Apply the operator placement config + the step's requested placement to a
 /// freshly built Pod (ADR-0055). Layer order (later wins): **baseline** → each
 /// named **PlacementProfile** (in listed order; the `default: true` profile
-/// when the step names none) → the governed **`k8s_overlay`**.
+/// when the step names none; a `privileged_only` one last) → the governed **`k8s_overlay`**.
 /// Container resources are applied to the step container from the step's
 /// `resources`, falling back per-field to the baseline default. Each layer is
 /// strategic-merged onto the Pod in turn (see [`strategic_merge`]): objects merge,
@@ -30,7 +30,7 @@ use scarab_engine::{ExecError, StepSpec};
 /// tolerations accumulate, and every other list replaces.
 ///
 /// A step that asks for cloud identities does not get the ServiceAccount of
-/// the baseline or of the default profile
+/// the baseline or of a profile it does not name
 /// ([`PlacementConfig::step_layers`], git-bug 5eeceea).
 ///
 /// The Pod keeps the labels Scarab built it with, and carries the one that
@@ -147,8 +147,9 @@ pub(crate) struct PlacementError {
     /// The Step as its author wrote it was refused: its `k8s_overlay` (a
     /// field it may not set, a change to what the layers before it set, or a
     /// Pod that does not decode once it is merged), or a profile named on a
-    /// Step that may not have it (`registry_auth_only`, or one that sets a
-    /// ServiceAccount beside `identities:`).
+    /// Step that may not have it (`registry_auth_only`, `privileged_only`, or
+    /// one that sets a ServiceAccount beside `identities:`), or a privileged
+    /// grant with no one privileged-only profile to run on.
     /// The step fails with the reason. Otherwise the operator's config or
     /// Scarab's wiring is at fault (an unknown profile, a profile that
     /// changes Scarab's containers).
@@ -1699,6 +1700,7 @@ mod tests {
                 default,
                 k8s: Some(serde_json::json!({"spec": {"nodeSelector": selector}})),
                 registry_auth_only: false,
+                privileged_only: false,
             }
         };
         let placement = PlacementConfig {
