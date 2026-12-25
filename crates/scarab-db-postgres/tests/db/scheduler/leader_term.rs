@@ -134,6 +134,12 @@ async fn renewal_keeps_the_term_and_takeover_increments_it(db: &dyn Db) {
         a2, a1,
         "the same owner on a later term is a different fence"
     );
+    // A leads again, and a write of its first term is still refused.
+    // Kills: a fence that checks the lease's owner and not its term.
+    seed_ready(db).await;
+    let late = admit_run(db, &a1).await;
+    assert!(matches!(late, Err(DbError::NotLeader)), "{late:?}");
+    admit_run(db, &a2).await.expect("the term A holds writes");
 }
 
 /// A leads; its lease expires; B takes over. Every fenced write on A's old

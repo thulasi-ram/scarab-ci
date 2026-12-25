@@ -153,12 +153,68 @@ async fn only_the_confirmed_facts_move() {
         let (_, v) = repair(&s, wrong).await;
         assert_eq!(outcomes(&v), ["app refused not_confirmed"], "{v}");
     }
+    // One connection named twice: neither request does anything.
+    let mut to_itself = body.clone();
+    to_itself["to_connection_id"] = json!(a);
+    for (st, v) in [check(&s, &a, &a, None).await, repair(&s, to_itself).await] {
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v.to_string().contains("name one connection"), "{v}");
+    }
     assert_eq!(bound_through(&s, "app").await, a);
 
     let (_, done) = repair(&s, body).await;
     assert_eq!(outcomes(&done), ["app moved -"], "{done}");
     assert_eq!(bound_through(&s, "app").await, b);
     assert_eq!(bound_through(&s, "later").await, a);
+    s.tdb.cleanup().await;
+}
+
+/// 22 Projects, two more than one check covers: the second check goes on
+/// where the first stopped, and none is skipped or checked twice. Then two
+/// admins confirm all 22 at once (both have put the new webhook on `app`
+/// before either moves it): each Project moves once, with one record, and
+/// the other Repair is told so.
+/// Kills: a page that starts at or past the last name; a Repair that decides
+/// a Diagnosis is open and does not check it again as it commits.
+#[tokio::test]
+async fn a_long_list_is_checked_in_pages_and_moves_once() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (a, b) = two_connections(&s, &stub, &base).await;
+    let mut names = vec!["app".to_string()];
+    for n in 1..22 {
+        let name = format!("p{n:02}");
+        add(&s, &stub, &a, &name, 100 + n).await;
+        names.push(name);
+    }
+
+    let (_, mut checked) = check(&s, &a, &b, None).await;
+    assert_eq!(checked["total"], 22, "{checked}");
+    assert_eq!(checked["resume_after"], names[19].as_str(), "{checked}");
+    let (_, rest) = check(&s, &a, &b, checked["resume_after"].as_str()).await;
+    assert_eq!(rest["total"], 22, "{rest}");
+    assert_eq!(rest["resume_after"], Value::Null, "{rest}");
+    let more = rest["results"].as_array().unwrap().clone();
+    checked["results"].as_array_mut().unwrap().extend(more);
+    let ready: Vec<String> = names.iter().map(|n| format!("{n} ready -")).collect();
+    assert_eq!(outcomes(&checked), ready);
+
+    stub.lock().unwrap().post_gate = Some(PostGate {
+        repo: "acme/app".into(),
+        left: 2,
+        barrier: Arc::new(tokio::sync::Barrier::new(2)),
+        arrived: Arc::new(tokio::sync::Notify::new()),
+    });
+    let body = confirmed(&a, &b, &checked);
+    let ((_, one), (_, two)) = tokio::join!(repair(&s, body.clone()), repair(&s, body));
+    for (i, name) in names.iter().enumerate() {
+        let outcome = |v: &Value| v["results"][i]["outcome"].as_str().unwrap().to_string();
+        let mut both = [outcome(&one), outcome(&two)];
+        both.sort();
+        assert_eq!(both, ["moved", "refused"], "{name}: {one} {two}");
+        assert_eq!(bound_through(&s, name).await, b, "{name}");
+    }
+    assert_eq!(events(&s, "repair.applied").await.len(), names.len());
     s.tdb.cleanup().await;
 }
 

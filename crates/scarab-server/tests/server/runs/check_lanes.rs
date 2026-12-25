@@ -12,8 +12,8 @@ use tower::ServiceExt;
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, OutboxMessage, RunId, RunStatus, Scheduler, StepId, CHECK_LANE_CHANGED,
-    RUN_STATUS_CHANGED,
+    cancel_run_request, ExecError, OutboxMessage, RunId, RunStatus, Scheduler, StepId,
+    CHECK_LANE_CHANGED, MAX_DELIVERY_ATTEMPTS, RUN_STATUS_CHANGED,
 };
 use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::{
@@ -145,6 +145,18 @@ impl World {
         )
         .await
         .expect("rerun");
+    }
+
+    async fn retry_scan(&self, run: &RunId) {
+        scarab_engine::retry_step(
+            self.db.as_ref(),
+            self.clock.as_ref(),
+            run,
+            &StepId("scan".into()),
+            None,
+        )
+        .await
+        .expect("retry");
     }
 
     /// The last status posted under `context`.
@@ -323,6 +335,8 @@ async fn a_status_that_changes_while_its_post_is_on_the_way_is_posted_again() {
         IsCancelled,
         /// The Run had finished, and `scan` is rerun.
         IsRerun,
+        /// The Run had finished, and `scan`, which failed, is retried.
+        IsRetried,
     }
     use Meanwhile::*;
     for (held, meanwhile, answered, run_says, lane_says) in [
@@ -332,6 +346,7 @@ async fn a_status_that_changes_while_its_post_is_on_the_way_is_posted_again() {
         (LANE, IsCancelled, true, Error, Error),
         (RUN, IsRerun, true, Pending, Pending),
         (LANE, IsRerun, true, Pending, Pending),
+        (LANE, IsRetried, true, Pending, Pending),
         (RUN, Finishes, false, Success, Failure),
         (LANE, IsCancelled, false, Error, Error),
         (LANE, IsRerun, false, Pending, Pending),
@@ -340,7 +355,7 @@ async fn a_status_that_changes_while_its_post_is_on_the_way_is_posted_again() {
         let (w, runs) = World::start(&[(".scarab/ci.yaml", CI)]).await;
         let run = &runs[0];
         w.ticks(run, 3).await;
-        if matches!(meanwhile, IsRerun) {
+        if matches!(meanwhile, IsRerun | IsRetried) {
             w.finish(run).await;
         }
 
@@ -351,6 +366,7 @@ async fn a_status_that_changes_while_its_post_is_on_the_way_is_posted_again() {
                 Finishes => w.finish(run).await,
                 IsCancelled => w.cancel(run).await,
                 IsRerun => w.rerun_scan(run).await,
+                IsRetried => w.retry_scan(run).await,
             }
             w.drain_as("replica-b", &w.forge, 0).await;
             assert_eq!(w.last(RUN), Some(run_says), "{case}: B posts the Run's");
@@ -403,6 +419,37 @@ async fn a_replica_keeps_its_claim_while_it_posts_and_leaves_what_it_lost() {
         "replica A posts nothing for the message it lost"
     );
     assert!(w.claimable().await.is_empty());
+}
+
+/// Scarab gives up on launching `test`, and `scan` behind it never runs. The
+/// Run ends dead-lettered, outside any scheduler pass that tells lanes, and
+/// the lane's `pending` is followed by an end.
+/// Kills: a lane left `pending` for good by a Run that ends outside `advance`.
+#[tokio::test]
+async fn a_run_given_up_on_ends_its_lanes() {
+    let behind = r#"
+name: ci
+on:
+  push: {}
+steps:
+  - { id: test, image: busybox, command: ["true"] }
+  - { id: scan, image: busybox, command: ["true"], needs: [test], check_lane: advisory }
+"#;
+    let (w, runs) = World::start(&[(".scarab/ci.yaml", behind)]).await;
+    let run = &runs[0];
+    w.exec
+        .fail_launches((0..MAX_DELIVERY_ATTEMPTS).map(|_| ExecError::Other("no API".into())));
+    w.ticks(run, 2).await;
+    w.drain_to(&w.forge).await;
+    assert_eq!(w.last("scarab/ci/advisory"), Some(StatusState::Pending));
+    w.ticks(run, MAX_DELIVERY_ATTEMPTS + 4).await;
+    assert_eq!(
+        w.db.run_status(run).await.unwrap(),
+        Some(RunStatus::DeadLettered)
+    );
+    w.drain_to(&w.forge).await;
+    assert_eq!(w.last("scarab/ci"), Some(StatusState::Failure));
+    assert_eq!(w.last("scarab/ci/advisory"), Some(StatusState::Error));
 }
 
 /// Two pipelines of one commit must not post the same context: the one whose

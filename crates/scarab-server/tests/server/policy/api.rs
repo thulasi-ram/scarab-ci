@@ -1443,9 +1443,12 @@ async fn a_forks_run_may_not_name_a_profile_with_a_service_account() {
             "on: {{ pull_request: {{}} }}\nsteps:\n  - {{ id: b, image: busybox, \
              placement_profiles: [{profile}] }}\n"
         );
+        // The head branch at the head commit: a pull request that says it is
+        // the repository's own is believed only when the forge has that.
         let forge = FakeForge::new()
             .with_file(".scarab/ci.yaml", yaml.as_str())
-            .with_commit("refs/heads/main", SHA);
+            .with_commit("refs/heads/main", SHA)
+            .with_branch("feature", SHA);
         let event = Event::PullRequest {
             actor: "mallory".into(),
             actor_id: String::new(),

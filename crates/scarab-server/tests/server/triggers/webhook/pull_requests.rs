@@ -11,7 +11,7 @@ use scarab_engine::RunId;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryDb, InMemoryObjectStore};
 
-use crate::triggers::webhook::checks::multi_forge_app_arc;
+use crate::triggers::webhook::checks::{multi_forge_app_arc, multi_forge_state, statuses_on_push};
 use crate::triggers::webhook::repos::json_of;
 use crate::triggers::webhook::{
     enable_app, forgejo_request, multi_forge_app_with, webhook_request, SECRET,
@@ -79,6 +79,61 @@ fn github_pr_request(delivery: &str, body: &[u8]) -> Request<Body> {
         )
         .body(Body::from(body.to_vec()))
         .unwrap()
+}
+
+/// git-bug 952b9d8, through the webhook: a fork's pull request whose Pipeline
+/// names an operator profile with a ServiceAccount. No Step runs, the check
+/// fails instead of waiting for good, and neither the answer nor the Run
+/// says what the profile gives.
+/// Kills: the refusal leaving the pull request's required check absent.
+#[tokio::test]
+async fn a_forks_pull_request_that_names_a_refused_profile_fails_its_check() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
+    let yaml = "on: { pull_request: {} }\nsteps:\n  \
+                - { id: ship, image: busybox, placement_profiles: [deployer] }\n";
+    let forge = Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", yaml));
+    let placement = serde_json::from_value(serde_json::json!({ "profiles": [
+        { "name": "deployer", "k8s": { "spec": { "serviceAccountName": "prod-sa" } } }
+    ] }))
+    .unwrap();
+    let app = router(multi_forge_state(db.clone(), forge.clone()).with_placement(placement));
+
+    let mut body: serde_json::Value =
+        serde_json::from_slice(&pr_payload("opened", serde_json::Value::Null, false)).unwrap();
+    body["pull_request"]["head"]["repo"]["full_name"] = "mallory/app".into();
+    let body = serde_json::to_vec(&body).unwrap();
+    let resp = app
+        .oneshot(github_pr_request("gh-fork-profile-1", &body))
+        .await
+        .unwrap();
+    let answer = json_of(resp).await.to_string();
+    assert!(!answer.contains("prod-sa"), "{answer}");
+
+    statuses_on_push(&forge, &db).await;
+    let last = forge.statuses_on(PR_HEAD).pop().expect("a status");
+    assert_eq!(
+        (last.context.as_str(), last.state),
+        ("scarab/ci", scarab_forge::StatusState::Failure)
+    );
+    assert!(db.active_runs().await.unwrap().is_empty());
+    let runs = db.list_runs(10).await.unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].status, scarab_engine::RunStatus::Failed);
+    let why = db
+        .events(&runs[0].run)
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e.kind {
+            scarab_engine::EventPayload::RunCreationFailed { reason } => Some(reason),
+            _ => None,
+        })
+        .expect("the Run says why");
+    assert!(
+        why.contains("`deployer`") && !why.contains("prod-sa"),
+        "{why}"
+    );
 }
 
 /// Closing or merging a pull request re-ran its `pull_request` Pipelines,

@@ -116,7 +116,7 @@ impl TokenKeys {
                 }
             }
             .ok_or_else(|| err(format!("block {n} is not an RSA private key")))?;
-            let bits = key.n().bits();
+            let bits = key.n().bit_width();
             if bits < MIN_RSA_KEY_BITS {
                 return Err(err(format!(
                     "block {n} is a {bits}-bit RSA key; at least {MIN_RSA_KEY_BITS} bits are required"
