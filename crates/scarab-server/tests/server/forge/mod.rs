@@ -10,5 +10,6 @@ mod org_connections;
 mod org_connections_pg;
 mod router;
 mod slice3_e2e;
+mod status_owner;
 mod step_up_org;
 mod token;
