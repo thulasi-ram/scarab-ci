@@ -2511,8 +2511,8 @@ Listing 0, a negative code, or a code of 128 or more is a compile error. A proce
 signal exits with 128 plus the signal's number (137 for a SIGKILL, 139 for a segfault), so a step
 that crashed is never an allowed failure.
 
-Only the step's own exit can be allowed. These always fail the Run, unless the step counts toward a
-[Check lane](#check-lanes-check_lane):
+Only the step's own exit can be allowed. These always fail the Run, except that a step of a
+[Check lane](#check-lanes-check_lane) fails its lane instead, unless it was cancelled:
 
 - a timeout;
 - an infrastructure failure: an image that cannot be pulled, a Pod that cannot be scheduled, a
@@ -2652,13 +2652,14 @@ one, its libraries' included.
 ### What fails a lane
 
 A failed step fails its lane whatever the cause: an exit code, a crash, a timeout, an image that
-cannot be pulled, a missing input. [`allow_failure`](#allowing-a-step-to-fail-allow_failure) allows
+cannot be pulled, a missing input, a Policy refusal. [`allow_failure`](#allowing-a-step-to-fail-allow_failure) allows
 only exit codes; use a lane when nothing the step does may fail the Run. A step may set both: an
 allowed exit code then fails neither the Run nor the lane.
 
 For the Run, a failed step of a lane is an allowed failure. The steps that need it run, on the
 workspace it was given, and it publishes no results
-([The steps after it](#the-steps-after-it)). The Run's status counts it: `Succeeded, 1 allowed
+([The steps after it](#the-steps-after-it)). A deploy step is one of them: leave `check_lane` out of
+a check that must pass before a deploy. The Run's status counts the failure: `Succeeded, 1 allowed
 failure`.
 
 A lane also fails when one of its steps did not run because a step before it failed the Run: a scan
