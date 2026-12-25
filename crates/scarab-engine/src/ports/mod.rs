@@ -878,7 +878,7 @@ pub trait StepStore: Send + Sync {
 
     /// The durable launch spec for a step, or `None` if unset. Stored at run
     /// creation so a resumed run can re-launch the same step after a crash.
-    /// [`StepSpec::org`] is the Run's, read with it.
+    /// [`StepSpec::org`] and [`StepSpec::project`] are the Run's, read with it.
     async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError>;
 
     /// Record a step status transition (guarded by optimistic concurrency on

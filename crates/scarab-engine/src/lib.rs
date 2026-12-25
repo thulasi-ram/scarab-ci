@@ -1154,6 +1154,11 @@ pub struct StepSpec {
     /// the cloud's node metadata service.
     #[serde(skip)]
     pub org: Option<String>,
+    /// The Run's Project in [`org`](Self::org), filled as it is and `None`
+    /// with it. The k8s executor reads both for a placement profile the
+    /// operator opened to some Projects only (`only_for`).
+    #[serde(skip)]
+    pub project: Option<String>,
     /// The workspace-relative paths this step **publishes** downstream
     /// (ADR-0007), authored as `outputs:`. Empty = the whole workspace (the
     /// implicit default). Unlike [`workspace_inputs`](Self::workspace_inputs)

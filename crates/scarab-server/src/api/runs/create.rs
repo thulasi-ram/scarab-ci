@@ -421,6 +421,7 @@ pub(crate) async fn create_run(
             // An inline run declares no file input (refused above).
             run_file_roots: Vec::new(),
             org: None,
+            project: None,
         };
         let needs: Vec<StepId> = step.needs.iter().map(|n| StepId(n.clone())).collect();
         admitted_steps.push((StepId(step.id.clone()), spec, needs));

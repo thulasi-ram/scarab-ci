@@ -151,6 +151,7 @@ async fn secret_used_not_logged_and_build_produces_digest() {
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
         org: None,
+        project: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         library: Default::default(),

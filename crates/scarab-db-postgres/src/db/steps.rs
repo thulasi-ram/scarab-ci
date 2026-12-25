@@ -241,7 +241,7 @@ impl StepStore for PostgresDb {
 
     async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError> {
         let row = sqlx::query(
-            "SELECT s.spec, r.tenant_org
+            "SELECT s.spec, r.tenant_org, r.tenant_project
              FROM step_runs s JOIN runs r ON r.id = s.run_id
              WHERE s.run_id = $1 AND s.step_id = $2",
         )
@@ -259,6 +259,7 @@ impl StepStore for PostgresDb {
         let mut spec: StepSpec =
             serde_json::from_value(spec).map_err(|e| DbError::Other(e.to_string()))?;
         spec.org = row.get("tenant_org");
+        spec.project = row.get("tenant_project");
         Ok(Some(spec))
     }
 

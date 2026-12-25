@@ -782,6 +782,7 @@ async fn write_run_from_ir(
                 // Filled at each launch from the Run's stored file roots.
                 run_file_roots: Vec::new(),
                 org: None,
+                project: None,
             };
             db.create_step_run(run, &step_id, Some(&spec), &needs, now)
                 .await?;

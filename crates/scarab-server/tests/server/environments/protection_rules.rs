@@ -549,6 +549,7 @@ async fn drive_to_gate(pg: &Arc<PostgresDb>, run: &RunId) {
         registry_auth_decided_off: false,
         run_file_roots: Vec::new(),
         org: None,
+        project: None,
         identities: Vec::new(),
         admitted_identities: Vec::new(),
         library: Default::default(),
