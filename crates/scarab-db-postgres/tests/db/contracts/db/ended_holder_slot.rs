@@ -5,7 +5,7 @@
 //! after a cancel, as a Pod in its termination grace does.
 
 use super::*;
-use scarab_engine::ports::ExecState;
+use scarab_engine::ports::{ExecHandle, ExecState};
 use scarab_engine::{
     cancel_run_request, rerun_step, ConcurrencyPolicy, Scheduler, CANCEL_ATTEMPT, CANCEL_SERVICES,
     LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS, SUPERSEDE_TEARDOWN,
@@ -58,13 +58,18 @@ enum End {
     ByTheScheduler,
     /// Its `budget:` runs out: it ends Failed.
     OutOfBudget,
+    /// Its Step runs past its `timeout:`: it ends Failed.
+    TimedOut,
+    /// The backend loses its Step's unit: it ends DeadLettered.
+    Lost,
 }
 
 /// A holder ends while its unit takes two more checks to go. The waiting Run
 /// holds another policy than the holder, so a rule that read the waiting
 /// Run's would answer the other way in every row.
-/// Kills: a slot given up when the Run ends, so two deploys overlap; a
-/// `cancel-in-progress` group made to wait.
+/// Kills: a slot given up when the Run ends, so two deploys overlap; a Step
+/// settled with no teardown of its unit; a `cancel-in-progress` group made to
+/// wait.
 async fn a_holder_that_queued_keeps_its_slot_until_its_pods_are_gone(db: &dyn Db) {
     use ConcurrencyPolicy::{CancelInProgress, Queue, ReplaceWaiting};
     for (policy, waiting, keeps) in [
@@ -72,7 +77,13 @@ async fn a_holder_that_queued_keeps_its_slot_until_its_pods_are_gone(db: &dyn Db
         (ReplaceWaiting, CancelInProgress, true),
         (CancelInProgress, Queue, false),
     ] {
-        for end in [End::ByAPerson, End::ByTheScheduler, End::OutOfBudget] {
+        for end in [
+            End::ByAPerson,
+            End::ByTheScheduler,
+            End::OutOfBudget,
+            End::TimedOut,
+            End::Lost,
+        ] {
             let case = format!("{policy:?} {end:?}");
             let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
             let sched = Scheduler::new(db, &clock, &exec, "sched").with_outbox_visibility_ms(0);
@@ -98,6 +109,21 @@ async fn a_holder_that_queued_keeps_its_slot_until_its_pods_are_gone(db: &dyn Db
                     clock.advance(61_000);
                     sched.admit(&a).await.unwrap();
                     RunStatus::Failed
+                }
+                End::TimedOut => {
+                    // The default timeout of an hour, and the slack after it.
+                    clock.advance(3_600_000 + 60_000);
+                    sched.reconcile().await.unwrap();
+                    sched.advance(&a).await.unwrap();
+                    RunStatus::Failed
+                }
+                End::Lost => {
+                    let a1 = AttemptId("a1".into());
+                    let unit = db.attempt_handle(&a, &build(), &a1).await.unwrap();
+                    exec.kill(ExecHandle(unit.unwrap()));
+                    sched.reconcile().await.unwrap();
+                    sched.advance(&a).await.unwrap();
+                    RunStatus::DeadLettered
                 }
             };
             assert_eq!(db.run_status(&a).await.unwrap(), Some(ended), "{case}");

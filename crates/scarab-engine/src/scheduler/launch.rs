@@ -989,7 +989,7 @@ impl<'a> Scheduler<'a> {
                             | FailureClass::MissingInputs
                             | FailureClass::DepotUnavailable
                     ) {
-                        self.stop_unit(&handle).await;
+                        self.stop_attempt(&run, &step, &attempt, &handle).await?;
                     }
                     // The adapter classified the failure (ADR-0047); the engine
                     // consumes the class verbatim and applies retry policy.
@@ -1020,8 +1020,13 @@ impl<'a> Scheduler<'a> {
                 // The backend lost a launched execution (ADR-0047): vanished
                 // Pod / dead process. Conservatively post-start — settle it
                 // (assertion-gated retry on a NEW fence, budget consumed).
-                // No artifact harvest: the backend object is gone.
+                // No artifact harvest: the backend object is gone, or on a
+                // node nobody can reach, where the process may still run. So
+                // the unit is stopped like the others: a cancel of one that is
+                // gone answers Ok, and its teardown is retired at the first
+                // check.
                 ExecState::Lost => {
+                    self.stop_attempt(&run, &step, &attempt, &handle).await?;
                     self.settle_failed_attempt(
                         &run,
                         &step,
@@ -1090,7 +1095,7 @@ impl<'a> Scheduler<'a> {
                         }
                     };
                     if let Some((kind, cause)) = verdict {
-                        self.stop_unit(&handle).await;
+                        self.stop_attempt(&run, &step, &attempt, &handle).await?;
                         self.settle_failed_attempt(
                             &run,
                             &step,

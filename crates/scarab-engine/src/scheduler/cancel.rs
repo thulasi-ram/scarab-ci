@@ -168,12 +168,13 @@ pub(super) fn cancel_request_stands(events: &[EventKind]) -> bool {
 /// The [`CANCEL_ATTEMPT`] intent for one attempt of `step` whose unit must
 /// go: the driver tears down exactly that attempt's unit, until it is gone.
 ///
-/// Keyed by the attempt: an attempt is stamped `Cancelled` at most once (its
-/// step leaves `Running` with that commit, and a rerun mints a new attempt),
-/// so no two cancels share a key — not the several commits of one cancel
-/// (red team R2-E2b: one shared key retired by a drain between them made a
-/// later step's insert a no-op), not a cancel after a rerun (R2-E1/E3), not
-/// a cancel by a binary that never bumped the reopen generation (R2-E8).
+/// Keyed by the attempt: an attempt is stopped at most once, by a cancel or by
+/// [`stop_attempt`](Scheduler::stop_attempt) (its step then leaves `Running`,
+/// and a rerun mints a new attempt), so no two cancels share a key — not the
+/// several commits of one cancel (red team R2-E2b: one shared key retired by a
+/// drain between them made a later step's insert a no-op), not a cancel after
+/// a rerun (R2-E1/E3), not a cancel by a binary that never bumped the reopen
+/// generation (R2-E8).
 pub(super) fn cancel_attempt_intent(
     run: &RunId,
     step: &StepId,
@@ -262,6 +263,27 @@ impl<'a> Scheduler<'a> {
         }
         self.after_run_ended(run, to, through).await?;
         Ok(true)
+    }
+
+    /// Stop the unit of an Attempt the scheduler is about to settle, although
+    /// the unit may still run. The teardown is written first, so a Run that
+    /// ends with this Attempt has one pending from the moment it ends: that
+    /// is what keeps its concurrency slot until the unit is gone, and what
+    /// tries the stop again when this one fails. Written again after a crash
+    /// it adds nothing, since its key names the Attempt.
+    pub(super) async fn stop_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &ExecHandle,
+    ) -> Result<(), SchedulerError> {
+        let now = self.clock.now().await;
+        self.db
+            .enqueue_outbox(&cancel_attempt_intent(run, step, attempt, now))
+            .await?;
+        self.stop_unit(handle).await;
+        Ok(())
     }
 
     /// Ask the backend to stop a unit whose Attempt has ended or is about to.
