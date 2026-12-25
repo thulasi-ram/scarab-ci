@@ -69,17 +69,17 @@ import AsciiScene from '../../components/AsciiScene.astro';
 
 <div class="sc-proof">
   <div class="sc-proof-item">
-    <p class="sc-proof-num">7</p>
+    <p class="sc-proof-num">9</p>
     <div>
       <p class="sc-proof-head">distributed-system faults</p>
       <p class="sc-proof-text">[Jepsen-style tests](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) on a live cluster kill a server while it saves a Step's output, freeze the scheduler's leader, or delete a storage Pod mid-transfer. A checker then looks for [broken rules](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) in the event log, the Pods, the database and the bucket.</p>
     </div>
   </div>
   <div class="sc-proof-item">
-    <p class="sc-proof-num">11</p>
+    <p class="sc-proof-num">14</p>
     <div>
       <p class="sc-proof-head">formal invariants, model-checked</p>
-      <p class="sc-proof-text">[A formal model](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model) of approvals and reruns. [Stateright](https://github.com/stateright/stateright) checks it in every order of events, over seven small pipelines. It found four engine bugs our tests had missed, all fixed since. It proves the model, not the Rust code.</p>
+      <p class="sc-proof-text">[Two formal models](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model): one of approvals and reruns, over nine small pipelines, and one of how a check's result reaches the forge. [Stateright](https://github.com/stateright/stateright) checks both in every order of events. They found four engine bugs our tests had missed, all fixed since. They prove the models, not the Rust code.</p>
     </div>
   </div>
   <div class="sc-proof-item">
