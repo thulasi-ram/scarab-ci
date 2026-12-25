@@ -1,4 +1,4 @@
-//! Step credential exchanges (ADR-0090, migration 0138) against real
+//! Step credential exchanges (ADR-0090, migrations 0138 and 0168) against real
 //! Postgres: the call budget is counted in the row, so every replica sees
 //! one count. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is
 //! unset.
@@ -14,6 +14,12 @@ use scarab_db_postgres::PostgresDb;
 
 /// Exchange `token` of installation `pi-aws`, open from 1 000 to 61 000 ms.
 async fn start(db: &PostgresDb, token: &str) {
+    start_for(db, token, None).await
+}
+
+/// [`start`], for a Step of the repository with the forge's id
+/// `repository_id`.
+async fn start_for(db: &PostgresDb, token: &str, repository_id: Option<u64>) {
     db.start_exchange(
         &StepCredentialExchange {
             token_sha256: token.to_string(),
@@ -23,7 +29,7 @@ async fn start(db: &PostgresDb, token: &str) {
             step: CredentialStep {
                 org: "acme".into(),
                 project: "web".into(),
-                repository_id: None,
+                repository_id,
                 environment: None,
                 run_id: "r1".into(),
                 attempt: "a1".into(),
@@ -38,6 +44,29 @@ async fn start(db: &PostgresDb, token: &str) {
     )
     .await
     .unwrap();
+}
+
+/// The replica that signs reads the repository id the launch wrote. Kills: an
+/// id lost on the way, or one made up for a repository that has none.
+#[tokio::test]
+async fn an_exchange_keeps_the_repository_id_of_its_step() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    for (name, id) in [("with", Some(9_007_199_254_740_993)), ("without", None)] {
+        let token = exchange_token_sha256(name);
+        start_for(&db, &token, id).await;
+        let open = db
+            .open_exchange(&token, "pi-aws", 2_000)
+            .await
+            .unwrap()
+            .expect("open");
+        assert_eq!(open.step.repository_id, id, "{name}");
+    }
+    tdb.cleanup().await;
 }
 
 /// Kills: response strings lost between the broker's replica and the one

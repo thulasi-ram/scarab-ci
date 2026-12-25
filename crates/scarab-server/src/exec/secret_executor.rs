@@ -710,7 +710,7 @@ impl SecretInjectingExecutor {
     }
 
     /// Decide at every launch the cloud identities a Step asks for
-    /// (ADR-0090), resolved in `store`. A token names the forge's id of the
+    /// (ADR-0090), resolved in `store`. A credential names the forge's id of the
     /// Run's repository while `repositories` records the same one. With no
     /// `signer`, every identity is withheld.
     pub fn with_cloud_identities(

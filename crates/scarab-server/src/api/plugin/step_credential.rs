@@ -49,7 +49,8 @@ pub(crate) fn sign_route_path() -> String {
 /// the CSR, for the exchange the token names. Only the installation the
 /// exchange was started with may sign, once, before it expires. The leaf's
 /// subject is core's (CN = the identity id, OU = the Environment id or
-/// `none`, O = the org); the CSR proves only that the plugin holds the key.
+/// `none`, O = the org, L = the Project, ST = the forge's repository id); the
+/// CSR proves only that the plugin holds the key.
 pub(crate) async fn sign(
     State(st): State<AppState>,
     Extension(PluginCaller(installation)): Extension<PluginCaller>,

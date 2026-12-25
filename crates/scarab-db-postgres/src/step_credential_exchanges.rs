@@ -1,5 +1,5 @@
-//! [`StepCredentialExchangeStore`] on Postgres (migrations 0138 and 0155): one
-//! row per open exchange, keyed by the SHA-256 of its token.
+//! [`StepCredentialExchangeStore`] on Postgres (migrations 0138, 0155 and
+//! 0170): one row per open exchange, keyed by the SHA-256 of its token.
 
 use async_trait::async_trait;
 use scarab_cloud_identity::signing::{CredentialEnvironment, CredentialStep};
@@ -14,8 +14,8 @@ use sqlx::Row;
 use crate::PostgresDb;
 
 const COLUMNS: &str = "token_sha256, installation_id, identity_id, identity_name, org, project, \
-     environment_id, environment_name, run_id, attempt_id, step_id, settings, certificate, \
-     created_at, expires_at";
+     repository_id, environment_id, environment_name, run_id, attempt_id, step_id, settings, \
+     certificate, created_at, expires_at";
 
 fn store_err(e: sqlx::Error) -> CloudIdentityError {
     CloudIdentityError::Backend(e.to_string())
@@ -41,6 +41,12 @@ fn exchange_from_row(
         }),
         _ => None,
     };
+    let repository_id = row
+        .try_get::<Option<i64>, _>("repository_id")
+        .map_err(store_err)?
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|_| corrupt("with a negative repository id".into()))?;
     let settings = match row
         .try_get::<serde_json::Value, _>("settings")
         .map_err(store_err)?
@@ -58,8 +64,7 @@ fn exchange_from_row(
         step: CredentialStep {
             org: row.try_get("org").map_err(store_err)?,
             project: row.try_get("project").map_err(store_err)?,
-            // The row does not keep it: only a token names it.
-            repository_id: None,
+            repository_id,
             environment,
             run_id: row.try_get("run_id").map_err(store_err)?,
             attempt: row.try_get("attempt_id").map_err(store_err)?,
@@ -79,19 +84,30 @@ impl StepCredentialExchangeStore for PostgresDb {
         exchange: &StepCredentialExchange,
         now: i64,
     ) -> Result<(), CloudIdentityError> {
+        let step = &exchange.step;
+        let repository_id = step
+            .repository_id
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| {
+                CloudIdentityError::Invalid(format!(
+                    "the forge's id of repository `{}/{}` is too large",
+                    step.org, step.project
+                ))
+            })?;
         let mut tx = self.pool().begin().await.map_err(store_err)?;
         sqlx::query("DELETE FROM step_credential_exchanges WHERE expires_at < $1")
             .bind(now)
             .execute(&mut *tx)
             .await
             .map_err(store_err)?;
-        let step = &exchange.step;
         sqlx::query(
             "INSERT INTO step_credential_exchanges
                  (token_sha256, installation_id, identity_id, identity_name, org, project,
                   environment_id, environment_name, run_id, attempt_id, step_id, settings,
-                  certificate, created_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14)",
+                  certificate, created_at, expires_at, repository_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14,
+                     $15)",
         )
         .bind(&exchange.token_sha256)
         .bind(&exchange.installation_id)
@@ -107,6 +123,7 @@ impl StepCredentialExchangeStore for PostgresDb {
         .bind(serde_json::Value::Object(exchange.settings.clone()))
         .bind(exchange.created_at)
         .bind(exchange.expires_at)
+        .bind(repository_id)
         .execute(&mut *tx)
         .await
         .map_err(store_err)?;

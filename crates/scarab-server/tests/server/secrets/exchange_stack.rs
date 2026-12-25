@@ -29,8 +29,9 @@ use scarab_cloud_identity::{
     CloudIdentityStore,
 };
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::ports::IdentityRefresh;
 use scarab_engine::{Clock, Db, Executor, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec};
-use scarab_forge::{Event, RepoRef};
+use scarab_forge::{Event, ForgeConnection, ForgeIdRead, ForgeKind, RepoRef};
 use scarab_plugin::{
     InstallationState, PluginConnection, PluginConnectionAuthScheme, PluginInstallation,
     PluginStore, PluginTokenVerifier, RuntimeStatus, TokenRejected, VerifiedServiceAccount,
@@ -392,6 +393,8 @@ pub struct Stack {
     pub backend: Arc<FakeExecutor>,
     pub cloud: Cloud,
     db: Arc<dyn Db>,
+    /// The same store as `db`, for the repositories Runs are created from.
+    repositories: Arc<InMemoryDb>,
     clock: Arc<FakeClock>,
     signer: Arc<CloudIdentitySigner>,
     governance: Arc<InMemoryEnvironmentGovernance>,
@@ -410,7 +413,8 @@ impl Stack {
         let (tdb, pg) = crate::common::fresh_pg().await?;
         let clock = Arc::new(FakeClock::new(NOW_MS));
         let signer = crate::common::cloud_identity::signer();
-        let db: Arc<dyn Db> = Arc::new(InMemoryDb::new());
+        let repositories = Arc::new(InMemoryDb::new());
+        let db: Arc<dyn Db> = repositories.clone();
         let logs = Arc::new(
             LogService::new(Arc::new(InMemoryObjectStore::new()), db.clone())
                 .with_clock(clock.clone()),
@@ -477,7 +481,7 @@ impl Stack {
         )
         .with_clock(clock.clone())
         .with_environment_governance(governance.clone())
-        .with_cloud_identities(pg.clone(), pg.clone(), Some(signer.clone()))
+        .with_cloud_identities(pg.clone(), repositories.clone(), Some(signer.clone()))
         .with_step_credentials(Arc::new(exchanger));
         Some(Self {
             pg,
@@ -485,6 +489,7 @@ impl Stack {
             backend,
             cloud: Cloud::new().await,
             db,
+            repositories,
             clock,
             signer,
             governance,
@@ -649,6 +654,42 @@ impl Stack {
         let [step] = steps.try_into().expect("one Step");
         let spec = self.backend.launched_spec(&FakeExecutor::handle_for(&step));
         (step, spec)
+    }
+
+    /// Renew the credentials of `run`'s Step, as the server's refresher does.
+    pub async fn refresh(&self, run: &RunId) -> IdentityRefresh {
+        let (step, _) = self.launched(run).await;
+        let spec = self.db.step_spec(run, &step.step).await.unwrap();
+        self.exec
+            .refresh_identity_tokens(&step, &spec.expect("a stored spec"))
+            .await
+            .unwrap()
+    }
+
+    /// Enable repository `acme/web`, disabled first if it is enabled, as the
+    /// one the forge knows by `id`.
+    pub async fn enable_repository(&self, id: u64) {
+        let web = web();
+        let forges: &dyn scarab_forge::ForgeConnectionStore = self.repositories.as_ref();
+        forges
+            .put_connection(&ForgeConnection {
+                id: "gh".into(),
+                kind: ForgeKind::GitHub,
+                base_url: "https://api.github.com".into(),
+                credential_ref: "gh-token".into(),
+                org: Some("acme".into()),
+                installation_id: None,
+                account_id: None,
+                account_login: None,
+            })
+            .await
+            .unwrap();
+        forges.unbind_repo("gh", &web).await.unwrap();
+        forges.bind_repo("gh", &web, "acme", "web").await.unwrap();
+        forges
+            .record_repo_forge_id("gh", &web, id, ForgeIdRead::ByAdmin)
+            .await
+            .unwrap();
     }
 
     pub async fn status(&self, run: &RunId) -> Option<RunStatus> {
