@@ -6,9 +6,10 @@ use crate::cel::list_forms::{self, Compared, Coordinate, MAX_FILTER_LEG_CHECKS};
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, Scope, ScopeInputs};
 use crate::step::{
-    is_cloud_identity_name, is_env_var_name, is_secret_file_name, CacheSpec, ExitCodes,
-    IdentityRef, StepSpec, MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE, MAX_CLOUD_IDENTITY_NAME_CHARS,
-    MAX_STEP_IDENTITIES, RESERVED_SECRET_FILES, SECRETS_DIR,
+    is_check_lane_name, is_cloud_identity_name, is_env_var_name, is_secret_file_name, CacheSpec,
+    ExitCodes, IdentityRef, StepSpec, CHECK_LANE_NAME_MAX, MAX_ALLOWED_EXIT_CODE,
+    MAX_ANY_EXIT_CODE, MAX_CHECK_LANES, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_STEP_IDENTITIES,
+    RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,6 +82,56 @@ pub(crate) fn validate_allow_failure(step: &StepSpec, diagnostics: &mut Vec<Stri
         diagnostics.push(format!(
             "{at}: `when` chooses which instances of a matrix Step allow their failure, and \
              this Step has no `matrix`"
+        ));
+    }
+}
+
+/// Check a Step's `check_lane`: a name [`is_check_lane_name`] takes, not the
+/// reserved word `default`; and not on a gate or a `deploy: true` Step,
+/// whose failure always fails the Run. Run before the matrix expands and
+/// again on the compiled Step.
+pub(crate) fn validate_check_lane(step: &StepSpec, diagnostics: &mut Vec<String>) {
+    let Some(lane) = &step.check_lane else {
+        return;
+    };
+    let at = format!("step `{}`: `check_lane`", step.id);
+    if lane == "default" {
+        diagnostics.push(format!(
+            "{at}: `default` is not a name to write; a Step without `check_lane` counts toward \
+             the default lane, the Run's own status"
+        ));
+    } else if !is_check_lane_name(lane) {
+        diagnostics.push(format!(
+            "{at}: `{}` is not a lane name; write 1 to {CHECK_LANE_NAME_MAX} lowercase letters, \
+             digits, `-` or `_`, starting with a letter or a digit",
+            crate::cel::shown(lane)
+        ));
+    }
+    if step.is_gate() {
+        diagnostics.push(format!(
+            "{at}: a gate cannot count toward another lane; a failed gate fails the Run"
+        ));
+    }
+    if step.deploy {
+        diagnostics.push(format!(
+            "{at}: a `deploy: true` Step cannot count toward another lane; a failed deploy must \
+             not leave the Run green"
+        ));
+    }
+}
+
+/// Check that a Pipeline's Steps, its libraries' included, name at most
+/// [`MAX_CHECK_LANES`] Check lanes.
+pub(crate) fn validate_check_lane_count(steps: &[StepSpec], diagnostics: &mut Vec<String>) {
+    let lanes: BTreeSet<&str> = steps
+        .iter()
+        .filter_map(|s| s.check_lane.as_deref())
+        .collect();
+    if lanes.len() > MAX_CHECK_LANES {
+        diagnostics.push(format!(
+            "the pipeline's Steps, its libraries' included, name {} check lanes; the limit is \
+             {MAX_CHECK_LANES}, because each is its own commit status",
+            lanes.len()
         ));
     }
 }

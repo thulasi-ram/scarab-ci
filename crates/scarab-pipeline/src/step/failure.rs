@@ -57,6 +57,31 @@ impl AllowFailure {
     }
 }
 
+/// The most characters a Check lane's name may have. The commit status it is
+/// posted under is `scarab/<pipeline>/<lane>`, and with the longest pipeline
+/// name a Run is stamped with (200 characters) that stays under the 255 a
+/// forge stores.
+pub const CHECK_LANE_NAME_MAX: usize = 32;
+
+/// The most Check lanes a Pipeline may have besides the default one. Each is
+/// a commit status posted at least twice per Run.
+pub const MAX_CHECK_LANES: usize = 10;
+
+/// Whether `name` can be a Check lane's name: 1 to [`CHECK_LANE_NAME_MAX`]
+/// characters, lowercase letters, digits, `-` and `_`, the first a letter or
+/// a digit. With no `/`, space or parenthesis in it, a lane's commit-status
+/// context has one reading.
+pub fn is_check_lane_name(name: &str) -> bool {
+    name.len() <= CHECK_LANE_NAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+}
+
 /// The highest exit code an [`AllowFailure`] may name. A process killed by a
 /// signal exits with 128 plus the signal's number (a SIGKILL is 137), so a
 /// code above this is a crash, never a verdict.

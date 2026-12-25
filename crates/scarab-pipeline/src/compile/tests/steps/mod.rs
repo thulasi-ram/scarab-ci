@@ -1024,3 +1024,105 @@ fn a_library_steps_allow_failure_is_kept_through_nested_invokes() {
         None
     );
 }
+
+// --- `check_lane:`: the Check lane a Step counts toward ---
+
+/// Every instance of a matrix Step and a library's own Step keep the lane
+/// they were written with, and a Step without one is stored as before.
+#[test]
+fn a_check_lane_is_kept_through_a_matrix_and_an_invoke() {
+    let l = libs(&[(
+        ".scarab/lib/scan.yaml",
+        "steps: [{ id: scan, image: busybox, check_lane: security }]",
+    )]);
+    let ir = compile_with(
+        "steps:\n  - { id: build, image: busybox }\n  - id: slow\n    image: busybox\n    check_lane: slow-tests\n    matrix: { dimensions: { os: [linux, windows] } }\n  - { id: app, invoke: file:.scarab/lib/scan.yaml }\n",
+        &l,
+    );
+    let lane = |id: &str| step_by_id(&ir, id).check_lane.clone();
+    assert_eq!(lane("slow[os=linux]").as_deref(), Some("slow-tests"));
+    assert_eq!(lane("slow[os=windows]").as_deref(), Some("slow-tests"));
+    assert_eq!(lane("app/scan").as_deref(), Some("security"));
+    let stored = serde_json::to_value(step_by_id(&ir, "build")).unwrap();
+    assert!(stored.get("check_lane").is_none(), "{stored}");
+}
+
+/// A lane's name is one segment of a commit-status context: no `/`, space,
+/// parenthesis or capital, and never the default lane's.
+#[test]
+fn a_check_lane_name_is_checked() {
+    let long = "a".repeat(crate::CHECK_LANE_NAME_MAX + 1);
+    for bad in [
+        "''",
+        "Advisory",
+        "a/b",
+        "'a b'",
+        "'x (tag)'",
+        "-a",
+        "'${{ inputs.lane }}'",
+        long.as_str(),
+    ] {
+        let e = errors(&format!(
+            "steps:\n  - {{ id: lint, image: busybox, check_lane: {bad} }}\n"
+        ));
+        assert!(
+            e.iter().any(|d| d.contains("is not a lane name")),
+            "{bad}: {e:?}"
+        );
+    }
+    let e = errors("steps:\n  - { id: lint, image: busybox, check_lane: default }\n");
+    assert!(
+        e.iter()
+            .any(|d| d.contains("`default` is not a name to write")),
+        "{e:?}"
+    );
+    let longest = &long[1..];
+    for good in ["advisory", "slow-tests", "e2e_k8s", "2024", longest] {
+        compile(&format!(
+            "steps:\n  - {{ id: lint, image: busybox, check_lane: '{good}' }}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_gate_a_deploy_step_and_an_invoke_step_cannot_set_a_check_lane() {
+    let l = libs(&[(
+        ".scarab/lib/a.yaml",
+        "steps: [{ id: a, image: busybox, check_lane: advisory }]",
+    )]);
+    for (yaml, why) in [
+        (
+            "steps: [{ id: hold, gate: manual, check_lane: advisory }]",
+            "step `hold`: `check_lane`: a gate cannot count toward another lane",
+        ),
+        (
+            "steps: [{ id: ship, image: busybox, deploy: true, check_lane: advisory }]",
+            "step `ship`: `check_lane`: a `deploy: true` Step cannot count toward another lane",
+        ),
+        (
+            "steps: [{ id: s, invoke: file:.scarab/lib/a.yaml, check_lane: advisory }]",
+            "step `s`: an invoke step cannot set `check_lane`",
+        ),
+        // An invoke's `deploy: true` marks the Steps it inlines.
+        (
+            "steps: [{ id: s, invoke: file:.scarab/lib/a.yaml, deploy: true }]",
+            "step `s/a`: `check_lane`: a `deploy: true` Step cannot count toward another lane",
+        ),
+    ] {
+        let e = errors_with(yaml, &l);
+        assert!(e.iter().any(|d| d.contains(why)), "{yaml}: {e:?}");
+    }
+}
+
+#[test]
+fn a_pipeline_names_at_most_the_allowed_number_of_check_lanes() {
+    let yaml = |lanes: usize| {
+        let steps: String = (0..lanes)
+            .map(|i| format!("  - {{ id: s{i}, image: busybox, check_lane: lane{i} }}\n"))
+            .collect();
+        format!("steps:\n{steps}")
+    };
+    compile(&yaml(crate::MAX_CHECK_LANES));
+    let e = errors(&yaml(crate::MAX_CHECK_LANES + 1));
+    assert!(e.iter().any(|d| d.contains("check lanes")), "{e:?}");
+}

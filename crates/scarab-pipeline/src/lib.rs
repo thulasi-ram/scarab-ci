@@ -90,19 +90,20 @@ pub use params::{
 pub use scope::ValueSource;
 pub use step::{
     cloud_identity_credential_server_url, cloud_identity_credentials_file,
-    cloud_identity_token_env, cloud_identity_token_file, default_profile, is_cloud_identity_name,
-    is_env_var_name, is_secret_file_name, library_identity_env, profile_named,
-    validate_profile_registry, AllowFailure, CacheSpec, ConnectionChoice, ExitCodes, ForgeToken,
-    Gate, GrantPermission, HttpReady, IdentityRef, Invoke, LibraryPermissions, LibraryRequest,
-    Matrix, MatrixDimension, NamedPermission, NamedProfile, Needs, OriginEntry, OriginKind,
-    PermissionKey, PermissionKind, PlacementProfile, PlacementProfiles, PluginGateDef,
+    cloud_identity_token_env, cloud_identity_token_file, default_profile, is_check_lane_name,
+    is_cloud_identity_name, is_env_var_name, is_secret_file_name, library_identity_env,
+    profile_named, validate_profile_registry, AllowFailure, CacheSpec, ConnectionChoice, ExitCodes,
+    ForgeToken, Gate, GrantPermission, HttpReady, IdentityRef, Invoke, LibraryPermissions,
+    LibraryRequest, Matrix, MatrixDimension, NamedPermission, NamedProfile, Needs, OriginEntry,
+    OriginKind, PermissionKey, PermissionKind, PlacementProfile, PlacementProfiles, PluginGateDef,
     PluginGateSpec, ReadyProbe, RegistryAuth, Resources, RetentionProfile, Retry, RetryOn, Sandbox,
-    SecretRef, ServiceSpec, SharedServiceSpec, StepSecurity, StepSpec, When,
+    SecretRef, ServiceSpec, SharedServiceSpec, StepSecurity, StepSpec, When, CHECK_LANE_NAME_MAX,
     CLOUD_IDENTITY_CREDENTIAL_SERVER_PORT, CLOUD_IDENTITY_DIR, CLOUD_IDENTITY_ENV_PREFIX,
     CLOUD_IDENTITY_SERVER_TOKEN_FILE, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE,
     FORK_RUN_APPROVAL_GATE_KIND, LIBRARY_IDENTITY_ENV_PREFIX, MAX_ALLOWED_EXIT_CODE,
-    MAX_ANY_EXIT_CODE, MAX_CLOUD_IDENTITY_NAME_CHARS, MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS,
-    MAX_STEP_IDENTITIES, MAX_STEP_TIMEOUT_SECS, RESERVED_SECRET_FILES, SECRETS_DIR,
+    MAX_ANY_EXIT_CODE, MAX_CHECK_LANES, MAX_CLOUD_IDENTITY_NAME_CHARS,
+    MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS, MAX_STEP_IDENTITIES, MAX_STEP_TIMEOUT_SECS,
+    RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 pub use validate::checks::secret_env_warnings;
 pub use validate::interface::{check_gate_outputs, validate_gate_interface, MAX_GATE_OUTPUT_BYTES};
