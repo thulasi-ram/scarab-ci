@@ -8,6 +8,7 @@
 // server merges them into the EFFECTIVE rules; the UI never re-implements
 // that merge — it shows the server's `effective` block — so the only logic
 // here is form <-> body, and labels.
+import { wholeNumber } from "./duration-unit";
 
 /** The four rules as the server serialises one layer. Structural, so the
  *  generated DTOs satisfy it without this module importing the schema. */
@@ -63,8 +64,8 @@ export function rulesToForm(rules?: RulesLike | null): RulesForm {
 /** The baseline (or overlay) body for `form`, or the first reason it cannot
  *  be sent. */
 export function toProtectionBody(form: RulesForm): Built<ProtectionBody> {
-  const wait = form.waitTimerS.trim() === "" ? 0 : Number(form.waitTimerS);
-  if (!Number.isInteger(wait) || wait < 0) {
+  const wait = form.waitTimerS.trim() === "" ? 0 : wholeNumber(form.waitTimerS);
+  if (wait === undefined) {
     return { error: "The wait must be a whole number, 0 or more." };
   }
   return {

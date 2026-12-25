@@ -4,6 +4,11 @@
 - **Date:** 2026-07-19
 - **Deciders:** thulasi.ram (architect)
 
+> **Status note (2026-12-25):**
+> [0104](0104-a-privileged-step-runs-only-on-a-privileged-only-placement-profile.md) changes §B, §C
+> and the merge order. A profile can be marked `privileged_only`. Only a Step with a privileged grant
+> may name it, it is merged last, and it can take the place of the default profile.
+
 Refines [0026](0026-resource-and-placement.md) (which set the *model* — abstracted labels +
 admin mapping + raw escape hatch — but was never implemented and over-specified `size`
 tiers). Reuses the governance pattern of [0039](0039-privileged-images.md) (a request

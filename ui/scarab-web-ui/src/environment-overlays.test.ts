@@ -37,6 +37,7 @@ describe("rules form <-> body", () => {
   it("refuses a negative or fractional wait", () => {
     expect(toProtectionBody({ ...blank(), waitTimerS: "-1" }).error).toBeDefined();
     expect(toProtectionBody({ ...blank(), waitTimerS: "1.5" }).error).toBeDefined();
+    expect(toProtectionBody({ ...blank(), waitTimerS: "+2" }).error).toBeDefined();
   });
 });
 

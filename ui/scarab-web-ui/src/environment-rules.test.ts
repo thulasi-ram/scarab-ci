@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveEntries } from "./approvers";
 import { changedRules, environmentSentence, overlayAdds, ruleText, type RuleKey } from "./environment-rules";
-import { toEditForm, type EnvironmentEditForm } from "./org-environments";
+import { planSave, toEditForm, type EnvironmentEditForm } from "./org-environments";
 import { segmentsText } from "./repo-environments";
 
 const env = {
@@ -90,6 +90,32 @@ describe("changedRules", () => {
         f.baseline.waitTimerS = "0";
       }),
     ).toEqual(["approvers"]);
+  });
+});
+
+describe("changedRules and planSave", () => {
+  // A row named as unsaved with nothing to send leaves a Save that is off and
+  // says nothing.
+  const edits: [string, (f: EnvironmentEditForm) => void, boolean][] = [
+    ["the validity's default left blank", (f) => void (f.gate.maxApprovalAgeS = ""), false],
+    ["a leading zero", (f) => void (f.baseline.waitTimerS = "0300"), false],
+    ["the wait left blank", (f) => void (f.baseline.waitTimerS = ""), true],
+    ["the expiry left blank", (f) => void (f.gate.addedGateExpiryS = ""), true],
+    ["a count of every approver", (f) => void (f.gate.requiredApprovals = "1"), true],
+  ];
+  it.each(edits)("agree on %s", (_, edit, changes) => {
+    const form = toEditForm(env);
+    edit(form);
+    expect(changedRules(toEditForm(env), form).length > 0).toBe(changes);
+    expect((planSave(env, form).writes?.length ?? 0) > 0).toBe(changes);
+  });
+
+  it("agree that a wait of 0 left blank is no change", () => {
+    const noWait = { ...env, protection: { ...env.protection, wait_timer_s: 0 } };
+    const form = toEditForm(noWait);
+    form.baseline.waitTimerS = "";
+    expect(changedRules(toEditForm(noWait), form)).toEqual([]);
+    expect(planSave(noWait, form)).toEqual({ writes: [] });
   });
 });
 

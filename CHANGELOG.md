@@ -18,23 +18,26 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-25
+
 ### Breaking changes
 
 - **A step that uses `privileged`, or adds a capability beyond Docker's default set, runs only on a placement profile
   marked `privileged_only: true`.** Such a container may be able to read the Secrets of every Pod on its node. An
-  install without such a profile refuses these steps from the first Run after the upgrade, and a Rerun of an older Run
-  fails at the step. Before you upgrade, look for privilege grants in your Environments. If there are any, label and
-  taint nodes for these steps and add the profile in the same `helm upgrade`: an older server does not start with it.
-  With one such profile Scarab places the steps itself; with several, each step names one. A step placed by Scarab no
-  longer gets the `default: true` profile, so put pull secrets and CA mounts that every step needs in the baseline. Add
-  a new profile; do not mark one that other steps already use. Let Runs with a privileged step finish before the
-  upgrade: a step that is already running when the server is replaced keeps its Pod where it is. An install that cannot
-  set nodes apart can set `scarab.placement.allow_privileged_on_shared_nodes: true`, which leaves these steps where they
-  ran before.
+  install without such a profile refuses these steps from the first Run after the upgrade. A Rerun of an older Run fails
+  at the step, and so does a Run in progress whose privileged step has not started yet. Before you upgrade, look for
+  privilege grants in your Environments. If there are any, label and taint nodes for these steps and add the profile in
+  the same `helm upgrade`: an older server does not start with it. With one such profile Scarab places the steps itself;
+  with several, each step names one. A step placed by Scarab no longer gets the `default: true` profile, so put pull
+  secrets and CA mounts that every step needs in the baseline. Add a new profile; do not mark one that other steps
+  already use. Let Runs with a privileged step finish before the upgrade: a step that is already running when the server
+  is replaced keeps its Pod where it is. An install that cannot set nodes apart can set
+  `scarab.placement.allow_privileged_on_shared_nodes: true`, which leaves these steps where they ran before.
   See [Nodes for privileged steps](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#nodes-for-privileged-steps).
 - **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0167_revert.sql`,
   then `rollback/0166_revert.sql`. They drop a column that records the forge's id of each Run's repository, and an
-  index. No stored output changes.
+  index. No stored output changes. Take each profile marked `privileged_only` out of the placement config too: a 0.29
+  server does not start with the mark. Its privileged steps then run beside other Pods again.
 - **A Run is refused when a step would get one variable from two cloud identities**, or from an identity and its own
   `env:` or a secret it reads as a variable. Until now only the launch refused it, so a Run that worked because the step
   was skipped (by its `skip_when`, by a rejected gate or because a step before it failed) is refused now. Split the
@@ -79,7 +82,6 @@ release.yml uses that version's section as the GitHub Release text. See
   stored before the upgrade stay as they are and leave when they expire. A pack that is damaged in the bucket now takes
   down each Step of its Run that uses it; `depot verify` names them all. As with files, a Rerun of a Step does not store
   a damaged directory again.
-
 - **A step's page names the privileged-only placement profile** a privileged step is placed by, or says that it runs on
   shared nodes. The API has both on the step, as `privileged_placement` and `privileged_on_shared_nodes`.
 - **The server warns at start when its placement config lets other Pods onto the nodes of a privileged-only profile**,
@@ -6053,7 +6055,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.0...v0.28.1
