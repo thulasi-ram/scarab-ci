@@ -356,6 +356,11 @@ async fn lead(db: &dyn Db) -> scarab_engine::LeaderTerm {
         .expect("the test holds the scheduler lease")
 }
 
+/// The Run's intervention count as it is now.
+async fn seq(db: &dyn Db, run: &RunId) -> u64 {
+    db.run_guard(run).await.unwrap().unwrap().rearm_seq
+}
+
 /// (a) An API release lands after the scheduler opened the wait: it closes
 /// THAT Attempt — one `AttemptStarted`, one Attempt, Succeeded.
 async fn scenario_release_after_mint(db: &dyn Db, run: &RunId) {
@@ -365,6 +370,7 @@ async fn scenario_release_after_mint(db: &dyn Db, run: &RunId) {
             &lead(db).await,
             run,
             &id("approve"),
+            seq(db, run).await,
             Timestamp(2_000),
             Timestamp(3_000),
         )
@@ -380,6 +386,7 @@ async fn scenario_release_after_mint(db: &dyn Db, run: &RunId) {
             &lead(db).await,
             run,
             &id("approve"),
+            seq(db, run).await,
             Timestamp(2_500),
             Timestamp(3_500),
         )
@@ -423,6 +430,7 @@ async fn scenario_mint_after_release(db: &dyn Db, run: &RunId) {
             &lead(db).await,
             run,
             &id("approve"),
+            seq(db, run).await,
             Timestamp(2_000),
             Timestamp(5_000),
         )
@@ -443,6 +451,7 @@ async fn scenario_superseded_fence(db: &dyn Db, run: &RunId) {
         &lead(db).await,
         run,
         &id("approve"),
+        seq(db, run).await,
         Timestamp(2_000),
         Timestamp(3_000),
     )
@@ -503,6 +512,7 @@ async fn scenario_cancel_after_mint(db: &dyn Db, run: &RunId) {
         &lead(db).await,
         run,
         &id("approve"),
+        seq(db, run).await,
         Timestamp(2_000),
         Timestamp(3_000),
     )
@@ -524,6 +534,7 @@ async fn scenario_cancel_after_mint(db: &dyn Db, run: &RunId) {
             &lead(db).await,
             run,
             &id("approve"),
+            seq(db, run).await,
             Timestamp(2_000),
             Timestamp(5_000),
         )
@@ -541,6 +552,7 @@ async fn scenario_losing_resolver_writes_nothing(db: &dyn Db, run: &RunId) {
         &lead(db).await,
         run,
         &id("approve"),
+        seq(db, run).await,
         Timestamp(2_000),
         Timestamp(3_000),
     )
@@ -586,6 +598,7 @@ async fn scenario_released_gate_journals_its_transition(db: &dyn Db, run: &RunId
         &lead(db).await,
         run,
         &id("approve"),
+        seq(db, run).await,
         Timestamp(2_000),
         Timestamp(3_000),
     )

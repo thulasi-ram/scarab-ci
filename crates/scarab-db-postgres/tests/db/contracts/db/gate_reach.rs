@@ -432,7 +432,8 @@ async fn decide_skip_when_writes_once_and_only_on_its_reads(db: &dyn Db) {
         )
         .await
         .unwrap());
-    db.open_gate_wait(&leader, &run, &step, Timestamp(1), Timestamp(1))
+    let s = seq(db, &run).await;
+    db.open_gate_wait(&leader, &run, &step, s, Timestamp(1), Timestamp(1))
         .await
         .unwrap()
         .expect("the wait opens");
@@ -463,6 +464,56 @@ contract_test!(
     decide_skip_when_writes_once_and_only_on_its_reads
 );
 
+/// An intervention that leaves `step` of `run` `Pending` on the same Attempt,
+/// as a Rerun of a Step it needs does.
+async fn intervene(db: &dyn Db, run: &RunId, step: &StepId) {
+    use scarab_engine::{InterventionWrite, RunIntervention, StepChange};
+    db.commit_intervention(
+        None,
+        &RunIntervention {
+            run: run.clone(),
+            guard: db.run_guard(run).await.unwrap().unwrap(),
+            at: Timestamp(5),
+            writes: vec![InterventionWrite::Step(StepChange {
+                step: step.clone(),
+                from: StepStatus::Pending,
+                to: StepStatus::Pending,
+                frontier: None,
+                stamp: None,
+                events: Vec::new(),
+                outbox: Vec::new(),
+            })],
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A gate found reached by a read from before a Rerun opens no wait: the Step
+/// it needs may be running again. A read from after it opens one.
+/// Kills: a wait opened on the gate's status alone.
+async fn a_gate_wait_opens_only_at_the_count_it_read(db: &dyn Db) {
+    let leader = leader(db).await;
+    let run = RunId("wait".into());
+    let step = gate(db, &run).await;
+    let read = seq(db, &run).await;
+    intervene(db, &run, &step).await;
+    let open = async |count| {
+        db.open_gate_wait(&leader, &run, &step, count, Timestamp(1), Timestamp(1))
+            .await
+            .unwrap()
+    };
+    assert_eq!(open(read).await, None);
+    assert!(db.steps_of_run(&run).await.unwrap()[0].attempts.is_empty());
+    assert!(db.events(&run).await.unwrap().is_empty());
+    assert!(open(seq(db, &run).await).await.is_some());
+}
+
+contract_test!(
+    gate_wait_read_before_a_rerun,
+    a_gate_wait_opens_only_at_the_count_it_read
+);
+
 /// Admission's three writes of a Step (a promotion, a skip for unchanged
 /// inputs, a transition), the same in both stores: each lands at the
 /// intervention count read with the Steps, and writes nothing (status, input
@@ -471,9 +522,7 @@ contract_test!(
 /// of a Step it needs does.
 /// Kills: a write guarded by the Step's status alone.
 async fn admission_moves_a_step_only_at_the_count_it_read(db: &dyn Db) {
-    use scarab_engine::{
-        AttemptFrontier, EventKind, InterventionWrite, RunIntervention, StepChange, EVENT_VERSION,
-    };
+    use scarab_engine::{AttemptFrontier, EventKind, EVENT_VERSION};
     let leader = leader(db).await;
     let step = StepId("test".into());
     for (write, to) in [
@@ -521,25 +570,7 @@ async fn admission_moves_a_step_only_at_the_count_it_read(db: &dyn Db) {
 
         let (read, steps) = db.steps_with_rearm_seq(&run).await.unwrap();
         assert_eq!(steps, db.steps_of_run(&run).await.unwrap(), "{write}");
-        db.commit_intervention(
-            None,
-            &RunIntervention {
-                run: run.clone(),
-                guard: db.run_guard(&run).await.unwrap().unwrap(),
-                at: Timestamp(5),
-                writes: vec![InterventionWrite::Step(StepChange {
-                    step: step.clone(),
-                    from: StepStatus::Pending,
-                    to: StepStatus::Pending,
-                    frontier: None,
-                    stamp: None,
-                    events: Vec::new(),
-                    outbox: Vec::new(),
-                })],
-            },
-        )
-        .await
-        .unwrap();
+        intervene(db, &run, &step).await;
 
         let stale = attempt_at(read).await;
         assert!(

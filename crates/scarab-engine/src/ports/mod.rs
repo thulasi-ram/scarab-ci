@@ -642,9 +642,10 @@ pub trait AdmissionStore: Send + Sync {
     ///
     /// Cost: one lookup of the holder by primary key, and, only when it has
     /// ended and queues, one read of its pending teardowns. That read's
-    /// condition holds the predicate of the outbox's partial index of pending
-    /// rows, so it reads the pending rows, as each drain's claim does, and
-    /// never the dispatched ones.
+    /// condition holds the predicate of the outbox's partial index, which is
+    /// only that a row is not dispatched: it reads the pending rows and the
+    /// dead-lettered ones, as each drain's claim does, and never the
+    /// dispatched ones.
     ///
     /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
     /// transaction, like [`claim_ready_steps`](StepStore::claim_ready_steps).
@@ -1444,14 +1445,20 @@ pub trait GateStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<crate::GateFailure>, DbError>;
 
-    /// Open gate `step`'s wait (slice b, criterion 3), atomically: with the
+    /// Open gate `step`'s wait (slice b, criterion 3), atomically: `None`
+    /// when the Run's intervention count is no longer `rearm_seq`, the count
+    /// read with the steps that showed the gate reached
+    /// ([`steps_with_rearm_seq`](StepStore::steps_with_rearm_seq)): a Rerun
+    /// since then may have reopened a step the gate needs. Then, with the
     /// step row locked, `None` when the gate is no longer `Pending`; the open
     /// Attempt as-is when its last Attempt is still `Running` (no write);
     /// otherwise mint `a{n+1}` `Running` with `started_at` (clamped to no
     /// later than `at`) and append its `AttemptStarted` at `at` — in one
     /// transaction. The step-row lock is what serialises a mint against a
     /// concurrent [`resolve_gate_wait`](Self::resolve_gate_wait) or cancel: a
-    /// mint can never land on a gate that already resolved.
+    /// mint can never land on a gate that already resolved. The Run's row is
+    /// taken before the step's, as
+    /// [`commit_intervention`](RunStore::commit_intervention) takes them.
     ///
     /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
     /// transaction.
@@ -1460,6 +1467,7 @@ pub trait GateStore: Send + Sync {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         started_at: Timestamp,
         at: Timestamp,
     ) -> Result<Option<Attempt>, DbError>;

@@ -1139,7 +1139,7 @@ impl<'a> Scheduler<'a> {
         leader: &LeaderTerm,
         run: &RunId,
     ) -> Result<(), SchedulerError> {
-        let steps = self.db.steps_of_run(run).await?;
+        let (rearm_seq, steps) = self.db.steps_with_rearm_seq(run).await?;
         if !steps
             .iter()
             .any(|s| s.is_gate() && s.status == StepStatus::Pending)
@@ -1232,10 +1232,12 @@ impl<'a> Scheduler<'a> {
                     let now = self.clock.now().await;
                     let started = wait_began_at(events.as_deref().unwrap_or_default(), gate, now);
                     // `None`: the gate left `Pending` under us (a release, a
-                    // reject, a cancel) — nothing to wait on.
+                    // reject, a cancel), or a Rerun came after the read that
+                    // showed it reached. Nothing to wait on; the next pass
+                    // reads again.
                     match self
                         .db
-                        .open_gate_wait(leader, run, &gate.step, started, now)
+                        .open_gate_wait(leader, run, &gate.step, rearm_seq, started, now)
                         .await?
                     {
                         Some(a) => a,
