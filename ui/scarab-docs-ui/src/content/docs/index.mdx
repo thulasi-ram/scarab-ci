@@ -64,7 +64,7 @@ import AsciiScene from '../../components/AsciiScene.astro';
 
 <div class="sc-slop">
   <h2 id="ai-slop">AI <del>slop</del> <span>maybe not.</span></h2>
-  <p>We build Scarab with AI tools. That is how a small team keeps up with a system of this size, and it is a fair reason to doubt the code. So we kill its servers mid‑run, freeze its leader, and check what is left.</p>
+  <p>We build Scarab with AI tools, which is a fair reason to doubt the code. So we kill its servers mid‑run, freeze its leader, and check what is left.</p>
 </div>
 
 <div class="sc-proof">
@@ -72,50 +72,44 @@ import AsciiScene from '../../components/AsciiScene.astro';
     <p class="sc-proof-num">7</p>
     <div>
       <p class="sc-proof-head">faults, on a live cluster</p>
-      <p class="sc-proof-text">[Jepsen-style tests](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) kill a server while it saves a Step's output, freeze the scheduler's leader, or delete a storage Pod in the middle of a transfer. A checker then reads the event log, the Pods, the database and the bucket, and fails if [a rule](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) was broken.</p>
+      <p class="sc-proof-text">[Jepsen-style tests](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) kill a server while it saves a Step's output, freeze the scheduler's leader, or delete a storage Pod mid-transfer. A checker then looks for [broken rules](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) in the event log, the Pods, the database and the bucket.</p>
     </div>
   </div>
   <div class="sc-proof-item">
     <p class="sc-proof-num">11</p>
     <div>
       <p class="sc-proof-head">rules, in every order of events</p>
-      <p class="sc-proof-text">[A model](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model) of approvals and reruns, checked with [Stateright](https://github.com/stateright/stateright) over seven small pipelines. It found four bugs in the engine that our tests had missed, all fixed since. It proves the rules for the model, not for the Rust code.</p>
+      <p class="sc-proof-text">[A model](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model) of approvals and reruns, checked with [Stateright](https://github.com/stateright/stateright) over seven small pipelines. It found four engine bugs our tests had missed, all fixed since. It proves the rules for the model, not for the Rust code.</p>
     </div>
   </div>
   <div class="sc-proof-item">
     <p class="sc-proof-num">5,000+</p>
     <div>
       <p class="sc-proof-head">tests, on every PR</p>
-      <p class="sc-proof-text">The ones that save state use a real Postgres and a real object store. The crash tests stop the engine partway through a Run and check that it resumes from the last completed Step, without running a finished one again.</p>
+      <p class="sc-proof-text">The ones that save state use a real Postgres and a real object store. Some stop the engine partway through a Run and check that it resumes from the last completed Step. A PR with no Rust in it skips them all.</p>
     </div>
   </div>
 </div>
 
 ## Why
 
-We could not find a free, open-source CI that we wanted to run, Jenkins and Drone included.
-[Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common
-denominator: it supports six forges and three places to run a step, so it keeps to what they
-share. It also has no approval inside a pipeline. You can
+We couldn't find a free, open-source CI that we wanted to run.
+[Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common denominator: it
+supports six forges and three places to run a step, so it keeps to what they share. It can
 [hold a whole pipeline](https://woodpecker-ci.org/docs/usage/project-settings#require-approval-for)
-before it starts, but you can't build, test, and then
+before it starts, but it can't build, test, and then
 [wait for someone to approve the deploy](https://github.com/woodpecker-ci/woodpecker/discussions/3638).
-In Scarab you can: name the approvers on an [Environment](/scarab-ci/usage/environments/), and the
+
+Scarab can. You name the approvers on an [Environment](/scarab-ci/usage/environments/), and the
 Step that deploys there waits for them.
-
-Scarab gives you a CI that plugs into your forge (pipelines in your repo, PR checks, secrets,
-approvals, a UI) on a control plane that saves each run as durable **state**. If the control
-plane restarts partway through a run, the run carries on from its last completed step.
-
-Most CI tools give you one half of that. **Workflow engines** (Argo, Tekton, Temporal) have a
-durable core that survives a crash, but forge integration, in-repo config, PR checks, identity,
-secrets, the DSL and the UI are all yours to build. **CIs that live in your forge** (GitHub
-Actions, GitLab, Woodpecker, Drone) hand you all of that, but underneath they are plain job
-runners: if the control plane restarts mid-run, the run is orphaned or starts over.
 
 ![The Scarab dashboard: the Runs waiting for your approval, your pinned and recently visited repositories with their latest results, and the list of repositories](../../assets/dashboard.jpg)
 
 ## What makes it different
+
+Argo, Tekton and Temporal survive a crash, but you build the CI yourself: webhooks, PR checks,
+secrets, the UI. GitHub Actions, GitLab, Woodpecker and Drone give you the CI, but if the control
+plane restarts mid-run, the run is orphaned or starts over. We wanted both.
 
 <figure class="sc-home-camps" role="img" aria-label="Workflow engines have a durable core but are not CI; forge CIs are batteries-included but not durable. Scarab is both at once.">
   <svg viewBox="0 0 640 224" xmlns="http://www.w3.org/2000/svg" class="sc-home-camps-svg">
@@ -144,31 +138,24 @@ runners: if the control plane restarts mid-run, the run is orphaned or starts ov
 
 <dl class="sc-home-specsheet">
   <div class="sc-home-spec-row">
-    <dt class="sc-home-spec-key">cohesion</dt>
-    <dd class="sc-home-spec-body">
-      <p class="sc-home-spec-claim">Forge CI and engine, shipped together.</p>
-      <p class="sc-home-spec-support">A CI that plugs into your forge (DSL, secrets, approvals, identity, UI) on a durable engine. You don't have to build a CI on top of a workflow engine, and you don't have to accept a job-runner CI with nothing durable underneath.</p>
-    </dd>
-  </div>
-  <div class="sc-home-spec-row">
     <dt class="sc-home-spec-key">durability</dt>
     <dd class="sc-home-spec-body">
       <p class="sc-home-spec-claim">Runs survive control-plane restarts.</p>
-      <p class="sc-home-spec-support">A durable state machine on Postgres, modelled on DBOS. When the control plane restarts, a run resumes from its last completed step, and each step runs exactly once.</p>
+      <p class="sc-home-spec-support">Each run is saved in Postgres as it goes, an idea we took from [DBOS](https://www.dbos.dev/). After a restart it resumes from the last completed step, and each step runs exactly once.</p>
     </dd>
   </div>
   <div class="sc-home-spec-row">
     <dt class="sc-home-spec-key">identity</dt>
     <dd class="sc-home-spec-body">
       <p class="sc-home-spec-claim">No long-lived cloud keys.</p>
-      <p class="sc-home-spec-support">A step asks for a cloud identity by name and gets a short-lived token Scarab signs for it, which your cloud exchanges for its own credentials, instead of a long-lived key. The cloud is given Scarab's public keys once, so the server needs no public URL. The identity isn't tied to one forge; adapters for GitHub and Forgejo exist today.</p>
+      <p class="sc-home-spec-support">A step asks for a cloud identity by name and gets a short-lived token, which your cloud exchanges for its own credentials. You give the cloud Scarab's public keys once, so the server needs no public URL.</p>
     </dd>
   </div>
   <div class="sc-home-spec-row">
     <dt class="sc-home-spec-key">the DSL</dt>
     <dd class="sc-home-spec-body">
       <p class="sc-home-spec-claim">Typed pipelines, not templated YAML.</p>
-      <p class="sc-home-spec-support">You write YAML with CEL expressions, and Scarab compiles it to a typed intermediate representation. Every pipeline becomes one flat recursive DAG: <code>invoke</code> handles reuse, and matrix is a modifier on a step.</p>
+      <p class="sc-home-spec-support">You write YAML with CEL expressions, and Scarab compiles it to a typed DAG. <code>invoke</code> handles reuse, and matrix is a modifier on a step.</p>
     </dd>
   </div>
 </dl>
@@ -177,10 +164,9 @@ runners: if the control plane restarts mid-run, the run is orphaned or starts ov
 
 <AsciiScene name="dungroller" fontSize={3.33} class="ascii-accent" />
 
-As pipelines get longer and more autonomous (agents, review gates that sit open for hours,
-workflows that span days), "the job died, click re-run" stops being good enough. Scarab can hold
-a paused run at almost no cost and pick up where it left off, and it keeps an event log that
-only ever grows, so you can see everything that happened.
+Pipelines now wait: for a reviewer, for an agent, for days. Scarab holds a paused run at almost no
+cost and picks up where it left off. Every event goes in a log that is only ever added to, so you
+can see what happened.
 
 ![A Scarab run: the step DAG, live logs, and an event timeline showing a retried step and the run paused on a manual deploy gate](../../assets/run-detail.jpg)
 
@@ -190,30 +176,29 @@ only ever grows, so you can see everything that happened.
   <a class="sc-home-next-el" href="/scarab-ci/get-started/run-locally/">
     <span class="sc-home-next-main">
       <span class="sc-home-next-label">Run it locally</span>
-      <span class="sc-home-next-desc">bring up Postgres + MinIO + a kind cluster and watch a pipeline complete</span>
+      <span class="sc-home-next-desc">Postgres, MinIO and a kind cluster on your machine, and a pipeline to watch</span>
     </span>
     <span class="sc-home-next-arrow" aria-hidden="true">&rarr;</span>
   </a>
   <a class="sc-home-next-el" href="/scarab-ci/tech/context/">
     <span class="sc-home-next-main">
       <span class="sc-home-next-label">See how it works</span>
-      <span class="sc-home-next-desc">the core idea, the durability contract (what is and isn't guaranteed), and the domain vocabulary</span>
+      <span class="sc-home-next-desc">what Scarab guarantees, what it doesn't, and the words we use</span>
     </span>
     <span class="sc-home-next-arrow" aria-hidden="true">&rarr;</span>
   </a>
   <a class="sc-home-next-el" href="/scarab-ci/tech/adr/readme/">
     <span class="sc-home-next-main">
       <span class="sc-home-next-label">Read the ADRs</span>
-      <span class="sc-home-next-desc">100+ decisions, why we made each one, and the alternatives we turned down</span>
+      <span class="sc-home-next-desc">100+ decisions, and the alternatives we turned down</span>
     </span>
     <span class="sc-home-next-arrow" aria-hidden="true">&rarr;</span>
   </a>
 </div>
 
-Every release before 1.0.0 is a beta. Scarab is past alpha, and a release can still change how
-something works; the [release notes](https://github.com/thulasi-ram/scarab-ci/releases) list the
-breaking changes first. The README says
-[what is tested and how](https://github.com/thulasi-ram/scarab-ci#status).
+Every release before 1.0.0 is a beta, so things can still change. The
+[release notes](https://github.com/thulasi-ram/scarab-ci/releases) list the breaking changes first,
+and the README says [what is tested and how](https://github.com/thulasi-ram/scarab-ci#status).
 
 <style>{`
 /* ===== Home-page scoped styles — do not leak to other pages ===== */
