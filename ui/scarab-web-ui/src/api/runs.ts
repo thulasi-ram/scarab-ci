@@ -298,8 +298,8 @@ export type PipelineInterface = {
 };
 /** Dispatch outcome: the new run id, or the server's fail-closed 4xx message
  * (parsed onto the offending field by the caller); no run is created on a
- * refusal. `unreached` when no answer came, or a 5xx with no text: a run may
- * or may not exist. */
+ * refusal. `unreached` when no answer came, or a gateway's 5xx (no text, or an
+ * HTML page): a run may or may not exist. */
 export type DispatchResult =
   | { ok: true; id: string }
   | { ok: false; status: number; message: string; code?: string; unreached?: true };
@@ -436,9 +436,11 @@ export async function dispatchRun(
   if (data) return { ok: true, id: data.id };
   const code = (error as { code?: unknown } | undefined)?.code;
   const text = errorText(error);
-  if (!text && response.status >= 500) {
-    // No text from the server: a gateway in front of it (502, 504) may
-    // have passed the request on before it failed, so a run may exist.
+  const page = response.headers.get("content-type")?.startsWith("text/html");
+  if ((!text || page) && response.status >= 500) {
+    // No text, or a page of its own, from a gateway in front of the server
+    // (502, 504): it may have passed the request on before it failed, so a run
+    // may exist.
     return {
       ok: false,
       status: response.status,

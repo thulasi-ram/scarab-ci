@@ -214,7 +214,8 @@ describe("a dispatch with an idempotency key", () => {
     net.answer = () => Promise.reject(new TypeError("Failed to fetch"));
     const lost = await dispatchRun("acme", "web", body, start);
     expect(lost).toMatchObject({ ok: false, unreached: true, message: expect.stringMatching(again) });
-    net.answer = () => new Response(null, { status: 504, headers: { "content-length": "0" } });
+    // A gateway's own page.
+    net.answer = () => new Response("<html>504 Gateway Time-out</html>", { status: 504, headers: { "content-type": "text/html" } });
     const gateway = await dispatchRun("acme", "web", body, start);
     expect(gateway).toMatchObject({ ok: false, unreached: true, message: expect.stringMatching(again) });
   });
