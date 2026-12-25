@@ -13,7 +13,7 @@ just stack demo chain  # produce -> consume, checks the workspace crossed a Step
 just stack reload      # rebuild and roll the server and Depot onto the new binary (after e2e or chaos: dev)
 just stack up dogfood  # the same stack in GitHub App mode, behind a named Cloudflare tunnel
 just test e2e          # every live suite, against the release in its e2e mode
-just test chaos        # ADR-0077 ranks 1, 2 and 4 under faults, then the invariant checker
+just test chaos        # ADR-0077 ranks 1 to 4 under faults, then the invariant checker
 just stack logs        # follow the server's log
 just stack logs depot  # follow the Depot's log
 just stack status      # the Depot's readiness and gauges
@@ -388,6 +388,10 @@ at two server replicas and two Depot replicas:
   repo `scarab-admin/chaos-cache` (a secret needs an Environment, and an
   Environment a Project); the harness creates the Environment and stores a
   secret drawn from the seed there. It checks LG1 to LG3 below;
+- rank 3, `pg-servers` and `pg-depot`: while a producer's drain is in flight,
+  toxiproxy drops every byte between Postgres and the servers, or Postgres and
+  the Depot, for 45 s, then closes those connections and lets new ones
+  through. No server or Depot may restart;
 - rank 4, `stop-leader`: the scheduler leader SIGSTOPped past its 30 s lease
   until a peer takes over, then SIGCONTed;
 - `pause-node` (not an ADR-0077 rank): the whole kind node `docker pause`d
@@ -402,9 +406,10 @@ container. The `scarab-chaos` binary (`crates/scarab-chaos`) fires the fault and
 then checks the invariants.
 
 ```sh
-just test chaos             # all seven scenarios, seed 1
+just test chaos             # all ten scenarios, seed 1
 just test chaos rank2       # one rank
 just test chaos mid-feed 7  # one scenario, another seed
+just test chaos rank3       # about 6 minutes
 just test chaos pause-node  # about 8-10 minutes
 just test chaos replay deploy/kind/.chaos/<dir>/scenario.json
 ```
@@ -431,7 +436,10 @@ What it does, in order:
    - mid-feed: the consumer's `scarab-workspace-init` fetcher is running.
 4. Waits until every Run is terminal or the quiesce bound runs out: the
    lease TTL (30 s) + the workload's time (300 s) + the drain escalation
-   (300 s), counted from the fault.
+   (300 s), counted from the fault. Then waits, up to 45 s, until no Pod of
+   the Runs runs or is being deleted, no Secret of a Pod that is gone is left,
+   and no Step or launch or teardown message is open. A wait that runs out is a
+   note in `scenario.json`, and the checker judges what is left.
 5. Runs the checker and prints one line per invariant and a `VERDICT` line.
 6. Cancels, through the API, every Run the chaos database still holds
    non-terminal (one the quiesce bound gave up on would otherwise resume
@@ -456,7 +464,7 @@ it):
 | `fetcher-log.txt` | mid-feed only: the target fetcher's own log |
 | `cache-log.txt` | the Cache probe's `cache restore` lines, one per cached Step Pod |
 
-Each scenario also runs a Cache probe beside its workload: a seed Run, waited
+Each scenario but the two of rank 3 also runs a Cache probe beside its workload: a seed Run, waited
 for before the workload, whose cached Step saves a Cache, and a probe Run,
 submitted with the workload, whose cached Step restores it from the Cache's
 home Depot replica. A Cache needs a Project, so the probe's pipeline is written
@@ -490,6 +498,7 @@ does not take the API's or a Step's word for success:
 | W1 | the workload's outcome (not an ADR-0077 §2 invariant): every scenario Run ends `succeeded`, and every green Attempt has an output snapshot |
 | N1 | `pause-node` only: no Attempt finished with a lost-node cause ("workspace snapshot lost", "egress sidecar died"); any other failed Attempt is a warning |
 | D1 | `two-replicas` only (git-bug 068cc0b): no two different server replicas drained the same scenario Pod over overlapping time. Each drain's interval comes from the replica's `ws-timing` line with `leg: drain` in `release-log.txt` (end = its timestamp, start = end − `total_ms`); a re-drive by another replica after the first drain ended passes. A drain that failed logs no `ws-timing` line. "drain helper exited 12 with no record posted" means a record POST failed (the Depot's `drain_state_incomplete` 422 at two Depot replicas, for one) and is printed as info |
+| P1 | rank 3 only: no server or Depot container restarted, every server was ready and the scheduler lease renewed within 60 s of the cut's end, and no Depot Pod went unready |
 | LG1 | `kill-tailer` only: the counting step's log, in its current part (the rows after its newest `source_restarted` marker), is every line once, whole and in order, or the stream ends in an `incomplete` or `not_stored` marker |
 | LG2 | `kill-tailer` only: every stream's rows have `seq` 0..n with no gap, each row starts where the one before it ends, and each body has the row's length and digest |
 | LG3 | `kill-tailer` only: the secret is in no object under `logs/<run>/` in the bucket, objects no row points at included, and not in `GET /v1/runs/{id}/logs`; a whole log has the placeholder `***` on each secret line |
@@ -524,6 +533,18 @@ markers), when no stored line carries the placeholder (the secret was never
 printed, so LG3 could not have found it), or when LG1 or LG3 looked at fewer
 logs or Runs than the workload has. It runs in no CI workflow: run it on a
 machine with the kind stack and keep its `scenario.json` and `verdict.json`.
+
+Rank 3's 45 s are past the 30 s lease TTL, claim window and wait for a
+database connection, and short of what ends a server or a drain: a driver
+counts as stalled after 60 s, `/livez` answers 503 after 90 s and a drain is
+given up after 300 s. The servers and the Depot each reach Postgres through a
+toxiproxy proxy of their own, so one is cut and the other is not. A scenario
+is INCONCLUSIVE when the cut began outside the drain window, when a query
+through the cut proxy got an answer, when the cut was shorter than planned,
+or when a cut server still renewed the scheduler lease. It ends with exit 2 when
+toxiproxy does not report the cut, or when a connection opened before the cut
+is still open after it. toxiproxy is cleared when a scenario starts, on every
+return, on SIGINT and SIGTERM, and when `chaos.sh` exits.
 
 N1 exists because the executor's lost-node verdict is an Infra failure that
 the engine retries: the Run can still end `succeeded` on a second Attempt and

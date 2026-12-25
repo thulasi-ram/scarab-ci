@@ -4,15 +4,13 @@
 # touching dev's data. up.sh applies this file in chaos mode only and deletes
 # it in every other mode.
 #
-# One proxy per upstream today:
+#   postgres        :15432 -> scarab-postgres:5432   (server)
+#   postgres-depot  :15433 -> scarab-postgres:5432   (Depot)
+#   minio           :19000 -> scarab-minio:9000      (server and Depot)
 #
-#   postgres  :15432 -> scarab-postgres:5432   (server and Depot)
-#   minio     :19000 -> scarab-minio:9000      (server and Depot)
-#
-# Rank 3 (Postgres partition and ambiguous commit) wants the control plane and
-# the Depot on separate proxies. That is one more entry in the config below and
-# one more Service port (for example `postgres-depot` on :15433), plus a Depot
-# database URL in the chart; rank 1 does not need it, so it is not built.
+# The server and the Depot each have their own way to Postgres, so rank 3 can
+# cut one and not the other (`pg-servers`, `pg-depot`). The chart gives both the
+# same database URL; up.sh changes the port in the Depot's command.
 #
 # The API (:8474) is for the nemesis. The image is pinned by digest: bump the
 # tag and the digest together.
@@ -24,6 +22,7 @@ data:
   toxiproxy.json: |
     [
       {"name": "postgres", "listen": "0.0.0.0:15432", "upstream": "scarab-postgres:5432", "enabled": true},
+      {"name": "postgres-depot", "listen": "0.0.0.0:15433", "upstream": "scarab-postgres:5432", "enabled": true},
       {"name": "minio", "listen": "0.0.0.0:19000", "upstream": "scarab-minio:9000", "enabled": true}
     ]
 ---
@@ -50,6 +49,7 @@ spec:
           ports:
             - { name: api, containerPort: 8474 }
             - { name: postgres, containerPort: 15432 }
+            - { name: postgres-depot, containerPort: 15433 }
             - { name: minio, containerPort: 19000 }
           resources:
             requests: { cpu: 20m, memory: 16Mi }
@@ -74,4 +74,5 @@ spec:
   ports:
     - { name: api, port: 8474, targetPort: 8474 }
     - { name: postgres, port: 15432, targetPort: 15432 }
+    - { name: postgres-depot, port: 15433, targetPort: 15433 }
     - { name: minio, port: 19000, targetPort: 19000 }

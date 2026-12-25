@@ -18,7 +18,7 @@ use crate::depot::workspaced::*;
 use crate::depot::workspaced::{fence_key, hash_hex};
 
 use crate::depot::workspaced::tests::pack_cut::StallingStore;
-use crate::depot::workspaced::tests::{call_on, put_on, DepotHarness};
+use crate::depot::workspaced::tests::{call_on, put_on, swap_db, DepotHarness};
 
 // -----------------------------------------------------------------------
 // git-bug 212bb13 — the write ledger and the drain rendezvous
@@ -843,6 +843,66 @@ async fn a_success_record_is_write_once_and_an_error_record_is_overwritable() {
     assert!(
         record["error"].is_null(),
         "the stored record is the success, not the error: {record}"
+    );
+}
+
+/// The Depot commits a drain's record and the connection closes before
+/// Postgres answers the COMMIT. The Step gets an error, uploads and posts
+/// again as `scarab-wsfetch` does, and gets the 409 it takes for success: the
+/// record of the first POST stands. Each other write of the POST loses its
+/// answer in turn too, and the drain still ends recorded.
+///
+/// Mutation killed: let a success record replace a success record. The second
+/// POST answers 200, and one Attempt has recorded two drains.
+#[tokio::test]
+async fn a_drain_whose_commit_answer_is_lost_is_recorded_once() {
+    let Some(h) = DepotHarness::start().await else {
+        return;
+    };
+    let cut = scarab_testkit::PgCut::before(&swap_db(&h.pg.admin_url, &h.pg.dbname)).await;
+    let mut state = h.state.clone();
+    state.db = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect(cut.url())
+        .await
+        .expect("connect through the proxy");
+
+    let mut told_by_409 = 0;
+    for n in 1.. {
+        let attempt = format!("a{n}");
+        let token = h.step_token("rl", "build", &attempt);
+        let post = async |lose: u32| {
+            let root = seed_snapshot_on(&state, &token).await;
+            cut.arm(lose);
+            let body = Some(drain_record_body(&root));
+            let (status, body) = call_on(&state, &token, "POST", "/v1/drains", body).await;
+            (root, status, body)
+        };
+        let (root, status, body) = post(n).await;
+        let Some(lost) = cut.lost() else {
+            assert_eq!(status, StatusCode::OK, "nothing was lost: {body}");
+            assert!(n > 1, "the POST wrote nothing");
+            break;
+        };
+        if status != StatusCode::OK {
+            assert!(status.is_server_error(), "lost {lost}: {status} {body}");
+            let (_, again, body) = post(0).await;
+            match again {
+                StatusCode::OK => {}
+                StatusCode::CONFLICT => told_by_409 += 1,
+                other => panic!("lost {lost}: the second POST answered {other}: {body}"),
+            }
+        }
+        let record = h
+            .json("GET", &drains_uri("rl", "build", &attempt), None)
+            .await;
+        assert_eq!(record["root"], serde_json::json!(root), "lost {lost}");
+        assert!(record["error"].is_null(), "lost {lost}: {record}");
+    }
+    assert_eq!(
+        told_by_409, 1,
+        "one write of the POST is the record's COMMIT"
     );
 }
 

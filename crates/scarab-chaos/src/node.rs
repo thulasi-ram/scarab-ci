@@ -219,10 +219,20 @@ impl Drop for UnpauseGuard {
 }
 
 /// On SIGINT or SIGTERM: unpause the node a live [`UnpauseGuard`] holds, then
-/// exit (130 or 143, as a shell reports those signals). Installed for the
-/// whole `pause-node` run: once tokio handles a signal its default action is
-/// gone for the life of the process, so the handler also has to exit.
+/// exit. Installed for the whole `pause-node` run.
 pub fn unpause_on_signal() -> Result<(), String> {
+    undo_on_signal(|| {
+        let node = PAUSED_NODE.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(node) = node {
+            unpause_blocking(&node, "signal");
+        }
+    })
+}
+
+/// On SIGINT or SIGTERM: run `undo`, then exit (130 or 143, as a shell reports
+/// those signals). Once tokio handles a signal its default action is gone for
+/// the life of the process, so the handler also has to exit.
+pub fn undo_on_signal(undo: fn()) -> Result<(), String> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("SIGINT handler: {e}"))?;
     let mut term = signal(SignalKind::terminate()).map_err(|e| format!("SIGTERM handler: {e}"))?;
@@ -231,10 +241,7 @@ pub fn unpause_on_signal() -> Result<(), String> {
             _ = int.recv() => 130,
             _ = term.recv() => 143,
         };
-        let node = PAUSED_NODE.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(node) = node {
-            unpause_blocking(&node, "signal");
-        }
+        undo();
         std::process::exit(code);
     });
     Ok(())

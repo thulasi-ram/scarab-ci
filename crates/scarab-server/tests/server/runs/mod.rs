@@ -5,6 +5,7 @@ mod check_lanes;
 mod converged;
 mod decorator_forwarding;
 mod gates;
+mod lost_answer;
 mod read;
 mod rerun;
 mod results_contract;

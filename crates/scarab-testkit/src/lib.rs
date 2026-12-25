@@ -44,6 +44,7 @@ mod executor;
 mod forge;
 mod identity;
 mod object_store;
+mod pg_cut;
 mod secrets;
 
 pub use clock::FakeClock;
@@ -55,4 +56,5 @@ pub use identity::{
     InMemorySessions, SeedRoles,
 };
 pub use object_store::InMemoryObjectStore;
+pub use pg_cut::PgCut;
 pub use secrets::FakeSecrets;
