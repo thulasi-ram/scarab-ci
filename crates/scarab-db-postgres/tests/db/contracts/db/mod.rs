@@ -63,6 +63,7 @@ macro_rules! contract_test {
 }
 
 mod concurrent_indexes;
+mod ended_holder_slot;
 mod gate_lists;
 mod gate_reach;
 mod intervention;

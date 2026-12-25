@@ -65,6 +65,12 @@ release.yml uses that version's section as the GitHub Release text. See
   for good. The same held for the status of a check lane. The server now reads the status again after it posts it, and
   posts again when it has changed.
 
+- **The next run of a concurrency group waits until the Pods of the run before it are gone.** A run that was
+  cancelled, or that ran out of its `budget:`, gave up its place in the group at once, while a step's Pod could still be
+  shutting down, so two deploys could overlap for that time. A run with `policy: queue` or `replace-waiting` now keeps its place until its step Pods are gone, or
+  until Scarab stops checking after about five minutes. `cancel-in-progress` still starts the next run at once.
+  See [Deploys](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#deploys-deploy-true).
+
 ### Tests
 
 - `just test model` runs the Stateright models in `experiments/gate-model`. They now cover a Rerun that lands while the

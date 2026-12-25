@@ -2026,6 +2026,13 @@ group, for example `concurrency: { group: deploy-prod-payments-api }`. A group h
 and it is scoped to the repository, so two repositories that deploy one service do not wait for
 each other.
 
+A run that is cancelled, or that Scarab ends while a step still runs (its `budget:` ran out), can
+leave that step's Pod running for a while, because the Pod gets time to shut down. Under `queue`, the default, and `replace-waiting`, the next run of the group
+starts when those Pods are gone, so two deploys do not overlap. Scarab stops checking after about
+five minutes; the run's events then say that a Pod may still be running, and the next run starts.
+Under `cancel-in-progress` the next run starts at once. The policy of the run that ended decides,
+not the policy of the run that waits.
+
 ### Replacing runs that have not started deploying
 
 When pushes arrive faster than people approve, runs queue behind the one waiting at its approval

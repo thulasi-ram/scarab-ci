@@ -199,6 +199,14 @@ pub const CANCEL_ATTEMPT: &str = "cancel_attempt";
 /// driver (which owns the executor). Payload: [`AttemptTeardown`].
 pub const SUPERSEDE_TEARDOWN: &str = "supersede_teardown";
 
+/// The teardowns of step Pods: while one of a Run is pending, a Pod of the
+/// Run may still run. An ended Run that queued for its concurrency group
+/// keeps the group's slot that long
+/// ([`AdmissionStore::acquire_slot`](crate::stores::AdmissionStore::acquire_slot)).
+/// Not its shared services' ([`CANCEL_SERVICES`]): a service deploys nothing,
+/// and its address is kept only while a step Pod that uses it runs.
+pub const STEP_TEARDOWNS: [&str; 2] = [CANCEL_ATTEMPT, SUPERSEDE_TEARDOWN];
+
 /// Payload of an attempt-scoped teardown ([`CANCEL_ATTEMPT`],
 /// [`SUPERSEDE_TEARDOWN`]): the specific attempts whose units to tear down.
 /// The drain tears down exactly these — never whatever a step's latest
@@ -995,8 +1003,8 @@ impl<'a> Scheduler<'a> {
     /// each a compare-and-set on the state it read (status, Attempt
     /// frontier, intervention count, open wait), so a late commit lands only where it is still
     /// the move this leader's successor makes; and `release_slot`, which
-    /// frees only the slot a settled run holds. A refused write ends the leg
-    /// ([`leader_leg`]).
+    /// frees only the slot of an ended run that may not keep it. A refused
+    /// write ends the leg ([`leader_leg`]).
     fn as_leader(&self, term: LeaderTerm) -> Scheduler<'a> {
         Scheduler {
             db: self.db,

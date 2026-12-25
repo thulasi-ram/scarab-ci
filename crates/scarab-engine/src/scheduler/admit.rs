@@ -44,8 +44,9 @@ impl<'a> Scheduler<'a> {
             return Ok(());
         }
         // Start a Pending run — subject to its concurrency group (ADR-0011,
-        // 0032). If the group's slot is held by another active run, `queue`
-        // waits (retry next tick) and `cancel-in-progress` cancels the holder
+        // 0032). If another run keeps the group's slot (it is active, or it
+        // ended and its step Pods are still being torn down), `queue` waits
+        // (retry next tick) and `cancel-in-progress` cancels the holder
         // first (this run then acquires once the holder releases). A run that
         // has already started holds its slot, so we only gate on entry.
         //

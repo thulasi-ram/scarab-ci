@@ -26,6 +26,25 @@ impl InMemoryState {
         Ok(self.concurrency.get(run).cloned())
     }
 
+    /// Whether `holder` keeps the slot it holds, as Postgres decides it.
+    fn keeps_slot(&self, holder: &RunId) -> bool {
+        match self.runs.get(holder) {
+            None => false,
+            Some(status) if !status.is_terminal() => true,
+            Some(_) => {
+                self.concurrency
+                    .get(holder)
+                    .is_none_or(|(_, policy)| policy.keeps_slot_for_step_pods())
+                    && self.outbox.iter().any(|e| {
+                        &e.msg.run == holder
+                            && scarab_engine::STEP_TEARDOWNS.contains(&e.msg.kind.as_str())
+                            && !e.dispatched
+                            && !e.dead_lettered
+                    })
+            }
+        }
+    }
+
     fn acquire_slot(
         &mut self,
         leader: &LeaderTerm,
@@ -39,21 +58,16 @@ impl InMemoryState {
                 Ok(None)
             }
             Some(h) if &h == run => Ok(None),
-            Some(h) => {
-                // Reclaim if the current holder has settled (or vanished).
-                let terminal = self.runs.get(&h).map(|s| s.is_terminal()).unwrap_or(true);
-                if terminal {
-                    self.slots.insert(group.to_string(), run.clone());
-                    Ok(None)
-                } else {
-                    Ok(Some(h))
-                }
+            Some(h) if self.keeps_slot(&h) => Ok(Some(h)),
+            Some(_) => {
+                self.slots.insert(group.to_string(), run.clone());
+                Ok(None)
             }
         }
     }
 
     fn release_slot(&mut self, group: &str, run: &RunId) -> Result<(), DbError> {
-        if self.slots.get(group) == Some(run) {
+        if self.slots.get(group) == Some(run) && !self.keeps_slot(run) {
             self.slots.remove(group);
         }
         Ok(())

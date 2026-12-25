@@ -629,9 +629,22 @@ pub trait AdmissionStore: Send + Sync {
 
     /// Atomically try to take `group`'s single slot for `run`. Returns `None`
     /// when `run` now holds the slot (freshly, or it already did, or the prior
-    /// holder had settled), or `Some(holder)` when a *different, still-active*
-    /// run holds it. The atomicity is what serializes a concurrency group across
-    /// replicas (ADR-0011).
+    /// holder gave it up), or `Some(holder)` when a *different* run keeps it.
+    /// The atomicity is what serializes a concurrency group across replicas
+    /// (ADR-0011).
+    ///
+    /// A holder keeps the slot while it is active. After it ends, one stored
+    /// as `queue` or `replace-waiting` keeps it while a teardown of its step
+    /// Pods ([`STEP_TEARDOWNS`](crate::STEP_TEARDOWNS)) is pending: neither
+    /// dispatched (the Pods are gone) nor dead-lettered (the teardown gave
+    /// up). One stored as `cancel-in-progress` gives it up at once. The
+    /// holder's stored policy decides, never `run`'s.
+    ///
+    /// Cost: one lookup of the holder by primary key, and, only when it has
+    /// ended and queues, one read of its pending teardowns. That read's
+    /// condition holds the predicate of the outbox's partial index of pending
+    /// rows, so it reads the pending rows, as each drain's claim does, and
+    /// never the dispatched ones.
     ///
     /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
     /// transaction, like [`claim_ready_steps`](StepStore::claim_ready_steps).
@@ -642,7 +655,11 @@ pub trait AdmissionStore: Send + Sync {
         run: &RunId,
     ) -> Result<Option<RunId>, DbError>;
 
-    /// Release `group`'s slot if `run` holds it, letting a queued run acquire.
+    /// Release `group`'s slot if `run` holds it and, by the rule of
+    /// [`acquire_slot`](Self::acquire_slot), no longer keeps it, letting a
+    /// queued run acquire. An active run keeps its slot, and so does an ended
+    /// one whose step Pods are still being torn down: `acquire_slot` passes
+    /// that slot on once they are gone.
     async fn release_slot(&self, group: &str, run: &RunId) -> Result<(), DbError>;
 
     /// Set a run's supersede key `(repo, ref, pipeline)` — the group within which

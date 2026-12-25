@@ -12,7 +12,7 @@ use scarab_engine::{
     EventPayload, GateCondition, GateConditionNotApproved, GateReach, GateResolution, LeaderTerm,
 };
 
-async fn leader(db: &dyn Db) -> LeaderTerm {
+pub(super) async fn leader(db: &dyn Db) -> LeaderTerm {
     db.lease(SCHEDULER_LEASE, "sched", 60_000)
         .await
         .unwrap()

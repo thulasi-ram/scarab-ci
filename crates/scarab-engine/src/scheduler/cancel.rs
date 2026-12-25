@@ -9,8 +9,9 @@ use super::services::{cancel_services_intent, current_service_take, unread_servi
 use super::*;
 
 /// Cancel a run from the API (ADR-0054): drive its non-terminal steps and
-/// the run itself to `Cancelled` durably, release its concurrency slot, and
-/// leave the driver an attempt-scoped [`CANCEL_ATTEMPT`] per in-flight unit
+/// the run itself to `Cancelled` durably, release its concurrency slot
+/// (unless it keeps it until its step Pods are gone), and leave the driver
+/// an attempt-scoped [`CANCEL_ATTEMPT`] per in-flight unit
 /// (SIGTERM + grace — the executor's `cancel`) and a [`CANCEL_SERVICES`] for the
 /// Run's shared services. Returns `Ok(false)` when the run is unknown or
 /// already terminal (nothing to do).
@@ -287,7 +288,8 @@ impl<'a> Scheduler<'a> {
 
     /// Cancel a run: drive its non-terminal steps and the run itself to
     /// `Cancelled` durably (no half-cancelled limbo, ADR-0020) and release its
-    /// concurrency slot. Terminating the underlying Pods (SIGTERM + grace →
+    /// concurrency slot, unless it keeps it until its step Pods are gone.
+    /// Terminating the underlying Pods (SIGTERM + grace →
     /// kill) is the executor's job on the k8s-live path; the durable terminal
     /// state recorded here is the guarantee the control plane owns.
     ///
@@ -322,8 +324,8 @@ impl<'a> Scheduler<'a> {
                 return Ok(true);
             }
         }
-        // A run that ended by another writer holds no slot it may keep:
-        // `release_slot` frees only the slot of a settled run.
+        // Another writer may have ended the run. `release_slot` frees the
+        // slot only of an ended run whose step Pods no longer keep it.
         if let Some((group, _)) = self.db.run_concurrency(run).await? {
             self.db.release_slot(&group, run).await?;
         }
