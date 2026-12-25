@@ -31,7 +31,7 @@ export function PermissionTable(props: {
 }) {
   return (
     <div class="table-scroll">
-      <table class="table lib-table" aria-label={props.label}>
+      <table class="table lib-table fold" aria-label={props.label}>
         <thead>
           <tr>
             <th>What</th>
@@ -53,7 +53,7 @@ export function PermissionTable(props: {
                 <td>
                   <Why e={e} />
                 </td>
-                <td>
+                <td data-th="Used by">
                   <UsedBy e={e} />
                 </td>
                 <td class="nowrap">{e.optional ? "Optional" : "Required"}</td>
@@ -187,7 +187,7 @@ export function IdentitiesPanel(props: { p: LibraryPermissions; control: Control
           <span>Cloud identities</span>
         </div>
         <p class="kv-note kv-lead">
-          Each lets the library's steps act as a role in a cloud. You choose which of the org's identities it is.
+          The org's identity each one stands for, which lets the library's steps act as a role in a cloud.
         </p>
         <dl class="kv">
           <For each={rows()}>

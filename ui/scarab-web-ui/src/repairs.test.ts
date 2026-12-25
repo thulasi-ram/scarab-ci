@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Connection, DiagnosisDetail, DiagnosisFacts } from "./api/connections";
-import { createdAt, factRows, moveCandidates, repairBlocked, reviewCopy, stateLabel } from "./repairs";
+import { createdAt, factRows, moveCandidates, repairBlocked, reviewCopy, stateLabel, untilRepaired } from "./repairs";
 
 const facts: DiagnosisFacts = {
   kind: "repository_recreated",
@@ -34,6 +34,11 @@ describe("repairs", () => {
     expect(rows.find((r) => r.label === "Id the Project records")?.value).toBe("11");
     expect(rows.find((r) => r.label === "Id the forge answers")?.value).toBe("13");
     expect(rows.find((r) => r.label === "New repository's owner")?.value).toBe("acme (id 7)");
+  });
+
+  it("says what holds until the Repair: a recreated repository is stopped, a move only expires", () => {
+    expect(untilRepaired(facts)).toBe("Runs nothing until it is repaired or disabled");
+    expect(untilRepaired({ kind: "connection_move" })).toBe("Closes in a day if it is not applied");
   });
 
   it("formats the creation time and keeps text it cannot parse", () => {

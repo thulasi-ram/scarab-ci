@@ -12,32 +12,48 @@ function collectErrors(page: Page): string[] {
   return errors;
 }
 
+/** Import YAML is in the menu beside the page title. */
+async function openImport(page: Page) {
+  await page.getByRole("button", { name: "More policy actions" }).click();
+  await page.getByRole("menuitem", { name: "Import YAML" }).click();
+}
+
 test("the Policies page lists CEL policies with their 7-day counts, and each opens its own page", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies");
   await expect(page.getByRole("heading", { level: 1, name: "Policies", exact: true })).toBeVisible();
-  // Export YAML, Import YAML and New policy sit in the section header.
-  const header = page.locator(".panel-h", { hasText: "CEL policies" });
-  await expect(header.getByRole("button", { name: "Export YAML" })).toBeVisible();
-  await expect(header.getByRole("button", { name: "Import YAML" })).toBeVisible();
+  // New policy sits beside the page title, Export YAML and Import YAML in
+  // the menu next to it.
+  const header = page.locator(".page-head");
   await expect(header.getByRole("link", { name: "New policy" })).toBeVisible();
+  await header.getByRole("button", { name: "More policy actions" }).click();
+  await expect(header.getByRole("menuitem", { name: "Export YAML" })).toBeEnabled();
+  await expect(header.getByRole("menuitem", { name: "Import YAML" })).toBeEnabled();
+  await page.keyboard.press("Escape");
 
   // CEL policies: live ones only, with what they apply to and their counts.
-  const cel = page.getByRole("list", { name: "CEL policies" });
-  await expect(cel.getByRole("listitem")).toHaveCount(4);
-  const forks = cel.getByRole("listitem").filter({ hasText: "no-fork-deploys" });
+  const cel = page.getByRole("table", { name: "CEL policies" });
+  await expect(cel.getByRole("columnheader")).toHaveText([
+    "Policy",
+    "Checkpoint",
+    "Applies to",
+    "Denied in 7 days",
+    "",
+  ]);
+  await expect(cel.getByRole("row")).toHaveCount(5);
+  const forks = cel.getByRole("row").filter({ hasText: "no-fork-deploys" });
   await expect(forks).toContainText("all projects");
-  await expect(forks).toContainText("denied 1 in 7 days");
-  const release = cel.getByRole("listitem").filter({ hasText: "release-from-main" });
+  await expect(forks.getByRole("cell").nth(3)).toHaveText("1");
+  const release = cel.getByRole("row").filter({ hasText: "release-from-main" });
   await expect(release).toContainText("audit");
   await expect(release).toContainText("orders-*, inventory-*, except inventory-legacy");
   // The decision 9 days old is outside the window.
-  await expect(release).toContainText("would deny 2 in 7 days");
+  await expect(release.getByRole("cell").nth(3)).toHaveText("would deny 2");
   await expect(release.getByRole("button", { name: "Enforce" })).toBeVisible();
   await expect(forks.getByRole("button", { name: "Enforce" })).toHaveCount(0);
   await expect(cel).not.toContainText("old-rule");
   // The Helm chart owns this one: it says so, and is only opened from here.
-  const charted = cel.getByRole("listitem").filter({ hasText: "no-deploys-from-forks" });
+  const charted = cel.getByRole("row").filter({ hasText: "no-deploys-from-forks" });
   await expect(charted).toContainText("managed by configuration");
   await expect(charted.getByRole("link", { name: "Open" })).toBeVisible();
   await expect(charted.getByRole("link", { name: "Manage" })).toHaveCount(0);
@@ -91,14 +107,14 @@ test("a library list's own page sends you to where it is edited", async ({ page 
 test("enforcing an audit-mode policy from the list says what it would have denied", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies");
-  const release = page.getByRole("list", { name: "CEL policies" }).getByRole("listitem").filter({ hasText: "release-from-main" });
+  const release = page.getByRole("table", { name: "CEL policies" }).getByRole("row").filter({ hasText: "release-from-main" });
   await release.getByRole("button", { name: "Enforce" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Enforce release-from-main?");
   await expect(dialog).toContainText("would have denied 2 times");
   await dialog.getByRole("button", { name: "Enforce", exact: true }).click();
   await expect(page.getByText("release-from-main is enforced.")).toBeVisible();
-  await expect(release).toContainText("denied 0 in 7 days");
+  await expect(release.getByRole("cell").nth(3)).toHaveText("0");
   await expect(release.getByRole("button", { name: "Enforce" })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -111,6 +127,12 @@ test("a new policy shows the checker's findings at its rule, completes field nam
   await page.getByRole("link", { name: "New policy" }).click();
   await expect(page).toHaveURL(/\/orgs\/acme\/settings\/policies\/new$/);
   await expect(page.getByRole("combobox", { name: "Mode" })).toHaveText("audit");
+  // What it applies to is one line until it is edited; Save stays in view.
+  await expect(page.getByText("Every project, environment and trigger")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Projects", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Edit what it applies to" }).click();
+  await expect(page.getByRole("textbox", { name: "Projects", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add policy" })).toBeInViewport();
 
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("no-dev-deploys");
   const condition = page.getByRole("textbox", { name: "Condition" });
@@ -150,7 +172,7 @@ test("a new policy shows the checker's findings at its rule, completes field nam
 test("Import YAML previews each document and imports the ones it can", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies");
-  await page.getByRole("button", { name: "Import YAML" }).click();
+  await openImport(page);
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("textbox", { name: "Policy YAML" }).fill(
     [
@@ -257,7 +279,7 @@ test("Import YAML previews each document and imports the ones it can", async ({ 
 test("CEL rules over an enforced list are not imported: they open in that Policy's editor", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies");
-  await page.getByRole("button", { name: "Import YAML" }).click();
+  await openImport(page);
   const dialog = page.getByRole("dialog");
   await dialog
     .getByRole("textbox", { name: "Policy YAML" })
@@ -285,7 +307,7 @@ test("CEL rules over an enforced list are not imported: they open in that Policy
 test("a list over an enforced CEL policy is not imported: it opens in that Policy's editor", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies");
-  await page.getByRole("button", { name: "Import YAML" }).click();
+  await openImport(page);
   const dialog = page.getByRole("dialog");
   await dialog
     .getByRole("textbox", { name: "Policy YAML" })
@@ -312,7 +334,7 @@ test("a list over an enforced CEL policy is not imported: it opens in that Polic
 test("a single new policy from Import YAML opens in the editor", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies");
-  await page.getByRole("button", { name: "Import YAML" }).click();
+  await openImport(page);
   const dialog = page.getByRole("dialog");
   await dialog
     .getByRole("textbox", { name: "Policy YAML" })
@@ -338,29 +360,31 @@ test("a single new policy from Import YAML opens in the editor", async ({ page }
   expect(errors).toEqual([]);
 });
 
-test("a policy saved from YAML keeps its comments, and Save is off until something changes", async ({ page }) => {
+test("a policy saved from YAML keeps its comments, and Save shows once something changes", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies/pol-2");
   const save = page.getByRole("button", { name: "Save" });
-  await expect(page.getByText("Its YAML has comments, which saving from the form drops.")).toBeVisible();
-  await expect(save).toBeDisabled();
+  // The bar with Save shows once there is something to save.
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("Deploy from main.");
+  await expect(save).toHaveCount(0);
   // An edit undone is no change.
   const message = page.getByRole("textbox", { name: "Message" });
   await message.fill("Deploy from main only.");
   await expect(save).toBeEnabled();
+  await expect(page.getByText("Its YAML has comments, which saving from the form drops.")).toBeVisible();
   await message.fill("Deploy from main.");
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
 
   await page.getByRole("button", { name: "YAML", exact: true }).click();
   const yaml = page.getByRole("textbox", { name: "Policy YAML" });
   await expect(yaml).toHaveValue(/^# Deploys come from main/);
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   // A comment is a change.
   await yaml.fill((await yaml.inputValue()).replace("# at who", "# at who still"));
   await expect(save).toBeEnabled();
   await save.click();
   await expect(page.getByText("Saved as version 2.")).toBeVisible();
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   await page.getByRole("button", { name: "History", exact: true }).click();
   await expect(page.getByRole("list", { name: "Versions" }).getByRole("listitem").first()).toContainText(
     "+ # at who still",
@@ -373,13 +397,13 @@ test("a comment added to a policy saved from the form can be saved from the YAML
   await page.goto("/orgs/acme/settings/policies/pol-1");
   await page.getByRole("button", { name: "YAML", exact: true }).click();
   const save = page.getByRole("button", { name: "Save" });
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   const yaml = page.getByRole("textbox", { name: "Policy YAML" });
   const rendered = await yaml.inputValue();
   await yaml.fill(`# Forks never deploy.\n${rendered}`);
   await expect(save).toBeEnabled();
   await yaml.fill(rendered);
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -394,8 +418,9 @@ test("a policy's history diffs each version against the one before", async ({ pa
   await expect(newest).toContainText("Changes from version 2");
   await expect(newest).toContainText("- mode: audit");
   await expect(newest).toContainText("+ mode: enforce");
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Condition" })).toHaveValue("trigger.fork && pipeline.deploy");
+  await page.getByRole("textbox", { name: "Message" }).fill("Forks never deploy.");
   await expect(page.getByText("This policy is enforced: saving a change asks for a passkey.")).toBeVisible();
   expect(errors).toEqual([]);
 });

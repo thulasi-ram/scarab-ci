@@ -1,6 +1,6 @@
-// The Connections section of a plugin's page, in mock mode: a table per
+// The Connections tab of a plugin's page, in mock mode: a table per
 // connection slot, Add, Rebind, Suspend and Resume, Remove refused by open
-// waits, the 32 cap, the Last call link into the broker journal, the empty
+// waits, the 32 cap, the Last call link into the Journal tab, the empty
 // and error states, and the folded rows of a narrow screen.
 //
 // Mock: installation `argocd` holds default, qa (suspended by j.lee, custom
@@ -8,8 +8,9 @@
 // once. Every page.goto reloads the app, so each test starts from that state.
 import { test, expect, type Locator, type Page } from "@playwright/test";
 
-const ARGOCD = "/orgs/acme/settings/plugins/4f2a1c9e7b/manage";
-const ARGOCD_STAGING = "/orgs/acme/settings/plugins/2b7e90f1c4/manage";
+const MANAGE = "/orgs/acme/settings/plugins/4f2a1c9e7b/manage";
+const ARGOCD = `${MANAGE}?tab=connections`;
+const ARGOCD_STAGING = "/orgs/acme/settings/plugins/2b7e90f1c4/manage?tab=connections";
 const DELAY_MS = 1500;
 
 function collectErrors(page: Page): string[] {
@@ -209,7 +210,7 @@ test("Remove is refused while open waits chose the connection, and works once no
 
 test("a slot at 32 connections turns Add off and says why", async ({ page }) => {
   const errors = collectErrors(page);
-  await page.goto(`${ARGOCD}?connections=cap`);
+  await page.goto(`${ARGOCD}&connections=cap`);
   const slot = slotOf(page);
   await expect(tableOf(page).locator("tbody tr")).toHaveCount(32);
   await expect(slot).toContainText("32 of 32");
@@ -227,17 +228,28 @@ test("a connection's Last call opens the broker journal filtered to that connect
   const errors = collectErrors(page);
   await page.goto(ARGOCD);
   await cell(rowOf(page, "qa"), 3).getByRole("link").click();
-  await expect(page).toHaveURL(/[?&]calls=argocd%2Fqa(&|#|$)/);
+  await expect(page).toHaveURL(/\?tab=journal&calls=argocd%2Fqa$/);
 
-  const journal = page.locator("#broker-journal");
+  const journal = page.locator("section.page");
   await expect(journal.getByRole("combobox", { name: "Connection", exact: true })).toHaveText("argocd / qa");
-  const rows = journal.locator("table.plg-journal tbody tr");
+  const rows = journal.getByRole("table", { name: "Broker journal" }).locator("tbody tr");
   const connections = rows.locator("td:nth-child(2)");
   await expect(connections.first()).toHaveText("argocd / qa");
   // The rows of other connections are gone once the filtered page answers.
   await expect(connections.filter({ hasNotText: "argocd / qa" })).toHaveCount(0);
   // Since qa was suspended, the broker refuses its calls.
   await expect(rows.filter({ hasText: "refused" }).filter({ hasText: "suspended" })).toHaveCount(3);
+
+  // A tab is a step in the history, and leaving the Journal drops its filter.
+  await page.locator(".tabs").getByRole("button", { name: "Overview" }).click();
+  await expect(page).toHaveURL(new RegExp(`${MANAGE}$`));
+  await expect(page.getByRole("button", { name: "Uninstall plugin" })).toBeVisible();
+  await page.goBack();
+  await expect(connections.first()).toHaveText("argocd / qa");
+
+  // A link sent before the page had tabs still opens the journal.
+  await page.goto(`${MANAGE}?calls=argocd%2Fqa#broker-journal`);
+  await expect(connections.first()).toHaveText("argocd / qa");
   expect(errors).toEqual([]);
 });
 
@@ -251,7 +263,7 @@ test("an empty slot asks for its first connection; a list that fails to load off
   await expect(tableOf(page)).toHaveCount(0);
   await expect(slot.getByRole("button", { name: "Add connection" })).toBeEnabled();
 
-  await page.goto(`${ARGOCD}?connections=error`);
+  await page.goto(`${ARGOCD}&connections=error`);
   await expect(page.getByText(/^Could not load the connections: /)).toBeVisible();
   const again = page.getByRole("button", { name: "Try again" });
   await expect(again).toBeVisible();
@@ -284,7 +296,7 @@ test("adding, resuming and setting a connection's link ask for a passkey; Cancel
   const errors = collectErrors(page);
   // `?connections=stepup`: the mock answers as the server does without a
   // step-up window, with the passkey refusal.
-  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage?connections=stepup");
+  await page.goto(`${ARGOCD}&connections=stepup`);
   const slot = page.getByRole("region", { name: "Connection slot argocd" });
 
   await slot.getByRole("button", { name: "Add connection" }).click();

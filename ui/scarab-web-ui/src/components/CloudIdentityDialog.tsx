@@ -21,6 +21,7 @@ import {
 } from "../api/client";
 import {
   ANY_ENVIRONMENT,
+  CLOUD_IDENTITIES_DOCS,
   chosenEnvironment,
   createScope,
   filledSettings,
@@ -77,7 +78,7 @@ function EnvironmentField(props: {
         help={
           props.choice.state === "org-admin"
             ? "Only an org admin can define one for an Environment."
-            : `Runs in this Environment can use it. With ${ANY_ENVIRONMENT}, every Run${props.project ? ` of ${props.project}` : ""} can, those with no Environment too, unless a narrower identity has the same name. Fixed once created.`
+            : `Runs in this Environment can use it. ${ANY_ENVIRONMENT}: every Run${props.project ? ` of ${props.project}` : ""}, unless a narrower identity has the same name. Fixed once created.`
         }
       >
         <Select value={props.picked} onValue={props.onPick} disabled={props.choice.state !== "ready"}>
@@ -240,7 +241,14 @@ export default function CloudIdentityDialog(props: {
           "New cloud identity"
         )
       }
-      purpose="A role in an outside cloud that a Step can ask for by name. The cloud trusts it by its id."
+      purpose={
+        <>
+          A role in an outside cloud that a Step can ask for by name. The cloud trusts it by its id.{" "}
+          <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
+            How cloud identities work
+          </a>
+        </>
+      }
       busy={busy()}
       onClose={props.onClose}
       footer={
@@ -274,7 +282,7 @@ export default function CloudIdentityDialog(props: {
           </span>
         </p>
       </Show>
-      <ModalSection n={1} title="Identity">
+      <ModalSection title="Identity">
         <Show
           when={props.identity}
           fallback={
@@ -307,8 +315,7 @@ export default function CloudIdentityDialog(props: {
                 </Field>
               </div>
               <p class="f-help">
-                Environment, name and form are fixed. To move it, create a new one; it gets a new id and the
-                cloud's trust rule must change.
+                Fixed. A new identity gets a new id, and the cloud's trust rule must change to trust it.
               </p>
             </>
           )}
@@ -318,7 +325,7 @@ export default function CloudIdentityDialog(props: {
         </Show>
       </ModalSection>
 
-      <ModalSection n={2} title="Form">
+      <ModalSection title="Form">
         <div classList={{ "ci-pair": form() === "certificate" }}>
           <Field
             label="Form"
@@ -371,7 +378,7 @@ export default function CloudIdentityDialog(props: {
       <Show
         when={form() === "certificate"}
         fallback={
-          <ModalSection n={3} title="Token">
+          <ModalSection title="Token">
             <Field
               label="Audience"
               required
@@ -388,7 +395,7 @@ export default function CloudIdentityDialog(props: {
           </ModalSection>
         }
       >
-        <ModalSection n={3} title="Settings">
+        <ModalSection title="Settings">
           {/* The error stays while they are read again. */}
           <Show when={!installs.loading || installs.error} fallback={<p class="f-help">loading plugins…</p>}>
             <Show when={installs.error}>
@@ -452,7 +459,7 @@ export default function CloudIdentityDialog(props: {
         </ModalSection>
       </Show>
 
-      <ModalSection n={4} title="Given to">
+      <ModalSection title="Given to">
         <Field
           label="Steps"
           help="A library's steps are known by its file and its repository's id. A step that runs scripts or builds a Dockerfile from the repository runs its author's code with the identity."

@@ -40,10 +40,10 @@ export type ProtectionBody = {
 
 type Built<T> = { body: T; error?: undefined } | { body?: undefined; error: string };
 
-/** A comma list, trimmed, blanks dropped, duplicates removed (in order). */
+/** A list with commas or new lines between its items, trimmed, blanks dropped, duplicates removed (in order). */
 export function splitList(s: string): string[] {
   const out: string[] = [];
-  for (const raw of s.split(",")) {
+  for (const raw of s.split(/[,\n]/)) {
     const x = raw.trim();
     if (x && !out.includes(x)) out.push(x);
   }
@@ -65,7 +65,7 @@ export function rulesToForm(rules?: RulesLike | null): RulesForm {
 export function toProtectionBody(form: RulesForm): Built<ProtectionBody> {
   const wait = form.waitTimerS.trim() === "" ? 0 : Number(form.waitTimerS);
   if (!Number.isInteger(wait) || wait < 0) {
-    return { error: "The wait timer must be a whole number of seconds (0 or more)." };
+    return { error: "The wait must be a whole number, 0 or more." };
   }
   return {
     body: {
@@ -87,26 +87,6 @@ export function isPermissive(rules: RulesLike): boolean {
     rules.wait_timer_s === 0 &&
     !rules.require_reason
   );
-}
-
-/** `any ref`, or each restricting layer's globs, joined — a ref must match
- *  EVERY layer (never their intersection, which would read "any ref" for
- *  `[main]` + `[tags/*]`). */
-export function refLayersLabel(layers: readonly (readonly string[])[]): string {
-  const restricting = layers.filter((l) => l.length > 0);
-  if (restricting.length === 0) return "any ref";
-  return restricting.map((l) => l.join(" | ")).join("  AND  ");
-}
-
-/** One-line summary of a layer's rules. */
-export function rulesSummary(rules: RulesLike): string {
-  const parts = [
-    `${rules.approvers.length} approver${rules.approvers.length === 1 ? "" : "s"}`,
-    refLayersLabel([rules.allowed_refs]),
-  ];
-  if (rules.wait_timer_s > 0) parts.push(`${rules.wait_timer_s}s wait`);
-  if (rules.require_reason) parts.push("reason required");
-  return parts.join(" · ");
 }
 
 /** An Environment's eligibility as the server serialises it. */
@@ -137,13 +117,13 @@ export function unprotectedButOpen(env: {
 }
 
 /** The banner over the org's Environment list: how many Environments take
- *  deploys with no baseline rule. `null` when there are none. */
+ *  deploys with no rules. `null` when there are none. */
 export function unprotectedBanner(
   envs: readonly { protection: RulesLike; eligibility: EligibilityLike }[],
 ): string | null {
   const n = envs.filter(unprotectedButOpen).length;
   if (n === 0) return null;
-  return `${n} environment${n === 1 ? "" : "s"} ${n === 1 ? "takes" : "take"} deploys with no baseline rule: only each project's own overlay protects ${n === 1 ? "it" : "them"}. Set a baseline on ${n === 1 ? "it" : "each"}.`;
+  return `${n} environment${n === 1 ? "" : "s"} ${n === 1 ? "takes" : "take"} deploys with no rules.`;
 }
 
 /** Why a pattern made only of `*` is refused: it would admit every project,
@@ -185,16 +165,23 @@ export function listedOverlayTag(e: {
   return e.overlay_etag ?? undefined;
 }
 
-/** The Environments a Project may tighten: the eligible ones, plus any it
- *  already holds an overlay in (editable after eligibility is withdrawn,
- *  as the server allows), sorted by name. */
-export function tightenable<T extends { name: string; eligible: boolean; overlay?: unknown }>(
-  envs: readonly T[],
-): T[] {
-  return envs
-    .filter((e) => e.eligible || e.overlay != null)
-    .slice()
-    .sort((a, b) => a.name.localeCompare(b.name));
+/** `env` as it would be with `overlay` as the Project's rules, for the overlay
+ *  dialog to say what a deploy then needs. The server's merge: approvers of
+ *  either, a ref that matches both, the longer wait, a reason when either
+ *  asks for one. Every rule in force is still the server's `effective`. */
+export function withOverlay<T extends { baseline: RulesLike; effective: object }>(env: T, overlay: ProtectionBody) {
+  const b = env.baseline;
+  return {
+    ...env,
+    overlay,
+    effective: {
+      ...env.effective,
+      approvers: [...new Set([...b.approvers, ...overlay.approvers])],
+      allowed_ref_layers: [b.allowed_refs, overlay.allowed_refs],
+      wait_timer_s: Math.max(b.wait_timer_s, overlay.wait_timer_s),
+      require_reason: b.require_reason || overlay.require_reason,
+    },
+  };
 }
 
 /** One whitelist row as the grant form holds it. */

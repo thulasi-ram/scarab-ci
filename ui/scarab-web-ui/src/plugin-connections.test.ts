@@ -8,6 +8,8 @@ import {
   MAX_CONNECTIONS_PER_SLOT,
   parseJournalConnectionKey,
   perConnectionLinks,
+  pluginTab,
+  pluginTabHref,
   removeRefusedLine,
   slotView,
   templateSetting,
@@ -92,7 +94,25 @@ describe("the journal filtered by connection", () => {
   });
   it("links a connection's Last call to its calls", () => {
     expect(journalConnectionHref("/orgs/acme/settings/plugins/4f2a/manage", "argocd", "qa")).toBe(
-      "/orgs/acme/settings/plugins/4f2a/manage?calls=argocd%2Fqa#broker-journal",
+      "/orgs/acme/settings/plugins/4f2a/manage?tab=journal&calls=argocd%2Fqa",
+    );
+  });
+});
+
+describe("the tabs of a plugin's page", () => {
+  it("opens the tab the address names, and the Journal for a link sent before there were tabs", () => {
+    expect(pluginTab("", "")).toBe("overview");
+    expect(pluginTab("?tab=connections", "")).toBe("connections");
+    expect(pluginTab("?tab=nope", "")).toBe("overview");
+    expect(pluginTab("?calls=argocd%2Fqa", "#broker-journal")).toBe("journal");
+    expect(pluginTab("", "#broker-journal")).toBe("journal");
+    expect(pluginTab("?tab=overview&calls=argocd%2Fqa", "")).toBe("overview");
+  });
+  it("leaves the journal's filter behind and keeps the rest of the address", () => {
+    const at = "/orgs/acme/settings/plugins/4f2a/manage";
+    expect(pluginTabHref(at, "?tab=journal&calls=argocd%2Fqa", "overview")).toBe(at);
+    expect(pluginTabHref(at, "?palette=mono&tab=journal&calls=argocd%2Fqa", "connections")).toBe(
+      `${at}?palette=mono&tab=connections`,
     );
   });
 });

@@ -1,6 +1,7 @@
 // Repo dashboard (tier 2) — tabs over one repository: Runs (default),
 // Schedules, Environments, Settings. The header's button is the active tab's
-// action (Run pipeline on Runs). Settings has a menu of its own
+// action (Run pipeline on Runs). Environments is a table of its own
+// (components/RepoEnvironments.tsx), Settings has a menu
 // (components/RepoSettings.tsx).
 //
 // The runs list is grouped by day; each row reads `pipeline / headline` over
@@ -43,8 +44,6 @@ import {
   listProjects,
   repoForgeUrl,
   listEnvironments,
-  putEnvironmentOverlay,
-  deleteEnvironmentOverlay,
   type RunSummary,
   type ProjectEnvironment,
   listRefusedRuns,
@@ -52,24 +51,6 @@ import {
   listSchedules,
   type Schedule,
 } from "../api/client";
-import {
-  isPermissive,
-  listedOverlayTag,
-  rulesSummary,
-  rulesToForm,
-  splitList,
-  tightenable,
-  toProtectionBody,
-} from "../environment-overlays";
-import { cannotBeMet, knownApprovers, resolveEntries } from "../approvers";
-import {
-  approversCell,
-  deploySentence,
-  ruleDiff,
-  refsCell,
-  repoChip,
-  waitCell,
-} from "../repo-environments";
 import { relTime, absTime, untilTime, duration } from "../fmt";
 import { forgeCommitUrl, forgePrUrl } from "../forge";
 import {
@@ -106,10 +87,7 @@ import BusyButton, { useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
 import SearchSelect, { type SelectOption } from "../components/SearchSelect";
-import { ApproverEntries, useApproverGroups, whoCanApprove } from "../components/ApproverRule";
-import Modal, { ModalMessage, ModalSection } from "../components/Modal";
-import ConfirmDestructive from "../components/ConfirmDestructive";
-import { Checkbox, Field, Input, Select } from "../components/Field";
+import RepoEnvironments from "../components/RepoEnvironments";
 import RepoSettings from "../components/RepoSettings";
 import Doodle from "../components/Doodle";
 import AsciiScene from "../components/AsciiScene";
@@ -128,7 +106,7 @@ import {
   type RunListRow,
   type StatusSegment,
 } from "../runs-filter";
-import { environmentLabel, nameBeside, shownName, unmatchableRefsWarning } from "../org-environments";
+import { environmentLabel } from "../org-environments";
 import { refusalSummary } from "../compile-errors";
 import { fireOutcome, isScheduled, pipelineShortName, scheduledRunsHref } from "../schedules";
 import ponderIdle from "../../../brand/ascii/generated/ponder-ponder.json";
@@ -377,11 +355,6 @@ export default function RepoView() {
     const env = (projectEnvRecords() ?? []).find((e) => e.name === name);
     return env ? environmentLabel(env) : name;
   };
-
-  /** `undefined` = closed; a name = open on that Environment (its overlay
-   *  prefilled). */
-  const [envDialog, setEnvDialog] = createSignal<string | undefined>(undefined);
-  const [envEpoch, setEnvEpoch] = createSignal(0); // bump to refetch the env list after a create
 
   // A 1s heartbeat so in-flight runs show a live, ticking elapsed time, and
   // `updated Ns ago` counts. Terminal runs use their frozen `duration_ms`.
@@ -830,13 +803,7 @@ export default function RepoView() {
 
       {/* ---- Environments ---- */}
       <Show when={tab() === "environments"}>
-        <RepoEnvironments
-          org={org()}
-          repo={repo()}
-          epoch={envEpoch()}
-          onTighten={(name) => setEnvDialog(name)}
-          onChanged={() => setEnvEpoch((n) => n + 1)}
-        />
+        <RepoEnvironments org={org()} repo={repo()} />
       </Show>
 
       {/* ---- Settings ---- */}
@@ -851,480 +818,7 @@ export default function RepoView() {
           onProjectChanged={() => void refetchProject()}
         />
       </Show>
-
-      <Show when={envDialog() !== undefined}>
-        <EnvDialog
-          org={org()}
-          repo={repo()}
-          initial={envDialog() || undefined}
-          onClose={() => setEnvDialog(undefined)}
-          onSaved={() => setEnvEpoch((n) => n + 1)}
-        />
-      </Show>
     </section>
-  );
-}
-
-
-// ---- environments (org Environments as this project sees them) ----------
-// One table, a row per Environment: the rules a deploy from this project
-// meets (the server's `effective` block, never merged here), what this
-// project adds, and a link to its runs there. A row expands to set the org
-// baseline beside this project's overlay. The project can only tighten (its
-// overlay); the baseline, who may deploy and any privileges are an org
-// admin's, under Settings › Environments. Which rows are open lives in this
-// component only, not the URL.
-
-function RepoEnvironments(props: {
-  org: string;
-  repo: string;
-  epoch: number;
-  onTighten: (env: string) => void;
-  onChanged: () => void;
-}) {
-  // `epoch` is in the key so a save in EnvDialog re-fetches the list.
-  const key = () => ({ org: props.org, repo: props.repo, epoch: props.epoch });
-  const [envs] = createResource(key, ({ org, repo }) => listEnvironments(org, repo));
-  const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
-  const toggle = (name: string) =>
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(name)) next.add(name);
-      return next;
-    });
-
-  return (
-    <Show when={!envs.loading} fallback={<p class="empty">loading…</p>}>
-      <Show when={!envs.error} fallback={<p class="error">Could not load environments.</p>}>
-        <Show
-          when={(envs()?.length ?? 0) > 0}
-          fallback={
-            <p class="empty">
-              This project may not use any environment yet. Environments are
-              org-level: an org admin creates one and makes {props.repo} eligible for it
-              under Settings › Environments.
-            </p>
-          }
-        >
-          <div class="panel envt-panel">
-            <div class="envt-scroll">
-              <table class="envt">
-                <thead>
-                  <tr>
-                    <th scope="col">Environment</th>
-                    <th scope="col">Approvers</th>
-                    <th scope="col">Refs</th>
-                    <th scope="col">Wait</th>
-                    <th scope="col">This repo</th>
-                    <th scope="col">Runs</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={envs()}>
-                    {(env) => (
-                      <EnvRow
-                        org={props.org}
-                        repo={props.repo}
-                        env={env}
-                        expanded={open().has(env.name)}
-                        onToggle={() => toggle(env.name)}
-                        onTighten={() => props.onTighten(env.name)}
-                        onChanged={props.onChanged}
-                      />
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </Show>
-      </Show>
-    </Show>
-  );
-}
-
-// One Environment's row and, when expanded, its detail row under it.
-function EnvRow(props: {
-  org: string;
-  repo: string;
-  env: ProjectEnvironment;
-  expanded: boolean;
-  onToggle: () => void;
-  onTighten: () => void;
-  onChanged: () => void;
-}) {
-  const [removing, setRemoving] = createSignal(false);
-  const detailId = () => `envt-detail-${props.env.name}`;
-  const approvers = () => approversCell(props.env);
-  const wait = () => waitCell(props.env.effective);
-  const chip = () => repoChip(props.env);
-  const onKey = (e: KeyboardEvent) => {
-    // Only the row itself: Enter on the Runs link follows the link.
-    if (e.target !== e.currentTarget) return;
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      props.onToggle();
-    }
-  };
-
-  return (
-    <>
-      <tr
-        class="envt-row"
-        tabindex="0"
-        aria-expanded={props.expanded}
-        aria-controls={props.expanded ? detailId() : undefined}
-        onClick={props.onToggle}
-        onKeyDown={onKey}
-      >
-        <td>
-          <span class="envt-chev" aria-hidden="true">
-            <Icon icon={props.expanded ? "chevron-down" : "chevron-right"} size={14} />
-          </span>
-          {/* The name once; the name pipelines use is in the detail and the
-              tooltip. */}
-          <span
-            class="envt-name"
-            classList={{ "envt-mono": nameBeside(props.env) === null }}
-            title={nameBeside(props.env) ? `Pipelines name it ${props.env.name}` : undefined}
-          >
-            {shownName(props.env)}
-          </span>
-        </td>
-        <td title={approvers().problem}>
-          <Show when={approvers().problem} fallback={approvers().text}>
-            <span class="envt-repo warn">
-              <Icon icon="alert-triangle" size={13} /> {approvers().text}
-            </span>
-          </Show>
-        </td>
-        <td class="envt-mono">{refsCell(props.env.effective.allowed_ref_layers)}</td>
-        <td title={wait().title}>{wait().text}</td>
-        <td>
-          <Show when={chip()} fallback={<span class="envt-quiet">—</span>}>
-            {(c) => (
-              <span class="envt-repo" classList={{ warn: c().warn }}>
-                <Show when={c().warn}>
-                  <Icon icon="alert-triangle" size={13} />
-                </Show>
-                {c().text}
-              </span>
-            )}
-          </Show>
-        </td>
-        <td>
-          <A
-            class="envt-link"
-            href={`/${props.org}/${props.repo}?env=${encodeURIComponent(props.env.name)}`}
-            aria-label={`Runs in ${shownName(props.env)}`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            View runs
-          </A>
-        </td>
-      </tr>
-      <Show when={props.expanded}>
-        <tr class="envt-detail" id={detailId()}>
-          <td colspan="6">
-            <p class="envt-sentence">
-              <For each={deploySentence(props.env)}>
-                {(s) => (s.mono ? <span class="envt-mono">{s.text}</span> : s.text)}
-              </For>
-            </p>
-            <Show when={nameBeside(props.env)}>
-              <p class="envt-pname">
-                Pipelines name it <span class="envt-mono">{props.env.name}</span>.
-              </p>
-            </Show>
-            <Show when={!props.env.eligible}>
-              <p class="envt-note">An org admin withdrew this repo. Its overlay stays until removed.</p>
-            </Show>
-            {/* Side by side, like a split diff: the org's rules on the left,
-                the rules in force here on the right; a rule this repo
-                changed is marked + and shaded. */}
-            <div class="envt-diff-scroll">
-              <table class="envt-diff">
-                <thead>
-                  <tr>
-                    <th scope="col">
-                      <span class="sr-only">Rule</span>
-                    </th>
-                    <th scope="col">Org</th>
-                    <th scope="col">In force here</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={ruleDiff(props.env)}>
-                    {(r) => {
-                      const mono = (v: string) => r.mono && v !== "none" && v !== "Any";
-                      return (
-                        <tr classList={{ changed: r.changed }}>
-                          <th scope="row">{r.rule}</th>
-                          <td classList={{ "envt-mono": mono(r.org) }}>{r.org}</td>
-                          <td class="envt-diff-now">
-                            <span class="envt-diff-mark" aria-hidden="true">
-                              {r.changed ? "+" : ""}
-                            </span>
-                            <Show when={r.changed}>
-                              <span class="sr-only">changed by this repo: </span>
-                            </Show>
-                            <span classList={{ "envt-mono": mono(r.now) }}>{r.now}</span>
-                          </td>
-                        </tr>
-                      );
-                    }}
-                  </For>
-                </tbody>
-              </table>
-            </div>
-            <Show when={props.env.eligible || props.env.overlay}>
-              <div class="envt-actions">
-                <button class="btn btn-ghost envt-btn" type="button" onClick={props.onTighten}>
-                  {props.env.overlay ? "Edit this repo's rules" : "Add rules for this repo"}
-                </button>
-                <Show when={props.env.overlay}>
-                  <button class="btn btn-danger envt-btn" type="button" onClick={() => setRemoving(true)}>
-                    Remove
-                  </button>
-                </Show>
-              </div>
-            </Show>
-          </td>
-        </tr>
-      </Show>
-      <Show when={removing()}>
-        <ConfirmDestructive
-          eyebrow={`${props.org}/${props.repo} · environments`}
-          title={`Remove ${props.repo}'s rules on ${props.env.name}?`}
-          purpose="Its deploys there fall back to the org baseline."
-          name={props.env.name}
-          confirmLabel="Remove rules"
-          busyLabel="Removing rules…"
-          onConfirm={async () => {
-            await deleteEnvironmentOverlay(props.org, props.env.name, props.repo, props.env.overlay_etag);
-            props.onChanged();
-          }}
-          onClose={() => setRemoving(false)}
-        >
-          <Show when={props.env.overlay}>
-            {(o) => (
-              <p class="dlg-ctx">
-                <span class="k">This repo adds</span> {rulesSummary(o())}
-              </p>
-            )}
-          </Show>
-        </ConfirmDestructive>
-      </Show>
-    </>
-  );
-}
-
-// ---- "Tighten for this project" ---------------------------------------------
-// Writes this project's overlay (`PUT /v1/orgs/{org}/environments/{env}/
-// projects/{repo}/overlay`). Offers only the Environments the
-// project may deploy into (or already has an overlay in): an Environment is
-// created, and made available, by an org admin. Every field can only make
-// this project's deploys stricter than the org baseline.
-
-function EnvDialog(props: {
-  org: string;
-  repo: string;
-  /** Open on this Environment, its overlay prefilled. */
-  initial?: string;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const [envs] = createResource(
-    () => ({ org: props.org, repo: props.repo }),
-    ({ org, repo }) => listEnvironments(org, repo),
-  );
-  const choices = () => tightenable(envs() ?? []);
-  const [picked, setPicked] = createSignal(props.initial ?? "");
-  const blank = rulesToForm(null);
-  const [approvers, setApprovers] = createSignal(blank.approvers);
-  const [allowedRefs, setAllowedRefs] = createSignal(blank.allowedRefs);
-  const [waitTimer, setWaitTimer] = createSignal(blank.waitTimerS);
-  const [requireReason, setRequireReason] = createSignal(blank.requireReason);
-
-  // Prefill from the picked Environment's overlay once the list is in (and
-  // again on every pick): editing starts from what is stored, never blank.
-  createEffect(() => {
-    const env = (envs() ?? []).find((e) => e.name === picked());
-    const form = rulesToForm(env?.overlay);
-    setApprovers(form.approvers);
-    setAllowedRefs(form.allowedRefs);
-    setWaitTimer(form.waitTimerS);
-    setRequireReason(form.requireReason);
-  });
-
-  const built = () =>
-    toProtectionBody({
-      approvers: approvers(),
-      allowedRefs: allowedRefs(),
-      waitTimerS: waitTimer(),
-      requireReason: requireReason(),
-    });
-  // Save waits for the stored overlay: before it is in, the form holds the
-  // blank rules, and saving them would replace the stored ones.
-  const problem = () =>
-    envs.state !== "ready"
-      ? "The stored rules have not loaded."
-      : picked()
-        ? (built().error ?? null)
-        : "Pick an environment.";
-
-  const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
-    // The tag of the overlay the form was filled from (none: it had none),
-    // so a save never replaces one another admin made or changed since.
-    const listed = pickedEnv();
-    await putEnvironmentOverlay(props.org, picked(), props.repo, body, listed ? listedOverlayTag(listed) : null);
-    props.onSaved();
-    props.onClose();
-  });
-  const saving = saveAction.busy;
-  const error = saveAction.failure;
-  const save = () => {
-    const body = built().body;
-    if (body && !problem()) void saveAction.run(body);
-  };
-
-  const pickedEnv = () => (envs() ?? []).find((e) => e.name === picked());
-  const groups = useApproverGroups(() => props.org);
-  const entries = createMemo(() =>
-    resolveEntries(
-      splitList(approvers()),
-      knownApprovers(pickedEnv()?.effective.approvers ?? [], pickedEnv()?.approver_details),
-      groups.named(),
-    ),
-  );
-  const waitError = () => (picked() ? (built().error ?? null) : null);
-  // The footer's "after saving" line: the two layers a deploy must pass, as
-  // stored. The effective rules are the server's to compute, not merged here.
-  const afterSaving = () => {
-    const body = built().body;
-    if (!picked() || !body) return undefined;
-    return {
-      value: isPermissive(body)
-        ? `org baseline only: this overlay adds no rule`
-        : `org baseline, plus ${rulesSummary(body)}`,
-    };
-  };
-
-  return (
-    <Modal
-      eyebrow={`${props.org}/${props.repo} · environments`}
-      title={picked() ? `Tighten ${picked()} for ${props.repo}` : `Tighten for ${props.repo}`}
-      purpose={`Rules set here apply only to ${props.repo}, and can only make its deploys stricter than the org baseline.`}
-      busy={saving()}
-      onClose={props.onClose}
-      after={afterSaving()}
-      footer={
-        <>
-          <Show when={error()}>
-            <ModalMessage>{error()}</ModalMessage>
-          </Show>
-          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving()}>
-            Cancel
-          </button>
-          <BusyButton
-            class="btn btn-primary"
-            type="button"
-            busy={saving()}
-            busyLabel="Saving overlay…"
-            disabled={!!problem()}
-            onClick={save}
-          >
-            <Icon icon="shield-check" size={14} /> Save overlay
-          </BusyButton>
-        </>
-      }
-    >
-      <ModalSection n={1} title="Target">
-        <Show
-          when={choices().length > 0}
-          fallback={
-            <p class="dlg-text">
-              {envs.loading
-                ? "loading…"
-                : `${props.repo} may not use any environment yet. An org admin makes it eligible under Settings › Environments.`}
-            </p>
-          }
-        >
-          <Field label="Environment" required help={`Environments ${props.repo} may use.`}>
-            <Select mono value={picked()} onValue={setPicked}>
-              <option value="">environment…</option>
-              <For each={choices()}>
-                {(env) => (
-                  <option value={env.name}>
-                    {environmentLabel(env)}
-                    {env.overlay ? " (has overlay)" : ""}
-                  </option>
-                )}
-              </For>
-            </Select>
-          </Field>
-          <Show when={pickedEnv()}>
-            {(env) => (
-              <p class="dlg-ctx">
-                <span class="k">Org baseline</span>{" "}
-                {isPermissive(env().baseline) ? "no rule yet" : rulesSummary(env().baseline)}
-              </p>
-            )}
-          </Show>
-        </Show>
-      </ModalSection>
-      <ModalSection n={2} title="Approvers">
-        <p class="fieldnote">
-          Each of these must approve, one person for a group, in addition to the org baseline.
-        </p>
-        <ApproverEntries
-          org={props.org}
-          entries={entries()}
-          groups={groups}
-          none={`${props.repo} adds no approver of its own.`}
-          onRefs={(refs) => setApprovers(refs.join(", "))}
-        />
-        <Show when={entries().length > 0}>
-          <p class="dlg-ctx">{whoCanApprove(entries())}</p>
-        </Show>
-        <Show when={cannotBeMet(null, entries())}>
-          {(why) => (
-            <p class="tok-warn env-warn" role="status">
-              <Icon icon="alert-triangle" size={14} /> {why()}
-            </p>
-          )}
-        </Show>
-      </ModalSection>
-      <ModalSection n={3} title="Refs and timing">
-        <Field
-          label="Allowed refs"
-          help={
-            <>
-              A ref must match these and the baseline's. Use full refs:{" "}
-              <span class="mono">refs/heads/main</span>, not <span class="mono">main</span>.
-            </>
-          }
-        >
-          <Input mono value={allowedRefs()} onValue={setAllowedRefs} placeholder="blank allows any ref" />
-        </Field>
-        <Show when={unmatchableRefsWarning(allowedRefs())}>
-          {(w) => (
-            <p class="tok-warn env-warn" role="status">
-              <Icon icon="alert-triangle" size={14} /> {w()}
-            </p>
-          )}
-        </Show>
-        <Field label="Wait timer" help="A minimum wait on the approval gate. The longer of this and the baseline's applies, and only when there are approvers." error={waitError()}>
-          <Input mono inputmode="numeric" suffix="seconds" value={waitTimer()} onValue={setWaitTimer} />
-        </Field>
-        <Checkbox
-          checked={requireReason()}
-          onChecked={setRequireReason}
-          label="Require a reason"
-          help="Manual and API dispatches must give one."
-        />
-      </ModalSection>
-    </Modal>
   );
 }
 
@@ -1352,32 +846,25 @@ function RepoSchedules(props: { org: string; repo: string }) {
         }
       >
         <div class="panel">
-          <div class="panel-h">
-            <span>
-              Schedules <span class="tok-count">{rows().length}</span>
-            </span>
-          </div>
-          <div class="secrets-body">
-            <div class="table-scroll">
-              <table class="table lib-table sched-table" aria-label="Schedules">
-                <thead>
-                  <tr>
-                    <th>Pipeline</th>
-                    <th>Schedule</th>
-                    <th>Next</th>
-                    <th>Last run</th>
-                    <th>Outcome</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={rows()}>
-                    {(s) => <ScheduleRow org={props.org} repo={props.repo} s={s} />}
-                  </For>
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <table class="table lib-table sched-table fold" aria-label="Schedules">
+            <thead>
+              <tr>
+                <th>Pipeline</th>
+                <th>Schedule</th>
+                <th>Next</th>
+                <th>Last run</th>
+                <th>Outcome</th>
+                <th>
+                  <span class="sr-only">Runs</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={rows()}>
+                {(s) => <ScheduleRow org={props.org} repo={props.repo} s={s} />}
+              </For>
+            </tbody>
+          </table>
         </div>
       </Show>
     </Show>
@@ -1395,12 +882,12 @@ function ScheduleRow(props: { org: string; repo: string; s: Schedule }) {
       <td class="nowrap" title={`read from ${s().source_sha.slice(0, 7)} on the default branch`}>
         <span class="mono">{s().schedule}</span> UTC
       </td>
-      <td class="nowrap" title={absTime(s().next_fire_at)}>
+      <td class="nowrap" data-th="Next" title={absTime(s().next_fire_at)}>
         {untilTime(s().next_fire_at)}
       </td>
-      <Show when={s().last_fire} fallback={<td class="subtle">not fired yet</td>}>
+      <Show when={s().last_fire} fallback={<td class="subtle" data-th="Last run">not fired yet</td>}>
         {(f) => (
-          <td class="nowrap" title={absTime(f().slot_at)}>
+          <td class="nowrap" data-th="Last run" title={absTime(f().slot_at)}>
             <Show when={f().run_id} fallback={relTime(f().slot_at)}>
               {(id) => (
                 <A class="oenv-link" href={`/${props.org}/${props.repo}/runs/${id()}`}>

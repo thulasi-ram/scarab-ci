@@ -117,7 +117,7 @@ SHA `.rr-sha`/`.sha`, trigger glyph `.tglyph`, gate marker, `inherited` matrix c
 |---|---|---|---|
 | `--soft-white` — primary ink | `#0f1a15` | `#f4f8f4` | headings, body |
 | `--sage` — secondary | `#46504a` | `#a8c0b3` | secondary text |
-| `--muted-sage` — muted | `#79837c` | `#6f8579` | metadata, timestamps, disabled |
+| `--muted-sage` — muted | `#5f6963` | `#86a092` | metadata, timestamps, disabled |
 | `--on-pine` — text on the dark primary button | `#f2f6f4` | `#f2f6f4` | (light in both, since the fill is dark pine in both) |
 
 ### Lines & texture
@@ -334,6 +334,19 @@ Placement is stricter than doodles, because motion competes with content:
 - A few controls stay plain on purpose: the command palette, the repo filter,
   the search inside `SearchSelect`, and the reject-reason box on a gate.
 
+### Settings pages
+- A page's settings are `DetailRow`s in a panel (`components/DetailRows.tsx`): a
+  noun as the label, the value in a few words, a quiet note under it, and one
+  action at the right. An edit opens in place of its row (`.dedit`).
+- What the viewer may not change is a locked row: greyed, with who may change it
+  at the right. What still works stays in full ink.
+- One Save for a page of edits: a `.save-bar` that sticks to the bottom of the
+  window and names what is unsaved.
+- The action that adds to a page's list is a `PageAction`, beside the title. Rare
+  actions (rename, duplicate, delete) are in a `RowMenu`.
+- A field is as wide as what goes in it: 520px at most, a duration is a number and
+  a unit (`DurationInput`), a code editor takes the column.
+
 ### Tabs & filter pills
 - Tabs: text buttons, active → `--emerald` text + emerald underline. Filter
   pills (`.fpill`): mono, hairline; active → emerald border + emerald text.
@@ -341,7 +354,7 @@ Placement is stricter than doodles, because motion competes with content:
 ### Modal
 - Every dialog is a `Modal` (`components/Modal.tsx`): elevated
   (`--emerald-elevated`), a blurred dark scrim, and the single permitted soft
-  shadow. A 20.5px title, one line saying what the dialog is for, numbered
+  shadow. A 20.5px title, one line saying what the dialog is for, headed
   sections when it asks three or more questions, and a `--pine-deep` footer with
   the actions and, when useful, a line saying what applies after saving. Three
   widths: narrow 440px (a confirmation), standard 560px (a form), wide 760px (a

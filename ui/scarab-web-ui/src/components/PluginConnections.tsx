@@ -1,9 +1,9 @@
-// The Connections section of a plugin's page: one table per connection slot
-// the manifest declares, one row per connection bound in it.
+// The Connections tab of a plugin's page: one table per connection slot the
+// manifest declares, one row per connection bound in it.
 //
 // A row shows the connection's name, its destination, whether its credential
-// is set, the plugin's last call through it (a link to those calls in the
-// broker journal below), how many open waits chose it, and, for each link
+// is set, the plugin's last call through it (a link to those calls on the
+// Journal tab), how many open waits chose it, and, for each link
 // slot set once per connection of this slot, the address that link opens
 // under. Rebind, Suspend or Resume, and Remove sit at the row's end; below
 // 640px the table folds into two-line rows and those actions move into one
@@ -71,6 +71,7 @@ import { Field, Input, Textarea } from "./Field";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import Pill from "./Pill";
+import RowMenu from "./RowMenu";
 import { confirmsName } from "../org-environments";
 
 /** A resource's last value, or `undefined` while it has none or after it
@@ -210,14 +211,6 @@ export default function PluginConnections(props: {
               />
             )}
           </For>
-          <p class="subtle pc-foot">
-            <small>
-              <Icon icon="shield-check" size={12} /> The plugin never holds a credential: the broker adds it to the
-              plugin's reads and sends them to that connection's destination only. A step picks a connection with{" "}
-              <code>connections: {"{"} {slots()[0]?.slot ?? "slot"}: name {"}"}</code> under <code>invoke:</code>; a
-              step that names none uses <span class="mono">{DEFAULT_CONNECTION}</span>.
-            </small>
-          </p>
         </Show>
       </Show>
 
@@ -668,105 +661,6 @@ function LinkCellView(props: { link: PluginLink; name: string; onOpen: () => voi
         </button>
       )}
     </Show>
-  );
-}
-
-type MenuItem = { label: string; icon: string; run: () => void; danger?: boolean; rule?: boolean };
-
-/** The ⋯ menu of a folded row. Enter or Space opens it on its first item,
- *  the arrow keys move between items, Escape closes it and returns focus to
- *  the button. */
-function RowMenu(props: { label: string; items: MenuItem[] }) {
-  const [open, setOpen] = createSignal(false);
-  let button: HTMLButtonElement | undefined;
-  let menu: HTMLDivElement | undefined;
-  const items = () => Array.from(menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? []);
-  const close = (refocus = true) => {
-    setOpen(false);
-    if (refocus) button?.focus();
-  };
-  onMount(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && open()) close();
-    };
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => document.removeEventListener("keydown", onKey));
-  });
-  const onMenuKey = (e: KeyboardEvent) => {
-    const rows = items();
-    const i = rows.indexOf(document.activeElement as HTMLButtonElement);
-    const next =
-      e.key === "ArrowDown"
-        ? (i + 1) % rows.length
-        : e.key === "ArrowUp"
-          ? (i - 1 + rows.length) % rows.length
-          : e.key === "Home"
-            ? 0
-            : e.key === "End"
-              ? rows.length - 1
-              : null;
-    if (next == null) return;
-    e.preventDefault();
-    rows[next]?.focus();
-  };
-  return (
-    <span class="rmenu pc-menu">
-      <button
-        type="button"
-        class="btn btn-ghost btn-xs rmenu-btn"
-        ref={button}
-        aria-haspopup="menu"
-        aria-expanded={open()}
-        aria-label={props.label}
-        title={props.label}
-        onClick={() => {
-          if (open()) return close(false);
-          setOpen(true);
-          queueMicrotask(() => items()[0]?.focus());
-        }}
-      >
-        ⋯
-      </button>
-      <Show when={open()}>
-        <div class="vdrop-backdrop" aria-hidden="true" onClick={() => close(false)} />
-        <div
-          class="rmenu-pop pc-menu-pop"
-          role="menu"
-          aria-label={props.label}
-          ref={menu}
-          onKeyDown={onMenuKey}
-          onFocusOut={(e) => {
-            // Tab out of the menu closes it.
-            const to = e.relatedTarget as Node | null;
-            if (to && !menu?.contains(to) && to !== button) close(false);
-          }}
-        >
-          <For each={props.items}>
-            {(it) => (
-              <>
-                <Show when={it.rule}>
-                  <hr class="pc-menu-rule" />
-                </Show>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="rmenu-item"
-                  classList={{ "pc-danger": !!it.danger }}
-                  onClick={() => {
-                    // Focus goes back to ⋯ first, so the dialog returns it there.
-                    close();
-                    it.run();
-                  }}
-                >
-                  <Icon icon={it.icon} size={14} class="rmenu-ico" />
-                  <span class="rmenu-lbl">{it.label}</span>
-                </button>
-              </>
-            )}
-          </For>
-        </div>
-      </Show>
-    </span>
   );
 }
 
@@ -1355,16 +1249,5 @@ export function OpenWaitList(props: {
         <li class="subtle">More waits are open than listed.</li>
       </Show>
     </ul>
-  );
-}
-
-/** Scroll the Broker journal section into view when the address names a
- *  connection's calls: a Last call link was followed, or the page opened
- *  from one. */
-export function useScrollToJournal(key: () => string | null, id: string) {
-  createEffect(
-    on(key, (k) => {
-      if (k) queueMicrotask(() => document.getElementById(id)?.scrollIntoView({ block: "start" }));
-    }),
   );
 }

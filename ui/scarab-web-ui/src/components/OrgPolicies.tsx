@@ -1,12 +1,13 @@
 // Settings › Policies: the org's CEL policies.
 //
-// Each row shows a Policy's checkpoint, whether it is in audit mode, what it
-// applies to, how many Runs or Steps it denied (or, in audit mode, would have
-// denied) in the last 7 days, and its version. An audit-mode Policy can be
-// enforced from its row; Manage opens its page, with its editor, its history
-// and its decisions. At the right of the header, Export YAML downloads every
-// org Policy as one file, Import YAML reads such a file back (see
-// PolicyImport.tsx), and New policy opens the editor on its own page.
+// One table row per Policy: its name with its version, whether it is in audit
+// mode or owned by the Helm chart, its checkpoint, what it applies to, and how
+// many Runs or Steps it denied (or, in audit mode, would have denied) in the
+// last 7 days. An audit-mode Policy can be enforced from its row; Manage opens
+// its page, with its editor, its history and its decisions. Beside the page
+// title, New policy opens the editor on its own page, and More has Export
+// YAML, which downloads every org Policy as one file, and Import YAML, which
+// reads such a file back (see PolicyImport.tsx).
 //
 // Rules with a form of their own are edited next to what they govern, not
 // here: library and plugin policies on Libraries and Plugins, an
@@ -25,11 +26,14 @@ import { policyEditHref, windowCountLabel, type WindowCounts } from "../policy-e
 import { exportYaml, hasYamlComments, withMode } from "../policy-yaml";
 import { absTime, relTime } from "../fmt";
 import BusyButton, { useAction } from "./BusyButton";
+import { RowAction } from "./DetailRows";
 import Icon from "./Icon";
 import { ManagedPill } from "./ManagedByChart";
 import Modal, { ModalMessage } from "./Modal";
+import PageAction from "./PageAction";
 import Pill from "./Pill";
 import PolicyImportDialog from "./PolicyImport";
+import RowMenu from "./RowMenu";
 
 /** The window the list's counts cover. */
 const WINDOW_DAYS = 7;
@@ -74,31 +78,33 @@ export default function OrgPolicies(props: { org: string }) {
       <Show when={notice()}>
         <p class="notice-ok">{notice()}</p>
       </Show>
+      <Show when={available()}>
+        <PageAction>
+          <A class="btn btn-primary btn-sm" href={policyEditHref(props.org)}>
+            <Icon icon="plus" size={14} /> New policy
+          </A>
+          <RowMenu
+            text="More"
+            label="More policy actions"
+            items={[
+              {
+                label: "Export YAML",
+                icon: "download",
+                note: "Every org policy in one file, policies.yaml",
+                off: stored().length === 0 ? "No policies to export" : undefined,
+                run: download,
+              },
+              {
+                label: "Import YAML",
+                icon: "upload",
+                note: "Shows what each would do before it saves",
+                run: () => setImporting(true),
+              },
+            ]}
+          />
+        </PageAction>
+      </Show>
       <div class="panel">
-        <div class="panel-h">
-          <span>
-            CEL policies · {props.org} <span class="tok-count">{cel().length}</span>
-          </span>
-          <Show when={available()}>
-            <span class="oenv-actions">
-              <button
-                class="btn btn-ghost btn-sm"
-                type="button"
-                disabled={stored().length === 0}
-                onClick={download}
-                title="Every org policy as one file, policies.yaml"
-              >
-                Export YAML
-              </button>
-              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setImporting(true)}>
-                Import YAML
-              </button>
-              <A class="btn btn-primary btn-sm" href={policyEditHref(props.org)}>
-                <Icon icon="plus" size={14} /> New policy
-              </A>
-            </span>
-          </Show>
-        </div>
         <div class="secrets-body">
           <Show when={!policies.error} fallback={<p class="error">Could not load the org's policies.</p>}>
             <Show when={!policies.loading || policies.latest} fallback={<p class="empty">loading…</p>}>
@@ -115,61 +121,66 @@ export default function OrgPolicies(props: { org: string }) {
                     </p>
                   }
                 >
-                  <ul class="tok-list" aria-label="CEL policies">
-                    <For each={cel()}>
-                      {(p) => (
-                        <li class="tok">
-                          <div class="tok-head">
-                            <A class="tok-name mono oenv-link" href={policyEditHref(props.org, p.id)}>
-                              {p.name}
-                            </A>
-                            <Pill tone="copper">{p.policy.checkpoint}</Pill>
-                            <Show when={p.policy.mode === "audit"}>
-                              <Pill tone="copper" title="Its denies are recorded, not enforced">
-                                audit
-                              </Pill>
-                            </Show>
-                            <Show when={p.managed_by_chart}>{(m) => <ManagedPill managed={m()} />}</Show>
-                            <span class="oenv-actions">
-                              <Show when={p.policy.mode === "audit" && !p.managed_by_chart}>
-                                <button class="btn btn-ghost btn-sm" type="button" onClick={() => setEnforcing(p)}>
-                                  Enforce
-                                </button>
-                              </Show>
-                              <A class="btn btn-ghost btn-sm" href={policyEditHref(props.org, p.id)}>
-                                {p.managed_by_chart ? "Open" : "Manage"}
-                              </A>
-                            </span>
-                          </div>
-                          <dl class="lib-facts pol-facts">
-                            <dt>Applies to projects</dt>
-                            <dd class="m">{appliesToProjects(p.policy)}</dd>
-                            <dt>Environments</dt>
-                            <dd class="m">{appliesToEnvironments(p.policy)}</dd>
-                            <dt>Decisions</dt>
-                            <dd>
-                              <Show when={counts()} fallback="no counts">
-                                {windowCountLabel(countOf(p.id), p.policy.mode, WINDOW_DAYS)}
-                              </Show>
-                            </dd>
-                            <dt>Version</dt>
-                            <dd>
-                              {p.version} ·{" "}
-                              <span title={absTime(p.updated_at)}>changed {relTime(p.updated_at)}</span>
-                            </dd>
-                          </dl>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
+                  <div class="table-scroll">
+                    <table class="table lib-table pol-table fold" aria-label="CEL policies">
+                      <thead>
+                        <tr>
+                          <th>Policy</th>
+                          <th>Checkpoint</th>
+                          <th>Applies to</th>
+                          <th class="nowrap">Denied in {WINDOW_DAYS} days</th>
+                          <th class="acts" />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={cel()}>
+                          {(p) => (
+                            <tr>
+                              <td class="keep">
+                                <A class="mono pol-name oenv-link" href={policyEditHref(props.org, p.id)}>
+                                  {p.name}
+                                </A>
+                                <span class="pol-tags">
+                                  <Show when={p.policy.mode === "audit"}>
+                                    <Pill tone="copper" title="Its denies are recorded, not enforced">
+                                      audit
+                                    </Pill>
+                                  </Show>
+                                  <Show when={p.managed_by_chart}>{(m) => <ManagedPill managed={m()} />}</Show>
+                                  <span class="subtle" title={absTime(p.updated_at)}>
+                                    version {p.version} · changed {relTime(p.updated_at)}
+                                  </span>
+                                </span>
+                              </td>
+                              <td data-th="Checkpoint:">
+                                <span class="mono nowrap">{p.policy.checkpoint}</span>
+                              </td>
+                              <td data-th="Applies to:">
+                                <span class="mono">{appliesToProjects(p.policy)}</span>
+                                <span class="pol-envs">
+                                  environments: <span class="mono">{appliesToEnvironments(p.policy)}</span>
+                                </span>
+                              </td>
+                              <td class="nowrap" data-th={`Denied in ${WINDOW_DAYS} days:`}>
+                                <Show when={counts()} fallback="no counts">
+                                  {windowCountLabel(countOf(p.id), p.policy.mode)}
+                                </Show>
+                              </td>
+                              <td class="acts keep">
+                                <Show when={p.policy.mode === "audit" && !p.managed_by_chart}>
+                                  <RowAction onClick={() => setEnforcing(p)}>Enforce</RowAction>
+                                </Show>
+                                <A class="row-act" href={policyEditHref(props.org, p.id)}>
+                                  {p.managed_by_chart ? "Open" : "Manage"}
+                                </A>
+                              </td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </div>
                 </Show>
-                <p class="subtle">
-                  <small>
-                    <Icon icon="shield-check" size={12} /> Rules with a form of their own are set
-                    next to what they govern: library and plugin policies under Libraries and
-                    Plugins, an environment's rules on its page, a token's scope when it is minted.
-                  </small>
-                </p>
               </Show>
             </Show>
           </Show>

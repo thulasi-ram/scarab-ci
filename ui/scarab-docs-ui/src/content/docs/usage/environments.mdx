@@ -48,38 +48,45 @@ status.
 
 Org admins create Environments and change their eligibility and rules (its
 [maintainers](#maintainers) can change the rules too), under the org's
-**Settings › Environments** (`/orgs/<org>/settings/environments`). **New environment**, at the
-right of the list's header, asks for the name, a display name and a description; the new
-Environment has no baseline rule and admits no project until you set both on its page.
+**Settings › Environments** (`/orgs/<org>/settings/environments`). **New environment**, beside
+the page title, asks for the name, a display name and a description; the new Environment has no rules
+and admits no project until you set both on its page.
 
 ## Manage an Environment
 
-Each Environment has one page, `/orgs/<org>/settings/environments/<name>/manage`, reached with
-**Manage** on its row. It holds the display name, the description, **Who approves**, the baseline, the
-approval gate settings and **Projects that may use** it as one form: **Save** sends only the parts you changed,
-and **Discard changes** puts back what is stored. Below the form, **Project overlays and grants**
-lists each project's overlay and privilege grant, with grant and withdraw. **Cloud identities**
+Each Environment has one page, `/orgs/<org>/settings/environments/<name>/manage`, reached by its name in
+the list. It opens with one sentence that says what a deploy needs. Under **Rules** is a row for each part
+of that: **Approvers**, **Branches and tags**, **Wait and reason**, **Approval gate** and **Projects**.
+**Edit** opens a row in place. You can edit several: a bar at the bottom names the rows you changed, **Save**
+sends them together, and **Discard** puts back what is stored.
+
+**Project exceptions** lists the projects that differ: what each one's overlay adds, and its privilege grant,
+which an org admin can edit or withdraw. **Cloud identities**
 lists, for an org admin, the [cloud identities](/scarab-ci/usage/cloud-identities/) defined for this
-Environment: the org's and each project's. One created there is defined for this Environment. The page
-ends with **Duplicate** and **Delete**. Deleting the Environment, or withdrawing a grant, asks you to type
-its name. While overlays, privilege grants, secrets or cloud identities are held in the Environment, a delete is
+Environment: the org's and each project's. One created there is defined for this Environment.
+
+The **More** menu at the top has **Edit name and description**, **Duplicate** and **Delete**. Deleting the
+Environment asks you to type its name, and withdrawing a grant asks for the project's name.
+While overlays, privilege grants, secrets or cloud identities are held in the Environment, a delete is
 refused and the dialog lists them; its button then deletes them with the Environment
 (`DELETE …?cascade=true`). The page's former addresses, `…/environments/<name>` and
 `…/<name>/edit`, open it.
 
 An Environment can also come from the
 [Helm values](/scarab-ci/usage/org-settings-from-helm/). It is then tagged **managed by
-configuration**, and its page is read-only except for its overlays and cloud identities.
+configuration**, and its page shows what the chart sets in grey. You can still change its cloud
+identities, duplicate it, and settle the approvers the chart names that were not found (**Fix approvers**).
 
 ## Maintainers
 
 An org admin can let someone change one Environment's rules without making them an admin. On the
-Environment's page, under **Maintainers**, **Add a maintainer** asks for the person and for your passkey.
+Environment's page, under **Maintainers**, **Add maintainer** asks for the person and for your passkey.
 The person needs a role on the org itself; [Reader](/scarab-ci/usage/api-tokens/#roles) is enough.
 
 Say Bob maintains `prod`. He finds it under **Settings › Environments**, and changes who approves and
 the other baseline rules there. He cannot change its description or the projects that may use it, or
-delete it, and he does not see its secrets or its cloud identities. He adds a person as approver by their full handle, for
+delete it, and he does not see its secrets or its cloud identities: the page shows him the projects in grey, and
+says that an org admin manages the identities. He adds a person as approver by their full handle, for
 example `github:carol`, or picks a group.
 
 **Make someone a maintainer only if you trust them with the Environment.** Bob can name himself an
@@ -112,7 +119,7 @@ or zero-width characters that would make it read as another name.
 
 ## Duplicate an Environment
 
-To move to another name, use **Duplicate** on the Environment's page. It asks for the new name and,
+To move to another name, use **Duplicate** in the **More** menu of the Environment's page. It asks for the new name and,
 optionally, a display name (blank uses the old one's with " (copy)" added), and needs a step-up,
 because it copies secrets and the projects that may use it. The new Environment gets:
 
@@ -157,25 +164,24 @@ An Environment's baseline protection rules are:
 - **Approval gate settings** (baseline only): what happens when a pipeline has no gate (add one, the
   default, or refuse the Run), the expiry of the gate the Environment adds, how many of the
   people the approvers name must approve (default: every person and every group listed), and the
-  maximum approval age (default 24 hours).
+  time an approval stays valid (default 1 day).
   Where only some of the approvers must approve, adding an approver needs a step-up, as removing
   one does.
 
 A baseline with no approver, any ref, no wait timer and no reason protects nothing; only each
 Project's own overlay does. While such an Environment admits at least one Project, the
-Environment list counts it in a warning, its row says **permissive baseline**, and its page asks
-for a baseline. An Environment that admits no Project is not counted: it takes no deploy.
+Environment list counts it in a warning, its row says **No rules**, and its page says that it is
+not protected. An Environment that admits no Project is not counted: it takes no deploy.
 
-On the Environment's page, **Who approves** has the list of approvers and **Required approvals**
-(blank: every person and every group listed). Beside it is everyone who can approve under that
-list, and how each of them counts; it changes as you edit, before you save. It warns when nobody,
-or too few people, can approve: the gate then waits.
+On the Environment's page, the **Approvers** row has the list of approvers and **Required approvals**
+(blank: every person and every group listed). Under it is everyone who can approve under that
+list; it changes as you edit, before you save. It warns when nobody, or too few people, can approve:
+the gate then waits.
 
-The other settings are in the **Approval gate** section: **When a pipeline has no approval gate**
-(**Add an approval gate** or **Refuse the run**), **Added gate expiry** (blank: no expiry) and
-**Maximum approval age**, the last two in seconds. The **Wait timer** field is disabled while the Environment has no
-approvers, and an Environment with a timer and no approvers shows a warning that the timer does
-nothing until approvers are added. Lowering the count, raising the age, or lengthening or removing
+The **Approval gate** row has **Pipeline without a gate** (**Add a gate** or **Refuse the run**),
+**Added gate expires after** (blank: never), **Approval valid for** and **Newer run**. The **Wait** field,
+under **Wait and reason**, is disabled while the Environment has no approvers, and an Environment with a wait
+and no approvers shows a warning that the wait does nothing until approvers are added. Lowering the count, letting an approval stay valid longer, or lengthening or removing
 the expiry loosens the baseline and needs a step-up.
 
 A Project's admins can add a **tighten-only overlay** for their Project: more approvers (each one
@@ -244,9 +250,9 @@ Steps after it, the ones that use the authority, are skipped, so the skip grants
 Run page puts the gate back in front of the approvers. An org that wants an approver on every
 gate refuses `skip_when` on approval gates with a `run.create` Policy.
 
-The setting **Newer runs in a replace-waiting group** decides whether a newer Run of a
+The setting **Newer run** decides whether a newer Run of a
 `replace-waiting` concurrency group may cancel a Run of this Environment that is queued or waiting
-for approval. It defaults to allowing it. Set it to **Wait their turn** and the newer Run waits
+for approval. It defaults to **Replaces waiting runs**. Set it to **Waits its turn** and the newer Run waits
 instead, whatever the pipeline asks for, and the run page says so. Changing it back to allow
 needs a step-up. In the API it is `approval_gate.replace_waiting_runs`, `allow` or `refuse`; a
 write that leaves it out keeps what is stored.

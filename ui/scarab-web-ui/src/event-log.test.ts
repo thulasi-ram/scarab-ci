@@ -8,6 +8,7 @@ import {
   filterSearch,
   fromLocalInput,
   isFiltered,
+  newestSearch,
   parseInstant,
   rangeProblem,
   readView,
@@ -15,6 +16,7 @@ import {
   REFUSAL_KIND,
   requestFor,
   toLocalInput,
+  wholeLog,
 } from "./event-log";
 
 const none = { kind: "", actor: "", target: "", from: "", to: "" };
@@ -38,6 +40,20 @@ describe("readView", () => {
       to: "",
       cursor: "c2VxOjQy",
     });
+  });
+});
+
+describe("wholeLog", () => {
+  it("opens the whole log for View all, and for a link that carries a filter or a page", () => {
+    expect(wholeLog({})).toBe(false);
+    expect(wholeLog({ events: "all" })).toBe(true);
+    expect(wholeLog({ kind: "step_up.refused" })).toBe(true);
+    expect(wholeLog({ cursor: "c2VxOjQy" })).toBe(true);
+  });
+
+  it("stays open when the last filter is cleared, and closes to the newest events", () => {
+    expect(wholeLog(filterSearch(none))).toBe(true);
+    expect(wholeLog(newestSearch())).toBe(false);
   });
 });
 
@@ -74,6 +90,7 @@ describe("eventsQuery", () => {
 describe("filterSearch", () => {
   it("drops the cursor whenever a filter changes, and clears unset params", () => {
     expect(filterSearch({ ...none, actor: " j.lee " })).toEqual({
+      events: "all",
       kind: "",
       actor: "j.lee",
       target: "",

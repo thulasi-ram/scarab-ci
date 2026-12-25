@@ -3,12 +3,12 @@
 // Principal's id, never the handle: a handle can be an email address.
 //
 // It shows who the person is and whether anyone has signed in as them yet,
-// their org role with Change role (a grant replaces the role) and Revoke,
-// which asks for the handle to be typed, and their repository roles,
-// read-only: each is changed on that repository's Settings › Access, next to
-// the forge re-sync that seeds them. Someone with no role gets the same page,
-// with Grant role. The roles offered go up to the viewer's own; a role above
-// it is shown and cannot be changed here.
+// their org role in a dropdown with Change role (a grant replaces the role)
+// and Revoke, which asks for the handle to be typed, and their repository
+// roles, read-only: each links to that repository's Settings › Access, where
+// it is changed next to the forge re-sync that seeds them. Someone with no
+// role gets the same page, with Grant role. The roles offered go up to the
+// viewer's own; a role above it is shown and cannot be changed here.
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
 import { getMember, grantRole, revokeRole } from "../api/client";
@@ -16,11 +16,12 @@ import { grantableRoles, memberRepoRoles, memberRows, repoAccessHref, roleName, 
 import { me } from "../session";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
-import { Section } from "./LibraryManage";
 import BusyButton, { useAction } from "../components/BusyButton";
 import ConfirmDestructive from "../components/ConfirmDestructive";
+import { DetailRow, DetailRows } from "../components/DetailRows";
 import { Select } from "../components/Field";
 import Pill from "../components/Pill";
+import { Section } from "../components/Section";
 
 /** `/orgs/:org/settings/members/:id/manage`. */
 export default function MemberManage() {
@@ -85,8 +86,7 @@ function Manage(props: { org: string; id: string }) {
                   · <span class="mono">{r().handle}</span>
                 </>
               )}
-            </Show>{" "}
-            · manage a member
+            </Show>
           </>
         }
       />
@@ -136,7 +136,7 @@ function Member(props: {
   const r = () => props.row;
   const [role, setRole] = createSignal(r().orgRole ?? "member");
   const [error, setError] = createSignal<string | null>(null);
-  // What the last grant or revoke did, shown in the Org role section.
+  // What the last grant or revoke did, shown in the Org role row.
   const [notice, setNotice] = createSignal<string | null>(null);
   const [revoking, setRevoking] = createSignal(false);
 
@@ -157,107 +157,88 @@ function Member(props: {
 
   return (
     <>
-      <Section title="Member">
-        <dl class="kv">
-          <dt>Name</dt>
-          <dd>{r().display}</dd>
-          <dt>Handle</dt>
-          <dd class="m">{r().handle}</dd>
-          <dt>Sign-in</dt>
-          <dd>
+      <div class="panel">
+        <DetailRows>
+          <DetailRow
+            label="Sign-in"
+            note={
+              r().pending
+                ? "Imported from the forge. Their roles apply once they sign in with that forge account."
+                : undefined
+            }
+          >
             <Show when={r().pending} fallback="Signed in">
-              <Pill tone="muted" look="dotted">not signed in yet</Pill>{" "}
-              Imported from the forge. These roles become theirs when they sign in with that forge
-              account, and nobody else's.
+              <Pill tone="muted" look="dotted">not signed in yet</Pill>
             </Show>
-          </dd>
-        </dl>
-      </Section>
+          </DetailRow>
+          <DetailRow
+            label="Org role"
+            note={r().orgRole ? `All of ${props.org}` : "No org role"}
+            locked={outranked()}
+            why={`Only an ${roleName(r().orgRole ?? "")} can change or revoke this role.`}
+            action={
+              r().orgRole && !outranked() ? (
+                <button class="btn btn-danger btn-sm" disabled={busy()} onClick={() => setRevoking(true)}>
+                  Revoke
+                </button>
+              ) : undefined
+            }
+          >
+            <Show when={!outranked()} fallback={roleName(r().orgRole ?? "")}>
+              <div class="mem-role">
+                <Select aria-label="Org role" value={role()} onValue={setRole}>
+                  <For each={props.grantable}>{(x) => <option value={x}>{roleName(x)}</option>}</For>
+                </Select>
+                <BusyButton
+                  class="btn btn-primary btn-sm"
+                  busy={busy()}
+                  busyLabel={r().orgRole ? "Changing role…" : "Granting role…"}
+                  disabled={role() === r().orgRole}
+                  onClick={() => void granting.run()}
+                >
+                  {r().orgRole ? "Change role" : "Grant role"}
+                </BusyButton>
+              </div>
+            </Show>
+            <Show when={notice()}>
+              <p class="notice-ok" role="status">
+                {notice()}
+              </p>
+            </Show>
+            <Show when={error()}>
+              <p class="error">{error()}</p>
+            </Show>
+          </DetailRow>
+        </DetailRows>
+      </div>
 
       <Section
-        title="Org role"
-        foot={
-          <Show
-            when={!outranked()}
-            fallback={<span class="subtle">Only an {roleName(r().orgRole ?? "")} can change or revoke this role.</span>}
-          >
-            <Select aria-label="Org role" value={role()} onValue={setRole}>
-              <For each={props.grantable}>{(x) => <option value={x}>{roleName(x)}</option>}</For>
-            </Select>
-            <BusyButton
-              class="btn btn-primary btn-sm"
-              busy={busy()}
-              busyLabel={r().orgRole ? "Changing role…" : "Granting role…"}
-              disabled={role() === r().orgRole}
-              onClick={() => void granting.run()}
-            >
-              {r().orgRole ? "Change role" : "Grant role"}
-            </BusyButton>
-            <Show when={r().orgRole}>
-              <button class="btn btn-danger btn-sm" disabled={busy()} onClick={() => setRevoking(true)}>
-                Revoke
-              </button>
-            </Show>
-          </Show>
-        }
+        title="Repository roles"
+        aside={<span class="subtle">The higher of an org role and a repository role applies.</span>}
       >
-        <dl class="kv">
-          <dt>Role</dt>
-          <dd>
-            <Show when={r().orgRole} fallback={<span class="subtle">no org role</span>}>
-              {(x) => (
-                <>
-                  <Pill tone="copper">{roleName(x())}</Pill> all of {props.org}
-                </>
-              )}
-            </Show>
-          </dd>
-        </dl>
-        <Show when={notice()}>
-          <p class="notice-ok kv-note" role="status">
-            {notice()}
-          </p>
-        </Show>
-        <Show when={error()}>
-          <p class="error kv-note">{error()}</p>
-        </Show>
-      </Section>
-
-      <Section title="Repository roles">
         <Show
           when={props.repos.length > 0}
           fallback={<p class="kv-note kv-lead">No roles on single repositories.</p>}
         >
-          <dl class="kv" aria-label="Repository roles">
+          <DetailRows>
             <For each={props.repos}>
               {(x) => (
-                <>
-                  <dt>
-                    <A class="mono" href={repoAccessHref(props.org, x.repo)}>
+                <DetailRow
+                  label={
+                    <A class="mono" href={repoAccessHref(props.org, x.repo)} title="Changed on the repository's Settings › Access">
                       {x.repo}
                     </A>
-                  </dt>
-                  <dd>
-                    <Pill tone="copper">{roleName(x.role)}</Pill>
-                    <Show when={x.source}>
-                      {(src) => (
-                        <span class="subtle">
-                          {" "}
-                          {src() === "forge" ? "from the forge's collaborators" : "granted in Scarab"}
-                        </span>
-                      )}
-                    </Show>
-                  </dd>
-                </>
+                  }
+                  note={
+                    x.source ? (x.source === "forge" ? "from the forge's collaborators" : "granted in Scarab") : undefined
+                  }
+                >
+                  {roleName(x.role)}
+                </DetailRow>
               )}
             </For>
-          </dl>
+          </DetailRows>
         </Show>
-        <p class="kv-note">
-          A role on one repository is changed on that repository's Settings › Access, next to the
-          forge re-sync that seeds them. An org role reaches every repository; where both apply, the
-          higher one counts.
-        </p>
       </Section>
 
       <Show when={revoking()}>

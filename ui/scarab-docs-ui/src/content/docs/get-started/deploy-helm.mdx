@@ -273,8 +273,8 @@ Each row names the forge account: its login and immutable id, and for GitHub the
 id, as the last `installation` delivery recorded them (the login follows a rename on the next
 delivery; a row no delivery has reached since the upgrade shows neither). A Forgejo connection
 names the account as it last read it from Forgejo. A global admin assigns
-it there with **Assign to an organization**, or makes a new org from it with **Create a new
-organization from it**, whose name starts as the account's login. Both call `PUT /v1/connections/{id}/org` with
+it there with **Assign**, or makes a new org from it with **Create organization** in the row's
+menu, whose name starts as the account's login. Both call `PUT /v1/connections/{id}/org` with
 `{ "org": "<name>" }`; a name no org has yet creates the org. It asks for step-up confirmation and
 is recorded in the org's event log.
 The server answers 409 with the reason when a repository bound through the connection is owned
@@ -428,30 +428,31 @@ address. The user menu links the pages you may use:
   (your own tokens) and Appearance.
 - **Organization settings**, for the admins of an org, under `/orgs/<org>/settings/<section>`:
   Connections, Members, Environments, Plugins, Libraries, Secrets, API tokens (every token issued
-  in the org) and Security (the step-up settings, then the org's security event log with its
-  filters; **Refusals, last 24h** filters it to recent refusals). `/orgs/<org>/settings` opens
+  in the org) and Security (the step-up settings, then the newest ten events of the org's security
+  event log; **View all** opens the whole log with its filters, and **Refusals, last 24h** filters
+  it to recent refusals). `/orgs/<org>/settings` opens
   Connections. The old address `/orgs/<org>/settings/events` opens Security. The org
   dropdown at the top of the sidebar switches org and keeps the section. For a global admin its
   last entry is **New organization…** (`/orgs/_new`), where a new org is created with its first
   Forgejo connection, and where the connections that serve no org wait for one.
 
-Connections is the one place a forge connection is added: **Add forge connection**, top right
-of an org's Connections, or New organization… for an org Scarab does not have yet. The dialog asks
+Connections is the one place a forge connection is added: **Add forge connection**, beside the
+title of an org's Connections, or New organization… for an org Scarab does not have yet. The dialog asks
 which forge. For GitHub it lists the steps to install the App on the org's account and links to
 the App's install page, which the server reads from GitHub (`GET /v1/forges/github/app`); a
 server without a GitHub App says so. For Forgejo or Codeberg it asks for the instance URL and an
 access token. Connections
-lists one row per connection: its forge and host, tags such as **credential missing**, **no
-deliveries yet** or **managed by configuration**, how many repositories it has enabled and its
-last webhook delivery. The forge and host link to the connection's page
-(`/orgs/<org>/settings/connections/<id>`), which shows its id, whether its credential resolves,
+lists one row per connection: its forge and host, how many repositories it has enabled, its id
+and its last webhook delivery, and a tag such as **credential missing** when something is wrong. The forge and host link to the connection's page
+(`/orgs/<org>/settings/connections/<id>`), which shows its addresses, whether its credential resolves,
 its last delivery and, for GitHub, the App's configuration check, and has **Manage
 repositories**, **Re-sync**, **Manage on GitHub** and **Remove**. Removing asks you to type the
-connection's id. A connection managed by configuration has no Re-sync or Remove there.
+connection's id. A connection managed by configuration has no Re-sync or Remove there, and what
+the configuration sets is grey.
 
-On Security, an owner resets the passkeys of a member who lost theirs with **Reset passkeys**, at
-the top right: pick the member (the admins without a passkey are marked), then type their name.
-Clicking an admin in **Admins without a passkey** opens the same dialog with that admin picked.
+On Security, an owner resets the passkeys of a member who lost theirs with **Reset passkeys**, on
+the **Passkeys** row: pick the member (the admins without a passkey are marked), then type their name.
+Clicking an admin in **Admins without one** opens the same dialog with that admin picked.
 The reset asks you to confirm with your own passkey, and the page says how many passkeys and
 confirmations it removed.
 
@@ -537,7 +538,7 @@ minutes early. An API token, and a configured owner, record nothing. A visit is 
 after the person last opened the org. An org admin sees the visits to their own org only. Being
 listed grants nothing; a role takes the person off the list.
 
-**Grant role**, at the right of the list's header,
+**Grant role**, beside the page title,
 grants an org role in a dialog. Its user search lists the people who signed in with no
 role before you type, marked **no role**. While you type it searches only the people the org
 knows: those who hold a role in it, those the forge listed as its members, and those who opened
@@ -1965,19 +1966,19 @@ slot `multiple`:
 - An upgrade that adds `multiple` to a slot asks for your passkey.
 
 The installation's page (Organization settings › Plugins › **Manage**) has a **Connections**
-section with a table for each slot and a row for each connection: its destination, whether its
+tab with a table for each slot and a row for each connection: its destination, whether its
 credential is set, when the plugin last called through it, how many open waits chose it and, for
 a link slot set once per connection, the address that link opens under. **Add connection**,
 **Rebind**, **Suspend** or **Resume**, and **Remove** each open a dialog. Adding, rebinding and
 resuming ask for your passkey; suspending and removing do not. A removal that open waits refuse
 lists those waits and offers to suspend the connection instead. The last call links to the
-**Broker journal** below, filtered to that connection; the journal's **Connection** filter picks
+**Journal** tab, filtered to that connection; the journal's **Connection** filter picks
 any connection. The last call and the filter go by the connection's slot and name: after you
 remove `qa` and bind a new `qa`, both show the old connection's calls beside the new one's until
 the journal drops them, 14 days after each call. On a narrow screen each row folds onto two
 lines and its actions move into a menu.
 
-![The Connections section of a plugin's page in the Scarab UI](../../../assets/plugin-connections.jpg)
+![The Connections tab of a plugin's page in the Scarab UI](../../../assets/plugin-connections.jpg)
 
 The API does the same, and asks for your passkey as the page does:
 
@@ -2153,7 +2154,7 @@ spec:
 ```
 
 Then name it on the installation's page (Settings › Plugins, then the installation's row), under
-**Storage**, or with
+**Storage** (**Edit**), or with
 `PUT /v1/orgs/{org}/plugins/{name}/storage` and a body of
 `{"claim": "argocd-state", "mount_path": "/data"}`. `mount_path` defaults to `/data`; it
 can't be `/`, and it can't overlap `/tmp`, `/var/run/secrets` or the other paths the runtime

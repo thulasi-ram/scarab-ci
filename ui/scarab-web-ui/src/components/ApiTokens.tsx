@@ -4,11 +4,12 @@
 // - Account settings › API tokens (`MyApiTokens`): mint (top right), list and
 //   revoke your own.
 // - Organization settings › API tokens (`OrgApiTokens`): every token issued in
-//   the org, whoever holds it, sorted by last use, calls or creation. An admin
-//   revokes any of them here; nobody mints here.
+//   the org, whoever holds it, sorted by last use or creation from the column
+//   headers. An admin revokes any of them here; nobody mints here.
 //
 // Both list one row per token with the same table (`TokenTable`); the org's
-// adds the owner. A token has no page of its own: the row holds all there is.
+// adds the owner. A token has no page of its own: its row opens on the rest of
+// its record, its operations and its calls among them.
 //
 // The plaintext exists in one response, the mint 201, because Scarab stores
 // only a SHA-256 of it. There is no "show token" anywhere in this file: a token
@@ -45,7 +46,6 @@ import {
   type TokenSort,
 } from "../api/client";
 import {
-  activeCount,
   expiresSoon,
   expiryLabel,
   lifetimeError,
@@ -57,7 +57,6 @@ import {
   scopeLabel,
   sortTokens,
   TOKEN_OPERATION_CHOICES,
-  TOKEN_SORTS,
   tokenChips,
   tokenState,
   type TokenRole,
@@ -66,11 +65,13 @@ import { roleName } from "../identities";
 import { accountHref } from "../settings-nav";
 import { relTime, absTime } from "../fmt";
 import Chips from "./Chips";
+import { DetailRow, DetailRows, RowAction } from "./DetailRows";
 import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import BusyButton, { useAction } from "./BusyButton";
 import ConfirmDestructive from "./ConfirmDestructive";
 import { Checkbox, Field, Input, Select } from "./Field";
+import PageAction from "./PageAction";
 import Pill from "./Pill";
 
 /** The lifetime a token gets unless someone says otherwise. A quarter: long
@@ -80,23 +81,7 @@ const DEFAULT_DAYS = 90;
 
 /** What the panel says when the server has no token store. */
 function NoTokenStore() {
-  return (
-    <p class="empty">
-      This deployment cannot issue API tokens: it runs without the database-backed token
-      store. Tokens are stored hashed in Postgres, and a server with no store has nowhere to
-      keep them.
-    </p>
-  );
-}
-
-/** "3 active", beside a list's heading; nothing when none is. */
-function ActiveCount(props: { tokens: readonly ApiToken[] }) {
-  const n = () => activeCount(props.tokens, Date.now());
-  return (
-    <Show when={n() > 0}>
-      <span class="tok-count">{n()} active</span>
-    </Show>
-  );
+  return <p class="empty">This server cannot issue API tokens: it keeps no token store.</p>;
 }
 
 /** `null` is the deployment answering "I have no token store", which is not
@@ -113,7 +98,7 @@ export function MyApiTokens() {
   const reload = () => setEpoch((e) => e + 1);
 
   const unavailable = () => noStore(tokens);
-  const rows = () => sortTokens(tokens() ?? [], Date.now());
+  const rows = () => sortTokens(tokens.error ? [] : (tokens.latest ?? []), Date.now());
 
   const revokingToken = () => rows().find((t) => t.id === revoking());
   // A refusal shows in the confirm dialog.
@@ -123,46 +108,43 @@ export function MyApiTokens() {
   };
 
   return (
-    <div class="panel">
-      <div class="panel-h">
-        <span>
-          Your API tokens <ActiveCount tokens={rows()} />
-        </span>
-        <Show when={!unavailable()}>
+    <>
+      <Show when={!unavailable()}>
+        <PageAction>
           <button class="btn btn-primary btn-sm" onClick={() => setMinting(true)}>
             <Icon icon="plus" size={14} /> New token
           </button>
-        </Show>
-      </div>
-      <div class="secrets-body">
-        <Show when={tokens.error}>
-          <p class="error">Could not load your API tokens.</p>
-        </Show>
-
-        <Show when={!tokens.loading} fallback={<p class="empty">loading…</p>}>
-          <Show when={!unavailable()} fallback={<NoTokenStore />}>
-            <Show
-              when={rows().length > 0}
-              fallback={
-                <p class="empty">
-                  You hold no tokens yet. An API token lets something that is not a browser
-                  talk to Scarab as you: the CLI, a CI job on another system, a status poller,
-                  an agent driving runs.
-                </p>
-              }
-            >
-              <TokenTable label="Your API tokens" tokens={rows()} onRevoke={(t) => setRevoking(t.id)} />
-            </Show>
-            <p class="subtle">
-              <small>
-                <Icon icon="shield-check" size={12} /> Stored as a SHA-256 digest and shown
-                once, at mint. A token acts as you, up to its role ceiling and never above
-                what you hold at the time of each request, so losing your access disarms your
-                tokens too. Tokens cannot mint tokens. Your org's admins can see and revoke
-                every token issued in their org.
-              </small>
-            </p>
+        </PageAction>
+      </Show>
+      <div class="panel">
+        <div class="secrets-body">
+          <Show when={tokens.error}>
+            <p class="error">Could not load your API tokens.</p>
           </Show>
+          <Show when={!tokens.loading || tokens.latest} fallback={<p class="empty">loading…</p>}>
+            <Show when={!unavailable()} fallback={<NoTokenStore />}>
+              <Show
+                when={rows().length > 0}
+                fallback={
+                  <Show when={!tokens.error}>
+                    <p class="empty">
+                      You hold no tokens. A token lets the CLI, a script or an agent talk to Scarab as you.
+                    </p>
+                  </Show>
+                }
+              >
+                <TokenTable label="Your API tokens" tokens={rows()} onRevoke={(t) => setRevoking(t.id)} />
+              </Show>
+            </Show>
+          </Show>
+        </div>
+        <Show when={rows().length > 0}>
+          <div class="panel-foot">
+            <p>
+              A token acts as you, up to its role and never above yours. Admins of an org see and revoke every
+              token issued in it.
+            </p>
+          </div>
         </Show>
       </div>
 
@@ -174,27 +156,44 @@ export function MyApiTokens() {
           <RevokeToken token={t()} onConfirm={() => revoke(t())} onClose={() => setRevoking(null)} />
         )}
       </Show>
-    </div>
+    </>
   );
 }
 
 /**
  * One row per token: its name with its state tags, its owner (`showOwner`,
- * the org's list), its scope and ceiling, last use, calls, creation and expiry,
- * and Revoke while it is live. `sort` marks the column the rows are sorted
- * by.
+ * the org's list), its scope and ceiling, last use, creation and expiry, and
+ * Revoke while it is live. The name opens the rest of the record under the
+ * row. With `onSort`, the headers of the columns the server can sort by are
+ * buttons, and `sort` marks the one in use.
  */
 function TokenTable(props: {
   label: string;
   tokens: readonly ApiToken[];
   showOwner?: boolean;
   sort?: TokenSort;
+  onSort?: (s: TokenSort) => void;
   onRevoke: (t: ApiToken) => void;
 }) {
-  const sorted = (s: TokenSort) => (props.sort === s ? "descending" : undefined);
+  // By id, so a list read again keeps its rows open.
+  const [open, setOpen] = createSignal<string | null>(null);
+  const sortable = (sort: TokenSort, label: string) => (
+    <th aria-sort={props.sort === sort ? "descending" : undefined}>
+      <Show when={props.onSort} fallback={label}>
+        {(onSort) => (
+          <button type="button" class="th-sort" onClick={() => onSort()(sort)}>
+            {label}
+            <Show when={props.sort === sort}>
+              <Icon icon="chevron-down" size={12} />
+            </Show>
+          </button>
+        )}
+      </Show>
+    </th>
+  );
   return (
     <div class="tok-table-scroll">
-      <table class="table tok-table" aria-label={props.label}>
+      <table class="table tok-table fold" aria-label={props.label}>
         <thead>
           <tr>
             <th>Name</th>
@@ -202,16 +201,24 @@ function TokenTable(props: {
               <th>Owner</th>
             </Show>
             <th>Scope</th>
-            <th aria-sort={sorted("last_used")}>Last used</th>
-            <th aria-sort={sorted("use_count")}>Calls</th>
-            <th aria-sort={sorted("created")}>Created</th>
+            {sortable("last_used", "Last used")}
+            <Show when={props.showOwner}>{sortable("use_count", "Calls")}</Show>
+            {sortable("created", "Created")}
             <th>Expires</th>
-            <th />
+            <th class="acts" />
           </tr>
         </thead>
         <tbody>
           <For each={props.tokens}>
-            {(t) => <TokenRow token={t} showOwner={props.showOwner} onRevoke={() => props.onRevoke(t)} />}
+            {(t) => (
+              <TokenRow
+                token={t}
+                showOwner={props.showOwner}
+                open={open() === t.id}
+                onOpen={() => setOpen((o) => (o === t.id ? null : t.id))}
+                onRevoke={() => props.onRevoke(t)}
+              />
+            )}
           </For>
         </tbody>
       </table>
@@ -219,62 +226,89 @@ function TokenTable(props: {
   );
 }
 
-/** One token. Last use and calls are written back at most once a minute
- *  server-side, so both are approximate. */
-function TokenRow(props: { token: ApiToken; showOwner?: boolean; onRevoke: () => void }) {
+/** One token, and under it, while open, the rest of its record. */
+function TokenRow(props: {
+  token: ApiToken;
+  showOwner?: boolean;
+  open: boolean;
+  onOpen: () => void;
+  onRevoke: () => void;
+}) {
   const t = () => props.token;
   const now = Date.now();
   const state = () => tokenState(t(), now);
   return (
-    <tr classList={{ "tok-dead": state() !== "live" }}>
-      <td class="keep">
-        <span class="tok-name">{t().name}</span>
-        <Chips chips={tokenChips(t(), now)} />
-      </td>
-      <Show when={props.showOwner}>
-        <td>
-          <span class="mono">{t().owner.handle}</span>
-        </td>
-      </Show>
-      <td>
-        <span class="mono">{scopeLabel(t())}</span>{" "}
-        <Pill tone="copper">up to {roleName(t().role)}</Pill>
-        <Show when={t().operations}>
-          {(ops) => (
-            <>
-              {" "}
-              <Pill tone="accent" look="dotted" title={ops().join(", ")}>
-                {operationsLabel(t())}
-              </Pill>
-            </>
-          )}
-        </Show>
-      </td>
-      <td class="nw" title={t().last_used_at ? absTime(t().last_used_at!) : undefined}>
-        {t().last_used_at ? relTime(t().last_used_at!) : "never"}
-      </td>
-      <td class="nw mono">{t().use_count.toLocaleString("en-US")}</td>
-      <td class="nw" title={absTime(t().created_at)}>
-        {relTime(t().created_at)}
-      </td>
-      <td class="nw" title={absTime(t().revoked_at ?? t().expires_at)}>
-        <Show
-          when={state() === "revoked"}
-          fallback={
-            <span class={expiresSoon(t(), now) ? "tok-soon" : undefined}>{expiryLabel(t(), now)}</span>
-          }
-        >
-          revoked {relTime(t().revoked_at!)}
-        </Show>
-      </td>
-      <td class="nw">
-        <Show when={state() === "live"}>
-          <button class="btn btn-danger btn-sm" onClick={props.onRevoke}>
-            Revoke
+    <>
+      <tr classList={{ "tok-dead": state() !== "live", "has-line": props.open }}>
+        <td class="keep">
+          <button type="button" class="tok-open" aria-expanded={props.open} onClick={props.onOpen}>
+            <Icon icon={props.open ? "chevron-down" : "chevron-right"} size={14} />
+            <span class="tok-name">{t().name}</span>
           </button>
+          <Chips chips={tokenChips(t(), now)} />
+        </td>
+        <Show when={props.showOwner}>
+          <td data-th="Owner:">
+            <span class="mono">{t().owner.handle}</span>
+          </td>
         </Show>
-      </td>
-    </tr>
+        <td data-th="Scope:">
+          <span class="mono">{scopeLabel(t())}</span>{" "}
+          <Pill tone="copper">up to {roleName(t().role)}</Pill>
+          <Show when={t().operations}>
+            <span class="tok-limit">{operationsLabel(t())}</span>
+          </Show>
+        </td>
+        <td class="nw" data-th="Last used:" title={t().last_used_at ? absTime(t().last_used_at!) : undefined}>
+          {t().last_used_at ? relTime(t().last_used_at!) : "never"}
+        </td>
+        {/* On the org's list, which sorts by it. */}
+        <Show when={props.showOwner}>
+          <td class="nw" data-th="Calls:">
+            {t().use_count.toLocaleString("en-US")}
+          </td>
+        </Show>
+        <td class="nw" data-th="Created:" title={absTime(t().created_at)}>
+          {relTime(t().created_at)}
+        </td>
+        <td title={absTime(t().revoked_at ?? t().expires_at)}>
+          <Show
+            when={state() === "revoked"}
+            fallback={
+              <span class={expiresSoon(t(), now) ? "tok-soon" : undefined}>{expiryLabel(t(), now)}</span>
+            }
+          >
+            revoked {relTime(t().revoked_at!)}
+          </Show>
+        </td>
+        <td class="acts">
+          <Show when={state() === "live"}>
+            <RowAction onClick={props.onRevoke}>Revoke</RowAction>
+          </Show>
+        </td>
+      </tr>
+      <Show when={props.open}>
+        <tr class="tok-more">
+          <td colspan={props.showOwner ? 8 : 6}>
+            <DetailRows>
+              <DetailRow label="Operations">
+                <Show when={t().operations} fallback="Every operation its role allows">
+                  {(ops) => <span class="mono">{ops().join(", ")}</span>}
+                </Show>
+              </DetailRow>
+              <DetailRow label="Calls" note="Calls and last use can lag by a minute">
+                {t().use_count.toLocaleString("en-US")}
+              </DetailRow>
+              <DetailRow label="Created">{absTime(t().created_at)}</DetailRow>
+              <DetailRow label="Expires">{absTime(t().expires_at)}</DetailRow>
+              <Show when={t().revoked_at}>
+                {(at) => <DetailRow label="Revoked">{absTime(at())}</DetailRow>}
+              </Show>
+            </DetailRows>
+          </td>
+        </tr>
+      </Show>
+    </>
   );
 }
 
@@ -313,7 +347,7 @@ export function OrgApiTokens(props: { org: string }) {
   const unavailable = () => noStore(tokens);
   // The server's order, as asked for: a stale row keeps its place, so the list
   // does not move under the cursor between refetches.
-  const rows = () => tokens() ?? [];
+  const rows = () => (tokens.error ? [] : (tokens.latest ?? []));
   const revokingToken = () => rows().find((t) => t.id === revoking());
 
   // A refusal shows in the confirm dialog.
@@ -324,67 +358,53 @@ export function OrgApiTokens(props: { org: string }) {
 
   return (
     <div class="panel">
-      <div class="panel-h">
-        <span>
-          API tokens · {props.org} <ActiveCount tokens={rows()} />
-        </span>
-      </div>
       <div class="secrets-body">
-        <p class="subtle">
-          Every token issued in {props.org}, whoever holds it. Tokens are personal: each
-          person mints their own under{" "}
-          <A href={accountHref("tokens")}>Account settings › API tokens</A>.
-        </p>
         <Show when={tokens.error}>
           <p class="error">Could not load API tokens.</p>
         </Show>
-
         <Show when={!unavailable()} fallback={<NoTokenStore />}>
-          <div class="tok-sort" role="group" aria-label="Sort tokens by">
-            <span class="tok-sort-label">Sort by</span>
-            <For each={TOKEN_SORTS}>
-              {(s) => (
-                <button
-                  class="btn btn-ghost btn-sm"
-                  classList={{ "tok-preset-on": sort() === s.sort }}
-                  aria-pressed={sort() === s.sort}
-                  onClick={() => setSort(s.sort)}
-                >
-                  {s.label}
-                </button>
-              )}
-            </For>
-          </div>
-          <Show when={tokens() !== undefined} fallback={<p class="empty">loading…</p>}>
+          <Show
+            when={!tokens.error && tokens.latest !== undefined}
+            fallback={
+              <Show when={!tokens.error}>
+                <p class="empty">loading…</p>
+              </Show>
+            }
+          >
             <Show
               when={rows().length > 0}
-              fallback={<p class="empty">No tokens have been issued in {props.org} yet.</p>}
+              fallback={
+                <p class="empty">
+                  No tokens in {props.org}. Each person creates their own under{" "}
+                  <A href={accountHref("tokens")}>Account settings › API tokens</A>.
+                </p>
+              }
             >
               <TokenTable
                 label={`API tokens issued in ${props.org}`}
                 tokens={rows()}
                 showOwner
                 sort={sort()}
+                onSort={setSort}
                 onRevoke={(t) => setRevoking(t.id)}
               />
             </Show>
           </Show>
-          <Show when={revokingToken()}>
-            {(t) => (
-              <RevokeToken token={t()} onConfirm={() => revoke(t())} onClose={() => setRevoking(null)} />
-            )}
-          </Show>
-          <p class="subtle">
-            <small>
-              <Icon icon="clock" size={12} /> Last use and calls are written back at most once a
-              minute per token, so both can lag by a minute. An org policy that decides who may
-              issue tokens, with which scopes and lifetimes, is not available yet: today anyone
-              with a role in an org or project, Readers included, may issue a token there up to
-              that role, for up to {MAX_TOKEN_DAYS} days.
-            </small>
-          </p>
         </Show>
       </div>
+      <Show when={rows().length > 0}>
+        <div class="panel-foot">
+          <p>
+            Each person creates their own under{" "}
+            <A href={accountHref("tokens")}>Account settings › API tokens</A>.
+          </p>
+        </div>
+      </Show>
+      <Show when={revokingToken()}>
+        {(t) => (
+          <RevokeToken token={t()} onConfirm={() => revoke(t())} onClose={() => setRevoking(null)} />
+        )}
+      </Show>
     </div>
   );
 }
@@ -523,8 +543,8 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
         when={minted()}
         fallback={
           <>
-            <ModalSection n={1} title="Token">
-              <Field label="Name" required help="What makes it revocable later: the only way to tell two tokens apart.">
+            <ModalSection title="Token">
+              <Field label="Name" required help="Tells this token from your others.">
                 <Input
                   autofocus
                   placeholder="release-bot, laptop CLI, demo keepalive"
@@ -534,7 +554,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
               </Field>
             </ModalSection>
 
-            <ModalSection n={2} title="Scope">
+            <ModalSection title="Scope">
               <Switch
                 fallback={
                   <Field label="Organization" required>
@@ -565,7 +585,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
               </Switch>
               <Field
                 label="Repository"
-                help="A token scoped to one repository cannot see another's runs. Narrow it unless it needs the whole org."
+                help="With one repository, the token cannot see another's Runs."
               >
                 <Select mono value={project()} onValue={setProject}>
                   <option value="">All of {org() || "the org"}</option>
@@ -580,10 +600,10 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
               </Field>
             </ModalSection>
 
-            <ModalSection n={3} title="Limits">
+            <ModalSection title="Limits">
               <Field
                 label="Role ceiling"
-                help="A ceiling, not a grant: each request also checks what you hold at that moment and takes the lower of the two. You cannot mint above your own role in this scope."
+                help="Each request takes the lower of this and your own role at that moment."
               >
                 <Select value={role()} onValue={(v) => setRole(v as TokenRole)}>
                   <For each={ROLE_CHOICES}>
@@ -598,7 +618,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
               <Field
                 label="Expires in"
                 required
-                help={`Required, 1–${MAX_TOKEN_DAYS}. There is no "never": Scarab does not mint a credential that carries a role and never expires.`}
+                help={`1 to ${MAX_TOKEN_DAYS} days.`}
                 error={lifetimeProblem()}
               >
                 <div class="tok-life">
@@ -626,7 +646,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
               </Field>
               <Field
                 label="Operations"
-                help="Without a list the token may use every operation its role allows. With one, every other request it makes is refused."
+                help={limited() ? "Every other request it makes is refused." : "Every operation its role allows."}
                 error={operationsProblem()}
               >
                 <div>
@@ -663,9 +683,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
             <p class="tok-warn">
               <Icon icon="alert-triangle" size={14} />
               <span>
-                Copy this now. Scarab keeps only its SHA-256, so this string cannot be
-                recovered from the database, from a backup, or by any later API call. A lost
-                token is re-minted, never re-read.
+                Copy this now. Scarab keeps only its SHA-256 and cannot show it again.
               </span>
             </p>
             <code class="tok-secret mono">{m().token}</code>

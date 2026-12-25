@@ -68,7 +68,7 @@ slot with its description. An upgrade that adds a slot is a wider upgrade, and a
 passkey. Removing a slot, or changing its description or prefill, is not wider. An upgrade that
 removes a slot clears its base URL.
 
-An org admin sets each slot on the plugin's page under Settings > Plugins > Links, or with
+An org admin sets each slot on the plugin's page (Settings > Plugins), on the Connections tab under Links, or with
 `PUT /v1/orgs/{org}/plugins/{name}/links/{slot}` and `{"base_url": "https://argocd.example.com"}`.
 The base URL follows the rules of a connection's: `http` or `https`, a host, an optional port and
 path prefix, no user, password, query or fragment; a trailing `/` is dropped. Everyone who can

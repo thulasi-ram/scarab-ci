@@ -73,7 +73,7 @@ export function NewSecretDialog(props: {
       purpose={
         props.name
           ? "The new value replaces the old one, which cannot be read back."
-          : "Encrypted at rest, never displayed — overwrite but never read back."
+          : "Encrypted at rest, never displayed. You can overwrite it but not read it back."
       }
       busy={saving()}
       onClose={props.onClose}

@@ -9,7 +9,7 @@
 // page of its own (as the library install review is), not in a taller dialog.
 //
 // The header is a 20px title and one line saying what the dialog is for. A
-// body with three or more questions splits them into numbered ModalSections.
+// body with three or more questions splits them into ModalSections.
 // The footer holds the actions and, when given, an `after` line that says
 // what applies once the dialog is saved.
 //
@@ -167,12 +167,11 @@ function keepTabInside(dialog: HTMLElement, e: KeyboardEvent) {
 }
 
 /** A numbered section of a dialog body: `01 Target`, `02 Approvers`, … */
-export function ModalSection(props: { n: number; title: string; children: JSX.Element }) {
+export function ModalSection(props: { title: string; children: JSX.Element }) {
   return (
     <section class="dlg-sec">
       <h3 class="dlg-sec-h">
-        {String(props.n).padStart(2, "0")}
-        <b>{props.title}</b>
+        {props.title}
       </h3>
       <div class="dlg-sec-b">{props.children}</div>
     </section>

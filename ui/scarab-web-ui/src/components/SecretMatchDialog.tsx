@@ -36,7 +36,7 @@ export default function SecretMatchDialog(props: {
   onClose: () => void;
   /** Open an org key in the list behind the dialog. */
   onOpenKey: (key: string, environment?: string) => void;
-  /** Whether the list behind the dialog shows this key: "open" is offered only then. */
+  /** Whether the list behind the dialog shows this key: "Open" is offered only then. */
   hasKey: (key: string) => boolean;
 }) {
   const [text, setText] = createSignal("");
@@ -122,13 +122,13 @@ export default function SecretMatchDialog(props: {
                   aria-label={openLabel()}
                   onClick={() => open(p.m)}
                 >
-                  open
+                  Open
                 </button>
               }
             >
               {(href) => (
                 <A class="btn btn-ghost btn-sm" href={href()} aria-label={openLabel()} onClick={close}>
-                  open
+                  Open
                 </A>
               )}
             </Show>
@@ -201,25 +201,14 @@ export default function SecretMatchDialog(props: {
           >
             <div class="dlg-text">
               <p>
-                Paste what you found outside Scarab: a token, an .env file, a log excerpt. Scarab
-                compares it with every current secret value in <span class="mono">{props.org}</span>,
-                its repositories and its connections, and lists the ones that match. What you paste
-                is not stored or logged.
+                Compared with every current value in <span class="mono">{props.org}</span>, its
+                repositories and its connections. A replaced value cannot match. What you paste is
+                not stored or logged.
               </p>
               <p>
-                Only current values are compared. A value you replaced earlier is not kept, so it
-                cannot match.
-              </p>
-              <p>
-                Each check asks for a passkey confirmation.
+                Each check asks for a passkey.
                 <Show when={limits()}>
-                  {(l) => (
-                    <>
-                      {" "}
-                      You can run {l().per_hour} an hour and {l().per_day} a day in{" "}
-                      <span class="mono">{props.org}</span>.
-                    </>
-                  )}
+                  {(l) => ` Limit: ${l().per_hour} an hour, ${l().per_day} a day.`}
                 </Show>
               </p>
             </div>

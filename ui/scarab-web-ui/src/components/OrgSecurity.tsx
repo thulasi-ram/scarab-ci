@@ -2,25 +2,26 @@
 // security event log.
 //
 // - Whether step-up is enforced, and which admins hold no passkey: every
-//   crown jewel is refused for them until they enroll one.
-// - An Owner's Reset passkeys, top right, for a member who lost theirs: a
-//   dialog to pick the member, then the typed confirm. It is always-ask, so
-//   the step-up middleware has the Owner confirm it with their own passkey.
-//   An admin without a passkey in the list opens the same dialog with that
-//   admin picked.
+//   change that needs one is refused for them until they enroll.
+// - An Owner's Reset passkeys, on the Passkeys row, for a member who lost
+//   theirs: a dialog to pick the member, then the typed confirm. It is
+//   always-ask, so the step-up middleware has the Owner confirm it with their
+//   own passkey. An admin without a passkey in the list opens the same dialog
+//   with that admin picked.
 // - Leak checks (`LeakChecks.tsx`): how many leak checks each person gets per
 //   hour and per day; an Owner changes them.
 // - Fork Run approval (`ForkRunApproval.tsx`): which Runs of fork code wait
 //   at an approval gate (off, Runs an app started, every one); an admin
 //   changes it.
-// - The event log (`EventLog.tsx`) with its filters and paging; its
-//   "Refusals, last 24h" preset shows who was asked to confirm, for what.
+// - The event log (`EventLog.tsx`): its newest events, and the whole log with
+//   its filters and paging; its "Refusals, last 24h" preset shows who was
+//   asked to confirm, for what.
 import { For, Show, createResource, createSignal } from "solid-js";
 import { A } from "@solidjs/router";
 import { getOrgSecuritySummary, listBindings, resetMemberPasskeys } from "../api/client";
 import { canResetPasskeys, postureText, resetCandidates, resetResultText } from "../security";
 import { accountHref } from "../settings-nav";
-import Icon from "./Icon";
+import { DetailItem, DetailRow, DetailRows, RowAction } from "./DetailRows";
 import Modal from "./Modal";
 import ConfirmDestructive from "./ConfirmDestructive";
 import EventLog from "./EventLog";
@@ -57,78 +58,84 @@ export default function OrgSecurity(props: { org: string }) {
   return (
     <>
       <div class="panel">
-        <div class="panel-h">
-          <span>
-            Security · step-up{" "}
-            <Show when={summary()?.pending_requests}>
-              <span class="tok-count" title="confirmation requests waiting for a human">
-                {summary()!.pending_requests} pending
-              </span>
-            </Show>
-          </span>
-          <Show when={owner()}>
-            <button class="btn btn-danger btn-sm" onClick={() => open()}>
-              <Icon icon="key-round" size={14} /> Reset passkeys
-            </button>
-          </Show>
-        </div>
-        <div class="secrets-body">
-          <Show when={summary.error || (summary.state === "ready" && !summary())}>
-            <p class="error">Could not load the Org's security summary.</p>
-          </Show>
-          <Show when={notice()}>
-            <p class="notice-ok">{notice()}</p>
-          </Show>
+        <Show when={summary.error || (summary.state === "ready" && !summary())}>
+          <p class="panel-note error">Could not load the Org's security summary.</p>
+        </Show>
+        <DetailRows list="Security settings">
           <Show when={summary()}>
             {(s) => (
               <>
-                <p class={s().enforced && s().admins_without_passkey.length ? "tok-warn" : "subtle"}>
-                  <Icon icon="shield-check" size={14} /> <span>{postureText(s())}</span>
-                </p>
-
+                <DetailItem>
+                  <DetailRow
+                    label="Step-up"
+                    note={
+                      s().pending_requests
+                        ? `${s().pending_requests} confirmation ${s().pending_requests === 1 ? "request waits" : "requests wait"} for a person`
+                        : undefined
+                    }
+                  >
+                    {postureText(s())}
+                  </DetailRow>
+                </DetailItem>
+                <DetailItem>
+                  <DetailRow
+                    label="Passkeys"
+                    note={
+                      s().admins_without_passkey.length > 0 ? (
+                        <>
+                          Changes that need a passkey are refused for them until they{" "}
+                          <A href={`${accountHref("security")}?enroll=1`}>enroll a passkey</A> under Account settings
+                          › Security.
+                        </>
+                      ) : undefined
+                    }
+                    action={owner() ? <RowAction onClick={() => open()}>Reset passkeys</RowAction> : undefined}
+                  >
+                    <Show when={s().admins_without_passkey.length > 0} fallback="Every admin has one">
+                      <div class="sec-missing">
+                        <span>Admins without one</span>
+                        <ul class="sec-chips" aria-label="Admins without a passkey">
+                          <For each={s().admins_without_passkey}>
+                            {(a) => (
+                              <li class="mono">
+                                <Show when={owner()} fallback={a}>
+                                  <button
+                                    class="sec-chip-btn mono"
+                                    title={`Reset the passkeys ${a} holds`}
+                                    onClick={() => open(candidates().find((c) => c.handle === a)?.id ?? "")}
+                                  >
+                                    {a}
+                                  </button>
+                                </Show>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </div>
+                    </Show>
+                    <Show when={notice()}>
+                      <p class="notice-ok" role="status">{notice()}</p>
+                    </Show>
+                  </DetailRow>
+                </DetailItem>
                 <Show when={s().build_sandbox_warning}>
                   {(w) => (
-                    <div class="sec-block">
-                      <h3 class="sec-sub">Build sandbox</h3>
-                      <p class="tok-warn">{w()}</p>
-                    </div>
+                    <DetailItem>
+                      <DetailRow label="Build sandbox">
+                        <span class="sec-warn">{w()}</span>
+                      </DetailRow>
+                    </DetailItem>
                   )}
-                </Show>
-
-                <Show when={s().admins_without_passkey.length > 0}>
-                  <div class="sec-block">
-                    <h3 class="sec-sub">Admins without a passkey</h3>
-                    <ul class="sec-chips" aria-label="Admins without a passkey">
-                      <For each={s().admins_without_passkey}>
-                        {(a) => (
-                          <li class="mono">
-                            <Show when={owner()} fallback={a}>
-                              <button
-                                class="sec-chip-btn mono"
-                                title={`Reset the passkeys ${a} holds`}
-                                onClick={() => open(candidates().find((c) => c.handle === a)?.id ?? "")}
-                              >
-                                {a}
-                              </button>
-                            </Show>
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                    <p class="subtle">
-                      <small>
-                        Every crown-jewel change is refused for them until they{" "}
-                        <A href={`${accountHref("security")}?enroll=1`}>enroll a passkey</A> under
-                        Account settings › Security.
-                      </small>
-                    </p>
-                  </div>
                 </Show>
               </>
             )}
           </Show>
-        </div>
+          <LeakChecks org={props.org} owner={canEditLeakChecks(summary())} />
+          <ForkRunApproval org={props.org} />
+        </DetailRows>
       </div>
+
+      <EventLog org={props.org} />
 
       <Show when={step() === "pick"}>
         <PickMember
@@ -162,12 +169,6 @@ export default function OrgSecurity(props: { org: string }) {
           );
         }}
       </Show>
-
-      <LeakChecks org={props.org} owner={canEditLeakChecks(summary())} />
-
-      <ForkRunApproval org={props.org} />
-
-      <EventLog org={props.org} />
     </>
   );
 }

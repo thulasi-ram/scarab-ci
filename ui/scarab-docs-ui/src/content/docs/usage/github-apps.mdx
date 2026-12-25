@@ -15,8 +15,8 @@ You need a passkey for every change on this page.
 On GitHub, create a GitHub App owned by your organization (Settings › Developer settings ›
 GitHub Apps › New GitHub App):
 
-- **Webhook**: Active, with the URL shown under Organization settings › Connections › GitHub
-  Apps on Scarab. It is the server's public URL followed by `/webhooks/github`. Leave the secret
+- **Webhook**: Active, with the URL that **Register GitHub App** shows, under Organization
+  settings › Connections on Scarab. It is the server's public URL followed by `/webhooks/github`. Leave the secret
   empty: Scarab sets it.
 - **Permissions and events**: the same as the server's App. See
   [the App settings in Deploy with Helm](/scarab-ci/get-started/deploy-helm/). A connection's page
@@ -41,13 +41,14 @@ If the App's webhook already posts to another URL, Scarab shows that URL and ask
 replaces it. Once replaced, the other URL stops getting the App's events.
 
 If GitHub does not answer when Scarab sets the webhook, the App is registered with its webhook
-marked **webhook not confirmed**. Choose **Rotate webhook secret** to send it again.
+marked **webhook not confirmed**. Choose **Rotate webhook secret** in the row's menu to send it again.
 
 ## 3. Install it
 
 Choose **Install** on the App's row, and install the App on your organization's account. Scarab
 adds the installation when GitHub's delivery arrives, after asking GitHub whether the
-installation is this App's. If the delivery never arrived, choose **Find installations**.
+installation is this App's. If the delivery never arrived, choose **Find installations** in the
+row's menu (**⋯**).
 
 An installation on another account is not added from the delivery. **Find installations** lists
 one on an account named like the organization, with the account's name and id, as needing
@@ -60,8 +61,8 @@ the organization's later installations must be on the same account.
 
 An installation belongs to one App. When Scarab already has a connection for an installation of
 your App that uses the server's App (it was added before you registered the App, so **Find
-installations** lists it as minting with another App), open the connection's page, pick your App
-under **GitHub App**, and choose **Move to this App**. Scarab moves it only when GitHub lists the
+installations** lists it as minting with another App), open the connection's page, choose
+**Change** beside **GitHub App**, pick your App, and choose **Move to this App**. Scarab moves it only when GitHub lists the
 installation for that App, on the same account.
 
 A Project cannot move to another App's installation yet. To move one, disable the repository on
@@ -69,6 +70,8 @@ the old connection and enable it on the new one. Its overlays, grants, secrets a
 are kept by name.
 
 ## Rotating and replacing
+
+Each is in the menu (**⋯**) of the App's row.
 
 - **Rotate webhook secret** stores a new secret and sends it to GitHub. The old one keeps
   verifying deliveries for ten minutes after GitHub confirms. If GitHub refuses it, the old one is

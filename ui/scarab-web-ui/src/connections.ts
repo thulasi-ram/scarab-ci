@@ -153,10 +153,9 @@ export function connectionHref(org: string, id: string): string {
 }
 
 /**
- * The state tags of a connection, most urgent first: a credential that does
- * not resolve, an installation the minting App could not reach (or could not
- * ask about) at the last check, no webhook delivery recorded, and managed by
- * configuration. A healthy connection that has had a delivery carries none.
+ * What is wrong with a connection, most urgent first: a credential that does
+ * not resolve, then an installation the minting App could not reach (or could
+ * not ask about) at the last check. A healthy connection carries none.
  */
 export function connectionChips(c: ConnectionSummaryLike): Chip[] {
   const out: Chip[] = [];
@@ -181,30 +180,28 @@ export function connectionChips(c: ConnectionSummaryLike): Chip[] {
       title: `The last check of installation ${check.installation_id} could not ask GitHub${check.detail ? `: ${check.detail}` : "."}`,
     });
   }
-  if (c.last_delivery_at == null) {
-    out.push({
-      label: "no deliveries yet",
-      tone: "muted",
-      title: `No webhook delivery from ${forgeName(c.kind)} has been recorded yet.`,
-    });
-  }
-  const app = c.github_app_id ?? null;
-  if (app != null) {
-    out.push({
-      label: `org App ${app}`,
-      tone: "muted",
-      title: `Mints tokens with GitHub App ${app}, which this organization registered.`,
-    });
-  }
-  if (c.managed_by_config) {
-    out.push({
-      label: "managed by configuration",
-      tone: "muted",
-      title:
-        "Set in the server's connections: configuration (Helm scarab.connections or SCARAB_CONNECTIONS). Change or remove it there.",
-    });
-  }
   return out;
+}
+
+/**
+ * The quiet facts under a connection's row: its last delivery (`ago` says how
+ * long since), the App it mints with when the org registered it, and that the
+ * server's configuration owns it.
+ */
+export function connectionNotes(c: ConnectionSummaryLike, ago: (at: number) => string): string[] {
+  const app = c.github_app_id ?? null;
+  return [
+    c.last_delivery_at != null ? `last delivery ${ago(c.last_delivery_at)}` : "no deliveries yet",
+    ...(app != null ? [`GitHub App ${app}`] : []),
+    ...(c.managed_by_config ? ["managed by configuration"] : []),
+  ];
+}
+
+/** Where a connection's own management lives, when the forge has such a page.
+ *  GitHub App installations are managed per account on github.com; the exact
+ *  installation page is not in the model, so this is the account's list. */
+export function manageUrl(c: { kind: string; web_url: string }): string | null {
+  return c.kind === "github" ? `${c.web_url}/settings/installations` : null;
 }
 
 /** "1 enabled repository", "7 enabled repositories". */
@@ -222,32 +219,26 @@ export interface WaitingLike {
   account_login?: string | null;
 }
 
-/** One line of a waiting connection's facts: a label and its value. */
-export interface WaitingFact {
-  label: string;
-  value: string;
-}
-
 /**
- * The facts the New organization page lists for a connection that serves no
- * org: its forge and host, the forge account (its login and immutable id, as
- * the last installation delivery recorded them), its installation id
- * (GitHub), and how many repositories are enabled through it. Two waiting
- * connections of different accounts differ here even with nothing enabled.
+ * What the New organization page says of a connection that serves no org.
+ * `facts`: its forge and host, and the forge account (its login and immutable
+ * id, as the last installation delivery recorded them). `notes`: its
+ * installation id (GitHub) and how many repositories are enabled through it.
+ * Two waiting connections of different accounts differ here even with nothing
+ * enabled.
  */
-export function waitingFacts(c: WaitingLike): WaitingFact[] {
-  const out: WaitingFact[] = [
-    { label: "forge", value: `${forgeName(c.kind)} · ${c.web_url.replace(/^https?:\/\//, "")}` },
-  ];
+export function waitingFacts(c: WaitingLike): { facts: string[]; notes: string[] } {
   const account = accountLabel(c);
-  if (account != null) out.push({ label: "account", value: account });
-  if (c.installation_id != null) out.push({ label: "installation", value: String(c.installation_id) });
-  const n = c.enabled_repos;
-  out.push({
-    label: "repositories",
-    value: n === 0 ? "none enabled" : `${n} enabled`,
-  });
-  return out;
+  return {
+    facts: [
+      `${forgeName(c.kind)} · ${c.web_url.replace(/^https?:\/\//, "")}`,
+      ...(account != null ? [`account ${account}`] : []),
+    ],
+    notes: [
+      ...(c.installation_id != null ? [`installation ${c.installation_id}`] : []),
+      c.enabled_repos === 0 ? "no enabled repositories" : enabledReposLabel(c.enabled_repos),
+    ],
+  };
 }
 
 /** `acme (id 4321)`, the id alone while no login is recorded, or null when
@@ -269,7 +260,7 @@ export function newOrgNameProblem(name: string, orgs: readonly string[]): string
   const problem = orgNameProblem(name);
   if (problem != null) return problem;
   const n = name.trim();
-  return orgs.includes(n) ? `${n} is already an organization. Use Assign to an organization.` : null;
+  return orgs.includes(n) ? `${n} is already an organization. Assign the connection to it instead.` : null;
 }
 
 /** The first line of the New organization page's waiting panel, for `n`

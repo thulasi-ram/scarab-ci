@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  activeCount,
   mintableOrgs,
   tokenChips,
   daysLeft,
@@ -177,13 +176,5 @@ describe("tokenChips", () => {
       "revoked",
     ]);
     expect(labels({ ...token({ expires_at: NOW - DAY }), last_used_at: NOW - 3 * DAY })).toEqual(["expired"]);
-  });
-});
-
-describe("activeCount", () => {
-  it("counts only the tokens that still authenticate", () => {
-    expect(
-      activeCount([token(), token({ revoked_at: NOW - DAY }), token({ expires_at: NOW - 1 }), token()], NOW),
-    ).toBe(2);
   });
 });

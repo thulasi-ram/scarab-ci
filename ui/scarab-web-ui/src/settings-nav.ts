@@ -29,6 +29,9 @@ export interface SettingsSection {
   label: string;
   /** One line for the command palette. */
   sub: string;
+  /** The heading the section sits under in the sidebar. Sections of one group
+   *  follow each other in the table. */
+  group?: string;
 }
 
 /** What the gating reads from `GET /v1/me`. */
@@ -50,21 +53,21 @@ export const ACCOUNT_SECTIONS: readonly SettingsSection[] = [
   { id: "appearance", label: "Appearance", sub: "palette and light or dark mode" },
 ];
 
-// Connections first: without one there are no repositories, so nothing below
-// it has anything to act on.
+// Four groups, each by what its sections are about. Connections first: without
+// one there are no repositories, so nothing below it has anything to act on.
 export const ORG_SECTIONS: readonly SettingsSection[] = [
-  { id: "connections", label: "Connections", sub: "the forges this org is connected to" },
-  { id: "members", label: "Members", sub: "who holds which role" },
-  { id: "groups", label: "Groups", sub: "people an environment's approvers can name" },
-  { id: "environments", label: "Environments", sub: "where deploys land" },
-  { id: "plugins", label: "Plugins", sub: "installed plugins" },
-  { id: "libraries", label: "Libraries", sub: "installed libraries" },
-  { id: "secrets", label: "Secrets", sub: "org-wide secrets" },
-  { id: "cloud-identities", label: "Cloud identities", sub: "roles in outside clouds a Step can ask for" },
-  { id: "policies", label: "Policies", sub: "CEL policies" },
-  { id: "tokens", label: "API tokens", sub: "every token issued in the org" },
-  { id: "repairs", label: "Repairs", sub: "repositories created again on the forge" },
-  { id: "security", label: "Security", sub: "step-up settings and the security event log" },
+  { id: "connections", label: "Connections", sub: "the forges this org is connected to", group: "Code" },
+  { id: "repairs", label: "Repairs", sub: "repositories created again on the forge", group: "Code" },
+  { id: "libraries", label: "Libraries", sub: "installed libraries", group: "Code" },
+  { id: "plugins", label: "Plugins", sub: "installed plugins", group: "Code" },
+  { id: "members", label: "Members", sub: "who holds which role", group: "People" },
+  { id: "groups", label: "Groups", sub: "people an environment's approvers can name", group: "People" },
+  { id: "tokens", label: "API tokens", sub: "every token issued in the org", group: "People" },
+  { id: "environments", label: "Environments", sub: "where deploys land", group: "Deploys" },
+  { id: "secrets", label: "Secrets", sub: "org-wide secrets", group: "Deploys" },
+  { id: "cloud-identities", label: "Cloud identities", sub: "roles in outside clouds a Step can ask for", group: "Deploys" },
+  { id: "policies", label: "Policies", sub: "CEL policies", group: "Guardrails" },
+  { id: "security", label: "Security", sub: "step-up settings and the security event log", group: "Guardrails" },
 ];
 
 /** An org's home section: where `/orgs/<org>/settings` opens, and where
@@ -186,6 +189,8 @@ export function opensOrgSection(
 export interface NavItem {
   id: string;
   label: string;
+  /** The heading it sits under, when the page groups its sections. */
+  group?: string;
   href: string;
 }
 
@@ -298,6 +303,7 @@ export function navGroup(who: SettingsCaller, kind: SettingsGroupKind, org?: str
           : ORG_SECTIONS.filter((s) => opensOrgSection(who, org, s.id)).map((s) => ({
               id: s.id,
               label: s.label,
+              group: s.group,
               href: orgHref(org, s.id),
             })),
     };

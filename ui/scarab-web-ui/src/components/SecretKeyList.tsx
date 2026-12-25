@@ -3,8 +3,12 @@
 // Repository default (the repo scope every Environment falls back to), then
 // each Environment. Without a repo it is the org's list (Org settings ›
 // Secrets): the Org default, then the org's value for each Environment, each
-// line saying which repositories set their own in front of it. Inherited and unset Environments fold behind a "N more" line, so
-// the list stays readable with many Environments.
+// line saying which repositories set their own in front of it. Inherited and
+// unset Environments fold behind a "N more" line, so the list stays readable
+// with many Environments.
+//
+// In Org settings the page title names the list and holds its buttons; in a
+// repository's Settings the panel has its own heading.
 //
 // Picking an Environment makes every row's summary say what a Run in that
 // Environment gets for the key, and where it comes from.
@@ -13,7 +17,7 @@
 // org's: anyone else reads who can, and gets no New secret.
 //
 // Values are write-only: nothing here can display one. A line shows only which
-// scope a value lives at:
+// scope a value lives at, and an opened key ends with what the marks mean:
 //
 //   ●  set here          a value at exactly this scope
 //   ○  inherited         none here; resolves from the repo default or the org
@@ -49,9 +53,11 @@ import {
   type SecretKeyRow,
 } from "../secret-keys";
 import BusyButton, { useBusy } from "./BusyButton";
+import { RowAction } from "./DetailRows";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import { Checkbox, Field, Input } from "./Field";
+import PageAction from "./PageAction";
 import SearchSelect from "./SearchSelect";
 import { NewSecretDialog } from "./ScopedSecrets";
 import SecretMatchDialog from "./SecretMatchDialog";
@@ -86,6 +92,14 @@ const toggleIn = (set: ReadonlySet<string>, name: string) => {
   if (!next.delete(name)) next.add(name);
   return next;
 };
+
+/** What each mark of a scope line means, in the order the legend lists them. */
+const LEGEND = [
+  ["set", "set here"],
+  ["inherited", "inherited"],
+  ["unset", "unset"],
+  ["silenced", "unset on purpose"],
+] as const;
 
 export default function SecretKeyList(props: {
   org: string;
@@ -170,47 +184,37 @@ export default function SecretKeyList(props: {
         </span>
         <span class="skey-state">{stateText(p.row, p.column, isOrg())}</span>
         <span class="skey-acts">
-          <button
-            class="btn btn-ghost btn-sm"
-            type="button"
-            aria-label={`${s() === "set" ? "Edit" : "Set"} ${at()}`}
-            onClick={() => setEditing(cell())}
-          >
-            {s() === "set" ? "edit" : "set"}
-          </button>
+          <RowAction aria-label={`${s() === "set" ? "Edit" : "Set"} ${at()}`} onClick={() => setEditing(cell())}>
+            {s() === "set" ? "Edit" : "Set"}
+          </RowAction>
           <Show when={s() === "set"}>
-            <button
-              class="btn btn-ghost btn-sm"
-              type="button"
-              aria-label={`Clear ${at()}`}
-              onClick={() => setClearing(cell())}
-            >
-              clear
-            </button>
+            <RowAction aria-label={`Clear ${at()}`} onClick={() => setClearing(cell())}>
+              Clear
+            </RowAction>
           </Show>
           <Show when={s() === "unset" && !isOrg()}>
             <BusyButton
-              class="btn btn-ghost btn-sm"
+              class="row-act"
               type="button"
               title="Mark this gap as meant to be there. Advisory: it changes nothing a Run gets."
               aria-label={`Mark ${at()} as unset on purpose`}
               busy={silence.running(cellKey(cell()))}
-              busyLabel="marking…"
+              busyLabel="Marking…"
               onClick={() => toggleSilenced(cell(), true)}
             >
-              unset on purpose
+              Unset on purpose
             </BusyButton>
           </Show>
           <Show when={s() === "silenced" && !isOrg()}>
             <BusyButton
-              class="btn btn-ghost btn-sm"
+              class="row-act"
               type="button"
               aria-label={`Unmark ${at()} as unset on purpose`}
               busy={silence.running(cellKey(cell()))}
-              busyLabel="unmarking…"
+              busyLabel="Unmarking…"
               onClick={() => toggleSilenced(cell(), false)}
             >
-              unmark
+              Unmark
             </BusyButton>
           </Show>
         </span>
@@ -262,12 +266,12 @@ export default function SecretKeyList(props: {
                     </span>
                     <span class="skey-acts">
                       <button
-                        class="btn btn-ghost btn-sm"
+                        class="row-act"
                         type="button"
                         aria-expanded={isUnfolded()}
                         onClick={() => setUnfolded((s) => toggleIn(s, p.name))}
                       >
-                        {isUnfolded() ? "hide" : "show"}
+                        {isUnfolded() ? "Hide" : "Show"}
                       </button>
                     </span>
                   </li>
@@ -275,6 +279,20 @@ export default function SecretKeyList(props: {
                 <Show when={silence.error() && silenceFor() === p.name}>
                   <li class="error">{silence.error()}</li>
                 </Show>
+                <li class="skey-legend">
+                  <For each={LEGEND}>
+                    {([status, means]) => (
+                      <Show when={status !== "silenced" || !isOrg()}>
+                        <span>
+                          <span class={`skey-g skey-g-${status}`} aria-hidden="true">
+                            {GLYPH[status]}
+                          </span>{" "}
+                          {means}
+                        </span>
+                      </Show>
+                    )}
+                  </For>
+                </li>
               </ul>
             </Show>
           </li>
@@ -283,101 +301,90 @@ export default function SecretKeyList(props: {
     );
   };
 
+  // Once the list has answered: until then nobody knows whether the caller
+  // may add to it.
+  const NewButton = () => (
+    <Show when={data.latest && !forbidden()}>
+      <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
+        <Icon icon="plus" size={14} /> New secret
+      </button>
+    </Show>
+  );
+
   return (
     <div class="panel">
-      <div class="panel-h">
-        <span>{isOrg() ? `Org secrets · ${props.org}` : "Secrets"}</span>
-        <Show when={names().length > 0}>
-          <span class="tok-count">{names().length}</span>
-        </Show>
-      </div>
-      <div class="secrets-body">
-        <Show when={forbidden()}>
-          <p class="empty">
-            Only an admin of {isOrg() ? props.org : "this repository"} can see and change its secrets.
-          </p>
-        </Show>
-        {/* Once the list has answered: until then nobody knows whether the
-            caller may add to it. */}
-        <Show when={data.latest && !forbidden()}>
-          <div class="skey-bar">
-            <Show when={envs().length > 0}>
-              <SearchSelect
-                icon="shield-check"
-                clearable
-                placeholder="all environments"
-                searchPlaceholder="Search environments…"
-                value={picked()}
-                onChange={props.onEnvironment}
-                options={envs().map((e) => ({ value: e, label: e }))}
-              />
-            </Show>
-            <Show when={isOrg()}>
-              <button class="btn btn-ghost btn-sm skey-check" type="button" onClick={() => setChecking(true)}>
+      <Show
+        when={!isOrg()}
+        fallback={
+          <PageAction>
+            <Show when={data.latest && !forbidden()}>
+              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setChecking(true)}>
                 <Icon icon="search" size={14} /> Check a leaked value
               </button>
             </Show>
-            <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
-              <Icon icon="plus" size={14} /> New secret
-            </button>
+            <NewButton />
+          </PageAction>
+        }
+      >
+        <div class="panel-h">
+          <span>
+            Secrets{" "}
+            <Show when={names().length > 0}>
+              <span class="tok-count">{names().length}</span>
+            </Show>
+          </span>
+          <NewButton />
+        </div>
+      </Show>
+      <Show when={envs().length > 0 && names().length > 0}>
+        <div class="skey-bar">
+          <SearchSelect
+            icon="shield-check"
+            clearable
+            placeholder="all environments"
+            searchPlaceholder="Search environments…"
+            value={picked()}
+            onChange={props.onEnvironment}
+            options={envs().map((e) => ({ value: e, label: e }))}
+          />
+        </div>
+      </Show>
+      <Show when={data.latest?.partial}>
+        <p class="skey-partial">
+          Only the {scopeLabel(REPO_DEFAULT_COLUMN, isOrg())}: the values per Environment could not
+          be loaded.
+        </p>
+      </Show>
+      <Show
+        when={names().length > 0}
+        fallback={
+          <div class="secrets-body">
+            <Show when={data.latest} fallback={<p class="empty">loading…</p>}>
+              <Show when={forbidden()}>
+                <p class="empty">
+                  Only an admin of {isOrg() ? props.org : "this repository"} can see and change its
+                  secrets.
+                </p>
+              </Show>
+              <Show when={data.latest?.why === "failed"}>
+                <p class="error">
+                  Could not load {isOrg() ? "the org's" : "this repository's"} secrets.
+                </p>
+              </Show>
+              <Show when={matrix()}>
+                <p class="empty">
+                  No {isOrg() ? "org " : ""}secrets yet. Add one with New secret. A value is
+                  encrypted at rest and never displayed: you can overwrite it but not read it back.
+                </p>
+              </Show>
+            </Show>
           </div>
-        </Show>
-
-        <Show when={data.latest?.why === "failed"}>
-          <p class="error">
-            Could not load {isOrg() ? "the org's" : "this repository's"} secrets.
-          </p>
-        </Show>
-        <Show when={data.latest?.partial}>
-          <p class="subtle">
-            <small>
-              Showing the {scopeLabel(REPO_DEFAULT_COLUMN, isOrg())} only: the per-environment
-              view could not be loaded.
-            </small>
-          </p>
-        </Show>
-
-        <Show
-          when={matrix()}
-          fallback={
-            <Show when={!data.latest}>
-              <p class="empty">loading…</p>
-            </Show>
-          }
-        >
-          <Show
-            when={names().length > 0}
-            fallback={
-              <p class="empty">
-                No {isOrg() ? "org " : ""}secrets yet. Add one with New secret.
-              </p>
-            }
-          >
-            <ul class="skey-list">
-              <For each={names()}>{(name) => <KeyItem name={name} />}</For>
-            </ul>
-          </Show>
-          <p class="subtle skey-legend">
-            <Show
-              when={isOrg()}
-              fallback={
-                <small>
-                  <b>●</b> set here · <b>○</b> inherited · <b>–</b> unset · <b>⊘</b> unset on
-                  purpose. Encrypted at rest and never displayed: you can overwrite a value but
-                  not read it back. A gap never blocks a deploy.
-                </small>
-              }
-            >
-              <small>
-                <b>●</b> set here · <b>○</b> inherited · <b>–</b> unset. Encrypted at rest and
-                never displayed: you can overwrite a value but not read it back. A repository's
-                default wins over the Org default, and a repository's value for one Environment
-                wins over the org's value for it.
-              </small>
-            </Show>
-          </p>
-        </Show>
-      </div>
+        }
+      >
+        <ul class="skey-list">
+          <For each={names()}>{(name) => <KeyItem name={name} />}</For>
+        </ul>
+      </Show>
 
       <Show when={creating()}>
         <NewSecretDialog

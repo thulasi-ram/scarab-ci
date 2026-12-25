@@ -633,8 +633,9 @@ Trust is for the source without a commit, so it holds when you upgrade the libra
 source, and each upgrade still shows you its diff and asks you to confirm the grants it carries
 ([Upgrade](#upgrade)). Trusting needs a step-up; removing trust
 (`DELETE …/library-trust?source=<source>&grant=forge_credentials`) does not. Each row under
-Settings › Libraries says whether its source is trusted, and a trusted source no installed library
-comes from is listed below them.
+Settings › Libraries says whether its source is trusted, and **Trusted sources** below lists every
+source with what it is trusted with. **Stop trusting** is on the library's page, or in that list
+when no installed library comes from the source.
 
 On a GitHub App connection Scarab mints a token for one repository each time a step launches, so
 any step may ask for one and no trust is needed.

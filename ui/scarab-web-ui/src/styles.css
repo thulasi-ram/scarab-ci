@@ -64,7 +64,7 @@
   --soft-white: #0f1a15;     /* primary ink (near-black pine) */
   --display-ink: #06110a;    /* the page heading row: the deepest ink */
   --sage: #46504a;           /* secondary */
-  --muted-sage: #79837c;     /* metadata, timestamps, disabled */
+  --muted-sage: #5f6963;     /* metadata, timestamps, disabled */
   --on-pine: #f2f6f4;        /* text on the dark pine primary button (light in both themes) */
 
   /* ── Lines ───────────────────────────────────────────────────────────── */
@@ -120,7 +120,7 @@
   --soft-white: #f4f8f4;
   --display-ink: #fbfefb;
   --sage: #a8c0b3;
-  --muted-sage: #6f8579;
+  --muted-sage: #86a092;
   --on-pine: #f3f7f2;
 
   --border: #244036;
@@ -185,7 +185,7 @@
   --soft-white: #171717;
   --display-ink: #050505;
   --sage: #4f4f4f;
-  --muted-sage: #808080;
+  --muted-sage: #666666;
   --on-pine: #f5f5f5;
 
   --border: #dedede;
@@ -231,7 +231,7 @@
   --soft-white: #f2f2f2;
   --display-ink: #ffffff;
   --sage: #b3b3b3;
-  --muted-sage: #7a7a7a;
+  --muted-sage: #8f8f8f;
   --on-pine: #111111;
 
   --border: #333333;
@@ -266,6 +266,10 @@ body {
   -webkit-font-smoothing: antialiased;
   transition: background 0.2s ease, color 0.2s ease;
 }
+
+/* A link with no style of its own takes the ink of an action, underlined. */
+:where(a) { color: var(--emerald); text-underline-offset: 3px; }
+:where(a:hover) { color: var(--emerald-bright); }
 
 /* The browser's own sizes and weights (form controls, headings, bold, small)
    would each add a style; map every element to one of the four. The `.mono`
@@ -352,7 +356,7 @@ samp {
   max-width: 1200px;
   margin: 0 auto;
   padding: 44px 32px 80px;
-  overflow: hidden; /* keep rotated doodles from spawning scrollbars */
+  overflow: clip; /* keep rotated doodles from spawning scrollbars */
   min-height: calc(100vh - 57px);
 }
 
@@ -705,7 +709,25 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .panel .table th:first-child, .panel .table td:first-child { padding-left: 14px; }
 .panel .table th:last-child, .panel .table td:last-child { padding-right: 14px; }
 .panel .secrets-body > :is(.table-scroll, .tok-table-scroll) { margin: 0 -14px; }
-.panel .plg-body > .plg-journal-wrap { margin: 0 -14px; }
+/* A panel that is one table: the table's own padding is enough. */
+.panel > .secrets-body:first-child:has(> :is(.table-scroll, .tok-table-scroll):only-child) { padding-block: 4px; }
+
+/* A table that folds on a phone: each row becomes a block, its actions beside
+   the first cell, and a cell with a `data-th` says what it holds. Its edges
+   line up with the panel's heading and rows. */
+.panel .table.fold :is(th, td):where(:first-child) { padding-left: 18px; }
+.panel .table.fold :is(th, td):where(:last-child) { padding-right: 18px; }
+@media (max-width: 760px) {
+  .table.fold thead { display: none; }
+  .table.fold, .table.fold tbody { display: block; }
+  .table.fold tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 18px; border-bottom: 1px solid var(--border-soft); }
+  .table.fold tbody tr:last-child { border-bottom: 0; }
+  .panel .table.fold tbody td { grid-column: 1 / -1; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .panel .table.fold tbody td:empty { display: none; }
+  .panel .table.fold tbody td.acts { grid-column: 2; grid-row: 1; }
+  .panel .table.fold tbody td:first-child:not(:last-child) { grid-column: 1; }
+  .table.fold td[data-th]::before { content: attr(data-th) " "; color: var(--muted-sage); }
+}
 
 /* ---- Pills ------------------------------------------------------------ */
 /* The one pill (components/Pill.tsx): every status, state, role and kind tag.
@@ -846,15 +868,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   margin-bottom: 12px;
 }
 
-/* Action buttons sit one level below the breadcrumb, not inline with it. */
-.run-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-bottom: 20px;
-}
-
 /* Gates awaiting a decision, the first rows of the run header's notices
    card. One row per gate — a run can suspend on several — so the emphasis
    sits on WHICH gate, not on a single verb. */
@@ -896,7 +909,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-/* Push the actions to the trailing edge, matching .run-toolbar's alignment. */
+/* Push the actions to the trailing edge. */
 .gate-row { flex-wrap: wrap; }
 .gate-kind { color: var(--muted-sage); }
 .gate-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -921,11 +934,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .gate-status.failed, .dnode-meta.gnote.failed { color: var(--danger); }
 /* A running step held back by its infrastructure ("waiting for a node"). */
 .dnode-meta.gnote.warning { color: var(--warn); }
-.run-toolbar .btn-sm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
 /* Workspace-Snapshot retention. A rerun WIDENED by expired inputs
    is a bigger action than the button implies, so the button stops looking like a
@@ -1538,8 +1546,19 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 
 /* ---- page head ---- */
 .page-head { display: flex; align-items: center; gap: 16px; }
+/* A settings title sits at one height, with an action beside it or without. */
+.settings-main .page-head { min-height: 32px; }
 .page-head h1 { margin: 0; flex: 1; }
-.page-sub { margin: 6px 0 26px; font: var(--t-mono); color: var(--muted-sage); }
+/* The section's main action, beside its title (components/PageAction.tsx). */
+.page-actions, .page-action { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.page-actions { flex: none; }
+@media (max-width: 640px) {
+  .page-head { flex-wrap: wrap; }
+  .page-head h1 { flex: 1 1 auto; }
+}
+.page-actions.inline { justify-content: flex-end; margin-bottom: 12px; }
+.page-actions .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.page-sub { margin: 6px 0 22px; font: var(--t-body); color: var(--muted-sage); }
 /* Contextual CTA sits one level below the header, not inline with it. */
 /* Fixed-height row: rendered even without a CTA so tabs never shift. */
 .page-toolbar { display: flex; justify-content: flex-end; align-items: center; min-height: 39px; margin-top: 12px; }
@@ -2151,7 +2170,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .repo-cta-label { display: none; }
   .repo-cta { padding: 8px 10px; }
   .rl-bar { gap: 8px; }
-  .rl-segs { order: 2; width: 100%; }
+  .rl-bar .rl-segs { order: 2; width: 100%; }
   .rl-live-text { display: none; }
   .rl-sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.32); }
   .rl-panel { position: fixed; left: 8px; right: 8px; bottom: 8px; top: auto; width: auto; max-height: 80vh; overflow-y: auto; }
@@ -2200,8 +2219,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* ---- environments ---- */
 /* The repo's Environments tab: one table, a row per Environment; a row
    expands into a detail row. Four type styles only: Label 600/13 UI (names,
-   heads, buttons), Body 400/13 UI, Mono 400/12. On a narrow screen the table
-   scrolls sideways inside its panel and nothing else does. */
+   heads, buttons), Body 400/13 UI, Mono 400/12. A phone drops the columns the
+   opened row repeats (.wide-col). */
 .envt-scroll { overflow-x: auto; }
 .envt {
   width: 100%; border-collapse: collapse;
@@ -2225,10 +2244,31 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .envt-row[aria-expanded="true"] { background: color-mix(in srgb, var(--emerald) 4%, transparent); }
 .envt-row[aria-expanded="true"] > td { border-bottom-color: transparent; }
 .envt-chev { display: inline-flex; vertical-align: -2px; margin-right: 6px; color: var(--muted-sage); }
+/* The chevron, then the name, so a long name breaks under itself. */
+.envt-who { display: flex; }
+.envt-who .envt-chev { flex: none; align-self: flex-start; margin-top: 3px; }
 .envt-name { font: var(--t-label); color: var(--soft-white); }
 .envt-mono { font: var(--t-mono); }
 .envt-name.envt-mono { font: var(--t-mono); }
+.envt > tbody > tr > td.envt-wrap { white-space: normal; overflow-wrap: anywhere; }
 .envt-quiet { color: var(--muted-sage); }
+@media (max-width: 760px) {
+  .envt .wide-col { display: none; }
+  /* A repository's: the name, what the repository adds, and its runs. */
+  .envt-fit { table-layout: fixed; }
+  .envt-fit > thead > tr > th:first-child { width: 38%; }
+  .envt-fit > thead > tr > th:nth-child(5) { width: 34%; }
+  .envt-fit > thead > tr > th:last-child { width: 28%; }
+  .envt-fit > tbody > tr:not(.envt-detail) > td { white-space: normal; overflow-wrap: anywhere; vertical-align: baseline; }
+  .envt.envt-fit > :is(thead, tbody) > tr > * { padding-inline: 10px; }
+  .envt.envt-fit > tbody > .envt-detail > td { padding-left: 16px; }
+}
+/* The org's list: the name opens the Environment's page. */
+.envt-open { color: var(--emerald); }
+.envt-open ~ .pill { margin-left: 8px; }
+.envt-beside { margin-left: 8px; color: var(--muted-sage); }
+.envt-desc { color: var(--muted-sage); overflow-wrap: anywhere; }
+.envt-projects { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The This repo cell: plain Body text like the row's other cells, not a
    pill; a warning gets the warn ink and an icon. */
 .envt-repo { display: inline-flex; align-items: center; gap: 5px; color: var(--sage); }
@@ -2254,24 +2294,28 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
 }
 .envt-diff th, .envt-diff td {
-  text-align: left; padding: 6px 12px; white-space: nowrap; font: var(--t-body);
+  text-align: left; padding: 6px 12px; overflow-wrap: anywhere; font: var(--t-body);
   border-bottom: 1px solid var(--border-soft); color: var(--muted-sage);
 }
 .envt-diff thead th { font: var(--t-label); border-bottom-color: var(--border); }
 .envt-diff th[scope="row"], .envt-diff thead th:first-child { width: 11em; font: var(--t-label); }
-.envt-diff td:nth-child(2) { width: 40%; border-right: 1px solid var(--border-soft); }
+.envt-diff thead th:nth-child(2) { width: 40%; }
+.envt-diff td:nth-child(2) { border-right: 1px solid var(--border-soft); }
 .envt-diff td.envt-mono, .envt-diff .envt-mono { font: var(--t-mono); }
 .envt-diff tbody tr:last-child > * { border-bottom: none; }
 .envt-diff tr.changed > * { color: var(--soft-white); }
 .envt-diff tr.changed > .envt-diff-now { background: color-mix(in srgb, var(--emerald) 12%, transparent); }
 .envt-diff-mark { display: inline-block; width: 1em; font: var(--t-mono); color: var(--emerald); }
+@media (max-width: 760px) {
+  .envt-diff { table-layout: fixed; }
+  .envt-diff th, .envt-diff td { padding-inline: 8px; }
+  .envt-diff th[scope="row"], .envt-diff thead th:first-child { width: 88px; }
+}
 .envt-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .envt-actions .envt-btn { font: var(--t-body); padding: 5px 12px; }
 
 /* ---- settings / secrets bodies ---- */
 .settings-body, .secrets-body { padding: 16px 14px; display: flex; flex-direction: column; gap: 12px; }
-.set-row { display: flex; justify-content: space-between; font: var(--t-body); color: var(--sage); }
-.set-row .k { color: var(--muted-sage); }
 .secrets-add { margin-top: 4px; }
 /* A row of actions: the gap spaces the buttons, so none sets its own margin. */
 .secrets-actions { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -2285,13 +2329,11 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .prov .cell .v .sha { color: var(--copper); }
 .prov .tglyph { color: var(--copper); }
 
-/* A repository's secret key list: one row per key, one line per scope on
-   expand. Lines wrap at phone width; actions drop under the state. */
-.skey-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.skey-bar .btn-primary { margin-left: auto; }
-/* Org list only: "Check a leaked value" sits right, before New secret. */
-.skey-bar .skey-check { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
-.skey-bar .skey-check + .btn-primary { margin-left: 0; }
+/* The secret key list: the Environment filter, then one row per key, one line
+   per scope on expand. Lines wrap at phone width; actions drop under the
+   state. */
+.skey-bar, .skey-partial { margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--border-soft); }
+.skey-partial { color: var(--muted-sage); }
 /* The matches of a leaked-value check: name and where on one line, who gets
    it under them, "open" at the right. */
 .smatch-list {
@@ -2319,9 +2361,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    not reach the shared tracks. A key's header spans them all. */
 .skey-list {
   list-style: none; margin: 0; padding: 0;
-  border: 1px solid var(--border); border-radius: var(--radius-sm);
   display: grid;
-  grid-template-columns: 16px 1em max-content minmax(0, 1fr) max-content 2px;
+  grid-template-columns: 32px 1em max-content minmax(0, 1fr) max-content 8px;
   column-gap: 10px;
 }
 .skey { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
@@ -2329,13 +2370,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .skey + .skey { border-top: 1px solid var(--border-soft); }
 .skey-h {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
-  width: 100%; padding: 10px 12px;
+  position: relative; width: 100%; padding: 12px 18px 12px 42px;
   background: transparent; border: 0; color: inherit; font: inherit;
   text-align: left; cursor: pointer;
 }
 .skey-h:hover { background: var(--pine-deep); }
 .skey-h:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
-.skey-h > svg { align-self: center; flex: none; color: var(--muted-sage); }
+/* The chevron hangs in the margin, so a long name and its summary wrap under
+   where the name starts. */
+.skey-h > svg { position: absolute; left: 18px; top: 15px; color: var(--muted-sage); }
 .skey-name { color: var(--soft-white); font: var(--t-mono); min-width: 0; overflow-wrap: anywhere; }
 .skey-tag {
   font: var(--t-mono); color: var(--muted-sage);
@@ -2357,40 +2400,26 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .skey-fold > .skey-state { grid-column: 2 / 5; }
 .skey-scope { min-width: 10em; color: var(--soft-white); overflow-wrap: anywhere; }
 .skey-state { color: var(--muted-sage); min-width: 0; }
-.skey-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-/* "set" and "edit" take the same width, so the second button lines up too. */
-.skey-acts > .btn:first-child { min-width: 4.5em; justify-content: center; }
+.skey-acts { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+/* "Set" and "Edit" take the same width, so the second action lines up too. */
+.skey-line:not(.skey-fold) > .skey-acts > :first-child { min-width: 26px; text-align: left; }
 .skey-g { display: inline-block; width: 1em; text-align: center; }
 .skey-g-set { color: var(--ok); }
 .skey-g-inherited { color: var(--copper); }
 .skey-g-unset { color: var(--muted-sage); }
 /* Unset on purpose: dimmer than unset, since the marker says the gap is meant. */
 .skey-g-silenced { color: var(--muted-sage); opacity: 0.55; }
-.skey-legend b { font: var(--t-body); }
-/* One scope's names (org secrets): the same bordered list, a row per name
-   with nothing to expand. */
-.skey-list-flat { display: block; }
-/* Two classes, so the phone rule that makes a .skey a block does not win. */
-.skey-list-flat .skey-row {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
-  padding: 7px 12px;
-}
-.skey-row > svg { flex: none; color: var(--muted-sage); }
-.skey-row .skey-acts { margin-left: auto; }
-.skey-row .skey-sum { flex: 1 1 16em; }
+/* What the marks mean, at the end of an opened key. */
+.skey-lines > .skey-legend { grid-column: 2 / -2; display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 6px; color: var(--muted-sage); }
 @media (max-width: 560px) {
   .skey-list, .skey { display: block; }
-  .skey-lines { padding: 0 12px 10px; display: flex; flex-direction: column; }
+  .skey-lines { padding: 0 18px 12px 42px; display: flex; flex-direction: column; }
   .skey-line { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .skey-scope { min-width: 0; }
   .skey-acts { margin-left: auto; }
 }
 
-/* Forge connections. One block per connection: identity line with its
-   actions, a health line, then the Projects it serves. */
-.conn-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-/* The Forgejo connection form: numbered sections (the org, the instance, the
-   token), in the Add dialog and on the New organization page. */
+/* The New organization page's form: the forge, then what that forge needs. */
 .conn-form { display: flex; flex-direction: column; gap: 14px; }
 /* Add forge connection, GitHub: the install steps, numbered. */
 .conn-steps {
@@ -2402,38 +2431,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .conn-steps li > span, .conn-steps li > .conn-install { display: block; }
 .conn-install { width: max-content; margin-top: 6px; }
 .conn-forge { display: grid; gap: 2px; }
-.conn .typed-confirm { margin-top: 10px; }
-.conn .typed-confirm p { margin: 0; font: var(--t-body); }
-.conn {
-  border: 1px solid var(--border-soft);
-  border-radius: 5px;
-  padding: 10px 12px;
-  display: grid;
-  gap: 7px;
-}
-.conn-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-.conn-kind {
-  font: var(--t-label);
-  color: var(--emerald); border: 1px solid var(--border); border-radius: 4px;
-  padding: 1px 6px;
-}
-.conn-base { color: var(--muted-sage); }
-/* A config-owned connection is read-only here; the tag is the explanation, so it
-   reads as deliberate rather than as a missing edit button. */
-.conn-tag {
-  font: var(--t-mono);
-  color: var(--copper); border: 1px dashed var(--copper); border-radius: 4px;
-  padding: 1px 6px;
-}
-.conn-facts {
-  display: flex; gap: 18px; flex-wrap: wrap;
-  align-items: center;
-}
-.conn-facts > span { display: inline-flex; align-items: center; gap: 5px; }
 .conn-ok { color: var(--muted-sage); }
 .conn-bad { color: var(--danger); }
+/* An App's installation that waits for an admin to confirm its account. */
+.gha-held { display: grid; gap: 8px; justify-items: start; }
+.gha-held .error { margin: 0; }
 /* App preflight (git-bug 90644c6): the health line for what the forge app is
-   ALLOWED to do, under the credential line it deepens. The gap list is dotted
+   ALLOWED to do. The gap list is dotted
    rather than boxed — it is a diagnosis being read out, not a panel. */
 .conn-preflight {
   display: grid; gap: 5px;
@@ -2456,11 +2460,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   padding: 0 4px;
 }
 .preflight-sev.req { color: var(--danger); border-color: var(--danger); }
-
-/* The Connections list: a connection's id under its forge and host. */
-.conn-id { display: block; margin-top: 2px; color: var(--muted-sage); }
-/* A connection page's panel body that is not a label and value grid. */
-.conn-detail { padding: 12px 14px; }
 
 /* ════════════════════════════════════════════════════════════════════════
    Dashboard (engineer landing): action inbox · activity · all-clear
@@ -3836,6 +3835,8 @@ a.lgtog { text-decoration: none; }
 
 /* The ⋯ menu. */
 .rmenu { position: relative; display: inline-flex; }
+/* A row's menu hangs past the panel it is in, which cuts off what overflows. */
+:is(.panel, .table-scroll):has(.row-menu-pop) { overflow: visible; }
 .rmenu-btn { min-width: 32px; justify-content: center; }
 .rmenu-pop {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 31;
@@ -3856,6 +3857,13 @@ a.lgtog { text-decoration: none; }
 .rmenu-item small { grid-column: 2; color: var(--muted-sage); overflow-wrap: anywhere; }
 .rmenu-item .rmenu-id { font: var(--t-mono); user-select: text; }
 .rmenu-ico { grid-row: 1 / span 2; margin-top: 3px; color: var(--sage); }
+/* The menu of a row or a page (components/RowMenu.tsx). */
+.row-menu-pop { width: 220px; }
+.row-menu-pop.wide { width: 290px; }
+.row-menu-pop .rmenu-item:not(:has(small)) .rmenu-ico { grid-row: 1; }
+.row-menu-pop .rmenu-item.is-danger, .row-menu-pop .rmenu-item.is-danger .rmenu-ico { color: var(--danger); }
+.row-menu-pop .rmenu-item:disabled, .row-menu-pop .rmenu-item:disabled .rmenu-ico { opacity: 1; background: none; color: var(--muted-sage); cursor: not-allowed; }
+.row-menu-rule { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border-soft); }
 
 
 
@@ -4155,7 +4163,7 @@ a.lgtog { text-decoration: none; }
    Issued API tokens — Settings › API tokens
    ════════════════════════════════════════════════════════════════════════ */
 
-/* One block per token, same rhythm as .conn: an identity line with its action,
+/* One block per token: an identity line with its action,
    then a fact line. A dead token stays legible rather than being hidden — the
    graveyard is how you tell that a credential you were worried about is
    genuinely gone — but it recedes. */
@@ -4178,11 +4186,13 @@ a.lgtog { text-decoration: none; }
 .tok-scope { color: var(--muted-sage); }
 /* The ceiling, edged not filled (§edges) — copper, because it is a grant and
    not a status. Reads "up to admin" in the markup; the box is only the frame. */
-.tok-revoke { margin-left: auto; }
 .tok-count { font: var(--t-mono); color: var(--sage); }
 /* Members › the switch between the org's members and the people who signed
-   in with no role, in the panel header. */
-.mem-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+   in with no role, and the filter beside it, above the table. */
+.mem-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 14px; }
+/* A member's org role: the dropdown and the button that grants it. */
+.mem-role { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.mem-role .f-sel { width: 160px; }
 .mem-switch {
   display: flex; flex-wrap: wrap;
   border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden;
@@ -4205,16 +4215,70 @@ a.lgtog { text-decoration: none; }
    which is the only reason to colour it at all. */
 .tok-soon { color: var(--copper); }
 /* Both token lists (git-bug a4cb94f): one row per token; the org's is sorted by the server. */
-.tok-sort { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
-.tok-sort-label { color: var(--muted-sage); margin-right: 4px; }
+/* The name that opens a token's record under its row, and that record. */
+.tok-open {
+  display: inline-flex; align-items: flex-start; gap: 6px; padding: 0; border: 0; background: none;
+  text-align: left; color: var(--soft-white); cursor: pointer; overflow-wrap: anywhere;
+}
+.tok-open > svg, .tok-open > .ico { flex: none; margin-top: 3px; color: var(--muted-sage); }
+.tok-open:hover .tok-name { text-decoration: underline; text-underline-offset: 3px; }
+.tok-limit { display: block; margin-top: 4px; color: var(--muted-sage); }
+.tok-table tbody tr { cursor: default; }
+.tok-table tr.tok-more > td, .tok-table tr.tok-more:hover > td { padding: 0 0 8px; background: none; }
+.tok-more .drow + .drow { border-top: 0; }
+.tok-more .drow { padding: 5px 0 5px 20px; }
+/* A column header that sorts the list. */
+.th-sort {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none;
+  font: inherit; color: inherit; white-space: nowrap; cursor: pointer;
+}
+.th-sort:hover, th[aria-sort] .th-sort { color: var(--soft-white); }
 .tok-table td { vertical-align: middle; }
 .tok-table td.nw { white-space: nowrap; }
+.tok-table td .mono { overflow-wrap: anywhere; }
 .tok-table .chips { display: flex; margin-top: 5px; }
 .tok-table tr.tok-dead { opacity: 0.6; }
 .tok-table-scroll { overflow-x: auto; }
-/* Cloud identities: a long audience (a GCP provider path) is cut, whole in its title. */
-/* The library an identity is limited to: whole, broken where it must. */
-.ci-library { overflow-wrap: anywhere; }
+/* Cloud identities: the table of a repository's Environments tab (.envt) in
+   fixed columns, so a long name or library breaks in its cell and the actions
+   stay in view. A phone keeps the name, the Environment and the actions; the
+   opened row has the rest. */
+.ci-table { table-layout: fixed; }
+.envt.ci-table > :is(thead, tbody) > tr > :first-child { padding-left: 18px; }
+.envt.ci-table > :is(thead, tbody) > tr > :last-child { padding-right: 18px; }
+.envt.ci-table > tbody > .envt-detail > td { padding-left: 38px; }
+.envt.ci-table > tbody > tr.envt-row > td { white-space: normal; overflow-wrap: anywhere; vertical-align: baseline; }
+.ci-name { width: 28%; }
+.ci-env { width: 21%; }
+.ci-updated { width: 108px; }
+.ci-acts { width: 150px; }
+.ci-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; }
+.envt-detail .kv { padding: 0; }
+.narrow-row { display: none; }
+@media (max-width: 760px) {
+  .kv > .narrow-row { display: block; }
+  /* The whole width: the opened row spans the hidden columns too, and what
+     these leave over would go to them. */
+  .ci-name { width: 36%; }
+  .ci-env { width: 28%; }
+  .ci-acts { width: 36%; }
+  .envt.ci-table > :is(thead, tbody) > tr:not(.envt-detail) > * { padding-inline: 8px; }
+  .envt.ci-table > :is(thead, tbody) > tr > :first-child { padding-left: 12px; }
+  .envt.ci-table > tbody > .envt-detail > td { padding-left: 32px; }
+  .envt.ci-table > :is(thead, tbody) > tr > :last-child { padding-right: 12px; }
+}
+/* On a phone a row is two lines: the name and its actions, then where it is
+   used. */
+@media (max-width: 560px) {
+  .envt.ci-table > thead { display: none; }
+  .envt.ci-table, .envt.ci-table > tbody, .envt.ci-table > tbody > tr.envt-detail { display: block; }
+  .envt.ci-table > tbody > tr.envt-detail > td { display: block; }
+  .envt.ci-table > tbody > tr.envt-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 12px; }
+  .envt.ci-table > tbody > tr.envt-row + tr { border-top: 1px solid var(--border-soft); }
+  .envt.ci-table > tbody > tr.envt-row > td:nth-child(n) { padding: 0; border: 0; }
+  .envt.ci-table > tbody > tr.envt-row > td:last-child { grid-column: 2; grid-row: 1; }
+  .envt.ci-table > tbody > tr.envt-row > td:nth-child(2) { grid-column: 1 / -1; padding-left: 20px; }
+}
 /* The cloud identity dialog: a note above its sections, short fields side by
    side, and a plugin's settings one to a line, each beside its name. */
 .dlg-b > .ci-note { display: flex; gap: 8px; align-items: flex-start; margin: 16px 24px 0; padding: 7px 12px; }
@@ -4229,20 +4293,10 @@ a.lgtog { text-decoration: none; }
   .f.ci-setting { grid-template-columns: 1fr; row-gap: 5px; }
   .ci-setting .f-err { grid-column: 1; }
 }
-.ci-serves { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
-/* ---- the Environment page's form footer ---- */
-.modal-foot {
-  display: flex; flex-direction: column; gap: 10px;
-  padding: 14px 18px;
-  border-top: 1px solid var(--border);
-  background: var(--pine-deep);
-}
-.modal-foot .modal-actions { margin-top: 0; }
 /* An inline form outside a dialog (plugin storage and connections, the
    Environment page, library review): fields go full width, as in a dialog. */
 .token-form { display: flex; flex-direction: column; gap: 12px; }
-.token-form .form-r { display: flex; flex-direction: column; }
 .token-form .input { width: 100%; }
 .fieldnote {
   margin: 5px 0 0;
@@ -4253,15 +4307,14 @@ a.lgtog { text-decoration: none; }
 
 /* ---- Members and a repository's Access ---- */
 /* The repositories a member also holds a role in: running text with links. */
-.tok-facts > span.member-repos { display: inline; }
-.member-repos a { color: var(--sage); }
-.member-repos a:hover { color: var(--emerald); }
 /* Members and Access are tables of people: the name in Label, the subject
    a grant stores in Mono under it. Each sits in a .table-scroll so a phone
    scrolls the table, not the page. */
 .table-scroll { overflow-x: auto; }
 .person-table tbody tr { cursor: default; }
+.person-table td :is(.mono, .person-name) { overflow-wrap: anywhere; }
 .person-table { min-width: 600px; }
+@media (max-width: 760px) { .person-table.fold { min-width: 0; } }
 .person-line { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .person-name { font: var(--t-label); color: var(--soft-white); }
 .person-id { display: block; margin-top: 2px; }
@@ -4271,6 +4324,8 @@ a.lgtog { text-decoration: none; }
 .panel-h .btn { display: inline-flex; align-items: center; gap: 6px; }
 /* The same space around the button on every side. */
 .panel-h:has(.btn) { padding-block: 14px; }
+/* A quiet fact at the right of a heading. */
+.panel-h > .subtle { font: var(--t-body); }
 .access-panel .panel-h .oenv-actions { flex-wrap: wrap; }
 .access-note { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Access that comes from an org role: listed under its own group row for the
@@ -4281,7 +4336,8 @@ a.lgtog { text-decoration: none; }
   border-top: 1px solid var(--border-soft);
 }
 .access-table tr.access-group:hover { background: none; }
-.access-table tr.access-via-org td { opacity: 0.6; }
+@media (max-width: 760px) { .access-table.fold tr.access-group th { grid-column: 1 / -1; padding: 0; border: 0; } }
+.access-table tr.access-via-org :is(td, .person-name, .pill) { color: var(--muted-sage); }
 .resync-list { margin: 4px 0 0; padding-left: 18px; color: var(--sage); }
 .f-ctl.tok-days { width: 120px; flex: none; }
 .tok-preset-on { border-color: var(--emerald); color: var(--emerald); }
@@ -4295,18 +4351,87 @@ a.lgtog { text-decoration: none; }
 .oenv-link:hover { color: var(--emerald); text-decoration: underline; text-underline-offset: 3px; }
 /* The Environment's edit screen: numbered sections in one bordered form, then
    the per-project grants, then Delete. */
-.env-sec { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--border-soft); }
-.env-sec:last-child { border-bottom: 0; padding-bottom: 0; }
-.env-sec-h { display: flex; align-items: center; gap: 10px; margin: 0; font: var(--t-label); color: var(--soft-white); }
-.env-sec-n { display: inline-grid; place-items: center; width: 22px; height: 22px; border: 1px solid var(--border); border-radius: 50%; font: var(--t-mono); color: var(--muted-sage); }
-.env-sec-body { display: flex; flex-direction: column; gap: 10px; }
+.fsec { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 8px 20px; padding: 18px 0; border-bottom: 1px solid var(--border-soft); }
+.fsec:first-child { padding-top: 0; }
+.fsec:last-child { border-bottom: 0; padding-bottom: 0; }
+.fsec-h { margin: 0; font: var(--t-label); color: var(--soft-white); }
+.fsec-b { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.fsec-b > .fieldnote { margin: 0; }
+@media (max-width: 760px) { .fsec { grid-template-columns: minmax(0, 1fr); } }
+
+/* Facts and settings as rows (components/DetailRows.tsx). */
+.drow { display: grid; grid-template-columns: 190px minmax(0, 1fr) auto; gap: 4px 20px; align-items: baseline; padding: 13px 18px; }
+.drow + .drow, .drow + .dedit, .dedit + .drow, .dedit + .dedit, .drow-item + .drow-item { border-top: 1px solid var(--border-soft); }
+/* What an action of the row answered, or a refusal, under it. */
+.drow-msg { margin: 0; padding: 0 18px 13px; }
+/* An action picked from the row's menu, while it runs. */
+.drow-busy { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-sage); white-space: nowrap; }
+.drow-k { min-width: 0; font: var(--t-label); color: var(--soft-white); overflow-wrap: anywhere; }
+.drow-v { min-width: 0; color: var(--soft-white); overflow-wrap: anywhere; }
+.drow-n { color: var(--muted-sage); }
+.drow-n .repo-unreachable-note { margin: 0; align-items: baseline; }
+.repo-unreachable-note > svg { flex: none; }
+.drow-a { display: flex; align-items: center; gap: 14px; justify-self: end; }
+.drow-why { color: var(--muted-sage); }
+/* The text of a copy that failed (CopyButton) takes a line under the row. */
+.drow-a:has(.copy-text) { grid-column: 1 / -1; justify-self: stretch; flex-wrap: wrap; }
+.drow-a .copy-text { flex-basis: 100%; min-width: 0; }
+/* A row the viewer cannot change. */
+.drow.locked { background: var(--carapace-black); }
+.drow.locked :is(.drow-k, .drow-v, .drow-v .mono) { color: var(--muted-sage); }
+/* A row opened for editing, in the place of the row. */
+.dedit { padding: 16px 18px 20px; background: color-mix(in srgb, var(--pine-deep) 35%, var(--emerald-surface)); }
+.dedit-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; font: var(--t-label); color: var(--soft-white); }
+.dedit-b { display: flex; flex-direction: column; gap: 16px; }
+.dedit-b > .f-help { margin: 0; }
+.drow-more { padding: 13px 18px; border-top: 1px solid var(--border-soft); }
+/* A line of text in a panel whose list is rows: empty, loading, a failure. */
+.panel-note { margin: 0; padding: 13px 18px; }
+.panel-note + .drows { border-top: 1px solid var(--border-soft); }
+/* Unsaved edits of a page, in view wherever the page is scrolled to. */
+.save-bar {
+  position: sticky; bottom: 16px; z-index: 10; margin-bottom: 16px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px 10px 18px;
+  background: var(--emerald-elevated); border: 1px solid var(--soft-white); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); color: var(--soft-white);
+}
+.save-bar .error { margin: 2px 0 0; }
+.save-bar-a { display: flex; flex: none; gap: 8px; }
+@media (max-width: 640px) {
+  .save-bar { flex-direction: column; align-items: stretch; padding: 12px; }
+  .save-bar-a { justify-content: flex-end; }
+}
+/* What a deploy needs here (routes/EnvironmentPage.tsx). */
+.env-needs {
+  margin: 0 0 16px; padding: 14px 18px; line-height: 1.6; color: var(--soft-white);
+  background: var(--emerald-surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.env-needs.warn { color: var(--warn); border: 1px dashed var(--border-warn); }
+.env-needs-why { color: var(--warn); }
+.rule-warn { display: flex; gap: 6px; align-items: baseline; margin: 4px 0 0; }
+.rule-warn svg { flex: none; position: relative; top: 2px; }
+.appr-edit { display: flex; flex-direction: column; gap: 10px; }
+.row-act {
+  padding: 0; border: 0; background: none; cursor: pointer; white-space: nowrap;
+  font: var(--t-label); color: var(--emerald);
+  text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px;
+}
+/* A BusyButton keeps its label in a grid, which the button's own line under
+   the text does not reach. */
+.row-act .btn-act-stack { justify-items: start; }
+:is(.drow-a, .acts) .row-act .btn-act-stack { justify-items: end; }
+.row-act .btn-act-face:first-child { text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px; }
+.row-act:hover, .row-act:hover .btn-act-face:first-child { text-decoration-color: currentColor; }
+.row-act:disabled { color: var(--muted-sage); text-decoration: none; cursor: not-allowed; }
+.acts > .row-act + .row-act { margin-left: 14px; }
+.row-act:focus-visible { outline: 2px solid var(--emerald); outline-offset: 3px; border-radius: 2px; }
+@media (max-width: 760px) {
+  .drow { grid-template-columns: minmax(0, 1fr) auto; }
+  .drow-v { grid-column: 1 / -1; grid-row: 2; }
+}
 .env-danger { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
 .env-danger p { margin: 0; font: var(--t-body); }
-.typed-confirm { display: flex; flex-direction: column; gap: 8px; max-width: 420px; }
-.typed-confirm label { display: flex; flex-direction: column; gap: 6px; color: var(--sage); }
-.oenv-desc { color: var(--sage); }
 /* The name pipelines use, beside an Environment's display name. */
-.oenv-name { color: var(--muted-sage); }
 /* A duplicate's result: what was copied, then the checklist of what was not. */
 .dup-result { display: flex; flex-direction: column; gap: 8px; }
 .dup-h { margin: 4px 0 0; font: var(--t-label); color: var(--soft-white); }
@@ -4323,33 +4448,13 @@ a.lgtog { text-decoration: none; }
   .oenv-row > :nth-child(2) { grid-column: 1; }
 }
 /* ---- Plugins ---- */
-/* Same block rhythm again; a plugin row adds a runtime line, the kill state,
-   and an expandable list of its connections. */
 .plg-enabled { color: var(--ok-ink); }
 .plg-killed { color: var(--danger); }
-/* Libraries: a fetched version's content or diff. */
-.lib-diff {
-  max-height: 22rem;
-  overflow: auto;
-  white-space: pre;
-  padding: 8px;
-  border: 1px solid var(--line, rgba(127, 127, 127, 0.3));
-  border-radius: 6px;
-}
-.lib-add { color: var(--ok); }
-.lib-del { color: var(--danger); }
 .plg-msg { color: var(--sage); }
-/* A manage page panel's body: storage form, connection slots, journal. */
-.plg-body { display: grid; gap: 10px; padding: 12px 14px; }
+/* A plugin page panel's body that is not rows: the journal's filters, step
+   credentials, the connections while they load. */
+.plg-body { display: grid; gap: 10px; padding: 12px 18px; }
 .plg-body .empty, .plg-body .error, .plg-body .notice-ok, .plg-body .subtle { margin: 0; }
-.plg-body .plg-link-row + .plg-link-row { padding-top: 10px; border-top: 1px solid var(--border-soft); }
-.plg-link-row { display: grid; gap: 4px; }
-.plg-link-row > * { min-width: 0; overflow-wrap: anywhere; }
-.plg-link-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.plg-link-name { font: var(--t-label); color: var(--soft-white); }
-.plg-link-text { margin: 0; font: var(--t-body); }
-.plg-link-text.mono { font: var(--t-mono); }
-.plg-caps { display: flex; gap: 6px; flex-wrap: wrap; }
 .plg-review { display: grid; gap: 8px; }
 .plg-review .kv { padding: 0; }
 .plg-review-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
@@ -4364,28 +4469,32 @@ a.lgtog { text-decoration: none; }
 .plg-diff-add { color: var(--warn); }
 .plg-diff-del { color: var(--sage); text-decoration: line-through; }
 .plg-diff-same { color: var(--muted-sage); }
-/* The broker journal: one row per journaled request; the path wraps, the
-   short cells do not. */
-.plg-journal-wrap { overflow: auto; max-height: 28rem; }
-.plg-journal td { white-space: nowrap; }
-/* Path and rule wrap, but never narrower than a readable chunk: with only
-   break-all, the nowrap columns took the width and the path fell to one
-   character per line. */
-.plg-journal td.plg-journal-path,
-.plg-journal td.plg-journal-rule { white-space: normal; word-break: break-all; min-width: 22ch; }
-/* The Connections section of a plugin's page: a table per connection slot,
+/* The broker journal: one row per journaled request. The path wraps, and the
+   rule and a refusal's reason sit under it; the short cells do not wrap. */
+.plg-journal td { vertical-align: top; }
+.plg-journal .nowrap { white-space: nowrap; }
+.plg-journal .plg-journal-request { width: 100%; }
+.plg-journal-request > span { display: block; overflow-wrap: anywhere; }
+.plg-journal td .subtle { color: var(--muted-sage); }
+.plg-journal td .plg-killed { color: var(--danger); }
+@media (max-width: 760px) {
+  .panel .table.fold.plg-journal tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; }
+}
+/* The Connections tab of a plugin's page: a table per connection slot,
    a row per connection. Below 640px each table folds into two-line rows
    whose actions sit in one menu. */
-.pc-notice { margin: 12px 14px 0; }
+.pc-notice { margin: 12px 18px 0; }
 .pc-slot + .pc-slot { border-top: 1px solid var(--border); }
-.pc-slot-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px 6px; }
+.pc-slot-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 18px 6px; }
+.pc-slot-h .btn { display: inline-flex; align-items: center; gap: 6px; }
 .pc-slot-name { font: var(--t-mono); color: var(--soft-white); }
 .pc-sp { flex: 1; }
-.pc-slot-meta { margin: 0; padding: 0 14px 8px; overflow-wrap: anywhere; }
-.pc-slot-empty { margin: 0; padding: 0 14px 12px; }
+.pc-slot-meta { margin: 0; padding: 0 18px 8px; overflow-wrap: anywhere; }
+.pc-slot-empty { margin: 0; padding: 0 18px 12px; }
 .pc-table-wrap { overflow-x: auto; }
 .pc-table thead th { padding: 8px 6px; }
-.pc-table thead th:first-child, .pc-table tbody th { padding-left: 14px; }
+.panel .pc-table :is(thead, tbody) th:first-child { padding-left: 18px; }
+.panel .pc-table tbody td.pc-acts { padding-right: 18px; }
 .pc-table tbody td, .pc-table tbody th {
   padding: 9px 6px; vertical-align: top; text-align: left;
   font: var(--t-body); color: var(--sage); border-bottom: 1px solid var(--border-soft);
@@ -4428,7 +4537,6 @@ a.lgtog { text-decoration: none; }
 }
 .pc-textbtn.mono { font: var(--t-mono); color: var(--soft-white); text-decoration: none; }
 .pc-textbtn.mono:hover { text-decoration: underline; }
-.pc-foot { margin: 0; padding: 10px 14px 12px; border-top: 1px solid var(--border-soft); }
 .pc-skel {
   display: block; height: 10px; border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--sage) 18%, transparent);
@@ -4442,11 +4550,7 @@ a.lgtog { text-decoration: none; }
 .pc-l1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pc-l2 { grid-column: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--sage); }
 .pc-l2 .pc-trunc { flex: 0 1 auto; }
-.pc-menu { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
-.pc-menu-pop { width: 200px; }
-.pc-menu-pop .rmenu-item { grid-template-columns: 14px minmax(0, 1fr); }
-.pc-menu-pop .rmenu-item.pc-danger, .pc-menu-pop .rmenu-item.pc-danger .rmenu-ico { color: var(--danger); }
-.pc-menu-rule { margin: 4px 0; border: 0; border-top: 1px solid var(--border-soft); }
+.pc-nrow > .row-menu { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .btn-xs { padding: 2px 6px; }
 @media (max-width: 640px) {
   .pc-table-wrap { display: none; }
@@ -4481,13 +4585,9 @@ a.lgtog { text-decoration: none; }
 }
 .consent-warn b { font: var(--t-label); color: var(--warn); }
 /* A plugin's address: the URL wraps, its Copy button stays beside it. */
-.paddr-text { margin: 0; color: var(--sage); }
-.paddr-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0; }
+.paddr-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 4px; }
 .paddr-line .mono { min-width: 0; overflow-wrap: anywhere; color: var(--soft-white); }
-.paddr-endpoint { display: grid; gap: 8px; justify-items: start; margin-top: 10px; }
 .paddr-choices { display: grid; gap: 10px; }
-/* The journal section a Last call link scrolls to clears the sticky top bar. */
-.pc-anchor { scroll-margin-top: 64px; }
 /* A manifest capability on the install dialog: edged, not filled. */
 .dep-tag {
   font: var(--t-label);
@@ -4495,7 +4595,6 @@ a.lgtog { text-decoration: none; }
   white-space: nowrap;
 }
 .dep-tag-muted { color: var(--muted-sage); }
-.fpill.oenv-unregistered:not(.on) { color: var(--muted-sage); }
 
 /* ---- the one-time reveal ---- */
 /* Deliberately loud. This is the only moment the plaintext exists outside the
@@ -4580,10 +4679,6 @@ a.lgtog { text-decoration: none; }
 .step-up-summary dd { margin: 0; color: var(--soft-white); word-break: break-word; }
 .step-up-changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
 
-.sec-sub {
-  font: var(--t-label);
-  color: var(--soft-white); margin: 18px 0 8px;
-}
 .sec-table td { vertical-align: top; }
 .sec-table td:first-child, .sec-table td:nth-child(3) { white-space: nowrap; }
 .sec-kind { white-space: nowrap; }
@@ -4592,7 +4687,6 @@ a.lgtog { text-decoration: none; }
 .sec-ok { color: var(--ok); }
 .sec-plain { color: var(--sage); }
 .sec-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.sec-filter .input { max-width: 280px; }
 .evlog-filter .f { flex: 0 1 200px; }
 .evlog-filter { align-items: flex-end; }
 .sec-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -4600,11 +4694,7 @@ a.lgtog { text-decoration: none; }
   color: var(--warn); border: 1px dashed var(--border-warn);
   border-radius: var(--radius-sm); padding: 2px 8px;
 }
-/* A sub-block of the step-up panel: its heading, chips and note, spaced by the
-   grid, not by the heading's margins. */
-.sec-block { display: grid; gap: 8px; }
-.sec-block .sec-sub { margin: 0; }
-.sec-block p { margin: 0; }
+.sec-missing { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; }
 /* An admin chip an owner can click to reset that admin's passkeys. */
 .sec-chip-btn {
   background: none; border: 0; padding: 0; margin: 0;
@@ -4612,6 +4702,7 @@ a.lgtog { text-decoration: none; }
 }
 .sec-chip-btn:hover, .sec-chip-btn:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 /* The reset dialog's member list: one radio row per member. */
+.sec-pick-name { font: var(--t-label); color: var(--soft-white); }
 .sec-pick { display: grid; gap: 6px; max-height: 320px; overflow-y: auto; }
 .sec-pick label {
   display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
@@ -4655,14 +4746,17 @@ a.lgtog { text-decoration: none; }
   text-decoration: underline dotted var(--muted-sage); text-underline-offset: 3px;
 }
 .lib-commit:hover { color: var(--soft-white); }
-.lib-notice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.lib-notice.yank { color: var(--danger); }
 /* table variant */
 .lib-table td { vertical-align: top; }
 .lib-table tr.dead td:not(.keep) { opacity: .6; }
 .lib-table .acts { white-space: nowrap; text-align: right; }
 .lib-table .acts .btn { margin-left: 4px; }
+/* A second line under a row, across the table: why the row is as it is. */
+.table tr.has-line > td { border-bottom: 0; padding-bottom: 4px; }
+.table tr.row-line { cursor: default; }
+.panel .table tbody tr.row-line > td { padding-top: 0; color: var(--muted-sage); overflow-wrap: anywhere; }
 .lib-table .nowrap { white-space: nowrap; }
+.lib-table td:first-child a { color: var(--soft-white); }
 /* What a library asks a cloud identity for, above its picker. */
 .lib-ask { margin: 0 0 8px; }
 /* cards-by-publisher variant */
@@ -4695,17 +4789,20 @@ a.lgtog { text-decoration: none; }
    header. Actions sit in one footer row (.panel-foot, .rv-foot). */
 .rv { display: grid; gap: 16px; }
 .rv > .panel { margin: 0; }
-.kv { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 8px 16px; align-items: baseline; padding: 12px 14px; margin: 0; }
+.kv { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 8px 16px; align-items: baseline; padding: 12px 18px; margin: 0; }
 .kv dt { font: var(--t-label); color: var(--muted-sage); }
 .kv dd { margin: 0; min-width: 0; font: var(--t-body); color: var(--soft-white); overflow-wrap: anywhere; }
 .kv dd.m { font: var(--t-mono); }
+.dlg-kv { padding: 0; }
 .kv dd a { color: var(--emerald); text-underline-offset: 3px; }
 .kv dd a:hover { color: var(--emerald-bright); }
 .kv .lib-checks li svg { margin-top: 4px; }
-.kv-note { margin: 0; padding: 0 14px 12px; font: var(--t-body); color: var(--sage); }
+.kv-note { margin: 0; padding: 0 18px 12px; font: var(--t-body); color: var(--sage); }
 .kv + .kv-note { margin-top: -4px; }
 .kv-note.kv-lead { padding-top: 12px; }
 .panel-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border-soft); }
+.panel-foot:has(> p) { padding-inline: 18px; }
+.panel-foot > p { margin: 0; color: var(--muted-sage); }
 .rv-code { border: none; border-radius: 0; }
 .rv-code.ud { max-height: none; }
 .rv-foot {
@@ -4721,12 +4818,6 @@ a.lgtog { text-decoration: none; }
   .kv dd { margin-bottom: 6px; }
 }
 .chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.lib-sub-h { margin: 6px 0 0; font: var(--t-label); color: var(--soft-white); }
-.lib-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; padding: 12px 14px; margin: 0; }
-.lib-facts dt { font: var(--t-label); color: var(--muted-sage); padding-top: 2px; }
-.lib-facts dd { margin: 0; color: var(--soft-white); word-break: break-word; }
-.lib-facts dd.m { font: var(--t-mono); }
-
 /* --- refusals --- */
 .refusal {
   border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
@@ -4878,12 +4969,18 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .dag-cols .dgroup .dag-cols { display: flex; }
 .yk-impact .runs a { color: var(--emerald); text-decoration: none; }
 .yk-impact .runs a:hover { text-decoration: underline; }
-.lib-toast { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
-.lib-toast .btn { margin-left: auto; flex: none; }
 .rd-yank { position: static; max-width: none; width: auto; display: flex; align-items: center; gap: 8px; margin: 20px 0; box-shadow: none; }
 .rd-yank .btn { margin-left: auto; flex: none; }
 .lib-table td.lib-src { font: var(--t-mono); }
 .lib-table td { font: var(--t-body); }
+
+/* A panel heading in settings names its list and no more, so it is lighter
+   than on the run and repository pages. */
+.settings-main .panel > .secrets-body { padding-inline: 18px; }
+.settings-main .panel > .secrets-body > :is(.table-scroll, .tok-table-scroll) { margin: 0 -18px; }
+/* A table that is all of the body starts under the heading's line. */
+.settings-main .panel > .secrets-body:has(> :is(.table-scroll, .tok-table-scroll):only-child) { padding-block: 0; }
+.settings-main .panel-h { background: none; border-bottom-color: var(--border-soft); padding-inline: 18px; min-height: 45px; }
 
 /* Settings shell (git-bug 734ffa1): an in-page sidebar inside the .page
    column, one page's sections only; under 900px the list becomes a dropdown
@@ -4896,6 +4993,9 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .settings-nav-orgpick { margin: 0 0 12px; width: 100%; }
 .settings-nav-link { display: block; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--sage); font: var(--t-body); text-decoration: none; }
 .settings-nav-link:hover { color: var(--soft-white); background: var(--pine-deep); }
+.settings-nav-sub { margin-top: 14px; padding: 0 10px 2px; font: var(--t-label); color: var(--soft-white); }
+.settings-nav-sub:first-of-type { margin-top: 0; }
+.settings-nav-n { float: right; font: var(--t-mono); line-height: inherit; color: var(--warn); }
 .settings-nav-link.on { color: var(--emerald); font: var(--t-label); background: var(--pine-deep); }
 .settings-select { display: none; }
 /* A page under a section (one Environment, a library review): its heading is
@@ -4909,7 +5009,7 @@ code.c { font: var(--t-mono); color: var(--copper); }
 @media (max-width: 900px) {
   .settings { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .settings-nav { position: static; padding-top: 0; margin-bottom: 8px; }
-  .settings-nav-link { display: none; }
+  .settings-nav-link, .settings-nav-sub { display: none; }
   .settings-select { display: block; width: 100%; margin-bottom: 20px; }
 }
 
@@ -4965,7 +5065,7 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .f-l { display: flex; align-items: baseline; gap: 6px; margin-bottom: 5px; }
 .f-lbl {
   font: var(--t-label);
-  color: var(--muted-sage);
+  color: var(--soft-white);
 }
 /* A label that is a sentence ("Type production to confirm"), not a field name. */
 .f-lbl.plain {
@@ -5025,6 +5125,14 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .ss-field:disabled .ss-label { color: var(--muted-sage); }
 .f-area { align-items: stretch; padding: 6px 9px; }
 .f-area textarea.f-inp { height: auto; min-height: 80px; resize: vertical; line-height: 1.6; tab-size: 2; }
+
+/* A field is as wide as what goes in it, and no wider than 520px on a page. A
+   code editor (.f.wide) takes the column. */
+.settings-main .f:not(.wide) { max-width: 520px; }
+.f .f-num { width: 128px; }
+.f-dur { display: flex; align-items: center; gap: 8px; }
+.f-dur > .f-num { width: 84px; }
+.f-dur > .f-sel { width: 128px; }
 
 /* ---- Checkbox ---- */
 .f-chk { position: relative; display: grid; grid-template-columns: auto 1fr; gap: 0 10px; align-items: start; cursor: pointer; }
@@ -5106,18 +5214,15 @@ code.c { font: var(--t-mono); color: var(--copper); }
     linear-gradient(to top, rgba(0, 0, 0, 0.22), transparent) center bottom / 100% 14px no-repeat scroll;
 }/* A dialog that is all question and footer has no body. */
 .dlg-b:empty { display: none; }
-/* A sectioned body: each section carries its own padding and rule. */
+/* A sectioned body: each section carries its own padding and rule. A long
+   form on a page is split the same way (components/FormSection.tsx). */
 .dlg-b:has(> .dlg-sec) { gap: 0; padding: 0; }
 .dlg-sec {
   display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 0 18px;
   padding: 18px 24px; border-bottom: 1px solid var(--border-soft);
 }
 .dlg-sec:last-child { border-bottom: 0; }
-.dlg-sec-h {
-  margin: 0; padding-top: 2px; font: var(--t-mono);
-  color: var(--muted-sage);
-}
-.dlg-sec-h b { display: block; margin-top: 2px; font: var(--t-label); color: var(--soft-white); }
+.dlg-sec-h { margin: 0; font: var(--t-label); color: var(--soft-white); }
 .dlg-sec-b { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 @media (max-width: 560px) { .dlg-sec { grid-template-columns: 1fr; gap: 10px; } }
 .dlg-f {
@@ -5127,13 +5232,16 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .dlg-f .sp { flex: 1; }
 .dlg-after {
   flex-basis: 100%; display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px;
-  margin-bottom: 4px; font: var(--t-mono); color: var(--soft-white);
+  margin-bottom: 4px; color: var(--soft-white);
 }
-.dlg-after .k { padding-top: 1px; font: var(--t-label); color: var(--muted-sage); }
+.dlg-after .k { font: var(--t-label); color: var(--muted-sage); }
 .dlg-msg { flex-basis: 100%; display: flex; gap: 6px; align-items: flex-start; margin: 0; color: var(--danger); }
 .dlg-msg svg { flex: none; margin-top: 2px; }
 /* Context inside a dialog body: a fact the reader needs, not a control. */
 .dlg-ctx { margin: 0; font: var(--t-mono); line-height: 1.55; color: var(--sage); }
+/* The same in words, with only refs and names in mono; so is what the footer
+   says applies after saving. */
+.dlg-fact { margin: 0; color: var(--soft-white); }
 .dlg-ctx .k { color: var(--muted-sage); }
 .dlg-text { margin: 0; font: var(--t-body); line-height: 1.5; color: var(--sage); }
 .dlg-text p { margin: 0; }
@@ -5161,17 +5269,7 @@ fieldset.as-is { display: contents; }
 
 /* An approver list and who it lets approve: the rule on the left, the people
    on the right, stacked on a narrow window. */
-.appr-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.appr-rule { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px 14px; }
-.appr-now {
-  min-width: 0; padding: 16px 14px; border-left: 1px solid var(--border);
-  background: color-mix(in srgb, var(--pine-deep) 35%, transparent);
-}
-.appr-now .env-warn { margin: 12px 0 0; }
-.appr-now-h { margin: 0 0 10px; font: var(--t-label); color: var(--soft-white); }
-.appr-need { display: flex; align-items: center; gap: 10px; }
-.appr-num { flex: none; width: 64px; }
-.appr-entries, .appr-roster { list-style: none; margin: 0; padding: 0; }
+.appr-entries { list-style: none; margin: 0; padding: 0; }
 .appr-entries { border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
 .appr-entry {
   display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px;
@@ -5186,15 +5284,6 @@ fieldset.as-is { display: contents; }
 }
 .appr-rm:hover { color: var(--soft-white); }
 .appr-rm:focus-visible { outline: 2px solid var(--emerald); outline-offset: 0; }
-.appr-roster li {
-  display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px;
-  padding: 6px 0; border-bottom: 1px solid var(--border-soft); overflow-wrap: anywhere;
-}
-.appr-via { color: var(--muted-sage); }
-@media (max-width: 900px) {
-  .appr-split { grid-template-columns: minmax(0, 1fr); }
-  .appr-now { border-left: 0; border-top: 1px solid var(--border); }
-}
 
 /* An Environment approval gate: its label on the gate bar and the step pane. */
 .gate-env { color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
@@ -5203,9 +5292,14 @@ fieldset.as-is { display: contents; }
 .gate-status.gate-env-line { color: var(--copper); }
 
 /* Settings › Policies */
-.pol-facts { margin: 6px 0 0; }
+/* The org's policies: the name, its tags and version under it. */
+.pol-table td .mono:not(.nowrap) { overflow-wrap: anywhere; }
+@media (max-width: 1000px) { .pol-table .nowrap { white-space: normal; } }
+.pol-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; white-space: normal; }
+.pol-envs { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Library and Plugin policies: one block per list, with room between them. */
-.tok-list.pol-lists { gap: 14px; }
+/* The buttons that add a list, in the heading of the policies panel. */
+.panel-h > .pol-add { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 /* ---- org page (/orgs/<org>): stat tiles, repository list, pager ---- */
 .org-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
@@ -5249,11 +5343,6 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
   color: var(--warn); margin: 8px 0 0;
 }
 .org-repo-note { flex-basis: 100%; margin: 0; }
-/* The repository Settings tab: Disable, with the unreachable line beside it. */
-.repo-disable { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
-.repo-disable .repo-unreachable-note { margin: 0; }
-.repo-move { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
-
 /* The Run page's Policy decisions: under a blocked line, and in their dialog. */
 .run-pol-list { padding: 8px 0 2px; }
 .run-pol-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
@@ -5275,6 +5364,10 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
   padding: 10px 12px; display: flex; flex-direction: column; gap: 10px;
 }
 .pol-rule-h { display: flex; align-items: center; gap: 9px; font: var(--t-label); }
+.pol-every { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0; }
+.pol-yaml { display: grid; gap: 12px; }
+.pol-save-b { flex: 1 1 auto; min-width: 0; display: grid; gap: 6px; }
+.pol-save-b p { margin: 0; }
 .pol-kinds { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .pol-diags { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .pol-diags li { display: flex; gap: 6px; align-items: baseline; }

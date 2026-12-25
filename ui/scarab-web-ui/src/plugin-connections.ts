@@ -141,14 +141,43 @@ export function parseJournalConnectionKey(key: string | null | undefined): { slo
  *  connection's Last call links to its recent calls. */
 export const JOURNAL_CONNECTION_PARAM = "calls";
 
-/** The id of the Broker journal section, which that link scrolls to. */
-export const JOURNAL_SECTION_ID = "broker-journal";
+/** The tabs of a plugin installation's page, in order. */
+export const PLUGIN_TABS = [
+  ["overview", "Overview"],
+  ["connections", "Connections"],
+  ["journal", "Journal"],
+] as const;
+export type PluginTab = (typeof PLUGIN_TABS)[number][0];
+
+/** The anchor the journal had when the page was one column. */
+const OLD_JOURNAL_HASH = "#broker-journal";
+
+/** The tab an address opens: the one it names. An address that names none
+ *  but filters the journal, or has the journal's old anchor, was sent before
+ *  the page had tabs and opens the Journal. */
+export function pluginTab(search: string, hash: string): PluginTab {
+  const q = new URLSearchParams(search);
+  const named = PLUGIN_TABS.find(([id]) => id === q.get("tab"));
+  if (named) return named[0];
+  return q.has(JOURNAL_CONNECTION_PARAM) || hash === OLD_JOURNAL_HASH ? "journal" : "overview";
+}
+
+/** The href of `tab` on the page at `pathname`: without the journal's filter
+ *  or an anchor, which belong to the tab being left. */
+export function pluginTabHref(pathname: string, search: string, tab: PluginTab): string {
+  const q = new URLSearchParams(search);
+  q.delete(JOURNAL_CONNECTION_PARAM);
+  if (tab === "overview") q.delete("tab");
+  else q.set("tab", tab);
+  const query = q.toString();
+  return query ? `${pathname}?${query}` : pathname;
+}
 
 /** The href of the journal filtered to one connection, on the page at
  *  `pathname`. */
 export function journalConnectionHref(pathname: string, slot: string, name: string): string {
-  const q = new URLSearchParams({ [JOURNAL_CONNECTION_PARAM]: journalConnectionKey(slot, name) });
-  return `${pathname}?${q.toString()}#${JOURNAL_SECTION_ID}`;
+  const q = new URLSearchParams({ tab: "journal", [JOURNAL_CONNECTION_PARAM]: journalConnectionKey(slot, name) });
+  return `${pathname}?${q.toString()}`;
 }
 
 /** The fields of a link slot this module reads (`PluginLinkDto`). */

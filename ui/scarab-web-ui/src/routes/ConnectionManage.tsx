@@ -2,13 +2,14 @@
 // inside the settings frame with Connections marked in the sidebar.
 //
 // It holds what the list row summarises and everything done to the
-// connection: its id and addresses, whether its credential resolves, whether
-// its GitHub App reaches its installation (asked of GitHub on each visit), its
-// last webhook delivery, the app configuration check (GitHub), Re-sync, Manage
-// repositories (the org page narrowed to it), Manage on GitHub, and Remove,
-// which asks for the id to be typed. A connection managed by configuration is
-// read-only here: the `connections:` block is authoritative, and an edit made
-// here would be reverted on the next boot.
+// connection: one panel of facts (its addresses, whether its credential
+// resolves, whether its GitHub App reaches its installation, asked of GitHub
+// on each visit, its last webhook delivery, and the app configuration check),
+// Re-sync and Manage repositories (the org page narrowed to it) beside the
+// title, the GitHub App it mints with, and Remove, which asks for the id to be
+// typed. A connection managed by configuration is read-only here: the
+// `connections:` block is authoritative, and an edit made here would be
+// reverted on the next boot. What the block sets is greyed.
 //
 // The server has no `GET /v1/connections/{id}`, so the page reads the org's
 // list and finds the connection in it by id. A connection that serves no org
@@ -25,25 +26,26 @@ import {
   setConnectionGithubApp,
   type Connection,
 } from "../api/client";
-import { Select } from "../components/Field";
+import { Field, Select } from "../components/Field";
 import {
-  connectionChips,
   connectionHost,
   enabledReposLabel,
   forgeName,
   installationLine,
   lastDeliveryNote,
+  manageUrl,
   resyncNote,
 } from "../connections";
 import { absTime, relTime } from "../fmt";
 import { orgPageHref } from "../org-page";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
-import { Section } from "./LibraryManage";
+import AppPreflight from "../components/AppPreflight";
 import BusyButton, { useAction } from "../components/BusyButton";
-import Chips from "../components/Chips";
+import DangerPanel from "../components/DangerPanel";
+import { DetailRow, DetailRows, RowAction } from "../components/DetailRows";
 import Icon from "../components/Icon";
-import { AppPreflight, manageUrl, RemoveConnection } from "../components/Connections";
+import RemoveConnection from "../components/RemoveConnection";
 
 /** `/orgs/:org/settings/connections/:id`. */
 export default function ConnectionManage() {
@@ -69,6 +71,23 @@ function Manage(props: { org: string; id: string }) {
 
   const [notice, setNotice] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  const done = (msg: string) => {
+    setError(null);
+    setNotice(msg);
+    void refetch();
+  };
+  const failed = (msg: string) => {
+    setNotice(null);
+    setError(msg);
+  };
+  // Its result shows under the title the button sits beside.
+  const resync = useAction(async (id: string) => {
+    try {
+      done(resyncNote(await resyncConnection(id)));
+    } catch (e) {
+      failed(e instanceof Error ? e.message : "Re-sync failed.");
+    }
+  });
 
   return (
     <>
@@ -77,7 +96,34 @@ function Manage(props: { org: string; id: string }) {
         sub={
           <>
             <span class="mono">{props.org}</span> · a forge connection
+            <Show when={conn()?.managed_by_config}>
+              <br />
+              Managed by configuration, in <span class="mono">scarab.connections</span> (Helm) or{" "}
+              <span class="mono">SCARAB_CONNECTIONS</span>. Change or remove it there.
+            </Show>
           </>
+        }
+        actions={
+          <Show when={conn()}>
+            {(c) => (
+              <>
+                <Show when={c().supports_resync && !c().managed_by_config}>
+                  <BusyButton
+                    class="btn btn-ghost btn-sm"
+                    busy={resync.busy()}
+                    busyLabel="Re-syncing…"
+                    title="Ask the forge which repositories this connection reaches and list the ones not enabled"
+                    onClick={() => void resync.run(c().id)}
+                  >
+                    <Icon icon="rotate-cw" size={13} /> Re-sync
+                  </BusyButton>
+                </Show>
+                <A class="btn btn-primary btn-sm" href={orgPageHref(props.org, c().id)}>
+                  Manage repositories
+                </A>
+              </>
+            )}
+          </Show>
         }
       />
       <Show when={notice()}>
@@ -97,22 +143,7 @@ function Manage(props: { org: string; id: string }) {
               </p>
             }
           >
-            {(c) => (
-              <Details
-                org={props.org}
-                conn={c()}
-                onNotice={(msg) => {
-                  setError(null);
-                  setNotice(msg);
-                  void refetch();
-                }}
-                onError={(msg) => {
-                  setNotice(null);
-                  setError(msg);
-                }}
-                onRemoved={() => nav(back())}
-              />
-            )}
+            {(c) => <Details org={props.org} conn={c()} onNotice={done} onError={failed} onRemoved={() => nav(back())} />}
           </Show>
         </Show>
       </Show>
@@ -129,121 +160,66 @@ function Details(props: {
 }) {
   const c = () => props.conn;
   const [removing, setRemoving] = createSignal(false);
-  const editable = () => !c().managed_by_config;
-
-  // Its result shows just above the toolbar the button sits in.
-  const resync = useAction(async () => {
-    try {
-      props.onNotice(resyncNote(await resyncConnection(c().id)));
-    } catch (e) {
-      props.onError(e instanceof Error ? e.message : "Re-sync failed.");
-    }
-  });
+  /** The server's configuration sets it, so its own fields are read-only. */
+  const managed = () => c().managed_by_config;
 
   return (
     <>
-      <div class="run-toolbar">
-        <A class="btn btn-primary btn-sm" href={orgPageHref(props.org, c().id)}>
-          Manage repositories
-        </A>
-        <Show when={c().supports_resync && editable()}>
-          <BusyButton
-            class="btn btn-ghost btn-sm"
-            busy={resync.busy()}
-            busyLabel="Re-syncing…"
-            title="Ask the forge which repositories this connection reaches and list the ones not enabled"
-            onClick={() => void resync.run()}
+      <div class="panel">
+        <DetailRows>
+          <DetailRow
+            label="Forge"
+            locked={managed()}
+            action={
+              <Show when={manageUrl(c())}>
+                {(href) => (
+                  <a class="row-act" href={href()} target="_blank" rel="noreferrer">
+                    Manage on {forgeName(c().kind)} →
+                  </a>
+                )}
+              </Show>
+            }
           >
-            <Icon icon="rotate-cw" size={13} /> Re-sync
-          </BusyButton>
-        </Show>
-        <Show when={manageUrl(c())}>
-          {(href) => (
-            <a class="btn btn-ghost btn-sm" href={href()} target="_blank" rel="noreferrer">
-              Manage on {forgeName(c().kind)} →
-            </a>
-          )}
-        </Show>
+            {forgeName(c().kind)} · <span class="mono">{connectionHost(c())}</span>
+          </DetailRow>
+          <DetailRow label="API address" locked={managed()}>
+            <span class="mono">{c().base_url}</span>
+          </DetailRow>
+          <DetailRow label="Credential" locked={managed()} note="Stored encrypted, never shown">
+            <span class="mono">{c().credential_ref}</span>{" "}
+            <span classList={{ "conn-ok": c().credential_present, "conn-bad": !c().credential_present }}>
+              <Icon icon={c().credential_present ? "shield-check" : "alert-triangle"} size={12} />{" "}
+              {c().credential_present ? "resolves" : "is missing: Scarab cannot reach the forge"}
+            </span>
+          </DetailRow>
+          <Show when={c().kind === "github" && c().installation_id != null && c().credential_present}>
+            <DetailRow label="Installation">
+              <InstallationStatus id={c().id} />
+            </DetailRow>
+          </Show>
+          <Show when={c().supports_preflight}>
+            <DetailRow label="App configuration">
+              <AppPreflight conn={c()} />
+            </DetailRow>
+          </Show>
+          <DetailRow label="Repositories">{enabledReposLabel(c().enabled_repos)}</DetailRow>
+          <DetailRow label="Last delivery" note={lastDeliveryNote(c())}>
+            <span title={c().last_delivery_at != null ? absTime(c().last_delivery_at!) : undefined}>
+              {c().last_delivery_at != null ? relTime(c().last_delivery_at!) : "None"}
+            </span>
+          </DetailRow>
+        </DetailRows>
       </div>
 
-      <Section title="Connection" aside={<Chips chips={connectionChips(c())} />}>
-        <dl class="kv">
-          <dt>Forge</dt>
-          <dd>
-            {forgeName(c().kind)} · <span class="mono">{connectionHost(c())}</span>
-          </dd>
-          <dt>Id</dt>
-          <dd class="m">{c().id}</dd>
-          <dt>API address</dt>
-          <dd class="m">{c().base_url}</dd>
-          <dt>Repositories</dt>
-          <dd>{enabledReposLabel(c().enabled_repos)}</dd>
-          <Show when={c().managed_by_config}>
-            <dt>Managed</dt>
-            <dd>
-              By the server's <span class="mono">connections:</span> configuration (Helm{" "}
-              <span class="mono">scarab.connections</span> or <span class="mono">SCARAB_CONNECTIONS</span>).
-              Change or remove it there.
-            </dd>
-          </Show>
-        </dl>
-      </Section>
-
-      <Section title="Credential">
-        <dl class="kv">
-          <dt>Handle</dt>
-          <dd class="m">{c().credential_ref}</dd>
-          <dt>Status</dt>
-          <dd classList={{ "conn-ok": c().credential_present, "conn-bad": !c().credential_present }}>
-            <Icon icon={c().credential_present ? "shield-check" : "alert-triangle"} size={12} />{" "}
-            {c().credential_present ? "Resolves." : "Missing: Scarab cannot reach the forge."}
-          </dd>
-          <Show when={c().kind === "github" && c().installation_id != null && c().credential_present}>
-            <dt>Installation</dt>
-            <InstallationStatus id={c().id} />
-          </Show>
-        </dl>
-        <p class="kv-note">The token is stored encrypted and is never shown.</p>
-      </Section>
-
-      <Show when={c().kind === "github" && editable()}>
+      <Show when={c().kind === "github" && !managed()}>
         <MintingApp org={props.org} conn={c()} onNotice={props.onNotice} onError={props.onError} />
       </Show>
 
-      <Section title="Webhook deliveries">
-        <dl class="kv">
-          <dt>Last delivery</dt>
-          <dd title={c().last_delivery_at != null ? absTime(c().last_delivery_at!) : undefined}>
-            {c().last_delivery_at != null ? relTime(c().last_delivery_at!) : "None recorded yet."}
-          </dd>
-        </dl>
-        <p class="kv-note">{lastDeliveryNote(c())}</p>
-      </Section>
-
-      <Show when={c().supports_preflight}>
-        <Section title="App configuration">
-          <div class="conn-detail">
-            <AppPreflight conn={c()} />
-          </div>
-        </Section>
-      </Show>
-
-      <Show when={editable()}>
-        <Section
-          title="Remove"
-          danger
-          foot={
-            <button class="btn btn-danger btn-sm" onClick={() => setRemoving(true)}>
-              Remove connection
-            </button>
-          }
-        >
-          <p class="kv-note kv-lead">
-            Removing it also disables the repositories it serves. Their environment overlays,
-            privilege grants, secrets and role bindings are kept, and apply again if a repository
-            of the same name is enabled later.
-          </p>
-        </Section>
+      <Show when={!managed()}>
+        <DangerPanel label="Remove" action="Remove connection" onAction={() => setRemoving(true)}>
+          Disables the repositories it serves. Their environment overlays, privilege grants, secrets and
+          role bindings are kept, and apply again if a repository of the same name is enabled later.
+        </DangerPanel>
       </Show>
 
       <Show when={removing()}>
@@ -270,15 +246,15 @@ function InstallationStatus(props: { id: string }) {
     <Show
       when={!check.error && check()}
       fallback={
-        <dd class="subtle">
+        <span class="subtle">
           {check.error
             ? `Could not check: ${check.error instanceof Error ? check.error.message : "the request failed"}.`
             : "Asking GitHub…"}
-        </dd>
+        </span>
       }
     >
       {(r) => (
-        <dd
+        <span
           classList={{
             "conn-ok": r().status === "reachable",
             "conn-bad": r().status === "not_found",
@@ -290,7 +266,7 @@ function InstallationStatus(props: { id: string }) {
             size={12}
           />{" "}
           {installationLine(r())}
-        </dd>
+        </span>
       )}
     </Show>
   );
@@ -308,10 +284,12 @@ function MintingApp(props: {
   const [apps] = createResource(() => listGithubApps(props.org));
   const current = () => props.conn.github_app_id ?? null;
   const [target, setTarget] = createSignal(current() == null ? "server" : String(current()));
+  const [editing, setEditing] = createSignal(false);
   const move = useAction(async () => {
     const appId = target() === "server" ? null : Number(target());
     try {
       await setConnectionGithubApp(props.conn.id, appId);
+      setEditing(false);
       props.onNotice(
         appId == null ? "The connection now mints with the server's App." : `The connection now mints with GitHub App ${appId}.`,
       );
@@ -320,37 +298,48 @@ function MintingApp(props: {
     }
   });
   const changed = () => target() !== (current() == null ? "server" : String(current()));
+  const close = () => {
+    setTarget(current() == null ? "server" : String(current()));
+    setEditing(false);
+  };
   return (
     <Show when={(apps()?.apps.length ?? 0) > 0 || current() != null}>
-      <Section title="GitHub App">
-        <dl class="kv">
-          <dt>Mints with</dt>
-          <dd>{current() == null ? "The server's App" : `GitHub App ${current()}, registered by ${props.org}`}</dd>
-        </dl>
-        <div class="run-toolbar">
-          <Select value={target()} onValue={setTarget} aria-label="GitHub App">
-            <Show when={apps()?.server_app}>
-              <option value="server">The server's App</option>
-            </Show>
-            <For each={apps()?.apps ?? []}>
-              {(a) => <option value={String(a.app_id)}>{`${a.name || a.slug} (${a.app_id})`}</option>}
-            </For>
-          </Select>
-          <BusyButton
-            class="btn btn-ghost btn-sm"
-            busy={move.busy()}
-            busyLabel="Moving…"
-            disabled={!changed()}
-            onClick={() => void move.run()}
+      <div class="panel">
+        <DetailRows>
+          <DetailRow
+            label="GitHub App"
+            note="Its tokens clone this connection's repositories and set their statuses"
+            action={<RowAction onClick={() => (editing() ? close() : setEditing(true))}>{editing() ? "Close" : "Change"}</RowAction>}
           >
-            Move to this App
-          </BusyButton>
-        </div>
-        <p class="kv-note">
-          The App must be installed on the same account. Its tokens are used for this connection's
-          clones and statuses from the next call.
-        </p>
-      </Section>
+            {current() == null ? "The server's App" : `GitHub App ${current()}, registered by ${props.org}`}
+          </DetailRow>
+          <Show when={editing()}>
+            <div class="dedit dedit-b">
+              <Field label="App" help="Installed on the same account. Used from the next call.">
+                <Select value={target()} onValue={setTarget} aria-label="GitHub App">
+                  <Show when={apps()?.server_app}>
+                    <option value="server">The server's App</option>
+                  </Show>
+                  <For each={apps()?.apps ?? []}>
+                    {(a) => <option value={String(a.app_id)}>{`${a.name || a.slug} (${a.app_id})`}</option>}
+                  </For>
+                </Select>
+              </Field>
+              <div>
+                <BusyButton
+                  class="btn btn-primary btn-sm"
+                  busy={move.busy()}
+                  busyLabel="Moving…"
+                  disabled={!changed()}
+                  onClick={() => void move.run()}
+                >
+                  Move to this App
+                </BusyButton>
+              </div>
+            </div>
+          </Show>
+        </DetailRows>
+      </div>
     </Show>
   );
 }

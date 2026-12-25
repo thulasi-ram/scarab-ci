@@ -40,6 +40,28 @@ export type RepoEnvLike = {
   } | null;
 };
 
+/** An org Environment read as a repository with no overlay sees it: the
+ *  baseline is what is in force. */
+export function baselineAlone(env: {
+  protection: RulesLike & { approval_gate?: { required_approvals?: number | null } | null };
+  approver_details?: readonly ApproverDetail[] | null;
+}): RepoEnvLike {
+  const p = env.protection;
+  return {
+    eligible: true,
+    baseline: p,
+    overlay: null,
+    effective: {
+      approvers: p.approvers,
+      allowed_ref_layers: [p.allowed_refs],
+      wait_timer_s: p.wait_timer_s,
+      require_reason: p.require_reason,
+      approval_gate: p.approval_gate,
+    },
+    approver_details: env.approver_details,
+  };
+}
+
 /** A ref as people say it: `refs/heads/main` → `main`, `refs/tags/v*` → `v*`.
  *  Anything else is shown as written. */
 export function shortRef(ref: string): string {
@@ -156,7 +178,7 @@ export function protectsNothing(effective: RepoEnvLike["effective"]): boolean {
 /** The This repo cell: a chip saying what this repository's overlay adds, a
  *  warning when nothing protects a deploy, or `null` (the baseline alone). */
 export function repoChip(env: RepoEnvLike): { text: string; warn: boolean } | null {
-  if (!env.eligible) return { text: "not eligible", warn: true };
+  if (!env.eligible) return { text: "Not eligible", warn: true };
   if (env.overlay) {
     const n = addedApprovers(env).length;
     const parts: string[] = [];
@@ -164,7 +186,7 @@ export function repoChip(env: RepoEnvLike): { text: string; warn: boolean } | nu
     if (tightensBeyondApprovers(env)) parts.push("tightened");
     return { text: parts.join(", ") || "adds nothing", warn: false };
   }
-  if (protectsNothing(env.effective)) return { text: "no rules", warn: true };
+  if (protectsNothing(env.effective)) return { text: "No rules", warn: true };
   return null;
 }
 
@@ -176,6 +198,13 @@ export type Seg = { text: string; mono?: boolean };
 export function segmentsText(segs: readonly Seg[]): string {
   return segs.map((s) => (s.mono ? `\`${s.text}\`` : s.text)).join("");
 }
+
+/** Refs as people say them, each its own pieces: `main`, `v*` tags. */
+export const refItems = (refs: readonly string[]): Seg[][] =>
+  refs.map((ref) => {
+    const short = { text: shortRef(ref), mono: true };
+    return ref.startsWith("refs/tags/") ? [short, { text: " tags" }] : [short];
+  });
 
 /** One layer's refs as words: `main`, `release/*` or a `v*` tag. */
 function refPhrase(layer: readonly string[]): Seg[] {
@@ -194,14 +223,14 @@ function refPhrase(layer: readonly string[]): Seg[] {
 
 /** What a deploy from this repository needs, in one sentence:
  *  "A deploy from `main` or a `v*` tag needs 3 approvals and a reason, then
- *  waits 5 minutes." A wait timer with no approvers is left out: it does
+ *  waits 5 minutes." One approver is named. A wait timer with no approvers is left out: it does
  *  nothing. */
 export function deploySentence(env: RepoEnvLike): Seg[] {
   if (!env.eligible) return [{ text: "Deploys from this repo are refused here." }];
   const e = env.effective;
   const layers = e.allowed_ref_layers.filter((l) => l.length > 0);
   const out: Seg[] = [{ text: "A deploy from " }];
-  if (layers.length === 0) out.push({ text: "any ref" });
+  if (layers.length === 0) out.push({ text: "any branch or tag" });
   layers.forEach((layer, i) => {
     if (i > 0) out.push({ text: " that also matches " });
     out.push(...refPhrase(layer));
@@ -209,7 +238,10 @@ export function deploySentence(env: RepoEnvLike): Seg[] {
 
   const n = e.approvers.length > 0 ? approvalsNeeded(env) : 0;
   const needs: string[] = [];
-  if (n > 0) needs.push(`${n} approval${n === 1 ? "" : "s"}`);
+  const only = e.approvers.length === 1 ? named(env, e.approvers)[0]!.name : null;
+  // A group nobody can name any more is counted, not shown as its id.
+  if (n === 1 && only !== null && !namesAGroup(only)) needs.push(`approval from ${only}`);
+  else if (n > 0) needs.push(`${n} approval${n === 1 ? "" : "s"}`);
   if (e.require_reason) needs.push("a reason");
   out.push({ text: ` needs ${needs.join(" and ") || "no approval"}` });
   if (n > 0 && e.wait_timer_s > 0) out.push({ text: `, then waits ${durationText(e.wait_timer_s)}` });
