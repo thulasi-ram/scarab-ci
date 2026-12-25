@@ -49,6 +49,15 @@ release.yml uses that version's section as the GitHub Release text. See
   no effect: the scheduler launched every step without the steps it needs. Its Pod now has the soft node affinity the
   setting describes. `prefer_upstream_node: false` turns it off.
 
+### Tests
+
+- **The fault tier cuts Postgres off.** `just test chaos rank3` drops every byte between Postgres and the servers, or
+  Postgres and the Data Depot, for 45 s while a workspace drains. Every Run must still succeed, with no server or Depot
+  restarted.
+- **Every write of a Run is tried with its answer lost.** Tests in the workspace suite cut the connection as Postgres
+  answers the first write, then the second, and so on, for a Run, a cancel and a workspace drain. Each must end as it
+  does with nothing lost.
+
 ## [0.30.0] - 2026-12-25
 
 ### Breaking changes
