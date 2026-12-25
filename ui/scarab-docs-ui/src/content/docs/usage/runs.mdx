@@ -289,12 +289,12 @@ A key is 1 to 128 visible ASCII characters, with no space. The rules:
 | 409, `idempotency_key_reused` | The key belongs to the Run in `run`, which another request started: another ref, parameter or reason, for example. Nothing is started. |
 | 409, `idempotency_key_in_progress` | The Run is still being created. Send the same request again after the seconds in `Retry-After`. |
 | 400 | The key is not 1 to 128 visible ASCII characters, or the header is there twice. |
-| 503 | The server cannot keep a key to one Run now, because an index of its database is missing or not finished. Nothing is started. |
+| 503, `idempotency_unavailable` | The server cannot keep a key to one Run now, because an index of its database is missing or not finished. Nothing is started. |
 
 Without the header, each request starts a Run.
 
 `scarab run` always sends a key: yours, or a random one for each command. When the connection drops
-or the answer is 500, 502, 503 or 504, it reads `GET /v1/about`. If that says `idempotent_starts:
+or the answer is 500, 502, 503 or 504 (but not `idempotency_unavailable`), it reads `GET /v1/about`. If that says `idempotent_starts:
 true`, it sends the same request again, at most three times in all. An API token that lists its
 operations needs `server.read` for that read; without it the command does not send again.
 

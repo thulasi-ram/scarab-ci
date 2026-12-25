@@ -58,8 +58,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **And a unique index on `runs`, for the idempotency keys.** You cannot build this one ahead, since its column is new:
   `CREATE UNIQUE INDEX CONCURRENTLY runs_start_key_idx ON runs (start_key) WHERE start_key IS NOT NULL;`
   No Run has a key yet, so the index starts empty, but the build still reads the whole table and waits as the others do.
-  If the index is ever missing or invalid, a start with a key is refused with 503, which includes every start from
-  `scarab run` and the web UI. The next server start builds it again.
+  If the index is ever missing or invalid, a start with a key is refused with 503 (`idempotency_unavailable`), which
+  includes every start from `scarab run` and the web UI. The next server start builds it again.
 - **With `strategy.type: RollingUpdate`, a commit can show the wrong Run's status until every server Pod is new.** The
   0.30 Pods still post whichever Run ended last. A status of a Run that starts, ends or is rerun after the upgrade
   follows the new rule, listed under Bug Fixes.
