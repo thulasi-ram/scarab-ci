@@ -193,10 +193,11 @@ Woodpecker there (checked against v3.21.0, 2026-12-25):
    Postgres test fails the job), but `e2e.yml` runs the live-cluster and full-stack
    tiers (`just test e2e`) only on PRs labelled `ci:full` and weekly.
 
-**Keep a visible Status line, and don't apologise for it.** Durable engine:
+**Say "beta" until 1.0.0, and don't apologise for it.** Every release before 1.0.0 is a beta, past
+alpha. The home page says so and links the README's Status section, which keeps the detail. Durable engine:
 proven. Forge-native domain model: proven against a fake forge. Forge adapters
 and Kubernetes execution: implemented and tested, not yet hardened. Being upfront
-in that one line is what makes every other claim believable.
+there is what makes every other claim believable.
 
 ## Voice
 

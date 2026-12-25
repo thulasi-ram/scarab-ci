@@ -4,6 +4,9 @@ description: A CI engine for Kubernetes that plugs into your forge. The control 
 template: splash
 hero:
   layout: split-left
+  announcement:
+    text: Beta until 1.0.0
+    link: https://github.com/thulasi-ram/scarab-ci/releases
   tagline: A modern CI engine for Kubernetes, born out of frustration with Jenkins, Drone and Woodpecker.
   image:
     # The beetle mark: ink and gold on light, cream and gold on dark.
@@ -53,7 +56,7 @@ import AsciiScene from '../../components/AsciiScene.astro';
 </div>
 
 We run the fault tests and the model by hand, not on every PR, and the model is one rule behind the
-engine. The Status note below says what is not tested yet.
+engine.
 
 ## Why we started
 
@@ -77,7 +80,7 @@ secrets, the DSL and the UI are all yours to build. **CIs that live in your forg
 Actions, GitLab, Woodpecker, Drone) hand you all of that, but underneath they are plain job
 runners: if the control plane restarts mid-run, the run is orphaned or starts over.
 
-![The Scarab dashboard: an action inbox of runs paused on a gate, recently visited repos shown as pass/fail status cards, and the repo list sorted by what you touched last](../../assets/dashboard.jpg)
+![The Scarab dashboard: the Runs waiting for your approval, your pinned and recently visited repositories with their latest results, and the list of repositories](../../assets/dashboard.jpg)
 
 ## What makes it different
 
@@ -125,7 +128,7 @@ runners: if the control plane restarts mid-run, the run is orphaned or starts ov
     <dt class="sc-home-spec-key">identity</dt>
     <dd class="sc-home-spec-body">
       <p class="sc-home-spec-claim">No long-lived cloud keys.</p>
-      <p class="sc-home-spec-support">A step asks for a cloud identity by name and gets a short-lived token Scarab signs for it, which your cloud exchanges for its own credentials, instead of a long-lived key. The cloud is given Scarab's public keys once, so the server needs no public URL. The identity isn't tied to one forge; adapters for GitHub and Forgejo are implemented today. See Status.</p>
+      <p class="sc-home-spec-support">A step asks for a cloud identity by name and gets a short-lived token Scarab signs for it, which your cloud exchanges for its own credentials, instead of a long-lived key. The cloud is given Scarab's public keys once, so the server needs no public URL. The identity isn't tied to one forge; adapters for GitHub and Forgejo exist today.</p>
     </dd>
   </div>
   <div class="sc-home-spec-row">
@@ -173,26 +176,10 @@ host; Scarab runs them only on Kubernetes, which leaves us one backend to mainta
   </a>
 </div>
 
-:::note[Status]
-Scarab is not a shipped product yet. **Tested against real Postgres, in CI:** the durable
-engine, crash and resume, exactly-once execution, restarting a single step, gates, the
-content-addressed workspace, `invoke`, secrets, and cloud identity tokens. `ci.yml` runs the
-workspace suite on every push to main and on every PR that touches Rust code. **Tested against
-a fake forge:** webhook → in-repo config → run → commit statuses posted back. **Implemented, and
-run against real forges by hand:** the GitHub and Forgejo adapters (webhook ingest and commit
-statuses); `just test e2e` drives a real Forgejo from hook to Run, and the live demo takes
-its webhooks from a GitHub App. **Implemented, and tested on a kind cluster:** Pod execution and
-re-attach (`scarab-executor-k8s`) and the results-egress sidecar (`docker/sidecar/`).
-`e2e.yml` runs those tests with `just test e2e` on PRs labelled `ci:full` and weekly, not on every
-PR. **Tested for one case:** control-plane crash and resume with a real Pod in flight. The
-`just test e2e` test SIGKILLs the server while a step Pod runs, the server restarts in the same Pod
-and re-adopts the Attempt; it passes on a local kind cluster and in `e2e.yml`. **Not
-proven yet:** a server moved to another node or a lost node, and production-scale load.
-**Missing:** `on: upstream` across repositories; it follows pipelines in the same repository only.
-**Out of scope:** continuous delivery.
-Scarab runs and governs the run that deploys and keeps no record of what is live after it ends;
-your CD tool does that ([Deploying with Argo CD](/scarab-ci/usage/deploying-with-argo-cd/)).
-:::
+Every release before 1.0.0 is a beta. Scarab is past alpha, and a release can still change how
+something works; the [release notes](https://github.com/thulasi-ram/scarab-ci/releases) list the
+breaking changes first. The README says
+[what is tested and how](https://github.com/thulasi-ram/scarab-ci#status).
 
 ## References
 

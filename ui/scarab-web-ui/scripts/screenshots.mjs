@@ -41,11 +41,21 @@ const RUN_ID = "0190f8a2000071fb8c0011223344aabb";
 // src/mock/runs.ts).
 const FILE_REUSED_RUN_ID = "0190f8a2000071fb8c00f11e5a7c9d42";
 
+/** A list of acme's repositories, as the dashboard keeps its own in the browser
+ * (src/visited.ts). */
+const repos = (...names) => JSON.stringify(names.map((project) => ({ org: "acme", project })));
+
 const SHOTS = [
   {
     name: "dashboard",
-    path: "/",
-    size: [1485, 812],
+    // The whole dashboard: a short inbox, the pinned and visited rows, and
+    // the repository list down to its last row.
+    path: "/?gates=few",
+    size: [1485, 1390],
+    storage: {
+      "scarab-pinned-repos": repos("scarab", "billing"),
+      "scarab-visited-repos": repos("orders-api", "inventory-svc", "edge-gateway", "messaging"),
+    },
     files: ["docs/assets/screenshots/dashboard.jpg", "ui/scarab-docs-ui/src/assets/dashboard.jpg"],
   },
   {
@@ -205,6 +215,9 @@ async function capture(browser, shot) {
   });
   const page = await context.newPage();
   await page.clock.setFixedTime(CLOCK);
+  await page.addInitScript((stored) => {
+    for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
+  }, shot.storage ?? {});
   const sep = shot.path.includes("?") ? "&" : "?";
   await page.goto(`${BASE}${shot.path}${sep}theme=${THEME}&palette=${PALETTE}`, { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);

@@ -20,7 +20,7 @@ resumes instead of starting over. Written in Rust.
 [![Rust](https://img.shields.io/badge/Rust-137a52?style=flat-square&logo=rust&logoColor=white)](#building)
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-137a52?style=flat-square&logo=kubernetes&logoColor=white)](docs/adr/0005-tenancy-and-k8s-only.md)
 [![Live demo](https://img.shields.io/badge/live%20demo-demo--scarab.ahiravan.dev-137a52?style=flat-square)](https://demo-scarab.ahiravan.dev/)
-[![Status: proven core](https://img.shields.io/badge/status-proven%20core%20%C2%B7%20edges%20wiring-b8860b?style=flat-square)](#status)
+[![Status: beta](https://img.shields.io/badge/status-beta-b8860b?style=flat-square)](#status)
 
 [Live demo](https://demo-scarab.ahiravan.dev/) · [Context](CONTEXT.md) · [ADRs](docs/adr/) · [Positioning](docs/positioning.md) · [Run it locally](#local-dev)
 
@@ -68,7 +68,7 @@ can now move faster than a volunteer project can.
 
 ## Status
 
-Scarab is not a shipped product yet. The durable engine is tested against real Postgres in CI.
+Scarab is in beta: every release before 1.0.0 is a beta release. The durable engine is tested against real Postgres in CI.
 The forge and Kubernetes integrations are implemented and tested, some in CI and some by hand,
 but none of them has carried production load.
 
