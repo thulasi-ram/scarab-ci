@@ -1,9 +1,9 @@
-//! Commit statuses on the forge: the outbox drain that posts a Run's status
-//! and a refusal's status, and what each post says.
+//! Commit statuses on the forge: the outbox drain that posts a Run's status,
+//! its Check lanes' and a refusal's, and what each post says.
 
 use scarab_engine::{
-    Clock, Db, DbError, EventPayload, RunId, RunStatus, StepStatus, Timestamp,
-    MAX_DELIVERY_ATTEMPTS, RUN_STATUS_CHANGED,
+    CheckLane, CheckLaneChanged, Clock, Db, DbError, EventPayload, LaneVerdict, RunId, RunStatus,
+    StepRun, StepStatus, Timestamp, CHECK_LANE_CHANGED, MAX_DELIVERY_ATTEMPTS, RUN_STATUS_CHANGED,
 };
 
 use crate::launch::origin::{origin_sha, run_id_for};
@@ -122,7 +122,14 @@ pub(crate) fn refusal_status_message(
 ///
 /// It posts the [`REFUSAL_STATUS`] messages the same way: the `failure` on a
 /// commit whose pipeline the event did not start (it did not compile, or was
-/// refused).
+/// refused). A refusal posts the default context only: no Run started, so
+/// a Check lane a branch protection rule requires stays absent, which keeps
+/// the merge blocked.
+///
+/// And the [`CHECK_LANE_CHANGED`] messages: the verdict of each Check lane
+/// under its own context. The scheduler writes them as lanes settle; each
+/// Run status message drained here writes them too ([`tell_check_lanes`]),
+/// so the lanes are told of a Run's start and of every way it can end.
 ///
 /// `public_url` is Scarab's public base URL: every status carries the
 /// **required** deep-link back to its run (`{public_url}/<org>/<repo>/runs/{id}`,
@@ -145,16 +152,21 @@ pub async fn drain_forge_statuses(
     let mut msgs = db
         .claim_outbox(owner, Some(RUN_STATUS_CHANGED), limit, visibility_ms)
         .await?;
-    msgs.extend(
-        db.claim_outbox(owner, Some(REFUSAL_STATUS), limit, visibility_ms)
-            .await?,
-    );
+    for msg in &msgs {
+        tell_check_lanes(db, msg).await?;
+    }
+    for kind in [REFUSAL_STATUS, CHECK_LANE_CHANGED] {
+        msgs.extend(
+            db.claim_outbox(owner, Some(kind), limit, visibility_ms)
+                .await?,
+        );
+    }
     let mut posted = 0;
     for msg in msgs {
-        let post = if msg.kind == REFUSAL_STATUS {
-            refusal_status_post(&msg, public_url)
-        } else {
-            run_status_post(db, identities, &msg, public_url).await?
+        let post = match msg.kind.as_str() {
+            REFUSAL_STATUS => refusal_status_post(&msg, public_url),
+            CHECK_LANE_CHANGED => check_lane_post(db, &msg, public_url).await?,
+            _ => run_status_post(db, identities, &msg, public_url).await?,
         };
         // Nothing to post (no forge trigger, a superseded or malformed
         // message): retire it.
@@ -205,6 +217,147 @@ pub async fn drain_forge_statuses(
         }
     }
     Ok(posted)
+}
+
+/// Write the messages that tell the forge each Check lane of the Run whose
+/// status `msg` reports ([`check_lane_messages`]). The guard is read before
+/// the steps, as those messages need. One already written adds nothing.
+///
+/// [`check_lane_messages`]: scarab_engine::check_lane_messages
+async fn tell_check_lanes(db: &dyn Db, msg: &scarab_engine::OutboxMessage) -> Result<(), DbError> {
+    let Some(guard) = db.run_guard(&msg.run).await? else {
+        return Ok(());
+    };
+    let lanes = scarab_engine::check_lanes(&db.steps_of_run(&msg.run).await?, guard.status);
+    for told in scarab_engine::check_lane_messages(&msg.run, &guard, &lanes, msg.at) {
+        db.enqueue_outbox(&told).await?;
+    }
+    Ok(())
+}
+
+/// The status a [`CHECK_LANE_CHANGED`] message posts, or `None` when it
+/// posts nothing: a Run with no forge trigger, one stamped with no pipeline
+/// name (its lanes have no context of their own), a malformed payload, or a
+/// post a newer verdict superseded. It is superseded when
+///
+/// - a redelivery replaced the Run, whose posts are then older than every
+///   post of its replacement;
+/// - the Run was reopened or intervened on since: the lane's posts of the
+///   new round own the context; or
+/// - the lane has another verdict by now, for which its own message exists:
+///   `pending` redelivered after the lane settled.
+async fn check_lane_post(
+    db: &dyn Db,
+    msg: &scarab_engine::OutboxMessage,
+    public_url: &str,
+) -> Result<
+    Option<(
+        scarab_forge::RepoRef,
+        scarab_forge::Commit,
+        scarab_forge::Status,
+    )>,
+    DbError,
+> {
+    let Ok(changed) = serde_json::from_value::<CheckLaneChanged>(msg.payload.clone()) else {
+        return Ok(None); // malformed payload → drop, don't loop
+    };
+    let Some((repo, sha, trigger)) = run_forge_coords(db, &msg.run).await? else {
+        return Ok(None);
+    };
+    let Some(pipeline) = db
+        .run_pipeline(&msg.run)
+        .await?
+        .filter(|p| !p.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    if run_replaced(db, &msg.run).await? {
+        return Ok(None);
+    }
+    let Some(guard) = db.run_guard(&msg.run).await? else {
+        return Ok(None);
+    };
+    if changed.is_before(&guard) {
+        return Ok(None);
+    }
+    let steps = db.steps_of_run(&msg.run).await?;
+    let Some(lane) = scarab_engine::check_lanes(&steps, guard.status)
+        .into_iter()
+        .find(|l| l.name == changed.lane && l.verdict == changed.to)
+    else {
+        return Ok(None);
+    };
+    let status = scarab_forge::Status {
+        context: status_context(
+            Some(&format!("{}/{}", pipeline.trim(), lane.name)),
+            &status_origin(db, &trigger).await,
+        ),
+        state: match lane.verdict {
+            LaneVerdict::Pending => scarab_forge::StatusState::Pending,
+            LaneVerdict::Succeeded => scarab_forge::StatusState::Success,
+            LaneVerdict::Failed => scarab_forge::StatusState::Failure,
+            LaneVerdict::Cancelled => scarab_forge::StatusState::Error,
+        },
+        target_url: run_page_url(public_url, &repo, &msg.run),
+        description: check_lane_description(db, &msg.run, &steps, &lane).await?,
+    };
+    let commit = scarab_forge::Commit {
+        sha,
+        message: String::new(),
+    };
+    Ok(Some((repo, commit, status)))
+}
+
+/// What a lane's status says: which Steps failed it, or for a lane that
+/// succeeded what [`succeeded_description`] says of the lane's own Steps.
+async fn check_lane_description(
+    db: &dyn Db,
+    run: &RunId,
+    steps: &[StepRun],
+    lane: &CheckLane,
+) -> Result<Option<String>, DbError> {
+    let names = |ids: &[scarab_engine::StepId]| {
+        let ids: Vec<&str> = ids.iter().map(|s| s.0.as_str()).collect();
+        plain_text(&ids.join(", "))
+    };
+    match lane.verdict {
+        LaneVerdict::Succeeded => {
+            let skipped: Vec<&StepRun> = steps
+                .iter()
+                .filter(|s| s.status == StepStatus::Skipped)
+                .filter(|s| s.check_lane.as_deref() == Some(lane.name.as_str()))
+                .collect();
+            // Read only when a Step could be skipped: the journal is longer.
+            let by_condition = if skipped.is_empty() {
+                0
+            } else {
+                scarab_engine::skipped_by_condition_cascade(&db.events(run).await?, steps)
+                    .iter()
+                    .filter(|id| skipped.iter().any(|s| &s.step == *id))
+                    .count()
+            };
+            Ok(succeeded_description(
+                lane.allowed_failures.len(),
+                by_condition,
+            ))
+        }
+        LaneVerdict::Failed => {
+            let mut parts = Vec::new();
+            if !lane.failed.is_empty() {
+                parts.push(format!("Failed: {}", names(&lane.failed)));
+            }
+            if !lane.not_run.is_empty() {
+                parts.push(format!(
+                    "Not run, a step before failed: {}",
+                    names(&lane.not_run)
+                ));
+            }
+            Ok(Some(scarab_forge::cap_status_description(
+                &parts.join(". "),
+            )))
+        }
+        LaneVerdict::Pending | LaneVerdict::Cancelled => Ok(None),
+    }
 }
 
 /// The status a [`RUN_STATUS_CHANGED`] message posts, or `None` when it
@@ -438,13 +591,7 @@ async fn status_post_superseded(
     generation: u64,
     to: RunStatus,
 ) -> Result<bool, DbError> {
-    // A Run a redelivery replaced (ADR-0083 §4): its posts are older than
-    // every post of its replacement, which was created after it.
-    if db
-        .run_creation_state(run)
-        .await?
-        .is_some_and(|s| s.replaced_by.is_some())
-    {
+    if run_replaced(db, run).await? {
         return Ok(true);
     }
     let current = db.run_reopen_generation(run).await?;
@@ -460,10 +607,21 @@ async fn status_post_superseded(
         .is_some_and(|settled| settled.is_terminal()))
 }
 
+/// Whether a redelivery replaced `run` (ADR-0083 §4): its posts are older
+/// than every post of its replacement, which was created after it.
+async fn run_replaced(db: &dyn Db, run: &RunId) -> Result<bool, DbError> {
+    Ok(db
+        .run_creation_state(run)
+        .await?
+        .is_some_and(|s| s.replaced_by.is_some()))
+}
+
 /// The commit-status context a Run posts under: `scarab/<pipeline>`, one per
 /// pipeline, so two pipelines on one commit do not overwrite each other's
 /// status. `<pipeline>` is the Run's pipeline name (its `name:`, else the
-/// file name). A Run with no stamped name posts under `scarab`.
+/// file name). A Run with no stamped name posts under `scarab`. A Check
+/// lane posts under `scarab/<pipeline>/<lane>`: its caller passes
+/// `<pipeline>/<lane>` as the name.
 ///
 /// A Run whose chain started from a tag or a release (`origin`,
 /// [`status_origin`]) posts under `scarab/<pipeline> (tag)` or

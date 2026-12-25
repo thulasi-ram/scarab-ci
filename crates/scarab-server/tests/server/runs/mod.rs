@@ -1,6 +1,7 @@
 mod allowed_failure;
 mod cache_scope;
 mod cancel;
+mod check_lanes;
 mod converged;
 mod decorator_forwarding;
 mod gates;
