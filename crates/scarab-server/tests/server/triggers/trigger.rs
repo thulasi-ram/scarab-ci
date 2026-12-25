@@ -8,7 +8,7 @@ use std::sync::Arc;
 use scarab_engine::stores::*;
 use scarab_engine::{ConcurrencyPolicy, StepStatus};
 use scarab_forge::{Event, RepoRef};
-use scarab_server::trigger_run_from_event;
+use scarab_server::{trigger_run_from_event, trigger_runs_from_event};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryDb};
 
 /// Runs one step, but only on a push to `main`.
@@ -950,4 +950,53 @@ steps:
         vec!["deploy/app".to_string(), "deploy/db/migrate".to_string()],
         "the two-level nesting is inlined and deeply namespaced"
     );
+}
+
+/// A Check lane whose status another Pipeline file posts too is refused,
+/// whatever the other file's state: its name has a space around it, which
+/// the status does not, or it does not compile and its refusal posts there.
+/// A library posts nothing, so its name takes no status.
+#[tokio::test]
+async fn a_lane_another_file_posts_the_status_of_is_refused() {
+    let named = |name: &str| {
+        format!(
+            "name: \"{name}\"\non: {{ push: {{}} }}\nsteps:\n  - {{ id: lint, image: busybox }}\n"
+        )
+    };
+    for (case, twin, refused) in [
+        ("a trailing space", named("ci/advisory "), true),
+        (
+            "does not compile",
+            named("ci/advisory").replace("image:", "needs: [nowhere], image:"),
+            true,
+        ),
+        (
+            "a library",
+            named("ci/advisory").replace("on: { push: {} }", "kind: library"),
+            false,
+        ),
+        ("another name", named("ci/other"), false),
+    ] {
+        let forge = FakeForge::new()
+            .with_file(
+                ".scarab/ci.yaml",
+                "on: { push: {} }\nsteps:\n  \
+                 - { id: scan, image: busybox, check_lane: advisory }\n",
+            )
+            .with_file(".scarab/twin.yaml", twin);
+        let outcome = trigger_runs_from_event(
+            &forge,
+            &InMemoryDb::new(),
+            &FakeClock::new(1_000),
+            scarab_server::AdmissionPorts::governance(None),
+            &push("main"),
+        )
+        .await
+        .expect(case);
+        let taken = outcome
+            .refused
+            .iter()
+            .any(|r| r.pipeline == ".scarab/ci.yaml" && r.reason.contains("`scarab/ci/advisory`"));
+        assert_eq!(taken, refused, "{case}: {:?}", outcome.refused);
+    }
 }

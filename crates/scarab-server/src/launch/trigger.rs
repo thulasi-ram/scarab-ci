@@ -28,16 +28,33 @@ use crate::launch::persist::PipelineRead;
 /// One with a lane that posts under another file's context, `ci` with a lane
 /// `lint` beside a pipeline named `ci/lint`, goes to `broken`: each would
 /// overwrite the other's status on the commit.
+///
+/// The other file is any Pipeline file among `files`, also one that did not
+/// compile, whose refusal posts under its name, and one an earlier try of
+/// the delivery decided. Names are compared trimmed, as the status context
+/// holds them.
 fn refuse_taken_lanes<'f>(
+    files: &[(String, String)],
     compiled: Vec<CompiledFile<'f>>,
     broken: &mut Vec<(&'f String, &'f str, String, Option<RunId>)>,
 ) -> Vec<CompiledFile<'f>> {
-    let names: Vec<String> = compiled
+    let has_lane =
+        |(_, _, ir, _): &CompiledFile<'_>| ir.steps.iter().any(|s| s.check_lane.is_some());
+    if !compiled.iter().any(has_lane) {
+        return compiled;
+    }
+    let names: BTreeSet<String> = files
         .iter()
-        .map(|(path, _, ir, _)| run_pipeline_name(ir, path))
+        .filter(|(_, yaml)| !scarab_pipeline::is_library(yaml))
+        .map(|(path, yaml)| {
+            let name = cap_pipeline_name(&declared_pipeline_name(yaml, path));
+            name.trim().to_string()
+        })
         .collect();
     let mut kept = Vec::with_capacity(compiled.len());
-    for ((path, yaml, ir, replaces), name) in compiled.into_iter().zip(&names) {
+    for (path, yaml, ir, replaces) in compiled {
+        let name = run_pipeline_name(&ir, path);
+        let name = name.trim();
         let lanes: BTreeSet<&str> = ir
             .steps
             .iter()
@@ -675,7 +692,7 @@ pub(crate) async fn trigger_runs_from_files(
             Err(e) => return Err(e),
         }
     }
-    let compiled = refuse_taken_lanes(compiled, &mut broken);
+    let compiled = refuse_taken_lanes(files, compiled, &mut broken);
     // A file this try could not read and no try decided.
     if let Some(d) = delivery {
         outcome.undecided.extend(
@@ -1102,7 +1119,7 @@ fn refused_pipeline_entry(
 
 /// The `name:` a Pipeline file declares, read without compiling it, else its
 /// file name: the name a Run of it would post its status under. For a file
-/// that did not compile.
+/// that did not compile, or that this try did not compile.
 fn declared_pipeline_name(yaml: &str, path: &str) -> String {
     #[derive(Deserialize)]
     struct ShallowName {
