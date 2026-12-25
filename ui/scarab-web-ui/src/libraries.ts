@@ -682,17 +682,8 @@ export function versionLabel(source: string): string {
   return at < 0 ? source : `${source.slice(0, at)}@${source.slice(at + 1, at + 8)}`;
 }
 
-/** Trusted sources no installation comes from now: the list page keeps
- *  them, since no manage page does. */
-export function strayTrust<T extends FromRepository>(
-  trusted: readonly T[],
-  installed: readonly FromRepository[],
-): T[] {
-  return trusted.filter((t) => !installed.some((i) => trustCovers(t, i)));
-}
-
 /** Each trusted source with the installations that come from it now, for
- *  the read-only list under Library policies. An empty `libraries`: no
+ *  the Trusted sources list. An empty `libraries`: no
  *  installation comes from the source. */
 export function trustedSourceRows<T extends FromRepository, I extends FromRepository>(
   trusted: readonly T[],

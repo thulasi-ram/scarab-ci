@@ -9,7 +9,6 @@ import {
   libraryManageHref,
   libraryNameError,
   removedLibraryYanks,
-  strayTrust,
   trustedSourceRows,
   versionLabel,
   askedOtherRef,
@@ -232,7 +231,7 @@ describe("the list and manage pages", () => {
     ]);
     expect(yanksOfLibrary(yanks, { ...helm, content_hash: "dd" }).map((x) => x.installed)).toEqual([false]);
   });
-  it("keeps on the list only the yanks and trust no installation holds", () => {
+  it("keeps on the list only the yanks no installation holds", () => {
     const installed = [
       { name: "acme::x", content_hash: "aa", source: `github.com/acme/libs//x.yaml@${C}` },
     ];
@@ -241,9 +240,6 @@ describe("the list and manage pages", () => {
     expect(
       removedLibraryYanks([yank("aa", "x"), yank("a0", "x"), yank("bb", "gone")], installed).map((y) => y.content_hash),
     ).toEqual(["bb"]);
-    expect(
-      strayTrust([{ source: "github.com/acme/libs//x.yaml" }, { source: "github.com/acme/libs//y.yaml" }], installed),
-    ).toEqual([{ source: "github.com/acme/libs//y.yaml" }]);
   });
   it("names a fetch by its ref and the commit it resolved to", () => {
     expect(fetchedAtLabel({ requested_ref: "v1.2.0", resolved_commit: C })).toBe("v1.2.0 → 0123456");

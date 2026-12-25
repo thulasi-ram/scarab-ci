@@ -714,11 +714,14 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .panel > .secrets-body:first-child:has(> :is(.table-scroll, .tok-table-scroll):only-child) { padding-block: 4px; }
 
 /* A table that folds on a phone: each row becomes a block, its actions beside
-   the first cell, and a cell with a `data-th` says what it holds. */
+   the first cell, and a cell with a `data-th` says what it holds. Its edges
+   line up with the panel's heading and rows. */
+.panel .table.fold :is(th, td):where(:first-child) { padding-left: 18px; }
+.panel .table.fold :is(th, td):where(:last-child) { padding-right: 18px; }
 @media (max-width: 760px) {
   .table.fold thead { display: none; }
   .table.fold, .table.fold tbody { display: block; }
-  .table.fold tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 14px; border-bottom: 1px solid var(--border-soft); }
+  .table.fold tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 18px; border-bottom: 1px solid var(--border-soft); }
   .table.fold tbody tr:last-child { border-bottom: 0; }
   .panel .table.fold tbody td { grid-column: 1 / -1; padding: 0; border: 0; overflow-wrap: anywhere; }
   .panel .table.fold tbody td:empty { display: none; }
@@ -2229,8 +2232,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* ---- environments ---- */
 /* The repo's Environments tab: one table, a row per Environment; a row
    expands into a detail row. Four type styles only: Label 600/13 UI (names,
-   heads, buttons), Body 400/13 UI, Mono 400/12. On a narrow screen the table
-   scrolls sideways inside its panel and nothing else does. */
+   heads, buttons), Body 400/13 UI, Mono 400/12. A phone drops the columns the
+   opened row repeats (.wide-col). */
 .envt-scroll { overflow-x: auto; }
 .envt {
   width: 100%; border-collapse: collapse;
@@ -2254,10 +2257,28 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .envt-row[aria-expanded="true"] { background: color-mix(in srgb, var(--emerald) 4%, transparent); }
 .envt-row[aria-expanded="true"] > td { border-bottom-color: transparent; }
 .envt-chev { display: inline-flex; vertical-align: -2px; margin-right: 6px; color: var(--muted-sage); }
+/* The chevron, then the name, so a long name breaks under itself. */
+.envt-who { display: flex; }
+.envt-who .envt-chev { flex: none; align-self: flex-start; margin-top: 3px; }
 .envt-name { font: var(--t-label); color: var(--soft-white); }
 .envt-mono { font: var(--t-mono); }
 .envt-name.envt-mono { font: var(--t-mono); }
+.envt > tbody > tr > td.envt-wrap { white-space: normal; overflow-wrap: anywhere; }
 .envt-quiet { color: var(--muted-sage); }
+@media (max-width: 760px) {
+  .envt .wide-col { display: none; }
+  /* A repository's: the name, what the repository adds, and its runs. */
+  .envt-fit { table-layout: fixed; }
+  .envt-fit > thead > tr > th:first-child { width: 38%; }
+  .envt-fit > thead > tr > th:nth-child(5) { width: 34%; }
+  .envt-fit > thead > tr > th:last-child { width: 28%; }
+  .envt-fit > tbody > tr:not(.envt-detail) > td { white-space: normal; overflow-wrap: anywhere; vertical-align: baseline; }
+  .envt.envt-fit > :is(thead, tbody) > tr > * { padding-inline: 10px; }
+  .envt.envt-fit > tbody > .envt-detail > td { padding-left: 16px; }
+  .envt-diff { table-layout: fixed; }
+  .envt-diff th, .envt-diff td { padding-inline: 8px; }
+  .envt-diff th[scope="row"], .envt-diff thead th:first-child { width: 88px; }
+}
 /* The org's list: the name opens the Environment's page. */
 .envt-open { color: var(--emerald); }
 .envt-open ~ .pill { margin-left: 8px; }
@@ -2289,12 +2310,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
 }
 .envt-diff th, .envt-diff td {
-  text-align: left; padding: 6px 12px; white-space: nowrap; font: var(--t-body);
+  text-align: left; padding: 6px 12px; overflow-wrap: anywhere; font: var(--t-body);
   border-bottom: 1px solid var(--border-soft); color: var(--muted-sage);
 }
 .envt-diff thead th { font: var(--t-label); border-bottom-color: var(--border); }
 .envt-diff th[scope="row"], .envt-diff thead th:first-child { width: 11em; font: var(--t-label); }
-.envt-diff td:nth-child(2) { width: 40%; border-right: 1px solid var(--border-soft); }
+.envt-diff thead th:nth-child(2) { width: 40%; }
+.envt-diff td:nth-child(2) { border-right: 1px solid var(--border-soft); }
 .envt-diff td.envt-mono, .envt-diff .envt-mono { font: var(--t-mono); }
 .envt-diff tbody tr:last-child > * { border-bottom: none; }
 .envt-diff tr.changed > * { color: var(--soft-white); }
@@ -4225,14 +4247,10 @@ a.lgtog { text-decoration: none; }
 .ci-env { width: 21%; }
 .ci-updated { width: 108px; }
 .ci-acts { width: 150px; }
-/* The chevron, then the name, so a long name breaks under itself. */
-.ci-id { display: flex; }
-.ci-id .envt-chev { margin-top: 3px; }
 .ci-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; }
 .envt-detail .kv { padding: 0; }
 .narrow-row { display: none; }
 @media (max-width: 760px) {
-  .envt .wide-col { display: none; }
   .kv > .narrow-row { display: block; }
   /* The whole width: the opened row spans the hidden columns too, and what
      these leave over would go to them. */
@@ -4312,7 +4330,7 @@ a.lgtog { text-decoration: none; }
   border-top: 1px solid var(--border-soft);
 }
 .access-table tr.access-group:hover { background: none; }
-.access-table tr.access-via-org td { opacity: 0.6; }
+.access-table tr.access-via-org :is(td, .person-name, .pill) { color: var(--muted-sage); }
 .resync-list { margin: 4px 0 0; padding-left: 18px; color: var(--sage); }
 .f-ctl.tok-days { width: 120px; flex: none; }
 .tok-preset-on { border-color: var(--emerald); color: var(--emerald); }
@@ -4388,6 +4406,7 @@ a.lgtog { text-decoration: none; }
 /* A BusyButton keeps its label in a grid, which the button's own line under
    the text does not reach. */
 .row-act .btn-act-stack { justify-items: start; }
+.drow-a .row-act .btn-act-stack { justify-items: end; }
 .row-act .btn-act-face:first-child { text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px; }
 .row-act:hover, .row-act:hover .btn-act-face:first-child { text-decoration-color: currentColor; }
 .row-act:focus-visible { outline: 2px solid var(--emerald); outline-offset: 3px; border-radius: 2px; }
@@ -4754,6 +4773,7 @@ a.lgtog { text-decoration: none; }
 .table tr.row-line { cursor: default; }
 .panel .table tbody tr.row-line > td { padding-top: 0; color: var(--muted-sage); overflow-wrap: anywhere; }
 .lib-table .nowrap { white-space: nowrap; }
+.lib-table td:first-child a { color: var(--soft-white); }
 /* What a library asks a cloud identity for, above its picker. */
 .lib-ask { margin: 0 0 8px; }
 /* cards-by-publisher variant */
@@ -4812,12 +4832,6 @@ a.lgtog { text-decoration: none; }
   .kv dd { margin-bottom: 6px; }
 }
 .chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.lib-sub-h { margin: 6px 0 0; font: var(--t-label); color: var(--soft-white); }
-.lib-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; padding: 12px 14px; margin: 0; }
-.lib-facts dt { font: var(--t-label); color: var(--muted-sage); padding-top: 2px; }
-.lib-facts dd { margin: 0; color: var(--soft-white); word-break: break-word; }
-.lib-facts dd.m { font: var(--t-mono); }
-
 /* --- refusals --- */
 .refusal {
   border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
@@ -5230,13 +5244,16 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .dlg-f .sp { flex: 1; }
 .dlg-after {
   flex-basis: 100%; display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px;
-  margin-bottom: 4px; font: var(--t-mono); color: var(--soft-white);
+  margin-bottom: 4px; color: var(--soft-white);
 }
-.dlg-after .k { padding-top: 1px; font: var(--t-label); color: var(--muted-sage); }
+.dlg-after .k { font: var(--t-label); color: var(--muted-sage); }
 .dlg-msg { flex-basis: 100%; display: flex; gap: 6px; align-items: flex-start; margin: 0; color: var(--danger); }
 .dlg-msg svg { flex: none; margin-top: 2px; }
 /* Context inside a dialog body: a fact the reader needs, not a control. */
 .dlg-ctx { margin: 0; font: var(--t-mono); line-height: 1.55; color: var(--sage); }
+/* The same in words, with only refs and names in mono; so is what the footer
+   says applies after saving. */
+.dlg-fact { margin: 0; color: var(--soft-white); }
 .dlg-ctx .k { color: var(--muted-sage); }
 .dlg-text { margin: 0; font: var(--t-body); line-height: 1.5; color: var(--sage); }
 .dlg-text p { margin: 0; }
@@ -5306,9 +5323,13 @@ fieldset.as-is { display: contents; }
 .gate-status.gate-env-line { color: var(--copper); }
 
 /* Settings › Policies */
-.pol-facts { margin: 6px 0 0; }
+/* The org's policies: the name, its tags and version under it. */
+.pol-name { overflow-wrap: anywhere; }
+.pol-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; white-space: normal; }
+.pol-envs { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Library and Plugin policies: one block per list, with room between them. */
-.tok-list.pol-lists { gap: 14px; }
+/* The buttons that add a list, in the heading of the policies panel. */
+.panel-h > .pol-add { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 /* ---- org page (/orgs/<org>): stat tiles, repository list, pager ---- */
 .org-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
@@ -5352,11 +5373,6 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
   color: var(--warn); margin: 8px 0 0;
 }
 .org-repo-note { flex-basis: 100%; margin: 0; }
-/* The repository Settings tab: Disable, with the unreachable line beside it. */
-.repo-disable { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
-.repo-disable .repo-unreachable-note { margin: 0; }
-.repo-move { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
-
 /* The Run page's Policy decisions: under a blocked line, and in their dialog. */
 .run-pol-list { padding: 8px 0 2px; }
 .run-pol-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
@@ -5378,6 +5394,10 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
   padding: 10px 12px; display: flex; flex-direction: column; gap: 10px;
 }
 .pol-rule-h { display: flex; align-items: center; gap: 9px; font: var(--t-label); }
+.pol-every { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0; }
+.pol-yaml { display: grid; gap: 12px; }
+.pol-save-b { flex: 1 1 auto; min-width: 0; display: grid; gap: 6px; }
+.pol-save-b p { margin: 0; }
 .pol-kinds { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .pol-diags { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .pol-diags li { display: flex; gap: 6px; align-items: baseline; }

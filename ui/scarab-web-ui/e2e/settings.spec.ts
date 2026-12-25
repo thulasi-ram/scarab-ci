@@ -227,10 +227,10 @@ test("an org the caller does not administer shows no org sections", async ({ pag
   await expect(nav.getByRole("link", { name: "Members" })).toHaveCount(0);
 });
 
-// Review M2: Discard changes rebuilt the form from the read the page started
-// with, and its tag, so after a part of a Save stored (or another admin's
-// change) the next Save was refused 412. It reads the Environment again.
-test("Discard changes reads the environment again", async ({ page }) => {
+// Discard once rebuilt the form from the read the page started with, and its
+// tag, so after a part of a Save stored (or another admin's change) the next
+// Save was refused 412. It reads the Environment again.
+test("Discard reads the environment again", async ({ page }) => {
   await page.addInitScript(() => {
     (window as unknown as { __scarabMockSlow: unknown }).__scarabMockSlow = {
       method: "GET",
@@ -240,30 +240,32 @@ test("Discard changes reads the environment again", async ({ page }) => {
   });
   await page.goto("/orgs/acme/settings/environments/production/manage");
   const manage = page.locator("section.page");
-  const description = manage.getByRole("textbox", { name: "description", exact: true });
-  await expect(description).toHaveValue("customer-facing, eu-west-1 + us-east-1");
+  await manage.getByRole("button", { name: "Edit Branches and tags" }).click();
+  const refs = manage.getByRole("textbox", { name: "Allowed branches and tags" });
+  await expect(refs).toHaveValue("refs/heads/main");
   const reads = () =>
     page.evaluate(() => (window as unknown as { __scarabMockSlow: { seen: number } }).__scarabMockSlow.seen);
   expect(await reads()).toBe(1);
-  await description.fill("customer-facing, eu-west-1");
-  const discard = manage.getByRole("button", { name: "Discard changes" });
-  await discard.click();
+  await refs.fill("refs/heads/release/*");
+  const unsaved = manage.getByRole("region", { name: "Unsaved changes" });
+  await unsaved.getByRole("button", { name: "Discard" }).click();
   // The button says it is reading while the request runs.
-  await expect(manage.getByRole("button", { name: "Reading…" })).toHaveAttribute("aria-busy", "true");
-  await expect(description).toHaveValue("customer-facing, eu-west-1 + us-east-1");
+  await expect(unsaved.getByRole("button", { name: "Reading…" })).toHaveAttribute("aria-busy", "true");
+  await expect(unsaved).toHaveCount(0);
   expect(await reads()).toBe(2);
-  await expect(manage.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await manage.getByRole("button", { name: "Edit Branches and tags" }).click();
+  await expect(refs).toHaveValue("refs/heads/main");
 });
 
 test("an environment is managed on one page, and its old addresses redirect there", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments");
   // The list shows the display name, with the name pipelines use beside it,
-  // and New environment sits in the section header.
-  const list = page.getByRole("list", { name: "Environments" });
-  await expect(page.locator(".oenv-name", { hasText: "production" })).toBeVisible();
-  await expect(page.locator(".panel-h").getByRole("button", { name: "New environment" })).toBeVisible();
-  await list.getByRole("listitem").filter({ hasText: "Production" }).getByRole("link", { name: "Manage" }).click();
+  // and New environment sits beside the page title.
+  const row = page.getByRole("table", { name: "Environments" }).getByRole("row").filter({ hasText: "Production" });
+  await expect(row).toContainText("production");
+  await expect(page.locator(".page-head").getByRole("button", { name: "New environment" })).toBeVisible();
+  await row.getByRole("link", { name: "Production" }).click();
   await expect(page).toHaveURL(/\/orgs\/acme\/settings\/environments\/production\/manage$/);
 
   // It sits in the settings frame, with its section marked in the sidebar.
@@ -276,33 +278,27 @@ test("an environment is managed on one page, and its old addresses redirect ther
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Environments\s*Production$/);
   await expect(page.locator(".page-sub")).toContainText("production");
 
-  // The details are the form, filled with what is stored.
+  // What a deploy needs, then the rules that make it so, none open.
   const manage = page.locator("section.page");
-  await expect(manage.getByRole("textbox", { name: "description", exact: true })).toHaveValue(
-    "customer-facing, eu-west-1 + us-east-1",
-  );
-  await expect(manage.getByRole("textbox", { name: "Display name", exact: true })).toHaveValue("Production");
-  await expect(manage.getByRole("list", { name: "Approvers" })).toContainText("ops-lead");
-  await expect(manage.getByRole("heading", { name: "1 person can approve now" })).toBeVisible();
-  await expect(manage.getByRole("checkbox", { name: /every project in acme/i })).toBeChecked();
-  await expect(manage.getByRole("heading", { name: /Projects that may use Production/ })).toBeVisible();
-  await expect(manage.getByRole("list", { name: "Project overlays and grants" })).toBeVisible();
-  await expect(manage.getByRole("button", { name: "Duplicate" })).toBeVisible();
-  // Nothing changed yet, so there is nothing to save or discard.
-  const save = manage.getByRole("button", { name: "Save", exact: true });
-  const discard = manage.getByRole("button", { name: "Discard changes" });
-  await expect(save).toBeDisabled();
-  await expect(discard).toBeDisabled();
-  await manage.getByRole("textbox", { name: "description", exact: true }).fill("customer-facing, eu-west-1");
-  await expect(save).toBeEnabled();
-  await discard.click();
-  await expect(manage.getByRole("textbox", { name: "description", exact: true })).toHaveValue(
-    "customer-facing, eu-west-1 + us-east-1",
-  );
-  await expect(save).toBeDisabled();
+  await expect(manage.getByText("A deploy from main needs approval from ops-lead.")).toBeVisible();
+  await expect(manage.getByText("All required · 1 person can approve now")).toBeVisible();
+  await expect(manage.getByText("All projects in acme")).toBeVisible();
+  await expect(manage.getByRole("textbox")).toHaveCount(0);
+
+  // An edit is kept, and shown, when its row is closed.
+  const unsaved = manage.getByRole("region", { name: "Unsaved changes" });
+  await manage.getByRole("button", { name: "Edit Wait and reason" }).click();
+  await manage.getByRole("textbox", { name: "Wait", exact: true }).fill("15");
+  await manage.getByRole("button", { name: "Close Wait and reason" }).click();
+  await expect(manage.getByText("15 minutes · reason optional")).toBeVisible();
+  await expect(unsaved).toContainText("Unsaved: Wait and reason");
+  await unsaved.getByRole("button", { name: "Discard" }).click();
+  await expect(unsaved).toHaveCount(0);
+  await expect(manage.getByText("No wait · reason optional")).toBeVisible();
 
   // Delete asks, in a dialog, for the exact name before it is allowed.
-  await manage.getByRole("button", { name: "Delete environment" }).click();
+  await manage.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   const dialog = page.getByRole("dialog");
   const confirm = dialog.getByRole("textbox", { name: "Type production to confirm" });
   const go = dialog.getByRole("button", { name: "Delete environment" });
@@ -323,6 +319,34 @@ test("an environment is managed on one page, and its old addresses redirect ther
   expect(errors).toEqual([]);
 });
 
+test("an environment's name and description change in a dialog, once its rules are saved", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/environments/production/manage");
+  const manage = page.locator("section.page");
+  const more = manage.getByRole("button", { name: "More actions" });
+  const edit = page.getByRole("menuitem", { name: /Edit name and description/ });
+  // Saving the name reads the page again, which would drop an unsaved rule.
+  await manage.getByRole("button", { name: "Edit Projects" }).click();
+  await manage.getByRole("checkbox", { name: "All projects in acme" }).uncheck();
+  await more.click();
+  await expect(edit).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await manage.getByRole("button", { name: "Discard" }).click();
+
+  await more.click();
+  await edit.click();
+  const dialog = page.getByRole("dialog");
+  const save = dialog.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("textbox", { name: "Description" }).fill("customer-facing");
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Production is saved.")).toBeVisible();
+  await expect(page.locator(".page-sub")).toContainText("customer-facing");
+  await expect(page.locator(".page-sub")).not.toContainText("eu-west-1");
+  expect(errors).toEqual([]);
+});
+
 test("New environment opens its dialog from the section header and lands on the new one's page", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments");
@@ -340,48 +364,63 @@ test("an environment's approval gate settings save on its page", async ({ page }
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments/production/manage");
   const manage = page.locator("section.page");
-  const mode = manage.getByRole("combobox", { name: "When a pipeline has no approval gate" });
-  await expect(mode).toHaveText("Add an approval gate");
-  await expect(manage.getByRole("textbox", { name: "Added gate expiry" })).toHaveValue("86400");
-  await expect(manage.getByRole("textbox", { name: "Maximum approval age" })).toHaveValue("86400");
+  await manage.getByRole("button", { name: "Edit Approval gate" }).click();
+  const mode = manage.getByRole("combobox", { name: "Pipeline without a gate" });
+  await expect(mode).toHaveText("Add a gate");
+  await expect(manage.getByRole("textbox", { name: "Added gate expires after" })).toHaveValue("1");
+  await expect(manage.getByRole("textbox", { name: "Approval valid for" })).toHaveValue("1");
   // One approver: a count above it cannot be saved.
+  await manage.getByRole("button", { name: "Edit Approvers" }).click();
   const required = manage.getByRole("textbox", { name: "Required approvals" });
   await required.fill("2");
   await expect(manage.getByRole("alert")).toContainText("With one approver, the only count is 1.");
-  await expect(manage.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  const unsaved = manage.getByRole("region", { name: "Unsaved changes" });
+  await expect(unsaved.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await required.fill("1");
   await choose(page, mode, "Refuse the run");
-  await manage.getByRole("button", { name: "Save", exact: true }).click();
+  // One Save sends both rows.
+  await expect(unsaved).toContainText("Unsaved: Approvers, Approval gate");
+  await unsaved.getByRole("button", { name: "Save", exact: true }).click();
 
-  // It stays on the page, the form now holding what is stored.
+  // It stays on the page, the rows now holding what is stored.
   await expect(page.getByText("Production is saved.")).toBeVisible();
   await expect(page).toHaveURL(/\/orgs\/acme\/settings\/environments\/production\/manage$/);
-  await expect(mode).toHaveText("Refuse the run");
-  await expect(required).toHaveValue("1");
-  await expect(manage.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(unsaved).toHaveCount(0);
+  await expect(manage.getByText("Run refused when missing")).toBeVisible();
+  await expect(manage.getByText("1 required · 1 person can approve now")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
 test("an item the Helm chart owns is read-only, and its approver can be confirmed", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments");
-  await page.getByRole("list", { name: "Environments" }).getByRole("link", { name: "Sandbox" }).click();
+  await page.getByRole("table", { name: "Environments" }).getByRole("link", { name: "Sandbox" }).click();
   const manage = page.locator("section.page");
-  await expect(manage.getByText("The Helm chart of this server sets this environment")).toBeVisible();
-  await expect(manage.getByRole("textbox", { name: "Display name" })).toBeDisabled();
-  await expect(manage.getByRole("textbox", { name: "Allowed refs" })).toBeDisabled();
-  await expect(manage.getByRole("combobox", { name: "When a pipeline has no approval gate" })).toBeDisabled();
-  for (const name of ["Save", "Grant privileges", "Delete environment", /^Remove /]) {
+  await expect(manage.getByText("Managed by Helm, under scarab.orgSettings")).toBeVisible();
+  await expect(manage.getByText("3 approvers were not found, so nothing can be approved.")).toBeVisible();
+  for (const name of [/^Edit /, "Save", "Grant privileges", "Add maintainer"]) {
     await expect(manage.getByRole("button", { name })).toHaveCount(0);
   }
+  await manage.getByRole("button", { name: "More actions" }).click();
+  await expect(page.getByRole("menuitem", { name: /Edit name and description/ })).toBeDisabled();
+  await expect(page.getByRole("menuitem", { name: /Delete/ })).toBeDisabled();
+  await expect(page.getByRole("menuitem", { name: /Duplicate/ })).toBeEnabled();
+  await page.keyboard.press("Escape");
 
+  await manage.getByRole("button", { name: "Fix approvers" }).click();
   const waiting = manage.getByRole("list", { name: "Approvers not found" });
   await expect(waiting.getByRole("listitem")).toHaveCount(3);
   await waiting.getByRole("button", { name: "Confirm this person" }).click();
+  // The list stays open for the rest.
   await expect(waiting.getByRole("listitem")).toHaveCount(2);
-  await expect(manage.getByRole("list", { name: "Who can approve" })).toContainText("t.nguyen");
+  await expect(manage.getByText("All required · 2 people can approve now")).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
+test("a policy the Helm chart owns is read-only", async ({ page }) => {
+  const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies/pol-6");
+  const manage = page.locator("section.page");
   await expect(manage.getByText("The Helm chart of this server sets this policy")).toBeVisible();
   await expect(manage.getByRole("textbox", { name: "Name" })).toBeDisabled();
   for (const name of ["Save", "Delete policy"]) {
@@ -390,14 +429,16 @@ test("an item the Helm chart owns is read-only, and its approver can be confirme
   expect(errors).toEqual([]);
 });
 
-test("a wait timer with no approvers is disabled and its environment warns", async ({ page }) => {
+test("a wait with no approvers is disabled and its environment warns", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments/staging/manage");
   const manage = page.locator("section.page");
-  await expect(manage.getByText(/The 10 minutes wait timer does nothing until this environment has approvers/)).toBeVisible();
-  const wait = manage.getByRole("textbox", { name: "Wait timer" });
+  await expect(manage.getByText("The wait of 10 minutes does nothing without an approver.")).toBeVisible();
+  await manage.getByRole("button", { name: "Edit Wait and reason" }).click();
+  const wait = manage.getByRole("textbox", { name: "Wait", exact: true });
   await expect(wait).toBeDisabled();
-  await expect(manage.getByText(/Needs approvers: the timer waits on the approval gate/)).toBeVisible();
+  await expect(manage.getByText("Needs an approver: the approval gate is what waits.")).toBeVisible();
+  await manage.getByRole("button", { name: "Edit Approvers" }).click();
   await expect(manage.getByRole("textbox", { name: "Required approvals" })).toBeDisabled();
   // An approver turns both on.
   await manage.getByRole("textbox", { name: "Find a person or a group" }).fill("m.diaz");
@@ -430,7 +471,8 @@ test("a library list is added under Library policies, in audit mode", async ({ p
 test("duplicating an environment shows what was copied and what is left to do", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments/production/manage");
-  await page.getByRole("button", { name: "Duplicate" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Duplicate/ }).click();
   const dialog = page.getByRole("dialog");
   const go = dialog.getByRole("button", { name: "Duplicate", exact: true });
   const name = dialog.getByRole("textbox", { name: "New name" });
@@ -486,12 +528,8 @@ test("Install library opens a dialog, and its source is reviewed on its own page
   const probe = table.getByRole("row").filter({ hasText: "lib:acme::scarab-libs::http-probe" });
   await expect(probe).toContainText("8c2f4e1");
   await expect(probe).not.toContainText("→");
-  // A yank of a removed library and a trusted source that no installation
-  // holds stay on the list.
+  // A yank of a removed library is listed here.
   await expect(page.getByRole("list", { name: "Yanks of removed libraries" })).toContainText("lib:acme::scarab-libs::slack-notify");
-  await expect(page.getByRole("list", { name: "Trusted sources no library comes from now" })).toContainText(
-    "release-notes.yaml",
-  );
 
   await page.getByRole("button", { name: "Install library" }).click();
   const dialog = page.getByRole("dialog");
@@ -735,22 +773,33 @@ test("a library's yanked versions are on its manage page; the list keeps a remov
   expect(errors).toEqual([]);
 });
 
-test("Library policies list the sources trusted with the forge token, read-only", async ({ page }) => {
+test("Trusted sources is one list, and a repository's Policies show it read-only", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/libraries");
-  const table = page.locator("#library-policies").getByRole("table", { name: "Sources trusted with the forge token" });
+  const table = page.getByRole("table", { name: "Trusted sources" });
   await expect(table.getByRole("row")).toHaveCount(4);
   const clone = table.getByRole("row").filter({ hasText: "source//clone.yaml" });
+  await expect(clone).toContainText("forge credentials");
   await expect(clone).toContainText("a.kim");
   await expect(clone.getByRole("link", { name: "lib:scarab-ci::source::clone" })).toHaveAttribute(
     "href",
     "/orgs/acme/settings/libraries/3e81c0a9f2/manage",
   );
-  const lone = table.getByRole("row").filter({ hasText: "release-notes.yaml" });
-  await expect(lone).toContainText("no installed library");
-  await expect(lone.getByRole("link")).toHaveCount(0);
+  // Trust in a source with a library is stopped on that library's page.
+  await expect(clone.getByRole("button")).toHaveCount(0);
+
+  await page.goto("/acme/web?tab=settings&section=policies");
+  await expect(table.getByRole("row")).toHaveCount(4);
   await expect(table.getByRole("button")).toHaveCount(0);
-  await expect(page.getByText("Trust is given on a library's page and needs a passkey.")).toBeVisible();
+
+  await page.goto("/orgs/acme/settings/libraries");
+  const lone = table.getByRole("row").filter({ hasText: "release-notes.yaml" });
+  await expect(lone).toContainText("none installed");
+  await expect(lone.getByRole("link")).toHaveCount(0);
+  await lone.getByRole("button", { name: "Stop trusting" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Stop trusting" }).click();
+  await expect(page.getByText(/release-notes\.yaml is no longer trusted with forge credentials\./)).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(3);
   expect(errors).toEqual([]);
 });
 
