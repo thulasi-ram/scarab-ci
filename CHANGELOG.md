@@ -32,6 +32,9 @@ release.yml uses that version's section as the GitHub Release text. See
   and the field that closes each. `allow_fork_code: false` closes any other profile to forks, except the default one.
   In a profile that stays open, a fork can read a literal `env` value, and can pull and copy any image an
   `imagePullSecrets` reaches.
+  The rule is checked when a Run is created. A fork's Run created before the upgrade, or by a 0.30 Pod during a
+  `RollingUpdate`, keeps the profiles it was admitted with, also when it is approved or rerun later: cancel it if it
+  must not run on one.
   See [Profiles in a Run of a fork's code](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#profiles-in-a-run-of-a-forks-code).
 - **On a cluster that refuses a seccomp profile, or where OpenShift picks the user ids, change your values before you
   upgrade.** The chart's `podSecurityContext` now sets `seccompProfile: RuntimeDefault` and `runAsGroup: 65532`, and helm
@@ -60,15 +63,15 @@ release.yml uses that version's section as the GitHub Release text. See
   No Run has a key yet, so the index starts empty, but the build still reads the whole table and waits as the others do.
   If the index is ever missing or invalid, a start with a key is refused with 503 (`idempotency_unavailable`), which
   includes every start from `scarab run` and the web UI. The next server start builds it again.
-- **With `strategy.type: RollingUpdate`, a commit can show the wrong Run's status until every server Pod is new.** The
-  0.30 Pods still post whichever Run ended last. A status of a Run that starts, ends or is rerun after the upgrade
-  follows the new rule, listed under Bug Fixes.
+- **With `strategy.type: RollingUpdate`, a commit can get the wrong Run's status until every server Pod is new.** The
+  0.30 Pods still post whichever Run ended last. A wrong status they posted stays until a Run of that pipeline on the
+  commit starts or is rerun, which follows the new rule, listed under Bug Fixes.
 - **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0174_revert.sql`,
   `rollback/0173_revert.sql`, `rollback/0172_revert.sql`, `rollback/0171_revert.sql`, `rollback/0170_revert.sql`,
   `rollback/0169_revert.sql` and `rollback/0168_revert.sql`, in that order. 0173 drops every idempotency key: a request
   sent again with its key then starts a second Run. 0169 builds the old index on `outbox` again. 0168 drops the column
   that records the check lane of each step, so the lanes of existing steps are lost: after another upgrade, a failure in
-  one of them fails its Run. Take `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does
+  one of them fails its Run. It also deletes the statuses of lanes that wait to be posted, which 0.30 never posts. Take `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does
   not start with them. Every profile that is not `registry_auth_only` or `privileged_only` is then open to forks and to
   every Project again.
 
@@ -154,6 +157,8 @@ release.yml uses that version's section as the GitHub Release text. See
   goes on. A Run of a fork's code never replaces the status of a Run of the repository's own code: beside one, it posts as
   `scarab/<pipeline> (fork)`. When a push fails `ci` and a fork's pull request on the same commit passes it, `scarab/ci`
   stays red and `scarab/ci (fork)` is green. A commit with only a fork's Runs shows them under `scarab/ci`, as before.
+  A refused Run is outside this rule: when a fork's Run is refused, its failure posts as `scarab/ci`, also over the
+  green of the repository's own Run on that commit.
   See [Commit statuses](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#commit-statuses).
 
 - **A Run refused for what a step asks for gets a failed check.** When a push or a pull request started a pipeline with
