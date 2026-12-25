@@ -1,4 +1,4 @@
-mod checks;
+mod commit_status;
 mod config_connections;
 mod connections;
 mod credentials;
@@ -10,6 +10,5 @@ mod org_connections;
 mod org_connections_pg;
 mod router;
 mod slice3_e2e;
-mod status_owner;
 mod step_up_org;
 mod token;

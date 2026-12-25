@@ -576,7 +576,7 @@ verdict.
 | B8 | a claim ends while its post is on the way |
 
 B2 and B3 check that L1 can see such a mistake; the server tests in
-`crates/scarab-server/tests/server/runs/check_lanes.rs` already cover both. B7
+`crates/scarab-server/tests/server/forge/commit_status/check_lanes.rs` already cover both. B7
 and B8 are the two conditions the fix of B6 depends on. The post that lands
 last can be an old one, and then only its own message brings the server back:
 that message must be posted again whatever its round (B7), and no other server
@@ -606,10 +606,10 @@ What the lane model leaves out:
   tests), and more than one lane: each has its own context on the forge.
 - The Run's own status. It goes through the same drain and the same re-read.
 - Several Runs that post under one name. The model has one Run, so it does not
-  cover which Run owns the name, a Rerun that takes it, or the rule that a
-  fork's Run never takes it from one of the repository's own code. The server
-  tests in `crates/scarab-server/tests/server/forge/status_owner.rs` cover
-  them, each with the interleaving it names.
+  cover which Run owns the name, a Rerun that takes it, or the name of its own
+  that a fork's Run has beside one of the repository's own code. The server
+  tests in `crates/scarab-server/tests/server/forge/commit_status/owner.rs`
+  cover them, each with the interleaving it names.
 - A request the server gave up on that the forge applies after the redelivery,
   and a message given up after its last delivery attempt. In both the forge can
   keep an old status.

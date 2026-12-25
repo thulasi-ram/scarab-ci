@@ -1,16 +1,15 @@
 //! Which Run's status a commit shows when several Runs of one pipeline are on
-//! it (git-bug 899d10e): the one started, rerun or retried last, and never a
-//! Run of a fork's code over one of the repository's own. Real engine and
-//! drain over InMemoryDb, FakeExecutor and FakeForge.
+//! it (git-bug 899d10e): the one started, rerun or retried last. A Run of a
+//! fork's code beside one of the repository's own code posts under a name of
+//! its own.
 
-use scarab_engine::ports::{ExecState, FailureClass};
+use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
-use scarab_engine::{EventPayload, RunId, RunStatus, Scheduler, StepId, StepStatus};
-use scarab_forge::{Event, RepoRef, StatusState};
-use scarab_server::{
-    drain_forge_statuses, trigger_run_from_event, trigger_runs_from_event, AdmissionPorts,
-};
-use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryIdentities};
+use scarab_engine::{EventPayload, RunId, RunStatus, StepStatus};
+use scarab_forge::{Event, StatusState};
+use scarab_server::{trigger_is_fork_code, trigger_run_from_event, AdmissionPorts};
+
+use super::{crash, push, repo, World, SHA};
 
 use StatusState::{Failure, Pending, Success};
 
@@ -23,31 +22,24 @@ steps:
   - { id: build, image: busybox, command: ["true"] }
 "#;
 
+const WITH_LANE: &str = r#"
+name: ci
+on:
+  push: {}
+  pull_request: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - { id: scan, image: busybox, command: ["true"], check_lane: advisory }
+"#;
+
+const FILE: &str = ".scarab/ci.yaml";
 const NAME: &str = "scarab/ci";
+const FORK_NAME: &str = "scarab/ci (fork)";
 const LANE: &str = "scarab/ci/advisory";
-const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const FORK_LANE: &str = "scarab/ci/advisory (fork)";
 
-fn repo() -> RepoRef {
-    RepoRef {
-        owner: "acme".into(),
-        name: "app".into(),
-    }
-}
-
-fn push() -> Event {
-    Event::Push {
-        actor: "octocat".into(),
-        actor_id: String::new(),
-        repo: repo(),
-        r#ref: "refs/heads/widget".into(),
-        after: SHA.into(),
-        message: "add the widget".into(),
-        before: String::new(),
-        changed_paths: Default::default(),
-    }
-}
-
-/// Pull request `number`, whose head is the commit [`push`] pushes.
+/// Pull request `number`, whose head is the commit [`push`] pushes: from the
+/// branch `widget`, or from a fork.
 fn pull_request(number: u64, fork: bool) -> Event {
     Event::PullRequest {
         actor: "octocat".into(),
@@ -62,63 +54,23 @@ fn pull_request(number: u64, fork: bool) -> Event {
     }
 }
 
-fn crash() -> ExecState {
-    ExecState::Failed {
-        exit_code: Some(1),
-        class: FailureClass::Step,
-        cause: None,
-    }
-}
-
-struct World {
-    forge: FakeForge,
-    db: InMemoryDb,
-    clock: FakeClock,
-    exec: FakeExecutor,
-}
-
 impl World {
-    fn new(pipeline: &str) -> Self {
-        Self {
-            forge: FakeForge::new().with_file(".scarab/ci.yaml", pipeline),
-            db: InMemoryDb::new(),
-            clock: FakeClock::new(1_000),
-            exec: FakeExecutor::new(),
-        }
-    }
-
-    /// The Run `event` starts, one second after whatever came before it, with
-    /// its Steps launched.
+    /// The Run `event` starts, with its Steps launched.
     async fn start(&self, event: &Event) -> RunId {
-        self.clock.advance(1_000);
-        let runs = trigger_runs_from_event(
-            &self.forge,
-            &self.db,
-            &self.clock,
-            AdmissionPorts::governance(None),
-            event,
-        )
-        .await
-        .unwrap()
-        .runs;
+        let runs = self.trigger(event).await;
         let [run] = &runs[..] else {
             panic!("one Run, not {runs:?}");
         };
+        if let Event::PullRequest { fork, .. } = event {
+            // A pull request whose branch the forge does not have at its head
+            // runs as fork code whatever the event says.
+            let record = self.db.run_trigger_record(run).await.unwrap().unwrap();
+            let is_fork = trigger_is_fork_code(self.db.as_ref(), &record["trigger"]["event"]);
+            assert_eq!(is_fork.await.unwrap(), *fork);
+        }
         self.ticks(run, 3).await;
         assert_eq!(self.status(run).await, RunStatus::Running);
         run.clone()
-    }
-
-    async fn ticks(&self, run: &RunId, n: u32) {
-        let sched =
-            Scheduler::new(&self.db, &self.clock, &self.exec, "sched").with_outbox_visibility_ms(0);
-        for _ in 0..n {
-            sched.tick(run).await.expect("tick");
-        }
-    }
-
-    async fn status(&self, run: &RunId) -> RunStatus {
-        self.db.run_status(run).await.unwrap().expect("the Run")
     }
 
     /// End attempt `attempt` of `step` in `outcome` when it is next polled.
@@ -134,61 +86,11 @@ impl World {
         assert!(self.status(run).await.is_terminal());
     }
 
-    async fn rerun(&self, run: &RunId, step: &str) {
-        self.clock.advance(1_000);
-        scarab_engine::rerun_step(&self.db, &self.clock, run, &StepId(step.into()), None)
-            .await
-            .expect("rerun");
-    }
-
-    async fn retry(&self, run: &RunId, step: &str) {
-        self.clock.advance(1_000);
-        scarab_engine::retry_step(&self.db, &self.clock, run, &StepId(step.into()), None)
-            .await
-            .expect("retry");
-    }
-
-    /// One pass of the replica `owner`, whose claims lapse at once.
-    async fn drain_as(&self, owner: &str) -> Result<usize, scarab_engine::DbError> {
-        drain_forge_statuses(
-            &self.forge,
-            &InMemoryIdentities::new(),
-            &self.db,
-            owner,
-            32,
-            0,
-            "http://scarab.test",
-        )
-        .await
-    }
-
-    /// Drain, and nothing is left to post.
-    async fn drain(&self) {
-        self.drain_as("drainer").await.unwrap();
-        assert!(!self.left().await, "a message is left");
-    }
-
-    /// Whether a status message waits for a replica.
-    async fn left(&self) -> bool {
-        for kind in [
-            scarab_engine::RUN_STATUS_CHANGED,
-            scarab_engine::CHECK_LANE_CHANGED,
-        ] {
-            let claimed = self.db.claim_outbox("probe", Some(kind), 100, 0).await;
-            if !claimed.unwrap().is_empty() {
-                return true;
-            }
-        }
-        false
-    }
-
     /// What was posted under `context`, in order: the state, and the Run the
     /// status links.
-    fn posted(&self, context: &str) -> Vec<(StatusState, RunId)> {
-        self.forge
-            .statuses_on(SHA)
+    fn linked(&self, context: &str) -> Vec<(StatusState, RunId)> {
+        self.statuses(context)
             .into_iter()
-            .filter(|s| s.context == context)
             .map(|s| {
                 let run = s.target_url.rsplit('/').next().unwrap();
                 (s.state, RunId(run.into()))
@@ -197,8 +99,18 @@ impl World {
     }
 
     fn assert_shows(&self, context: &str, state: StatusState, run: &RunId) {
-        let posted = self.posted(context);
-        assert_eq!(posted.last(), Some(&(state, run.clone())), "{posted:?}");
+        let posted = self.linked(context);
+        let shown = posted.last();
+        assert_eq!(shown, Some(&(state, run.clone())), "{context}: {posted:?}");
+    }
+
+    /// Nothing else was ever posted under `context`.
+    fn assert_only(&self, context: &str, state: StatusState, run: &RunId) {
+        let posted = self.linked(context);
+        assert!(
+            !posted.is_empty() && posted.iter().all(|p| *p == (state, run.clone())),
+            "{context}: {posted:?}"
+        );
     }
 }
 
@@ -207,7 +119,7 @@ impl World {
 /// Kills: the last Run to END owning the name.
 #[tokio::test]
 async fn an_older_run_that_ends_later_leaves_the_newer_ones_status() {
-    let w = World::new(CI);
+    let w = World::new(&[(FILE, CI)]);
     let older = w.start(&push()).await;
     w.drain().await;
     w.assert_shows(NAME, Pending, &older);
@@ -218,9 +130,9 @@ async fn an_older_run_that_ends_later_leaves_the_newer_ones_status() {
     w.drain().await;
     w.assert_shows(NAME, Success, &newer);
     assert!(
-        w.posted(NAME).iter().all(|(state, _)| *state != Failure),
+        w.linked(NAME).iter().all(|(state, _)| *state != Failure),
         "{:?}",
-        w.posted(NAME)
+        w.linked(NAME)
     );
 }
 
@@ -229,7 +141,7 @@ async fn an_older_run_that_ends_later_leaves_the_newer_ones_status() {
 /// Kills: the owner taken from the creation time alone.
 #[tokio::test]
 async fn a_rerun_takes_the_name_back() {
-    let w = World::new(CI);
+    let w = World::new(&[(FILE, CI)]);
     let older = w.start(&push()).await;
     w.end(&older, 1, crash()).await;
     let newer = w.start(&pull_request(7, false)).await;
@@ -261,7 +173,7 @@ steps:
   - { id: slow, image: busybox, command: ["true"] }
 "#;
     for (ended, retried) in [(ExecState::Succeeded, false), (crash(), true)] {
-        let w = World::new(TWO);
+        let w = World::new(&[(FILE, TWO)]);
         let older = w.start(&push()).await;
         w.settle(&older, "build", 1, ended);
         w.ticks(&older, 5).await;
@@ -285,32 +197,38 @@ steps:
 /// The older Run's `failure` is on its way to a slow forge while a newer Run
 /// starts and another replica posts for it; the `failure` lands last. The
 /// drain that sent it posts the newer Run's `pending` over it, also when it
-/// never hears the answer and only the redelivery can.
-/// Kills: a read after the post that compares the poster's own Run only.
+/// never hears the answer and only the redelivery can. So does the drain of a
+/// fork's Run, alone on the commit when it posted.
+/// Kills: a read after the post that compares the poster's own Run only; a
+/// fork Run's message that leaves the plain name alone beside an own-code Run.
 #[tokio::test]
 async fn a_late_post_of_a_run_that_lost_the_name_is_corrected() {
-    for answered in [true, false] {
-        let w = World::new(CI);
-        let older = w.start(&push()).await;
+    for (first, second, answered) in [
+        (push(), pull_request(7, false), true),
+        (push(), pull_request(7, false), false),
+        (pull_request(8, true), push(), true),
+        (pull_request(8, true), push(), false),
+    ] {
+        let w = World::new(&[(FILE, CI)]);
+        let older = w.start(&first).await;
         w.drain().await;
         w.end(&older, 1, crash()).await;
         let mut post = w.forge.hold_next_status(NAME);
-        let (sent, newer) = tokio::join!(w.drain_as("replica-a"), async {
+        let ((), newer) = tokio::join!(w.drain_as("replica-a"), async {
             post.sent().await;
-            let newer = w.start(&pull_request(7, false)).await;
-            w.drain_as("replica-b").await.unwrap();
+            let newer = w.start(&second).await;
+            w.drain_as("replica-b").await;
             w.assert_shows(NAME, Pending, &newer);
             post.land(answered);
             newer
         });
-        sent.unwrap();
-        assert!(w.posted(NAME).contains(&(Failure, older.clone())));
+        assert!(w.linked(NAME).contains(&(Failure, older.clone())));
         if !answered {
             w.assert_shows(NAME, Failure, &older);
             w.drain().await;
         }
         w.assert_shows(NAME, Pending, &newer);
-        assert!(!w.left().await, "answered: {answered}");
+        assert!(w.claimable().await.is_empty(), "answered: {answered}");
     }
 }
 
@@ -320,13 +238,13 @@ async fn a_late_post_of_a_run_that_lost_the_name_is_corrected() {
 /// on.
 #[tokio::test]
 async fn a_superseded_run_leaves_its_successors_status() {
-    let w = World::new(CI);
+    let w = World::new(&[(FILE, CI)]);
     let older = w.start(&push()).await;
     w.drain().await;
     let newer = w.start(&push()).await;
     assert_eq!(w.status(&older).await, RunStatus::Cancelled);
     w.drain().await;
-    let posted = w.posted(NAME);
+    let posted = w.linked(NAME);
     assert_eq!(posted[0], (Pending, older));
     assert!(
         posted[1..].iter().all(|p| *p == (Pending, newer.clone())) && posted.len() > 1,
@@ -347,7 +265,7 @@ steps:
   - { id: build, image: busybox, command: ["true"] }
   - { id: ship, image: busybox, command: ["true"], when: "event.branch == 'main'" }
 "#;
-    let w = World::new(GUARDED);
+    let w = World::new(&[(FILE, GUARDED)]);
     let older = w.start(&push()).await;
     w.end(&older, 1, ExecState::Succeeded).await;
     w.drain().await;
@@ -365,8 +283,8 @@ steps:
     });
     let created = trigger_run_from_event(
         &w.forge,
-        &w.db,
-        &w.clock,
+        w.db.as_ref(),
+        w.clock.as_ref(),
         AdmissionPorts::governance(None),
         &push(),
     )
@@ -385,71 +303,76 @@ steps:
 /// covers the newer one's `success`, and no message is left to correct it).
 #[tokio::test]
 async fn a_status_waits_while_its_owner_cannot_be_read() {
-    let w = World::new(CI);
+    let w = World::new(&[(FILE, CI)]);
     let older = w.start(&push()).await;
     let newer = w.start(&pull_request(7, false)).await;
     w.end(&newer, 1, ExecState::Succeeded).await;
     w.drain().await;
-    let before = w.posted(NAME);
+    let before = w.linked(NAME);
 
     w.end(&older, 1, crash()).await;
     w.db.fail_trigger_reads(&newer);
-    w.drain_as("drainer").await.expect_err("the read failed");
-    assert_eq!(w.posted(NAME), before);
+    w.try_drain("drainer").await.expect_err("the read failed");
+    assert_eq!(w.linked(NAME), before);
     w.db.heal_run(&newer);
-    assert!(w.left().await, "the message waits");
+    assert!(!w.claimable().await.is_empty(), "the message waits");
     w.drain().await;
     w.assert_shows(NAME, Success, &newer);
 }
 
 /// Anyone may open a pull request from a fork whose head is a commit of the
 /// repository. Its Run passes, and is rerun, and the `failure` of the
-/// repository's own Run stands: the fork's Run posts nothing.
-/// Kills: the claim time compared across the two kinds of Run.
+/// repository's own Run stands: the fork's Run posts under its own name.
+/// Kills: the claim time compared across the two kinds of Run; a fork's Run
+/// that posts nowhere.
 #[tokio::test]
-async fn a_fork_run_never_takes_the_name_from_an_own_code_run() {
-    let w = World::new(CI);
+async fn a_fork_run_beside_an_own_code_run_posts_under_its_own_name() {
+    let w = World::new(&[(FILE, CI)]);
     let own = w.start(&push()).await;
     w.end(&own, 1, crash()).await;
     let fork = w.start(&pull_request(8, true)).await;
     w.drain().await;
+    w.assert_shows(FORK_NAME, Pending, &fork);
     w.end(&fork, 1, ExecState::Succeeded).await;
     w.drain().await;
+    w.assert_shows(FORK_NAME, Success, &fork);
     w.rerun(&fork, "build").await;
     w.drain().await;
+    w.assert_shows(FORK_NAME, Pending, &fork);
     w.end(&fork, 2, ExecState::Succeeded).await;
     w.drain().await;
-    let posted = w.posted(NAME);
-    assert!(
-        !posted.is_empty() && posted.iter().all(|p| *p == (Failure, own.clone())),
-        "{posted:?}"
-    );
+    w.assert_shows(FORK_NAME, Success, &fork);
+    w.assert_only(NAME, Failure, &own);
 }
 
-/// A fork's Run has the name while it is alone, and gives it up to the first
-/// Run of the repository's own code.
-/// Kills: a fork's Run that never posts; one that keeps the name it had.
+/// A fork's Run has the plain name while it is alone, and gives it up to the
+/// first Run of the repository's own code. It had ended by then, and is not
+/// posted again.
+/// Kills: a fork's Run alone on the commit that does not answer the check its
+/// pull request needs; one that keeps the name it had.
 #[tokio::test]
 async fn an_own_code_run_takes_the_name_from_a_fork_run() {
-    let w = World::new(CI);
+    let w = World::new(&[(FILE, CI)]);
     let fork = w.start(&pull_request(8, true)).await;
     w.end(&fork, 1, ExecState::Succeeded).await;
     w.drain().await;
-    w.assert_shows(NAME, Success, &fork);
+    w.assert_only(NAME, Success, &fork);
     let own = w.start(&push()).await;
     w.drain().await;
     w.assert_shows(NAME, Pending, &own);
     w.end(&own, 1, crash()).await;
     w.drain().await;
     w.assert_shows(NAME, Failure, &own);
+    assert!(w.linked(FORK_NAME).is_empty());
 }
 
-/// Between Runs of fork code the last one started or rerun has the name.
+/// Between Runs of fork code the last one started or rerun has the name, the
+/// plain one and then the fork one.
 /// Kills: the first fork Run found keeping it; a Rerun that claims nothing
 /// because the Run is a fork's.
 #[tokio::test]
 async fn the_last_claim_wins_between_fork_runs() {
-    let w = World::new(CI);
+    let w = World::new(&[(FILE, CI)]);
     let first = w.start(&pull_request(8, true)).await;
     let second = w.start(&pull_request(9, true)).await;
     w.end(&second, 1, ExecState::Succeeded).await;
@@ -459,6 +382,109 @@ async fn the_last_claim_wins_between_fork_runs() {
     w.rerun(&first, "build").await;
     w.drain().await;
     w.assert_shows(NAME, Pending, &first);
+
+    w.start(&push()).await;
+    w.rerun(&second, "build").await;
+    w.end(&first, 2, crash()).await;
+    w.drain().await;
+    w.assert_only(FORK_NAME, Pending, &second);
+}
+
+/// The own-code Run is behind more fork Runs than the drain reads at a time.
+/// Kills: the newest fork Run taken for the owner after the first page.
+#[tokio::test]
+async fn an_own_code_run_keeps_the_name_behind_many_fork_runs() {
+    let w = World::new(&[(FILE, CI)]);
+    let own = w.start(&push()).await;
+    w.end(&own, 1, crash()).await;
+    w.drain().await;
+    // A page is 32 Runs.
+    for number in 100..133 {
+        assert_eq!(w.trigger(&pull_request(number, true)).await.len(), 1);
+    }
+    let last = w.start(&pull_request(200, true)).await;
+    w.end(&last, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_only(NAME, Failure, &own);
+    w.assert_shows(FORK_NAME, Success, &last);
+}
+
+/// A follow-up builds the commit of the Run it follows. One that follows a
+/// fork's Run is fork code, though its own trigger says nothing of a fork.
+/// Kills: the fork flag read from the Run's own trigger.
+#[tokio::test]
+async fn a_follow_up_of_a_fork_run_is_a_fork_run() {
+    const LINT: &str = r#"
+name: lint
+on:
+  pull_request: {}
+steps:
+  - { id: lint, image: busybox, command: ["true"] }
+"#;
+    const AFTER_LINT: &str = r#"
+name: ci
+on:
+  push: {}
+  upstream: { pipeline: lint }
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[(FILE, AFTER_LINT), (".scarab/lint.yaml", LINT)]);
+    let own = w.start(&push()).await;
+    w.end(&own, 1, crash()).await;
+    let lint = w.start(&pull_request(8, true)).await;
+    // The server starts no follow-up of a fork's Run today; one recorded
+    // earlier can still post.
+    let follow_up = w
+        .start(&Event::Upstream {
+            repo: repo(),
+            run: lint.0,
+            generation: 0,
+            pipeline: "lint".into(),
+            status: "succeeded".into(),
+            r#ref: "refs/pull/8/head".into(),
+            sha: SHA.into(),
+            actor: String::new(),
+            chain: vec!["lint".into()],
+            allowed_failures: Vec::new(),
+            skipped_by_condition: Vec::new(),
+            skipped_by_condition_truncated: false,
+            check_lanes: Default::default(),
+        })
+        .await;
+    w.end(&follow_up, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_only(NAME, Failure, &own);
+    w.assert_shows(FORK_NAME, Success, &follow_up);
+}
+
+/// The fork's Run has a Check lane that the repository's own Run has not: its
+/// verdict goes under the fork name, whichever of the two started first.
+/// Kills: the lane of a fork's Run posted under the plain name because no
+/// own-code Run has it (a required check that only fork code passed).
+#[tokio::test]
+async fn a_lane_only_a_fork_run_has_is_posted_under_the_fork_name() {
+    for own_first in [true, false] {
+        let w = World::new(&[(FILE, CI)]);
+        if own_first {
+            w.start(&push()).await;
+        }
+        w.forge.put_file(FILE, WITH_LANE);
+        let fork = w.start(&pull_request(8, true)).await;
+        w.drain().await;
+        if !own_first {
+            w.assert_only(LANE, Pending, &fork);
+            w.forge.put_file(FILE, CI);
+            w.start(&push()).await;
+        }
+        let before = w.linked(LANE);
+        w.settle(&fork, "scan", 1, ExecState::Succeeded);
+        w.end(&fork, 1, ExecState::Succeeded).await;
+        w.drain().await;
+        w.assert_shows(FORK_LANE, Success, &fork);
+        assert_eq!(w.linked(LANE), before, "own_first: {own_first}");
+        assert_eq!(before.is_empty(), own_first);
+    }
 }
 
 /// The older Run's Check lane settles after the newer Run's. A newer Run with
@@ -468,20 +494,11 @@ async fn the_last_claim_wins_between_fork_runs() {
 /// posts because the owner of the Run's own name has none.
 #[tokio::test]
 async fn a_check_lane_shows_the_newest_run_that_has_it() {
-    const WITH_LANE: &str = r#"
-name: ci
-on:
-  push: {}
-  pull_request: {}
-steps:
-  - { id: build, image: busybox, command: ["true"] }
-  - { id: scan, image: busybox, command: ["true"], check_lane: advisory }
-"#;
     for newer_has_it in [true, false] {
-        let w = World::new(WITH_LANE);
+        let w = World::new(&[(FILE, WITH_LANE)]);
         let older = w.start(&push()).await;
         if !newer_has_it {
-            w.forge.put_file(".scarab/ci.yaml", CI);
+            w.forge.put_file(FILE, CI);
         }
         let newer = w.start(&pull_request(7, false)).await;
         w.settle(&newer, "scan", 1, ExecState::Succeeded);
