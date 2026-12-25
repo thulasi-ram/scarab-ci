@@ -280,7 +280,7 @@ describe("planSave", () => {
     form.baseline.waitTimerS = "1.5";
     const plan = planSave(stored, form);
     expect(plan.writes).toBeUndefined();
-    expect(plan.error).toMatch(/wait timer/);
+    expect(plan.error).toMatch(/wait must be/);
   });
 });
 
