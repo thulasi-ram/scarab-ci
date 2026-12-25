@@ -10,8 +10,11 @@ and shows something useful:
   * file URIs become relative to --root (cargo-deny writes absolute paths);
   * a cargo-deny finding's message gets its crate and advisory id in front,
     because cargo-deny puts those only in the fingerprints;
-  * a finding that a comment in the code exempts (`nosemgrep`) is taken out,
-    because code scanning ignores SARIF suppressions and opens an alert.
+  * a finding with a suppression in force is taken out, because code scanning
+    ignores SARIF suppressions and opens an alert. A `nosemgrep` comment in the
+    code gives one. A suppression whose status is `rejected` or `underReview`
+    is not in force, so its finding stays. The number taken out is printed for
+    each tool.
 
 Then it writes the report. The HTML file has no external assets, so it opens
 from a downloaded workflow artifact as well as from target/sec/.
@@ -55,6 +58,7 @@ class ToolRun:
     version: str
     findings: list[Finding]
     error: str | None = None
+    suppressed: int = 0
 
 
 def severity_of(result: dict, rule: dict) -> str:
@@ -87,12 +91,23 @@ def relative_uri(uri: str, root: Path) -> str:
     return uri
 
 
-def normalize(doc: dict, root: Path) -> None:
-    """Rewrite one SARIF document in place (see the module docstring)."""
+def suppressed(result: dict) -> bool:
+    """Whether a suppression is in force. SARIF: no status means accepted, and
+    one that is rejected or under review counts against the others."""
+    found = result.get("suppressions") or []
+    return bool(found) and all(s.get("status", "accepted") == "accepted" for s in found)
+
+
+def normalize(doc: dict, root: Path) -> int:
+    """Rewrite one SARIF document in place (see the module docstring). Returns
+    how many suppressed findings it took out."""
+    taken_out = 0
     for run in doc.get("runs", []):
         tool = run["tool"]["driver"]["name"]
         if "results" in run:
-            run["results"] = [r for r in run["results"] if not r.get("suppressions")]
+            kept = [r for r in run["results"] if not suppressed(r)]
+            taken_out += len(run["results"]) - len(kept)
+            run["results"] = kept
         for result in run.get("results", []):
             for loc in result.get("locations", []):
                 art = loc.get("physicalLocation", {}).get("artifactLocation")
@@ -104,6 +119,7 @@ def normalize(doc: dict, root: Path) -> None:
                 text = result.get("message", {}).get("text", "")
                 if who and not text.startswith(who):
                     result["message"]["text"] = f"{who}: {text}"
+    return taken_out
 
 
 def read_run(doc: dict, tool: str) -> list[ToolRun]:
@@ -273,9 +289,12 @@ def main() -> int:
     for name, path in files.items():
         try:
             doc = json.loads(path.read_text())
-            normalize(doc, root)
+            taken_out = normalize(doc, root)
             path.write_text(json.dumps(doc, indent=1))
-            runs.extend(read_run(doc, name))
+            of_tool = read_run(doc, name)
+            if of_tool:
+                of_tool[0].suppressed = taken_out
+            runs.extend(of_tool)
         except (OSError, ValueError, KeyError) as err:
             runs.append(ToolRun(tool=name, version="", findings=[], error=f"unreadable SARIF ({err})"))
             broken = True
@@ -292,7 +311,8 @@ def main() -> int:
     for r in runs:
         c = counts(r.findings)
         state = f"did not run: {r.error}" if r.error else ", ".join(f"{c[s]} {s}" for s in SEVERITIES if c[s]) or "no findings"
-        print(f"{r.tool:12} {state}")
+        left_out = f" ({r.suppressed} suppressed, left out)" if r.suppressed else ""
+        print(f"{r.tool:12} {state}{left_out}")
     if broken:
         return 2
     failing = [r.tool for r in runs if r.tool in args.fail_on and r.findings]

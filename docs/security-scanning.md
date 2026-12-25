@@ -77,7 +77,9 @@ that PR adds, so new problems still show up in review.
   are read from the base branch, and allow comments are ignored, so an
   exemption takes effect only after it is merged.
 - **An Opengrep false positive:** put a `nosemgrep: <rule>` comment with the
-  reason on the line. The scan leaves that finding out of what it uploads.
+  reason on the line. The scan leaves that finding out of the report and of
+  what it uploads, and prints how many it left out for each tool, as in
+  `opengrep     no findings (2 suppressed, left out)`.
 - **A CodeQL false positive:** dismiss it in the Security tab with the
   reason. If a rule is wrong more often than right, fix the rule and
   add the case to `.opengrep/rules/scarab.rs`.
