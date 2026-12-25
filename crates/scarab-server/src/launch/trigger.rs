@@ -1080,7 +1080,8 @@ fn refused_pipeline_entry(
         | AdmissionRefusal::LibraryPermission { messages }
         | AdmissionRefusal::ApprovalGate { messages }
         | AdmissionRefusal::FileInput { messages }
-        | AdmissionRefusal::PluginConnection { messages } => {
+        | AdmissionRefusal::PluginConnection { messages }
+        | AdmissionRefusal::StepPrivileges { messages } => {
             tracing::warn!(
                 org = %repo.owner,
                 project = %repo.name,

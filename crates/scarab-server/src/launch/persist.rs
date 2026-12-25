@@ -680,6 +680,9 @@ async fn write_run_from_ir(
                     // Decided at each launch, never at Run creation.
                     credential_eligible: false,
                 });
+            // Admission refused the Run already if a Step may not have what
+            // it asks for; what is left to refuse here would be a mistake in
+            // admission, and must not run.
             let (granted, k8s_overlay) = if off {
                 (scarab_project::AdmittedGrants::default(), None)
             } else {

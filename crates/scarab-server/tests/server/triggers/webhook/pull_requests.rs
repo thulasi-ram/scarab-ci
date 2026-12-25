@@ -82,10 +82,11 @@ fn github_pr_request(delivery: &str, body: &[u8]) -> Request<Body> {
 }
 
 /// git-bug 952b9d8, through the webhook: a fork's pull request whose Pipeline
-/// names an operator profile with a ServiceAccount. No Step runs, the check
-/// fails instead of waiting for good, and neither the answer nor the Run
-/// says what the profile gives.
-/// Kills: the refusal leaving the pull request's required check absent.
+/// names an operator profile with a ServiceAccount. It is decided once: no
+/// Run is created, the refused Run is listed, the check fails instead of
+/// waiting for good, and nothing says what the profile gives.
+/// Kills: the refusal leaving the pull request's required check absent, and
+/// answering an error the forge sends the delivery again for.
 #[tokio::test]
 async fn a_forks_pull_request_that_names_a_refused_profile_fails_its_check() {
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
@@ -107,8 +108,14 @@ async fn a_forks_pull_request_that_names_a_refused_profile_fails_its_check() {
         .oneshot(github_pr_request("gh-fork-profile-1", &body))
         .await
         .unwrap();
-    let answer = json_of(resp).await.to_string();
-    assert!(!answer.contains("prod-sa"), "{answer}");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let answer = json_of(resp).await;
+    assert_eq!(answer["refused"][0]["pipeline"], ".scarab/ci.yaml");
+    let answer = answer["refused"].to_string();
+    assert!(
+        answer.contains("`deployer`") && !answer.contains("prod-sa"),
+        "{answer}"
+    );
 
     statuses_on_push(&forge, &db).await;
     let last = forge.statuses_on(PR_HEAD).pop().expect("a status");
@@ -116,24 +123,11 @@ async fn a_forks_pull_request_that_names_a_refused_profile_fails_its_check() {
         (last.context.as_str(), last.state),
         ("scarab/ci", scarab_forge::StatusState::Failure)
     );
-    assert!(db.active_runs().await.unwrap().is_empty());
-    let runs = db.list_runs(10).await.unwrap();
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_eq!(runs[0].status, scarab_engine::RunStatus::Failed);
-    let why = db
-        .events(&runs[0].run)
-        .await
-        .unwrap()
-        .into_iter()
-        .find_map(|e| match e.kind {
-            scarab_engine::EventPayload::RunCreationFailed { reason } => Some(reason),
-            _ => None,
-        })
-        .expect("the Run says why");
-    assert!(
-        why.contains("`deployer`") && !why.contains("prod-sa"),
-        "{why}"
-    );
+    assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run");
+    let rows = db.refused_runs_for_tenant("acme", "app", 10).await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].reason_kind, "step_privileges");
+    assert!(!rows[0].message.contains("prod-sa"), "{}", rows[0].message);
 }
 
 /// Closing or merging a pull request re-ran its `pull_request` Pipelines,

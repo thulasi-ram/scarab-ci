@@ -16,8 +16,8 @@ use crate::govern::libraries;
 use crate::launch::connections::GateConnections;
 use crate::launch::file_inputs::CheckedFiles;
 use crate::launch::governance::{
-    admission_refusal_message, resolve_governance, run_cache_scope, Admission, AdmissionPorts,
-    AdmissionRefusal, AdmittedFacts, RunGovernance,
+    admission_refusal_message, admit_steps, resolve_governance, run_cache_scope, Admission,
+    AdmissionPorts, AdmissionRefusal, AdmittedFacts, PlacementAdmission, RunGovernance,
 };
 use crate::launch::library_permissions;
 use crate::launch::origin::{
@@ -398,6 +398,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::ApprovalGate { messages } => ("approval_gate", messages),
         AdmissionRefusal::FileInput { messages } => ("file_input", messages),
         AdmissionRefusal::PluginConnection { messages } => ("plugin_connection", messages),
+        AdmissionRefusal::StepPrivileges { messages } => ("step_privileges", messages),
     };
     let message = admission_refusal_message(refusal, org, project);
     let errors: Vec<CompileErrorDto> = if messages.is_empty() {
@@ -521,7 +522,8 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::LibraryPermission { .. }
         | AdmissionRefusal::ApprovalGate { .. }
         | AdmissionRefusal::FileInput { .. }
-        | AdmissionRefusal::PluginConnection { .. } => Some((
+        | AdmissionRefusal::PluginConnection { .. }
+        | AdmissionRefusal::StepPrivileges { .. } => Some((
             admission_refusal_message(refusal, org, project),
             repo_page_path(org, project),
         )),
@@ -675,10 +677,28 @@ async fn admit_unrecorded(
             }))
         }
     };
+    let shipped_overlay_keys = scarab_executor_k8s::AuthorOverlayConfig::default();
+    let author_overlay = ports.author_overlay.unwrap_or(&shipped_overlay_keys);
+    // Before the Policies: an allow decision may write the Run's first row,
+    // and a Step refused after that leaves a Failed Run, which a webhook
+    // delivery reports as an error its forge sends again.
+    if let Err(refusal) = admit_steps(
+        ir,
+        guarded_off,
+        &gov,
+        params.unwrap_or(&Default::default()),
+        &facts,
+        PlacementAdmission {
+            author_overlay,
+            config: ports.placement,
+            fork_code: event.is_fork_code(),
+        },
+    ) {
+        return Ok(Admission::Refused(refusal));
+    }
 
     let now = clock.now().await;
     let run = run_id_for(event, path);
-    let shipped_overlay_keys = scarab_executor_k8s::AuthorOverlayConfig::default();
     let admitted = AdmittedFacts {
         event: &facts,
         trusted_only: &tokens.trusted_only,
@@ -686,7 +706,7 @@ async fn admit_unrecorded(
         registry: &registry,
         library: &library.steps,
         cache_scope: run_cache_scope(forge, event, ir, &gov).await,
-        author_overlay: ports.author_overlay.unwrap_or(&shipped_overlay_keys),
+        author_overlay,
         placement: ports.placement,
         registry_auth_off: &registry_auth_off,
         started_by: started_by.as_ref(),
