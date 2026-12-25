@@ -165,8 +165,9 @@ fn write_sorted(value: &Value, out: &mut String) {
 /// Run and never poll `start`. `start` claims the key as it writes the Run.
 ///
 /// With a key, `start` runs to its end when the client goes away
-/// ([`RunStarts`](crate::state::RunStarts)): its Run holds the key from its
-/// first row on, and the client that sends the request again is told of it.
+/// ([`RequestTasks`](crate::state::RequestTasks)): its Run holds the key from
+/// its first row on, and the client that sends the request again is told of
+/// it.
 ///
 /// An error of a keyed `start` is not answered before the key is looked up
 /// again: the same request sent twice at once may lose to the other one
@@ -187,7 +188,11 @@ pub(crate) async fn start_once(
     if let Some(answer) = held_answer(db, caller, key).await? {
         return answer;
     }
-    let refused = match st.run_starts.finish(start).await? {
+    let refused = match st
+        .request_tasks
+        .finish("the start of the run", start)
+        .await?
+    {
         Ok(run) => return Ok(started(run)),
         // No index, so no Run was started, and a lookup reads every Run.
         Err(

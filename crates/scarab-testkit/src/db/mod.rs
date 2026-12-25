@@ -443,6 +443,9 @@ struct InMemoryState {
     /// [`InMemoryDb::fail_next_start_key_read`].
     keyed_creation_answer_lost: bool,
     start_key_read_failure: bool,
+    /// Test-only one-shot fault: the next `run_status` read fails. See
+    /// [`InMemoryDb::fail_next_run_status_read`].
+    run_status_read_failure: bool,
 }
 
 /// An in-memory [`Db`] for tests: an append-only event log, run/step state
@@ -581,6 +584,13 @@ impl InMemoryDb {
     /// [`start_key_holder`]: scarab_engine::stores::RunCreationStore::start_key_holder
     pub fn fail_next_start_key_read(&self) {
         self.state().fail_next_start_key_read();
+    }
+
+    /// Fail the next [`run_status`] read with a store error (test seam).
+    ///
+    /// [`run_status`]: scarab_engine::stores::RunStore::run_status
+    pub fn fail_next_run_status_read(&self) {
+        self.state().fail_next_run_status_read();
     }
 
     /// Fail the next [`run_file_roots`] read with a store error (test seam):
@@ -794,6 +804,10 @@ impl InMemoryState {
 
     fn fail_next_start_key_read(&mut self) {
         self.start_key_read_failure = true;
+    }
+
+    fn fail_next_run_status_read(&mut self) {
+        self.run_status_read_failure = true;
     }
 
     fn fail_next_run_file_roots(&mut self) {

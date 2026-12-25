@@ -39,8 +39,9 @@ impl State {
 #[derive(Default)]
 pub struct InMemoryPolicies {
     state: Mutex<State>,
-    /// See [`InMemoryPolicies::lose_next_run_answer`].
-    lost_run_answer: Mutex<Option<Arc<InMemoryDb>>>,
+    /// Where the next Run admitted under an Idempotency key is written, and
+    /// whether that is answered. See [`InMemoryPolicies::write_next_run`].
+    next_run: Mutex<Option<(Arc<InMemoryDb>, bool)>>,
 }
 
 impl InMemoryPolicies {
@@ -49,10 +50,11 @@ impl InMemoryPolicies {
     }
 
     /// Write the next Run admitted under an Idempotency key to `runs` with
-    /// its decision, as Postgres does in one transaction, and answer a store
-    /// error (test seam): a commit whose answer was lost.
-    pub fn lose_next_run_answer(&self, runs: Arc<InMemoryDb>) {
-        *self.lost_run_answer.lock().unwrap() = Some(runs);
+    /// its decision, as Postgres does in one transaction (test seam). Not
+    /// `answered`, the write is followed by a store error: a commit whose
+    /// answer was lost.
+    pub fn write_next_run(&self, runs: Arc<InMemoryDb>, answered: bool) {
+        *self.next_run.lock().unwrap() = Some((runs, answered));
     }
 
     /// `body` and its source as the next version; `None` deletes, keeping
@@ -290,8 +292,8 @@ impl PolicyStore for InMemoryPolicies {
         let RunCreationClaim::StartKey { key, request } = &run.claim else {
             return Ok((id, false));
         };
-        let armed = self.lost_run_answer.lock().unwrap().take();
-        let Some(runs) = armed else {
+        let armed = self.next_run.lock().unwrap().take();
+        let Some((runs, answered)) = armed else {
             return Ok((id, false));
         };
         let start = RunStartKey {
@@ -307,7 +309,10 @@ impl PolicyStore for InMemoryPolicies {
         )
         .await
         .map_err(|e| PolicyStoreError::Store(e.to_string()))?;
-        Err(PolicyStoreError::Store("the answer was lost (test)".into()))
+        if !answered {
+            return Err(PolicyStoreError::Store("the answer was lost (test)".into()));
+        }
+        Ok((id, true))
     }
 
     async fn decision(&self, id: &str) -> Result<Option<DecisionRecord>, PolicyStoreError> {

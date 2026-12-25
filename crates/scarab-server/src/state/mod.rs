@@ -34,7 +34,7 @@ pub mod health;
 mod hook_secrets;
 mod move_checks;
 mod org_visits;
-mod run_starts;
+mod request_tasks;
 pub mod step_path;
 mod upload_slots;
 
@@ -46,7 +46,7 @@ pub use delivery_turns::{
 pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
 use move_checks::MoveChecks;
 use org_visits::OrgVisits;
-pub(crate) use run_starts::RunStarts;
+pub(crate) use request_tasks::RequestTasks;
 pub use upload_slots::{DownloadLimits, UploadLimits};
 pub(crate) use upload_slots::{DownloadSlot, DownloadSlots, NoSlot, UploadSlot, UploadSlots};
 
@@ -361,9 +361,10 @@ pub struct AppState {
     /// and the registered GitHub Apps' share of them, per Org. The shutdown
     /// path waits for them with [`drain_webhook_deliveries`].
     pub(crate) delivery_turns: DeliveryTurns,
-    /// The keyed Run starts at work on this replica. The shutdown path waits
-    /// for them with [`drain_run_starts`].
-    pub(crate) run_starts: Arc<RunStarts>,
+    /// The requests this replica finishes when their client goes away: Run
+    /// starts with an Idempotency key, and moves of several Projects. The
+    /// shutdown path waits for them with [`drain_request_tasks`].
+    pub(crate) request_tasks: Arc<RequestTasks>,
     /// The Forgejo connections' webhook secrets this replica read lately,
     /// so a burst of posts with a wrong signature reads the store once.
     pub(crate) hook_secrets: HookSecretCache,
@@ -409,13 +410,13 @@ pub async fn drain_webhook_deliveries(st: &AppState, wait: std::time::Duration) 
     st.delivery_turns.drain(wait).await
 }
 
-/// Wait, at most `wait`, for every start of a Run with an Idempotency key to
-/// end, and return how many were still running when the wait ended. Like a
-/// delivery's, its task goes on when the client goes away. One that is lost
-/// leaves its Run half created, and the Run holds the key until the leader's
-/// sweep ends it.
-pub async fn drain_run_starts(st: &AppState, wait: std::time::Duration) -> usize {
-    st.run_starts.drain(wait).await
+/// Wait, at most `wait`, for every request that is finished without its
+/// client to end, and return how many were still running when the wait ended:
+/// starts of a Run with an Idempotency key, and moves of several Projects. A
+/// start that is lost leaves its Run half created, and the Run holds the key
+/// until the leader's sweep ends it.
+pub async fn drain_request_tasks(st: &AppState, wait: std::time::Duration) -> usize {
+    st.request_tasks.drain(wait).await
 }
 
 impl AppState {
@@ -493,7 +494,7 @@ impl AppState {
             author_overlay: scarab_executor_k8s::AuthorOverlayConfig::default(),
             placement: None,
             delivery_turns: DeliveryTurns::default(),
-            run_starts: Arc::default(),
+            request_tasks: Arc::default(),
             hook_secrets: Default::default(),
             github_apps: None,
             server_github_app_id: None,

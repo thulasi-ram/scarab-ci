@@ -503,10 +503,11 @@ pub(crate) async fn repair_moves(
         planned,
     };
     // A task of its own: a client or proxy that hangs up stops no Repair
-    // between a repository's webhook and its binding.
-    let done = tokio::spawn(async move { set.repair(&st, store.as_ref()).await })
-        .await
-        .map_err(|e| ApiError::Internal(format!("the moves stopped before the end: {e}")))??;
+    // between a repository's webhook and its binding, and the server's
+    // shutdown waits for it.
+    let tasks = st.request_tasks.clone();
+    let moves = async move { set.repair(&st, store.as_ref()).await };
+    let done = tasks.finish("the moves", moves).await??;
     if let Some(guard) = &guard {
         for (key, outcome) in [
             ("moved", MoveOutcome::Moved),

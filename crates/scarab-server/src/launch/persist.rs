@@ -72,11 +72,11 @@ pub(crate) async fn begin_run(
     }
 }
 
-/// The write of the first row of `run`, which claims an Idempotency key,
-/// answered `error`. The row may be committed all the same, its answer lost,
-/// and would hold the key for a Run nobody creates: end that Run, so the
-/// request sent again starts another at once. Usually there is no row, and
-/// nothing to end.
+/// The write of the first row of `run`, which claims an Idempotency key, or
+/// the read that asks whether it is there, answered `error`. The row may be
+/// committed all the same, and would hold the key for a Run nobody creates:
+/// end that Run, so the request sent again starts another at once. With no
+/// row there is nothing to end.
 pub(crate) async fn end_unanswered_start(db: &dyn Db, run: &RunId, error: String, now: Timestamp) {
     match scarab_engine::fail_run_creation(db, run, error, now).await {
         Ok(()) | Err(DbError::Conflict) => {}
@@ -84,7 +84,7 @@ pub(crate) async fn end_unanswered_start(db: &dyn Db, run: &RunId, error: String
         Err(e) => tracing::warn!(
             run = %run.0,
             error = %e,
-            "a run whose first write was not answered could not be ended"
+            "a run whose first row was not confirmed could not be ended"
         ),
     }
 }
@@ -221,9 +221,19 @@ pub(crate) async fn persist_run_from_ir(
     // `db` does not read (stores paired differently), it is written here.
     // Its claim is written with it; a claim another Run holds leaves nothing
     // of this Run.
-    if (!run_row_written || db.run_status(run).await?.is_none())
-        && !begin_run(db, run, ir.ir_version, claim, now).await?
-    {
+    let mut row_is_here = false;
+    if run_row_written {
+        match db.run_status(run).await {
+            Ok(status) => row_is_here = status.is_some(),
+            Err(e) => {
+                if let RunClaim::StartKey(_) = claim {
+                    end_unanswered_start(db, run, e.to_string(), now).await;
+                }
+                return Err(e.into());
+            }
+        }
+    }
+    if !row_is_here && !begin_run(db, run, ir.ir_version, claim, now).await? {
         return Ok(Persisted::Claimed);
     }
     // When the trigger arrived: a delivery's row time; else the database's

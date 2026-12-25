@@ -5,6 +5,8 @@
 //!
 //! That the passkey covers the exact list is `auth/step_up/always_ask.rs`.
 
+use std::time::Duration;
+
 use super::connection_moves::{events, two_connections};
 use super::*;
 use scarab_project::repair::{DiagnosisFacts, DiagnosisStore, Noted, RepositoryRecreated};
@@ -129,6 +131,39 @@ async fn a_refused_project_stops_no_other() {
         ]
     );
     assert_eq!(events(&s, "repair.applied").await.len(), 2);
+    s.tdb.cleanup().await;
+}
+
+/// The client goes away while the forge is making the new webhook. Kills: a
+/// move the server's shutdown does not wait for, which then ends between the
+/// repository's webhook and its binding.
+#[tokio::test]
+async fn a_shutdown_waits_for_moves_whose_client_went_away() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (a, b) = two_connections(&s, &stub, &base).await;
+    let (_, checked) = check(&s, &a, &b, None).await;
+    let opens = Arc::new(tokio::sync::Barrier::new(2));
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    stub.lock().unwrap().post_gate = Some(PostGate {
+        repo: "acme/app".into(),
+        left: 1,
+        barrier: opens.clone(),
+        arrived: arrived.clone(),
+    });
+    let mut dropped = Box::pin(repair(&s, confirmed(&a, &b, &checked)));
+    tokio::select! {
+        (_, v) = &mut dropped => panic!("answered before the webhook was made: {v}"),
+        _ = arrived.notified() => {}
+    }
+    drop(dropped);
+
+    let running = scarab_server::drain_request_tasks(&s.state, Duration::ZERO).await;
+    assert_eq!(running, 1);
+    opens.wait().await;
+    let running = scarab_server::drain_request_tasks(&s.state, Duration::from_secs(10)).await;
+    assert_eq!(running, 0);
+    assert_eq!(bound_through(&s, "app").await, b);
     s.tdb.cleanup().await;
 }
 
