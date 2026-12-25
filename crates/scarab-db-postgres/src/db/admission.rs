@@ -28,17 +28,12 @@ impl PostgresDb {
         {
             return Ok(false);
         }
-        sqlx::query_scalar(
-            "SELECT EXISTS (
-             SELECT 1 FROM outbox
-             WHERE run_id = $1 AND kind = ANY($2)
-               AND dispatched_at IS NULL AND dead_lettered_at IS NULL)",
-        )
-        .bind(holder)
-        .bind(scarab_engine::STEP_TEARDOWNS.to_vec())
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(db_err)
+        sqlx::query_scalar(outbox_sql::RUN_HAS_PENDING)
+            .bind(holder)
+            .bind(scarab_engine::STEP_TEARDOWNS.to_vec())
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db_err)
     }
 }
 

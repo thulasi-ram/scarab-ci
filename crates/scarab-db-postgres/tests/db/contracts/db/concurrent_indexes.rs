@@ -206,6 +206,51 @@ async fn migrate_builds_the_drain_record_indexes_again_when_they_are_invalid() {
     }
 }
 
+/// 0169's `outbox_pending_kind_idx` replaces `idx_outbox_pending`, which the
+/// server drops at start and no migration does.
+/// Kills: the old index left to cost a write per message; the new one left
+/// invalid with the old one dropped, so no claim has an index.
+#[tokio::test]
+async fn migrate_leaves_the_outbox_with_its_new_index_only() {
+    const NEW: &str = "outbox_pending_kind_idx";
+    const OLD: &str = "idx_outbox_pending";
+    rebuilds_an_invalid_concurrent_index(NEW, "outbox", "kind", 169, |db| {
+        Box::pin(async move {
+            for key in ["m1", "m2"] {
+                db.enqueue_outbox(&super::msg(&RunId("r".into()), "launch_step", key))
+                    .await
+                    .unwrap();
+            }
+        })
+    })
+    .await;
+
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    assert_eq!(index_state(&tdb.pool, NEW).await, Some((true, false)));
+    assert_eq!(index_state(&tdb.pool, OLD).await, None);
+
+    // An upgrade whose build failed: the new index invalid, the old one there.
+    for key in ["m1", "m2"] {
+        db.enqueue_outbox(&super::msg(&RunId("r".into()), "launch_step", key))
+            .await
+            .unwrap();
+    }
+    break_index(&tdb.pool, NEW, "outbox", "kind").await;
+    sqlx::raw_sql("CREATE INDEX idx_outbox_pending ON outbox (id) WHERE dispatched_at IS NULL")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    assert_eq!(index_state(&tdb.pool, NEW).await, Some((true, false)));
+    assert_eq!(index_state(&tdb.pool, OLD).await, None);
+    tdb.cleanup().await;
+}
+
 /// Two servers start at once with one index to build and one that an earlier
 /// build left invalid: both come up, and both indexes are valid. The test
 /// holds the migration lock until both have asked for it, so one is still

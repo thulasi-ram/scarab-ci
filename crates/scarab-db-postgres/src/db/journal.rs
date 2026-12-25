@@ -64,47 +64,24 @@ impl JournalStore for PostgresDb {
         // disjoint sets; the visibility timeout makes a crashed drainer's rows
         // reclaimable rather than lost. `kind` (when set) scopes the claim so
         // distinct drainers don't contend over each other's messages.
-        let claimable = "dispatched_at IS NULL
-                   AND dead_lettered_at IS NULL
-                   AND ($4::text IS NULL OR kind = $4)
-                   AND (claimed_until IS NULL
-                        OR claimed_until <= (extract(epoch from now()) * 1000)::bigint)";
         // Two classes share the batch: never-claimed messages and lapsed
         // re-claims (polls of running work). Each takes alternate slots, so
         // neither starves the other, and a class with fewer rows leaves its
         // slots to the other. The extra rows locked while picking are
         // released when the statement ends. Fresh messages go by id, re-claims
         // by the time their claim lapsed: the longest-unpolled work goes first.
-        let sql = format!(
-            "WITH fresh AS (
-                 SELECT id FROM outbox
-                 WHERE {claimable} AND claimed_by IS NULL
-                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $2),
-             lapsed AS (
-                 SELECT id, claimed_until FROM outbox
-                 WHERE {claimable} AND claimed_by IS NOT NULL
-                 ORDER BY claimed_until, id FOR UPDATE SKIP LOCKED LIMIT $2),
-             picked AS (
-                 SELECT id FROM (
-                     SELECT id, row_number() OVER (ORDER BY id) AS rn, 0 AS class FROM fresh
-                     UNION ALL
-                     SELECT id, row_number() OVER (ORDER BY claimed_until, id) AS rn, 1 AS class FROM lapsed
-                 ) u
-                 ORDER BY rn, class LIMIT $2)
-             UPDATE outbox
-             SET claimed_by = $1,
-                 claimed_until = (extract(epoch from now()) * 1000)::bigint + $3
-             WHERE id IN (SELECT id FROM picked)
-             RETURNING id, run_id, kind, payload, idempotency_key, created_at"
-        );
-        let rows = sqlx::query(&sql)
+        let sql = match kind {
+            Some(_) => outbox_sql::CLAIM_OF_KIND,
+            None => outbox_sql::CLAIM_OF_ANY_KIND,
+        };
+        let mut claim = sqlx::query(sql)
             .bind(owner)
             .bind(limit as i64)
-            .bind(visibility_ms)
-            .bind(kind)
-            .fetch_all(self.pool())
-            .await
-            .map_err(db_err)?;
+            .bind(visibility_ms);
+        if let Some(kind) = kind {
+            claim = claim.bind(kind);
+        }
+        let rows = claim.fetch_all(self.pool()).await.map_err(db_err)?;
 
         let mut claimed: Vec<OutboxMessage> = rows
             .into_iter()
@@ -255,13 +232,10 @@ impl JournalStore for PostgresDb {
     }
 
     async fn outbox_depth(&self) -> Result<u64, DbError> {
-        let row = sqlx::query(
-            "SELECT count(*) AS n FROM outbox
-             WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL",
-        )
-        .fetch_one(self.pool())
-        .await
-        .map_err(db_err)?;
+        let row = sqlx::query(outbox_sql::COUNT_PENDING)
+            .fetch_one(self.pool())
+            .await
+            .map_err(db_err)?;
         Ok(row.get::<i64, _>("n") as u64)
     }
 }

@@ -66,6 +66,7 @@ mod identity;
 mod libraries;
 /// `OrgEnvironmentStore` (ADR-0071): the org-level Environment.
 mod org_environments;
+pub mod outbox_sql;
 /// `PluginStore` (ADR-0072): PluginInstallations, the kill switch, their
 /// PluginConnections and the broker journal; and `PluginFrameSessionStore`,
 /// the sessions a browser shows a Plugin's UI page in a frame with.
@@ -136,6 +137,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
     (
         "depot_drain_records_run_idx",
         "CREATE INDEX CONCURRENTLY depot_drain_records_run_idx ON depot_drain_records (run)",
+    ),
+    (
+        "outbox_pending_kind_idx",
+        "CREATE INDEX CONCURRENTLY outbox_pending_kind_idx ON outbox (kind, id) \
+         WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL",
     ),
 ];
 
@@ -353,7 +359,8 @@ impl PostgresDb {
 
     /// Apply all pending migrations (the production expand-contract path),
     /// then build again any index of [`CONCURRENT_INDEXES`] an earlier
-    /// build left invalid. On one connection, under [`MIGRATE_LOCK`]. Then
+    /// build left invalid and drop the outbox index 0169's replaces. On one
+    /// connection, under [`MIGRATE_LOCK`]. Then
     /// warns of the rows [`Self::set_aside_rows`] counts, at every start.
     pub async fn migrate(&self) -> Result<(), DbError> {
         self.apply_migrations().await?;
@@ -410,7 +417,15 @@ impl PostgresDb {
                 .run(&mut *conn)
                 .await
                 .map_err(|e| DbError::Other(e.to_string()))?;
-            rebuild_invalid_indexes(&mut conn).await
+            rebuild_invalid_indexes(&mut conn).await?;
+            if let Err(e) = drop_replaced_outbox_index(&mut conn).await {
+                tracing::warn!(
+                    error = %e,
+                    "dropping idx_outbox_pending failed; it costs writes only, and the next \
+                     start tries again"
+                );
+            }
+            Ok::<(), DbError>(())
         }
         .await;
         let unlocked = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
@@ -462,10 +477,13 @@ impl PostgresDb {
         attempts_on(self.pool(), run, step).await
     }
 
-    /// Kinds of the currently-pending (undispatched) outbox rows for a run.
+    /// Kinds of the pending outbox rows (neither dispatched nor
+    /// dead-lettered) of a run.
     pub async fn pending_outbox_kinds(&self, run: &RunId) -> Result<Vec<String>, DbError> {
         let rows = sqlx::query(
-            "SELECT kind FROM outbox WHERE run_id = $1 AND dispatched_at IS NULL ORDER BY id",
+            "SELECT kind FROM outbox
+             WHERE run_id = $1 AND dispatched_at IS NULL AND dead_lettered_at IS NULL
+             ORDER BY id",
         )
         .bind(&run.0)
         .fetch_all(self.pool())
@@ -1450,6 +1468,29 @@ async fn rebuild_invalid_indexes(conn: &mut sqlx::PgConnection) -> Result<(), Db
             .await
             .map_err(db_err)?;
         sqlx::raw_sql(create)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Drop `idx_outbox_pending`, which 0169's `outbox_pending_kind_idx` replaces,
+/// once the new index is valid: the outbox is never without one. Here and not
+/// in a migration, which would drop it after a build that failed. Alone,
+/// outside a transaction, as `CONCURRENTLY` requires; a drop that is stopped
+/// leaves the index invalid, and the next start drops it.
+async fn drop_replaced_outbox_index(conn: &mut sqlx::PgConnection) -> Result<(), DbError> {
+    let replaced: bool = sqlx::query_scalar(
+        "SELECT to_regclass('idx_outbox_pending') IS NOT NULL AND EXISTS (
+             SELECT 1 FROM pg_index i
+             WHERE i.indexrelid = to_regclass('outbox_pending_kind_idx') AND i.indisvalid)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if replaced {
+        sqlx::raw_sql("DROP INDEX CONCURRENTLY IF EXISTS idx_outbox_pending")
             .execute(&mut *conn)
             .await
             .map_err(db_err)?;
