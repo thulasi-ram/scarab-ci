@@ -226,8 +226,16 @@ fn link_only_providers_and_what_refuses_boot() {
     assert!(legacy(None).unwrap().oauth[0].login, "legacy default true");
     assert!(legacy(Some("true")).unwrap().oauth[0].login);
     assert!(!legacy(Some("False")).unwrap().oauth[0].login);
-    let err = legacy(Some("no")).unwrap_err().to_string();
-    assert!(err.contains("SCARAB_OAUTH_LOGIN"), "{err}");
+    // A secret set in the variable of a switch is refused and not printed.
+    const MISPLACED: &str = "a-key-in-the-wrong-variable";
+    let server = [("SCARAB_OAUTH_SERVER", MISPLACED.to_string())];
+    for (var, refused) in [
+        ("SCARAB_OAUTH_LOGIN", legacy(Some(MISPLACED))),
+        ("SCARAB_OAUTH_SERVER", resolve(server.to_vec())),
+    ] {
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains(var) && !err.contains(MISPLACED), "{err}");
+    }
     // Without the legacy provider it would mean nothing: partial config.
     let mut lone = providers(&format!(r#"[{{"id":"okta",{ENTRY}}}]"#));
     lone.push(("SCARAB_OAUTH_LOGIN", "false".into()));
