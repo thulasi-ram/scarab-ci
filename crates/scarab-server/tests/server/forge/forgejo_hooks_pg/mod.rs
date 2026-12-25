@@ -275,6 +275,8 @@ fn hooks_of(stub: &Stub, repo: &str) -> Vec<StubHook> {
 struct Stack {
     tdb: TestDb,
     app: axum::Router,
+    /// The state `app` serves.
+    state: AppState,
     pg: Arc<PostgresDb>,
     secrets: Arc<scarab_secrets_postgres::PostgresSecrets>,
     registry: Arc<RegistryForge>,
@@ -540,10 +542,11 @@ async fn stack() -> Option<Stack> {
         race: secret_race.clone(),
         gate: None,
     });
-    let app = router(state(&pg, counted, &registry).with_diagnoses(pg.clone()));
+    let state = state(&pg, counted, &registry).with_diagnoses(pg.clone());
     Some(Stack {
         tdb,
-        app,
+        app: router(state.clone()),
+        state,
         pg,
         secrets,
         registry,

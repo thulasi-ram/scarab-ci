@@ -20,7 +20,7 @@ use scarab_engine::{
 use scarab_identity::{ApiTokenStore, PrincipalToken, PrincipalTokenKind, Role, Scope};
 use scarab_policy::policy::Policy;
 use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};
-use scarab_server::{drain_run_starts, router, AppState, LogService};
+use scarab_server::{drain_request_tasks, router, AppState, LogService};
 use scarab_testkit::{
     FakeClock, FakeExecutor, FakeForge, InMemoryObjectStore, InMemoryPolicies, SeedRoles,
 };
@@ -41,7 +41,7 @@ fn forge() -> FakeForge {
 struct World {
     h: Harness,
     forge: Arc<FakeForge>,
-    /// Shares the running starts of the state `h` serves.
+    /// Shares the running tasks of the state `h` serves.
     state: AppState,
 }
 
@@ -472,41 +472,63 @@ async fn a_start_whose_client_went_away_is_finished_and_found_again() {
     }
     drop(dropped);
 
-    assert_eq!(drain_run_starts(&w.state, Duration::ZERO).await, 1);
+    assert_eq!(drain_request_tasks(&w.state, Duration::ZERO).await, 1);
     release.send(()).expect("the creation was dropped");
-    assert_eq!(drain_run_starts(&w.state, Duration::from_secs(10)).await, 0);
+    assert_eq!(
+        drain_request_tasks(&w.state, Duration::from_secs(10)).await,
+        0
+    );
     let (st, b) = w.start(&body(), &s).await;
     assert_eq!(st, StatusCode::OK, "{b}");
     assert_eq!(b["already_started"], true);
     assert_eq!(w.runs().await, 1);
 }
 
-/// The Run's first row is committed and the database's answer is lost, in
-/// the Run store and in the decision's transaction. Kills: a key held until
-/// the sweep by a Run nobody goes on creating.
+/// Where the database fails around the write of a Run's first row, which is
+/// committed.
+#[derive(Clone, Copy, Debug)]
+enum FirstRow {
+    /// The Run store's answer to its write is lost.
+    AnswerLost,
+    /// The answer to the decision's transaction, which writes it, is lost.
+    DecisionAnswerLost,
+    /// The decision's transaction is answered, and the read after it fails.
+    ReadFails,
+}
+
+/// Kills: a key held until the sweep by a Run nobody goes on creating.
 #[tokio::test]
-async fn a_first_row_whose_answer_was_lost_gives_its_key_back() {
-    for with_policy in [false, true] {
+async fn a_first_row_the_server_cannot_confirm_gives_its_key_back() {
+    for fault in [
+        FirstRow::AnswerLost,
+        FirstRow::DecisionAnswerLost,
+        FirstRow::ReadFails,
+    ] {
         let policies = Arc::new(InMemoryPolicies::new());
-        if with_policy {
-            policies.create(&policy()).await.unwrap();
-        }
         let wired = policies.clone();
         let w = world_with(|st| st.with_policies(wired)).await;
         let s = w.h.browser_session(scoped("wes")).await;
-        if with_policy {
-            policies.lose_next_run_answer(w.h.db.clone());
-        } else {
-            w.h.db.lose_next_keyed_creation_answer();
+        let runs = w.h.db.clone();
+        match fault {
+            FirstRow::AnswerLost => runs.lose_next_keyed_creation_answer(),
+            FirstRow::DecisionAnswerLost => {
+                policies.create(&policy()).await.unwrap();
+                policies.write_next_run(runs, false);
+            }
+            FirstRow::ReadFails => {
+                policies.create(&policy()).await.unwrap();
+                runs.fail_next_run_status_read();
+                policies.write_next_run(runs, true);
+            }
         }
         let (st, b) = w.start(&body(), &s).await;
-        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{fault:?}: {b}");
         let runs = w.h.db.list_runs(10).await.unwrap();
         let statuses: Vec<_> = runs.iter().map(|r| r.status).collect();
-        assert_eq!(statuses, [RunStatus::Failed], "policy: {with_policy}");
+        assert_eq!(statuses, [RunStatus::Failed], "{fault:?}");
 
         let (st, b) = w.start(&body(), &s).await;
-        assert_eq!(st, StatusCode::CREATED, "{b}");
+        assert_eq!(st, StatusCode::CREATED, "{fault:?}: {b}");
         assert_eq!(w.runs().await, 2);
     }
 }

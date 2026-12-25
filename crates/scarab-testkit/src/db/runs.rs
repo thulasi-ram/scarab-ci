@@ -102,7 +102,10 @@ impl InMemoryState {
         Ok(out)
     }
 
-    fn run_status(&self, run: &RunId) -> Result<Option<RunStatus>, DbError> {
+    fn run_status(&mut self, run: &RunId) -> Result<Option<RunStatus>, DbError> {
+        if std::mem::take(&mut self.run_status_read_failure) {
+            return Err(DbError::Other("the run could not be read (test)".into()));
+        }
         Ok(self.runs.get(run).copied())
     }
 

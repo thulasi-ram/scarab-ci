@@ -1560,13 +1560,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // A webhook delivery whose forge stopped waiting runs in a task no
     // connection waits for, with its id already recorded: wait for those
     // (git-bug 23e3a09). So does a start of a Run with an Idempotency key,
-    // which would keep the key until the sweep. 20 s leaves room in the
-    // Pod's 30 s grace period (the chart sets no
-    // `terminationGracePeriodSeconds`).
+    // which would keep the key until the sweep, and a move of several
+    // Projects. 20 s leaves room in the Pod's 30 s grace period (the chart
+    // sets no `terminationGracePeriodSeconds`).
     let wait = Duration::from_secs(20);
-    let (running, starting) = tokio::join!(
+    let (running, unfinished) = tokio::join!(
         scarab_server::drain_webhook_deliveries(&draining_state, wait),
-        scarab_server::drain_run_starts(&draining_state, wait),
+        scarab_server::drain_request_tasks(&draining_state, wait),
     );
     if running > 0 {
         tracing::warn!(
@@ -1576,11 +1576,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         tracing::info!("shutdown: no webhook delivery running");
     }
-    if starting > 0 {
+    if unfinished > 0 {
         tracing::warn!(
-            starting,
-            "shutdown: starts of a Run with an Idempotency key still running after 20 s; \
-             their keys are free when the sweep ends those Runs"
+            unfinished,
+            "shutdown: requests still running after 20 s; they are lost. The Idempotency key of \
+             a Run start is free when the sweep ends that Run; the Projects a bulk move did not \
+             reach stay where they are"
         );
     }
     // Whatever serve returned: stop the flusher between flushes, then write
