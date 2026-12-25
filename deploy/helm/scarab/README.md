@@ -708,8 +708,8 @@ Project can tolerate it in its own `k8s_overlay` where its Environment permits o
   name later gets the profile. A Rerun uses the name its Run was created with.
 - **Code from a fork.** A fork's pull request runs in the Project it is opened on, so in a listed one.
   It may still not name the profile, whatever the profile holds, unless you set
-  `allow_fork_code: true`. This holds for a `registry_auth_only` profile too: with `only_for` it
-  refuses the fork's Run, where without it the push step runs and the profile is left out.
+  `allow_fork_code: true`. A `registry_auth_only` profile does not refuse the Run: a fork's push step
+  runs and the profile is left out, as without `only_for`.
 - **On a `privileged_only` profile.** Scarab adds only a profile that is open to the Project. When the
   install has such profiles and none is open to the Project, its steps with a privileged grant are
   refused, also with `allow_privileged_on_shared_nodes: true`.

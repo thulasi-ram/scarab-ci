@@ -79,16 +79,16 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **A placement profile can be limited to some Orgs and Projects.** With
   `only_for: { orgs: [acme], projects: [globex/render] }` on a profile, a Run of another Project whose step names it is
-  refused, and each launch checks it again. Such a profile is closed to a fork's code, whatever its fields, unless it
-  also has `allow_fork_code: true`. Finish the upgrade before you add the key: a 0.30 server does not start with it.
+  refused, and each launch checks it again. A step of a fork's code may not name such a profile either, unless it also has
+  `allow_fork_code: true`. Finish the upgrade before you add the key: a 0.30 server does not start with it.
   With `strategy.type: RollingUpdate` the limit holds once every server Pod has restarted with the new config.
   See [Profiles for some Orgs or Projects](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#profiles-for-some-orgs-or-projects).
 
 - **A Rerun or a Retry whose answer was lost can be sent again without running twice.** `GET /v1/runs/{id}` answers
   `rerun_etag`. A Rerun, a Retry or an ask anyway that sends it as `If-Match` is accepted only while the Run was not
-  changed since (a Rerun, a Retry, a cancel or another intervention), and otherwise gets 412. The web UI sends it. `scarab rerun` and `scarab retry`
-  send it too, and try up to three times when the answer is lost. They exit with 3, a new code, when the server may
-  have accepted the request and the command cannot tell. With `strategy.type: RollingUpdate` this holds once every
+  changed since (a Rerun, a Retry, a cancel or another intervention), and otherwise gets 412. The web UI sends it.
+  `scarab rerun` and `scarab retry` send it too, and try up to three times when the answer is lost. They exit with 3, a
+  new code, when the server may have accepted the request and the command cannot tell. With `strategy.type: RollingUpdate` this holds once every
   server Pod is new. See [From the CLI](https://thulasi-ram.github.io/scarab-ci/usage/runs/#from-the-cli).
 
 ### Enhancement

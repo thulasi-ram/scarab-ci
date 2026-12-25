@@ -1749,9 +1749,9 @@ It may still not name a profile with `only_for`, whatever the profile holds: the
 give the profile to forks as well, set `allow_fork_code: true` on it. At start the server logs each
 profile that is closed to forks and has no such mark, with the reason, here `only_for`.
 
-**On a `registry_auth_only` profile.** Only a step with `registry_auth` gets it, as before. A fork's
-push step that names it refuses the Run. Without `only_for`, that step runs and the profile is left
-out. Set `allow_fork_code: true` to get this back; a fork's step still gets no registry credential.
+**On a `registry_auth_only` profile.** Only a step with `registry_auth` gets it, as before. In a
+listed Project, a fork's push step that names it runs and the profile is left out: a fork gets no
+registry credential.
 
 **What it does not limit.** `only_for` limits who may name the profile, not who can reach its nodes.
 Taint the nodes and tolerate the taint in this profile. If `author_overlay.toleration_keys` lists the

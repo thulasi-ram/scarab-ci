@@ -42,19 +42,21 @@ impl PlacementConfig {
     }
 
     /// What closes `profile` to fork code while it has no `allow_fork_code`
-    /// mark: `only_for`, whatever else the profile holds, or else the first
-    /// field not known to do no more than choose nodes and the like. Two
-    /// profiles without `only_for` stay open whatever they hold: the default
-    /// one, which the Step gets when it names none, and a
-    /// `registry_auth_only` one, which a fork's push Step runs without.
+    /// mark: `only_for`, or else the first field not known to do no more than
+    /// choose nodes and the like. Two profiles stay open whatever they hold:
+    /// a `registry_auth_only` one, which a fork's push Step runs without, and
+    /// the default one, which the Step gets when it names none.
     fn closed_by(&self, profile: &PlacementProfile) -> Option<String> {
+        if profile.registry_auth_only {
+            return None;
+        }
         if profile.only_for.is_some() {
             return Some("only_for".to_string());
         }
         let is_default = self
             .default_profile()
             .is_some_and(|default| default.name == profile.name);
-        if is_default || profile.registry_auth_only {
+        if is_default {
             return None;
         }
         beyond_node_choice(profile.k8s.as_ref()?)
@@ -143,10 +145,6 @@ mod tests {
                     "only_for": acme,
                     "k8s": { "spec": { "nodeSelector": { "gpu": "a100" } } },
                 }),
-                "only_for",
-            ),
-            (
-                json!({ "name": "p", "only_for": acme, "registry_auth_only": true }),
                 "only_for",
             ),
             (
@@ -361,6 +359,9 @@ mod tests {
         assert!(!refused(
             json!({ "name": "p", "registry_auth_only": true, "k8s": account })
         ));
+        assert!(!refused(json!({
+            "name": "p", "registry_auth_only": true, "only_for": { "orgs": ["acme"] }
+        })));
         let err = config(json!([{ "name": "p", "default": true, "allow_fork_code": false }]))
             .validate()
             .unwrap_err();
