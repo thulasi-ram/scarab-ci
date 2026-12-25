@@ -175,6 +175,8 @@ pub(super) struct Among<'a> {
     pub(super) from: &'a str,
     /// When to give up on the forge.
     pub(super) by: Instant,
+    /// The Org's Diagnoses as the request began, read once for all of them.
+    pub(super) diagnoses: &'a [Diagnosis],
 }
 
 /// A move the forge confirmed, recorded as an open Diagnosis.
@@ -206,17 +208,10 @@ pub(super) async fn check_and_record(
     let facts = checked.facts;
     // The move of this Project open before, which a move to another
     // connection replaces: named in the record.
-    let open_before = store
-        .list(Some(org), 0)
-        .await
-        .map_err(store_err)?
-        .into_iter()
-        .find(|d| {
-            d.state == DiagnosisState::Open
-                && matches!(&d.facts, DiagnosisFacts::ConnectionMove(m)
-                    if m.owner == facts.owner && m.name == facts.name)
-        })
-        .map(|d| d.id);
+    let open_before = match c.among {
+        Some(among) => open_move(among.diagnoses, &facts),
+        None => open_move(&store.list(Some(org), 0).await.map_err(store_err)?, &facts),
+    };
     let now = c.st.clock.now().await.0;
     let noted = store
         .note(&DiagnosisFacts::ConnectionMove(facts.clone()), now)
@@ -231,7 +226,10 @@ pub(super) async fn check_and_record(
             return Err(conflict("diagnosis_stale", why.to_string()).into());
         }
     };
-    if let Some(log) = c.st.security_events.as_deref() {
+    // Checking a connection's Projects again asks for nothing new: a record
+    // for each would let one admin fill the Org's log.
+    let record = opened || c.among.is_none();
+    if let Some(log) = c.st.security_events.as_deref().filter(|_| record) {
         let mut ev = crate::step_up::event(
             kind::MOVE_REQUESTED,
             &c.caller.principal.subject,
@@ -258,6 +256,18 @@ pub(super) async fn check_and_record(
         forge_repo_id: facts.forge_repo_id,
         notes: checked.notes,
     })
+}
+
+/// The open move of the Project of `f` among `diagnoses`, by id.
+fn open_move(diagnoses: &[Diagnosis], f: &ConnectionMove) -> Option<String> {
+    diagnoses
+        .iter()
+        .find(|d| {
+            d.state == DiagnosisState::Open
+                && matches!(&d.facts, DiagnosisFacts::ConnectionMove(m)
+                    if m.owner == f.owner && m.name == f.name)
+        })
+        .map(|d| d.id.clone())
 }
 
 fn recreated_first(repo: &RepoRef, id: &str) -> String {

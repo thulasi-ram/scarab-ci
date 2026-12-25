@@ -218,6 +218,44 @@ async fn a_long_list_is_checked_in_pages_and_moves_once() {
     s.tdb.cleanup().await;
 }
 
+/// An Org has one check at a time: of two at once, one is refused. The lock
+/// on `diagnoses` holds the other until then. Checking the same Projects
+/// again when it has ended adds nothing to the Org's log.
+#[tokio::test]
+async fn an_org_has_one_check_at_a_time_and_a_repeated_one_records_nothing() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let (a, b) = two_connections(&s, &stub, &base).await;
+    add(&s, &stub, &a, "b", 12).await;
+
+    let mut held = s.tdb.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE diagnoses IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let both = futures::future::select(
+        Box::pin(check(&s, &a, &b, None)),
+        Box::pin(check(&s, &a, &b, None)),
+    );
+    let ((st, refused), other) = tokio::time::timeout(std::time::Duration::from_secs(10), both)
+        .await
+        .expect("one of the two is refused while the other runs")
+        .factor_first();
+    assert_eq!(st, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "check_running", "{refused}");
+    held.rollback().await.unwrap();
+    let (st, first) = other.await;
+    assert_eq!(st, StatusCode::OK, "{first}");
+    assert_eq!(outcomes(&first), ["app ready -", "b ready -"]);
+    assert_eq!(events(&s, "diagnosis.move_requested").await.len(), 2);
+
+    let (st, again) = check(&s, &a, &b, None).await;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(outcomes(&again), ["app ready -", "b ready -"]);
+    assert_eq!(events(&s, "diagnosis.move_requested").await.len(), 2);
+    s.tdb.cleanup().await;
+}
+
 /// Another Org's connection and Diagnosis answer as ones that do not
 /// exist.
 #[tokio::test]

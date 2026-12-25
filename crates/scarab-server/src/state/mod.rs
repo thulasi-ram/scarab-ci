@@ -32,6 +32,7 @@ mod delivery_turns;
 mod download_body;
 pub mod health;
 mod hook_secrets;
+mod move_checks;
 mod org_visits;
 pub mod step_path;
 mod upload_slots;
@@ -42,6 +43,7 @@ pub use delivery_turns::{
     WEBHOOK_DELIVERY_SLOT_WAIT,
 };
 pub(crate) use hook_secrets::{AppHookSecretCache, AppHookSecrets, HookSecretCache, Verdict};
+use move_checks::MoveChecks;
 use org_visits::OrgVisits;
 pub use upload_slots::{DownloadLimits, UploadLimits};
 pub(crate) use upload_slots::{DownloadSlot, DownloadSlots, NoSlot, UploadSlot, UploadSlots};
@@ -380,6 +382,8 @@ pub struct AppState {
     /// Who this replica recorded opening which org lately. Written only by
     /// [`AppState::note_org_visit`].
     pub(crate) org_visits: Arc<OrgVisits>,
+    /// The Orgs whose Projects this replica is checking for a move.
+    pub(crate) move_checks: Arc<MoveChecks>,
     /// The upload endpoint's limits and the slots in use on this replica.
     /// Set with [`with_upload_limits`](AppState::with_upload_limits).
     pub(crate) uploads: Arc<UploadSlots>,
@@ -482,6 +486,7 @@ impl AppState {
             app_hook_secrets: Default::default(),
             installation_checks: Arc::default(),
             org_visits: Arc::default(),
+            move_checks: Arc::default(),
             uploads: Arc::default(),
             downloads: Arc::default(),
             run_file_depot: None,

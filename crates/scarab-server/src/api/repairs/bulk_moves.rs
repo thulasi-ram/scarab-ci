@@ -35,7 +35,9 @@ use scarab_identity::SecurityEvent;
 use scarab_project::repair::{ConnectionMove, DiagnosisFacts, DiagnosisState, DiagnosisStore};
 
 use super::connection_move::{self, Among, Checking, MoveError, RecordedMove};
-use super::{closed, conflict, diagnosis_of, org_admin, repair_event, DiagnosisDto, Repairing};
+use super::{
+    closed, conflict, diagnosis_of, org_admin, repair_event, store_err, DiagnosisDto, Repairing,
+};
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::forge::connection_move as moves;
 use crate::state::AppState;
@@ -263,8 +265,8 @@ pub struct RepairMovesResultDto {
 /// and record each that can move for review. Each Project is checked as
 /// `POST /v1/orgs/{org}/diagnoses/moves` checks one, and one that is refused
 /// stops no other. A request checks 20 Projects at most: ask again with
-/// `resume_after` for the rest. Nothing moves until the Diagnoses this opens
-/// are repaired.
+/// `resume_after` for the rest. An org has one check at a time. Nothing moves
+/// until the Diagnoses this opens are repaired.
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/diagnoses/bulk-moves",
@@ -276,7 +278,7 @@ pub struct RepairMovesResultDto {
         (status = 400, description = "both ids name one connection (plain text)"),
         (status = 403, description = "not an admin of the org"),
         (status = 404, description = "no such connection in the org"),
-        (status = 409, description = "JSON `{code, message}`: no Project can move between these connections: `connection_mismatch`, `app_webhook_unconfirmed` or `forge_unread` (see the single Repair's answer). Nothing was recorded")
+        (status = 409, description = "JSON `{code, message}`: no Project can move between these connections: `connection_mismatch`, `app_webhook_unconfirmed` or `forge_unread` (see the single Repair's answer); or `check_running`: another check of the org's Projects has not ended, ask again when it has. Nothing was recorded")
     )
 )]
 pub(crate) async fn check_moves(
@@ -292,6 +294,11 @@ pub(crate) async fn check_moves(
     }
     let store = crate::api::forge::repo_identity::diagnoses(&st).ok_or(ApiError::NotFound)?;
     let ports = connection_move::ports(&st).ok_or(ApiError::NotFound)?;
+    // Held until this request ends.
+    let Some(_turn) = st.move_checks.try_begin(&org) else {
+        let why = "another check of this org's Projects is running; try again when it has ended";
+        return Err(conflict("check_running", why.to_string()));
+    };
     let (from, to) = (&req.from_connection_id, &req.to_connection_id);
     let mut projects = moves::projects_to_move(ports, &org, from, to)
         .await
@@ -300,6 +307,7 @@ pub(crate) async fn check_moves(
     if let Some(after) = &req.after {
         projects.retain(|p| p.name > *after);
     }
+    let diagnoses = store.list(Some(&org), 0).await.map_err(store_err)?;
     let checking = Checking {
         st: &st,
         store: store.as_ref(),
@@ -311,6 +319,7 @@ pub(crate) async fn check_moves(
         among: Some(Among {
             from,
             by: began + ANSWER_WITHIN,
+            diagnoses: &diagnoses,
         }),
     };
     let mut results: Vec<CheckedMoveDto> = Vec::new();
