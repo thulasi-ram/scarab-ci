@@ -1386,7 +1386,7 @@ function UpgradeDialog(props: {
         </>
       }
     >
-      <ModalSection n={1} title="New version">
+      <ModalSection title="New version">
         <Field
           label={p().source ? "Commit or source" : "Source"}
           required
@@ -1446,7 +1446,7 @@ function UpgradeDialog(props: {
 
       <Show when={fetched()}>
         {(f) => (
-          <ModalSection n={2} title="What changes">
+          <ModalSection title="What changes">
             <dl class="kv">
               <dt>Source</dt>
               <dd class="m">{f().source}</dd>

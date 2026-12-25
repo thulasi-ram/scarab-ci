@@ -239,7 +239,7 @@ export function NewOrgConnection() {
           repositories. It is created by its first connection.
         </p>
         <div class="conn-form">
-          <FormSection n={1} title="Forge">
+          <FormSection title="Forge">
             <ForgePicker value={forge()} onPick={setForge} disabled={fj.saving()} />
           </FormSection>
           <Show when={forge() === "forgejo"}>
@@ -250,7 +250,7 @@ export function NewOrgConnection() {
             <div class="modal-actions">{fj.add}</div>
           </Show>
           <Show when={forge() === "github"}>
-            <FormSection n={2} title="Install the App">
+            <FormSection title="Install the App">
               <GithubInstallSteps app={app()} loading={app.loading} failed={!!app.error} />
             </FormSection>
             <Show when={notYet()}>
@@ -337,12 +337,12 @@ function AddForgeConnection(props: { org: string; onDone: () => void; onCancel: 
         </>
       }
     >
-      <ModalSection n={1} title="Forge">
+      <ModalSection title="Forge">
         <ForgePicker value={forge()} onPick={setForge} disabled={busy()} />
       </ModalSection>
       <Show when={forge() === "forgejo"}>{fj.sections}</Show>
       <Show when={forge() === "github"}>
-        <ModalSection n={2} title="Install the App">
+        <ModalSection title="Install the App">
           <GithubInstallSteps org={props.org} app={app()} loading={app.loading} failed={!!app.error} />
         </ModalSection>
       </Show>

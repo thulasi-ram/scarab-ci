@@ -1239,7 +1239,7 @@ function EnvDialog(props: {
         </>
       }
     >
-      <ModalSection n={1} title="Target">
+      <ModalSection title="Target">
         <Show
           when={choices().length > 0}
           fallback={
@@ -1273,7 +1273,7 @@ function EnvDialog(props: {
           </Show>
         </Show>
       </ModalSection>
-      <ModalSection n={2} title="Approvers">
+      <ModalSection title="Approvers">
         <p class="fieldnote">
           Each of these must approve, one person for a group, in addition to the org baseline.
         </p>
@@ -1295,7 +1295,7 @@ function EnvDialog(props: {
           )}
         </Show>
       </ModalSection>
-      <ModalSection n={3} title="Refs and timing">
+      <ModalSection title="Refs and timing">
         <Field
           label="Allowed refs"
           help={

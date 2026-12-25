@@ -770,7 +770,7 @@ function ResyncDialog(props: {
         </>
       }
     >
-      <ModalSection n={1} title="What it does">
+      <ModalSection title="What it does">
         <p class="dlg-text">
           Each collaborator gets a role on {props.repo} from their permission on {props.forge}:
         </p>
@@ -789,7 +789,7 @@ function ResyncDialog(props: {
       </ModalSection>
       <Show when={result()}>
         {(r) => (
-          <ModalSection n={2} title="What changed">
+          <ModalSection title="What changed">
             <Show
               when={!unchanged()}
               fallback={<p class="dlg-text">Nothing changed: the roles already match {props.forge}.</p>}

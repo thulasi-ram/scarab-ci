@@ -19,11 +19,12 @@
 //
 // Gating here is presentation: the server enforces `Administer` on the org
 // for every request an org section makes.
-import { For, Match, Show, Switch, createMemo, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, type JSX } from "solid-js";
 import { A, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import { me } from "../session";
 import {
   activeSectionHref,
+  administers,
   legacyRedirect,
   navGroup,
   decodeParam,
@@ -71,6 +72,8 @@ import Icon from "../components/Icon";
 import { HomeCrumb } from "../components/PageCrumbs";
 import SearchSelect, { type SelectOption } from "../components/SearchSelect";
 import SettingsMenu from "../components/SettingsMenu";
+import { PageActions, PageActionSlot } from "../components/PageAction";
+import { openRepairs, watchDiagnoses } from "../open-repairs";
 
 const IDENTITY_ERROR = "Could not load your identity. Is the server up?";
 
@@ -173,6 +176,11 @@ export function SettingsFrame(props: {
   const location = useLocation();
   const group = createMemo(() => (me() ? navGroup(me()!, props.kind, props.org) : undefined));
   const active = createMemo(() => activeSectionHref(location.pathname));
+  createEffect(() => {
+    if (props.kind === "org") watchDiagnoses(administers(me(), props.org) ? props.org! : null);
+  });
+  const items = () =>
+    (group()?.items ?? []).map((i) => (i.id === "repairs" ? { ...i, count: openRepairs() } : i));
 
   return (
     <section class="page">
@@ -184,7 +192,7 @@ export function SettingsFrame(props: {
           <SettingsMenu
             label="Settings"
             heading={g().heading}
-            items={g().items}
+            items={items()}
             active={active()}
             top={
               <Show when={showsOrgPick(g())}>
@@ -219,7 +227,12 @@ export interface Crumb {
  * the trail from the section down to this page, e.g.
  * Environments › production › Edit.
  */
-export function SettingsCrumbs(props: { trail: Crumb[]; sub: JSX.Element }) {
+export function SettingsCrumbs(props: {
+  trail: Crumb[];
+  sub: JSX.Element;
+  /** Actions beside the title. */
+  actions?: JSX.Element;
+}) {
   return (
     <>
       <div class="page-head">
@@ -249,6 +262,9 @@ export function SettingsCrumbs(props: { trail: Crumb[]; sub: JSX.Element }) {
             )}
           </For>
         </h1>
+        <Show when={props.actions}>
+          <div class="page-actions">{props.actions}</div>
+        </Show>
       </div>
       <p class="page-sub">{props.sub}</p>
     </>
@@ -300,9 +316,10 @@ function SectionPage(props: { kind: SettingsGroupKind; org?: string; section: Se
   // parameter: Show calls a child function only when it takes one.
   const key = createMemo(() => `${props.kind}:${props.org ?? ""}:${props.section.id}`);
   return (
-    <>
+    <PageActions>
       <div class="page-head">
         <h1>{props.section.label}</h1>
+        <PageActionSlot />
       </div>
       <p class="page-sub">
         <Show when={props.kind === "org"} fallback="your account">
@@ -315,7 +332,7 @@ function SectionPage(props: { kind: SettingsGroupKind; org?: string; section: Se
           props.kind === "account" ? accountBody(props.section.id) : orgBody(props.section.id, props.org!)
         }
       </Show>
-    </>
+    </PageActions>
   );
 }
 

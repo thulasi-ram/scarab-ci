@@ -403,7 +403,7 @@ function ListDialog(props: {
         </>
       }
     >
-      <ModalSection n={1} title="List">
+      <ModalSection title="List">
         <Field label="Name" required error={errors().name} help="Letters, digits, -, _ or .">
           <Input mono value={form().name} onValue={(v) => set("name", v)} disabled={!!props.record} />
         </Field>
@@ -421,7 +421,7 @@ function ListDialog(props: {
         </Field>
       </ModalSection>
       <Show when={props.level === "org"}>
-        <ModalSection n={2} title="Applies to">
+        <ModalSection title="Applies to">
           <Field label="Projects" help="Comma-separated; * matches any run of characters. Empty: every project.">
             <Input mono value={form().projects} onValue={(v) => set("projects", v)} />
           </Field>
@@ -430,7 +430,7 @@ function ListDialog(props: {
           </Field>
         </ModalSection>
       </Show>
-      <ModalSection n={props.level === "org" ? 3 : 2} title="Mode">
+      <ModalSection title="Mode">
         <Field
           label="Mode"
           help="Audit records what the list would deny and denies nothing. Enforce denies."

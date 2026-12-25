@@ -484,7 +484,7 @@ function EditForm(props: {
           </span>
         </div>
         <div class="secrets-body token-form">
-          <FormSection n={1} title="Name">
+          <FormSection title="Name">
             <Input mono readOnly aria-label="name" value={props.env.name} onValue={() => {}} />
             <p class="f-help">
               The name pipelines put in <span class="mono">environment:</span>. It cannot be
@@ -492,7 +492,7 @@ function EditForm(props: {
             </p>
           </FormSection>
 
-          <FormSection n={2} title="Display name">
+          <FormSection title="Display name">
             <Field
               id="env-display-name"
               label="Display name"
@@ -503,7 +503,7 @@ function EditForm(props: {
             </Field>
           </FormSection>
 
-          <FormSection n={3} title="Description">
+          <FormSection title="Description">
             <Input
               id="env-description"
               aria-label="description"
@@ -576,7 +576,7 @@ function EditForm(props: {
           <span>Other rules and projects</span>
         </div>
         <div class="secrets-body token-form">
-          <FormSection n={1} title="Baseline" note="Every project's deploys here obey these rules and the approvers above. A project can add to them for itself, never loosen them.">
+          <FormSection title="Baseline" note="Every project's deploys here obey these rules and the approvers above. A project can add to them for itself, never loosen them.">
             <Field
               id="env-refs"
               label="Allowed refs"
@@ -636,7 +636,6 @@ function EditForm(props: {
           </FormSection>
 
           <FormSection
-            n={2}
             title="Approval gate"
             note="A manual gate with a step after it that uses this environment's authority: its secrets, a privilege grant, a k8s_overlay, a write forge token or the deploy mark. Only these gates need the approvers. They apply once the environment has approvers."
           >
@@ -708,7 +707,7 @@ function EditForm(props: {
             </Field>
           </FormSection>
 
-          <FormSection n={3} title={`Projects that may use ${shownName(props.env)}`}>
+          <FormSection title={`Projects that may use ${shownName(props.env)}`}>
             <Checkbox
               checked={allProjects()}
               onChecked={setAllProjects}

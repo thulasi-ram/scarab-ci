@@ -453,7 +453,6 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
           <fieldset class="as-is" disabled={!!managed()}>
             <Show when={view() === "yaml"}>
               <FormSection
-                n={1}
                 title="YAML"
                 note="The whole policy as a kind: policy file. Saving from here keeps its comments."
               >
@@ -472,7 +471,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
             </Show>
 
             <Show when={view() === "form"}>
-              <FormSection n={1} title="Policy">
+              <FormSection title="Policy">
                 <Field
                   label="Name"
                   required
@@ -494,7 +493,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
                 </Field>
               </FormSection>
 
-              <FormSection n={2} title="Applies to" note="Empty lists match everything. * matches any run of characters.">
+              <FormSection title="Applies to" note="Empty lists match everything. * matches any run of characters.">
                 <Field label="Projects" error={fieldError(placed().fields.projects)} help="Comma-separated. Empty: every project.">
                   <Input mono placeholder="every project" value={form().projects} onValue={(v) => edit({ projects: v })} />
                 </Field>
@@ -544,7 +543,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
                 </Show>
               </FormSection>
 
-              <FormSection n={3} title="Mode">
+              <FormSection title="Mode">
                 <Field
                   label="Mode"
                   help={
@@ -561,7 +560,6 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
               </FormSection>
 
               <FormSection
-                n={4}
                 title="Rules"
                 note="A rule denies when its condition holds. Its message is shown with the refusal and on the Run page."
               >
@@ -633,7 +631,6 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
           </fieldset>
 
           <FormSection
-            n={n(5)}
             title="Try it"
             note="Runs this draft over the newest recorded decisions at its checkpoint, without enforcing or recording anything, and lists the ones whose outcome would change."
           >
@@ -656,7 +653,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
           </FormSection>
 
           <Show when={!managed()}>
-            <FormSection n={n(6)} title="Save">
+            <FormSection title="Save">
               <Field label="Reason" help="Recorded with this version in the history.">
                 <Input value={reason()} onValue={setReason} />
               </Field>

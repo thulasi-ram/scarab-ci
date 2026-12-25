@@ -64,7 +64,7 @@
   --soft-white: #0f1a15;     /* primary ink (near-black pine) */
   --display-ink: #06110a;    /* the page heading row: the deepest ink */
   --sage: #46504a;           /* secondary */
-  --muted-sage: #79837c;     /* metadata, timestamps, disabled */
+  --muted-sage: #5f6963;     /* metadata, timestamps, disabled */
   --on-pine: #f2f6f4;        /* text on the dark pine primary button (light in both themes) */
 
   /* ── Lines ───────────────────────────────────────────────────────────── */
@@ -120,7 +120,7 @@
   --soft-white: #f4f8f4;
   --display-ink: #fbfefb;
   --sage: #a8c0b3;
-  --muted-sage: #6f8579;
+  --muted-sage: #86a092;
   --on-pine: #f3f7f2;
 
   --border: #244036;
@@ -185,7 +185,7 @@
   --soft-white: #171717;
   --display-ink: #050505;
   --sage: #4f4f4f;
-  --muted-sage: #808080;
+  --muted-sage: #666666;
   --on-pine: #f5f5f5;
 
   --border: #dedede;
@@ -231,7 +231,7 @@
   --soft-white: #f2f2f2;
   --display-ink: #ffffff;
   --sage: #b3b3b3;
-  --muted-sage: #7a7a7a;
+  --muted-sage: #8f8f8f;
   --on-pine: #111111;
 
   --border: #333333;
@@ -1539,6 +1539,11 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* ---- page head ---- */
 .page-head { display: flex; align-items: center; gap: 16px; }
 .page-head h1 { margin: 0; flex: 1; }
+/* The section's main action, beside its title (components/PageAction.tsx). */
+.page-actions, .page-action { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.page-actions { flex: none; }
+.page-actions.inline { justify-content: flex-end; margin-bottom: 12px; }
+.page-actions .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .page-sub { margin: 6px 0 26px; font: var(--t-mono); color: var(--muted-sage); }
 /* Contextual CTA sits one level below the header, not inline with it. */
 /* Fixed-height row: rendered even without a CTA so tabs never shift. */
@@ -3856,6 +3861,13 @@ a.lgtog { text-decoration: none; }
 .rmenu-item small { grid-column: 2; color: var(--muted-sage); overflow-wrap: anywhere; }
 .rmenu-item .rmenu-id { font: var(--t-mono); user-select: text; }
 .rmenu-ico { grid-row: 1 / span 2; margin-top: 3px; color: var(--sage); }
+/* The menu of a row or a page (components/RowMenu.tsx). */
+.row-menu-pop { width: 220px; }
+.row-menu-pop.wide { width: 290px; }
+.row-menu-pop .rmenu-item:not(:has(small)) .rmenu-ico { grid-row: 1; }
+.row-menu-pop .rmenu-item.is-danger, .row-menu-pop .rmenu-item.is-danger .rmenu-ico { color: var(--danger); }
+.row-menu-pop .rmenu-item:disabled, .row-menu-pop .rmenu-item:disabled .rmenu-ico { opacity: 1; background: none; color: var(--muted-sage); cursor: not-allowed; }
+.row-menu-rule { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border-soft); }
 
 
 
@@ -4295,11 +4307,40 @@ a.lgtog { text-decoration: none; }
 .oenv-link:hover { color: var(--emerald); text-decoration: underline; text-underline-offset: 3px; }
 /* The Environment's edit screen: numbered sections in one bordered form, then
    the per-project grants, then Delete. */
-.env-sec { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--border-soft); }
-.env-sec:last-child { border-bottom: 0; padding-bottom: 0; }
-.env-sec-h { display: flex; align-items: center; gap: 10px; margin: 0; font: var(--t-label); color: var(--soft-white); }
-.env-sec-n { display: inline-grid; place-items: center; width: 22px; height: 22px; border: 1px solid var(--border); border-radius: 50%; font: var(--t-mono); color: var(--muted-sage); }
-.env-sec-body { display: flex; flex-direction: column; gap: 10px; }
+.fsec { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 8px 20px; padding: 18px 0; border-bottom: 1px solid var(--border-soft); }
+.fsec:first-child { padding-top: 0; }
+.fsec:last-child { border-bottom: 0; padding-bottom: 0; }
+.fsec-h { margin: 0; font: var(--t-label); color: var(--soft-white); }
+.fsec-b { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.fsec-b > .fieldnote { margin: 0; }
+@media (max-width: 760px) { .fsec { grid-template-columns: minmax(0, 1fr); } }
+
+/* Facts and settings as rows (components/DetailRows.tsx). */
+.drow { display: grid; grid-template-columns: 190px minmax(0, 1fr) auto; gap: 4px 20px; align-items: baseline; padding: 13px 18px; }
+.drow + .drow, .drow + .dedit, .dedit + .drow, .dedit + .dedit { border-top: 1px solid var(--border-soft); }
+.drow-k { min-width: 0; font: var(--t-label); color: var(--soft-white); overflow-wrap: anywhere; }
+.drow-v { min-width: 0; color: var(--soft-white); overflow-wrap: anywhere; }
+.drow-n { color: var(--muted-sage); }
+.drow-a { display: flex; align-items: center; gap: 14px; justify-self: end; }
+.drow-why { color: var(--muted-sage); }
+/* A row the viewer cannot change. */
+.drow.locked { background: var(--carapace-black); }
+.drow.locked :is(.drow-k, .drow-v, .drow-v .mono) { color: var(--muted-sage); }
+/* A row opened for editing, in the place of the row. */
+.dedit { padding: 16px 18px 20px; background: color-mix(in srgb, var(--pine-deep) 35%, var(--emerald-surface)); }
+.dedit-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; font: var(--t-label); color: var(--soft-white); }
+.dedit-b { display: flex; flex-direction: column; gap: 16px; }
+.row-act {
+  padding: 0; border: 0; background: none; cursor: pointer; white-space: nowrap;
+  font: var(--t-label); color: var(--emerald);
+  text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px;
+}
+.row-act:hover { text-decoration-color: currentColor; }
+.row-act:focus-visible { outline: 2px solid var(--emerald); outline-offset: 3px; border-radius: 2px; }
+@media (max-width: 760px) {
+  .drow { grid-template-columns: minmax(0, 1fr) auto; }
+  .drow-v { grid-column: 1 / -1; grid-row: 2; }
+}
 .env-danger { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
 .env-danger p { margin: 0; font: var(--t-body); }
 .typed-confirm { display: flex; flex-direction: column; gap: 8px; max-width: 420px; }
@@ -4442,11 +4483,7 @@ a.lgtog { text-decoration: none; }
 .pc-l1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pc-l2 { grid-column: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--sage); }
 .pc-l2 .pc-trunc { flex: 0 1 auto; }
-.pc-menu { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
-.pc-menu-pop { width: 200px; }
-.pc-menu-pop .rmenu-item { grid-template-columns: 14px minmax(0, 1fr); }
-.pc-menu-pop .rmenu-item.pc-danger, .pc-menu-pop .rmenu-item.pc-danger .rmenu-ico { color: var(--danger); }
-.pc-menu-rule { margin: 4px 0; border: 0; border-top: 1px solid var(--border-soft); }
+.pc-nrow > .row-menu { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .btn-xs { padding: 2px 6px; }
 @media (max-width: 640px) {
   .pc-table-wrap { display: none; }
@@ -4896,6 +4933,9 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .settings-nav-orgpick { margin: 0 0 12px; width: 100%; }
 .settings-nav-link { display: block; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--sage); font: var(--t-body); text-decoration: none; }
 .settings-nav-link:hover { color: var(--soft-white); background: var(--pine-deep); }
+.settings-nav-sub { margin-top: 14px; padding: 0 10px 2px; font: var(--t-label); color: var(--soft-white); }
+.settings-nav-sub:first-of-type { margin-top: 0; }
+.settings-nav-n { float: right; font: var(--t-mono); line-height: inherit; color: var(--warn); }
 .settings-nav-link.on { color: var(--emerald); font: var(--t-label); background: var(--pine-deep); }
 .settings-select { display: none; }
 /* A page under a section (one Environment, a library review): its heading is
@@ -4909,7 +4949,7 @@ code.c { font: var(--t-mono); color: var(--copper); }
 @media (max-width: 900px) {
   .settings { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .settings-nav { position: static; padding-top: 0; margin-bottom: 8px; }
-  .settings-nav-link { display: none; }
+  .settings-nav-link, .settings-nav-sub { display: none; }
   .settings-select { display: block; width: 100%; margin-bottom: 20px; }
 }
 
@@ -4965,7 +5005,7 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .f-l { display: flex; align-items: baseline; gap: 6px; margin-bottom: 5px; }
 .f-lbl {
   font: var(--t-label);
-  color: var(--muted-sage);
+  color: var(--soft-white);
 }
 /* A label that is a sentence ("Type production to confirm"), not a field name. */
 .f-lbl.plain {
@@ -5025,6 +5065,13 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .ss-field:disabled .ss-label { color: var(--muted-sage); }
 .f-area { align-items: stretch; padding: 6px 9px; }
 .f-area textarea.f-inp { height: auto; min-height: 80px; resize: vertical; line-height: 1.6; tab-size: 2; }
+
+/* A field is as wide as what goes in it, and no wider than 520px on a page. A
+   code editor (.f.wide) takes the column. */
+.settings-main .f:not(.wide) { max-width: 520px; }
+.f-dur { display: flex; align-items: center; gap: 8px; }
+.f-dur > .f-num { width: 84px; }
+.f-dur > .f-sel { width: 128px; }
 
 /* ---- Checkbox ---- */
 .f-chk { position: relative; display: grid; grid-template-columns: auto 1fr; gap: 0 10px; align-items: start; cursor: pointer; }
@@ -5106,18 +5153,15 @@ code.c { font: var(--t-mono); color: var(--copper); }
     linear-gradient(to top, rgba(0, 0, 0, 0.22), transparent) center bottom / 100% 14px no-repeat scroll;
 }/* A dialog that is all question and footer has no body. */
 .dlg-b:empty { display: none; }
-/* A sectioned body: each section carries its own padding and rule. */
+/* A sectioned body: each section carries its own padding and rule. A long
+   form on a page is split the same way (components/FormSection.tsx). */
 .dlg-b:has(> .dlg-sec) { gap: 0; padding: 0; }
 .dlg-sec {
   display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 0 18px;
   padding: 18px 24px; border-bottom: 1px solid var(--border-soft);
 }
 .dlg-sec:last-child { border-bottom: 0; }
-.dlg-sec-h {
-  margin: 0; padding-top: 2px; font: var(--t-mono);
-  color: var(--muted-sage);
-}
-.dlg-sec-h b { display: block; margin-top: 2px; font: var(--t-label); color: var(--soft-white); }
+.dlg-sec-h { margin: 0; font: var(--t-label); color: var(--soft-white); }
 .dlg-sec-b { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 @media (max-width: 560px) { .dlg-sec { grid-template-columns: 1fr; gap: 10px; } }
 .dlg-f {

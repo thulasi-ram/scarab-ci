@@ -320,19 +320,19 @@ function RegisterGithubApp(props: {
         </>
       }
     >
-      <ModalSection n={1} title="The App on GitHub">
+      <ModalSection title="The App on GitHub">
         <p class="subtle">
           On GitHub, create the App with its webhook active and posting to{" "}
           <span class="mono url">{props.webhookUrl}</span>, with the permissions and events in the
           docs. Then generate a private key.
         </p>
       </ModalSection>
-      <ModalSection n={2} title="App ID">
+      <ModalSection title="App ID">
         <Field id="gha-id" label="App ID" required help="On the App's General page on GitHub.">
           <Input mono placeholder="123456" value={appId()} onValue={setAppId} />
         </Field>
       </ModalSection>
-      <ModalSection n={3} title="Private key">
+      <ModalSection title="Private key">
         <Field
           id="gha-key"
           label="Private key (.pem)"
@@ -345,7 +345,7 @@ function RegisterGithubApp(props: {
       </ModalSection>
       <Show when={differs()}>
         {(d) => (
-          <ModalSection n={4} title="Webhook URL">
+          <ModalSection title="Webhook URL">
             <p>
               The App's webhook posts to <span class="mono url">{d().currentUrl}</span>. Registering it
               here points it at <span class="mono url">{props.webhookUrl}</span>, and the old URL stops

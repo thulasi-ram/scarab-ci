@@ -523,7 +523,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
         when={minted()}
         fallback={
           <>
-            <ModalSection n={1} title="Token">
+            <ModalSection title="Token">
               <Field label="Name" required help="What makes it revocable later: the only way to tell two tokens apart.">
                 <Input
                   autofocus
@@ -534,7 +534,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
               </Field>
             </ModalSection>
 
-            <ModalSection n={2} title="Scope">
+            <ModalSection title="Scope">
               <Switch
                 fallback={
                   <Field label="Organization" required>
@@ -580,7 +580,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
               </Field>
             </ModalSection>
 
-            <ModalSection n={3} title="Limits">
+            <ModalSection title="Limits">
               <Field
                 label="Role ceiling"
                 help="A ceiling, not a grant: each request also checks what you hold at that moment and takes the lower of the two. You cannot mint above your own role in this scope."

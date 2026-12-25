@@ -301,7 +301,7 @@ function InstallDialog(props: {
         </>
       }
     >
-      <ModalSection n={1} title="Manifest source">
+      <ModalSection title="Manifest source">
         <Field
           label="Source"
           required
@@ -358,11 +358,11 @@ function InstallDialog(props: {
       </ModalSection>
 
       <Show when={fetched() && review()}>
-        <ModalSection n={2} title="What it asks for">
+        <ModalSection title="What it asks for">
           <ManifestReviewView fetched={fetched()!} />
         </ModalSection>
 
-        <ModalSection n={3} title="Installation">
+        <ModalSection title="Installation">
           <Field
             label="Name"
             required
@@ -394,7 +394,7 @@ function InstallDialog(props: {
         </ModalSection>
 
         <Show when={review()!.configKeys.length > 0}>
-          <ModalSection n={4} title="Settings">
+          <ModalSection title="Settings">
             <For each={review()!.configKeys}>
               {(key) => (
                 <Field plainLabel label={<span class="mono">{key}</span>}>
@@ -410,7 +410,7 @@ function InstallDialog(props: {
           </ModalSection>
         </Show>
 
-        <ModalSection n={review()!.configKeys.length > 0 ? 5 : 4} title="Storage (optional)">
+        <ModalSection title="Storage (optional)">
           <Field
             label="Claim"
             error={storageProblem()}
