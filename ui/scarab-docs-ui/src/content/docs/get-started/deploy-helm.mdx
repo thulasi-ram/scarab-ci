@@ -1744,9 +1744,19 @@ is renamed or moved to another Org, or an Org is renamed, new Runs are refused u
 list. Remove the old name at the same time: whoever has a repository of that name later gets the
 profile. A Rerun uses the name its Run was created with.
 
-**Together with the other marks.** Every mark on a profile applies. A fork's step in a listed Project
-may not name a profile that is closed to forks, and only a step with `registry_auth` gets a
-`registry_auth_only` one.
+**Code from a fork.** A fork's pull request runs in the Project it is opened on, so in a listed one.
+It may still not name a profile with `only_for`, whatever the profile holds: the Run is refused. To
+give the profile to forks as well, set `allow_fork_code: true` on it. At start the server logs each
+profile that is closed to forks and has no such mark, with the reason, here `only_for`.
+
+**On a `registry_auth_only` profile.** Only a step with `registry_auth` gets it, as before. A fork's
+push step that names it refuses the Run. Without `only_for`, that step runs and the profile is left
+out. Set `allow_fork_code: true` to get this back; a fork's step still gets no registry credential.
+
+**What it does not limit.** `only_for` limits who may name the profile, not who can reach its nodes.
+Taint the nodes and tolerate the taint in this profile. If `author_overlay.toleration_keys` lists the
+taint's key, a step of any Project can tolerate it in its own `k8s_overlay` where its Environment
+permits one.
 
 **On a `privileged_only` profile.** Scarab adds only a profile that is open to the Project. When you
 have privileged-only profiles and none is open to a Project, its steps with a privileged grant are
@@ -1759,7 +1769,8 @@ name: `acme/*` is refused (list the Org in `orgs`), and so are `acme/web.git` an
 
 **Upgrade first, then add the key.** While an upgrade replaces the server, a Pod of the older version
 may still create Runs, and it does not check `only_for`. So add the key in a second `helm upgrade`,
-after the first has finished.
+after the first has finished. While that second upgrade rolls out, a server Pod with the old config
+does not check the key either.
 
 **Before you go back to a version without it,** remove `only_for`: the older chart refuses the key, and
 the older server does not start with it. The profile is then open to every Project, so remove the

@@ -2399,8 +2399,10 @@ that routes one to the push step).
 
 A step in a fork's pull request, or in another Run that builds fork code, may not name every profile.
 Profiles that only choose nodes, such as `arm64`, work for forks unless the operator marked them
-`allow_fork_code: false`. Beside the nodes, such a profile may set resources, scheduling, DNS and
-shutdown fields, pull secrets, `emptyDir` and ConfigMap volumes, and plain environment variables.
+`allow_fork_code: false` or limited them with
+[`only_for`](#profiles-for-some-orgs-or-projects). Beside the nodes, such a profile may set
+resources, scheduling, DNS and shutdown fields, pull secrets, `emptyDir` and ConfigMap volumes, and
+plain environment variables.
 Scarab refuses the Run when a step names a profile with any other field: a ServiceAccount, a Secret,
 a `securityContext`, a label, another container, a volume of another kind, or a field Scarab does not
 know. The operator can open any profile to forks with `allow_fork_code: true`. The
@@ -2411,8 +2413,9 @@ For operators: a fork's step chooses its image, so it can pull any image that th
 `imagePullSecrets` reaches and copy what is in it. It can also read a literal `env` value of the
 profile.
 
-A `registry_auth_only` profile does not refuse a fork's Run: the push step runs without it. A
-refused Run is in the repository's list of refused runs, and its commit gets a failed status.
+A `registry_auth_only` profile without `only_for` does not refuse a fork's Run: the push step runs
+without it. A refused Run is in the repository's list of refused runs, and its commit gets a failed
+status.
 `scarab validate --server` and the policy test report the refusal too, and it is checked again at
 launch.
 
@@ -2423,6 +2426,9 @@ Project that names it refuses the Run, with the k8s executor, and the reason say
 not open to this Project. It does not say who may use it; ask the operator. `scarab validate --server`
 and the policy test report the refusal too, and it is checked again at launch, where it fails the
 step as a configuration error.
+
+In a Project that may use the profile, a fork's pull request still may not name it, unless the
+operator set `allow_fork_code: true` on it.
 
 After you rename a repository, or move it to another Org, its Runs are refused until the operator
 lists the new name. An operator sets this up as in

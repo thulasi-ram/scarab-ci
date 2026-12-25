@@ -428,14 +428,15 @@ scarab:
   #       allow_fork_code: false   # a Run of a fork's code may not name it.
   #       k8s:                 # Unset: it may when the profile only chooses
   #         spec:              # nodes and the like. The chart README lists
-  #           nodeSelector:    # the fields; one outside the list closes the
-  #             gpu: a100      # profile to forks. `true` allows any field
+  #           nodeSelector:    # the fields; one outside the list, or an
+  #             gpu: a100      # `only_for`, closes the profile to forks.
+  #                            # `true` allows both
   #     - name: render
   #       only_for:            # only these may name it; without the key every
   #         orgs: [acme]       # Project may. Names as on the forge, any case.
   #         projects: [globex/render]   # `org/name`. Cannot be combined with
-  #       k8s:                 # `default: true`
-  #         spec:
+  #       k8s:                 # `default: true`. Code from a fork may not
+  #         spec:              # name it without `allow_fork_code: true`
   #           nodeSelector:
   #             pool: render
   #     - name: shed           # the only nodes a step with a privileged grant
