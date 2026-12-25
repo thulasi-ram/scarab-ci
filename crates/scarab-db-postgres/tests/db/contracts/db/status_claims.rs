@@ -4,8 +4,8 @@
 
 use super::*;
 use scarab_engine::{
-    fail_run_creation, DeliveryPipeline, DeliveryRunClaim, EventKind, EventPayload,
-    InterventionWrite, OutcomeWrite, RunIntervention, StatusClaim, EVENT_VERSION,
+    fail_run_creation, DeliveryPipeline, DeliveryRunClaim, InterventionWrite, OutcomeWrite,
+    RunIntervention, StatusClaim,
 };
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, RepoRef};
 
@@ -16,19 +16,20 @@ fn rid(id: &str) -> RunId {
 }
 
 /// What creation writes about `run` once its row is there.
-async fn describe(db: &dyn Db, run: &str, project: &str, sha: &str) {
+async fn describe(db: &dyn Db, run: &str, repo: &str, sha: &str) {
     let run = rid(run);
-    db.set_run_tenant(&run, "acme", project).await.unwrap();
+    let (org, project) = repo.split_once('/').unwrap();
+    db.set_run_tenant(&run, org, project).await.unwrap();
     db.set_run_origin(&run, "push", None, None, Some(sha), None, None, None)
         .await
         .unwrap();
     db.set_run_pipeline(&run, "ci").await.unwrap();
 }
 
-/// A Run of `acme/<project>` on `sha`, created at `at`.
-async fn seed(db: &dyn Db, run: &str, project: &str, sha: &str, at: i64) {
+/// A Run of `repo` on `sha`, created at `at`.
+async fn seed(db: &dyn Db, run: &str, repo: &str, sha: &str, at: i64) {
     db.create_run(&rid(run), 1, 1, Timestamp(at)).await.unwrap();
-    describe(db, run, project, sha).await;
+    describe(db, run, repo, sha).await;
 }
 
 /// The claims on `SHA` as a status message of `run` finds them.
@@ -74,7 +75,7 @@ async fn a_run_claims_at_its_creation_and_at_each_claim_written(db: &dyn Db) {
         ("r3", SHA, 20),
         ("r4", "other", 30),
     ] {
-        seed(db, run, "web", sha, at).await;
+        seed(db, run, "acme/web", sha, at).await;
     }
     assert_eq!(
         claims(db, "r1").await,
@@ -126,47 +127,6 @@ contract_test!(
     a_run_claims_at_its_creation_and_at_each_claim_written
 );
 
-/// A Run rerun by a server that did not store the claim counts from its last
-/// request in the journal, and a later claim that is stored wins over it.
-/// Kills: such a Run back at its creation time after an upgrade.
-async fn a_claim_that_was_not_stored_is_read_from_the_journal(db: &dyn Db) {
-    seed(db, "r1", "web", SHA, 10).await;
-    seed(db, "r2", "web", SHA, 20).await;
-    for at in [30, 40] {
-        let request = EventPayload::RunRerunRequested {
-            target: StepId("build".into()),
-            invalidated: vec![StepId("build".into())],
-            by: None,
-            widened: vec![],
-            via: None,
-        };
-        db.append_event(&EventKind {
-            version: EVENT_VERSION,
-            run: rid("r1"),
-            kind: request,
-            at: Timestamp(at),
-        })
-        .await
-        .unwrap();
-        intervene(db, "r1", at, vec![]).await;
-    }
-    assert_eq!(claims(db, "r2").await, listed(&[("r1", 40), ("r2", 20)]));
-
-    let message = msg(&rid("r1"), "run_status_changed", "claim-2");
-    intervene(
-        db,
-        "r1",
-        50,
-        vec![InterventionWrite::ClaimStatusName(message)],
-    )
-    .await;
-    assert_eq!(claims(db, "r2").await, listed(&[("r1", 50), ("r2", 20)]));
-}
-contract_test!(
-    claim_that_was_not_stored_is_read_from_the_journal,
-    a_claim_that_was_not_stored_is_read_from_the_journal
-);
-
 /// A Run claims once its creation ended, well or not; one a redelivery
 /// replaced claims nothing, not even for its own message.
 /// Kills: a half-written Run taking the name; a failed one never having it;
@@ -183,13 +143,13 @@ async fn a_run_claims_once_its_creation_ended(db: &dyn Db) {
         at: Timestamp(at),
         arrived_at: Timestamp(at),
     };
-    seed(db, "r1", "web", SHA, 10).await;
+    seed(db, "r1", "acme/web", SHA, 10).await;
     let begun = db
         .begin_delivery_run_creation(&rid("r2"), 1, 1, &claim(None, 20))
         .await
         .unwrap();
     assert_eq!(begun, OutcomeWrite::Written);
-    describe(db, "r2", "web", SHA).await;
+    describe(db, "r2", "acme/web", SHA).await;
     assert_eq!(claims(db, "r1").await, listed(&[("r1", 10)]));
 
     fail_run_creation(db, &rid("r2"), "no room".into(), Timestamp(25))
@@ -202,7 +162,7 @@ async fn a_run_claims_once_its_creation_ended(db: &dyn Db) {
         .await
         .unwrap();
     assert_eq!(begun, OutcomeWrite::Written);
-    describe(db, "r3", "web", SHA).await;
+    describe(db, "r3", "acme/web", SHA).await;
     assert_eq!(claims(db, "r2").await, listed(&[("r1", 10)]));
     assert!(db.finish_run_creation(&rid("r3")).await.unwrap());
     assert_eq!(claims(db, "r2").await, listed(&[("r3", 30), ("r1", 10)]));
@@ -213,39 +173,45 @@ contract_test!(
 );
 
 /// Two repositories can hold one commit (a fork, a mirror): their Runs do not
-/// compete. Runs of one Project do, though the older one was created before
-/// the repository's id was recorded; and so do Runs of one repository under
-/// two names (it was renamed).
-/// Kills: Runs matched by the commit alone; the id required on both sides.
+/// compete, also when they are on two forges that gave them one id. Runs of
+/// one Project do, though the older one was created before the repository's id
+/// was recorded; and so do Runs of one repository under two names in its org
+/// (it was renamed).
+/// Kills: Runs matched by the commit alone; the id required on both sides; the
+/// id trusted across forges.
 async fn only_runs_of_one_repository_compete<D: Db + ForgeConnectionStore>(db: &D) {
-    db.put_connection(&ForgeConnection {
-        id: "fj".into(),
-        kind: ForgeKind::Forgejo,
-        base_url: "https://forgejo.example".into(),
-        credential_ref: "fj-token".into(),
-        org: Some("acme".into()),
-        installation_id: None,
-        account_id: None,
-        account_login: None,
-    })
-    .await
-    .unwrap();
-    seed(db, "no-id", "web", SHA, 10).await;
-    for (name, id) in [("web", 7), ("site", 7), ("mirror", 8)] {
-        let repo = RepoRef {
-            owner: "acme".into(),
-            name: name.into(),
-        };
-        db.upsert_repo_binding("fj", &repo, "acme", name)
-            .await
-            .unwrap();
-        db.record_repo_forge_id("fj", &repo, id, ForgeIdRead::AtStart)
-            .await
-            .unwrap();
+    seed(db, "no-id", "acme/web", SHA, 10).await;
+    for (org, repos) in [
+        ("acme", vec![("web", 7), ("site", 7), ("mirror", 8)]),
+        ("other", vec![("web", 7)]),
+    ] {
+        db.put_connection(&ForgeConnection {
+            id: org.into(),
+            kind: ForgeKind::Forgejo,
+            base_url: format!("https://{org}.example"),
+            credential_ref: format!("{org}-token"),
+            org: Some(org.into()),
+            installation_id: None,
+            account_id: None,
+            account_login: None,
+        })
+        .await
+        .unwrap();
+        for (name, id) in repos {
+            let repo = RepoRef {
+                owner: org.into(),
+                name: name.into(),
+            };
+            db.upsert_repo_binding(org, &repo, org, name).await.unwrap();
+            db.record_repo_forge_id(org, &repo, id, ForgeIdRead::AtStart)
+                .await
+                .unwrap();
+        }
     }
-    seed(db, "web", "web", SHA, 20).await;
-    seed(db, "renamed", "site", SHA, 30).await;
-    seed(db, "mirror", "mirror", SHA, 40).await;
+    seed(db, "web", "acme/web", SHA, 20).await;
+    seed(db, "renamed", "acme/site", SHA, 30).await;
+    seed(db, "mirror", "acme/mirror", SHA, 40).await;
+    seed(db, "elsewhere", "other/web", SHA, 50).await;
 
     assert_eq!(
         claims(db, "web").await,
@@ -256,6 +222,7 @@ async fn only_runs_of_one_repository_compete<D: Db + ForgeConnectionStore>(db: &
         listed(&[("web", 20), ("no-id", 10)])
     );
     assert_eq!(claims(db, "mirror").await, listed(&[("mirror", 40)]));
+    assert_eq!(claims(db, "elsewhere").await, listed(&[("elsewhere", 50)]));
 }
 contract_test!(
     only_the_runs_of_one_repository_compete,

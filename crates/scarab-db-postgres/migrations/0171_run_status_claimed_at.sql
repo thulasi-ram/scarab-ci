@@ -1,11 +1,11 @@
 -- git-bug 899d10e: when a Run last took over the commit status name it posts
 -- under. Of the Runs of one pipeline on one commit, the one started, rerun or
 -- retried last owns the name, and its status is the one the commit shows. A
--- Rerun and a Retry write the column.
+-- Run's creation, a Rerun and a Retry write the column.
 --
--- NULL for a Run that was not rerun or retried since this migration: its claim
--- is its `created_at`, or for a Run rerun before, or by a server built before
--- it, the time of its last request in the journal.
+-- NULL only for a Run created before this migration, or by a server built
+-- before it, and not rerun since: its claim is the time of the last Rerun or
+-- Retry request in its journal, else its `created_at`.
 --
 -- Expand step (ADR-0003): a nullable column with no default, which Postgres
 -- adds in the catalog without rewriting a row. The ALTER takes an ACCESS

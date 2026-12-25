@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::RunStore;
 use scarab_engine::{
-    AttemptOutcome, DbError, EventKind, EventPayload, InterventionWrite, OutboxMessage, RunGuard,
-    RunId, RunIntervention, RunService, RunStatus, RunSummary, ServiceStatus, StatusClaim, StepId,
+    AttemptOutcome, DbError, EventKind, InterventionWrite, OutboxMessage, RunGuard, RunId,
+    RunIntervention, RunService, RunStatus, RunSummary, ServiceStatus, StatusClaim, StepId,
     StepStatus, Timestamp,
 };
 
@@ -241,11 +241,17 @@ impl InMemoryState {
                 .run_origin
                 .get(r)
                 .is_some_and(|(_, _, _, s, _, _, _)| s.as_deref() == Some(sha));
-            let tenant = self.run_tenant.get(run);
             let id = self.run_repository_id.get(run);
+            let same_repository = match (self.run_tenant.get(run), self.run_tenant.get(r)) {
+                (Some((org, project)), Some((its_org, its_project))) => {
+                    org == its_org
+                        && (project == its_project
+                            || (id.is_some() && id == self.run_repository_id.get(r)))
+                }
+                _ => false,
+            };
             same_commit
-                && ((tenant.is_some() && tenant == self.run_tenant.get(r))
-                    || (id.is_some() && id == self.run_repository_id.get(r)))
+                && same_repository
                 && !(self.creating.contains(r) && status == RunStatus::Pending)
         };
         let mut claims: Vec<StatusClaim> = self
@@ -256,7 +262,7 @@ impl InMemoryState {
             .map(|(r, _)| StatusClaim {
                 run: r.clone(),
                 pipeline: self.run_pipeline.get(r).cloned(),
-                at: self.status_claimed_at(r),
+                at: self.run_status_claimed.get(r).copied().unwrap_or_default(),
             })
             .collect();
         let newest_first =
@@ -267,31 +273,6 @@ impl InMemoryState {
             .filter(|c| after.is_none_or(|a| newest_first(a, c).is_lt()))
             .take(limit as usize)
             .collect()
-    }
-
-    /// `runs.status_claimed_at`, else for a Run with an intervention its last
-    /// Rerun or Retry request in the journal, else when it was created.
-    fn status_claimed_at(&self, run: &RunId) -> Timestamp {
-        let requested = || {
-            self.events
-                .iter()
-                .rev()
-                .filter(|e| &e.run == run && self.rearm_seq(run) > 0)
-                .find(|e| {
-                    matches!(
-                        e.kind,
-                        EventPayload::RunRerunRequested { .. }
-                            | EventPayload::StepRetryRequested { .. }
-                    )
-                })
-                .map(|e| e.at)
-        };
-        self.run_status_claimed
-            .get(run)
-            .copied()
-            .or_else(requested)
-            .or_else(|| self.run_created.get(run).copied())
-            .unwrap_or(Timestamp(0))
     }
 
     /// The Postgres guarded CAS: `run` still matches `guard`.

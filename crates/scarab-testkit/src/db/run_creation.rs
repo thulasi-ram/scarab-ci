@@ -19,6 +19,7 @@ impl InMemoryState {
     ) -> Result<(), DbError> {
         self.runs.insert(run.clone(), RunStatus::Pending);
         self.run_created.insert(run.clone(), at);
+        self.run_status_claimed.insert(run.clone(), at);
         Ok(())
     }
 
@@ -32,6 +33,7 @@ impl InMemoryState {
         // One lock: the run is never visible without its `creating` mark.
         self.runs.insert(run.clone(), RunStatus::Pending);
         self.run_created.insert(run.clone(), at);
+        self.run_status_claimed.insert(run.clone(), at);
         self.creating.insert(run.clone());
         Ok(())
     }
@@ -88,6 +90,7 @@ impl InMemoryState {
         }
         self.runs.insert(run.clone(), RunStatus::Pending);
         self.run_created.insert(run.clone(), claim.at);
+        self.run_status_claimed.insert(run.clone(), claim.at);
         self.creating.insert(run.clone());
         Ok(scarab_engine::OutcomeWrite::Written)
     }

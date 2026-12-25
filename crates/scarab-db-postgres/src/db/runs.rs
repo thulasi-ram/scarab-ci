@@ -319,9 +319,10 @@ impl RunStore for PostgresDb {
         limit: u32,
     ) -> Result<Vec<StatusClaim>, DbError> {
         // `named` finds the Runs through `runs_origin_sha_idx` (0172); an OR
-        // over both ways to be in it could read the whole table. The journal
-        // is read only for a Run rerun before 0171 or by a server older than
-        // it: a cancel raises `rearm_seq` too, and then there is no request.
+        // over both ways to be in it could read the whole table. A claim is
+        // NULL only for a Run created before 0171, or by a server older than
+        // it. The journal is read for those alone, and only with an
+        // intervention on them: a cancel is one too, and leaves no request.
         let rows = sqlx::query(
             "WITH me AS (
                  SELECT id, tenant_org, tenant_project, forge_repo_id FROM runs WHERE id = $1
@@ -330,7 +331,8 @@ impl RunStore for PostgresDb {
                  UNION
                  SELECT r.id FROM runs r, me
                  WHERE r.origin_sha = $2
-                   AND ((r.tenant_org = me.tenant_org AND r.tenant_project = me.tenant_project)
+                   AND r.tenant_org = me.tenant_org
+                   AND (r.tenant_project = me.tenant_project
                         OR r.forge_repo_id = me.forge_repo_id)
                    AND NOT (r.creating AND r.status = 'pending')
              ), claims AS (

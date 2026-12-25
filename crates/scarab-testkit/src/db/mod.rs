@@ -223,7 +223,7 @@ struct InMemoryState {
     /// [`RunStore::run_guard`]: scarab_engine::stores::RunStore::run_guard
     run_rearm_seqs: HashMap<RunId, u64>,
     /// When each Run last claimed its commit status name (mirrors
-    /// `runs.status_claimed_at`).
+    /// `runs.status_claimed_at`; no Run here is older than that column).
     run_status_claimed: HashMap<RunId, Timestamp>,
     /// Compiled IR stored per run (self-describing runs, ADR-0022).
     run_ir: HashMap<RunId, serde_json::Value>,

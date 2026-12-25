@@ -336,17 +336,19 @@ pub trait RunStore: Send + Sync {
     /// repository, the newest claim first (of two at one time, the larger
     /// Run id): at most `limit`, after `after`.
     ///
-    /// They are the Runs of that commit in the same tenant, or with the same
-    /// recorded repository id ([`RunFactStore::run_repository_id`]), and
-    /// always `run` itself. Left out are a Run a redelivery replaced, `run`
+    /// They are the Runs of that commit in the same org, of the same Project
+    /// or with the same recorded repository id
+    /// ([`RunFactStore::run_repository_id`]: a renamed repository), and always
+    /// `run` itself. An id alone is not enough: two forges number their
+    /// repositories apart. Left out are a Run a redelivery replaced, `run`
     /// included, and one still being created; a Run that failed while it was
     /// created is in. Which of them post under one status name is for the
     /// caller to tell.
     ///
     /// A Run claims when it is created, and again at each Rerun and Retry
-    /// ([`InterventionWrite::ClaimStatusName`]). A Run rerun by a server that
-    /// did not store the claim has the time of its last request in the
-    /// journal.
+    /// ([`InterventionWrite::ClaimStatusName`]). For a Run created by a server
+    /// that did not store the claim, it is the time of its last request in the
+    /// journal, else of its creation.
     ///
     /// [`InterventionWrite::ClaimStatusName`]: crate::InterventionWrite::ClaimStatusName
     async fn status_claims(

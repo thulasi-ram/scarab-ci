@@ -4,7 +4,7 @@
 -- this file. A second run changes nothing.
 --
 -- What is lost: nothing a server cannot find again. After another upgrade the
--- time of a Rerun or Retry made before is read from the Run's journal.
+-- time is read from the Run's row and its journal.
 --
 -- Before running it:
 --   1. scale every Scarab server to zero (a server that knows the column
