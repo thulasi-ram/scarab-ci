@@ -28,6 +28,13 @@ release.yml uses that version's section as the GitHub Release text. See
   key. `allow_fork_code: false` closes any other profile to forks, except the default one.
   See [Profiles in a Run of a fork's code](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#profiles-in-a-run-of-a-forks-code).
 
+### Features
+
+- **An org admin moves every Project of a connection to another one with one passkey.** Before, each Project needed its
+  own. Settings › Repairs › **Move Projects** checks each Project on the forge and lists which can move; the passkey
+  covers the Projects it lists, with their repository ids, and no other. Each moves or is refused on its own.
+  See [Moving every Project of a connection](https://thulasi-ram.github.io/scarab-ci/usage/repairs/#moving-every-project-of-a-connection).
+
 ### Bug Fixes
 
 - **A step with one upstream step prefers the node that one ran on.** The placement setting `prefer_upstream_node` had
