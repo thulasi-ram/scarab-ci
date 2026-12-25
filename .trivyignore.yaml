@@ -12,8 +12,10 @@ vulnerabilities:
 misconfigurations:
   # What the executor does is what this Role allows: it creates a Pod for each
   # Step, writes that Pod's Secrets, and runs commands in it to move the
-  # workspace. The chart scopes the Role to the namespace Steps run in, not the
-  # server's own. templates/rbac.yaml says what each rule is for.
+  # workspace. The chart scopes the Role to the namespace Steps run in. By
+  # default that is a namespace of their own; it is the release's when
+  # scarab.namespace names it or scarab.createNamespace is false.
+  # templates/rbac.yaml says what each rule is for.
   - id: KSV-0048
     paths: ["deploy/helm/scarab/templates/rbac.yaml"]
     statement: the executor creates and deletes Step Pods, in their namespace only
@@ -32,7 +34,7 @@ misconfigurations:
       - deploy/helm/scarab/templates/deployment.yaml
       - deploy/demo-oracle/postgres.yaml
       - deploy/demo-oracle/cloudflared.yaml
-    statement: the namespace is given to helm and kubectl when they deploy, never the default one
+    statement: helm and kubectl are given the namespace when they deploy; nothing in the chart names one
   - id: KSV-0125
     paths:
       - deploy/helm/scarab/templates/deployment.yaml
