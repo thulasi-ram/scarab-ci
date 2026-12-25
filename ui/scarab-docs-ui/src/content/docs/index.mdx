@@ -30,22 +30,25 @@ import AsciiScene from '../../components/AsciiScene.astro';
 <div class="sc-flow">
   <div class="sc-rail"><span><a href="/scarab-ci/usage/policies/">Policies</a>: org rules such as "no deploys from a fork", checked at every diamond</span></div>
   <div class="sc-steps">
-    <div class="sc-stage ">
+    <div class="sc-stage">
       <div class="sc-row"><span class="sc-node from">push</span><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span></div>
       <p class="sc-name">GitHub and Forgejo</p>
       <p class="sc-text">Both at once, on one server.</p>
     </div>
-    <div class="sc-stage ">
-      <div class="sc-row"><span class="sc-node ok">build</span><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span><span class="sc-node ok">test</span><span class="sc-wire"></span></div>
+    <div class="sc-stage">
+      <div class="sc-row"><span class="sc-node ok">build</span><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span></div>
       <p class="sc-name"><a href="/scarab-ci/usage/pipeline-syntax/">Steps</a></p>
-      <p class="sc-text">Each one runs in its own Pod.</p>
+      <p class="sc-text">Each in its own Pod, in parallel.</p>
     </div>
-    <div class="sc-stage ">
+    <div class="sc-stage fan">
+      <div class="sc-row"><svg class="sc-fan" viewBox="0 0 40 112" preserveAspectRatio="none" aria-hidden="true"><path d="M0 56C22 56 18 16 40 16M0 56H40M0 56C22 56 18 96 40 96"/></svg><div class="sc-branches"><span class="sc-node ok">test</span><span class="sc-node ok">lint</span><span class="sc-node ok">scan</span></div><svg class="sc-fan" viewBox="0 0 40 112" preserveAspectRatio="none" aria-hidden="true"><path d="M0 16C22 16 18 56 40 56M0 56H40M0 96C22 96 18 56 40 56"/></svg></div>
+    </div>
+    <div class="sc-stage">
       <div class="sc-row"><span class="sc-over"><span class="sc-drop"></span></span><span class="sc-node wait">approve</span><span class="sc-wire later"></span><span class="sc-drop later"></span><span class="sc-wire later"></span></div>
       <p class="sc-name"><a href="/scarab-ci/usage/environments/">Environment approvers</a></p>
       <p class="sc-text">The Run waits here. The org says who can let it through.</p>
     </div>
-    <div class="sc-stage ">
+    <div class="sc-stage">
       <div class="sc-row"><span class="sc-node todo">deploy</span></div>
       <p class="sc-name"><a href="/scarab-ci/usage/cloud-identities/">Cloud identities</a></p>
       <p class="sc-text">Short-lived credentials, no keys to store.</p>
@@ -230,21 +233,28 @@ breaking changes first. The README says
 .sc-stage .sc-name, .sc-stage .sc-text { padding-right: 1.25rem; }
 /* From just before the first diamond to just after the last one, which centres
  * it over push to deploy. The percentages follow the columns of .sc-steps. */
-.sl-markdown-content .sc-flow .sc-rail { display: flex; align-items: center; justify-content: center; width: calc(55.05% + 83px); height: 2.3rem; margin-left: calc(11.62% + 12px); padding: 0 0.6rem; border: 2px dotted var(--scarab-copper); border-radius: 0.5rem; font-size: 0.9rem; text-align: center; color: var(--muted-foreground); }
+.sl-markdown-content .sc-flow .sc-rail { display: flex; align-items: center; justify-content: center; width: calc(58.72% + 83px); height: 2.3rem; margin-left: calc(10.02% + 12px); padding: 0 0.6rem; border: 2px dotted var(--scarab-copper); border-radius: 0.5rem; font-size: 0.9rem; text-align: center; color: var(--muted-foreground); }
 .sl-markdown-content .sc-rail a { font-family: var(--scarab-display); font-weight: 700; color: var(--scarab-copper); border-color: var(--scarab-copper); text-decoration-color: var(--scarab-copper); }
-.sc-steps { display: grid; grid-template-columns: 1.15fr 1.5fr 1.3fr 1fr; padding-top: 2.6rem; }
+.sc-steps { display: grid; grid-template-columns: 1fr 0.87fr 0.92fr 1.28fr 0.92fr; padding-top: 3.7rem; }
 .sc-drop { position: relative; z-index: 1; flex: none; width: 0.8rem; height: 0.8rem; margin: 0 0.15rem !important; }
-.sc-drop::before { content: ""; position: absolute; left: calc(50% - 1px); bottom: 100%; height: 3.4rem; border-left: 2px dotted var(--scarab-copper); }
+.sc-drop::before { content: ""; position: absolute; left: calc(50% - 1px); bottom: 100%; height: 4.5rem; border-left: 2px dotted var(--scarab-copper); }
 .sc-drop::after { content: ""; position: absolute; inset: 0; transform: rotate(45deg); border-radius: 0.1rem; background: var(--scarab-copper); }
 .sc-drop.later::after { background: var(--background); border: 1.5px solid var(--scarab-copper); }
 .sc-over { position: absolute; left: 3.9rem; top: -0.4rem; z-index: 2; }
 .sc-over .sc-drop { display: block; }
-.sc-over .sc-drop::before { height: 2.2rem; }
+.sc-over .sc-drop::before { height: 3.3rem; }
+/* Three Steps side by side: centred on the wire, taller than the row. */
+.sc-branches { display: grid; gap: 0.5rem; flex: none; }
+.sl-markdown-content .sc-flow .sc-branches .sc-node { height: 2rem; margin: 0; }
+.sl-markdown-content .sc-flow .sc-fan { flex: 1; min-width: 1rem; height: 7rem; margin: 0; }
+.sc-fan path { fill: none; stroke: var(--scarab-emerald); stroke-width: 2; vector-effect: non-scaling-stroke; }
 @media (max-width: 900px) {
   .sl-markdown-content .sc-flow .sc-rail { width: auto; margin: 0 0 1.5rem; height: auto; padding: 0.6rem 0.9rem; }
   .sc-steps { grid-template-columns: 1fr; padding-top: 0; }
   .sc-stage { padding-bottom: 1.5rem; }
-  .sc-drop::before { display: none; }
+  .sc-drop::before, .sl-markdown-content .sc-flow .sc-fan { display: none; }
+  .sc-stage.fan { padding-bottom: 2.1rem; }
+  .sc-branches { grid-auto-flow: column; }
   .sc-row > .sc-wire:last-child { display: none; }
 }
 
