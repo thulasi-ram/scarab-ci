@@ -4,13 +4,14 @@
 //! server does with the tag is in scarab-server's
 //! `runs::rerun::confirm_body`.
 
+mod stub;
+
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
 use scarab_engine::{EventPayload, RunStatus, StepId};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use stub::{Reply, Request};
 
 /// What the stub does with one POST.
 #[derive(Debug, Clone, Copy)]
@@ -74,77 +75,49 @@ fn retry_of(step: &str) -> EventPayload {
     }
 }
 
-/// Serve one connection of `case`: one request, one answer.
-async fn answer(
-    mut stream: TcpStream,
+/// The answer of `case` to one request. `reads` counts the reads of the Run,
+/// `tags` holds the `If-Match` of each POST.
+fn answer(
+    request: Request,
     case: &Case,
-    reads: &Mutex<usize>,
+    reads: &mut usize,
     tags: &Mutex<Vec<Option<String>>>,
-) {
-    let mut request = Vec::new();
-    let mut buf = [0; 4096];
-    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-        match stream.read(&mut buf).await {
-            Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
-            _ => return,
-        }
-    }
-    let request = String::from_utf8(request).unwrap();
-    let mut words = request.split_whitespace();
-    let (method, path) = (words.next().unwrap(), words.next().unwrap());
-    let (status, kind, body) = match (method, path) {
+) -> Reply {
+    match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/v1/runs/r1") => {
-            let mut reads = reads.lock().unwrap();
             let detail = &case.details[(*reads).min(case.details.len() - 1)];
             *reads += 1;
-            (200, "application/json", detail.to_string())
+            Reply::json(200, detail.clone())
         }
         ("GET", "/v1/runs/r1/events") => {
             let events = case.events.iter().map(|kind| {
                 let event = json!({ "version": 1, "run": "r1", "kind": kind, "at": 1 });
                 format!("data: {event}\n\n")
             });
-            (200, "text/event-stream", events.collect())
+            Reply::new(200, "text/event-stream", &events.collect::<String>())
         }
         ("POST", path) if path == format!("/v1/runs/r1/steps/k1/{}", case.verb) => {
-            let tag = request.lines().find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("if-match")
-                    .then(|| value.trim().to_string())
-            });
             let mut tags = tags.lock().unwrap();
             let post = case.posts.get(tags.len()).copied();
-            tags.push(tag);
+            tags.push(request.header("if-match"));
             match post.expect("no more POSTs than the case lists") {
-                Post::Answer(status) => (status, "text/plain", "the server's words".into()),
-                Post::Close => return,
+                Post::Answer(status) => Reply::new(status, "text/plain", "the server's words"),
+                Post::Close => Reply::close(),
             }
         }
         other => panic!("the stub serves no {other:?}"),
-    };
-    let head = format!(
-        "HTTP/1.1 {status} x\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n\
-         connection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all((head + &body).as_bytes()).await;
+    }
 }
 
 /// Run `scarab {verb} r1 build` against a stub for `case`: its output, and
 /// the `If-Match` of each POST it sent.
 async fn run(case: Case) -> (Output, Vec<Option<String>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server = format!("http://{}", listener.local_addr().unwrap());
     let tags = Arc::new(Mutex::new(Vec::new()));
     let seen = tags.clone();
     let verb = case.verb;
-    let stub = tokio::spawn(async move {
-        let reads = Mutex::new(0);
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            answer(stream, &case, &reads, &seen).await;
-        }
-    });
+    let mut reads = 0;
+    let (server, stub) =
+        stub::serve(move |request| answer(request, &case, &mut reads, &seen)).await;
     let mut c = Command::new(env!("CARGO_BIN_EXE_scarab"));
     c.args([verb, "r1", "build", "--retry-pause-ms", "0"])
         .args(["--server", &server])

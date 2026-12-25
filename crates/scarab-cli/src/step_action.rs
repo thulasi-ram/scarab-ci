@@ -13,18 +13,12 @@ use std::time::Duration;
 use clap::Args;
 use serde_json::Value;
 
+use crate::resend::{self, EXIT_UNKNOWN, MAX_SENDS};
 use crate::{api_client, security, sse, with_auth};
-
-/// How many times one request is sent.
-const MAX_SENDS: u32 = 3;
 
 /// How long one try waits for its answer. Only a request with a tag has a
 /// limit: without one, a try given up could not be sent again.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The exit code when the server may have accepted the request and the CLI
-/// cannot tell. A refusal is 1.
-const EXIT_UNKNOWN: i32 = 3;
 
 /// The journal's records of a person's request on a Run.
 const REQUESTS: [&str; 3] = [
@@ -55,10 +49,8 @@ pub struct RerunArgs {
     server: String,
     #[arg(long, env = "SCARAB_TOKEN", hide_env_values = true)]
     token: Option<String>,
-    /// The pause before the request is sent again, twice as long before the
-    /// third try. For the tests.
-    #[arg(long, hide = true, default_value_t = 1_000)]
-    retry_pause_ms: u64,
+    #[command(flatten)]
+    pause: resend::Pause,
 }
 
 /// What `scarab rerun` and `scarab retry` ask of a step.
@@ -123,15 +115,13 @@ pub async fn run(args: RerunArgs, action: StepAction) -> i32 {
         }
         let answer = req.send().await;
         let why = match &answer {
-            // A 500 also answers a commit whose own answer the server lost;
-            // the others are a proxy's, for a server that did not answer it.
-            Ok(r) if matches!(r.status().as_u16(), 500 | 502..=504) => {
+            Ok(r) if resend::status_leaves_open(r.status().as_u16()) => {
                 lost = true;
                 format!("the answer was {}", r.status().as_u16())
             }
             Ok(_) => break answer,
             Err(e) => {
-                lost |= !e.is_connect() && !e.is_builder();
+                lost |= resend::error_leaves_open(e);
                 e.to_string()
             }
         };
@@ -139,7 +129,7 @@ pub async fn run(args: RerunArgs, action: StepAction) -> i32 {
             break answer;
         }
         eprintln!("{verb}: not known to be accepted ({why})");
-        tokio::time::sleep(Duration::from_millis(args.retry_pause_ms) * sent).await;
+        args.pause.after(sent, None).await;
         // A request that never reached the server cannot have been accepted,
         // so only a lost one needs the Run read again.
         if lost {

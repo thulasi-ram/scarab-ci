@@ -5,8 +5,9 @@
 //! each `--param k=v` as a raw string and lets the server's
 //! `resolve_params`/`coerce` do the typing, so there is no second, client-side
 //! validator to drift. `--file n=path` uploads a file input's file first, and
-//! `--file n=run:<id>` reuses a Run's file (`files`). `lint` and `validate` are offline compile/semantic
-//! checks over a pipeline file; `validate --server` also dry-runs the
+//! `--file n=run:<id>` reuses a Run's file (`files`). The dispatch carries an
+//! idempotency key, so it can be sent again after a lost answer (`start`).
+//! `lint` and `validate` are offline compile/semantic checks over a pipeline file; `validate --server` also dry-runs the
 //! `run.create` Policies through the policy test API (ADR-0075 §2); `logs` replays + tails a run's logs over SSE;
 //! `rerun` reruns a step and its dependents, `retry` tries a failed step
 //! again — all wired, not stubs.
@@ -18,8 +19,10 @@
 mod config_export;
 mod files;
 mod identity;
+mod resend;
 mod security;
 mod sse;
+mod start;
 mod step_action;
 mod validate;
 
@@ -105,6 +108,13 @@ struct LogsArgs {
 
 /// `scarab run <org>/<repo> <pipeline> [--ref] [--sha] [--param k=v]... [--file n=path]... [--reason] [--api] [--describe]`.
 #[derive(Debug, Args)]
+#[command(after_help = "Exit codes:\n  \
+    0  the Run is started, or an earlier request with the same key started it\n  \
+    1  refused or not sent: the message says which. Also when the Run an earlier request with \
+    the same key started has failed, was cancelled or was dead-lettered\n  \
+    2  an argument or a local file is not valid\n  \
+    3  no usable answer, and the server may have started the Run: the message has the key to \
+    send it again with")]
 struct RunArgs {
     /// The repository, `org/repo` (e.g. `acme/web`).
     repo: String,
@@ -136,6 +146,11 @@ struct RunArgs {
     /// a file named `run:x` is `./run:x`.
     #[arg(long = "file", value_name = "NAME=PATH|NAME=run:ID", value_parser = files::parse_file_arg)]
     file: Vec<(String, files::FileSource)>,
+    /// The idempotency key of this start: the server starts one Run for it,
+    /// and answers that Run when the same request comes again. 1 to 128
+    /// visible ASCII characters. Default: a random key for each command.
+    #[arg(long, value_name = "KEY", value_parser = start::parse_key)]
+    idempotency_key: Option<String>,
     /// Dispatch the `api` trigger instead of `manual`.
     #[arg(long)]
     api: bool,
@@ -157,6 +172,8 @@ struct RunArgs {
     /// session store treats callers as Owner).
     #[arg(long, env = "SCARAB_TOKEN", hide_env_values = true)]
     token: Option<String>,
+    #[command(flatten)]
+    pause: resend::Pause,
 }
 
 /// Split a `--param key=value` on the **first** `=`. A value may contain further
@@ -419,41 +436,24 @@ async fn run(args: RunArgs) -> i32 {
 
     // A dispatch with files takes the same slot an upload does; a busy
     // server's 429 or 503 then created nothing, and is tried again.
-    let retry = !file_values.is_empty();
+    let wait_for_slot = !file_values.is_empty();
     let body = build_dispatch_body(&args, file_values, checked_sha.as_deref());
     let url = format!("{base}/v1/repos/{org}/{repo}/dispatch");
-    let req = || with_auth(client.post(&url).json(&body), &args.token);
-    let sent = if retry {
-        files::send_retrying(req).await
-    } else {
-        req().send().await
-    };
-
-    let resp = match sent {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: request to {url} failed: {e}");
-            return 1;
+    let key = args
+        .idempotency_key
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let request =
+        || with_auth(client.post(&url).json(&body), &args.token).header("idempotency-key", &key);
+    let send = async || {
+        if wait_for_slot {
+            files::send_retrying(&request).await
+        } else {
+            request().send().await
         }
     };
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    if status.is_success() {
-        // Print the created run id (the server returns `{ id, status }`).
-        match serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v["id"].as_str().map(str::to_string))
-        {
-            Some(id) => println!("{id}"),
-            None => println!("{text}"),
-        }
-        0
-    } else {
-        // The server's structured per-parameter / fail-closed message (unknown,
-        // invalid, missing param, not-dispatchable, disallowed ref).
-        security::print_failure("dispatch", base, status.as_u16(), &text);
-        1
-    }
+    let about = with_auth(client.get(format!("{base}/v1/about")), &args.token);
+    start::run(send, about, base, &key, &args.pause).await
 }
 
 /// Print the pipeline's typed parameter schema, read from the interface

@@ -24,6 +24,8 @@ serde_json = { workspace = true }
 scarab-yaml = { workspace = true }
 # `run --file` checks the server's sha256 of an upload against the bytes sent.
 sha2 = { workspace = true }
+# `run` makes a random idempotency key for each command.
+uuid = { workspace = true }
 
 [dev-dependencies]
 # ADR-0073 C8: `tests/security.rs` drives the real `scarab` binary against
