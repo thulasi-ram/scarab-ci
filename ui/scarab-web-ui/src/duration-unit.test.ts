@@ -22,6 +22,6 @@ describe("a duration as a number and a unit", () => {
   });
 
   it("passes on what is not a whole number, for the form to refuse", () => {
-    for (const bad of ["1.5", "-3", "soon"]) expect(joinDuration(bad, "hours")).toBe(bad);
+    for (const bad of ["1.5", "-3", "+2", "1e2", "0x10", "soon"]) expect(joinDuration(bad, "hours")).toBe(bad);
   });
 });

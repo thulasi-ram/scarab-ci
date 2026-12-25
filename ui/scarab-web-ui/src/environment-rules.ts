@@ -5,6 +5,7 @@
 // The rows read the form, so a closed row shows an edit not saved yet;
 // `changedRules` says which those are. The sentence reads the stored rules.
 import { cannotBeMet, resolveEntries, knownApprovers, rosterHeading, type ApproverDetail, type Entry } from "./approvers";
+import { wholeNumber } from "./duration-unit";
 import { hasEligibleProjects, isPermissive, splitList, type EligibilityLike, type RulesLike } from "./environment-overlays";
 import {
   DEFAULT_MAX_APPROVAL_AGE_S,
@@ -45,8 +46,8 @@ function named(items: readonly Seg[]): Seg[] {
 
 /** The form's seconds in words, or what was typed when they are none. */
 function typedDuration(raw: string): string {
-  const n = Number(raw.trim());
-  return Number.isInteger(n) && n > 0 ? durationText(n) : `“${raw.trim()}”`;
+  const n = wholeNumber(raw);
+  return n ? durationText(n) : `“${raw.trim()}”`;
 }
 
 const plain = (text: string): Seg[] => [{ text }];
@@ -122,23 +123,28 @@ export function ruleText(
 }
 
 const sameNames = (a: string, b: string) => splitList(a).join("\n") === splitList(b).join("\n");
-const sameText = (a: string, b: string) => a.trim() === b.trim();
+/** Do two number fields store the same? `blank` is what an empty one means. */
+const sameNumber = (a: string, b: string, blank: number | null) => {
+  const stores = (raw: string) => (raw.trim() === "" ? blank : (wholeNumber(raw) ?? raw.trim()));
+  return stores(a) === stores(b);
+};
 
-/** The rows `form` changed, in their order on the page. Spacing alone is no
- *  change, and neither is the hidden list while every project may deploy. */
+/** The rows `form` changed, in their order on the page. What a Save
+ *  would store the same is no change (spacing, a default left blank), and
+ *  neither is the hidden list while every project may deploy. */
 export function changedRules(stored: EnvironmentEditForm, form: EnvironmentEditForm): RuleKey[] {
   const b = [stored.baseline, form.baseline] as const;
   const g = [stored.gate, form.gate] as const;
   const same: Record<RuleKey, boolean> = {
-    approvers: sameNames(b[0].approvers, b[1].approvers) && sameText(g[0].requiredApprovals, g[1].requiredApprovals),
+    approvers: sameNames(b[0].approvers, b[1].approvers) && sameNumber(g[0].requiredApprovals, g[1].requiredApprovals, null),
     refs: sameNames(b[0].allowedRefs, b[1].allowedRefs),
     wait:
       b[0].requireReason === b[1].requireReason &&
-      (sameText(b[0].waitTimerS, b[1].waitTimerS) || !formHasApprovers(b[1])),
+      (sameNumber(b[0].waitTimerS, b[1].waitTimerS, 0) || !formHasApprovers(b[1])),
     gate:
       g[0].missingGateMode === g[1].missingGateMode &&
-      sameText(g[0].addedGateExpiryS, g[1].addedGateExpiryS) &&
-      sameText(g[0].maxApprovalAgeS, g[1].maxApprovalAgeS) &&
+      sameNumber(g[0].addedGateExpiryS, g[1].addedGateExpiryS, null) &&
+      sameNumber(g[0].maxApprovalAgeS, g[1].maxApprovalAgeS, DEFAULT_MAX_APPROVAL_AGE_S) &&
       g[0].replaceWaitingRuns === g[1].replaceWaitingRuns,
     projects:
       stored.allProjects === form.allProjects && (form.allProjects || sameNames(stored.patterns, form.patterns)),

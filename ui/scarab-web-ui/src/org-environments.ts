@@ -12,6 +12,7 @@
 // The server enforces every rule here; mirroring them only lets the form say
 // what is wrong before the round trip. Where the two could disagree the server
 // wins, and its 400/409 text is shown verbatim.
+import { wholeNumber } from "./duration-unit";
 import {
   rulesToForm,
   splitList,
@@ -231,8 +232,7 @@ export function durationText(seconds: number): string {
 function positiveSeconds(raw: string): number | null | undefined {
   const t = raw.trim();
   if (t === "") return null;
-  const n = Number(t);
-  return Number.isInteger(n) && n > 0 ? n : undefined;
+  return wholeNumber(t) || undefined;
 }
 
 /** The most people a group can hold (the server's limit). */
@@ -248,8 +248,8 @@ export function requiredApprovalsError(raw: string, approvers: readonly string[]
   if (approvers.length === 0) return "Add approvers first.";
   const groups = approvers.filter(namesAGroup).length;
   const most = approvers.length - groups + groups * MAX_GROUP_PEOPLE;
-  const n = Number(t);
-  if (!Number.isInteger(n) || n < 1 || n > most) {
+  const n = wholeNumber(t);
+  if (!n || n > most) {
     if (most === 1) return "With one approver, the only count is 1.";
     return groups > 0
       ? `A whole number from 1 to ${most}.`

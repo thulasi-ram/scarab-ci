@@ -401,6 +401,7 @@ describe("toBaselineBody", () => {
   it("refuses an expiry or maximum age that is not a whole number above 0", () => {
     expect(toBaselineBody(rules, { ...gate, addedGateExpiryS: "0" }).error).toMatch(/expiry/);
     expect(toBaselineBody(rules, { ...gate, maxApprovalAgeS: "1.5" }).error).toMatch(/an approval is valid/);
+    expect(toBaselineBody(rules, { ...gate, addedGateExpiryS: "1e2" }).error).toMatch(/expiry/);
   });
 });
 
