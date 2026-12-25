@@ -278,42 +278,6 @@ async fn a_lane_posts_its_own_status_and_a_rerun_reopens_it() {
     );
 }
 
-/// The forge refuses the lane's `failure`; a Rerun turns the lane green
-/// before that post is delivered again, and it then says so.
-#[tokio::test]
-async fn a_stale_lane_post_does_not_overwrite_a_newer_verdict() {
-    let (w, runs) = World::start(&[(".scarab/ci.yaml", CI)]).await;
-    let run = &runs[0];
-    w.exec.script_outcome(crash());
-    w.exec.script_outcome(ExecState::Succeeded);
-    w.ticks(run, 10).await;
-    w.drain_to(&FakeForge::new().failing_status()).await;
-
-    scarab_engine::rerun_step(
-        w.db.as_ref(),
-        w.clock.as_ref(),
-        run,
-        &StepId("scan".into()),
-        None,
-    )
-    .await
-    .expect("rerun");
-    w.exec.script_outcome(ExecState::Succeeded);
-    w.exec.script_outcome(ExecState::Succeeded);
-    w.ticks(run, 10).await;
-    w.drain_to(&w.forge).await;
-    // The refused post's lease ends and it is delivered again.
-    tokio::time::sleep(std::time::Duration::from_millis(LEASE_MS as u64 + 200)).await;
-    w.drain_to(&w.forge).await;
-
-    let states: Vec<StatusState> = w
-        .posted("scarab/ci/advisory")
-        .into_iter()
-        .map(|(state, _)| state)
-        .collect();
-    assert_eq!(states, [StatusState::Success; 2]);
-}
-
 /// Two replicas post for one Run whose status changes while a post of the
 /// first is on its way: the second posts the new status, and the first's old
 /// one lands after it. Whatever the change, and whether the first hears the

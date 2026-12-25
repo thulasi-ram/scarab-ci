@@ -136,7 +136,10 @@ async fn requests(
 
 /// Postgres to client, one exchange at a time: what Postgres sends is held
 /// until its `ReadyForQuery`, so a caller never sees the rows of a write
-/// whose answer is lost.
+/// whose answer is lost. A notification (`NOTIFY`) or notice that Postgres
+/// sends to an idle connection is held too, until the next `ReadyForQuery`:
+/// a test that listens through the proxy hears nothing until the connection
+/// makes its next query.
 async fn answers(
     from: OwnedReadHalf,
     mut to: OwnedWriteHalf,

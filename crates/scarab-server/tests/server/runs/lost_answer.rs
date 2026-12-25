@@ -5,6 +5,11 @@
 //! drain over a [`PgCut`] proxy and loses the answer to each write once, one
 //! Run per write.
 //!
+//! A write here is a COMMIT, or an INSERT, UPDATE or DELETE that ran outside a
+//! transaction and changed a row. A `WITH` query that writes and ends in a
+//! `SELECT`, run outside a transaction, is not counted and never loses its
+//! answer: marking an Attempt's execution started is one.
+//!
 //! Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
 use std::sync::Arc;
