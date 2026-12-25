@@ -210,7 +210,10 @@ async fn a_rerun_of_an_ended_holder_keeps_the_slot(db: &dyn Db) {
     assert!(left.is_empty(), "the old unit is gone: {left:?}");
     assert_eq!(admitted(db, &sched, &b).await, RunStatus::Pending);
 
-    exec.script_outcome(ExecState::Succeeded);
+    // The new unit succeeds; the old one is still polled, and is not it.
+    let a1 = AttemptId("a1".into());
+    let old = db.attempt_handle(&a, &build(), &a1).await.unwrap().unwrap();
+    exec.settle(&old.replace("/a1", "/a2"), ExecState::Succeeded);
     for _ in 0..10 {
         sched.admit(&a).await.unwrap();
         sched.reconcile().await.unwrap();

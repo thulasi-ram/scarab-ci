@@ -28,8 +28,9 @@ const POST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How long a message stays claimed from just before its post: longer than
 /// [`POST_TIMEOUT`] and the reads around it, so no other replica takes the
-/// message while its post is on the way.
-const POST_CLAIM_MS: i64 = 120_000;
+/// message while its post is on the way. It is also how long the status waits
+/// when this replica dies during the post, so it is not much longer.
+const POST_CLAIM_MS: i64 = 45_000;
 
 /// How often one delivery posts a status that keeps changing under it. Then
 /// the message waits for its next delivery, and the drain goes on.

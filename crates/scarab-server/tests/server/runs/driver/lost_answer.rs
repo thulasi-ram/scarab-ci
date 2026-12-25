@@ -162,6 +162,14 @@ impl Shard {
             self.assert_told(!errors.is_empty(), run, work, lose).await;
         }
         for round in 1.. {
+            if work == Work::Cancel {
+                // A unit that was stopped is gone when it is next polled.
+                let test = unit(run, "test/a1");
+                if exec.cancelled_handles().contains(&test) {
+                    exec.kill(ExecHandle(test));
+                }
+            }
+            self.let_claims_lapse().await;
             let lost_before = self.cut.lost().is_some();
             let failed = self.round(&self.through, &forge, &clock, &exec).await;
             if !lost_before {
@@ -205,6 +213,15 @@ impl Shard {
         )
         .await;
         drained.is_err() || !ticked.is_ok_and(|isolated| isolated.is_empty())
+    }
+
+    /// Time passes: every claim on a message runs out, as when the caller
+    /// that made it lost its connection and never came back to it.
+    async fn let_claims_lapse(&self) {
+        sqlx::query("UPDATE outbox SET claimed_until = 0 WHERE claimed_until > 0")
+            .execute(self.pool())
+            .await
+            .unwrap();
     }
 
     /// If the answer was lost just now, the caller was told so: it got an
