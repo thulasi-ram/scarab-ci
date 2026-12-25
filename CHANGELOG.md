@@ -65,6 +65,12 @@ release.yml uses that version's section as the GitHub Release text. See
   for good. The same held for the status of a check lane. The server now reads the status again after it posts it, and
   posts again when it has changed.
 
+### Tests
+
+- `just test model` runs the Stateright models in `experiments/gate-model`. They now cover a Rerun that lands while the
+  scheduler is admitting steps, a guarded-off step in a Run with no Fork Run approval gate, and two servers that post
+  a check lane's status at once.
+
 ## [0.30.0] - 2026-12-25
 
 ### Breaking changes

@@ -35,6 +35,15 @@ rust filter="":
       cargo test --workspace ${filter:+-- "$filter"}
     fi
 
+# The Stateright models in experiments/gate-model (gates, Reruns, shared
+# services; how a Check lane's verdict reaches the forge): every fixed model
+# passes and every seeded bug is found. A Cargo workspace of its own, not part
+# of `just test` or CI; run it after a change to admission, gates, Reruns or the
+# forge status drain, and bring the model up to date with the change.
+[doc('The Stateright models of the scheduler (experiments/gate-model)')]
+model:
+    cargo test --release --manifest-path experiments/gate-model/Cargo.toml
+
 # UI no-DOM suite (test-strategy Phase 3, base of the UI pyramid): vitest over
 # the run-detail derivations — event folding, Takes, attempts, logs, DAG layout.
 # No jsdom, no browser, no server; runs in under a second.
