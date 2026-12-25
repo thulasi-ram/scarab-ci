@@ -164,7 +164,8 @@ plane restarts mid-run, the run is orphaned or starts over. We wanted both.
 <AsciiScene name="dungroller" fontSize={3.33} class="ascii-accent" />
 
 Agents write more of the code and start more of the builds, and a person still has to say yes. We
-want Scarab to be good at both.
+want Scarab to be good at both, with more HITL (human in the loop) and more ~~AI-native~~ AI-first
+integrations.
 
 **People decide.** A Run waits for an approval at almost no cost, for hours or for days, and then
 picks up where it left off.
@@ -172,8 +173,6 @@ picks up where it left off.
 **Agents do the work.** With the [MCP plugin](/scarab-ci/usage/mcp-plugin/), Claude can read your
 Runs and logs, start a pipeline, or retry a failed Step. It acts as you, and only does what you
 allowed. It can't approve a gate.
-
-We want more of both: more HITL (human in the loop), and more ~~AI-native~~ AI-first integrations.
 
 ![A Scarab run: the step DAG, live logs, and an event timeline showing a retried step and the run paused on a manual deploy gate](../../assets/run-detail.jpg)
 
