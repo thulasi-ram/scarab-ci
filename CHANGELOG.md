@@ -55,6 +55,9 @@ release.yml uses that version's section as the GitHub Release text. See
   `CREATE INDEX CONCURRENTLY outbox_pending_kind_idx ON outbox (kind, id) WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL;`
 - **It also builds an index on the `runs` table**, in the same way. To build it while 0.30 still runs:
   `CREATE INDEX CONCURRENTLY runs_origin_sha_idx ON runs (origin_sha) WHERE origin_sha IS NOT NULL;`
+- **With `strategy.type: RollingUpdate`, a commit can show the wrong Run's status until every server Pod is new.** The
+  0.30 Pods still post whichever Run ended last. A status of a Run that starts, ends or is rerun after the upgrade
+  follows the new rule, listed under Bug Fixes.
 - **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0172_revert.sql`,
   `rollback/0171_revert.sql`, `rollback/0170_revert.sql`, `rollback/0169_revert.sql` and `rollback/0168_revert.sql`, in
   that order. 0169 builds the old index on `outbox` again. 0168 drops the column that records the check lane of each
@@ -130,8 +133,10 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A commit shows the status of the Run started last.** When a pipeline had several Runs on one commit, such as one for
   the push and one for the pull request, the commit showed whichever ended last. An older Run that failed late could
   block a merge the newer one had cleared, and an older one that passed late could hide a failure. The status is now that
-  of the Run started, rerun or retried last. A Run of a fork's code never replaces the status of a Run of the repository's
-  own code. After a Rerun or a Retry the status is `pending` at once, also while the Run still goes on.
+  of the Run started, rerun or retried last. After a Rerun or a Retry it is `pending` at once, also while the Run still
+  goes on. A Run of a fork's code never replaces the status of a Run of the repository's own code: beside one, it posts as
+  `scarab/<pipeline> (fork)`. When a push fails `ci` and a fork's pull request on the same commit passes it, `scarab/ci`
+  stays red and `scarab/ci (fork)` is green. A commit with only a fork's Runs shows them under `scarab/ci`, as before.
   See [Commit statuses](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#commit-statuses).
 
 - **A Run refused for what a step asks for gets a failed check.** When a push or a pull request started a pipeline with
