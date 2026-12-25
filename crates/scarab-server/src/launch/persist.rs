@@ -3,8 +3,8 @@
 //! creation.
 
 use scarab_engine::{
-    ConcurrencyPolicy, Db, DbError, EventKind, EventPayload, RunId, StepId, StepSpec, StepStatus,
-    Timestamp, EVENT_VERSION,
+    ConcurrencyPolicy, Db, DbError, DeliveryRunClaim, EventKind, EventPayload, KeyedRunWrite,
+    OutcomeWrite, RunId, RunStartKey, StepId, StepSpec, StepStatus, Timestamp, EVENT_VERSION,
 };
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -18,14 +18,62 @@ use crate::launch::origin::{
     supersede_key, TriggerError,
 };
 
+/// What a Run's first row claims as it is written: something at most one Run
+/// may hold.
+#[derive(Clone, Copy)]
+pub(crate) enum RunClaim<'a> {
+    Nothing,
+    /// The webhook path: the delivery's outcome for the Pipeline (ADR-0083
+    /// §2).
+    Delivery(&'a DeliveryRunClaim),
+    /// A request with an Idempotency key.
+    StartKey(&'a RunStartKey),
+}
+
+impl<'a> RunClaim<'a> {
+    pub(crate) fn start_key(key: Option<&'a RunStartKey>) -> Self {
+        key.map_or(RunClaim::Nothing, RunClaim::StartKey)
+    }
+}
+
+/// Write the first row of `run` with its `claim`. `false`: another Run holds
+/// what it claims, and nothing was written.
+pub(crate) async fn begin_run(
+    db: &dyn Db,
+    run: &RunId,
+    ir_version: u32,
+    claim: RunClaim<'_>,
+    now: Timestamp,
+) -> Result<bool, DbError> {
+    match claim {
+        RunClaim::Nothing => {
+            db.begin_run_creation(run, ir_version, EVENT_VERSION, now)
+                .await?;
+            Ok(true)
+        }
+        RunClaim::Delivery(delivery) => {
+            let written = db
+                .begin_delivery_run_creation(run, ir_version, EVENT_VERSION, delivery)
+                .await?;
+            Ok(matches!(written, OutcomeWrite::Written))
+        }
+        RunClaim::StartKey(key) => {
+            let written = db
+                .begin_keyed_run_creation(run, ir_version, EVENT_VERSION, key, now)
+                .await?;
+            Ok(matches!(written, KeyedRunWrite::Written))
+        }
+    }
+}
+
 /// What [`consult_run_create`] did with the Run's first row.
 pub(crate) enum RunRow {
     /// Written with the allow decision.
     Written,
     /// Not written: the caller writes it.
     NotWritten,
-    /// The webhook path: another try recorded the delivery outcome first,
-    /// and nothing was written (ADR-0083 §2).
+    /// Another Run holds what this one claims ([`RunClaim`]), and nothing
+    /// was written.
     Claimed,
 }
 
@@ -132,7 +180,7 @@ pub(crate) async fn persist_run_from_ir(
     db: &dyn Db,
     run: &RunId,
     run_row_written: bool,
-    claim: Option<&scarab_engine::DeliveryRunClaim>,
+    claim: RunClaim<'_>,
     ir: &scarab_pipeline::PipelineIr,
     event: &scarab_forge::Event,
     pipeline: &str,
@@ -148,27 +196,19 @@ pub(crate) async fn persist_run_from_ir(
     // The Run's first row may already be written, in its `run.create`
     // decision's transaction (git-bug bbc433e). Written to a database this
     // `db` does not read (stores paired differently), it is written here.
-    // On the webhook path the delivery outcome is written with it
-    // (ADR-0083 §2); another try's outcome leaves nothing of this Run.
-    if !run_row_written || db.run_status(run).await?.is_none() {
-        match claim {
-            Some(claim) => {
-                let written = db
-                    .begin_delivery_run_creation(run, ir.ir_version, EVENT_VERSION, claim)
-                    .await?;
-                if let scarab_engine::OutcomeWrite::Claimed(_) = written {
-                    return Ok(Persisted::Claimed);
-                }
-            }
-            None => {
-                db.begin_run_creation(run, ir.ir_version, EVENT_VERSION, now)
-                    .await?
-            }
-        }
+    // Its claim is written with it; a claim another Run holds leaves nothing
+    // of this Run.
+    if (!run_row_written || db.run_status(run).await?.is_none())
+        && !begin_run(db, run, ir.ir_version, claim, now).await?
+    {
+        return Ok(Persisted::Claimed);
     }
     // When the trigger arrived: a delivery's row time; else the database's
     // now, written by the store, so every arrival is on one clock (ADR-0092).
-    let arrived_at = claim.map(|c| c.arrived_at);
+    let arrived_at = match claim {
+        RunClaim::Delivery(delivery) => Some(delivery.arrived_at),
+        RunClaim::Nothing | RunClaim::StartKey(_) => None,
+    };
     let pinned = files.zip(params).map(|(f, p)| f.stored_params(p));
     let written: Result<(), TriggerError> = async {
         if let Some(files) = files {
@@ -229,8 +269,8 @@ pub(crate) struct PipelineRead<'a> {
 pub(crate) enum Persisted {
     /// Every write landed and the Run is schedulable.
     Created,
-    /// The webhook path: another try recorded the delivery outcome first,
-    /// and nothing of this Run was written (ADR-0083 §2).
+    /// Another Run holds what this one claims ([`RunClaim`]), and nothing of
+    /// this Run was written.
     Claimed,
     /// The Run's first row was written, and the Run was ended or replaced
     /// before its creation finished (ADR-0083 §4).

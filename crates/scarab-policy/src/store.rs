@@ -270,6 +270,16 @@ pub enum PolicyStoreError {
     /// written, the decision included.
     #[error("another try of this webhook delivery decided this Pipeline")]
     DeliveryClaimed,
+    /// [`PolicyStore::record_run_create_decision`] for a request whose
+    /// Idempotency key another Run holds: nothing was written, the decision
+    /// included.
+    #[error("another Run holds this Idempotency key")]
+    StartKeyHeld,
+    /// [`PolicyStore::record_run_create_decision`] for a request with an
+    /// Idempotency key, while the store cannot keep a key to one Run: nothing
+    /// was written, the decision included.
+    #[error("the store cannot keep an Idempotency key to one Run now")]
+    StartKeysUnenforced,
 }
 
 #[async_trait]
@@ -457,11 +467,24 @@ pub struct RunCreationRow {
     pub ir_version: u32,
     pub event_schema_version: u32,
     pub created_at: i64,
-    /// The webhook delivery outcome written with the row (ADR-0083 §2), on
-    /// the webhook path only. A store that writes the row writes it too, in
-    /// the same transaction, or answers
-    /// [`PolicyStoreError::DeliveryClaimed`] with nothing written.
-    pub delivery: Option<RunCreationDelivery>,
+    pub claim: RunCreationClaim,
+}
+
+/// What a Run's first row claims, which at most one Run may hold. A store
+/// that writes the row writes the claim too, in the same transaction, or
+/// answers that it is taken with nothing written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunCreationClaim {
+    Nothing,
+    /// The webhook path: the delivery outcome (ADR-0083 §2), or
+    /// [`PolicyStoreError::DeliveryClaimed`].
+    Delivery(RunCreationDelivery),
+    /// A request with an Idempotency key: the engine's `RunStartKey`, two
+    /// digests, or [`PolicyStoreError::StartKeyHeld`].
+    StartKey {
+        key: String,
+        request: String,
+    },
 }
 
 /// The key of a webhook delivery outcome `run`, as [`RunCreationRow`]

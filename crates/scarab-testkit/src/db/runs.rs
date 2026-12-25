@@ -216,7 +216,7 @@ impl InMemoryState {
         if current != from {
             return Err(DbError::Conflict);
         }
-        self.runs.insert(run.clone(), to);
+        self.write_run_status(run, to);
         self.bump_reopen_generation(run, from);
         Ok(())
     }
@@ -287,7 +287,7 @@ impl InMemoryState {
     /// reopen bump, and into a terminal status the services' retirement
     /// (mirrors the Postgres `cas_run_status` and `retire_run_services`).
     fn move_run(&mut self, run: &RunId, from: RunStatus, to: RunStatus) {
-        self.runs.insert(run.clone(), to);
+        self.write_run_status(run, to);
         self.bump_reopen_generation(run, from);
         if to.is_terminal() {
             for ((r, _, _), rec) in self.run_services.iter_mut() {

@@ -188,6 +188,7 @@ pub(crate) async fn begin_delivery_run_creation(
         &run.0,
         ir_version,
         event_schema_version,
+        None,
         claim.at.0,
     )
     .await

@@ -148,6 +148,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY runs_origin_sha_idx ON runs (origin_sha) \
          WHERE origin_sha IS NOT NULL",
     ),
+    (
+        "runs_start_key_idx",
+        "CREATE UNIQUE INDEX CONCURRENTLY runs_start_key_idx ON runs (start_key) \
+         WHERE start_key IS NOT NULL",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]
@@ -621,30 +626,73 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
 /// [`RunCreationStore::begin_run_creation`], and the `run.create` decision's transaction
 /// (git-bug bbc433e).
 ///
+/// With `start`, the row holds that Idempotency key from this write on, and
+/// a key another Run holds is an answer, not a unique violation, which would
+/// abort the caller's transaction. After any answer but `Written` nothing is
+/// written.
+///
 /// [`RunCreationStore::begin_run_creation`]: scarab_engine::stores::RunCreationStore::begin_run_creation
 pub(crate) async fn insert_creating_run<'e, E>(
     executor: E,
     run_id: &str,
     ir_version: u32,
     event_schema_version: u32,
+    start: Option<StartKeyRow<'_>>,
     at: i64,
-) -> Result<(), sqlx::Error>
+) -> Result<RunRowInsert, sqlx::Error>
 where
     E: sqlx::PgExecutor<'e>,
 {
-    sqlx::query(
+    // Only a keyed row names the index: without it Postgres refuses the
+    // statement, and a Run with no key starts as before.
+    let sql = format!(
         "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at,
-                           status_claimed_at, creating)
-         VALUES ($1, $2, $3, $4, $5, $5, $5, TRUE)",
-    )
-    .bind(run_id)
-    .bind(run_status_str(RunStatus::Pending))
-    .bind(ir_version as i32)
-    .bind(event_schema_version as i32)
-    .bind(at)
-    .execute(executor)
-    .await?;
-    Ok(())
+                           status_claimed_at, creating, start_key, start_request)
+         VALUES ($1, $2, $3, $4, $5, $5, $5, TRUE, $6, $7){}",
+        if start.is_some() {
+            " ON CONFLICT (start_key) WHERE start_key IS NOT NULL DO NOTHING"
+        } else {
+            ""
+        }
+    );
+    let inserted = sqlx::query(&sql)
+        .bind(run_id)
+        .bind(run_status_str(RunStatus::Pending))
+        .bind(ir_version as i32)
+        .bind(event_schema_version as i32)
+        .bind(at)
+        .bind(start.map(|s| s.key))
+        .bind(start.map(|s| s.request))
+        .execute(executor)
+        .await;
+    match inserted {
+        Ok(done) if done.rows_affected() == 0 => Ok(RunRowInsert::KeyHeld),
+        Ok(_) => Ok(RunRowInsert::Written),
+        Err(sqlx::Error::Database(e))
+            if start.is_some() && e.code().as_deref() == Some(NO_CONFLICT_INDEX) =>
+        {
+            Ok(RunRowInsert::KeysUnenforced)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `runs.start_key` and `runs.start_request` of a keyed Run.
+#[derive(Clone, Copy)]
+pub(crate) struct StartKeyRow<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) request: &'a str,
+}
+
+/// What [`insert_creating_run`] did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunRowInsert {
+    Written,
+    /// Another Run holds the key.
+    KeyHeld,
+    /// `runs_start_key_idx` is missing or invalid. A transaction around the
+    /// insert is aborted.
+    KeysUnenforced,
 }
 
 fn run_status_str(s: RunStatus) -> &'static str {
@@ -1060,7 +1108,10 @@ const TERMINAL_STREAMS: &str = "(SELECT count(*) FROM log_streams s
 /// already moved it. Moving a run OUT of a terminal status (a reopen) bumps
 /// its `reopen_generation` ([`RunStore::run_reopen_generation`]) and clears its
 /// `superseded_by` ([`AdmissionStore::set_run_superseded_by`]) in the same write.
+/// Ending a run before its creation finished gives its Idempotency key back
+/// in the same write ([`RunCreationStore::begin_keyed_run_creation`]).
 ///
+/// [`RunCreationStore::begin_keyed_run_creation`]: scarab_engine::stores::RunCreationStore::begin_keyed_run_creation
 /// [`RunStore::run_reopen_generation`]: scarab_engine::stores::RunStore::run_reopen_generation
 /// [`AdmissionStore::set_run_superseded_by`]: scarab_engine::stores::AdmissionStore::set_run_superseded_by
 async fn cas_run_status<'e, E: sqlx::PgExecutor<'e>>(
@@ -1078,7 +1129,9 @@ async fn cas_run_status<'e, E: sqlx::PgExecutor<'e>>(
          SET status = $3, updated_at = (extract(epoch from now()) * 1000)::bigint,
              reopen_generation = reopen_generation + CASE WHEN $4 THEN 1 ELSE 0 END,
              superseded_by = CASE WHEN $4 THEN NULL ELSE superseded_by END,
-             replaced_while = CASE WHEN $4 THEN NULL ELSE replaced_while END
+             replaced_while = CASE WHEN $4 THEN NULL ELSE replaced_while END,
+             start_key = CASE WHEN creating AND $7 THEN NULL ELSE start_key END,
+             start_request = CASE WHEN creating AND $7 THEN NULL ELSE start_request END
          WHERE id = $1 AND status = $2
            AND ($5::BIGINT IS NULL OR reopen_generation = $5)
            AND ($6::BIGINT IS NULL OR rearm_seq = $6)",
@@ -1089,6 +1142,7 @@ async fn cas_run_status<'e, E: sqlx::PgExecutor<'e>>(
     .bind(from.is_terminal())
     .bind(guard.map(|g| g.generation as i64))
     .bind(guard.map(|g| g.rearm_seq as i64))
+    .bind(to.is_terminal())
     .execute(exec)
     .await
     .map_err(db_err)?
@@ -1546,6 +1600,9 @@ const STEP_KEY_INDEX: &str = "step_runs_run_id_step_key";
 /// [`StepStore::create_step_run`]: scarab_engine::stores::StepStore::create_step_run
 const STEP_KEY_TRIES: u32 = 4;
 
+/// SQLSTATE `invalid_column_reference`: no valid unique index matches an
+/// `ON CONFLICT`.
+const NO_CONFLICT_INDEX: &str = "42P10";
 /// SQLSTATE `lock_not_available`: a lock wait passed `lock_timeout`.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 /// SQLSTATE `query_canceled`: a statement passed `statement_timeout`.

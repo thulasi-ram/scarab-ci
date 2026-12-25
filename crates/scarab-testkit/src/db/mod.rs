@@ -265,6 +265,9 @@ struct InMemoryState {
     /// Runs from `begin_run_creation` whose creation has not finished —
     /// left out of `active_runs`.
     creating: std::collections::HashSet<RunId>,
+    /// The Idempotency key each keyed run holds (mirrors `runs.start_key`
+    /// and `runs.start_request`).
+    start_keys: HashMap<RunId, scarab_engine::RunStartKey>,
     /// Per-run Workspace-Snapshot **pin** (ADR-0061 s5): `(by, at)` while pinned,
     /// absent otherwise — mirrors `runs.snapshots_pinned_{at,by}`.
     snapshot_pins: HashMap<RunId, (Option<String>, Timestamp)>,
@@ -595,7 +598,7 @@ impl InMemoryDb {
     /// `steps_with_rearm_seq` also fires),
     /// `begin_delivery_try`,
     /// `delivery_outcomes`, `begin_run_creation` (also the first row of a
-    /// delivery's Run), `finish_run_creation`, `record_delivery_refusal`.
+    /// delivery's Run and of a keyed one), `finish_run_creation`, `record_delivery_refusal`.
     pub fn interleave_before_next(&self, method: &'static str, hook: DbHook) {
         *self.interleave.lock().unwrap() = Some((method, hook));
     }

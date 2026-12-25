@@ -50,8 +50,8 @@ pub mod stores {
 
 pub use delivery::{
     DeliveryOutcome, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRefusal, DeliveryRunClaim,
-    HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,
-    UNFINISHED_CREATION_BOUND_MS,
+    HeadQuery, HeadScope, KeyedRunWrite, OutcomeWrite, RunCreationState, RunStartKey,
+    StartKeyHolder, REASON_COMPILE, REASON_NOT_HEAD, UNFINISHED_CREATION_BOUND_MS,
 };
 pub use event::{
     gate_rejection, guarded_off_steps, open_infra_condition, skip_when_reach, skipped_by_condition,
@@ -1899,6 +1899,11 @@ pub enum DbError {
     /// streak starts or ends on it, and nothing dead-letters on it.
     #[error("a leader transaction hit its time bound and rolled back")]
     FenceTimeout,
+    /// The index that keeps an Idempotency key to one Run is missing or was
+    /// not built to the end, so a keyed Run was not written. The server
+    /// builds it again when it starts.
+    #[error("the index runs_start_key_idx is missing or invalid, so no Run was started with an Idempotency key")]
+    StartKeysUnenforced,
     #[error("db error: {0}")]
     Other(String),
 }

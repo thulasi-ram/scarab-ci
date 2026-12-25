@@ -363,8 +363,10 @@ pub(crate) async fn run_cache_scope(
 pub(crate) enum Admission {
     Created(RunId),
     Refused(AdmissionRefusal),
-    /// The webhook path only (ADR-0083 §2): another try of the delivery
-    /// recorded this Pipeline first, and nothing of this try's Run exists.
+    /// Another Run holds what this one claims, and nothing of this Run
+    /// exists: another try of the webhook delivery recorded this Pipeline
+    /// first (ADR-0083 §2), or another request with the same Idempotency key
+    /// wrote its Run first.
     Claimed,
     /// The webhook path only (ADR-0083 §4): this try wrote the Run's first
     /// row, and the Run was ended (the creation sweep) or replaced before

@@ -22,7 +22,7 @@ use crate::launch::origin::{
     bare_pipeline_name, cap_pipeline_name, config_ref, origin_sha, pull_request_paths, push_paths,
     read_event_pipelines, repo_page_path, run_id_for, run_pipeline_name, TriggerError,
 };
-use crate::launch::persist::PipelineRead;
+use crate::launch::persist::{PipelineRead, RunClaim};
 
 /// The compiled files whose Check lanes post under contexts of their own.
 /// One with a lane that posts under another file's context, `ci` with a lane
@@ -933,7 +933,7 @@ pub(crate) async fn trigger_runs_from_files(
             },
             &guarded_off,
             (!params.is_empty()).then_some(&params),
-            claim.as_ref(),
+            claim.as_ref().map_or(RunClaim::Nothing, RunClaim::Delivery),
             None,
         )
         .await

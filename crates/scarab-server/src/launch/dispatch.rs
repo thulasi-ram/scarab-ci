@@ -1,7 +1,7 @@
 //! A dispatched Run: resolving the ref, reading the named pipeline at it,
 //! and admitting it.
 
-use scarab_engine::{Clock, Db, DbError, RunId};
+use scarab_engine::{Clock, Db, DbError, RunId, RunStartKey};
 
 use crate::base::error::ApiError;
 use crate::base::forge::logged_words;
@@ -13,7 +13,7 @@ use crate::launch::admission::{
 use crate::launch::file_inputs::{self, Claimant, FileDispatch, FileRefusal};
 use crate::launch::governance::{Admission, AdmissionPorts, AdmissionRefusal};
 use crate::launch::origin::{config_ref, is_pipeline_file, TriggerError, CONFIG_DIR};
-use crate::launch::persist::{forge_delegation_trail, DispatchKind, PipelineRead};
+use crate::launch::persist::{forge_delegation_trail, DispatchKind, PipelineRead, RunClaim};
 
 /// Error dispatching a named pipeline (ADR-0043 "World B"). Distinct from
 /// [`TriggerError`] so the HTTP layer can map each cause to a precise status and
@@ -187,6 +187,10 @@ pub enum DispatchError {
     /// the Run may not have.
     #[error("{}", .0.join("; "))]
     StepPrivileges(Vec<String>),
+    /// Another request with the same Idempotency key wrote its Run first;
+    /// nothing of this one exists.
+    #[error("another request with this Idempotency key started its Run first")]
+    StartKeyHeld,
     #[error(transparent)]
     Db(DbError),
 }
@@ -196,7 +200,8 @@ impl From<DispatchError> for ApiError {
         match e {
             // A DB failure is a 500; everything else is a caller-facing 4xx
             // (fail-closed, no run created).
-            DispatchError::Db(d) | DispatchError::File(FileRefusal::Db(d)) => ApiError::Db(d),
+            DispatchError::Db(d) | DispatchError::File(FileRefusal::Db(d)) => ApiError::from(d),
+            DispatchError::StartKeyHeld => ApiError::IdempotencyKeyInProgress,
             DispatchError::PipelineNotFound(_) => ApiError::NotFound,
             DispatchError::File(refused @ FileRefusal::App) => {
                 ApiError::Denied(refused.to_string())
@@ -648,7 +653,7 @@ pub async fn dispatch_run(
 ) -> Result<RunId, DispatchError> {
     dispatch_run_via(
         forge, db, clock, ports, actor, repo, r#ref, pipeline, params, kind, reason, None, None,
-        None,
+        None, None,
     )
     .await
 }
@@ -664,6 +669,9 @@ pub async fn dispatch_run(
 /// `claimant` is the person dispatching, who may name their Uploads for the
 /// Pipeline's file inputs (ADR 0096 §3). `None` (a caller with no request
 /// behind it): a Pipeline with a file input is refused.
+///
+/// `key` is the request's Idempotency key, which the Run holds from its first
+/// write: [`DispatchError::StartKeyHeld`] when another Run has it.
 #[allow(clippy::too_many_arguments)] // the dispatch coordinates are irreducible
 pub async fn dispatch_run_via(
     forge: &dyn scarab_forge::ForgePort,
@@ -680,6 +688,7 @@ pub async fn dispatch_run_via(
     via: Option<scarab_engine::DelegationTrail>,
     read_at: Option<&str>,
     claimant: Option<&Claimant>,
+    key: Option<&RunStartKey>,
 ) -> Result<RunId, DispatchError> {
     // Resolve the dispatch ref to the symbolic ref the Run records and a
     // concrete commit, both from the same ref — the form and the run see
@@ -836,7 +845,7 @@ pub async fn dispatch_run_via(
         },
         &guarded_off,
         Some(&resolved),
-        None,
+        RunClaim::start_key(key),
         files.as_ref(),
     )
     .await?
@@ -857,10 +866,9 @@ pub async fn dispatch_run_via(
             return Ok(run);
         }
         Admission::Refused(refusal) => refusal,
-        // Only the webhook path claims a delivery outcome.
-        Admission::Claimed | Admission::Ended(_) => {
-            return Err(DispatchError::Db(DbError::Conflict))
-        }
+        // All a dispatch claims is its Idempotency key.
+        Admission::Claimed => return Err(DispatchError::StartKeyHeld),
+        Admission::Ended(_) => return Err(DispatchError::Db(DbError::Conflict)),
     };
     let repo = event
         .repo()

@@ -11,12 +11,17 @@ use std::time::{Duration, Instant};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use scarab_engine::DbError;
+use scarab_engine::{DbError, RunId};
 use serde::Serialize;
 
 /// The seconds a client waits before it asks again for a file slot
 /// ([`ApiError::SlotBusy`]): long enough for a small file to finish.
 pub const SLOT_RETRY_AFTER_SECS: u64 = 2;
+
+/// The seconds a client waits before it sends a start again while another
+/// request with its Idempotency key is creating the Run
+/// ([`ApiError::IdempotencyKeyInProgress`]): a creation is a few writes.
+const START_RETRY_AFTER_SECS: u64 = 2;
 
 /// What a reader is told when a log cannot be read. The store's own error
 /// can name its address and bucket, so it is in the server's log only.
@@ -73,6 +78,14 @@ pub enum ApiError {
         code: &'static str,
         message: String,
     },
+    /// Another request with this Idempotency key is creating its Run (409).
+    /// The creation may still fail and give the key back, so the answer names
+    /// no Run and says when to ask again. JSON body `{code, message}` and
+    /// `Retry-After`.
+    IdempotencyKeyInProgress,
+    /// This Run holds the Idempotency key, and another request started it
+    /// (409). JSON body `{code, message, run}`.
+    IdempotencyKeyReused(RunId),
     /// Too many of something pending (429) — a requester's live
     /// StepUpConfirmationRequests (ADR-0073 §6). The text says what.
     TooManyRequests(String),
@@ -116,7 +129,21 @@ pub enum ApiError {
 
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> Self {
-        ApiError::Db(e)
+        match e {
+            // Coded, so a client can tell it from a gateway's 503, after
+            // which a run may have started. No `Retry-After`: it lasts until
+            // the server is restarted.
+            DbError::StartKeysUnenforced => ApiError::Coded {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "idempotency_unavailable",
+                message: "no run was started: this server cannot keep an Idempotency key to one \
+                          run now, because an index of its database (`runs_start_key_idx`) is \
+                          missing or not finished. The server builds it when it starts; send \
+                          the request again after that"
+                    .into(),
+            },
+            e => ApiError::Db(e),
+        }
     }
 }
 
@@ -233,6 +260,32 @@ impl IntoResponse for ApiError {
             } => (
                 status,
                 Json(serde_json::json!({ "code": code, "message": message })),
+            )
+                .into_response(),
+            ApiError::IdempotencyKeyInProgress => (
+                StatusCode::CONFLICT,
+                [(
+                    header::RETRY_AFTER,
+                    HeaderValue::from(START_RETRY_AFTER_SECS),
+                )],
+                Json(serde_json::json!({
+                    "code": "idempotency_key_in_progress",
+                    "message": "another request with this Idempotency key is starting a run now; \
+                                send the same request again in a moment",
+                })),
+            )
+                .into_response(),
+            ApiError::IdempotencyKeyReused(run) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "code": "idempotency_key_reused",
+                    "message": format!(
+                        "this Idempotency key started run `{}` with another request, so nothing \
+                         was started; use a new key to start another run",
+                        run.0
+                    ),
+                    "run": run.0,
+                })),
             )
                 .into_response(),
             ApiError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m).into_response(),

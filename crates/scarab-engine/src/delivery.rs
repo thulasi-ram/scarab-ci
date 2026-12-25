@@ -142,6 +142,39 @@ pub struct RunCreationState {
     pub replaced_by: Option<RunId>,
 }
 
+/// The Idempotency key of the request that starts a Run, as the Run's row
+/// keeps it: two SHA-256 digests in hex. The key itself is never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunStartKey {
+    /// Of the key and whose it is: at most one Run has this value
+    /// (`runs.start_key`).
+    pub key: String,
+    /// Of the request the key came with (`runs.start_request`).
+    pub request: String,
+}
+
+/// The answer of [`RunCreationStore::begin_keyed_run_creation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyedRunWrite {
+    /// The Run's first row is written, and it holds the key.
+    Written,
+    /// Another Run holds the key; nothing was written.
+    Held,
+}
+
+/// The Run that holds an Idempotency key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartKeyHolder {
+    pub run: RunId,
+    /// [`RunStartKey::request`] of the request that started it.
+    pub request: String,
+    pub status: RunStatus,
+    /// Its creation has not finished: it may still fail, and give the key
+    /// back.
+    pub creating: bool,
+    pub created_at: Timestamp,
+}
+
 /// What a delivery is about, for the head rule of a later try (ADR-0083 §5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HeadScope {
@@ -212,6 +245,31 @@ pub trait RunCreationStore: Send + Sync {
         event_schema_version: u32,
         at: Timestamp,
     ) -> Result<(), DbError>;
+
+    /// [`begin_run_creation`](Self::begin_run_creation) for a request with an
+    /// Idempotency key: the run's first row holds `start` from its first
+    /// write, unless another run holds the same [`RunStartKey::key`], and
+    /// then nothing is written ([`KeyedRunWrite::Held`]). Two requests at the
+    /// same moment, on two replicas too, never both write.
+    ///
+    /// The run holds the key as long as it exists, except that one that ends
+    /// before its creation finished gives it back in the write that ends it:
+    /// nothing of it ran, so the same request may start a run.
+    ///
+    /// [`DbError::StartKeysUnenforced`] when the store cannot keep a key to
+    /// one run now; nothing is written.
+    async fn begin_keyed_run_creation(
+        &self,
+        run: &RunId,
+        ir_version: u32,
+        event_schema_version: u32,
+        start: &RunStartKey,
+        at: Timestamp,
+    ) -> Result<KeyedRunWrite, DbError>;
+
+    /// The run that holds the Idempotency key stored as `key`
+    /// ([`RunStartKey::key`]), if any.
+    async fn start_key_holder(&self, key: &str) -> Result<Option<StartKeyHolder>, DbError>;
 
     /// Make a run from [`begin_run_creation`](Self::begin_run_creation) visible
     /// to [`active_runs`]: a compare-and-set on a run still
