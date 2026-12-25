@@ -149,6 +149,15 @@ async fn a_rerun_whose_answer_is_lost() {
             says: "sending the same request again",
         },
         Case {
+            name: "the server lost the answer to its commit",
+            details: [detail(3, "failed"), detail(4, "running")],
+            events: vec![rerun_of("build")],
+            posts: vec![Answer(500), Answer(412)],
+            exit: 0,
+            sent: 2,
+            says: "sending the same request again",
+        },
+        Case {
             name: "a closed connection, and the first request never arrived",
             details: [detail(3, "failed"), detail(3, "failed")],
             events: vec![],

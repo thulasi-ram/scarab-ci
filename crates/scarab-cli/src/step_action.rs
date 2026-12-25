@@ -21,7 +21,7 @@ const MAX_SENDS: u32 = 3;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The exit code when the server may have accepted the request and the CLI
-/// cannot tell. A refusal is 1, and so is a 500.
+/// cannot tell. A refusal is 1.
 const EXIT_UNKNOWN: i32 = 3;
 
 /// The journal's records of a person's request on a Run.
@@ -35,7 +35,7 @@ const REQUESTS: [&str; 3] = [
 #[derive(Debug, Args)]
 #[command(after_help = "Exit codes:\n  \
     0  accepted\n  \
-    1  refused, not sent, or the server failed (500): the message says which\n  \
+    1  refused or not sent: the message says which\n  \
     3  no answer, and the server may have accepted it: look at the Run before you send it again")]
 pub struct RerunArgs {
     /// The run id.
@@ -120,8 +120,9 @@ pub async fn run(args: RerunArgs, action: StepAction) -> i32 {
         }
         let answer = req.send().await;
         let why = match &answer {
-            // A proxy's answer for a server that did not answer it.
-            Ok(r) if matches!(r.status().as_u16(), 502..=504) => {
+            // A 500 also answers a commit whose own answer the server lost;
+            // the others are a proxy's, for a server that did not answer it.
+            Ok(r) if matches!(r.status().as_u16(), 500 | 502..=504) => {
                 lost = true;
                 format!("the answer was {}", r.status().as_u16())
             }
@@ -134,7 +135,7 @@ pub async fn run(args: RerunArgs, action: StepAction) -> i32 {
         if tag.is_none() || sent == MAX_SENDS {
             break answer;
         }
-        eprintln!("{verb}: no answer from the server ({why}); sending the same request again");
+        eprintln!("{verb}: not known to be accepted ({why}); sending the same request again");
         tokio::time::sleep(Duration::from_millis(args.retry_pause_ms) * sent).await;
     };
     let unknown = || {
