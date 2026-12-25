@@ -1307,7 +1307,12 @@ readinessProbe:
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532
+  runAsGroup: 65532
   fsGroup: 65532
+  # The container runtime's default system call filter. Set `type: Unconfined`
+  # on a cluster that refuses it.
+  seccompProfile:
+    type: RuntimeDefault
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true

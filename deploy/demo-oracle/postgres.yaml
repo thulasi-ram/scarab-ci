@@ -39,6 +39,14 @@ spec:
     metadata:
       labels: { app: scarab-postgres }
     spec:
+      # uid 70 is `postgres` in the alpine image, and owns the files of a
+      # volume that an earlier Pod, started as root, set up. The server needs
+      # nothing of root: its entrypoint only used it to change that owner.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: postgres
           image: postgres:16-alpine   # official image is multi-arch (runs on arm64)
@@ -64,9 +72,22 @@ spec:
             exec: { command: ["pg_isready", "-U", "scarab", "-d", "scarab"] }
             initialDelaySeconds: 3
             periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           volumeMounts:
             - { name: data, mountPath: /var/lib/postgresql/data }
+            # The only two paths outside the data directory it writes: its Unix
+            # socket and temporary files.
+            - { name: run, mountPath: /var/run/postgresql }
+            - { name: tmp, mountPath: /tmp }
       volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
         - name: data
           persistentVolumeClaim:
             claimName: scarab-postgres
@@ -109,8 +130,18 @@ spec:
       template:
         spec:
           restartPolicy: OnFailure
+          # Neither container needs a user of its image: pg_dump gets its user
+          # and password from the command and the environment.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile: { type: RuntimeDefault }
           volumes:
             - name: dump
+              emptyDir: {}
+            - name: tmp
               emptyDir: {}
           # pg_dump and the uploader are DIFFERENT images, so this is an
           # initContainer + a container sharing an emptyDir rather than one
@@ -146,13 +177,23 @@ spec:
               resources:
                 requests: { cpu: 100m, memory: 128Mi }
                 limits: { memory: 512Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
               volumeMounts:
                 - { name: dump, mountPath: /dump }
           containers:
             - name: upload
               # Official AWS CLI v2 image; multi-arch, so it runs on Ampere.
-              image: amazon/aws-cli:latest
+              # Pinned: a new CLI must not change the nightly upload by itself
+              # (see the checksum note below). Pick a release at least two
+              # weeks old.
+              image: amazon/aws-cli:2.43.7
               env:
+                # uid 65532 has no home directory in this image.
+                - { name: HOME, value: /tmp }
                 - name: AWS_ACCESS_KEY_ID
                   valueFrom:
                     secretKeyRef: { name: scarab-backup, key: S3_ACCESS_KEY }
@@ -200,5 +241,11 @@ spec:
               resources:
                 requests: { cpu: 50m, memory: 128Mi }
                 limits: { memory: 256Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
               volumeMounts:
                 - { name: dump, mountPath: /dump, readOnly: true }
+                - { name: tmp, mountPath: /tmp }

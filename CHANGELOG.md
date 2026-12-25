@@ -43,6 +43,12 @@ release.yml uses that version's section as the GitHub Release text. See
   the key: a 0.30 server refuses the pipeline, or fails a Run already started when a lane's step fails.
   See [Check lanes](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#check-lanes-check_lane).
 
+### Enhancement
+
+- **The server and Depot Pods run with a seccomp profile and their own group.** The chart's `podSecurityContext` now
+  sets `seccompProfile: RuntimeDefault` and `runAsGroup: 65532`. If you set `podSecurityContext` in your values, helm
+  merges these two keys into it. Set `seccompProfile.type: Unconfined` on a cluster that refuses the default profile.
+
 ### Bug Fixes
 
 - **A step with one upstream step prefers the node that one ran on.** The placement setting `prefer_upstream_node` had
