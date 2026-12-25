@@ -446,8 +446,9 @@ impl ForgeCredentialExecutor {
     }
 
     /// Read which placement profiles carry a registry credential, and which a
-    /// Run of fork code may not name, from the operator's `placement` config,
-    /// the one the k8s executor applies.
+    /// Run of fork code or of another Project may not have, from the
+    /// operator's `placement` config, the one the k8s executor applies.
+    /// Another executor applies none, so leave it out.
     pub fn with_placement(mut self, placement: Arc<scarab_executor_k8s::PlacementConfig>) -> Self {
         self.placement = Some(placement);
         self
@@ -1266,11 +1267,13 @@ impl Executor for ForgeCredentialExecutor {
             // fork code (git-bug 952b9d8). A Rerun or Retry of a Run from
             // before that check, or from before the operator changed the
             // profile, is refused here, before any credential is asked for.
-            // So is one the operator does not open to the Run's Project
-            // (git-bug 9045415).
-            if let Some(reason) = self.placement.as_ref().and_then(|placement| {
-                placement.closed_to_project_refusal(&step.step.0, spec)
-            }) {
+            // So is a Step whose profile, named or added by Scarab, is not
+            // open to the Run's Project (git-bug 9045415).
+            if let Some(reason) = self
+                .placement
+                .as_ref()
+                .and_then(|placement| placement.launch_refusal(&step.step.0, spec))
+            {
                 return Err(ExecError::Refused(reason));
             }
             if let Some(reason) = self.placement.as_ref().and_then(|placement| {

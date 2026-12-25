@@ -203,15 +203,18 @@ pub struct PlacementProfile {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub privileged_only: bool,
     /// Whether a Step of a Run that builds fork code may name this profile.
-    /// Absent: it may when every field of `k8s` is one the server lists as
-    /// doing no more than choose nodes and the like; any other field (a
-    /// ServiceAccount, a Secret, a `securityContext`, a label, a key it does
-    /// not know) closes the profile to forks. `false` on the `default`
-    /// profile is refused: a fork's Step that names none gets that one.
+    /// Absent: it may when there is no `only_for` and every field of `k8s` is
+    /// one the server lists as doing no more than choose nodes and the like;
+    /// any other field (a ServiceAccount, a Secret, a `securityContext`, a
+    /// label, a key it does not know) closes the profile to forks. `false` on
+    /// the `default` profile is refused: a fork's Step that names none gets
+    /// that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_fork_code: Option<bool>,
     /// The Orgs and Projects whose Steps may run on this profile. Absent:
-    /// every one. It cannot be on the `default` profile.
+    /// every one. It closes the profile to fork code, also in a Project it
+    /// lists, unless `allow_fork_code` is `true`. It cannot be on the
+    /// `default` profile.
     #[serde(
         default,
         deserialize_with = "only_for_with_a_value",

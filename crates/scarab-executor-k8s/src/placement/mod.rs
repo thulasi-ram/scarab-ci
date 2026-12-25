@@ -308,6 +308,32 @@ impl PlacementConfig {
         scarab_pipeline::default_profile(&self.profiles)
     }
 
+    /// Why no launch of `step` can have its profiles: one it names is not
+    /// open to its Run's Project, or its privileged grants do not go with
+    /// them, the profile Scarab would add included
+    /// ([`Self::privileged_only_refusal`]). [`Self::step_layers`] refuses the
+    /// Step with it, and the forge layer asks here before it asks for a
+    /// credential. `None` too for a name the registry does not hold: that
+    /// launch is tried again, and `step_layers` says so.
+    pub fn launch_refusal(&self, step: &str, spec: &StepSpec) -> Option<String> {
+        let names = &spec.placement_profiles;
+        let named = names
+            .iter()
+            .map(|name| self.profile(name))
+            .collect::<Option<Vec<_>>>()?;
+        let project = RunProject::of(spec);
+        match named.into_iter().find(|p| !is_open_to(p, project)) {
+            Some(closed) => Some(only_for_refusal(step, &closed.name)),
+            None => self.privileged_only_refusal(
+                step,
+                names,
+                spec.privileged,
+                &spec.add_capabilities,
+                project,
+            ),
+        }
+    }
+
     /// The operator's Pod fragments the Pod of `step` gets, in the order they
     /// are merged, each with its name for an error: the baseline, then the
     /// profiles of [`Self::profiles_for`]. The caller merges them and decides
@@ -334,18 +360,7 @@ impl PlacementConfig {
         if let Some(name) = names.iter().find(|name| self.profile(name).is_none()) {
             return Err(LayerRefusal::Config(self.unknown_profile(step, name)));
         }
-        let project = RunProject::of(spec);
-        let closed = |name: &&String| self.profile(name).is_some_and(|p| !is_open_to(p, project));
-        if let Some(name) = names.iter().find(closed) {
-            return Err(LayerRefusal::Step(only_for_refusal(step, name)));
-        }
-        if let Some(refusal) = self.privileged_only_refusal(
-            step,
-            names,
-            spec.privileged,
-            &spec.add_capabilities,
-            project,
-        ) {
+        if let Some(refusal) = self.launch_refusal(step, spec) {
             return Err(LayerRefusal::Step(refusal));
         }
         let mut layers = Vec::new();
@@ -1556,7 +1571,7 @@ mod tests {
         let placement = with_profiles(serde_json::json!([
             { "name": "open" },
             { "name": "gpu", "only_for": { "orgs": ["Acme"], "projects": ["globex/Web"] } },
-            { "name": "deployer", "only_for": { "orgs": ["acme"] }, "allow_fork_code": false },
+            { "name": "shared", "only_for": { "orgs": ["acme"] }, "allow_fork_code": true },
             { "name": "push", "only_for": { "orgs": ["acme"] }, "registry_auth_only": true },
         ]));
         let of = |org, project| StepAsks {
@@ -1589,10 +1604,8 @@ mod tests {
             fork_code: true,
             ..of("acme", "web")
         };
-        assert_eq!(
-            refused("deployer", fork),
-            [fork_code_refusal("s", "deployer")]
-        );
+        assert_eq!(refused("gpu", fork), [fork_code_refusal("s", "gpu")]);
+        assert!(refused("shared", fork).is_empty());
         assert_eq!(
             refused("push", of("acme", "web")),
             [registry_auth_only_refusal("s", "push")]

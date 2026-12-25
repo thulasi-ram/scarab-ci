@@ -8,8 +8,8 @@ use std::sync::Arc;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, Db, Executor, ForgeTokenConfig, RunId, StepId, StepRun,
-    StepSpec, StepStatus, Timestamp,
+    Attempt, AttemptId, AttemptOutcome, Db, ExecError, Executor, ForgeTokenConfig, RunId, StepId,
+    StepRun, StepSpec, StepStatus, Timestamp,
 };
 use scarab_forge::{ForgeKind, RepoRef};
 use scarab_pipeline::ForgeToken;
@@ -185,6 +185,66 @@ async fn each_launch_mints_a_credential_that_is_never_stored() {
         .unwrap();
     assert_ne!(first.token, second.token);
     assert_eq!(forge.credential_calls(), 2);
+}
+
+/// A Step whose placement profile is not open to its Run's Project gets no
+/// Pod, so no credential is minted for it: neither when it names the profile
+/// nor when Scarab adds it for a privileged grant.
+#[tokio::test]
+async fn a_step_closed_out_of_its_profile_asks_for_no_credential() {
+    let acme = serde_json::json!({ "orgs": ["acme"] });
+    let placement: Arc<scarab_executor_k8s::PlacementConfig> = Arc::new(
+        serde_json::from_value(serde_json::json!({ "profiles": [
+            { "name": "gpu", "only_for": acme },
+            { "name": "shed", "only_for": acme, "privileged_only": true },
+        ] }))
+        .unwrap(),
+    );
+    let of = |org: &str| StepSpec {
+        org: Some(org.into()),
+        project: Some("web".into()),
+        ..token_spec(ForgeToken::Read)
+    };
+    let names_it = |org: &str| StepSpec {
+        placement_profiles: vec!["gpu".into()],
+        ..of(org)
+    };
+    let has_it_added = |org: &str| StepSpec {
+        privileged: true,
+        ..of(org)
+    };
+    for (spec, refused) in [
+        (
+            names_it("globex"),
+            Some("placement profile `gpu`, which is not open to this Project"),
+        ),
+        (names_it("acme"), None),
+        (
+            has_it_added("globex"),
+            Some("this install has none open to this Project"),
+        ),
+        (has_it_added("acme"), None),
+    ] {
+        let inner = Arc::new(FakeExecutor::new());
+        let forge = Arc::new(FakeForge::new().with_minted_tokens());
+        let exec = stack_with(inner, forge.clone(), &ledger_logs(), |f| {
+            f.with_placement(placement.clone())
+        });
+        let launched = exec.launch(&step_run("checkout/git"), &spec).await;
+        match refused {
+            Some(says) => {
+                assert!(
+                    matches!(&launched, Err(ExecError::Refused(why)) if why.contains(says)),
+                    "{launched:?}"
+                );
+                assert_eq!(forge.credential_calls(), 0, "{says}");
+            }
+            None => {
+                launched.expect("the profile is open to the Project");
+                assert_eq!(forge.credential_calls(), 1);
+            }
+        }
+    }
 }
 
 /// The forge token is mounted into the step container: a step that prints
