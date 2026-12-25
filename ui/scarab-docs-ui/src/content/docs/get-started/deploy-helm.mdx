@@ -600,7 +600,7 @@ Every key in this table exists in `values.yaml`:
 | `scarab.namespace` | `<release ns>-steps` | namespace step Pods launch into (RBAC granted there); see [Where step Pods run](#where-step-pods-run) |
 | `scarab.createNamespace` | `true` | render `<release ns>-steps` when `scarab.namespace` is empty; `false` runs step Pods in the release namespace |
 | `scarab.admissionPolicy.*` | `auto`, `[Deny]` | the admission policy that holds step Pods to their own Secrets and ServiceAccount; see [The step Pod admission policy](#the-step-pod-admission-policy) |
-| `scarab.placement` | `{}` | step Pod baseline and placement profiles; `author_overlay` lists the label, annotation and toleration keys a step's own `k8s_overlay` may set (see [Placement & resources](/scarab-ci/usage/pipeline-syntax/#placement--resources)); a profile marked `privileged_only` takes the steps with a privileged grant (see [Nodes for privileged steps](#nodes-for-privileged-steps)) |
+| `scarab.placement` | `{}` | step Pod baseline and placement profiles; `author_overlay` lists the label, annotation and toleration keys a step's own `k8s_overlay` may set (see [Placement & resources](/scarab-ci/usage/pipeline-syntax/#placement--resources)); a profile marked `privileged_only` takes the steps with a privileged grant (see [Nodes for privileged steps](#nodes-for-privileged-steps)); one with `only_for` takes the steps of the Orgs and Projects it lists (see [Profiles for some Orgs or Projects](#profiles-for-some-orgs-or-projects)) |
 | `scarab.publicUrl` | `http://localhost:8080` | where forges reach Scarab: webhook URLs and the run link in commit statuses |
 | `scarab.uiUrl` | `scarab.publicUrl` | where people open the web UI, when that differs from `publicUrl`; see [The UI URL](#the-ui-url) |
 | `scarab.s3.*` | — | object store; set `bucket` to enable S3/MinIO |
@@ -1615,7 +1615,10 @@ Scarab does not look at the nodes. `privileged_only` is your word that they are 
 **Which profile a step gets.** With one privileged-only profile, Scarab adds it to every step with a
 privileged grant. With several, each step names one in `placement_profiles`. With none, the Run is
 refused when it is created, and a Rerun of an older Run fails at the step. The step's page names the
-profile, and the server's log records it at each attempt.
+profile, and the server's log records it at each attempt. A profile with `only_for` counts only for
+the Orgs and Projects it lists. When none of your privileged-only profiles is open to a Project, its
+steps with a privileged grant are refused
+([Profiles for some Orgs or Projects](#profiles-for-some-orgs-or-projects)).
 
 **What else the step gets.** The privileged-only profile is merged last, after the other profiles the
 step names. When Scarab adds it, the step does not get the `default: true` profile, so put the pull
@@ -1711,6 +1714,56 @@ While no profile is `privileged_only`, a step with a privileged grant then runs 
 the default profile, and may be able to read their Secrets. The server warns at start, and the step's
 page says that it runs on shared nodes. Once there is a privileged-only profile the key has no effect;
 remove it, because it takes effect again if the profile goes.
+
+### Profiles for some Orgs or Projects
+
+Any step may name a placement profile, unless the profile has a mark that says otherwise. To keep one
+for some teams, such as nodes with GPUs that one Org pays for, list who may use it:
+
+```yaml
+scarab:
+  placement:
+    profiles:
+      - name: gpu
+        only_for:
+          orgs: [acme]               # every Project of the Org
+          projects: [globex/render]  # and this one
+        k8s:
+          spec:
+            nodeSelector: { gpu: a100 }
+```
+
+**What the others get.** A Run is refused when one of its steps names the profile and its Project is
+not listed. The refusal names the step and the profile, and does not say who may use it.
+`scarab validate --server` and the policy test report the same. Each launch checks it again, so a step
+of an older Run fails as a configuration error after you shorten the list. A Run with no repository
+gets no profile that has `only_for`.
+
+**Names.** Write them as the forge shows them. Upper and lower case do not matter. After a repository
+is renamed or moved to another Org, or an Org is renamed, new Runs are refused until you edit the
+list. Remove the old name at the same time: whoever has a repository of that name later gets the
+profile. A Rerun uses the name its Run was created with.
+
+**Together with the other marks.** Every mark on a profile applies. A fork's step in a listed Project
+may not name a profile that is closed to forks, and only a step with `registry_auth` gets a
+`registry_auth_only` one.
+
+**On a `privileged_only` profile.** Scarab adds only a profile that is open to the Project. When you
+have privileged-only profiles and none is open to a Project, its steps with a privileged grant are
+refused, also with `allow_privileged_on_shared_nodes: true`. So when you limit your only such profile,
+list every Project that has a privileged grant, or add a second profile for the rest.
+
+**What the server and the chart refuse.** `only_for` cannot be on the `default: true` profile, or on a
+profile that shares its name with another. It cannot be empty or without a value. An entry must be a
+name: `acme/*` is refused (list the Org in `orgs`), and so are `acme/web.git` and a URL.
+
+**Upgrade first, then add the key.** While an upgrade replaces the server, a Pod of the older version
+may still create Runs, and it does not check `only_for`. So add the key in a second `helm upgrade`,
+after the first has finished.
+
+**Before you go back to a version without it,** remove `only_for`: the older chart refuses the key, and
+the older server does not start with it. The profile is then open to every Project, so remove the
+whole profile if that is not acceptable. `helm rollback` puts back the config of the older release.
 
 ### Hardening the nodes that run step Pods
 

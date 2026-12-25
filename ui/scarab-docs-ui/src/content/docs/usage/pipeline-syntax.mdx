@@ -2416,6 +2416,18 @@ refused Run is in the repository's list of refused runs, and its commit gets a f
 `scarab validate --server` and the policy test report the refusal too, and it is checked again at
 launch.
 
+### Profiles for some Orgs or Projects
+
+An operator can open a profile to some Orgs and Projects only, with `only_for`. A step of another
+Project that names it refuses the Run, with the k8s executor, and the reason says that the profile is
+not open to this Project. It does not say who may use it; ask the operator. `scarab validate --server`
+and the policy test report the refusal too, and it is checked again at launch, where it fails the
+step as a configuration error.
+
+After you rename a repository, or move it to another Org, its Runs are refused until the operator
+lists the new name. An operator sets this up as in
+[Profiles for some Orgs or Projects](/scarab-ci/get-started/deploy-helm/#profiles-for-some-orgs-or-projects).
+
 ### Placement of a privileged step
 
 A step with `privileged`, or with a capability beyond Docker's default set, may be able to read the
@@ -2428,6 +2440,10 @@ Secrets of every Pod on its node. It runs only on a profile the operator marked
   operator.
 - When it has none, the Run is refused when it is created, unless the operator allows such steps on
   shared nodes.
+- When it has some and none is open to your Project ([`only_for`](#profiles-for-some-orgs-or-projects)),
+  the Run is refused, on an install that allows shared nodes too.
+
+Only the profiles open to your Project count as one or several.
 
 You may name ordinary profiles beside it. The privileged-only one is merged last, whatever order you
 write, so another profile cannot move the step to other nodes. A step without such a grant that names
