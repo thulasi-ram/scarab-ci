@@ -8,6 +8,7 @@ use scarab_engine::StepSpec;
 use service_account::{beside_identities_refusal, shared_layer_for, without_service_account};
 
 mod fork_code;
+pub(crate) mod fragment;
 mod node_metadata;
 mod privileged_only;
 pub(crate) mod service_account;

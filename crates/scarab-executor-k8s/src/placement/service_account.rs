@@ -12,30 +12,13 @@
 //! rule reads what the Step asks for, not what its launch admitted: a Step
 //! whose identity was withheld does not get the shared role in its place.
 
+use super::fragment::{named_by, NAME_FIELDS};
 use super::{GivenBy, PlacementConfig};
 use scarab_engine::StepSpec;
 use serde_json::Value;
 
-/// The Pod spec fields that name the ServiceAccount, the one Kubernetes
-/// reads first.
-const NAME_FIELDS: [&str; 2] = ["serviceAccountName", "serviceAccount"];
-
-/// The ServiceAccount a Pod that names none runs as. A layer that names it
-/// gives the Pod what it has anyway.
-pub(crate) const DEFAULT_ACCOUNT: &str = "default";
-
 /// The `default: true` profile, as the Run page says it.
 const DEFAULT_PROFILE: &str = "the operator's default placement profile";
-
-/// The ServiceAccount Pod fragment `layer` gives a Pod, if it names one other
-/// than `default`.
-pub(super) fn named_by(layer: &Value) -> Option<&str> {
-    let spec = layer.get("spec")?;
-    NAME_FIELDS
-        .into_iter()
-        .filter_map(|field| spec.get(field)?.as_str())
-        .find(|name| !name.is_empty() && *name != DEFAULT_ACCOUNT)
-}
 
 /// `layer` without its ServiceAccount fields: the name, and whether its
 /// token is mounted. What a shared service's Pod gets of every operator
