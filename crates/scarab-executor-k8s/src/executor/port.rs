@@ -358,6 +358,21 @@ impl Executor for K8sExecutor {
                 );
             }
         }
+        // The Run page says what the config says now; this line is the record
+        // of where each Attempt went (git-bug 625c337): a Retry can go
+        // elsewhere. A capability is any text an org admin granted, so it is
+        // written escaped.
+        if let Some(placed) = self.placement.privileged_placement(spec) {
+            tracing::info!(
+                run = %step.run.0,
+                step = %step.step.0,
+                attempt = step.current_attempt().map(|a| a.id.0.as_str()),
+                profile = %placed.profile,
+                added = placed.added,
+                because = ?placed.because,
+                "a step with a privileged grant runs on a privileged-only placement profile"
+            );
+        }
         // A profile that carries a registry credential, named by a Step the
         // launch found not eligible for one, was left out: the Step runs
         // without it (git-bug 869e9e3). Said here, where the Run is known.

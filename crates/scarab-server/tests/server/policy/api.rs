@@ -1416,6 +1416,136 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
     assert_eq!(created.runs.len(), 1, "{:?}", created.refused);
 }
 
+// git-bug 625c337: a Step with an admitted `privileged` or `SYS_ADMIN` runs
+// only on a `privileged_only` placement profile, and no other Step may name
+// one. Run creation refuses what the config cannot place, the policy test
+// answers a deny with the same text, and neither lists a profile the author
+// did not write. With one such profile the Run is created.
+#[tokio::test]
+async fn run_creation_and_the_policy_test_refuse_a_privileged_step_with_nowhere_to_run() {
+    use scarab_project::{
+        EnvironmentGovernanceStore, EnvironmentProjectEligibility,
+        EnvironmentProjectPrivilegeGrant, ImageGrant,
+    };
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let grant = EnvironmentProjectPrivilegeGrant {
+        org: "acme".into(),
+        environment: "prod".into(),
+        project: "web".into(),
+        privileged_images: vec![ImageGrant {
+            image_digest: digest.clone(),
+            privileged: true,
+            capabilities: vec!["SYS_ADMIN".into()],
+        }],
+        permit_k8s_overlay: false,
+    };
+    let governance = Arc::new(
+        scarab_testkit::InMemoryEnvironmentGovernance::new().with_environment(
+            "acme",
+            "prod",
+            EnvironmentProjectEligibility::AllProjects,
+        ),
+    );
+    governance
+        .change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &grant,
+                expected: None,
+            },
+            "amy",
+            1,
+        )
+        .await
+        .unwrap();
+    let privileged_only = |name: &str| {
+        json!({ "name": name, "privileged_only": true,
+                "k8s": { "spec": { "nodeSelector": { "pool": name } } } })
+    };
+    let step = |fields: &str| {
+        format!(
+            "on: {{ manual: {{}} }}\nenvironment: prod\nsteps:\n  - {{ id: flash, image: \
+             \"reg/x@{digest}\", command: [\"true\"], {fields} }}\n"
+        )
+    };
+    for (profiles, yaml, refused) in [
+        (
+            json!([{ "name": "big" }]),
+            step("security: { privileged: true }"),
+            Some("step `flash` uses `privileged`."),
+        ),
+        (
+            json!([privileged_only("shed"), privileged_only("vault")]),
+            step("security: { add_capabilities: [SYS_ADMIN] }"),
+            Some("step `flash` uses `SYS_ADMIN`."),
+        ),
+        (
+            json!([privileged_only("shed"), privileged_only("vault")]),
+            step("placement_profiles: [shed]"),
+            Some("placement profile `shed` is only for"),
+        ),
+        (
+            json!([privileged_only("shed")]),
+            step("security: { privileged: true }"),
+            None,
+        ),
+    ] {
+        let config: scarab_executor_k8s::PlacementConfig =
+            serde_json::from_value(json!({ "profiles": profiles })).unwrap();
+        let (g, p) = (governance.clone(), config.clone());
+        let h = harness_with(move |st| {
+            st.with_policies(Arc::new(InMemoryPolicies::new()))
+                .with_environment_governance(g)
+                .with_placement(p)
+        });
+        let forge = FakeForge::new()
+            .with_file(".scarab/ci.yaml", yaml.as_str())
+            .with_commit("refs/heads/main", SHA);
+        let created = scarab_server::dispatch_run(
+            &forge,
+            h.db.as_ref(),
+            &FakeClock::new(1_000),
+            AdmissionPorts {
+                placement: Some(&config),
+                ..AdmissionPorts::governance(Some(governance.as_ref()))
+            },
+            "amy".into(),
+            RepoRef {
+                owner: "acme".into(),
+                name: "web".into(),
+            },
+            "refs/heads/main".into(),
+            "ci".into(),
+            Default::default(),
+            scarab_server::DispatchKind::Manual,
+            None,
+        )
+        .await;
+
+        let (s, _) = admin(&h).await;
+        let trigger = json!({ "kind": "manual", "ref": "refs/heads/main", "sha": SHA });
+        let (st, b) = h
+            .cookie(
+                "POST",
+                "/v1/orgs/acme/policy-test",
+                Some(form(&yaml, trigger)),
+                &s,
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        let Some(says) = refused else {
+            created.expect("the one privileged-only profile takes the step");
+            assert_eq!(b["decision"]["outcome"]["kind"], "allow", "{b}");
+            continue;
+        };
+        let err = created.expect_err(says).to_string();
+        assert!(err.contains(says), "{err}");
+        assert!(!err.contains("`big`") && !err.contains("`vault`"), "{err}");
+        assert_eq!(b["decision"]["outcome"]["kind"], "deny", "{b}");
+        let refusal = b["refusal"].as_str().expect("a refusal");
+        assert!(err.contains(refusal), "{err} / {refusal}");
+    }
+}
+
 // The policy test decides a library Step's `registry_auth: ${{ inputs.push }}`
 // as Run creation does (owner decision 2026-12-06). With `push: false` the
 // Step asks for no credential: neither its `file:` library (the repository's

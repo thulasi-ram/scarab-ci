@@ -164,6 +164,54 @@ function ResultRow(props: { name: string; expr: string; type: string; value: unk
   );
 }
 
+/** After a line worked out from the placement config when the page is read. */
+function NotARecord() {
+  return <>This is what the placement config says now, not a record of where an attempt ran.</>;
+}
+
+/** Where a step with a privileged grant runs, as the operator's placement
+ *  config says now. Nothing for any other step. */
+function PrivilegedPlacement(props: { step: StepStatus }) {
+  const grants = (because: string[]) => (
+    <For each={because}>
+      {(grant, i) => (
+        <>
+          {i() === 0 ? "" : i() === because.length - 1 ? " and " : ", "}
+          <code>{grant}</code>
+        </>
+      )}
+    </For>
+  );
+  return (
+    <>
+      <Show when={props.step.privileged_placement}>
+        {(p) => (
+          <p class="subtle">
+            <Show
+              when={p().added}
+              fallback={
+                <>
+                  Is placed by the privileged-only profile <code>{p().profile}</code>, because the step uses{" "}
+                  {grants(p().because)}.
+                </>
+              }
+            >
+              Is placed by the profile <code>{p().profile}</code>, which Scarab adds because the step uses{" "}
+              {grants(p().because)}.
+            </Show>{" "}
+            <NotARecord />
+          </p>
+        )}
+      </Show>
+      <Show when={props.step.privileged_on_shared_nodes}>
+        <p class="subtle">
+          Runs on shared nodes, beside other Pods: the operator's placement config allows it for a step with{" "}
+          <code>privileged</code> or a capability beyond Docker's default set. <NotARecord />
+        </p>
+      </Show>
+    </>
+  );
+}
 
 export default function StepPane(props: {
   runId: string;
@@ -866,6 +914,7 @@ export default function StepPane(props: {
             </Show>
             {props.note}
             <StepWithheld step={s()} />
+            <PrivilegedPlacement step={s()} />
             <Show when={props.gateLabel}>
               {(label) => (
                 <div class="gate-status gate-env-line">

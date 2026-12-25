@@ -376,9 +376,10 @@ scarab:
   #
   # Rendered verbatim into a mounted ConfigMap, so these keys are the SERVER's
   # schema (snake_case). Only `baseline`, `default_resources`,
-  # `omit_step_cpu_limit`, `prefer_upstream_node`, `profiles` and
-  # `author_overlay` are accepted; any other top-level key fails the render (the
-  # server itself would silently ignore it, leaving every step Pod Pending).
+  # `omit_step_cpu_limit`, `prefer_upstream_node`, `profiles`,
+  # `author_overlay` and `allow_privileged_on_shared_nodes` are accepted; any
+  # other top-level key fails the render (the server itself would silently
+  # ignore it, leaving every step Pod Pending).
   #
   # `baseline` and each profile's `k8s` are POD fragments, strategic-merged onto
   # the whole Pod — so pod-spec fields go under `spec:`. A profile's
@@ -423,6 +424,33 @@ scarab:
   #       k8s:                 # the launch found eligible for one; named on
   #         spec:              # any other step it fails the launch. Cannot be
   #           serviceAccountName: ecr-pusher   # combined with `default: true`.
+  #     - name: shed           # the only nodes a step with a privileged grant
+  #       privileged_only: true   # runs on; no other step may name it
+  #       k8s:
+  #         spec:
+  #           nodeSelector:
+  #             pool: null   # drops the baseline's `pool`; without it a
+  #                          # node needs both labels
+  #             dedicated: scarab-privileged
+  #           tolerations:
+  #             - key: dedicated
+  #               operator: Equal
+  #               value: scarab-privileged
+  #               effect: NoSchedule
+  #
+  # A step that uses `privileged`, or adds a capability beyond Docker's default
+  # set, may be able to read the Secrets of every Pod on its node. It runs only on a
+  # profile marked `privileged_only: true`, which must choose nodes (or a
+  # runtimeClass) and cannot be `default` or `registry_auth_only`. With one
+  # such profile the server places these steps itself and leaves the default
+  # profile out; with several, each step names one; with none, they are
+  # refused. Label and taint the nodes, and tolerate that taint in this profile
+  # alone. The docs page "Deploy with Helm", "Nodes for privileged steps", has
+  # the commands and what still puts another Pod on such a node.
+  #
+  #   allow_privileged_on_shared_nodes: false  # true: while no profile is
+  #                          # `privileged_only`, these steps run beside other
+  #                          # Pods. For a cluster that cannot set nodes apart
   #
   # Mark every profile that grants push access (a ServiceAccount with a push
   # role, an init container that logs in) `registry_auth_only: true`. Authors

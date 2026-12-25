@@ -259,9 +259,9 @@ On EKS, GKE and AKS a Kubernetes ServiceAccount can carry a cloud role, and the 
 every Pod that runs as that ServiceAccount. A cloud SDK can use that role in place of the identity
 without a word. So a step that lists `identities:` runs with its identities alone:
 
-- It does not get the ServiceAccount that the operator's placement baseline or default profile sets,
-  also when its identity was withheld. It loses that ServiceAccount's cloud role, its Kubernetes API
-  rights and its `imagePullSecrets`. The Run page says so before the step starts, and the pages where
+- It does not get the ServiceAccount set by the operator's placement baseline, by the default profile,
+  or by a `privileged_only` profile Scarab added. This holds also when its identity was withheld. It
+  loses that ServiceAccount's cloud role, its Kubernetes API rights and its `imagePullSecrets`. The Run page says so before the step starts, and the pages where
   an identity is created or edited say it when the install sets such a ServiceAccount.
 - It may not name a placement profile that sets a ServiceAccount. Scarab refuses the Run when it is
   created, and the launch when the profile changed since.

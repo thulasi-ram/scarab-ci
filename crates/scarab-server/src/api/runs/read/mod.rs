@@ -10,7 +10,7 @@ pub(crate) mod skip_condition;
 /// What each Step was given less of than its Pipeline declares.
 pub(crate) mod withheld;
 /// The part of that list the server's config or the Run's settings decide.
-mod withheld_config;
+pub(crate) mod withheld_config;
 
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
@@ -619,6 +619,17 @@ pub struct StepStatusDto {
     /// recorded. Empty when nothing was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withheld: Vec<withheld::WithheldDto>,
+    /// The privileged-only placement profile a Step with a privileged grant
+    /// gets, as the placement config says now: not a record of where an
+    /// attempt ran. Absent for a Step that needs none, a gate or a skipped
+    /// step, and when the config has no such profile to give it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privileged_placement: Option<withheld_config::PrivilegedPlacementDto>,
+    /// This Step has a privileged grant and the placement config allows it on
+    /// the nodes other Pods run on, as the config says now. Omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub privileged_on_shared_nodes: bool,
 }
 
 /// One of a step's co-located **sidecar services** — a throwaway
@@ -1124,7 +1135,11 @@ pub(crate) async fn get_run(
         // succeed) never launched, so it was given nothing less.
         let skipped = s.status == scarab_engine::StepStatus::Skipped;
         let mut withheld = Vec::new();
+        let mut privileged_placement = None;
+        let mut privileged_on_shared_nodes = false;
         if !skipped {
+            privileged_placement = server_facts.privileged_placement(spec.as_ref());
+            privileged_on_shared_nodes = server_facts.privileged_on_shared_nodes(spec.as_ref());
             // A `registry_auth` Step stored with no library: the stored
             // Pipeline says whether the repository wrote it.
             let unlibraried = spec
@@ -1227,6 +1242,8 @@ pub(crate) async fn get_run(
             skip_condition,
             secrets_withheld,
             withheld,
+            privileged_placement,
+            privileged_on_shared_nodes,
         });
     }
     let secrets_withheld = step_dtos.iter().any(|s| s.secrets_withheld);

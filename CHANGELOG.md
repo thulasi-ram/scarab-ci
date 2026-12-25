@@ -20,6 +20,18 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
+- **A step that uses `privileged`, or adds a capability beyond Docker's default set, runs only on a placement profile
+  marked `privileged_only: true`.** Such a container may be able to read the Secrets of every Pod on its node. An
+  install without such a profile refuses these steps from the first Run after the upgrade, and a Rerun of an older Run
+  fails at the step. Before you upgrade, look for privilege grants in your Environments. If there are any, label and
+  taint nodes for these steps and add the profile in the same `helm upgrade`: an older server does not start with it.
+  With one such profile Scarab places the steps itself; with several, each step names one. A step placed by Scarab no
+  longer gets the `default: true` profile, so put pull secrets and CA mounts that every step needs in the baseline. Add
+  a new profile; do not mark one that other steps already use. Let Runs with a privileged step finish before the
+  upgrade: a step that is already running when the server is replaced keeps its Pod where it is. An install that cannot
+  set nodes apart can set `scarab.placement.allow_privileged_on_shared_nodes: true`, which leaves these steps where they
+  ran before.
+  See [Nodes for privileged steps](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#nodes-for-privileged-steps).
 - **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0167_revert.sql`,
   then `rollback/0166_revert.sql`. They drop a column that records the forge's id of each Run's repository, and an
   index. No stored output changes.
@@ -68,6 +80,17 @@ release.yml uses that version's section as the GitHub Release text. See
   down each Step of its Run that uses it; `depot verify` names them all. As with files, a Rerun of a Step does not store
   a damaged directory again.
 
+- **A step's page names the privileged-only placement profile** a privileged step is placed by, or says that it runs on
+  shared nodes. The API has both on the step, as `privileged_placement` and `privileged_on_shared_nodes`.
+- **The server warns at start when its placement config lets other Pods onto the nodes of a privileged-only profile**,
+  and when a baseline or a profile that is not privileged-only opens a way to other Pods' Secrets by itself: a
+  container with `privileged` or a capability beyond Docker's default set, `hostPID`, or a `hostPath` volume that
+  contains or lies in `/var/lib/kubelet`. Any step that gets it, a fork pull request's included, needs no privilege
+  grant for that.
+- **The chart refuses a placement profile with a key the server does not know**, such as `privilegedOnly`, or with a
+  `default`, `registry_auth_only` or `privileged_only` that is neither `true` nor `false`. The server does not start
+  with either.
+
 ### Bug Fixes
 
 - A repository's secrets and cloud identities say so when they could not be loaded. The message was there and never
@@ -77,6 +100,10 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - `just test e2e` deletes finished step Pods before each pass, when a mode's database says their Run has ended. On
   kind, a finished Pod's network policies could be applied to a new Pod with the same address.
+
+### Dependency
+
+- The end-to-end tests run Argo CD plugin 0.3.1, whose gate says on the Run why Argo CD could not be read.
 
 ## [0.29.1] - 2026-12-24
 

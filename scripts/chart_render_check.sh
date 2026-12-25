@@ -15,7 +15,9 @@
 #      and executor=local each fall back to the release namespace with no
 #      Namespace; an explicit scarab.namespace is used as given with no
 #      Namespace; a derived name over 63 characters fails the render.
-#   4. scarab.placement.author_overlay reaches the placement ConfigMap.
+#   4. scarab.placement.author_overlay and allow_privileged_on_shared_nodes
+#      reach the placement ConfigMap. The render fails on each mistake in a
+#      `privileged_only` profile the server refuses to start with.
 #   5. The step Pod admission policy (git-bug 07f0de3). It renders when the
 #      cluster serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy
 #      (here: --api-versions) or scarab.admissionPolicy.force is set, and not
@@ -196,6 +198,10 @@ got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-placeme
   | yq -o=json -I=0 '.author_overlay')
 want='{"annotation_keys":["karpenter.sh/do-not-disrupt"],"label_keys":["team"],"toleration_keys":["nvidia.com/gpu"]}'
 [ "$got" = "$want" ] || fail "the placement ConfigMap's author_overlay is '$got', want '$want'"
+got=$(helm template t "$chart" "${base[@]}" --set scarab.placement.allow_privileged_on_shared_nodes=true \
+  | yq -N 'select(.kind == "ConfigMap" and .metadata.name == "t-scarab-placement") | .data["placement.yaml"]' \
+  | yq '.allow_privileged_on_shared_nodes')
+[ "$got" = true ] || fail "the placement ConfigMap's allow_privileged_on_shared_nodes is '$got', want true"
 
 # 5. The step Pod admission policy. `vap_objects` prints "<kind> <name>" for
 # the policy and its binding, sorted.
@@ -297,6 +303,35 @@ check_vap "a shared namespace, serviceAccount.name=builder" "$vap_want" "${vap_a
   --set scarab.namespace=ci --set serviceAccount.create=false --set serviceAccount.name=builder
 check_vap "the step namespace, the server on default" "$vap_want" "${vap_api[@]}" --set serviceAccount.create=false
 refuses "admissionPolicy.enabled=maybe" "it takes auto, true or false" --set scarab.admissionPolicy.enabled=maybe
+
+# 4, the mistakes in a profile, a `privileged_only` one above all.
+shed='"name":"shed","privileged_only":true'
+on_nodes='"k8s":{"spec":{"nodeSelector":{"pool":"shed"}}}'
+refuses "a privileged_only profile that chooses no node" "does not say where its Pods run" \
+  --set-json "scarab.placement={\"profiles\":[{$shed,\"k8s\":{\"spec\":{\"tolerations\":[{\"operator\":\"Exists\"}]}}}]}"
+refuses "a privileged_only default profile" 'sets both `privileged_only` and `default`' \
+  --set-json "scarab.placement={\"profiles\":[{$shed,\"default\":true,$on_nodes}]}"
+refuses "a privileged_only registry_auth_only profile" 'sets both `privileged_only` and `registry_auth_only`' \
+  --set-json "scarab.placement={\"profiles\":[{$shed,\"registry_auth_only\":true,$on_nodes}]}"
+refuses "a privileged_only profile with another's name" "another profile has the same name" \
+  --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\"},{$shed,$on_nodes}]}"
+refuses "a misspelled mark" 'unknown key "privilegedOnly"' \
+  --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\",\"privilegedOnly\":true,$on_nodes}]}"
+for mark in privileged_only registry_auth_only default; do
+  for value in '"yes"' 1 null; do
+    refuses "$mark: $value" "\`$mark\` is $value; it takes true or false" \
+      --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\",\"$mark\":$value,$on_nodes}]}"
+  done
+done
+required='"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"dedicated","operator":"Exists"}]}]}'
+for spec in \
+  '"nodeSelector":{"pool":null,"dedicated":"scarab-privileged"}' \
+  "\"affinity\":{\"nodeAffinity\":{$required}}"; do
+  # The server reads a mark in quotes too, so the chart lets it pass.
+  helm template t "$chart" "${base[@]}" "${vap_api[@]}" --set-json \
+    "scarab.placement={\"profiles\":[{$shed,\"default\":\"false\",\"k8s\":{\"spec\":{$spec}}},{\"name\":\"base\",\"default\":\"true\"}]}" \
+    >/dev/null || fail "a valid privileged_only profile does not render: $spec"
+done
 
 # 6. The startupProbe: /livez, and at least 30 minutes before liveness counts.
 probe=$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].startupProbe' <<<"$plain")

@@ -616,6 +616,15 @@ scarab:
         k8s:
           spec:
             serviceAccountName: ecr-pusher
+      - name: shed       # nodes for steps with a privileged grant
+        privileged_only: true
+        k8s:
+          spec:
+            # `pool: null` drops the baseline's `pool`; without it a node
+            # needs both labels
+            nodeSelector: { pool: null, dedicated: scarab-privileged }
+            tolerations:
+              - { key: dedicated, operator: Equal, value: scarab-privileged, effect: NoSchedule }
 ```
 
 **Mark a profile that grants push access `registry_auth_only: true`.** Pipeline
@@ -629,6 +638,19 @@ is left out. For `lib:scarab-ci::image::build`, route it to the push step:
 `placement_profiles: { build: [arm64], push: [ecr-push] }`. A marked profile
 cannot also be `default: true`; the server refuses that config at boot.
 
+**A step with a privileged grant runs only on a profile marked `privileged_only: true`.** A
+privileged grant is `privileged`, or a capability beyond Docker's default set. Such a step may be
+able to read the Secrets of every Pod on its node, another privileged step's included. With one such profile the
+server places these steps itself and leaves the `default: true` profile out; with several, each step
+names one in `placement_profiles`; with none, the Run is refused. No other step may name such a
+profile. The chart and the server refuse one that does not say where its Pods run (a `nodeSelector`,
+a required node affinity or a `runtimeClassName`), that is also `default` or `registry_auth_only`,
+or that shares its name with another profile. Scarab does not look at the nodes: label and taint
+them yourself, and tolerate that taint in this profile alone. The docs page "Deploy with Helm",
+"Nodes for privileged steps", has the commands. On a cluster that cannot set nodes apart,
+`allow_privileged_on_shared_nodes: true` lets these steps run beside other Pods while no profile is
+`privileged_only`.
+
 **`baseline` and `k8s` are Pod fragments, not pod-spec fragments.** They are
 strategic-merged onto the whole Pod, as Kubernetes does, so tolerations live
 under `spec:`. Containers, volumes and env merge by name; a profile's
@@ -637,7 +659,8 @@ full rules.
 
 The block is rendered verbatim into a mounted ConfigMap and
 `SCARAB_PLACEMENT_CONFIG_FILE` points at it, so the keys are the **server's**
-schema (`baseline`, `default_resources`, `omit_step_cpu_limit`, `prefer_upstream_node`, `profiles`, `author_overlay`).
+schema (`baseline`, `default_resources`, `omit_step_cpu_limit`, `prefer_upstream_node`, `profiles`, `author_overlay`,
+`allow_privileged_on_shared_nodes`).
 The server silently accepts
 two mistakes: an unknown top-level key, and a fragment key other than
 `metadata`/`spec` (dropped when the merged Pod is decoded). Either one leaves
@@ -1535,6 +1558,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `configCheck` | `enabled: true` | the hook Job that checks `scarab.orgSettings` and `scarab.connections` before an upgrade; `podAnnotations` and `resources` for its Pod. No Job without an entry in `scarab.orgSettings` |
 | `scarab.placement` | `{}` | step Pod baseline + PlacementProfiles (above); required on an all-tainted cluster |
 | `scarab.placement.author_overlay` | nothing listed | label, annotation and toleration keys a step's own `k8s_overlay` may set (above) |
+| `scarab.placement.allow_privileged_on_shared_nodes` | `false` | a step with a privileged grant runs beside other Pods while no profile is `privileged_only` (above) |
 | `scarab.nodeMetadata.block` / `.allowedOrgs` / `.addresses` | `true` / `[]` / see `values.yaml` | closes the cloud's node metadata service to step Pods with a NetworkPolicy; see [Node metadata](#node-metadata-scarabnodemetadata) |
 | `scarab.build.processSandbox` | `"on"` | `"on"`: the build library's build steps run in a Pod with its own user namespace (`hostUsers: false`, `procMount: Unmasked`), so BuildKit runs each Dockerfile `RUN` in its own PID namespace. Needs user namespaces for Pods: Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on), containerd 2.0 or later with runc 1.2 or later, Linux 6.3 or later. On a cluster without them every build step fails with a message naming this value, at once when the server can read the node's events, otherwise after the step's start deadline. Build Pods are made for the sandbox; Scarab's build library from scarab-ci/image@cf12cc9 fails rather than build without it there and confirms it in a `process_sandbox` result, and a build step whose library does not confirm it (an older one, or another publisher's) is named on its Run. At start the server checks with a dry-run create and warns in its log and to org admins; the check changes nothing. A placement that sets `hostNetwork`, `hostPID`, `hostIPC` or `volumeDevices` (none of which Kubernetes allows with `hostUsers: false`) fails build steps before their Pod is created. Ids inside BuildKit run 0 to 65534, so a layer with files owned by 65535 is expected to fail. An org's build library from before scarab-ci/image@de22864 keeps BuildKit's no-sandbox flag in this Pod; move each org's to cf12cc9 or later. `"off"`: the build Pod of 0.11.1. Quote both: YAML reads a bare `on`/`off` as `true`/`false`, which mean the same (`SCARAB_BUILDKIT_PROCESS_SANDBOX`). See the docs page *Build steps and user namespaces* |
 | `workspace.enabled` | `true` | the ADR-0061 workspace service; renders only when a workspace token secret exists (above) |

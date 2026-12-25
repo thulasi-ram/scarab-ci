@@ -6,13 +6,13 @@
 //! would then act as the role every Step shares, with nothing to say so.
 //!
 //! So a Step with `identities:` never gets the ServiceAccount of the
-//! placement baseline or of the default profile, may not name a profile that
-//! sets one, and does not run in a Pod the cluster added such a token to
+//! placement baseline or of a profile it did not name (the default one, or
+//! the privileged-only one Scarab added), may not name a profile that sets one, and does not run in a Pod the cluster added such a token to
 //! ([`crate::overlay::cluster_role`]). The
 //! rule reads what the Step asks for, not what its launch admitted: a Step
 //! whose identity was withheld does not get the shared role in its place.
 
-use super::PlacementConfig;
+use super::{GivenBy, PlacementConfig};
 use scarab_engine::StepSpec;
 use serde_json::Value;
 
@@ -23,6 +23,9 @@ const NAME_FIELDS: [&str; 2] = ["serviceAccountName", "serviceAccount"];
 /// The ServiceAccount a Pod that names none runs as. A layer that names it
 /// gives the Pod what it has anyway.
 pub(crate) const DEFAULT_ACCOUNT: &str = "default";
+
+/// The `default: true` profile, as the Run page says it.
+const DEFAULT_PROFILE: &str = "the operator's default placement profile";
 
 /// The ServiceAccount Pod fragment `layer` gives a Pod, if it names one other
 /// than `default`.
@@ -47,8 +50,8 @@ pub(super) fn without_service_account(mut layer: Value) -> Value {
     layer
 }
 
-/// `layer`, the baseline or the default profile, as a Step with `spec` gets
-/// it: without the ServiceAccount it names when the Step asks for cloud
+/// `layer`, the baseline or a profile the Step did not name, as a Step with
+/// `spec` gets it: without the ServiceAccount it names when the Step asks for cloud
 /// identities.
 pub(super) fn shared_layer_for(spec: &StepSpec, layer: &Value) -> Value {
     if !spec.identities.is_empty() && named_by(layer).is_some() {
@@ -64,45 +67,56 @@ pub(super) fn shared_layer_for(spec: &StepSpec, layer: &Value) -> Value {
 pub struct SharedServiceAccount {
     pub name: String,
     /// The layer that sets it, as the Run page says it: "the placement
-    /// baseline" or "the operator's default placement profile".
+    /// baseline", "the operator's default placement profile" or "the
+    /// privileged-only placement profile Scarab added".
     pub layer: &'static str,
 }
 
 impl PlacementConfig {
     /// The ServiceAccount a Step with `spec` does not get because it asks
-    /// for cloud identities: the one the baseline sets, or the default
-    /// profile's when the Step names no profile. `None` when it asks for
-    /// none, or no layer names a ServiceAccount.
+    /// for cloud identities: the one the baseline sets, or the one of the
+    /// profile the Step gets without naming it. `None` when it asks for no
+    /// identity, or no such layer names a ServiceAccount.
     pub(super) fn service_account_left_out(&self, spec: &StepSpec) -> Option<SharedServiceAccount> {
         if spec.identities.is_empty() {
             return None;
         }
-        self.shared_service_account(spec.placement_profiles.is_empty())
+        // The default profile or the one Scarab added, never both.
+        let unnamed = self.profiles_for(spec).into_iter().find_map(|(p, by)| {
+            let layer = match by {
+                GivenBy::Step => return None,
+                GivenBy::Default => DEFAULT_PROFILE,
+                GivenBy::Scarab => "the privileged-only placement profile Scarab added",
+            };
+            Some((layer, p.k8s.as_ref()?))
+        });
+        self.shared_service_account(unnamed)
     }
 
     /// Whether the baseline or the default profile names a ServiceAccount, so
     /// that a Step loses it by asking for a cloud identity.
     pub fn sets_shared_service_account(&self) -> bool {
-        [false, true]
+        let default = self
+            .default_profile()
+            .and_then(|p| Some((DEFAULT_PROFILE, p.k8s.as_ref()?)));
+        [None, default]
             .into_iter()
-            .any(|with_default| self.shared_service_account(with_default).is_some())
+            .any(|unnamed| self.shared_service_account(unnamed).is_some())
     }
 
-    /// The ServiceAccount the baseline gives a Pod, then the default profile
-    /// when `with_default`; the later layer wins.
-    fn shared_service_account(&self, with_default: bool) -> Option<SharedServiceAccount> {
+    /// The ServiceAccount the baseline gives a Pod, then `unnamed`, the
+    /// fragment of a profile its Step did not name; the later layer wins.
+    fn shared_service_account(
+        &self,
+        unnamed: Option<(&'static str, &Value)>,
+    ) -> Option<SharedServiceAccount> {
         let baseline = self
             .baseline
             .as_ref()
             .map(|layer| ("the placement baseline", layer));
-        let default = self
-            .default_profile()
-            .filter(|_| with_default)
-            .and_then(|p| p.k8s.as_ref())
-            .map(|layer| ("the operator's default placement profile", layer));
         let (layer, fragment) = baseline
             .into_iter()
-            .chain(default)
+            .chain(unnamed)
             .rfind(|(_, layer)| NAME_FIELDS.iter().any(|f| layer["spec"].get(*f).is_some()))?;
         named_by(fragment).map(|name| SharedServiceAccount {
             name: name.to_string(),
@@ -317,6 +331,46 @@ mod tests {
         assert!(placement
             .profile_refusals("deploy", &spec.placement_profiles, StepAsks::default())
             .is_empty());
+    }
+
+    /// The privileged-only profile Scarab adds to a Step with `privileged` is
+    /// a layer the Step did not name: it applies without its ServiceAccount.
+    /// Named by the Step, the same profile is refused.
+    #[test]
+    fn a_privileged_only_profile_scarab_added_loses_its_service_account_beside_identities() {
+        let mut shed = profile(
+            "shed",
+            json!({ "spec": {
+                "serviceAccountName": "shed-role",
+                "nodeSelector": { "pool": "shed" }
+            } }),
+        );
+        shed.privileged_only = true;
+        let mut placement = placement();
+        placement.profiles.push(shed);
+
+        let mut spec = asking(&[]);
+        spec.privileged = true;
+        let pod = apply_placement(pod_for(&spec), "flash", &spec, &placement)
+            .unwrap()
+            .spec
+            .unwrap();
+        assert_eq!(pod.service_account_name, None);
+        assert_eq!(pod.node_selector.unwrap()["pool"], "shed");
+        assert_eq!(
+            accounts(placement.taken_from(&spec).service_account),
+            Some((
+                "shed-role".into(),
+                "the privileged-only placement profile Scarab added"
+            ))
+        );
+
+        spec.placement_profiles = vec!["shed".into()];
+        let refused = apply_placement(pod_for(&spec), "flash", &spec, &placement).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            beside_identities_refusal("flash", "shed")
+        );
     }
 
     /// With no ServiceAccount in the shared layers, or with `default` (what a

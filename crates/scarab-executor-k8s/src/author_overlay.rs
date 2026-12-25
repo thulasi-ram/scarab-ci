@@ -244,7 +244,7 @@ impl AuthorOverlayConfig {
 
 /// Whether `key` matches one of `allowed` (an exact key, `prefix/*`, or `*`
 /// for a key without a prefix).
-fn listed(allowed: &[String], key: &str) -> bool {
+pub(crate) fn listed(allowed: &[String], key: &str) -> bool {
     allowed.iter().any(|entry| match entry.as_str() {
         "*" => !key.contains('/'),
         e => match e.strip_suffix('*') {

@@ -23264,6 +23264,32 @@
           }
         }
       },
+      "PrivilegedPlacementDto": {
+        "type": "object",
+        "description": "The privileged-only placement profile a Step with a privileged grant gets.",
+        "required": [
+          "profile",
+          "added",
+          "because"
+        ],
+        "properties": {
+          "added": {
+            "type": "boolean",
+            "description": "Scarab added it: the step does not name it."
+          },
+          "because": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The grants that need it: `privileged`, or a capability beyond Docker's\ndefault set, as the Pipeline spells it."
+          },
+          "profile": {
+            "type": "string",
+            "description": "The profile's name."
+          }
+        }
+      },
       "ProjectDto": {
         "type": "object",
         "description": "One registered project (governed repo) in the repos list.",
@@ -25739,6 +25765,21 @@
               {
                 "$ref": "#/components/schemas/PluginGateViewDto",
                 "description": "For a `gate: plugin` node: who releases it, its expiry,\nits rendered inputs and its typed outputs."
+              }
+            ]
+          },
+          "privileged_on_shared_nodes": {
+            "type": "boolean",
+            "description": "This Step has a privileged grant and the placement config allows it on\nthe nodes other Pods run on, as the config says now. Omitted when\nfalse."
+          },
+          "privileged_placement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrivilegedPlacementDto",
+                "description": "The privileged-only placement profile a Step with a privileged grant\ngets, as the placement config says now: not a record of where an\nattempt ran. Absent for a Step that needs none, a gate or a skipped\nstep, and when the config has no such profile to give it."
               }
             ]
           },

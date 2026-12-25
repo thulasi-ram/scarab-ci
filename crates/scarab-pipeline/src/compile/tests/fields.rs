@@ -496,12 +496,14 @@ fn the_shared_profile_registry_helper_serves_both_profile_kinds() {
             default: false,
             k8s: None,
             registry_auth_only: false,
+            privileged_only: false,
         },
         PlacementProfile {
             name: "big".into(),
             default: true,
             k8s: None,
             registry_auth_only: false,
+            privileged_only: false,
         },
     ];
     assert_eq!(

@@ -56,7 +56,7 @@ use crate::api::runs::read::gate_view::{
     GateStateDto, GateVerdictDto, RunFailedGateDto,
 };
 use crate::api::runs::read::skip_condition::{SkipConditionDto, SkipConditionState};
-use crate::api::runs::read::withheld;
+use crate::api::runs::read::{withheld, withheld_config};
 use crate::api::runs::read::{
     AttemptDto, HeldByDto, RunListResponse, RunStatusResponse, RunSummaryDto, ServiceStatusDto,
     SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
@@ -890,6 +890,7 @@ impl utoipa::Modify for StepUpResponses {
         run_origin::RunYankDto,
         withheld::WithheldDto,
         withheld::RunWithheldDto,
+        withheld_config::PrivilegedPlacementDto,
         run_origin::RunEnvironmentDto,
         run_origin::GateOutputDto,
         run_origin::PluginGateViewDto,

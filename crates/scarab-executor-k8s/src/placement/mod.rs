@@ -2,12 +2,15 @@
 //! and the named PlacementProfiles a step may ask for.
 
 use crate::author_overlay::AuthorOverlayConfig;
+use privileged_only::GivenBy;
 use scarab_engine::StepSpec;
 use service_account::{beside_identities_refusal, shared_layer_for, without_service_account};
 
 mod node_metadata;
+mod privileged_only;
 pub(crate) mod service_account;
 mod upstream_node;
+pub use privileged_only::PrivilegedPlacement;
 pub use service_account::SharedServiceAccount;
 pub(crate) use upstream_node::UpstreamNodes;
 
@@ -63,6 +66,13 @@ pub struct PlacementConfig {
     /// [`DEFAULT_AUTHOR_LABEL_KEYS`].
     #[serde(default)]
     pub author_overlay: AuthorOverlayConfig,
+    /// A Step with a privileged grant (`privileged`, or a capability beyond
+    /// Docker's default set) runs on the nodes of other Pods, where it may
+    /// be able to read their Secrets, while no profile is `privileged_only`. For an
+    /// install that cannot set nodes apart. With such a profile it changes
+    /// nothing. Off by default: the Step is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_privileged_on_shared_nodes: bool,
     /// The orgs whose Pods may reach the cloud's node metadata service
     /// (`placement/node_metadata.rs`). Not a key of the placement file, the
     /// server fills it in: the chart renders its NetworkPolicy from the same
@@ -84,6 +94,7 @@ impl Default for PlacementConfig {
             prefer_upstream_node: true,
             profiles: Vec::new(),
             author_overlay: Default::default(),
+            allow_privileged_on_shared_nodes: false,
             node_metadata_orgs: Vec::new(),
         }
     }
@@ -94,8 +105,9 @@ impl PlacementConfig {
     /// `default_resources` has no limit without its request, below it, or
     /// zero; a profile that carries a registry credential
     /// (`registry_auth_only`) cannot be the `default`, which a Step gets
-    /// without naming any; and each `author_overlay` entry is a key,
-    /// `prefix/*` or `*`.
+    /// without naming any; each `author_overlay` entry is a key,
+    /// `prefix/*` or `*`; and a `privileged_only` profile says where its Pods
+    /// run and is not another kind of profile too.
     pub fn validate(&self) -> Result<(), String> {
         let problems = self.default_resources.problems();
         if !problems.is_empty() {
@@ -114,16 +126,17 @@ impl PlacementConfig {
                 ));
             }
         }
-        Ok(())
+        self.validate_privileged_only()
     }
 
     /// What the server warns about when it loads the config: an
     /// `author_overlay` entry that covers reserved keys (it has no effect),
     /// `default_resources` that sets one axis only, more than one
-    /// `default: true` profile (only the first is applied), and a baseline or
+    /// `default: true` profile (only the first is applied), a baseline or
     /// default profile that sets a ServiceAccount or mounts its token (every
     /// Step it applies to gets it, a fork pull request's included, except a
-    /// Step that asks for cloud identities).
+    /// Step that asks for cloud identities), and Steps with a privileged
+    /// grant beside other Pods (`placement/privileged_only.rs`).
     pub fn warnings(&self) -> Vec<String> {
         let mut out = self.author_overlay.warnings();
         out.extend(self.resource_warnings());
@@ -146,6 +159,7 @@ impl PlacementConfig {
             ));
         }
         out.extend(self.service_account_warnings());
+        out.extend(self.privileged_only_warnings());
         out
     }
 
@@ -176,11 +190,17 @@ impl PlacementConfig {
     /// message per name, each naming the Step: a name the registry does not
     /// hold, a `registry_auth_only` profile on a Step without
     /// `registry_auth`, and a profile that sets a ServiceAccount on a Step
-    /// with `identities:`. All come from the Pipeline file and no retry of the
-    /// launch changes them, so the author learns of them when the Run is
-    /// created. The launch checks them again ([`apply_placement`]).
+    /// with `identities:`. With none of these, one message when the Step's
+    /// privileged grants and its profiles do not go together
+    /// ([`Self::privileged_only_refusal`]). They come from the Pipeline file
+    /// or, for a privileged grant, from an operator config that has no profile
+    /// for it. The scheduler's retries of a launch change neither, so the
+    /// author learns of them when the Run is created. The launch checks them
+    /// again ([`apply_placement`]).
+    ///
+    /// [`apply_placement`]: crate::overlay::apply_placement
     pub fn profile_refusals(&self, step: &str, names: &[String], asks: StepAsks) -> Vec<String> {
-        names
+        let mut refused: Vec<String> = names
             .iter()
             .filter_map(|name| match self.profile(name) {
                 None => Some(self.unknown_profile(step, name)),
@@ -192,7 +212,16 @@ impl PlacementConfig {
                 }
                 Some(_) => None,
             })
-            .collect()
+            .collect();
+        if refused.is_empty() {
+            refused.extend(self.privileged_only_refusal(
+                step,
+                names,
+                asks.privileged,
+                asks.add_capabilities,
+            ));
+        }
+        refused
     }
 
     /// Whether the profile `name` carries a registry credential
@@ -223,25 +252,35 @@ impl PlacementConfig {
     }
 
     /// The operator's Pod fragments the Pod of `step` gets, in the order they
-    /// are merged, each with its name for an error: the baseline, then each
-    /// profile the Step names, or the `default: true` one when it names none
-    /// (ADR-0055 §C). The caller merges them and decides nothing: what this
-    /// Step may not have is left out here, or refused.
+    /// are merged, each with its name for an error: the baseline, then the
+    /// profiles of [`Self::profiles_for`]. The caller merges them and decides
+    /// nothing: what this Step may not have is left out here, or refused.
     ///
-    /// - Left out: the ServiceAccount of the baseline and of the default
-    ///   profile, for a Step that asks for cloud identities (git-bug
-    ///   5eeceea), and a `registry_auth_only` profile on a Step that gets no
-    ///   registry credential ([`registry_auth_only_applies`]).
-    /// - Refused: a profile the registry does not hold, a
-    ///   `registry_auth_only` one on a Step without `registry_auth`, and one
-    ///   that sets a ServiceAccount beside `identities:`. Run creation
-    ///   refuses the same first ([`Self::profile_refusals`]); a launch sees
-    ///   it when the config changed since.
+    /// - Left out: the ServiceAccount of the baseline and of a profile the
+    ///   Step did not name, for a Step that asks for cloud identities
+    ///   (git-bug 5eeceea), and a `registry_auth_only` profile on a Step that
+    ///   gets no registry credential ([`registry_auth_only_applies`]).
+    /// - Refused: a profile the registry does not hold, privileged grants
+    ///   that do not go with the profiles
+    ///   ([`Self::privileged_only_refusal`]), a `registry_auth_only` profile
+    ///   on a Step without `registry_auth`, and a named one that sets a
+    ///   ServiceAccount beside `identities:`. Run creation refuses the same
+    ///   first ([`Self::profile_refusals`]); a launch sees it when the config
+    ///   changed since, or in a Run from before the check.
     pub(crate) fn step_layers(
         &self,
         step: &str,
         spec: &StepSpec,
     ) -> Result<Vec<(String, serde_json::Value)>, LayerRefusal> {
+        let names = &spec.placement_profiles;
+        if let Some(name) = names.iter().find(|name| self.profile(name).is_none()) {
+            return Err(LayerRefusal::Config(self.unknown_profile(step, name)));
+        }
+        if let Some(refusal) =
+            self.privileged_only_refusal(step, names, spec.privileged, &spec.add_capabilities)
+        {
+            return Err(LayerRefusal::Step(refusal));
+        }
         let mut layers = Vec::new();
         if let Some(baseline) = &self.baseline {
             layers.push((
@@ -249,19 +288,9 @@ impl PlacementConfig {
                 shared_layer_for(spec, baseline),
             ));
         }
-        let chosen = !spec.placement_profiles.is_empty();
-        let names: Vec<&str> = if chosen {
-            spec.placement_profiles.iter().map(String::as_str).collect()
-        } else {
-            self.default_profile()
-                .map(|p| p.name.as_str())
-                .into_iter()
-                .collect()
-        };
-        for name in names {
-            let profile = self
-                .profile(name)
-                .ok_or_else(|| LayerRefusal::Config(self.unknown_profile(step, name)))?;
+        for (profile, by) in self.profiles_for(spec) {
+            let name = &profile.name;
+            let chosen = by == GivenBy::Step;
             if profile.registry_auth_only
                 && !registry_auth_only_applies(step, name, spec).map_err(LayerRefusal::Step)?
             {
@@ -315,8 +344,7 @@ impl PlacementConfig {
         }
     }
 
-    /// The baseline and each profile the Step gets (the ones it names, or
-    /// the `default` one) whose Pod fragment sets the step container's
+    /// The baseline and each profile the Step gets whose Pod fragment sets the step container's
     /// `resources`. They are merged after the Step's own values, and nothing
     /// limits what an operator layer sets, so the layer's values win.
     fn layers_replacing_resources(&self, spec: &StepSpec) -> Vec<String> {
@@ -331,22 +359,20 @@ impl PlacementConfig {
     }
 
     /// The operator's Pod fragments for a Step with `spec`, in the order they
-    /// are merged: the baseline, then each profile it names, or the `default`
-    /// one. Each is named as the Run page says it.
+    /// are merged: the baseline, then the profiles of
+    /// [`Self::profiles_for`]. Each is named as the Run page says it.
     fn operator_layers(&self, spec: &StepSpec) -> Vec<(String, &serde_json::Value)> {
         let mut out = Vec::new();
         if let Some(baseline) = &self.baseline {
             out.push(("the placement baseline".to_string(), baseline));
         }
-        if spec.placement_profiles.is_empty() {
-            if let Some(k8s) = self.default_profile().and_then(|p| p.k8s.as_ref()) {
-                out.push(("the operator's default placement profile".to_string(), k8s));
-            }
-        }
-        for name in &spec.placement_profiles {
-            if let Some(k8s) = self.profile(name).and_then(|p| p.k8s.as_ref()) {
-                out.push((format!("placement profile `{name}`"), k8s));
-            }
+        for (profile, by) in self.profiles_for(spec) {
+            let Some(k8s) = &profile.k8s else { continue };
+            let name = match by {
+                GivenBy::Default => "the operator's default placement profile".to_string(),
+                GivenBy::Step | GivenBy::Scarab => format!("placement profile `{}`", profile.name),
+            };
+            out.push((name, k8s));
         }
         out
     }
@@ -362,8 +388,9 @@ impl PlacementConfig {
 
 /// What the operator's placement takes away from a Step
 /// ([`PlacementConfig::taken_from`]). Each layer is named as the Run page
-/// says it, quoting only what the Pipeline names: "the placement baseline",
-/// "the operator's default placement profile", "placement profile `gpu`".
+/// says it, quoting only what the Pipeline names or the Run page shows: "the
+/// placement baseline", "the operator's default placement profile",
+/// "placement profile `gpu`".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenFromStep {
     /// The layers that replace the `resources:` the Step declares (git-bug
@@ -377,7 +404,9 @@ pub struct TakenFromStep {
 /// Why [`PlacementConfig::step_layers`] gives a Step no layers.
 #[derive(Debug)]
 pub(crate) enum LayerRefusal {
-    /// The Step as the Pipeline file wrote it: no retry changes it.
+    /// The Step as the Pipeline file wrote it, or a privileged grant the
+    /// operator's config has no profile for. The Step fails once. In the
+    /// second case a person's Retry works after the operator adds one.
     Step(String),
     /// The operator's config. The operator removed the profile after the Run
     /// was created, or two replicas hold different config during a roll,
@@ -388,11 +417,16 @@ pub(crate) enum LayerRefusal {
 /// What a Step asks for that decides which profiles it may name
 /// ([`PlacementConfig::profile_refusals`]).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct StepAsks {
+pub struct StepAsks<'a> {
     /// `registry_auth`.
     pub registry_auth: bool,
     /// At least one cloud identity (`identities:`).
     pub identities: bool,
+    /// `privileged`, as admitted: a grant the Step only asked for is refused
+    /// before this.
+    pub privileged: bool,
+    /// The capabilities admitted.
+    pub add_capabilities: &'a [String],
 }
 
 /// Whether Pod fragment `layer` sets the step container's `resources`.
@@ -671,6 +705,7 @@ mod tests {
                 default,
                 k8s: Some(serde_json::json!({ "spec": spec })),
                 registry_auth_only: false,
+                privileged_only: false,
             }],
             ..Default::default()
         };

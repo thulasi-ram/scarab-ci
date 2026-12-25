@@ -895,6 +895,7 @@ export const rejectedRunStatus: RunStatusDto = {
       status: "succeeded",
       attempts: 1,
       needs: [],
+      privileged_placement: { profile: "shed", added: true, because: ["privileged"] },
       attempt_list: [
         { id: "a1", started_at: ago(32 * min), finished_at: ago(30 * min), failed: false, outcome: "succeeded" },
       ],
