@@ -2,16 +2,21 @@
 // identities lists the Org and Environment scopes, a repository's Settings ›
 // Cloud identities its Project and Environment+Project scopes, and an
 // Environment's page every identity defined for it, the Org's and each
-// Project's. One row per identity with its id, which the cloud's trust rule
-// pins, so it can be copied. Org settings also shows the trust material a
-// cloud is given once.
+// Project's. One row per identity: its name, Environment, who may have it
+// and its last change. Opened, a row shows what it serves and its id, which
+// the cloud's trust rule pins, so it can be copied. Org settings also shows
+// the trust material a cloud is given once.
+//
+// In Org settings the page title names the list and holds its button; in a
+// repository's Settings and on an Environment's page the panel has its own
+// heading.
 //
 // An identity of a Project in an Environment the Project may no longer
 // deploy into stays listed, marked as not used. With no trust material the
 // server has no signing keys, and each page says identities are off. Reading
 // a repository's list needs Administer on it: anyone else reads who can, and
 // gets no New cloud identity.
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, createUniqueId, For, Show } from "solid-js";
 import {
   deleteCloudIdentity,
   getCloudIdentityTrust,
@@ -38,7 +43,9 @@ import { administers } from "../settings-nav";
 import CloudIdentityDialog, { ServiceAccountNote } from "./CloudIdentityDialog";
 import ConfirmDestructive from "./ConfirmDestructive";
 import CopyButton from "./CopyButton";
+import { DetailRow, DetailRows, RowAction } from "./DetailRows";
 import Icon from "./Icon";
+import PageAction from "./PageAction";
 import Pill from "./Pill";
 
 /** The Environments a page's identities can be defined in. */
@@ -132,77 +139,81 @@ export default function CloudIdentities(props: {
   const [editing, setEditing] = createSignal<CloudIdentity | null>(null);
   const [deleting, setDeleting] = createSignal<CloudIdentity | null>(null);
 
+  // Once the list has answered: until then nobody knows whether the caller
+  // may add to it.
+  const NewButton = () => (
+    <Show when={read() && !noStore() && !forbidden()}>
+      <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
+        <Icon icon="plus" size={14} /> New cloud identity
+      </button>
+    </Show>
+  );
+  /** Something to say above the table, or in place of it. */
+  const says = () => read()?.state !== "list" || off() || losesAccount() || rows().length === 0;
+
   return (
     <div class="panel">
-      <div class="panel-h">
-        <span>
-          {isOrg() ? `Cloud identities · ${props.org}` : "Cloud identities"}{" "}
-          <Show when={rows().length > 0}>
-            <span class="tok-count">{rows().length}</span>
-          </Show>
-        </span>
-        {/* Once the list has answered: until then nobody knows whether the
-            caller may add to it. */}
-        <Show when={read() && !noStore() && !forbidden()}>
-          <button class="btn btn-primary btn-sm" type="button" onClick={() => setCreating(true)}>
-            <Icon icon="plus" size={14} /> New cloud identity
-          </button>
-        </Show>
-      </div>
-      <div class="secrets-body">
-        <Show when={forbidden()}>
-          <p class="empty">
-            Only an admin of {props.project === undefined ? props.org : "this repository"} can see and
-            change its cloud identities.
-          </p>
-        </Show>
-        <Show when={read()?.state === "failed"}>
-          <p class="error">Could not load {owner().of} cloud identities.</p>
-        </Show>
-        <Show when={off() && !forbidden()}>
-          <OffNote />
-        </Show>
-        <Show when={losesAccount() && !forbidden()}>
-          <p class="plg-warn" role="status">
-            <Icon icon="alert-triangle" size={12} /> <ServiceAccountNote />
-          </p>
-        </Show>
-        <Show when={read()} fallback={<p class="empty">loading…</p>}>
-          <Show when={!noStore() && !forbidden()}>
-            <Show
-              when={rows().length > 0}
-              fallback={
-                <Show when={read()?.state === "list" && !off()}>
-                  <p class="empty">
-                    No cloud identities {owner().in} yet. A cloud identity lets a Step that asks for it
-                    by name act as one role in an outside cloud, such as an AWS role or a GCP service
-                    account.{" "}
-                    <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
-                      How cloud identities work
-                    </a>
-                  </p>
-                </Show>
-              }
-            >
-              <IdentityTable
-                label={isOrg() ? `Cloud identities of ${props.org}` : "Cloud identities"}
-                namesProject={props.project === undefined}
-                rows={rows()}
-                orgAdmin={orgAdmin()}
-                onEdit={setEditing}
-                onDelete={setDeleting}
-              />
+      <Show
+        when={!isOrg()}
+        fallback={
+          <PageAction>
+            <NewButton />
+          </PageAction>
+        }
+      >
+        <div class="panel-h">
+          <span>
+            Cloud identities{" "}
+            <Show when={rows().length > 0}>
+              <span class="tok-count">{rows().length}</span>
             </Show>
-            <p class="subtle">
-              <small>
-                A Step gets an identity only when it lists its name under <code>identities:</code>,
-                from the most specific scope that defines it. One given to a library is refused to every
-                other Step. The cloud's trust rule pins the id.
-              </small>
+          </span>
+          <NewButton />
+        </div>
+      </Show>
+      <Show when={says()}>
+        <div class="secrets-body">
+          <Show when={forbidden()}>
+            <p class="empty">
+              Only an admin of {props.project === undefined ? props.org : "this repository"} can see and
+              change its cloud identities.
             </p>
           </Show>
-        </Show>
-      </div>
+          <Show when={read()?.state === "failed"}>
+            <p class="error">Could not load {owner().of} cloud identities.</p>
+          </Show>
+          <Show when={off() && !forbidden()}>
+            <OffNote />
+          </Show>
+          <Show when={losesAccount() && !forbidden()}>
+            <p class="plg-warn" role="status">
+              <Icon icon="alert-triangle" size={12} /> <ServiceAccountNote />
+            </p>
+          </Show>
+          <Show when={read()} fallback={<p class="empty">loading…</p>}>
+            <Show when={read()?.state === "list" && rows().length === 0 && !off()}>
+              <p class="empty">
+                No cloud identities {owner().in} yet. A cloud identity lets a Step that asks for it by
+                name act as one role in an outside cloud, such as an AWS role or a GCP service
+                account.{" "}
+                <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
+                  How cloud identities work
+                </a>
+              </p>
+            </Show>
+          </Show>
+        </div>
+      </Show>
+      <Show when={rows().length > 0}>
+        <IdentityTable
+          label={isOrg() ? `Cloud identities of ${props.org}` : "Cloud identities"}
+          namesProject={props.project === undefined}
+          rows={rows()}
+          orgAdmin={orgAdmin()}
+          onEdit={setEditing}
+          onDelete={setDeleting}
+        />
+      </Show>
 
       <Show when={creating()}>
         <CloudIdentityDialog
@@ -253,9 +264,9 @@ export default function CloudIdentities(props: {
   );
 }
 
-/** One row per identity: name, form, what it serves, its Environment, who may
- *  have it, id, last change.
- *  A row in an Environment offers edit and delete to an org admin only. */
+/** One row per identity: name, Environment, who may have it, last change. The
+ *  row opens on what it serves and its id. A row in an Environment offers
+ *  Edit and Delete to an org admin only. */
 function IdentityTable(props: {
   label: string;
   /** The Org's and an Environment's pages, which name the Project of a
@@ -266,109 +277,156 @@ function IdentityTable(props: {
   onEdit: (i: CloudIdentity) => void;
   onDelete: (i: CloudIdentity) => void;
 }) {
+  // Open rows by id: a write reads the list again, and each stays open.
+  const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
+  const toggle = (id: string) =>
+    setOpen((was) => {
+      const next = new Set(was);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   return (
-    <div class="tok-table-scroll">
-      <table class="table tok-table" aria-label={props.label}>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Audience or plugin</th>
-            <th>Environment</th>
-            <th>Given to</th>
-            <th>Id</th>
-            <th>Updated</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <For each={props.rows}>
-            {(i) => (
-              <tr>
-                <td class="nw">
-                  <span class="tok-name">{i.name}</span>
-                  <span class="chips">
-                    <Pill title={i.form === "token" ? "a signed token file in the Step" : "exchanged by a plugin"}>
-                      {i.form}
-                    </Pill>
-                    <Show when={notUsedReason(i)}>
-                      {(why) => (
-                        <Pill tone="warn" look="dotted" title={why()}>
-                          not used
-                        </Pill>
-                      )}
-                    </Show>
-                  </span>
-                </td>
-                <td>
-                  <span class="mono ci-serves" title={(i.form === "token" ? i.audience : i.plugin) ?? undefined}>
-                    {i.form === "token" ? i.audience : i.plugin}
-                  </span>
-                </td>
-                <td classList={{ nw: !notUsedReason(i) }}>
-                  <span classList={{ mono: !!i.environment }}>{identityEnvironment(i)}</span>
-                  <Show when={props.namesProject && onlyProject(i)}>
-                    {(only) => (
-                      <div class="subtle">
-                        <small>{only()}</small>
-                      </div>
-                    )}
-                  </Show>
-                  <Show when={notUsedReason(i)}>
-                    {(why) => (
-                      <div class="subtle">
-                        <small>{why()}</small>
-                      </div>
-                    )}
-                  </Show>
-                </td>
-                <td>
-                  <Show when={i.only_library} fallback="any step that asks">
-                    {(l) => (
-                      <span
-                        class="mono ci-library"
-                        title={`Only steps of the library ${l().source}, repository id ${l().repository_id}`}
-                      >
-                        {l().source}
-                      </span>
-                    )}
-                  </Show>
-                </td>
-                <td class="nw">
-                  <span class="mono">{i.id}</span>{" "}
-                  <CopyButton text={i.id} aria-label={`Copy the id of ${i.name}`} />
-                </td>
-                <td class="nw" title={absTime(i.updated_at)}>
-                  {relTime(i.updated_at)}
-                </td>
-                <td class="nw">
-                  <Show
-                    when={mayChange(i, props.orgAdmin)}
-                    fallback={<span class="subtle" title="Only an org admin changes an identity in an Environment.">org admin</span>}
-                  >
-                    <button
-                      class="btn btn-ghost btn-sm"
-                      type="button"
-                      aria-label={`Edit ${i.name}`}
-                      onClick={() => props.onEdit(i)}
-                    >
-                      edit
-                    </button>
-                    <button
-                      class="btn btn-danger btn-sm"
-                      type="button"
-                      aria-label={`Delete ${i.name}`}
-                      onClick={() => props.onDelete(i)}
-                    >
-                      Delete
-                    </button>
-                  </Show>
-                </td>
-              </tr>
-            )}
-          </For>
-        </tbody>
-      </table>
-    </div>
+    <table class="envt ci-table" aria-label={props.label}>
+      <thead>
+        <tr>
+          <th class="ci-name">Name</th>
+          <th class="ci-env">Environment</th>
+          <th class="wide-col">Given to</th>
+          <th class="ci-updated wide-col">Updated</th>
+          <th class="ci-acts">
+            <span class="sr-only">Actions</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        <For each={props.rows}>
+          {(i) => (
+            <IdentityRow
+              identity={i}
+              namesProject={props.namesProject}
+              mayChange={mayChange(i, props.orgAdmin)}
+              expanded={open().has(i.id)}
+              onToggle={() => toggle(i.id)}
+              onEdit={() => props.onEdit(i)}
+              onDelete={() => props.onDelete(i)}
+            />
+          )}
+        </For>
+      </tbody>
+    </table>
+  );
+}
+
+function IdentityRow(props: {
+  identity: CloudIdentity;
+  namesProject: boolean;
+  mayChange: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const i = () => props.identity;
+  const detailId = createUniqueId();
+  const onKey = (e: KeyboardEvent) => {
+    // Only the row itself: Enter on Edit opens the dialog.
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      props.onToggle();
+    }
+  };
+  const GivenTo = () => (
+    <Show when={i().only_library} fallback="Any step">
+      {(l) => (
+        <span class="mono" title={`Only steps of this library, repository id ${l().repository_id}`}>
+          {l().source}
+        </span>
+      )}
+    </Show>
+  );
+  const Updated = () => <span title={absTime(i().updated_at)}>{relTime(i().updated_at)}</span>;
+  return (
+    <>
+      <tr
+        class="envt-row"
+        tabindex="0"
+        aria-expanded={props.expanded}
+        aria-controls={props.expanded ? detailId : undefined}
+        onClick={props.onToggle}
+        onKeyDown={onKey}
+      >
+        <td>
+          <div class="envt-who">
+            <span class="envt-chev" aria-hidden="true">
+              <Icon icon={props.expanded ? "chevron-down" : "chevron-right"} size={14} />
+            </span>
+            <span>
+              <span class="tok-name">{i().name}</span>{" "}
+              <Show when={notUsedReason(i())}>
+                {(why) => (
+                  <Pill tone="warn" look="dotted" title={why()}>
+                    not used
+                  </Pill>
+                )}
+              </Show>
+            </span>
+          </div>
+        </td>
+        <td>
+          <span classList={{ mono: !!i().environment }}>{identityEnvironment(i())}</span>
+          <Show when={props.namesProject && onlyProject(i())}>
+            {(only) => <div class="subtle">{only()}</div>}
+          </Show>
+        </td>
+        <td class="wide-col">
+          <GivenTo />
+        </td>
+        <td class="wide-col">
+          <Updated />
+        </td>
+        {/* The actions do not open the row. */}
+        <td onClick={(e) => e.stopPropagation()}>
+          <span class="ci-actions">
+            <Show when={props.mayChange} fallback={<span class="subtle">Org admins only</span>}>
+              <RowAction aria-label={`Edit ${i().name}`} onClick={props.onEdit}>
+                Edit
+              </RowAction>
+              <RowAction aria-label={`Delete ${i().name}`} onClick={props.onDelete}>
+                Delete
+              </RowAction>
+            </Show>
+          </span>
+        </td>
+      </tr>
+      <Show when={props.expanded}>
+        <tr class="envt-detail" id={detailId}>
+          <td colspan="5">
+            <Show when={notUsedReason(i())}>{(why) => <p class="envt-note">{why()}</p>}</Show>
+            <dl class="kv">
+              <dt>Id</dt>
+              <dd>
+                <span class="mono">{i().id}</span>{" "}
+                <CopyButton text={i().id} aria-label={`Copy the id of ${i().name}`} />
+              </dd>
+              <dt>Form</dt>
+              <dd>{i().form}</dd>
+              <dt>{i().form === "token" ? "Audience" : "Plugin"}</dt>
+              <dd class="m">{i().form === "token" ? i().audience : i().plugin}</dd>
+              {/* The two columns a phone has no room for. */}
+              <dt class="narrow-row">Given to</dt>
+              <dd class="narrow-row">
+                <GivenTo />
+              </dd>
+              <dt class="narrow-row">Updated</dt>
+              <dd class="narrow-row">
+                <Updated />
+              </dd>
+            </dl>
+          </td>
+        </tr>
+      </Show>
+    </>
   );
 }
 
@@ -376,9 +434,8 @@ function IdentityTable(props: {
 function OffNote() {
   return (
     <p class="empty">
-      Cloud identities are off: this server has no signing keys, so Steps cannot get identities,
-      and a Run whose Steps ask for one is refused. An operator mounts the keys from a Kubernetes
-      Secret.{" "}
+      Cloud identities are off: this server has no signing keys. A Run whose Steps ask for one is
+      refused. An operator mounts the keys from a Kubernetes Secret.{" "}
       <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
         How cloud identities work
       </a>
@@ -394,43 +451,42 @@ export function TrustMaterial() {
     <div class="panel">
       <div class="panel-h">
         <span>Trust material</span>
+        <span class="subtle">Uploaded to the cloud once, for every identity</span>
       </div>
-      <div class="secrets-body">
-        <Show when={!trust.loading} fallback={<p class="empty">loading…</p>}>
-          <Show when={!trust.error} fallback={<p class="error">Could not load the trust material.</p>}>
-            <Show
-              when={trust()}
-              fallback={<p class="empty">No trust material: this server has no signing keys.</p>}
-            >
-              {(t) => (
-                <>
-                  <p>
-                    Upload these to the cloud once, for every identity of this install. Nothing is
-                    fetched from Scarab.
-                  </p>
-                  <dl class="kv">
-                    <dt>Issuer</dt>
-                    <dd>
-                      <span class="mono">{t().issuer}</span>{" "}
-                      <CopyButton text={t().issuer} aria-label="Copy the issuer" />
-                    </dd>
-                    <dt>JWKS</dt>
-                    <dd>
-                      For clouds that take tokens (a GCP workload identity provider, Vault).{" "}
-                      <CopyButton text={jwksText(t().jwks)} label="Copy JWKS" reveal />
-                    </dd>
-                    <dt>CA bundle</dt>
-                    <dd>
-                      For clouds that take certificates (an AWS Roles Anywhere trust anchor).{" "}
-                      <CopyButton text={t().ca_bundle_pem} label="Copy CA bundle" reveal />
-                    </dd>
-                  </dl>
-                </>
-              )}
+      <Show
+        when={!trust.loading && !trust.error && trust()}
+        fallback={
+          <div class="secrets-body">
+            <Show when={!trust.loading} fallback={<p class="empty">loading…</p>}>
+              <Show when={trust.error} fallback={<p class="empty">None: this server has no signing keys.</p>}>
+                <p class="error">Could not load the trust material.</p>
+              </Show>
             </Show>
-          </Show>
-        </Show>
-      </div>
+          </div>
+        }
+      >
+        {(t) => (
+          <DetailRows>
+            <DetailRow label="Issuer" action={<CopyButton text={t().issuer} label="Copy issuer" />}>
+              <span class="mono">{t().issuer}</span>
+            </DetailRow>
+            <DetailRow
+              label="JWKS"
+              note="A GCP workload identity provider, Vault"
+              action={<CopyButton text={jwksText(t().jwks)} label="Copy JWKS" reveal />}
+            >
+              For clouds that take tokens
+            </DetailRow>
+            <DetailRow
+              label="CA bundle"
+              note="An AWS Roles Anywhere trust anchor"
+              action={<CopyButton text={t().ca_bundle_pem} label="Copy CA bundle" reveal />}
+            >
+              For clouds that take certificates
+            </DetailRow>
+          </DetailRows>
+        )}
+      </Show>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { createResource, createSignal, For, Show } from "solid-js";
 import { deleteSecret, listOrphanedSecrets } from "../api/client";
 import { orphanedRows, type OrphanedRow } from "../orphaned-secrets";
 import BusyButton, { useBusy } from "./BusyButton";
+import { DetailRow, DetailRows, RowAction } from "./DetailRows";
 import Modal, { ModalMessage } from "./Modal";
 
 export default function OrphanedSecrets(props: { org: string }) {
@@ -27,26 +28,24 @@ export default function OrphanedSecrets(props: { org: string }) {
       <div class="panel">
         <div class="panel-h">
           <span>Left under removed Environments</span>
+          <span class="subtle">Read by no Run, until an Environment has the name again</span>
         </div>
-        <div class="secrets-body">
-          <p class="f-help">
-            These values sit under Environment names that no longer exist, so no Run reads them.
-            If an Environment of that name is made again, its Runs get them. Delete the ones you do
-            not want.
-          </p>
-          <ul>
-            <For each={rows()}>
-              {(row) => (
-                <li>
-                  <span class="mono">{row.key}</span> · {row.where}{" "}
-                  <button class="btn btn-ghost btn-sm" type="button" onClick={() => setConfirming(row)}>
+        <DetailRows>
+          <For each={rows()}>
+            {(row) => (
+              <DetailRow
+                label={<span class="mono">{row.key}</span>}
+                action={
+                  <RowAction aria-label={`Delete ${row.key}, ${row.where}`} onClick={() => setConfirming(row)}>
                     Delete
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </div>
+                  </RowAction>
+                }
+              >
+                {row.where}
+              </DetailRow>
+            )}
+          </For>
+        </DetailRows>
       </div>
       <Show when={confirming()}>
         {(row) => (

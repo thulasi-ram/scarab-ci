@@ -709,7 +709,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .panel .table th:first-child, .panel .table td:first-child { padding-left: 14px; }
 .panel .table th:last-child, .panel .table td:last-child { padding-right: 14px; }
 .panel .secrets-body > :is(.table-scroll, .tok-table-scroll) { margin: 0 -14px; }
-.panel .plg-body > .plg-journal-wrap { margin: 0 -14px; }
 /* A panel that is one table: the table's own padding is enough. */
 .panel > .secrets-body:first-child:has(> :is(.table-scroll, .tok-table-scroll):only-child) { padding-block: 4px; }
 
@@ -2183,7 +2182,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .repo-cta-label { display: none; }
   .repo-cta { padding: 8px 10px; }
   .rl-bar { gap: 8px; }
-  .rl-segs { order: 2; width: 100%; }
+  .rl-bar .rl-segs { order: 2; width: 100%; }
   .rl-live-text { display: none; }
   .rl-sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.32); }
   .rl-panel { position: fixed; left: 8px; right: 8px; bottom: 8px; top: auto; width: auto; max-height: 80vh; overflow-y: auto; }
@@ -2275,9 +2274,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .envt-fit > tbody > tr:not(.envt-detail) > td { white-space: normal; overflow-wrap: anywhere; vertical-align: baseline; }
   .envt.envt-fit > :is(thead, tbody) > tr > * { padding-inline: 10px; }
   .envt.envt-fit > tbody > .envt-detail > td { padding-left: 16px; }
-  .envt-diff { table-layout: fixed; }
-  .envt-diff th, .envt-diff td { padding-inline: 8px; }
-  .envt-diff th[scope="row"], .envt-diff thead th:first-child { width: 88px; }
 }
 /* The org's list: the name opens the Environment's page. */
 .envt-open { color: var(--emerald); }
@@ -2322,13 +2318,16 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .envt-diff tr.changed > * { color: var(--soft-white); }
 .envt-diff tr.changed > .envt-diff-now { background: color-mix(in srgb, var(--emerald) 12%, transparent); }
 .envt-diff-mark { display: inline-block; width: 1em; font: var(--t-mono); color: var(--emerald); }
+@media (max-width: 760px) {
+  .envt-diff { table-layout: fixed; }
+  .envt-diff th, .envt-diff td { padding-inline: 8px; }
+  .envt-diff th[scope="row"], .envt-diff thead th:first-child { width: 88px; }
+}
 .envt-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .envt-actions .envt-btn { font: var(--t-body); padding: 5px 12px; }
 
 /* ---- settings / secrets bodies ---- */
 .settings-body, .secrets-body { padding: 16px 14px; display: flex; flex-direction: column; gap: 12px; }
-.set-row { display: flex; justify-content: space-between; font: var(--t-body); color: var(--sage); }
-.set-row .k { color: var(--muted-sage); }
 .secrets-add { margin-top: 4px; }
 /* A row of actions: the gap spaces the buttons, so none sets its own margin. */
 .secrets-actions { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -4227,8 +4226,24 @@ a.lgtog { text-decoration: none; }
    which is the only reason to colour it at all. */
 .tok-soon { color: var(--copper); }
 /* Both token lists (git-bug a4cb94f): one row per token; the org's is sorted by the server. */
-.tok-sort { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
-.tok-sort-label { color: var(--muted-sage); margin-right: 4px; }
+/* The name that opens a token's record under its row, and that record. */
+.tok-open {
+  display: inline-flex; align-items: flex-start; gap: 6px; padding: 0; border: 0; background: none;
+  text-align: left; color: var(--soft-white); cursor: pointer; overflow-wrap: anywhere;
+}
+.tok-open > svg, .tok-open > .ico { flex: none; margin-top: 3px; color: var(--muted-sage); }
+.tok-open:hover .tok-name { text-decoration: underline; text-underline-offset: 3px; }
+.tok-limit { display: block; margin-top: 4px; color: var(--muted-sage); }
+.tok-table tbody tr { cursor: default; }
+.tok-table tr.tok-more > td, .tok-table tr.tok-more:hover > td { padding: 0 0 8px; background: none; }
+.tok-more .drow + .drow { border-top: 0; }
+.tok-more .drow { padding: 5px 0 5px 20px; }
+/* A column header that sorts the list. */
+.th-sort {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none;
+  font: inherit; color: inherit; white-space: nowrap; cursor: pointer;
+}
+.th-sort:hover, th[aria-sort] .th-sort { color: var(--soft-white); }
 .tok-table td { vertical-align: middle; }
 .tok-table td.nw { white-space: nowrap; }
 .tok-table .chips { display: flex; margin-top: 5px; }
@@ -4277,18 +4292,9 @@ a.lgtog { text-decoration: none; }
   .ci-setting .f-err { grid-column: 1; }
 }
 
-/* ---- the Environment page's form footer ---- */
-.modal-foot {
-  display: flex; flex-direction: column; gap: 10px;
-  padding: 14px 18px;
-  border-top: 1px solid var(--border);
-  background: var(--pine-deep);
-}
-.modal-foot .modal-actions { margin-top: 0; }
 /* An inline form outside a dialog (plugin storage and connections, the
    Environment page, library review): fields go full width, as in a dialog. */
 .token-form { display: flex; flex-direction: column; gap: 12px; }
-.token-form .form-r { display: flex; flex-direction: column; }
 .token-form .input { width: 100%; }
 .fieldnote {
   margin: 5px 0 0;
@@ -4330,6 +4336,7 @@ a.lgtog { text-decoration: none; }
   border-top: 1px solid var(--border-soft);
 }
 .access-table tr.access-group:hover { background: none; }
+@media (max-width: 760px) { .access-table.fold tr.access-group th { grid-column: 1 / -1; padding: 0; border: 0; } }
 .access-table tr.access-via-org :is(td, .person-name, .pill) { color: var(--muted-sage); }
 .resync-list { margin: 4px 0 0; padding-left: 18px; color: var(--sage); }
 .f-ctl.tok-days { width: 120px; flex: none; }
@@ -4362,6 +4369,8 @@ a.lgtog { text-decoration: none; }
 .drow-k { min-width: 0; font: var(--t-label); color: var(--soft-white); overflow-wrap: anywhere; }
 .drow-v { min-width: 0; color: var(--soft-white); overflow-wrap: anywhere; }
 .drow-n { color: var(--muted-sage); }
+.drow-n .repo-unreachable-note { margin: 0; align-items: baseline; }
+.repo-unreachable-note > svg { flex: none; }
 .drow-a { display: flex; align-items: center; gap: 14px; justify-self: end; }
 .drow-why { color: var(--muted-sage); }
 /* The text of a copy that failed (CopyButton) takes a line under the row. */
@@ -4388,6 +4397,10 @@ a.lgtog { text-decoration: none; }
 }
 .save-bar .error { margin: 2px 0 0; }
 .save-bar-a { display: flex; flex: none; gap: 8px; }
+@media (max-width: 640px) {
+  .save-bar { flex-direction: column; align-items: stretch; padding: 12px; }
+  .save-bar-a { justify-content: flex-end; }
+}
 /* What a deploy needs here (routes/EnvironmentPage.tsx). */
 .env-needs {
   margin: 0 0 16px; padding: 14px 18px; line-height: 1.6; color: var(--soft-white);
@@ -4409,6 +4422,7 @@ a.lgtog { text-decoration: none; }
 .drow-a .row-act .btn-act-stack { justify-items: end; }
 .row-act .btn-act-face:first-child { text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px; }
 .row-act:hover, .row-act:hover .btn-act-face:first-child { text-decoration-color: currentColor; }
+.row-act:disabled { color: var(--muted-sage); text-decoration: none; cursor: not-allowed; }
 .row-act:focus-visible { outline: 2px solid var(--emerald); outline-offset: 3px; border-radius: 2px; }
 @media (max-width: 760px) {
   .drow { grid-template-columns: minmax(0, 1fr) auto; }
@@ -4416,11 +4430,7 @@ a.lgtog { text-decoration: none; }
 }
 .env-danger { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
 .env-danger p { margin: 0; font: var(--t-body); }
-.typed-confirm { display: flex; flex-direction: column; gap: 8px; max-width: 420px; }
-.typed-confirm label { display: flex; flex-direction: column; gap: 6px; color: var(--sage); }
-.oenv-desc { color: var(--sage); }
 /* The name pipelines use, beside an Environment's display name. */
-.oenv-name { color: var(--muted-sage); }
 /* A duplicate's result: what was copied, then the checklist of what was not. */
 .dup-result { display: flex; flex-direction: column; gap: 8px; }
 .dup-h { margin: 4px 0 0; font: var(--t-label); color: var(--soft-white); }
@@ -4454,16 +4464,8 @@ a.lgtog { text-decoration: none; }
 .lib-del { color: var(--danger); }
 .plg-msg { color: var(--sage); }
 /* A manage page panel's body: storage form, connection slots, journal. */
-.plg-body { display: grid; gap: 10px; padding: 12px 14px; }
+.plg-body { display: grid; gap: 10px; padding: 12px 18px; }
 .plg-body .empty, .plg-body .error, .plg-body .notice-ok, .plg-body .subtle { margin: 0; }
-.plg-body .plg-link-row + .plg-link-row { padding-top: 10px; border-top: 1px solid var(--border-soft); }
-.plg-link-row { display: grid; gap: 4px; }
-.plg-link-row > * { min-width: 0; overflow-wrap: anywhere; }
-.plg-link-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.plg-link-name { font: var(--t-label); color: var(--soft-white); }
-.plg-link-text { margin: 0; font: var(--t-body); }
-.plg-link-text.mono { font: var(--t-mono); }
-.plg-caps { display: flex; gap: 6px; flex-wrap: wrap; }
 .plg-review { display: grid; gap: 8px; }
 .plg-review .kv { padding: 0; }
 .plg-review-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
@@ -4478,28 +4480,30 @@ a.lgtog { text-decoration: none; }
 .plg-diff-add { color: var(--warn); }
 .plg-diff-del { color: var(--sage); text-decoration: line-through; }
 .plg-diff-same { color: var(--muted-sage); }
-/* The broker journal: one row per journaled request; the path wraps, the
-   short cells do not. */
-.plg-journal-wrap { overflow: auto; max-height: 28rem; }
-.plg-journal td { white-space: nowrap; }
-/* Path and rule wrap, but never narrower than a readable chunk: with only
-   break-all, the nowrap columns took the width and the path fell to one
-   character per line. */
-.plg-journal td.plg-journal-path,
-.plg-journal td.plg-journal-rule { white-space: normal; word-break: break-all; min-width: 22ch; }
-/* The Connections section of a plugin's page: a table per connection slot,
+/* The broker journal: one row per journaled request. The path wraps, and the
+   rule and a refusal's reason sit under it; the short cells do not wrap. */
+.plg-journal td { vertical-align: top; }
+.plg-journal .nowrap { white-space: nowrap; }
+.plg-journal .plg-journal-request { width: 100%; }
+.plg-journal-request > span { display: block; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .panel .table.fold.plg-journal tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; }
+}
+/* The Connections tab of a plugin's page: a table per connection slot,
    a row per connection. Below 640px each table folds into two-line rows
    whose actions sit in one menu. */
-.pc-notice { margin: 12px 14px 0; }
+.pc-notice { margin: 12px 18px 0; }
 .pc-slot + .pc-slot { border-top: 1px solid var(--border); }
-.pc-slot-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px 6px; }
+.pc-slot-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 18px 6px; }
+.pc-slot-h .btn { display: inline-flex; align-items: center; gap: 6px; }
 .pc-slot-name { font: var(--t-mono); color: var(--soft-white); }
 .pc-sp { flex: 1; }
-.pc-slot-meta { margin: 0; padding: 0 14px 8px; overflow-wrap: anywhere; }
-.pc-slot-empty { margin: 0; padding: 0 14px 12px; }
+.pc-slot-meta { margin: 0; padding: 0 18px 8px; overflow-wrap: anywhere; }
+.pc-slot-empty { margin: 0; padding: 0 18px 12px; }
 .pc-table-wrap { overflow-x: auto; }
 .pc-table thead th { padding: 8px 6px; }
-.pc-table thead th:first-child, .pc-table tbody th { padding-left: 14px; }
+.panel .pc-table thead th:first-child, .pc-table tbody th { padding-left: 18px; }
+.panel .pc-table tbody td.pc-acts { padding-right: 18px; }
 .pc-table tbody td, .pc-table tbody th {
   padding: 9px 6px; vertical-align: top; text-align: left;
   font: var(--t-body); color: var(--sage); border-bottom: 1px solid var(--border-soft);
@@ -4542,7 +4546,6 @@ a.lgtog { text-decoration: none; }
 }
 .pc-textbtn.mono { font: var(--t-mono); color: var(--soft-white); text-decoration: none; }
 .pc-textbtn.mono:hover { text-decoration: underline; }
-.pc-foot { margin: 0; padding: 10px 14px 12px; border-top: 1px solid var(--border-soft); }
 .pc-skel {
   display: block; height: 10px; border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--sage) 18%, transparent);
@@ -4591,13 +4594,9 @@ a.lgtog { text-decoration: none; }
 }
 .consent-warn b { font: var(--t-label); color: var(--warn); }
 /* A plugin's address: the URL wraps, its Copy button stays beside it. */
-.paddr-text { margin: 0; color: var(--sage); }
 .paddr-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0; }
 .paddr-line .mono { min-width: 0; overflow-wrap: anywhere; color: var(--soft-white); }
-.paddr-endpoint { display: grid; gap: 8px; justify-items: start; margin-top: 10px; }
 .paddr-choices { display: grid; gap: 10px; }
-/* The journal section a Last call link scrolls to clears the sticky top bar. */
-.pc-anchor { scroll-margin-top: 64px; }
 /* A manifest capability on the install dialog: edged, not filled. */
 .dep-tag {
   font: var(--t-label);
@@ -4605,7 +4604,6 @@ a.lgtog { text-decoration: none; }
   white-space: nowrap;
 }
 .dep-tag-muted { color: var(--muted-sage); }
-.fpill.oenv-unregistered:not(.on) { color: var(--muted-sage); }
 
 /* ---- the one-time reveal ---- */
 /* Deliberately loud. This is the only moment the plaintext exists outside the
@@ -4702,7 +4700,6 @@ a.lgtog { text-decoration: none; }
 .sec-ok { color: var(--ok); }
 .sec-plain { color: var(--sage); }
 .sec-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.sec-filter .input { max-width: 280px; }
 .evlog-filter .f { flex: 0 1 200px; }
 .evlog-filter { align-items: flex-end; }
 .sec-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -4718,6 +4715,7 @@ a.lgtog { text-decoration: none; }
 }
 .sec-chip-btn:hover, .sec-chip-btn:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 /* The reset dialog's member list: one radio row per member. */
+.sec-pick-name { font: var(--t-label); color: var(--soft-white); }
 .sec-pick { display: grid; gap: 6px; max-height: 320px; overflow-y: auto; }
 .sec-pick label {
   display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
@@ -4817,6 +4815,8 @@ a.lgtog { text-decoration: none; }
 .kv + .kv-note { margin-top: -4px; }
 .kv-note.kv-lead { padding-top: 12px; }
 .panel-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border-soft); }
+.panel-foot:has(> p) { padding-inline: 18px; }
+.panel-foot > p { margin: 0; color: var(--muted-sage); }
 .rv-code { border: none; border-radius: 0; }
 .rv-code.ud { max-height: none; }
 .rv-foot {
@@ -5281,17 +5281,7 @@ fieldset.as-is { display: contents; }
 
 /* An approver list and who it lets approve: the rule on the left, the people
    on the right, stacked on a narrow window. */
-.appr-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.appr-rule { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px 14px; }
-.appr-now {
-  min-width: 0; padding: 16px 14px; border-left: 1px solid var(--border);
-  background: color-mix(in srgb, var(--pine-deep) 35%, transparent);
-}
-.appr-now .env-warn { margin: 12px 0 0; }
-.appr-now-h { margin: 0 0 10px; font: var(--t-label); color: var(--soft-white); }
-.appr-need { display: flex; align-items: center; gap: 10px; }
-.appr-num { flex: none; width: 64px; }
-.appr-entries, .appr-roster { list-style: none; margin: 0; padding: 0; }
+.appr-entries { list-style: none; margin: 0; padding: 0; }
 .appr-entries { border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
 .appr-entry {
   display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px;
@@ -5306,15 +5296,6 @@ fieldset.as-is { display: contents; }
 }
 .appr-rm:hover { color: var(--soft-white); }
 .appr-rm:focus-visible { outline: 2px solid var(--emerald); outline-offset: 0; }
-.appr-roster li {
-  display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px;
-  padding: 6px 0; border-bottom: 1px solid var(--border-soft); overflow-wrap: anywhere;
-}
-.appr-via { color: var(--muted-sage); }
-@media (max-width: 900px) {
-  .appr-split { grid-template-columns: minmax(0, 1fr); }
-  .appr-now { border-left: 0; border-top: 1px solid var(--border); }
-}
 
 /* An Environment approval gate: its label on the gate bar and the step pane. */
 .gate-env { color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }

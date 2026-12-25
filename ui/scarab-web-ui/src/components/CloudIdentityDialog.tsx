@@ -21,6 +21,7 @@ import {
 } from "../api/client";
 import {
   ANY_ENVIRONMENT,
+  CLOUD_IDENTITIES_DOCS,
   chosenEnvironment,
   createScope,
   filledSettings,
@@ -77,7 +78,7 @@ function EnvironmentField(props: {
         help={
           props.choice.state === "org-admin"
             ? "Only an org admin can define one for an Environment."
-            : `Runs in this Environment can use it. With ${ANY_ENVIRONMENT}, every Run${props.project ? ` of ${props.project}` : ""} can, those with no Environment too, unless a narrower identity has the same name. Fixed once created.`
+            : `Runs in this Environment can use it. ${ANY_ENVIRONMENT}: every Run${props.project ? ` of ${props.project}` : ""}, unless a narrower identity has the same name. Fixed once created.`
         }
       >
         <Select value={props.picked} onValue={props.onPick} disabled={props.choice.state !== "ready"}>
@@ -240,7 +241,14 @@ export default function CloudIdentityDialog(props: {
           "New cloud identity"
         )
       }
-      purpose="A role in an outside cloud that a Step can ask for by name. The cloud trusts it by its id."
+      purpose={
+        <>
+          A role in an outside cloud that a Step can ask for by name. The cloud trusts it by its id.{" "}
+          <a href={CLOUD_IDENTITIES_DOCS} target="_blank" rel="noreferrer">
+            How cloud identities work
+          </a>
+        </>
+      }
       busy={busy()}
       onClose={props.onClose}
       footer={
@@ -307,8 +315,7 @@ export default function CloudIdentityDialog(props: {
                 </Field>
               </div>
               <p class="f-help">
-                Environment, name and form are fixed. To move it, create a new one; it gets a new id and the
-                cloud's trust rule must change.
+                Fixed. A new identity gets a new id, and the cloud's trust rule must change to trust it.
               </p>
             </>
           )}

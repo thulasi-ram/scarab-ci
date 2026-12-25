@@ -1472,14 +1472,13 @@ test("org secrets: the key list with the Org default and a line per Environment,
 }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/secrets");
-  const panel = page.locator(".panel", { hasText: "Org secrets · acme" });
+  const panel = page.locator(".panel", { has: page.locator("ul.skey-list") });
   const rows = panel.locator("ul.skey-list > li.skey");
   await expect(rows).toHaveCount(3);
-  await expect(panel.locator(".panel-h .tok-count")).toHaveText("3");
-  // Full width: the list spans the panel body, not a capped column.
+  // Full width: the list spans the panel, not a capped column.
   const listBox = (await panel.locator("ul.skey-list").boundingBox())!;
-  const bodyBox = (await panel.locator(".secrets-body").boundingBox())!;
-  expect(listBox.width).toBeGreaterThan(bodyBox.width - 60);
+  const panelBox = (await panel.boundingBox())!;
+  expect(listBox.width).toBeGreaterThan(panelBox.width - 60);
 
   // A key the org sets for two Environments, which one repository overrides.
   const role = panel.getByRole("button", { name: /AWS_DEPLOY_ROLE/ });
@@ -1495,10 +1494,14 @@ test("org secrets: the key list with the Org default and a line per Environment,
   // No "unset on purpose" at org level: the markers belong to a repository.
   await expect(roleItem.getByRole("button", { name: /unset on purpose/ })).toHaveCount(0);
 
-  // New secret, scoped to one Environment.
-  await panel.getByRole("button", { name: "New secret" }).click();
+  // What the symbols mean is said where they are, in the opened key.
+  await expect(roleItem.locator(".skey-legend")).toHaveText(/set here.*inherited.*unset$/);
+
+  // New secret, beside the page title, scoped to one Environment.
+  await page.getByRole("button", { name: "New secret" }).click();
   let dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "New secret" })).toBeVisible();
+  await expect(dialog).toContainText("never displayed. You can overwrite it but not read it back.");
   await dialog.getByRole("textbox", { name: "Name" }).fill("NPM_TOKEN");
   await dialog.getByLabel("Value").fill("npm_x");
   await choose(page, dialog.getByLabel("Scope"), "production");
@@ -1522,8 +1525,7 @@ test("org secrets: the key list with the Org default and a line per Environment,
   await dialog.getByRole("button", { name: "Clear here" }).click();
   await expect(panel.getByRole("button", { name: /SENTRY_DSN/ })).toHaveCount(0);
 
-  // One note, inside the panel; one New secret button.
-  await expect(panel.getByText(/never displayed: you can overwrite a value but not read it back\./)).toHaveCount(1);
+  // One New secret button.
   await expect(page.locator("section.page").getByRole("button", { name: "New secret" })).toHaveCount(1);
   expect(errors).toEqual([]);
 });
@@ -1538,8 +1540,8 @@ test("Check a leaked value: on the org list only, matches with who gets them, no
   await expect(page.getByRole("button", { name: "Check a leaked value" })).toHaveCount(0);
 
   await page.goto("/orgs/acme/settings/secrets");
-  const panel = page.locator(".panel", { hasText: "Org secrets · acme" });
-  await panel.getByRole("button", { name: "Check a leaked value" }).click();
+  const panel = page.locator(".panel", { has: page.locator("ul.skey-list") });
+  await page.getByRole("button", { name: "Check a leaked value" }).click();
   let dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "Check a leaked value" })).toBeVisible();
   const box = dialog.getByLabel("Text to check");
@@ -1577,10 +1579,10 @@ test("Check a leaked value: on the org list only, matches with who gets them, no
   await dialog.getByRole("button", { name: "Check", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText("The next check is allowed");
 
-  // A match's "open" closes the dialog and opens its key in the list.
+  // A match's "Open" closes the dialog and opens its key in the list.
   await box.fill(env);
   await dialog.getByRole("button", { name: "Check", exact: true }).click();
-  // Each key the list shows has an "open"; the forge connection has none.
+  // Each key the list shows has an "Open"; the forge connection has none.
   await expect(dialog.getByRole("button", { name: /^Open / })).toHaveCount(2);
   await dialog.getByRole("button", { name: "Open AWS_DEPLOY_ROLE, production (org)" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -1590,7 +1592,7 @@ test("Check a leaked value: on the org list only, matches with who gets them, no
   );
 
   // Reopened, the box is empty: the paste went with the dialog.
-  await panel.getByRole("button", { name: "Check a leaked value" }).click();
+  await page.getByRole("button", { name: "Check a leaked value" }).click();
   dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel("Text to check")).toHaveValue("");
   await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -1763,6 +1765,7 @@ test("on a phone no page scrolls sideways, and the top bar keeps every link", as
     ["/acme/orders-api?tab=settings&section=cloud-identities", "orders-api"],
     ["/acme/orders-api?tab=settings&section=policies", "orders-api"],
     ["/acme/scarab?tab=schedules", "scarab"],
+    ["/acme/scarab?tab=environments", "scarab"],
     ["/acme/orders-api/runs/0190f8a2000071fb8c00a0760421aaaa", "Bump chart to 1.8.2"],
     ["/orgs/acme/settings/libraries", "Libraries"],
     ["/orgs/acme/settings/plugins", "Plugins"],
@@ -1789,6 +1792,7 @@ test("on a phone no page scrolls sideways, and the top bar keeps every link", as
 test("without a clipboard, Copy says so and shows the text", async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
   await page.goto("/orgs/acme/settings/cloud-identities");
+  await page.getByRole("table", { name: "Cloud identities of acme" }).locator(".envt-row").first().click();
   const id = page.getByRole("button", { name: /^Copy the id of/ }).first();
   await id.click();
   await expect(id).toHaveText("could not copy");
