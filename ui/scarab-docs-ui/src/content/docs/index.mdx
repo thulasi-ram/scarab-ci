@@ -85,7 +85,7 @@ import AsciiScene from '../../components/AsciiScene.astro';
   <div class="sc-proof-item">
     <p class="sc-proof-num">5,000+</p>
     <div>
-      <p class="sc-proof-head">tests, on every Rust PR</p>
+      <p class="sc-proof-head">tests, on every PR</p>
       <p class="sc-proof-text">The ones that save state use a real Postgres and a real object store. The crash tests stop the engine partway through a Run and check that it resumes from the last completed Step, without running a finished one again.</p>
     </div>
   </div>
@@ -196,8 +196,15 @@ only ever grows, so you can see everything that happened.
   </a>
   <a class="sc-home-next-el" href="/scarab-ci/tech/context/">
     <span class="sc-home-next-main">
-      <span class="sc-home-next-label">Read the design</span>
-      <span class="sc-home-next-desc">the core idea, the durability contract (what is and isn't guaranteed), the domain vocabulary, and 40+ ADRs explaining the decisions</span>
+      <span class="sc-home-next-label">See how it works</span>
+      <span class="sc-home-next-desc">the core idea, the durability contract (what is and isn't guaranteed), and the domain vocabulary</span>
+    </span>
+    <span class="sc-home-next-arrow" aria-hidden="true">&rarr;</span>
+  </a>
+  <a class="sc-home-next-el" href="/scarab-ci/tech/adr/readme/">
+    <span class="sc-home-next-main">
+      <span class="sc-home-next-label">Read the ADRs</span>
+      <span class="sc-home-next-desc">100+ decisions, why we made each one, and the alternatives we turned down</span>
     </span>
     <span class="sc-home-next-arrow" aria-hidden="true">&rarr;</span>
   </a>
@@ -207,10 +214,6 @@ Every release before 1.0.0 is a beta. Scarab is past alpha, and a release can st
 something works; the [release notes](https://github.com/thulasi-ram/scarab-ci/releases) list the
 breaking changes first. The README says
 [what is tested and how](https://github.com/thulasi-ram/scarab-ci#status).
-
-## References
-
-- [ADR-0005: Tenancy & deployment: Kubernetes as the only backend](/scarab-ci/tech/adr/0005-tenancy-and-k8s-only/)
 
 <style>{`
 /* ===== Home-page scoped styles — do not leak to other pages ===== */
