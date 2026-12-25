@@ -35,6 +35,13 @@ release.yml uses that version's section as the GitHub Release text. See
   covers the Projects it lists, with their repository ids, and no other. Each moves or is refused on its own.
   See [Moving every Project of a connection](https://thulasi-ram.github.io/scarab-ci/usage/repairs/#moving-every-project-of-a-connection).
 
+- **A pipeline can post more than one commit status.** A step with `check_lane: security` counts toward
+  `scarab/<pipeline>/security` instead of the Run's status, so your branch protection rule decides whether a merge needs
+  it. Its failure, whatever the cause, fails that lane and not the Run. The Run page shows each lane beside the Run's
+  status, and a follow-up pipeline reads them as `event.check_lanes`. Finish the server upgrade before a pipeline uses
+  the key: a 0.30 server refuses the pipeline, or fails a Run already started when a lane's step fails.
+  See [Check lanes](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#check-lanes-check_lane).
+
 ### Bug Fixes
 
 - **A step with one upstream step prefers the node that one ran on.** The placement setting `prefer_upstream_node` had

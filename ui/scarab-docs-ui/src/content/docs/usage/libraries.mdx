@@ -854,8 +854,9 @@ name, the last changing fastest, `exclude` applied), as a step in a Pipeline fil
 ```
 
 `results` is `{}` for an instance that published nothing. `status` is `succeeded` or `failed`; a
-`failed` instance is an [allowed failure](/scarab-ci/usage/pipeline-syntax/#allowing-a-step-to-fail-allow_failure),
-since any other failure fails the Run before this step starts. Read fields with
+`failed` instance is an [allowed failure](/scarab-ci/usage/pipeline-syntax/#allowing-a-step-to-fail-allow_failure)
+or counts toward a [Check lane](/scarab-ci/usage/pipeline-syntax/#check-lanes-check_lane), since any
+other failure fails the Run before this step starts. Read fields with
 `outputs.build.map(b, …)`; `outputs.build.image` is a compile error that shows the `map` form.
 When the matrix step lists `results:`, a read of `b.results.<name>` must name one of them, a read
 through a `filter` of the list too, and an instance that succeeded has each of them, so `has()`
