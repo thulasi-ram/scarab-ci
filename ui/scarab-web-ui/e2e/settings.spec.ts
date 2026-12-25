@@ -135,7 +135,7 @@ test("the old account addresses redirect and keep their query", async ({ page })
   expect(errors).toEqual([]);
 });
 
-test("Add passkey sits in the passkeys panel's header and asks for the name in a dialog", async ({ page }) => {
+test("Add passkey sits beside the page title and asks for the name in a dialog", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/settings/security");
   const field = page.getByRole("textbox", { name: "Passkey name" });
@@ -162,7 +162,7 @@ test("the old Event log address opens Security with its filters, and the refusal
   await expect(nav.getByRole("link", { name: "Security", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(nav.getByRole("link", { name: "Event log" })).toHaveCount(0);
   // The step-up settings sit above the log.
-  await expect(page.getByText(/Step-up is enforced/)).toBeVisible();
+  await expect(page.getByText(/^Enforced · \d+ of \d+ admins? holds? a passkey/)).toBeVisible();
   const rows = page.locator(".sec-table tbody tr");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("Passkey enrolled");
@@ -174,7 +174,16 @@ test("the old Event log address opens Security with its filters, and the refusal
   await expect(page).toHaveURL(/[?&]from=/);
   await expect(rows).toHaveCount(2);
   for (const r of await rows.all()) await expect(r).toContainText("Refused: step-up required");
-  await expect(page.getByRole("button", { name: "Clear filters" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(/[?&]events=all(&|$)/);
+
+  // Without filters the section shows the newest ten, and View all the log.
+  await page.getByRole("button", { name: "Newest 10" }).click();
+  await expect(rows).toHaveCount(10);
+  await expect(page.getByRole("button", { name: "Refusals, last 24h" })).toHaveCount(0);
+  await page.getByRole("button", { name: "View all" }).click();
+  await expect(page.getByRole("button", { name: "Refusals, last 24h" })).toBeVisible();
+  expect(await rows.count()).toBeGreaterThan(10);
   expect(errors).toEqual([]);
 });
 
@@ -183,8 +192,8 @@ test("an owner resets a member's passkeys from a dialog: pick, type the name, se
 }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/security");
-  const panel = page.locator(".panel", { hasText: "Security · step-up" });
-  // No member list inline: one button in the header.
+  const panel = page.getByRole("list", { name: "Security settings" });
+  // No member list inline: one button on the row.
   await expect(panel.getByRole("radio")).toHaveCount(0);
   await expect(panel.getByRole("link", { name: "enroll a passkey" })).toHaveAttribute(
     "href",
@@ -424,11 +433,14 @@ test("a policy the Helm chart owns is read-only", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies/pol-6");
   const manage = page.locator("section.page");
-  await expect(manage.getByText("The Helm chart of this server sets this policy")).toBeVisible();
+  await expect(manage.getByText("Managed by Helm, under scarab.orgSettings")).toBeVisible();
   await expect(manage.getByRole("textbox", { name: "Name" })).toBeDisabled();
-  for (const name of ["Save", "Delete policy"]) {
-    await expect(manage.getByRole("button", { name, exact: true })).toHaveCount(0);
-  }
+  await expect(manage.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  // Delete is in the menu beside the title, which a chart's policy has not.
+  await expect(manage.getByRole("button", { name: /^Actions for/ })).toHaveCount(0);
+  await page.goto("/orgs/acme/settings/policies/pol-1");
+  await manage.getByRole("button", { name: /^Actions for/ }).click();
+  await expect(manage.getByRole("menuitem", { name: "Delete policy" })).toBeEnabled();
   expect(errors).toEqual([]);
 });
 
@@ -1204,6 +1216,9 @@ test("Connections lists only the org's own connections", async ({ page }) => {
     "Replace key",
     "Remove",
   ]);
+  // The menu hangs past its panel, which must not cut it off.
+  await page.getByRole("menuitem", { name: "Remove" }).click({ trial: true });
+  await expect(page.getByRole("menuitem", { name: "Remove" })).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Escape");
 
   // Add forge connection sits beside the page title and opens a dialog that
@@ -1609,7 +1624,7 @@ test("an Owner sets the leak-check limits to 0 and the check says it is off", as
   await expect(section).toContainText("20 checks per person per hour · 40 per day");
 
   // Out of bounds is caught before saving; 0 turns the check off.
-  await section.getByRole("button", { name: "Edit limits" }).click();
+  await section.getByRole("button", { name: "Edit leak-check limits" }).click();
   let dialog = page.getByRole("dialog");
   const hour = dialog.getByLabel("Checks per hour");
   await hour.fill("101");
@@ -1634,7 +1649,7 @@ test("an Owner sets the leak-check limits to 0 and the check says it is off", as
 
   // Restore.
   await nav.getByRole("link", { name: "Security", exact: true }).click();
-  await section.getByRole("button", { name: "Edit limits" }).click();
+  await section.getByRole("button", { name: "Edit leak-check limits" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("Checks per hour").fill("20");
   await dialog.getByRole("button", { name: "Save" }).click();
@@ -1655,8 +1670,8 @@ test("a token minted under Account settings shows in the org's list", async ({ p
   await expect(mine.getByRole("row", { name: /amy's laptop/ })).toContainText("revoked");
   await expect(mine.getByRole("row", { name: /amy's laptop/ }).getByRole("button", { name: "Revoke" })).toHaveCount(0);
 
-  // New token sits in the panel header.
-  await page_.locator(".panel-h").getByRole("button", { name: "New token" }).click();
+  // New token sits beside the page title.
+  await page_.locator(".page-head").getByRole("button", { name: "New token" }).click();
   await page.getByRole("textbox", { name: "name" }).fill("e2e laptop");
   await page.getByRole("button", { name: "Mint token" }).click();
   await expect(page.getByText(/^scarab_pat_/)).toBeVisible();
@@ -1678,13 +1693,22 @@ test("a token minted under Account settings shows in the org's list", async ({ p
   await expect(row).toContainText("up to Reader");
   await expect(page_.getByRole("button", { name: "New token" })).toHaveCount(0);
 
-  // By last use the project token is second; by calls the status poller,
-  // which is used less recently but more often, takes its place.
-  const second = page_.getByRole("row").nth(2);
-  await expect(second).toContainText("orders-api deploy gate");
-  await page_.getByRole("button", { name: "Calls", exact: true }).click();
-  await expect(second).toContainText("status poller");
-  await expect(page_.getByRole("row").nth(3)).toContainText("orders-api deploy gate");
+  // The headers sort: by last use the most recently used token is first, by
+  // creation the one just minted.
+  const lastUsed = page_.getByRole("columnheader", { name: "Last used" });
+  const created = page_.getByRole("columnheader", { name: "Created" });
+  await expect(lastUsed).toHaveAttribute("aria-sort", "descending");
+  const first = page_.getByRole("row").nth(1);
+  await expect(first).toContainText("release-bot");
+  await created.getByRole("button", { name: "Created" }).click();
+  await expect(created).toHaveAttribute("aria-sort", "descending");
+  await expect(lastUsed).not.toHaveAttribute("aria-sort");
+  await expect(first).toContainText("e2e laptop");
+
+  // A row opens on the rest of its record: its calls and its operations.
+  await page_.getByRole("button", { name: "release-bot" }).click();
+  await expect(page_.getByRole("button", { name: "release-bot" })).toHaveAttribute("aria-expanded", "true");
+  await expect(page_.getByText(/^18,412/)).toBeVisible();
 
   // Revoking asks for the token's name typed exactly.
   await row.getByRole("button", { name: "Revoke", exact: true }).click();
@@ -1775,7 +1799,10 @@ test("on a phone no page scrolls sideways, and the top bar keeps every link", as
     ["/orgs/acme/settings/plugins/4f2a1c9e7b/manage", "argocd"],
     ["/orgs/acme/settings/plugins/4f2a1c9e7b/manage?tab=connections", "argocd"],
     ["/orgs/acme/settings/plugins/4f2a1c9e7b/manage?tab=journal", "argocd"],
+    ["/orgs/acme/settings/libraries/b72d4f1e06/manage?perms=listed", "lib:acme::scarab-libs::deploy-helm"],
     ["/orgs/acme/settings/connections", "Connections"],
+    ["/orgs/acme/settings/connections/gh-acme", "gh-acme"],
+    ["/orgs/_new", "New organization"],
     ["/orgs/acme/settings/security", "Security"],
     ["/settings/security", "Security"],
   ];

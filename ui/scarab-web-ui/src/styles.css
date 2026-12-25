@@ -868,15 +868,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   margin-bottom: 12px;
 }
 
-/* Action buttons sit one level below the breadcrumb, not inline with it. */
-.run-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-bottom: 20px;
-}
-
 /* Gates awaiting a decision, the first rows of the run header's notices
    card. One row per gate — a run can suspend on several — so the emphasis
    sits on WHICH gate, not on a single verb. */
@@ -918,7 +909,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-/* Push the actions to the trailing edge, matching .run-toolbar's alignment. */
+/* Push the actions to the trailing edge. */
 .gate-row { flex-wrap: wrap; }
 .gate-kind { color: var(--muted-sage); }
 .gate-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -943,11 +934,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .gate-status.failed, .dnode-meta.gnote.failed { color: var(--danger); }
 /* A running step held back by its infrastructure ("waiting for a node"). */
 .dnode-meta.gnote.warning { color: var(--warn); }
-.run-toolbar .btn-sm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
 /* Workspace-Snapshot retention. A rerun WIDENED by expired inputs
    is a bigger action than the button implies, so the button stops looking like a
@@ -3847,6 +3833,8 @@ a.lgtog { text-decoration: none; }
 
 /* The ⋯ menu. */
 .rmenu { position: relative; display: inline-flex; }
+/* A row's menu hangs past the panel it is in, which cuts off what overflows. */
+:is(.panel, .table-scroll):has(.row-menu-pop) { overflow: visible; }
 .rmenu-btn { min-width: 32px; justify-content: center; }
 .rmenu-pop {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 31;
@@ -4196,7 +4184,6 @@ a.lgtog { text-decoration: none; }
 .tok-scope { color: var(--muted-sage); }
 /* The ceiling, edged not filled (§edges) — copper, because it is a grant and
    not a status. Reads "up to admin" in the markup; the box is only the frame. */
-.tok-revoke { margin-left: auto; }
 .tok-count { font: var(--t-mono); color: var(--sage); }
 /* Members › the switch between the org's members and the people who signed
    in with no role, and the filter beside it, above the table. */
@@ -4318,9 +4305,6 @@ a.lgtog { text-decoration: none; }
 
 /* ---- Members and a repository's Access ---- */
 /* The repositories a member also holds a role in: running text with links. */
-.tok-facts > span.member-repos { display: inline; }
-.member-repos a { color: var(--sage); }
-.member-repos a:hover { color: var(--emerald); }
 /* Members and Access are tables of people: the name in Label, the subject
    a grant stores in Mono under it. Each sits in a .table-scroll so a phone
    scrolls the table, not the page. */
@@ -4433,7 +4417,7 @@ a.lgtog { text-decoration: none; }
 /* A BusyButton keeps its label in a grid, which the button's own line under
    the text does not reach. */
 .row-act .btn-act-stack { justify-items: start; }
-.drow-a .row-act .btn-act-stack { justify-items: end; }
+:is(.drow-a, .acts) .row-act .btn-act-stack { justify-items: end; }
 .row-act .btn-act-face:first-child { text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px; }
 .row-act:hover, .row-act:hover .btn-act-face:first-child { text-decoration-color: currentColor; }
 .row-act:disabled { color: var(--muted-sage); text-decoration: none; cursor: not-allowed; }
@@ -4461,23 +4445,11 @@ a.lgtog { text-decoration: none; }
   .oenv-row > :nth-child(2) { grid-column: 1; }
 }
 /* ---- Plugins ---- */
-/* Same block rhythm again; a plugin row adds a runtime line, the kill state,
-   and an expandable list of its connections. */
 .plg-enabled { color: var(--ok-ink); }
 .plg-killed { color: var(--danger); }
-/* Libraries: a fetched version's content or diff. */
-.lib-diff {
-  max-height: 22rem;
-  overflow: auto;
-  white-space: pre;
-  padding: 8px;
-  border: 1px solid var(--line, rgba(127, 127, 127, 0.3));
-  border-radius: 6px;
-}
-.lib-add { color: var(--ok); }
-.lib-del { color: var(--danger); }
 .plg-msg { color: var(--sage); }
-/* A manage page panel's body: storage form, connection slots, journal. */
+/* A plugin page panel's body that is not rows: the journal's filters, step
+   credentials, the connections while they load. */
 .plg-body { display: grid; gap: 10px; padding: 12px 18px; }
 .plg-body .empty, .plg-body .error, .plg-body .notice-ok, .plg-body .subtle { margin: 0; }
 .plg-review { display: grid; gap: 8px; }
@@ -4704,10 +4676,6 @@ a.lgtog { text-decoration: none; }
 .step-up-summary dd { margin: 0; color: var(--soft-white); word-break: break-word; }
 .step-up-changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
 
-.sec-sub {
-  font: var(--t-label);
-  color: var(--soft-white); margin: 18px 0 8px;
-}
 .sec-table td { vertical-align: top; }
 .sec-table td:first-child, .sec-table td:nth-child(3) { white-space: nowrap; }
 .sec-kind { white-space: nowrap; }
@@ -4775,8 +4743,6 @@ a.lgtog { text-decoration: none; }
   text-decoration: underline dotted var(--muted-sage); text-underline-offset: 3px;
 }
 .lib-commit:hover { color: var(--soft-white); }
-.lib-notice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.lib-notice.yank { color: var(--danger); }
 /* table variant */
 .lib-table td { vertical-align: top; }
 .lib-table tr.dead td:not(.keep) { opacity: .6; }
@@ -4999,8 +4965,6 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .dag-cols .dgroup .dag-cols { display: flex; }
 .yk-impact .runs a { color: var(--emerald); text-decoration: none; }
 .yk-impact .runs a:hover { text-decoration: underline; }
-.lib-toast { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
-.lib-toast .btn { margin-left: auto; flex: none; }
 .rd-yank { position: static; max-width: none; width: auto; display: flex; align-items: center; gap: 8px; margin: 20px 0; box-shadow: none; }
 .rd-yank .btn { margin-left: auto; flex: none; }
 .lib-table td.lib-src { font: var(--t-mono); }
