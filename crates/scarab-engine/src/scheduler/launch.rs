@@ -584,9 +584,14 @@ impl<'a> Scheduler<'a> {
                     // order. The executor materializes them into `/workspace`
                     // before the step starts. Deterministic on re-drive: the
                     // outputs are re-read from the store.
+                    //
+                    // The step's `needs` go to the executor too, which
+                    // places a step with one upstream near it (GH 287).
+                    let mut needs = Vec::new();
                     {
                         let all = self.db.steps_of_run(&run).await?;
                         if let Some(me) = all.iter().find(|s| s.step == step) {
+                            needs = me.needs.clone();
                             // The explicit `inputs:` subset (if declared) or all
                             // needs (None). `workspace_inputs` resolves the same
                             // way as the skip-signature, so the materialized
@@ -760,7 +765,7 @@ impl<'a> Scheduler<'a> {
                             exit_code: None,
                             allowed_failure: false,
                         }],
-                        needs: Vec::new(),
+                        needs,
                         gate_kind: None,
                         key,
                     };

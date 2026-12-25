@@ -68,6 +68,9 @@ struct FakeExecState {
     /// The most recent spec each handle was launched with — lets a test assert
     /// launch-time interpolation (ADR-0041) rewrote `${{ … }}` before launch.
     launched_specs: HashMap<String, StepSpec>,
+    /// The upstream steps each handle was last launched with
+    /// (`StepRun::needs`), which the k8s backend places the unit by.
+    launched_needs: HashMap<String, Vec<scarab_engine::StepId>>,
     /// The cloud identities each handle's refreshes wrote, in call order
     /// (`Executor::refresh_identity_tokens`). A handle whose credentials
     /// `delete_unit_secrets` deleted, or that was never launched, is gone.
@@ -437,6 +440,17 @@ impl FakeExecutor {
             .cloned()
     }
 
+    /// The upstream steps `handle` was last launched with; `None` if it was
+    /// never launched.
+    pub fn launched_needs(&self, handle: &ExecHandle) -> Option<Vec<scarab_engine::StepId>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .launched_needs
+            .get(&handle.0)
+            .cloned()
+    }
+
     /// How many times the given handle was launched (0 if never).
     pub fn launch_count(&self, handle: &ExecHandle) -> u32 {
         self.inner
@@ -614,6 +628,8 @@ impl Executor for FakeExecutor {
         }
         *st.launches.entry(handle.0.clone()).or_insert(0) += 1;
         st.launched_specs.insert(handle.0.clone(), spec.clone());
+        st.launched_needs
+            .insert(handle.0.clone(), step.needs.clone());
         // A re-drive writes its credential over the unit's, as the k8s
         // executor replaces the Secret.
         if let Some(f) = &spec.forge_token {

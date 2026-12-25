@@ -18,6 +18,12 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **A step with one upstream step prefers the node it ran on.** The placement setting `prefer_upstream_node` had no effect:
+  the scheduler launched every step without the steps it needs. Its Pod now has the soft node affinity the setting
+  describes. `prefer_upstream_node: false` turns it off.
+
 ## [0.30.0] - 2026-12-25
 
 ### Breaking changes

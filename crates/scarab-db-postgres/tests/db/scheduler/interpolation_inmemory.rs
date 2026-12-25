@@ -127,6 +127,28 @@ async fn a_named_result_flows_into_a_downstream_interpolation() {
     );
 }
 
+/// git-bug 115c9f5: the scheduler launched every step with no upstream, so
+/// the k8s executor never preferred the node an upstream ran on. The unit
+/// tests of that preference fill `needs` themselves and passed.
+#[tokio::test]
+async fn a_step_is_launched_with_the_upstream_steps_it_needs() {
+    let db = InMemoryDb::new();
+    let (run, producer, _) = seed_two_step(&db, &[]).await;
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    for _ in 0..2 {
+        exec.script_outcome(ExecState::Succeeded);
+    }
+    let sched = Scheduler::new(&db, &clock, &exec, "scheduler-1");
+    for _ in 0..4 {
+        sched.tick(&run).await.expect("tick");
+    }
+
+    let needs = |step: &str| exec.launched_needs(&ExecHandle(format!("fake://run-1/{step}/a1")));
+    assert_eq!(needs("producer"), Some(vec![]));
+    assert_eq!(needs("consumer"), Some(vec![producer]));
+}
+
 #[tokio::test]
 async fn a_matrix_coordinate_resolves_at_launch() {
     // Regression: a matrix leg is expanded with `${{ matrix.<dim> }}` left in its
