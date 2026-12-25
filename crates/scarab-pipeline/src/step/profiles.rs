@@ -203,9 +203,10 @@ pub struct PlacementProfile {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub privileged_only: bool,
     /// Whether a Step of a Run that builds fork code may name this profile.
-    /// Absent: it may, unless the profile gives the Pod a credential or a way
-    /// to its node (a ServiceAccount, a Secret, a privileged grant, a
-    /// namespace of the node, a `hostPath` volume). `false` on the `default`
+    /// Absent: it may when every field of `k8s` is one the server lists as
+    /// doing no more than choose nodes and the like; any other field (a
+    /// ServiceAccount, a Secret, a `securityContext`, a label, a key it does
+    /// not know) closes the profile to forks. `false` on the `default`
     /// profile is refused: a fork's Step that names none gets that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_fork_code: Option<bool>,

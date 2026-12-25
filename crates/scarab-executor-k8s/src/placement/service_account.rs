@@ -119,20 +119,8 @@ impl PlacementConfig {
     /// a layer gives every Step it applies to, a fork pull request's Steps
     /// included. A shared service's Pod does not get these fields.
     pub(super) fn service_account_warnings(&self) -> Vec<String> {
-        let baseline = self
-            .baseline
-            .as_ref()
-            .map(|l| ("the baseline".to_string(), "every step", l));
-        let default = self.default_profile().and_then(|p| {
-            Some((
-                format!("the default profile `{}`", p.name),
-                "every step that names no placement profile",
-                p.k8s.as_ref()?,
-            ))
-        });
-        baseline
+        self.layers_no_step_names()
             .into_iter()
-            .chain(default)
             .filter_map(|(source, steps, layer)| {
                 let spec = layer.get("spec")?;
                 let mut set: Vec<String> = NAME_FIELDS

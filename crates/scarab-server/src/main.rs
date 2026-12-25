@@ -566,6 +566,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     for warning in placement.warnings() {
         tracing::warn!("{warning}");
     }
+    // No warning: closed is the safe state, and often the wanted one.
+    let closed: Vec<String> = placement
+        .closed_to_fork_code()
+        .into_iter()
+        .map(|(name, field)| format!("`{name}` ({field})"))
+        .collect();
+    if !closed.is_empty() {
+        tracing::info!(
+            "placement config: a Run of code from a fork may not name these profiles, each \
+             because of the field beside it: {}. Set `allow_fork_code: true` on one a fork may \
+             have, or `false` to keep it closed and off this list",
+            closed.join(", ")
+        );
+    }
 
     // Declarative connections (ADR-0060 part D): the `connections:` block is
     // ALREADY parsed, validated and credential-resolved by the config gate — so

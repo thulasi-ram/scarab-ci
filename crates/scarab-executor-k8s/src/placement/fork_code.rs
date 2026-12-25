@@ -2,17 +2,19 @@
 //! (git-bug 952b9d8).
 //!
 //! The author of a fork's pull request writes the Pipeline its Run reads, so
-//! they choose the profiles too. Most only choose nodes. One that gives the
-//! Pod a credential or a way to the node would give it to a stranger, so the
-//! Step is refused, unless the operator says with `allow_fork_code` that a
-//! fork may have the profile. The mark works the other way too: `false`
-//! keeps a fork off nodes that only cost money.
+//! they choose the profiles too. Most only choose nodes, and those a fork may
+//! name. Any other could give a stranger a credential or a way to the node,
+//! so the Step is refused, unless the operator says with `allow_fork_code`
+//! that a fork may have the profile. What counts as choosing nodes is a list
+//! ([`beyond_node_choice`]): a field it does not hold closes the profile. The
+//! mark works the other way too: `false` keeps a fork off nodes that only cost
+//! money.
 //!
 //! What a fork's Step gets without naming it, the baseline and the default
 //! profile, is not decided here: the server warns of it when it loads the
 //! config.
 
-use super::fragment::reaches_beyond_the_pod;
+use super::fragment::beyond_node_choice;
 use super::PlacementConfig;
 use scarab_pipeline::PlacementProfile;
 
@@ -30,8 +32,8 @@ impl PlacementConfig {
     }
 
     /// Whether a Step of fork code may name `profile`: as the operator
-    /// marked it, else when it gives nothing beyond a choice of node and
-    /// the like. Two unmarked profiles are allowed whatever they hold: the
+    /// marked it, else when every field of it is known to do no more than
+    /// choose nodes and the like. Two unmarked profiles are allowed whatever they hold: the
     /// default one, which the Step gets when it names none, and a
     /// `registry_auth_only` one, which a fork's push Step runs without.
     pub(super) fn allows_fork_code(&self, profile: &PlacementProfile) -> bool {
@@ -40,8 +42,20 @@ impl PlacementConfig {
                 || self
                     .default_profile()
                     .is_some_and(|default| default.name == profile.name)
-                || !profile.k8s.as_ref().is_some_and(reaches_beyond_the_pod)
+                || profile.k8s.as_ref().and_then(beyond_node_choice).is_none()
         })
+    }
+
+    /// The profiles without an `allow_fork_code` mark that a Step of fork
+    /// code may not name, each with the first field that closes it. The
+    /// server logs them at start, so an operator finds the ones to mark
+    /// before a fork's Run is refused.
+    pub fn closed_to_fork_code(&self) -> Vec<(&str, String)> {
+        self.profiles
+            .iter()
+            .filter(|p| p.allow_fork_code.is_none() && !self.allows_fork_code(p))
+            .filter_map(|p| Some((p.name.as_str(), beyond_node_choice(p.k8s.as_ref()?)?)))
+            .collect()
     }
 
     /// The mistake in an `allow_fork_code` mark the server refuses to start
@@ -90,44 +104,208 @@ mod tests {
     }
 
     // Attack: a fork's pull request names an operator profile that carries a
-    // credential or opens the node. Safe outcome: refused. The profiles most
-    // Pipelines name, which choose nodes, stay open to forks: refusing those
-    // would refuse every fork's Run of such a Pipeline.
+    // credential, opens the node, or does something nobody has looked at. Safe
+    // outcome: refused, with the field that closes the profile named to the
+    // operator. The profiles most Pipelines name, which choose nodes, stay open
+    // to forks: refusing those would refuse every fork's Run of such a Pipeline.
     #[test]
     fn a_fork_may_name_only_a_profile_that_gives_no_credential_and_no_node() {
-        let with = |spec: Value| json!({ "name": "p", "k8s": { "spec": spec } });
+        let profile = |k8s: Value| json!({ "name": "p", "k8s": k8s });
+        let with = |spec: Value| profile(json!({ "spec": spec }));
         let volume = |v: Value| with(json!({ "volumes": [v] }));
-        let step = |c: Value| with(json!({ "containers": [c] }));
-        for profile in [
-            with(json!({ "serviceAccountName": "deployer" })),
-            with(json!({ "automountServiceAccountToken": true })),
-            with(json!({ "hostPID": true })),
-            with(json!({ "hostNetwork": true })),
-            volume(json!({ "name": "v", "hostPath": { "path": "/mnt/cache" } })),
-            volume(json!({ "name": "v", "secret": { "secretName": "npmrc" } })),
-            volume(json!({ "name": "v", "projected": { "sources": [
-                { "serviceAccountToken": { "path": "t" } }
-            ] } })),
-            step(json!({ "name": "step", "envFrom": [{ "secretRef": { "name": "s" } }] })),
-            step(json!({ "name": "step", "env": [
-                { "name": "T", "valueFrom": { "secretKeyRef": { "name": "s", "key": "k" } } }
-            ] })),
-            step(json!({ "name": "dockerd", "securityContext": { "privileged": true } })),
+        let step = |mut c: Value| {
+            c["name"] = json!("step");
+            with(json!({ "containers": [c] }))
+        };
+        let meta = |m: Value| profile(json!({ "metadata": m }));
+        for (closed, by) in [
+            (
+                with(json!({ "serviceAccountName": "deployer" })),
+                "spec.serviceAccountName",
+            ),
+            (
+                with(json!({ "serviceAccount": null })),
+                "spec.serviceAccount",
+            ),
+            (
+                with(json!({ "automountServiceAccountToken": true })),
+                "spec.automountServiceAccountToken",
+            ),
+            // Without the field Kubernetes mounts the token.
+            (
+                with(json!({ "automountServiceAccountToken": null })),
+                "spec.automountServiceAccountToken",
+            ),
+            (with(json!({ "hostPID": true })), "spec.hostPID"),
+            (with(json!({ "hostNetwork": true })), "spec.hostNetwork"),
+            (
+                with(json!({ "shareProcessNamespace": true })),
+                "spec.shareProcessNamespace",
+            ),
+            (
+                with(json!({ "runtimeClassName": "kata" })),
+                "spec.runtimeClassName",
+            ),
+            (
+                with(json!({ "securityContext": null })),
+                "spec.securityContext",
+            ),
+            (
+                with(json!({ "nodeSelectors": { "a": "b" } })),
+                "spec.nodeSelectors",
+            ),
+            (
+                with(json!({ "initContainers": [{ "name": "login" }] })),
+                "spec.initContainers",
+            ),
+            (
+                with(json!({ "containers": [{ "name": "dockerd" }] })),
+                "spec.containers[0]",
+            ),
+            (
+                meta(json!({ "annotations": { "iam.amazonaws.com/role": "deploy" } })),
+                "metadata.annotations.iam.amazonaws.com/role",
+            ),
+            (
+                meta(json!({ "labels": { "team": "ci" } })),
+                "metadata.labels",
+            ),
+            (meta(Value::Null), "metadata"),
+            (
+                volume(json!({ "name": "v", "hostPath": { "path": "/mnt/cache" } })),
+                "spec.volumes[0].hostPath",
+            ),
+            (
+                volume(json!({ "name": "v", "secret": { "secretName": "npmrc" } })),
+                "spec.volumes[0].secret",
+            ),
+            (
+                volume(json!({ "name": "v", "nfs": { "server": "s", "path": "/" } })),
+                "spec.volumes[0].nfs",
+            ),
+            (
+                volume(json!({ "name": "v", "persistentVolumeClaim": { "claimName": "c" } })),
+                "spec.volumes[0].persistentVolumeClaim",
+            ),
+            (
+                volume(json!({ "name": "v", "csi": { "driver": "d" } })),
+                "spec.volumes[0].csi",
+            ),
+            (
+                volume(json!({ "name": "v", "projected": { "sources": [
+                    { "configMap": { "name": "c" } },
+                    { "serviceAccountToken": { "path": "t" } },
+                ] } })),
+                "spec.volumes[0].projected.sources[1].serviceAccountToken",
+            ),
+            // Merged into the baseline's volume of that name, whose sources
+            // would stay.
+            (
+                volume(json!({ "name": "v", "projected": {} })),
+                "spec.volumes[0].projected.sources",
+            ),
+            (
+                with(json!({
+                    "volumes": [{ "name": "npmrc" }],
+                    "containers": [{ "name": "step", "volumeMounts": [
+                        { "name": "npmrc", "mountPath": "/npmrc" }
+                    ] }],
+                })),
+                "spec.volumes[0]",
+            ),
+            (
+                step(json!({ "volumeMounts": [{ "name": "npmrc", "mountPath": "/npmrc" }] })),
+                "spec.containers[0].volumeMounts[0].name",
+            ),
+            (
+                step(json!({ "envFrom": [{ "secretRef": { "name": "s" } }] })),
+                "spec.containers[0].envFrom[0].secretRef",
+            ),
+            (
+                step(json!({ "env": [
+                    { "name": "T", "valueFrom": { "secretKeyRef": { "name": "s", "key": "k" } } }
+                ] })),
+                "spec.containers[0].env[0].valueFrom.secretKeyRef",
+            ),
+            (
+                step(json!({ "securityContext": { "seccompProfile": { "type": "Unconfined" } } })),
+                "spec.containers[0].securityContext",
+            ),
+            (
+                step(json!({ "resources": { "claims": [{ "name": "device" }] } })),
+                "spec.containers[0].resources.claims",
+            ),
         ] {
-            assert!(refused(profile.clone()), "{profile}");
+            assert!(refused(closed.clone()), "{closed}");
+            assert_eq!(
+                config(json!([closed])).closed_to_fork_code(),
+                [("p", by.to_string())]
+            );
         }
-        for profile in [
+        for open in [
             json!({ "name": "p" }),
+            meta(json!({ "annotations": {
+                "karpenter.sh/do-not-disrupt": "true",
+                "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+            } })),
             with(json!({
-                "nodeSelector": { "kubernetes.io/arch": "arm64" },
+                "nodeSelector": { "kubernetes.io/arch": "arm64", "pool": null },
                 "tolerations": [{ "key": "ci", "operator": "Exists" }],
-                "imagePullSecrets": [{ "name": "registry" }],
-                "volumes": [{ "name": "scratch", "emptyDir": {} }],
-                "containers": [{ "name": "step", "env": [{ "name": "A", "value": "b" }] }],
+                "affinity": { "podAntiAffinity": {} },
+                "topologySpreadConstraints": [],
+                "schedulerName": "volcano",
+                "priorityClassName": "ci",
+                "priority": 10,
+                "preemptionPolicy": "Never",
+                "terminationGracePeriodSeconds": 60,
+                "activeDeadlineSeconds": 3600,
+                "resources": { "limits": { "memory": "8Gi" } },
             })),
-            with(json!({ "serviceAccountName": "default" })),
+            with(json!({
+                "dnsPolicy": "ClusterFirst",
+                "dnsConfig": { "options": [{ "name": "ndots", "value": "1" }] },
+                "hostAliases": [{ "ip": "10.0.0.1", "hostnames": ["cache"] }],
+                "enableServiceLinks": false,
+                "imagePullSecrets": [{ "name": "registry" }],
+            })),
+            with(json!({
+                "serviceAccountName": "default",
+                "serviceAccount": "",
+                "automountServiceAccountToken": false,
+                "hostPID": false,
+                "hostIPC": false,
+                "hostNetwork": false,
+            })),
+            with(json!({
+                "volumes": [
+                    { "name": "scratch", "emptyDir": {} },
+                    { "name": "ca", "configMap": { "name": "ca" } },
+                    { "name": "pod", "downwardAPI": { "items": [] } },
+                    { "name": "both", "projected": { "sources": [
+                        { "configMap": { "name": "ca" } },
+                        { "downwardAPI": { "items": [] } },
+                    ] } },
+                ],
+                "containers": [{
+                    "name": "step",
+                    "imagePullPolicy": "Always",
+                    "resources": { "requests": { "cpu": "2" }, "limits": { "nvidia.com/gpu": 1 } },
+                    "env": [
+                        { "name": "A", "value": "b" },
+                        { "name": "C", "valueFrom": { "configMapKeyRef": { "name": "c", "key": "k" } } },
+                        { "name": "F", "valueFrom": { "fieldRef": { "fieldPath": "status.podIP" } } },
+                        { "name": "R", "valueFrom": { "resourceFieldRef": { "resource": "limits.cpu" } } },
+                    ],
+                    "envFrom": [{ "prefix": "CI_", "configMapRef": { "name": "c" } }],
+                    "volumeMounts": [{ "name": "ca", "mountPath": "/ca", "readOnly": true }],
+                }],
+            })),
         ] {
-            assert!(!refused(profile.clone()), "{profile}");
+            assert_eq!(
+                config(json!([open])).closed_to_fork_code(),
+                Vec::<(&str, String)>::new()
+            );
+            assert!(!refused(open.clone()), "{open}");
         }
     }
 
