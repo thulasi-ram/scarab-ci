@@ -346,8 +346,8 @@ fork with the same head commit passes it:
 | `scarab/ci (fork)` | `success` | the fork's Run |
 
 The fork's Run posts under the fork name also when the repository's own Run does not have the lane.
-When a commit has only Runs of fork code, they post under `scarab/<pipeline>`, so a pull request from a
-fork answers the check your rule requires. If a Run of your own code starts on that commit later, it takes
+When all Runs of a pipeline on a commit are of fork code, they post under `scarab/<pipeline>`, so a pull
+request from a fork answers the check your rule requires. If a Run of your own code starts on that commit later, it takes
 `scarab/<pipeline>` over; a fork's Run that has already finished is not posted again.
 
 Fork code is a pull request from a fork, a Run started by hand or through the API on a commit that is
