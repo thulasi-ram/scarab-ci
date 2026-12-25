@@ -7,7 +7,15 @@ hero:
   announcement:
     text: Beta until 1.0.0
     link: https://github.com/thulasi-ram/scarab-ci/releases
-  tagline: A modern CI engine for Kubernetes, born out of frustration with Jenkins, Drone and Woodpecker.
+  tagline: |
+    <p class="sc-lead">A modern CI engine for Kubernetes, born out of frustration with Jenkins, Drone and Woodpecker.</p>
+    <ul class="sc-feats">
+      <li><a href="/scarab-ci/usage/pipeline-syntax/#environments--gates">Approval steps</a>: build, test, then wait for someone to say yes.</li>
+      <li><a href="/scarab-ci/usage/environments/">Environment approvers</a>: the org says who approves a deploy.</li>
+      <li><a href="/scarab-ci/usage/cloud-identities/">Cloud identities</a>: short-lived credentials, no keys to store.</li>
+      <li><a href="/scarab-ci/usage/policies/">Policies</a>: org rules such as "no deploys from a fork".</li>
+      <li><strong>GitHub and Forgejo</strong>: both at once, on one server.</li>
+    </ul>
   image:
     # The beetle mark: ink and gold on light, cream and gold on dark.
     light: ../../assets/brand/scarab.svg
@@ -151,12 +159,6 @@ only ever grows, so you can see everything that happened.
 
 ![A Scarab run: the step DAG, live logs, and an event timeline showing a retried step and the run paused on a manual deploy gate](../../assets/run-detail.jpg)
 
-## Lineage
-
-Scarab owes its shape to Woodpecker: lean CI that lives in your forge, without enterprise
-overhead. The main difference is scope. Woodpecker runs steps on Docker, on Kubernetes or on the
-host; Scarab runs them only on Kubernetes, which leaves us one backend to maintain.
-
 ## Where to go next
 
 <div class="sc-home-next">
@@ -187,6 +189,15 @@ breaking changes first. The README says
 
 <style>{`
 /* ===== Home-page scoped styles — do not leak to other pages ===== */
+
+/* ---- Beside the logo: what Scarab is, and what it gives you ---- */
+.hero .tagline { max-width: 31rem; }
+@media (min-width: 1024px) { .hero .hero-info { flex: 0 0 29rem; } .hero .hero-image { flex: 1 1 0; min-width: 0; } }
+.sc-lead { margin: 0; font-size: 1.4rem; line-height: 1.4; }
+.sc-feats { margin: 1.5rem 0 0; padding: 0; list-style: none; text-align: left; text-wrap: pretty; font-size: 1rem; line-height: 1.5; color: var(--muted-foreground); }
+.sc-feats li + li { margin-top: 0.6rem; }
+.sc-feats a, .sc-feats strong { font-weight: 600; color: var(--foreground); }
+.sc-feats a { text-decoration: underline; text-decoration-color: var(--scarab-emerald); text-underline-offset: 0.25em; }
 
 /* ---- "AI slop" introduction ---- */
 .sc-slop { display: grid; grid-template-columns: auto 1fr; gap: 3.5rem; align-items: center; margin: 0; }
