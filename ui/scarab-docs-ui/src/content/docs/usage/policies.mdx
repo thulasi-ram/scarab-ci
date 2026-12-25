@@ -306,24 +306,28 @@ rules:
 ## The list
 
 **Organization settings › Policies** lists the org's CEL Policies. Each row shows the Policy's
-checkpoint, **audit** for one in audit mode, the projects and Environments it applies to, its
-counts for the last 7 days and its version, with **Enforce** on an audit-mode row and **Manage**,
-which opens the Policy's page (`/orgs/<org>/settings/policies/<id>`). The page has three tabs:
-**Edit**, **History** and **Decisions**. **Export YAML**, **Import YAML** and **New policy** sit at
-the right of the list's header.
+name with **audit** for one in audit mode and its version, its checkpoint, the projects and
+Environments it applies to, and how many Runs or Steps it denied in the last 7 days (for an
+audit-mode one, would have denied), with **Enforce** on an audit-mode row and **Manage**, which opens the Policy's page (`/orgs/<org>/settings/policies/<id>`). The page has three tabs:
+**Edit**, **History** and **Decisions**. **New policy** sits beside the page title, and **More**
+next to it has **Export YAML** and **Import YAML**. On a Policy's page, **More** has **Delete
+policy**.
 
 Library and plugin policies are not on this list: each is edited on Libraries or Plugins (below).
 
 ## Write one in the editor
 
-**New policy** opens the editor on its own page, in five numbered parts:
+**New policy** opens the editor on its own page, in four parts:
 
-1. **Policy**: the name, and the checkpoint. Changing the checkpoint checks the rules again
-   against the new input.
-2. **Applies to**: `match`. Trigger kinds show at `run.create` only.
-3. **Mode**: audit or enforce.
-4. **Rules**: each rule's condition and message. Every rule denies.
-5. **Try it**: runs the draft over recent decisions (below).
+- **Policy**: the name, the checkpoint and the mode, audit or enforce. Changing the checkpoint
+  checks the rules again against the new input.
+- **Applies to**: `match`. One line while it is every project, Environment and trigger; **Edit**
+  opens its fields. Trigger kinds show at `run.create` only.
+- **Rules**: each rule's condition and message. Every rule denies.
+- **Try it**: runs the draft over recent decisions (below).
+
+The bar at the bottom of the window has the reason, kept in the history, and **Add policy** or
+**Save**.
 
 While you type, the server checks the draft (`POST /v1/orgs/{org}/policies/check`) and the page
 shows each finding where it belongs: a name or `match` problem under its field, a rule's under

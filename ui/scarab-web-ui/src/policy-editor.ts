@@ -394,11 +394,10 @@ export function policyYaml(body: PolicyBody): string {
 /** A Policy's counts over the window (`PolicyCountsDto`). */
 export type WindowCounts = { matched: number; denied: number; would_deny: number };
 
-/** The list's "denied / would deny N in 7 days": an audit-mode Policy
- *  counts what it would have denied, an enforced one what it denied. */
-export function windowCountLabel(c: WindowCounts | undefined, mode: string | undefined, days: number): string {
-  const n = mode === "audit" ? (c?.would_deny ?? 0) : (c?.denied ?? 0);
-  return `${mode === "audit" ? "would deny" : "denied"} ${n} in ${days} days`;
+/** The list's count under "Denied in 7 days": an audit-mode Policy counts
+ *  what it would have denied, and says so; an enforced one what it denied. */
+export function windowCountLabel(c: WindowCounts | undefined, mode: string | undefined): string {
+  return mode === "audit" ? `would deny ${c?.would_deny ?? 0}` : `${c?.denied ?? 0}`;
 }
 
 export const VERDICT_LABEL: Record<string, string> = {
