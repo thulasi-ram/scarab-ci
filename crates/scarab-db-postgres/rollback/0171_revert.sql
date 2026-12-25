@@ -13,7 +13,7 @@
 -- Then run it, e.g. `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0171_revert.sql`
 -- (so psql exits non-zero when a statement fails).
 --
--- To go back further, run 0169_revert.sql next, then the scripts it names.
+-- To go back further, run 0170_revert.sql next, then the scripts it names.
 
 BEGIN;
 
