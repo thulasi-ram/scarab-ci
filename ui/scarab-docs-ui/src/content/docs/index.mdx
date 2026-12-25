@@ -31,29 +31,35 @@ import AsciiScene from '../../components/AsciiScene.astro';
   <div class="sc-rail"><span><a href="/scarab-ci/usage/policies/">Policies</a>: org rules such as "no deploys from a fork", checked at every diamond</span></div>
   <div class="sc-steps">
     <div class="sc-stage">
-      <div class="sc-row"><span class="sc-node from">push</span><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span></div>
+      <div class="sc-row"><span class="sc-node from">push</span><span class="sc-link"><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span></span></div>
       <p class="sc-name">GitHub and Forgejo</p>
       <p class="sc-text">Both at once, on one server.</p>
     </div>
     <div class="sc-stage">
-      <div class="sc-row"><span class="sc-node ok">build</span><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span></div>
+      <div class="sc-row"><span class="sc-node ok">build</span><span class="sc-link"><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span><svg class="sc-fan" aria-hidden="true"><path d="M0 75H60M60 19H9Q1 19 1 27V123Q1 131 9 131H60"/></svg></span></div>
       <p class="sc-name"><a href="/scarab-ci/usage/pipeline-syntax/">Steps</a></p>
       <p class="sc-text">Each in its own Pod, in parallel.</p>
     </div>
     <div class="sc-stage fan">
-      <div class="sc-row"><span class="sc-wire"></span><svg class="sc-fan" viewBox="0 0 36 112" aria-hidden="true"><path d="M0 56H36M0 56H10Q18 56 18 48V24Q18 16 26 16H36M10 56Q18 56 18 64V88Q18 96 26 96H36"/></svg><div class="sc-branches"><span class="sc-node ok">test</span><span class="sc-node ok">lint</span><span class="sc-node ok">scan</span></div><svg class="sc-fan" viewBox="0 0 36 112" aria-hidden="true"><path d="M0 56H36M0 16H10Q18 16 18 24V48Q18 56 26 56M0 96H10Q18 96 18 88V64Q18 56 26 56"/></svg></div>
+      <span class="sc-up lib"></span>
+      <div class="sc-row"><div class="sc-branches"><span class="sc-node ok">test</span><span class="sc-node ok">lint</span><span class="sc-node ok">scan</span></div><span class="sc-link"><svg class="sc-fan join" aria-hidden="true"><path d="M0 75H60M60 19H9Q1 19 1 27V123Q1 131 9 131H60"/></svg><span class="sc-wire"></span></span></div>
     </div>
     <div class="sc-stage">
-      <div class="sc-row"><span class="sc-over"><span class="sc-drop"></span></span><span class="sc-node wait">approve</span><span class="sc-wire later"></span><span class="sc-drop later"></span><span class="sc-wire later"></span></div>
+      <div class="sc-row"><span class="sc-over"><span class="sc-drop"></span></span><span class="sc-node wait">approve</span><span class="sc-link"><span class="sc-wire"></span><span class="sc-drop later"></span><span class="sc-wire"></span></span></div>
       <p class="sc-name"><a href="/scarab-ci/usage/environments/">Environment approvers</a></p>
       <p class="sc-text">The Run waits here. The org says who can let it through.</p>
     </div>
     <div class="sc-stage">
-      <div class="sc-row"><span class="sc-node todo">deploy</span></div>
+      <div class="sc-row"><span class="sc-node todo">deploy</span><span class="sc-link"><span class="sc-wire"></span></span></div>
       <p class="sc-name"><a href="/scarab-ci/usage/cloud-identities/">Cloud identities</a></p>
       <p class="sc-text">Short-lived credentials, no keys to store.</p>
     </div>
+    <div class="sc-stage">
+      <span class="sc-up plug"></span>
+      <div class="sc-row"><span class="sc-node todo">live</span></div>
+    </div>
   </div>
+  <div class="sc-base"><span><a href="/scarab-ci/usage/libraries/">Libraries</a>: Steps to reuse</span><span><a href="/scarab-ci/usage/deploying-with-argo-cd/">Plugins</a>: Argo CD, MCP</span></div>
 </div>
 
 <div class="sc-slop">
@@ -217,8 +223,8 @@ breaking changes first. The README says
 @media (min-width: 1024px) { .hero .hero-info { flex: 0 0 29rem; } .hero .hero-image { flex: 1 1 0; min-width: 0; } }
 .sc-lead { margin: 0; font-size: 1.4rem; line-height: 1.4; }
 .sl-markdown-content .sc-flow p, .sl-markdown-content .sc-flow div { margin: 0; }
-.sc-flow { margin: 0 0 4rem; }
-.sl-markdown-content .sc-flow .sc-node { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 0.5rem; height: 2.4rem; padding: 0 0.85rem; border: 1.5px solid var(--scarab-emerald); border-radius: 3px; background: var(--background); font-family: var(--sl-font-mono); font-size: 0.9rem; font-weight: 500; line-height: 1; white-space: nowrap; color: var(--foreground); }
+.sc-flow { --sc-line: color-mix(in oklab, var(--muted-foreground) 80%, var(--background)); margin: 0 0 4rem; }
+.sl-markdown-content .sc-flow .sc-node { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 0.5rem; height: 2.375rem; padding: 0 0.85rem; border: 1.5px solid var(--scarab-emerald); border-radius: 3px; background: var(--background); font-family: var(--sl-font-mono); font-size: 0.9rem; font-weight: 500; line-height: 1; white-space: nowrap; color: var(--foreground); }
 .sc-node.ok::before { content: "\\2713"; color: var(--scarab-emerald); }
 .sl-markdown-content .sc-flow .sc-node.from { border-color: var(--border); }
 .sl-markdown-content .sc-flow .sc-node.wait { border-color: var(--scarab-copper); box-shadow: 0 0 0 4px color-mix(in oklab, var(--scarab-copper) 18%, transparent); }
@@ -229,39 +235,64 @@ breaking changes first. The README says
 .sl-markdown-content .sc-flow .sc-text { margin-top: 0.3rem; font-size: 0.9rem; line-height: 1.5; color: var(--muted-foreground); }
 /* 1.5px, like the fan's strokes. A 1.5px border is rounded down to 1px on a
  * 1x screen, so this is a 2px one scaled. */
-.sc-wire { flex: 1; min-width: 1.25rem; height: 0; border-top: 2px solid var(--scarab-emerald); transform: scaleY(0.75); }
-.sc-wire.later { border-color: color-mix(in oklab, var(--muted-foreground) 45%, transparent); }
-.sc-stage.fan .sc-wire { min-width: 0; }
-.sc-stage .sc-row { position: relative; display: flex; align-items: center; height: 2.4rem; }
+.sc-wire { flex: 1 1 0; height: 0; border-top: 2px solid var(--sc-line); transform: scaleY(0.75); }
+.sc-stage .sc-row { position: relative; display: flex; align-items: center; height: 2.375rem; }
 .sc-stage .sc-name, .sc-stage .sc-text { padding-right: 1.25rem; }
-/* From just before the first diamond to just after the last one, which centres
- * it over push to deploy. The percentages follow the columns of .sc-steps. */
-.sl-markdown-content .sc-flow .sc-rail { display: flex; align-items: center; justify-content: center; width: calc(58.72% + 83px); height: 2.3rem; margin-left: calc(10.02% + 12px); padding: 0 0.6rem; border: 2px dotted var(--scarab-copper); border-radius: 0.5rem; font-size: 0.9rem; text-align: center; color: var(--muted-foreground); }
+/* From just before the first diamond, which is in the middle of the first gap,
+ * and as far in from the right, so it is centred over the Run. */
+.sl-markdown-content .sc-flow .sc-rail { display: flex; align-items: center; justify-content: center;  height: 2.3rem; margin: 0 calc(10% + 10px); padding: 0 0.6rem; border: 2px dotted var(--scarab-copper); border-radius: 0.5rem; font-size: 0.9rem; text-align: center; color: var(--muted-foreground); }
 .sl-markdown-content .sc-rail a { font-family: var(--scarab-display); font-weight: 700; color: var(--scarab-copper); border-color: var(--scarab-copper); text-decoration-color: var(--scarab-copper); }
-.sc-steps { display: grid; grid-template-columns: 1fr 0.87fr 0.92fr 1.28fr 0.92fr; padding-top: 3.7rem; }
-.sc-drop { position: relative; z-index: 1; flex: none; width: 0.8rem; height: 0.8rem; margin: 0 0.15rem !important; }
-.sc-drop::before { content: ""; position: absolute; left: calc(50% - 1px); bottom: 100%; height: 4.5rem; border-left: 2px dotted var(--scarab-copper); }
+/* Every gap between two boxes is the same: each stage is its box and a link,
+ * and grows by an equal share. The captions add no width of their own. */
+.sc-steps { display: flex; padding-top: 4.9rem; }
+.sc-stage { flex: 1 0 auto; }
+.sc-stage:last-child { flex: none; width: 5.6rem; }
+.sl-markdown-content .sc-flow .sc-stage .sc-name, .sl-markdown-content .sc-flow .sc-stage .sc-text { width: 0; min-width: 100%; text-wrap: balance; }
+.sl-markdown-content .sc-flow .sc-node:not(.wait) { width: 5.6rem; justify-content: center; }
+/* What the org adds, on a rail under the Run, from where a library joins it (a
+ * Step) to where a plugin does (Argo CD says the deploy is live). */
+.sc-stage { position: relative; }
+.sc-up { position: absolute; bottom: -1.5rem; border-left: 2px dotted var(--sc-line); }
+.sc-up { left: calc(2.8rem - 1px); }
+.sc-up.lib { top: 94px; }
+.sc-up.plug { top: 38px; }
+.sl-markdown-content .sc-flow .sc-base { display: flex; align-items: center; justify-content: space-between; gap: 0.3rem 2.5rem; height: 2.3rem; margin: 1.5rem 1.4rem 0 calc(40% - 37px); padding: 0 1rem; border: 2px dotted var(--sc-line); border-radius: 0.5rem; font-size: 0.9rem; color: var(--muted-foreground); }
+.sl-markdown-content .sc-base span { margin: 0; }
+.sl-markdown-content .sc-base a { font-family: var(--scarab-display); font-weight: 700; }
+.sc-link { display: flex; align-items: center; flex: 1 1 0; }
+.sc-link { min-width: 4rem; }
+.sc-drop { position: relative; z-index: 1; flex: none; width: 0.6rem; height: 0.6rem; margin: 0 0.15rem !important; }
+.sc-drop::before { content: ""; position: absolute; left: calc(50% - 1px); bottom: 100%; height: 5.8rem; border-left: 2px dotted var(--scarab-copper); }
 .sc-drop::after { content: ""; position: absolute; inset: 0; transform: rotate(45deg); border-radius: 0.1rem; background: var(--scarab-copper); }
 .sc-drop.later::after { background: var(--background); border: 1.5px solid var(--scarab-copper); }
-.sc-over { position: absolute; left: 3.9rem; top: -0.4rem; z-index: 2; }
+.sc-over { position: absolute; left: 4.2rem; top: -0.3rem; z-index: 2; }
 .sc-over .sc-drop { display: block; }
-.sc-over .sc-drop::before { height: 3.3rem; }
+.sc-over .sc-drop::before { height: 4.6rem; }
 /* Three Steps side by side: centred on the wire, taller than the row. */
-.sc-branches { display: grid; gap: 0.5rem; flex: none; }
-.sl-markdown-content .sc-flow .sc-branches .sc-node { height: 2rem; margin: 0; }
-/* The turns are those of the Run page's graph (Dag.tsx): one shared vertical
- * 18px before the next box, 8px corners. */
-.sl-markdown-content .sc-flow .sc-fan { flex: none; width: 36px; height: 112px; max-width: none; margin: 0; }
-.sc-fan path { fill: none; stroke: var(--scarab-emerald); stroke-width: 1.5; }
-@media (max-width: 900px) {
+.sc-branches { display: grid; gap: 18px 0.5rem; flex: none; }
+.sl-markdown-content .sc-flow .sc-branches .sc-node { margin: 0; }
+/* Drawn like the Run page's graph (Dag.tsx): one shared vertical, 8px corners.
+ * Unlike there, the single line meets that vertical square. The strokes run
+ * past the edge, so the width sets how long the lines to the boxes are. */
+.sl-markdown-content .sc-flow .sc-fan { flex: none; width: 32px; height: 150px; max-width: none; margin: 0; overflow: hidden; }
+.sc-fan.join { transform: scaleX(-1); }
+.sc-fan path { fill: none; stroke: var(--sc-line); stroke-width: 1.5; }
+@media (max-width: 1023px) {
+  .sc-up { display: none; }
+  .sl-markdown-content .sc-flow .sc-base { flex-wrap: wrap; justify-content: center; height: auto; margin: 0; padding: 0.6rem 0.9rem; }
   .sl-markdown-content .sc-flow .sc-rail { width: auto; margin: 0 0 1.5rem; height: auto; padding: 0.6rem 0.9rem; }
-  .sc-steps { grid-template-columns: 1fr; padding-top: 0; }
+  .sc-flow { padding-right: 0; }
+  .sc-steps { flex-direction: column; padding-top: 0; }
   .sc-stage { padding-bottom: 1.5rem; }
+  .sc-stage:last-child { width: auto; }
   .sc-drop::before, .sl-markdown-content .sc-flow .sc-fan { display: none; }
   .sc-stage.fan { padding-bottom: 2.1rem; }
-  .sc-stage.fan .sc-wire { display: none; }
+  .sc-stage.fan .sc-link { display: none; }
   .sc-branches { grid-auto-flow: column; }
-  .sc-row > .sc-wire:last-child { display: none; }
+  .sc-link > .sc-drop + .sc-wire, .sc-link > .sc-wire:only-child { display: none; }
+}
+@media (max-width: 350px) {
+  .sl-markdown-content .sc-flow .sc-branches .sc-node { width: auto; }
 }
 
 /* ---- "AI slop" introduction ---- */
