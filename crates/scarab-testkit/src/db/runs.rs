@@ -221,20 +221,6 @@ impl InMemoryState {
         Ok(())
     }
 
-    /// `run`'s intervention count (`runs.rearm_seq`).
-    pub(super) fn rearm_seq(&self, run: &RunId) -> u64 {
-        self.run_rearm_seqs.get(run).copied().unwrap_or(0)
-    }
-
-    /// `Conflict` once an intervention was committed on `run` since
-    /// `rearm_seq` was read.
-    pub(super) fn holds_rearm_seq(&self, run: &RunId, rearm_seq: u64) -> Result<(), DbError> {
-        if self.rearm_seq(run) != rearm_seq {
-            return Err(DbError::Conflict);
-        }
-        Ok(())
-    }
-
     fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError> {
         Ok(self.runs.get(run).map(|status| RunGuard {
             status: *status,
@@ -308,11 +294,7 @@ impl InMemoryState {
         for w in &iv.writes {
             match w {
                 InterventionWrite::Step(c) => self.check_step_transition(run, &c.step, c.from)?,
-                InterventionWrite::CloseWait { step, .. } if matches!(&self.gate_resolve_race, Some((s, _)) if s == step) =>
-                {
-                    let (_, at) = self.gate_resolve_race.take().expect("matched above");
-                    self.resolve_gate_wait(run, step, &super::steps::released_at(at));
-                }
+                InterventionWrite::CloseWait { step, .. } => self.land_gate_resolve_race(run, step),
                 _ => {}
             }
         }

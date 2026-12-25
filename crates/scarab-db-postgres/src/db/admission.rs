@@ -5,39 +5,41 @@ use scarab_engine::stores::AdmissionStore;
 
 use crate::*;
 
-/// Whether `holder` keeps the slot it holds
-/// ([`AdmissionStore::acquire_slot`]'s rule). The pending teardowns are read
-/// after the status: the commit that ended the Run wrote them, so a Run seen
-/// ended is seen with them.
-async fn keeps_slot(conn: &mut sqlx::PgConnection, holder: &str) -> Result<bool, DbError> {
-    let Some(row) = sqlx::query("SELECT status, concurrency_policy FROM runs WHERE id = $1")
-        .bind(holder)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(db_err)?
-    else {
-        return Ok(false);
-    };
-    if !run_status_from_str(row.get::<String, _>("status"))?.is_terminal() {
-        return Ok(true);
-    }
-    let policy: Option<String> = row.get("concurrency_policy");
-    if !ConcurrencyPolicy::from_wire(policy.as_deref().unwrap_or("queue"))
-        .keeps_slot_for_step_pods()
-    {
-        return Ok(false);
-    }
-    sqlx::query_scalar(
-        "SELECT EXISTS (
+impl PostgresDb {
+    /// Whether `holder` keeps the slot it holds
+    /// ([`AdmissionStore::acquire_slot`]'s rule). The pending teardowns are read
+    /// after the status: the commit that ended the Run wrote them, so a Run seen
+    /// ended is seen with them.
+    async fn keeps_slot(conn: &mut sqlx::PgConnection, holder: &str) -> Result<bool, DbError> {
+        let Some(row) = sqlx::query("SELECT status, concurrency_policy FROM runs WHERE id = $1")
+            .bind(holder)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?
+        else {
+            return Ok(false);
+        };
+        if !run_status_from_str(row.get::<String, _>("status"))?.is_terminal() {
+            return Ok(true);
+        }
+        let policy: Option<String> = row.get("concurrency_policy");
+        if !ConcurrencyPolicy::from_wire(policy.as_deref().unwrap_or("queue"))
+            .keeps_slot_for_step_pods()
+        {
+            return Ok(false);
+        }
+        sqlx::query_scalar(
+            "SELECT EXISTS (
              SELECT 1 FROM outbox
              WHERE run_id = $1 AND kind = ANY($2)
                AND dispatched_at IS NULL AND dead_lettered_at IS NULL)",
-    )
-    .bind(holder)
-    .bind(scarab_engine::STEP_TEARDOWNS.to_vec())
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(db_err)
+        )
+        .bind(holder)
+        .bind(scarab_engine::STEP_TEARDOWNS.to_vec())
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)
+    }
 }
 
 #[async_trait]
@@ -112,7 +114,7 @@ impl AdmissionStore for PostgresDb {
             }
             Some(h) if h == run.0 => None, // already ours (idempotent)
             Some(h) => {
-                if keeps_slot(&mut tx, &h).await? {
+                if Self::keeps_slot(&mut tx, &h).await? {
                     Some(RunId(h))
                 } else {
                     sqlx::query("UPDATE concurrency_slots SET holder = $2 WHERE group_key = $1")
@@ -131,7 +133,7 @@ impl AdmissionStore for PostgresDb {
 
     async fn release_slot(&self, group: &str, run: &RunId) -> Result<(), DbError> {
         let mut conn = self.pool().acquire().await.map_err(db_err)?;
-        if keeps_slot(&mut conn, &run.0).await? {
+        if Self::keeps_slot(&mut conn, &run.0).await? {
             return Ok(());
         }
         sqlx::query("DELETE FROM concurrency_slots WHERE group_key = $1 AND holder = $2")

@@ -1051,6 +1051,41 @@ impl InMemoryState {
         Ok(())
     }
 
+    /// `run`'s intervention count (`runs.rearm_seq`).
+    fn rearm_seq(&self, run: &RunId) -> u64 {
+        self.run_rearm_seqs.get(run).copied().unwrap_or(0)
+    }
+
+    /// `Conflict` once an intervention was committed on `run` since
+    /// `rearm_seq` was read.
+    fn holds_rearm_seq(&self, run: &RunId, rearm_seq: u64) -> Result<(), DbError> {
+        if self.rearm_seq(run) != rearm_seq {
+            return Err(DbError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Fire the [`InMemoryDb::arm_gate_resolve_race`] seam when it is armed for
+    /// `step`: a peer's release, a pass with no fence, lands first.
+    fn land_gate_resolve_race(&mut self, run: &RunId, step: &StepId) {
+        let Some((_, at)) = self.gate_resolve_race.take_if(|(s, _)| s == step) else {
+            return;
+        };
+        let released = scarab_engine::GateResolution {
+            passed: true,
+            reason: "released".to_string(),
+            expired: false,
+            by: None,
+            via: None,
+            fence: None,
+            legacy_started_at: at,
+            at,
+            outputs: None,
+            condition: None,
+        };
+        self.resolve_gate_wait(run, step, &released);
+    }
+
     /// [`GateStore::resolve_gate_wait`] under the caller's lock — shared by the port and
     /// the [`InMemoryDb::arm_gate_resolve_race`] seam.
     ///
