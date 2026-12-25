@@ -217,3 +217,22 @@ pub(super) fn run_transition_writes(
 pub fn run_status_post_key(run: &RunId, generation: u64, to: RunStatus) -> String {
     format!("status:{}:g{generation}:{to:?}", run.0)
 }
+
+/// The [`RUN_STATUS_CHANGED`] message of a Rerun or Retry of `run` planned
+/// against `guard`. The Run takes over the commit status name it posts under,
+/// and a Run that is still running has no transition to post: without this
+/// message the commit would show another Run's verdict until this one ends.
+/// Keyed by the intervention count it leaves the Run with.
+pub(super) fn claim_status_message(run: &RunId, guard: &RunGuard, now: Timestamp) -> OutboxMessage {
+    OutboxMessage {
+        id: crate::OutboxId(0),
+        run: run.clone(),
+        kind: RUN_STATUS_CHANGED.to_string(),
+        payload: serde_json::json!({
+            "to": RunStatus::Running,
+            "generation": guard.generation + u64::from(guard.status.is_terminal()),
+        }),
+        idempotency_key: format!("status:{}:claim:i{}", run.0, guard.rearm_seq + 1),
+        at: now,
+    }
+}

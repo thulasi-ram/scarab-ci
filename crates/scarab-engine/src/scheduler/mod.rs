@@ -144,9 +144,11 @@ pub const PROVISIONING_DEADLINE_SECS: u32 = 30 * 60;
 pub const LAUNCH_STEP: &str = "launch_step";
 
 /// Outbox `kind` for "this run changed status" — the notification a forge-status
-/// drainer consumes to post commit statuses/checks back (ADR-0010, 0013). The
-/// payload is `{ "to": <RunStatus> }`; the key is unique per (run, state) so the
-/// same transition enqueues exactly one post.
+/// drainer consumes to post commit statuses/checks back (ADR-0010, 0013). A
+/// Rerun and a Retry write one too, with the claim on the commit status name.
+/// The payload is `{ "to": <RunStatus>, "generation": <u64> }`; the key is
+/// unique per (run, generation, state), or per intervention for a claim, so
+/// the same transition enqueues exactly one post.
 pub const RUN_STATUS_CHANGED: &str = "run_status_changed";
 
 /// Outbox `kind` for "this run finished": written in the same commit as a

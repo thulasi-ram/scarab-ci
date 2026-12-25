@@ -7,9 +7,9 @@ use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::RunStore;
 use scarab_engine::{
-    AttemptOutcome, DbError, EventKind, InterventionWrite, OutboxMessage, RunGuard, RunId,
-    RunIntervention, RunService, RunStatus, RunSummary, ServiceStatus, StepId, StepStatus,
-    Timestamp,
+    AttemptOutcome, DbError, EventKind, EventPayload, InterventionWrite, OutboxMessage, RunGuard,
+    RunId, RunIntervention, RunService, RunStatus, RunSummary, ServiceStatus, StatusClaim, StepId,
+    StepStatus, Timestamp,
 };
 
 use super::{InMemoryDb, InMemoryState};
@@ -229,6 +229,71 @@ impl InMemoryState {
         }))
     }
 
+    fn status_claims(
+        &self,
+        run: &RunId,
+        sha: &str,
+        after: Option<&StatusClaim>,
+        limit: u32,
+    ) -> Vec<StatusClaim> {
+        let rival = |r: &RunId, status: RunStatus| {
+            let same_commit = self
+                .run_origin
+                .get(r)
+                .is_some_and(|(_, _, _, s, _, _, _)| s.as_deref() == Some(sha));
+            let tenant = self.run_tenant.get(run);
+            let id = self.run_repository_id.get(run);
+            same_commit
+                && ((tenant.is_some() && tenant == self.run_tenant.get(r))
+                    || (id.is_some() && id == self.run_repository_id.get(r)))
+                && !(self.creating.contains(r) && status == RunStatus::Pending)
+        };
+        let mut claims: Vec<StatusClaim> = self
+            .runs
+            .iter()
+            .filter(|&(r, status)| r == run || rival(r, *status))
+            .filter(|&(r, _)| !self.run_replaced_by.contains_key(r))
+            .map(|(r, _)| StatusClaim {
+                run: r.clone(),
+                pipeline: self.run_pipeline.get(r).cloned(),
+                at: self.status_claimed_at(r),
+            })
+            .collect();
+        let newest_first =
+            |a: &StatusClaim, b: &StatusClaim| (b.at, &b.run.0).cmp(&(a.at, &a.run.0));
+        claims.sort_by(newest_first);
+        claims
+            .into_iter()
+            .filter(|c| after.is_none_or(|a| newest_first(a, c).is_lt()))
+            .take(limit as usize)
+            .collect()
+    }
+
+    /// `runs.status_claimed_at`, else for a Run with an intervention its last
+    /// Rerun or Retry request in the journal, else when it was created.
+    fn status_claimed_at(&self, run: &RunId) -> Timestamp {
+        let requested = || {
+            self.events
+                .iter()
+                .rev()
+                .filter(|e| &e.run == run && self.rearm_seq(run) > 0)
+                .find(|e| {
+                    matches!(
+                        e.kind,
+                        EventPayload::RunRerunRequested { .. }
+                            | EventPayload::StepRetryRequested { .. }
+                    )
+                })
+                .map(|e| e.at)
+        };
+        self.run_status_claimed
+            .get(run)
+            .copied()
+            .or_else(requested)
+            .or_else(|| self.run_created.get(run).copied())
+            .unwrap_or(Timestamp(0))
+    }
+
     /// The Postgres guarded CAS: `run` still matches `guard`.
     fn holds_run_guard(&self, run: &RunId, guard: &RunGuard) -> Result<(), DbError> {
         if self.run_guard(run)?.as_ref() != Some(guard) {
@@ -323,6 +388,7 @@ impl InMemoryState {
                     .contains_key(&(run.clone(), *take, name.clone())),
                 InterventionWrite::Journal(_)
                 | InterventionWrite::ClearInput(_)
+                | InterventionWrite::ClaimStatusName(_)
                 | InterventionWrite::Run { .. } => true,
             };
             if !holds {
@@ -375,6 +441,10 @@ impl InMemoryState {
                         (run.clone(), *take, name.clone()),
                         (ServiceStatus::Starting, None, iv.at),
                     );
+                }
+                InterventionWrite::ClaimStatusName(message) => {
+                    self.run_status_claimed.insert(run.clone(), iv.at);
+                    self.enqueue_outbox(message);
                 }
                 InterventionWrite::Run { to, events, outbox } => {
                     self.move_run(run, iv.guard.status, *to);
@@ -535,6 +605,16 @@ impl RunStore for InMemoryDb {
 
     async fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError> {
         self.state().run_guard(run)
+    }
+
+    async fn status_claims(
+        &self,
+        run: &RunId,
+        sha: &str,
+        after: Option<&StatusClaim>,
+        limit: u32,
+    ) -> Result<Vec<StatusClaim>, DbError> {
+        Ok(self.state().status_claims(run, sha, after, limit))
     }
 
     async fn commit_run_transition(

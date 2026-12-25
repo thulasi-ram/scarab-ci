@@ -158,6 +158,23 @@ async fn migrate_builds_runs_tenant_project_key_idx_again_when_it_is_invalid() {
     .await;
 }
 
+/// 0172's `runs_origin_sha_idx`, the Runs of one commit.
+#[tokio::test]
+async fn migrate_builds_runs_origin_sha_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index("runs_origin_sha_idx", "runs", "origin_sha", 172, |db| {
+        Box::pin(async move {
+            for id in ["r1", "r2"] {
+                let run = RunId(id.into());
+                db.create_run(&run, 1, 1, Timestamp(7)).await.unwrap();
+                db.set_run_origin(&run, "push", None, None, Some("abc123"), None, None, None)
+                    .await
+                    .unwrap();
+            }
+        })
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn migrate_builds_runs_replace_waiting_idx_again_when_it_is_invalid() {
     rebuilds_an_invalid_concurrent_index(

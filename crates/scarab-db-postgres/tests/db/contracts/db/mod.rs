@@ -70,6 +70,7 @@ mod intervention;
 mod logs;
 mod outbox;
 mod run_gate_stop;
+mod status_claims;
 
 fn attempt(id: &str, started_at: i64) -> Attempt {
     Attempt {
