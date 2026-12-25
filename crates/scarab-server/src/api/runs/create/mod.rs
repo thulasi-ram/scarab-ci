@@ -887,7 +887,8 @@ mod tests {
         headers.insert("idempotency-key", "release-1.4".parse().unwrap());
         let scope = KeyScope { route, project };
         let start = start_key(&headers, caller, scope, || request.clone())
-            .unwrap()
+            .ok()
+            .flatten()
             .expect("the request has a key");
         (start.key, start.request)
     }
