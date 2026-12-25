@@ -681,18 +681,96 @@ pub async fn rerun_step_widened(
     by: Option<String>,
     via: Option<DelegationTrail>,
 ) -> Result<RerunPlan, RerunError> {
-    ensure_creation_finished(db, run).await?;
+    let request = RearmRequest {
+        run,
+        step: target,
+        kind: RearmKind::Rerun,
+        unchanged_since: None,
+        by: by.as_deref(),
+        via: via.as_ref(),
+    };
+    Ok(rearm(db, clock, snapshots, request).await?.plan)
+}
+
+/// What a person asks of one Step of a Run ([`rearm`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RearmKind {
+    /// [`rerun_step_widened`].
+    Rerun,
+    /// [`retry_step_widened`].
+    Retry,
+    /// [`ask_anyway`].
+    AskAnyway,
+}
+
+/// One request to [`rearm`] a Step.
+#[derive(Debug, Clone, Copy)]
+pub struct RearmRequest<'a> {
+    pub run: &'a RunId,
+    pub step: &'a StepId,
+    pub kind: RearmKind,
+    /// The intervention counts ([`RunGuard::rearm_seq`]) the caller read the
+    /// Run at. A Run whose count is none of these was changed since, and the
+    /// request is refused ([`RerunError::ChangedSinceRead`]). `None`: no
+    /// requirement.
+    pub unchanged_since: Option<&'a [u64]>,
+    pub by: Option<&'a str>,
+    pub via: Option<&'a DelegationTrail>,
+}
+
+/// An accepted [`rearm`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rearmed {
+    /// The plan that was executed.
+    pub plan: RerunPlan,
+    /// The Run's intervention count after it.
+    pub rearm_seq: u64,
+}
+
+/// A Rerun, a Retry or ask anyway, held to the Run the caller read. The same
+/// request sent again after its answer was lost carries the same
+/// `unchanged_since`, so it is refused once the first one landed: the count
+/// is compared with the guard each plan reads, and the commit holds only on
+/// that guard (git-bug 1fc77ae).
+///
+/// It reads the guard, plans and commits; a commit that finds the Run
+/// changed since the guard was read plans again on the Run as it is now
+/// (git-bug 05a9dc5). The plan it returns is the one that landed.
+pub async fn rearm(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    snapshots: Option<&dyn WorkspaceSnapshots>,
+    request: RearmRequest<'_>,
+) -> Result<Rearmed, RerunError> {
+    ensure_creation_finished(db, request.run).await?;
     let ask = Intervention {
         db,
         clock,
         snapshots,
-        run,
-        target,
-        by: by.as_deref(),
-        via: via.as_ref(),
-        ask_anyway: false,
+        run: request.run,
+        target: request.step,
+        kind: request.kind,
+        unchanged_since: request.unchanged_since,
+        by: request.by,
+        via: request.via,
     };
-    ask.commit_rerun().await
+    for _ in 0..REPLAN_LIMIT {
+        let (plan, intervention) = match request.kind {
+            RearmKind::Rerun | RearmKind::AskAnyway => ask.plan_rerun().await?,
+            RearmKind::Retry => ask.plan_retry().await?,
+        };
+        match db.commit_intervention(None, &intervention).await {
+            Ok(()) => {
+                return Ok(Rearmed {
+                    plan,
+                    rearm_seq: intervention.guard.rearm_seq + 1,
+                })
+            }
+            Err(DbError::Conflict) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(RerunError::Contended)
 }
 
 /// **Ask anyway** (ADR-0094 §7): a Rerun of gate `gate`, which is Skipped by
@@ -718,36 +796,15 @@ pub async fn ask_anyway(
     by: Option<String>,
     via: Option<DelegationTrail>,
 ) -> Result<RerunPlan, RerunError> {
-    ensure_creation_finished(db, run).await?;
-    let ask = Intervention {
-        db,
-        clock,
-        snapshots,
+    let request = RearmRequest {
         run,
-        target: gate,
+        step: gate,
+        kind: RearmKind::AskAnyway,
+        unchanged_since: None,
         by: by.as_deref(),
         via: via.as_ref(),
-        ask_anyway: true,
     };
-    ask.commit_rerun().await
-}
-
-impl Intervention<'_> {
-    /// Read the guard, plan, commit; a commit that finds the Run changed
-    /// since the guard was read plans again on the Run as it is now
-    /// (git-bug 05a9dc5). The executed plan is the winning one.
-    async fn commit_rerun(&self) -> Result<RerunPlan, RerunError> {
-        let db = self.db;
-        for _ in 0..REPLAN_LIMIT {
-            let (plan, intervention) = self.plan_rerun().await?;
-            match db.commit_intervention(None, &intervention).await {
-                Ok(()) => return Ok(plan),
-                Err(DbError::Conflict) => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Err(RerunError::Contended)
-    }
+    Ok(rearm(db, clock, snapshots, request).await?.plan)
 }
 
 /// One Rerun or Retry request: what it reads and plans each time it plans
@@ -758,22 +815,28 @@ struct Intervention<'a> {
     snapshots: Option<&'a dyn WorkspaceSnapshots>,
     run: &'a RunId,
     target: &'a StepId,
+    kind: RearmKind,
+    unchanged_since: Option<&'a [u64]>,
     by: Option<&'a str>,
     via: Option<&'a DelegationTrail>,
-    /// **Ask anyway** (ADR-0094 §7): the target is a gate Skipped by
-    /// condition, re-armed without its `skip_when` for the next reach.
-    ask_anyway: bool,
 }
 
 impl Intervention<'_> {
     /// The Run's guard, then its Steps, read for one plan. `StepNotFound`
-    /// for an unknown Run or target.
+    /// for an unknown Run or target, then `ChangedSinceRead` for a Run
+    /// changed since the caller read it, before any other refusal.
     async fn read(&self) -> Result<(RunGuard, Vec<StepRun>), RerunError> {
         let missing = || RerunError::StepNotFound(self.target.clone());
         let guard = self.db.run_guard(self.run).await?.ok_or_else(missing)?;
         let steps = self.db.steps_of_run(self.run).await?;
         if !steps.iter().any(|s| &s.step == self.target) {
             return Err(missing());
+        }
+        if self
+            .unchanged_since
+            .is_some_and(|read| !read.contains(&guard.rearm_seq))
+        {
+            return Err(RerunError::ChangedSinceRead);
         }
         Ok((guard, steps))
     }
@@ -796,7 +859,7 @@ impl Intervention<'_> {
         // does not block (a skipped upstream is a resolved, non-failing outcome; the
         // rerun replays and re-skips as needed). The gate never inspects the
         // target's own status.
-        if self.ask_anyway {
+        if self.kind == RearmKind::AskAnyway {
             if target_step.gate_kind.as_deref() != Some("manual") {
                 return Err(RerunError::AskAnywayNotManual(target.clone()));
             }
@@ -839,7 +902,7 @@ impl Intervention<'_> {
         let mut writes = self.rearm_writes(&guard, head, &plan, &steps, grouped, now);
         // Ask anyway: after the gate's re-arm, so the reach it starts reads
         // it and is decided as without the gate's `skip_when`.
-        if self.ask_anyway {
+        if self.kind == RearmKind::AskAnyway {
             writes.push(InterventionWrite::Journal(event(
                 run,
                 crate::SkipWhenAskedAnyway {
@@ -1129,26 +1192,15 @@ pub async fn retry_step_widened(
     by: Option<String>,
     via: Option<DelegationTrail>,
 ) -> Result<RerunPlan, RerunError> {
-    ensure_creation_finished(db, run).await?;
-    let ask = Intervention {
-        db,
-        clock,
-        snapshots,
+    let request = RearmRequest {
         run,
-        target,
+        step: target,
+        kind: RearmKind::Retry,
+        unchanged_since: None,
         by: by.as_deref(),
         via: via.as_ref(),
-        ask_anyway: false,
     };
-    for _ in 0..REPLAN_LIMIT {
-        let (plan, intervention) = ask.plan_retry().await?;
-        match db.commit_intervention(None, &intervention).await {
-            Ok(()) => return Ok(plan),
-            Err(DbError::Conflict) => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Err(RerunError::Contended)
+    Ok(rearm(db, clock, snapshots, request).await?.plan)
 }
 
 /// Whether a Step of `plan` uses a shared service and has none of `gates`

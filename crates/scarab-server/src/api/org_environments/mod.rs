@@ -56,7 +56,6 @@ use scarab_project::{
     normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentId,
     EnvironmentNameClaim, EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant,
     EnvironmentProtectionRules, ImageGrant, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment,
-    WritePrecondition,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -64,6 +63,7 @@ use utoipa::ToSchema;
 use crate::auth::caller::Caller;
 use crate::auth::{authorize_caller, authorize_scoped};
 use crate::base::error::ApiError;
+use crate::base::etag::{etag_header_of, write_precondition};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::{ApproverDto, ShowsPeople};
 use crate::govern::state::GovernState;
@@ -585,48 +585,7 @@ async fn shown_environment(
 
 /// The `ETag` response header for `env`.
 pub(super) fn etag_header(env: &OrgEnvironment) -> HeaderMap {
-    let mut h = HeaderMap::new();
-    if let Ok(v) = axum::http::HeaderValue::from_str(&env.etag()) {
-        h.insert(axum::http::header::ETAG, v);
-    }
-    h
-}
-
-/// The whole-Environment PUT's precondition (git-bug 66cce00): `If-None-Match:
-/// *` creates only, `If-Match: <etag>` replaces only the Environment the
-/// client read. Neither: create or replace, as before. Both, or an
-/// `If-None-Match` other than `*`, is refused 400.
-pub(super) fn write_precondition(headers: &HeaderMap) -> Result<WritePrecondition, ApiError> {
-    let header = |name: axum::http::HeaderName| -> Result<Option<String>, ApiError> {
-        headers
-            .get(&name)
-            .map(|v| {
-                v.to_str()
-                    .map(|s| s.trim().to_string())
-                    .map_err(|_| ApiError::BadRequest(format!("`{name}` is not text")))
-            })
-            .transpose()
-    };
-    let if_match = header(axum::http::header::IF_MATCH)?;
-    let if_none_match = header(axum::http::header::IF_NONE_MATCH)?;
-    match (if_match, if_none_match) {
-        (None, None) => Ok(WritePrecondition::Any),
-        (None, Some(n)) if n == "*" => Ok(WritePrecondition::Absent),
-        (None, Some(_)) => Err(ApiError::BadRequest(
-            "`If-None-Match` takes only `*` here (create only)".into(),
-        )),
-        // A list of tags, or `*` (any stored Environment). Our tags never
-        // hold a comma, so splitting on it is exact.
-        (Some(m), None) => Ok(WritePrecondition::Matches(
-            m.split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect(),
-        )),
-        (Some(_), Some(_)) => Err(ApiError::BadRequest(
-            "send `If-Match` (replace) or `If-None-Match: *` (create), not both".into(),
-        )),
-    }
+    etag_header_of(&env.etag())
 }
 
 /// Create or replace an Environment: its display name and description.

@@ -5,8 +5,8 @@
 
 use super::*;
 use scarab_engine::{
-    AttemptStamp, EventKind, EventPayload, InterventionWrite, RunIntervention, ServiceStatus,
-    StepChange, CANCEL_SERVICES, EVENT_VERSION,
+    AttemptStamp, EventKind, EventPayload, InterventionWrite, RearmKind, RerunError,
+    RunIntervention, ServiceStatus, StepChange, CANCEL_SERVICES, EVENT_VERSION,
 };
 
 fn sid(s: &str) -> StepId {
@@ -305,6 +305,57 @@ async fn a_stale_guard_or_a_missed_precondition_conflicts(db: &dyn Db) {
 contract_test!(
     stale_guard_or_missed_precondition_conflicts,
     a_stale_guard_or_a_missed_precondition_conflicts
+);
+
+/// A request for `step` in a Run read at one of the counts `read`.
+fn ask<'a>(
+    run: &'a RunId,
+    step: &'a StepId,
+    kind: RearmKind,
+    read: &'a [u64],
+) -> scarab_engine::RearmRequest<'a> {
+    scarab_engine::RearmRequest {
+        run,
+        step,
+        kind,
+        unchanged_since: Some(read),
+        by: None,
+        via: None,
+    }
+}
+
+/// A Retry, a Rerun and a cancel each raise the intervention count by one,
+/// the count the accepted request answers and the one read with the Steps,
+/// and a request that names a count from before is refused (git-bug
+/// 1fc77ae).
+async fn each_request_counts_once_and_an_old_count_is_refused(db: &dyn Db) {
+    let run = RunId("iv-count".into());
+    seed_settled(db, &run).await;
+    let clock = scarab_testkit::FakeClock::new(1_000);
+    let a = sid("a");
+    for (read, kind) in [(0, RearmKind::Retry), (1, RearmKind::Rerun)] {
+        let done = scarab_engine::rearm(db, &clock, None, ask(&run, &a, kind, &[read]))
+            .await
+            .unwrap();
+        assert_eq!(done.rearm_seq, read + 1, "{kind:?}");
+        assert_eq!(guard_of(db, &run).await.rearm_seq, read + 1, "{kind:?}");
+        let (with_steps, _) = db.steps_with_rearm_seq(&run).await.unwrap();
+        assert_eq!(with_steps, read + 1, "{kind:?}");
+    }
+    assert!(
+        scarab_engine::cancel_run_request(db, &clock, &run, None, None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(guard_of(db, &run).await.rearm_seq, 3);
+    let old = scarab_engine::rearm(db, &clock, None, ask(&run, &a, RearmKind::Rerun, &[2])).await;
+    assert!(matches!(old, Err(RerunError::ChangedSinceRead)), "{old:?}");
+    assert_eq!(guard_of(db, &run).await.rearm_seq, 3);
+}
+
+contract_test!(
+    requests_count_once_and_old_counts_are_refused,
+    each_request_counts_once_and_an_old_count_is_refused
 );
 
 /// A Run's move into a terminal status marks its services `TornDown` in the

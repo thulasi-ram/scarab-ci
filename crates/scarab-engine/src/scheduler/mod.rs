@@ -47,9 +47,9 @@ pub use self::gates::{
 };
 pub use self::reach_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::rerun::{
-    ask_anyway, guarded_off_need, pin_run_snapshots, plan_rerun, rerun_step, rerun_step_widened,
-    retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput, PlanReason, PlannedStep,
-    RerunPlan,
+    ask_anyway, guarded_off_need, pin_run_snapshots, plan_rerun, rearm, rerun_step,
+    rerun_step_widened, retry_step, retry_step_widened, unpin_run_snapshots, ExpiredInput,
+    PlanReason, PlannedStep, RearmKind, RearmRequest, Rearmed, RerunPlan,
 };
 use self::run_status::{commit_run_transition, fail_run_creation_as};
 pub use self::run_status::{fail_run_creation, run_status_post_key};
@@ -395,6 +395,15 @@ pub enum RerunError {
     /// cancel, a settle). Nothing was written. Mapped to 409.
     #[error("the Run changed while rerunning; try again")]
     Contended,
+    /// Rerun, Retry or ask anyway refused: the request names the
+    /// intervention count the caller read the Run at
+    /// ([`RearmRequest::unchanged_since`]), and the Run has another one now.
+    /// Nothing was written. Mapped to 412.
+    #[error(
+        "the Run was changed since it was read (a Rerun, a Retry, a cancel or another \
+         intervention); read it again"
+    )]
+    ChangedSinceRead,
 }
 
 /// Configuration knobs (sane slice-1 defaults via [`Scheduler::new`]).

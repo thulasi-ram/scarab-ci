@@ -9,6 +9,7 @@ pub mod clock;
 pub mod config;
 /// The error every handler answers with.
 pub mod error;
+pub(crate) mod etag;
 /// Forge connections: the config-declared ones and their credentials, the
 /// router that picks a connection's adapter, and each Forgejo connection's
 /// webhook secret.

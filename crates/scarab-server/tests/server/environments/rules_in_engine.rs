@@ -1054,16 +1054,26 @@ steps:
 impl Stack {
     /// `POST /v1/runs/{id}/gates/{gate}/ask-anyway`.
     async fn ask_anyway(&self, run: &RunId, gate: &str) -> (StatusCode, Value) {
+        self.ask_anyway_at(run, gate, None).await
+    }
+
+    /// [`Stack::ask_anyway`] with `tag` as its `If-Match`.
+    async fn ask_anyway_at(
+        &self,
+        run: &RunId,
+        gate: &str,
+        tag: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/runs/{}/gates/{gate}/ask-anyway", run.0));
+        if let Some(tag) = tag {
+            req = req.header("if-match", tag);
+        }
         let resp = self
             .app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/v1/runs/{}/gates/{gate}/ask-anyway", run.0))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(req.body(Body::empty()).unwrap())
             .await
             .unwrap();
         let status = resp.status();
@@ -1114,6 +1124,22 @@ async fn a_gate_skipped_by_condition_shows_why_and_ask_anyway_brings_it_back() {
     assert_eq!(qa["skip_condition"]["by"], ME, "{qa}");
     let test = s.step_json(&run, "test").await;
     assert!(test.get("skipped_by_condition_need").is_none(), "{test}");
+}
+
+/// Ask anyway sent again with the tag it was first sent with, after its
+/// answer was lost: 412, as for a Rerun and a Retry
+/// (`runs::rerun::confirm_body`).
+#[tokio::test]
+async fn ask_anyway_sent_again_with_its_tag_is_refused() {
+    let s = Stack::new(rules(&[ME])).await;
+    let run = s.dispatch(SKIPPABLE).await.expect("admitted");
+    s.tick(&run, 6).await;
+    let read = "\"0\"";
+    let (status, body) = s.ask_anyway_at(&run, "qa", Some(read)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["rerun_etag"], "\"1\"", "{body}");
+    let (status, body) = s.ask_anyway_at(&run, "qa", Some(read)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
 }
 
 /// A gate rejected after Ask anyway, then re-armed by a Rerun: before the

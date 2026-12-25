@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 
 use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::ApiError;
+use crate::base::etag::{etag_header_of, write_precondition};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::ApproverDto;
 use crate::govern::state::GovernState;
@@ -25,8 +26,8 @@ use crate::api::org_environments::maintainer_change::{
     baseline_authority, names_rules_read, BaselineAuthority, MaintainerChange,
 };
 use crate::api::org_environments::{
-    etag_header, write_precondition, EnvironmentProjectPrivilegeGrantDto,
-    EnvironmentProtectionRulesDto, ImageGrantDto, MissingGateModeDto, OrgEnvironmentDto,
+    etag_header, EnvironmentProjectPrivilegeGrantDto, EnvironmentProtectionRulesDto, ImageGrantDto,
+    MissingGateModeDto, OrgEnvironmentDto,
 };
 use crate::govern::org_environments::checked_rules;
 
@@ -212,15 +213,6 @@ pub(super) fn overlay_etag(overlay: &EnvironmentProjectOverlay) -> String {
 /// before another admin's change does not undo it.
 fn privilege_grant_etag(grant: &EnvironmentProjectPrivilegeGrant) -> String {
     tag_of(&(&grant.privileged_images, grant.permit_k8s_overlay))
-}
-
-/// The `ETag` response header carrying `tag`.
-fn etag_header_of(tag: &str) -> HeaderMap {
-    let mut h = HeaderMap::new();
-    if let Ok(v) = axum::http::HeaderValue::from_str(tag) {
-        h.insert(axum::http::header::ETAG, v);
-    }
-    h
 }
 
 /// The `ETag` response header for a Project overlay.
