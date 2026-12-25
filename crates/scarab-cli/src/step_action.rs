@@ -4,7 +4,9 @@
 //! The Run is read first, and its `rerun_etag` goes with the request as
 //! `If-Match`: the server accepts it only while the Run is as it was read,
 //! so the same request sent again after a lost answer is accepted once
-//! (git-bug 1fc77ae). A server that answers no tag gets one try.
+//! (git-bug 1fc77ae). Before each further try the Run is read again: a server
+//! from before the tag, or a proxy that removes the header, accepts a request
+//! as often as it is sent. Without a tag there is one try.
 
 use std::time::Duration;
 
@@ -34,9 +36,10 @@ const REQUESTS: [&str; 3] = [
 /// `scarab rerun|retry <run> <step>`.
 #[derive(Debug, Args)]
 #[command(after_help = "Exit codes:\n  \
-    0  accepted\n  \
+    0  accepted, or the Run shows it after a lost answer\n  \
     1  refused or not sent: the message says which\n  \
-    3  no answer, and the server may have accepted it: look at the Run before you send it again")]
+    3  no usable answer, and the server may have accepted it: look at the Run before you \
+    send it again")]
 pub struct RerunArgs {
     /// The run id.
     pub run: String,
@@ -135,46 +138,41 @@ pub async fn run(args: RerunArgs, action: StepAction) -> i32 {
         if tag.is_none() || sent == MAX_SENDS {
             break answer;
         }
-        eprintln!("{verb}: not known to be accepted ({why}); sending the same request again");
+        eprintln!("{verb}: not known to be accepted ({why})");
         tokio::time::sleep(Duration::from_millis(args.retry_pause_ms) * sent).await;
-    };
-    let unknown = || {
-        eprintln!(
-            "error: the server may have accepted the {verb}. Look at Run {} before you run the \
-             command again.",
-            args.run
-        );
-        EXIT_UNKNOWN
+        // A request that never reached the server cannot have been accepted,
+        // so only a lost one needs the Run read again.
+        if lost {
+            let now = run.detail().await;
+            if now["rerun_etag"].as_str() != tag {
+                return after_a_lost_answer(&run, &read, &now, action, &args).await;
+            }
+        }
+        eprintln!("{verb}: sending the same request again");
     };
 
     let resp = match answer {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: request to {url} failed: {e}");
-            return if tag.is_some() && lost { unknown() } else { 1 };
+            return if lost { unknown(verb, &args.run) } else { 1 };
         }
     };
-    if resp.status().is_success() {
+    let status = resp.status().as_u16();
+    if status == 202 {
         println!("{verb} accepted: {}/{}", args.run, args.step);
         return 0;
     }
-    let status = resp.status().as_u16();
+    if resp.status().is_success() {
+        // Not the server's answer: a login page of a proxy, say.
+        eprintln!("error: {url} answered {status}, and an accepted {verb} is answered 202");
+        return unknown(verb, &args.run);
+    }
     let text = resp.text().await.unwrap_or_default();
     match status {
-        _ if tag.is_none() => {
-            security::print_failure(verb, base, status, &text);
-            1
-        }
         412 if lost => {
-            if run.shows(&read, action, &args.step).await {
-                println!(
-                    "{verb} accepted: {}/{} (its first answer was lost)",
-                    args.run, args.step
-                );
-                0
-            } else {
-                unknown()
-            }
+            let now = run.detail().await;
+            after_a_lost_answer(&run, &read, &now, action, &args).await
         }
         412 => {
             eprintln!(
@@ -183,21 +181,47 @@ pub async fn run(args: RerunArgs, action: StepAction) -> i32 {
             );
             1
         }
-        // The server compares the tag before it answers a 409, so no
-        // request before this one was accepted.
-        409 => {
-            security::print_failure(verb, base, status, &text);
-            1
-        }
         _ => {
             security::print_failure(verb, base, status, &text);
-            if lost {
-                unknown()
+            // The server compares the tag before it answers a 409, so no
+            // request before this one was accepted.
+            if lost && status != 409 {
+                unknown(verb, &args.run)
             } else {
                 1
             }
         }
     }
+}
+
+/// The end of a request whose answer was lost, on a Run that has changed
+/// since (`read` before the request, `now` after it) or cannot be read:
+/// accepted when the Run shows it.
+async fn after_a_lost_answer(
+    run: &RunReader<'_>,
+    read: &Value,
+    now: &Value,
+    action: StepAction,
+    args: &RerunArgs,
+) -> i32 {
+    let verb = action.as_str();
+    if !run.shows(read, now, action, &args.step).await {
+        return unknown(verb, &args.run);
+    }
+    println!(
+        "{verb} accepted: the Run shows this {verb} of {}/{} (the answer to the request was lost)",
+        args.run, args.step
+    );
+    0
+}
+
+/// The server may have accepted the request, and the CLI cannot tell.
+fn unknown(verb: &str, run: &str) -> i32 {
+    eprintln!(
+        "error: the server may have accepted the {verb}. Look at Run {run} before you run the \
+         command again."
+    );
+    EXIT_UNKNOWN
 }
 
 /// Reads one Run. A read that fails is JSON `null` or no events, never an
@@ -236,12 +260,12 @@ impl RunReader<'_> {
             .collect()
     }
 
-    /// Whether the Run, whose detail was `read` before the request was sent,
-    /// shows that request accepted: one intervention since, and the journal's
-    /// newest is `action` on `step`.
-    async fn shows(&self, read: &Value, action: StepAction, step: &str) -> bool {
-        let now = self.detail().await;
-        let (Some(before), Some(after)) = (interventions(read), interventions(&now)) else {
+    /// Whether the Run, whose detail was `read` before the request was sent
+    /// and is `now`, shows it accepted: one intervention between the two, and
+    /// the journal's newest is `action` on `step`. Who asked is not compared:
+    /// the step then ran again once, as asked.
+    async fn shows(&self, read: &Value, now: &Value, action: StepAction, step: &str) -> bool {
+        let (Some(before), Some(after)) = (interventions(read), interventions(now)) else {
             return false;
         };
         let step = find_step(read, step)
