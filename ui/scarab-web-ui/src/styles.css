@@ -267,14 +267,14 @@ body {
   transition: background 0.2s ease, color 0.2s ease;
 }
 
-/* The browser's own sizes and weights (form controls, headings, bold, small)
-   would each add a style; map every element to one of the four. The `.mono`
-   class is set at the end of this file, so it wins over a component's own
-   style on the same element. */
 /* A link with no style of its own takes the ink of an action, underlined. */
 :where(a) { color: var(--emerald); text-underline-offset: 3px; }
 :where(a:hover) { color: var(--emerald-bright); }
 
+/* The browser's own sizes and weights (form controls, headings, bold, small)
+   would each add a style; map every element to one of the four. The `.mono`
+   class is set at the end of this file, so it wins over a component's own
+   style on the same element. */
 button,
 input,
 select,
@@ -4228,9 +4228,26 @@ a.lgtog { text-decoration: none; }
 .tok-table .chips { display: flex; margin-top: 5px; }
 .tok-table tr.tok-dead { opacity: 0.6; }
 .tok-table-scroll { overflow-x: auto; }
-/* Cloud identities: a long audience (a GCP provider path) is cut, whole in its title. */
-/* The library an identity is limited to: whole, broken where it must. */
-.ci-library { overflow-wrap: anywhere; }
+/* Cloud identities: the table of a repository's Environments tab (.envt) in
+   fixed columns, so a long name or library breaks in its cell and the actions
+   stay in view. A phone keeps the name, the Environment and the actions; the
+   opened row has the rest. */
+.ci-table { table-layout: fixed; }
+.envt.ci-table > tbody > tr.envt-row > td { white-space: normal; overflow-wrap: anywhere; vertical-align: baseline; }
+.ci-name { width: 28%; }
+.ci-env { width: 21%; }
+.ci-updated { width: 108px; }
+.ci-acts { width: 150px; }
+.ci-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; }
+.envt-detail .kv { padding: 0; }
+.narrow-row { display: none; }
+@media (max-width: 760px) {
+  .envt .wide-col { display: none; }
+  .kv > .narrow-row { display: block; }
+  .ci-name { width: 40%; }
+  .ci-env { width: auto; }
+  .ci-acts { width: 128px; }
+}
 /* The cloud identity dialog: a note above its sections, short fields side by
    side, and a plugin's settings one to a line, each beside its name. */
 .dlg-b > .ci-note { display: flex; gap: 8px; align-items: flex-start; margin: 16px 24px 0; padding: 7px 12px; }
@@ -4245,7 +4262,6 @@ a.lgtog { text-decoration: none; }
   .f.ci-setting { grid-template-columns: 1fr; row-gap: 5px; }
   .ci-setting .f-err { grid-column: 1; }
 }
-.ci-serves { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* ---- the Environment page's form footer ---- */
 .modal-foot {
@@ -4327,6 +4343,9 @@ a.lgtog { text-decoration: none; }
 .drow-n { color: var(--muted-sage); }
 .drow-a { display: flex; align-items: center; gap: 14px; justify-self: end; }
 .drow-why { color: var(--muted-sage); }
+/* The text of a copy that failed (CopyButton) takes a line under the row. */
+.drow-a:has(.copy-text) { grid-column: 1 / -1; justify-self: stretch; flex-wrap: wrap; }
+.drow-a .copy-text { flex-basis: 100%; min-width: 0; }
 /* A row the viewer cannot change. */
 .drow.locked { background: var(--carapace-black); }
 .drow.locked :is(.drow-k, .drow-v, .drow-v .mono) { color: var(--muted-sage); }
