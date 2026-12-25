@@ -28,8 +28,9 @@ release.yml uses that version's section as the GitHub Release text. See
   With one such profile Scarab places the steps itself; with several, each step names one. A step placed by Scarab no
   longer gets the `default: true` profile, so put pull secrets and CA mounts that every step needs in the baseline. Add
   a new profile; do not mark one that other steps already use. Let Runs with a privileged step finish before the
-  upgrade: a step that is already running when the server is replaced keeps its Pod where it is. An install that cannot set nodes apart can set
-  `scarab.placement.allow_privileged_on_shared_nodes: true`, which leaves these steps where they ran before.
+  upgrade: a step that is already running when the server is replaced keeps its Pod where it is. An install that cannot
+  set nodes apart can set `scarab.placement.allow_privileged_on_shared_nodes: true`, which leaves these steps where they
+  ran before.
   See [Nodes for privileged steps](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#nodes-for-privileged-steps).
 - **To roll back to 0.29**, scale the servers to zero, back up the database and run `rollback/0167_revert.sql`,
   then `rollback/0166_revert.sql`. They drop a column that records the forge's id of each Run's repository, and an
