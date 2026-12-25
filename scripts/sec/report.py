@@ -9,7 +9,9 @@ It first rewrites each SARIF file in place so GitHub code scanning accepts it
 and shows something useful:
   * file URIs become relative to --root (cargo-deny writes absolute paths);
   * a cargo-deny finding's message gets its crate and advisory id in front,
-    because cargo-deny puts those only in the fingerprints.
+    because cargo-deny puts those only in the fingerprints;
+  * a finding that a comment in the code exempts (`nosemgrep`) is taken out,
+    because code scanning ignores SARIF suppressions and opens an alert.
 
 Then it writes the report. The HTML file has no external assets, so it opens
 from a downloaded workflow artifact as well as from target/sec/.
@@ -89,6 +91,8 @@ def normalize(doc: dict, root: Path) -> None:
     """Rewrite one SARIF document in place (see the module docstring)."""
     for run in doc.get("runs", []):
         tool = run["tool"]["driver"]["name"]
+        if "results" in run:
+            run["results"] = [r for r in run["results"] if not r.get("suppressions")]
         for result in run.get("results", []):
             for loc in result.get("locations", []):
                 art = loc.get("physicalLocation", {}).get("artifactLocation")
@@ -115,8 +119,6 @@ def read_run(doc: dict, tool: str) -> list[ToolRun]:
                 rules.setdefault(r["id"], r)
         findings = []
         for result in run.get("results", []):
-            if result.get("suppressions"):
-                continue
             rule_id = result.get("ruleId") or (result.get("rule") or {}).get("id") or "?"
             rule = rules.get(rule_id, {})
             loc = (result.get("locations") or [{}])[0].get("physicalLocation", {})

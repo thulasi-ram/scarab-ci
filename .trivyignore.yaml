@@ -1,0 +1,67 @@
+# Trivy checks that do not apply to a file, read by scripts/sec/scan.sh. Each
+# entry names its files or its package version, so the same check still reports
+# a new one.
+vulnerabilities:
+  # Scarab uses rsa 0.10, which has the fix. sqlx 0.8 lists sqlx-mysql, and that
+  # rsa 0.9, in Cargo.lock; cargo builds neither, because only the `postgres`
+  # feature is on. Delete this with the move to sqlx 0.9.
+  - id: CVE-2023-49092
+    purls: ["pkg:cargo/rsa@0.9.10"]
+    statement: in Cargo.lock through sqlx-mysql, which is never built
+
+misconfigurations:
+  # What the executor does is what this Role allows: it creates a Pod for each
+  # Step, writes that Pod's Secrets, and runs commands in it to move the
+  # workspace. The chart scopes the Role to the namespace Steps run in, not the
+  # server's own. templates/rbac.yaml says what each rule is for.
+  - id: KSV-0048
+    paths: ["deploy/helm/scarab/templates/rbac.yaml"]
+    statement: the executor creates and deletes Step Pods, in their namespace only
+  - id: KSV-0053
+    paths: ["deploy/helm/scarab/templates/rbac.yaml"]
+    statement: the executor moves workspaces through pods/exec, in the Steps' namespace only
+  - id: KSV-0056
+    paths: ["deploy/helm/scarab/templates/rbac.yaml"]
+    statement: the executor creates the Service and NetworkPolicy of a shared service, in the Steps' namespace only
+  - id: KSV-0113
+    paths: ["deploy/helm/scarab/templates/rbac.yaml"]
+    statement: the executor writes each Step Pod's own Secrets, in the Steps' namespace only
+
+  - id: KSV-0110
+    paths:
+      - deploy/helm/scarab/templates/deployment.yaml
+      - deploy/demo-oracle/postgres.yaml
+      - deploy/demo-oracle/cloudflared.yaml
+    statement: the namespace is given to helm and kubectl when they deploy, never the default one
+  - id: KSV-0125
+    paths:
+      - deploy/helm/scarab/templates/deployment.yaml
+      - deploy/demo-oracle/postgres.yaml
+      - deploy/demo-oracle/cloudflared.yaml
+    statement: Trivy trusts a fixed list of registries; these images are Scarab's own on ghcr.io and the publishers' own on Docker Hub
+  - id: KSV-0011
+    paths:
+      - deploy/helm/scarab/templates/deployment.yaml
+      - deploy/demo-oracle/postgres.yaml
+      - deploy/demo-oracle/cloudflared.yaml
+    statement: no CPU limit on purpose, it would throttle the scheduler loop, the database and the tunnel; CPU requests and memory limits are set
+  - id: KSV-0039
+    paths: ["deploy/demo-oracle/steps.yaml"]
+    statement: the LimitRange sets default requests and a memory limit; it sets no CPU limit on purpose
+  - id: KSV-0020
+    paths: ["deploy/demo-oracle/postgres.yaml"]
+    statement: 70 is the postgres user of the alpine image and owns the files on the volume
+  - id: KSV-0021
+    paths: ["deploy/demo-oracle/postgres.yaml"]
+    statement: 70 is the postgres group of the alpine image and owns the files on the volume
+
+  - id: DS-0026
+    paths:
+      - docker/server/Dockerfile
+      - docker/sidecar/Dockerfile
+      - docker/wsfetch/Dockerfile
+      - docker/credential-server/Dockerfile
+      - docker/runtime/Dockerfile
+      - docker/runtime/wsfetch.Dockerfile
+      - docker/runtime/credential-server.Dockerfile
+    statement: Kubernetes ignores HEALTHCHECK; the chart sets probes on the server and the Depot, and the others run in a Step's Pod, which Scarab watches itself
