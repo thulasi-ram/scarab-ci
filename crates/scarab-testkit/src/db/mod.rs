@@ -581,7 +581,7 @@ impl InMemoryDb {
     /// Constructs the interleaving instead of scheduling it. Supported
     /// methods: `set_run_params`, `set_run_concurrency`,
     /// `commit_step_transition`, `append_event`, `commit_intervention`,
-    /// `commit_run_transition`, `run_services`, `create_run_service`,
+    /// `commit_run_transition`, `run_status`, `run_services`, `create_run_service`,
     /// `record_service_handle`, `set_attempt_handle`,
     /// `promote_step`, `skip_unchanged_step`, `steps_of_run` (which
     /// `steps_with_rearm_seq` also fires),

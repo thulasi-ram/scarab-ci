@@ -481,6 +481,7 @@ impl RunStore for InMemoryDb {
     }
 
     async fn run_status(&self, run: &RunId) -> Result<Option<RunStatus>, DbError> {
+        self.interleave_point("run_status").await;
         self.state().run_status(run)
     }
 

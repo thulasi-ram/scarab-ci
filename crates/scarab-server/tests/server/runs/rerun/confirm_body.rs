@@ -336,6 +336,37 @@ async fn progress_keeps_the_tag_and_a_cancel_changes_it() {
     assert_eq!(w.requests(&id).await, 1);
 }
 
+/// A Rerun that lands while the Run's detail is read, right after its steps:
+/// the detail has the tag of the steps it shows, so a Rerun confirmed on it is
+/// refused.
+/// Kills: a tag read after the steps, which lets that Rerun through.
+#[tokio::test]
+async fn the_tag_is_the_one_of_the_steps_shown() {
+    let w = World::new();
+    let id = w.failed_run().await;
+    let old = w.tag(&id).await;
+    let (app, uri) = (w.app.clone(), format!("/v1/runs/{id}/steps/work/rerun"));
+    w.db.interleave_before_next(
+        "run_status",
+        Box::new(move || {
+            Box::pin(async move {
+                assert_eq!(
+                    send(&app, "POST", &uri).await.status(),
+                    StatusCode::ACCEPTED
+                );
+            })
+        }),
+    );
+    let read = w.tag(&id).await;
+    assert!(!w.db.interleave_armed(), "the Rerun landed during the read");
+    assert_eq!(read, old);
+    let rerun = w
+        .post(&id, "steps/work/rerun", &[("if-match", &read)])
+        .await;
+    assert_eq!(rerun.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(w.requests(&id).await, 1);
+}
+
 /// What each header answers on a Run whose tag is `"N"`.
 /// Kills: a header the server does not understand read as no header, which
 /// sends the Rerun unguarded.
