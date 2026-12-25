@@ -137,9 +137,17 @@ exists:
   and rerun rules.
 - ❌ "Formally verified", "Lean proofs", or any proof about the Rust code. There are none.
 
-**Never** write "AI-native CI", "built for the age of AI", "LLM-powered", or any AI
-capability; there is none in the code. If a sentence can't be tied to cheap
-waiting or the auditable log, drop the AI angle instead of forcing it in.
+The home page's "Why now" names one AI integration, the MCP plugin, and two directions: more human
+approval points and more integrations for agents. What we may say there:
+
+- ✅ With the MCP plugin, an agent can read Runs and logs, start a pipeline, and rerun, retry or
+  cancel, as the person who connected it and within the operations they ticked.
+- ✅ "It can't approve a gate." No plugin can be granted `gate.approve`.
+- ✅ "We want more of both", as a direction. Name a feature only once it ships.
+
+**Never** write "AI-native CI", "built for the age of AI", "LLM-powered", or any AI capability in
+the engine; there is none. If a sentence can't be tied to cheap waiting, the auditable log or the
+MCP plugin, drop the AI angle instead of forcing it in.
 
 ## The Woodpecker lineage (mention it respectfully)
 
