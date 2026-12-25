@@ -6,6 +6,7 @@ import {
   aboutDuration,
   allowedFailuresText,
   allowedTryOf,
+  checkLaneTitle,
   failedSteps,
   clampRunUrl,
   columnNodeWidth,
@@ -529,6 +530,19 @@ describe("allowed failures", () => {
     expect(
       tryStatusWords({ outcome: "failed", failure: "step", startedAt: 0, finishedAt: 126_000 }, now, null, true),
     ).toEqual({ text: "✕ Failed (allowed) after 2m06s: step error", tone: "failed" });
+  });
+  it("names the Check lane that has the failure", () => {
+    expect(statusWord("failed", true, "security")).toBe("Failed (security lane)");
+    expect(statusWord("succeeded", false, "security")).toBe("Passed");
+    expect(nodeMeta({ status: "failed", tries: 1, allowedFailure: true, checkLane: "security" }, now).text).toBe(
+      "failed (security lane)",
+    );
+    expect(tryStatusWords({ outcome: "failed", failure: "infra" }, now, null, true, "security").text).toBe(
+      "✕ Failed (security lane): infrastructure error",
+    );
+    expect(checkLaneTitle({ name: "security", verdict: "failed", failed: ["trivy"], not_run: ["sbom"] })).toContain(
+      "failed: trivy; not run, a step before failed: sbom",
+    );
   });
   it("is a failed step with the mark", () => {
     expect(isAllowedFailure({ status: "failed", allowed_failure: true })).toBe(true);

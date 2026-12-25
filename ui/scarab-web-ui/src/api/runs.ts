@@ -5,7 +5,24 @@ import type { components } from "./schema";
 import { asRunFileParams, priorParamsAsWritten, type ParamSpec, type PrefillFrom, type RunFileParam } from "../params";
 import { api, csrfToken, errorText, rememberStepKeys, setUnauthenticated, stepPath, stepSegment } from "./http";
 
-export type RunStatus = components["schemas"]["RunStatusResponse"];
+// `check_lanes` and `check_lane` are written out here: schema.ts gets them the
+// next time it is generated from the server's openapi.json.
+/** A Check lane of a Run beside the default one (whose verdict is the Run's
+ * status): its own verdict, the forge status `scarab/<pipeline>/<name>`. */
+export type CheckLane = {
+  name: string;
+  /** `pending` until each of its steps finished. */
+  verdict: "pending" | "succeeded" | "failed" | "cancelled";
+  /** The lane's steps that failed it. */
+  failed?: string[];
+  /** The lane's steps that did not run because a step before them failed the
+   * Run; they fail the lane too. */
+  not_run?: string[];
+};
+export type RunStatus = Omit<components["schemas"]["RunStatusResponse"], "steps"> & {
+  steps: StepStatus[];
+  check_lanes?: CheckLane[];
+};
 export type CreateRunRequest = components["schemas"]["CreateRunRequest"];
 export type RunSummary = components["schemas"]["RunSummaryDto"];
 export type CatalogEntry = components["schemas"]["CatalogEntry"];
@@ -17,7 +34,10 @@ export type WorkspaceEntry = components["schemas"]["WorkspaceEntryDto"];
 /** One attempt at a step — the rerun/retry unit. */
 export type Attempt = components["schemas"]["AttemptDto"];
 /** One step's status projection in a run's DAG. */
-export type StepStatus = components["schemas"]["StepStatusDto"];
+export type StepStatus = components["schemas"]["StepStatusDto"] & {
+  /** The Check lane the step counts toward; absent for the default lane. */
+  check_lane?: string | null;
+};
 /** A run-scoped shared service instance — not a DAG node. */
 export type Service = components["schemas"]["ServiceStatusDto"];
 /** The cold tier's Workspace-Snapshot retention promise + any pin. */

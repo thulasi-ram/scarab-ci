@@ -4,12 +4,14 @@
 // Type-only imports — erased at compile time, so the install-before-App-loads
 // ordering in index.tsx is unaffected. The fixtures typecheck against the
 // generated OpenAPI types (the same contract the real server serves).
+import type { CheckLane } from "../api/runs";
 import type { components } from "../api/schema";
 
 /** A run detail fixture. Its steps carry no key: the route that serves it
  * adds them ([`withStepKeys`]). */
 export type RunStatusDto = Omit<components["schemas"]["RunStatusResponse"], "steps"> & {
-  steps: Omit<components["schemas"]["StepStatusDto"], "key">[];
+  steps: (Omit<components["schemas"]["StepStatusDto"], "key"> & { check_lane?: string | null })[];
+  check_lanes?: CheckLane[];
 };
 export type RunSummaryDto = components["schemas"]["RunSummaryDto"];
 export type ArtifactDto = components["schemas"]["ArtifactDto"];

@@ -576,8 +576,8 @@ export const eventsBody = [
 //   smoke       needs live (not reached)
 //   sign-off    manual gate two people approved
 //   coverage    ✓ → approve-coverage manual gate APPROVED BY CONDITION
-//   trivy       ✗ (allowed) → approve-vulns manual gate WAITING: its
-//               condition read a result trivy did not publish
+//   trivy       ✗ in the Check lane `security` → approve-vulns manual gate
+//               WAITING: its condition read a result trivy did not publish
 //   publish     needs both (not reached)
 const externalGate = (id: string, needs: string, status: string, a1: number, outcome: string) => ({
   id,
@@ -617,6 +617,7 @@ export const gatesRunStatus: RunStatusDto = {
   origin_pr_base: null,
   params: {},
   snapshot_retention: { retention_days: 14, expired: false, pinned: false },
+  check_lanes: [{ name: "security", verdict: "failed", failed: ["trivy"] }],
   steps: [
     gatesBump("bump", 5 * min),
     externalGate("live", "bump", "pending", 4 * min, "running"),
@@ -673,12 +674,14 @@ export const gatesRunStatus: RunStatusDto = {
         values: { "outputs.coverage.percent": 91.2 },
       },
     },
-    // Trivy found something and exited 1, which the pipeline allows, so it
-    // published no result and the gate waits for a person.
+    // Trivy found something and exited 1. It counts toward the Check lane
+    // `security`, so that lane fails and the Run goes on; it published no
+    // result, so the gate waits for a person.
     {
       id: "trivy",
       status: "failed",
       allowed_failure: true,
+      check_lane: "security",
       attempts: 1,
       needs: [],
       attempt_list: [
