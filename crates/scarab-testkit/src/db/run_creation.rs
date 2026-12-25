@@ -56,6 +56,9 @@ impl InMemoryState {
         }
         self.begin_run_creation(run, ir_version, event_schema_version, at)?;
         self.start_keys.insert(run.clone(), start.clone());
+        if std::mem::take(&mut self.keyed_creation_answer_lost) {
+            return Err(DbError::Other("the answer was lost (test)".into()));
+        }
         Ok(KeyedRunWrite::Written)
     }
 
@@ -69,6 +72,9 @@ impl InMemoryState {
     }
 
     fn start_key_holder(&mut self, key: &str) -> Result<Option<StartKeyHolder>, DbError> {
+        if std::mem::take(&mut self.start_key_read_failure) {
+            return Err(DbError::Other("the key could not be read (test)".into()));
+        }
         self.release_ended_start_key(key);
         let Some((run, held)) = self.start_keys.iter().find(|(_, held)| held.key == key) else {
             return Ok(None);

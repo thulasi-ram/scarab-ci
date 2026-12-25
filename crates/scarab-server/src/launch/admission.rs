@@ -24,7 +24,8 @@ use crate::launch::origin::{
     forge_read_retried, origin_sha, repo_page_path, run_id_for, TriggerError,
 };
 use crate::launch::persist::{
-    concurrency_group_key, persist_run_from_ir, Persisted, PipelineRead, RunClaim, RunRow,
+    concurrency_group_key, end_unanswered_start, persist_run_from_ir, Persisted, PipelineRead,
+    RunClaim, RunRow,
 };
 use crate::plugin;
 
@@ -727,7 +728,7 @@ async fn admit_unrecorded(
     // Failed, and the decision still names a real Run.
     let mut run_row_written = false;
     if let Some(policies) = ports.policies {
-        match consult_run_create(
+        let consulted = match consult_run_create(
             policies,
             linked.clone(),
             event,
@@ -745,8 +746,17 @@ async fn admit_unrecorded(
             guarded_off,
             gate_requirement.into_iter().collect(),
         )
-        .await?
+        .await
         {
+            Ok(consulted) => consulted,
+            Err(e) => {
+                if let RunClaim::StartKey(_) = claim {
+                    end_unanswered_start(db, &run, e.to_string(), now).await;
+                }
+                return Err(e);
+            }
+        };
+        match consulted {
             Ok(RunRow::Written) => run_row_written = true,
             Ok(RunRow::NotWritten) => {}
             Ok(RunRow::Claimed) => return Ok(Admission::Claimed),

@@ -3,15 +3,19 @@
 //! it to the Postgres adapter's semantics.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use scarab_engine::stores::RunCreationStore;
+use scarab_engine::{RunId, RunStartKey, Timestamp};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::store::{
     count_decisions, decision_page_limit, DecisionCursor, DecisionFilter, DecisionRecord,
     NewPolicy, PolicyChange, PolicyDecisionCounts, PolicyScope, PolicyStore, PolicyStoreError,
-    PolicyVersion, StoredPolicy,
+    PolicyVersion, RunCreationClaim, RunCreationRow, StoredPolicy,
 };
+
+use crate::InMemoryDb;
 
 #[derive(Default)]
 struct State {
@@ -35,11 +39,20 @@ impl State {
 #[derive(Default)]
 pub struct InMemoryPolicies {
     state: Mutex<State>,
+    /// See [`InMemoryPolicies::lose_next_run_answer`].
+    lost_run_answer: Mutex<Option<Arc<InMemoryDb>>>,
 }
 
 impl InMemoryPolicies {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Write the next Run admitted under an Idempotency key to `runs` with
+    /// its decision, as Postgres does in one transaction, and answer a store
+    /// error (test seam): a commit whose answer was lost.
+    pub fn lose_next_run_answer(&self, runs: Arc<InMemoryDb>) {
+        *self.lost_run_answer.lock().unwrap() = Some(runs);
     }
 
     /// `body` and its source as the next version; `None` deletes, keeping
@@ -266,6 +279,35 @@ impl PolicyStore for InMemoryPolicies {
         }
         st.decisions.push(record.clone());
         Ok(record.id.clone())
+    }
+
+    async fn record_run_create_decision(
+        &self,
+        record: &DecisionRecord,
+        run: &RunCreationRow,
+    ) -> Result<(String, bool), PolicyStoreError> {
+        let id = self.record_decision(record).await?;
+        let RunCreationClaim::StartKey { key, request } = &run.claim else {
+            return Ok((id, false));
+        };
+        let armed = self.lost_run_answer.lock().unwrap().take();
+        let Some(runs) = armed else {
+            return Ok((id, false));
+        };
+        let start = RunStartKey {
+            key: key.clone(),
+            request: request.clone(),
+        };
+        runs.begin_keyed_run_creation(
+            &RunId(run.run_id.clone()),
+            run.ir_version,
+            run.event_schema_version,
+            &start,
+            Timestamp(run.created_at),
+        )
+        .await
+        .map_err(|e| PolicyStoreError::Store(e.to_string()))?;
+        Err(PolicyStoreError::Store("the answer was lost (test)".into()))
     }
 
     async fn decision(&self, id: &str) -> Result<Option<DecisionRecord>, PolicyStoreError> {

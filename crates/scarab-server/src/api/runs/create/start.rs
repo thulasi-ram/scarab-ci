@@ -17,8 +17,9 @@ use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 use crate::auth::Caller;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, IDEMPOTENCY_UNAVAILABLE};
 use crate::base::run_facts::run_status_name;
+use crate::state::AppState;
 
 const HEADER: &str = "Idempotency-Key";
 /// The most characters of a key.
@@ -63,9 +64,9 @@ pub(crate) struct KeyScope<'a> {
 /// person's own client used. A person's browser, CLI and personal API tokens
 /// are one caller, and so is an app before and after it refreshes its token.
 ///
-/// `request` is what the request asks for, with every field at its default
+/// `request` gives what the request asks for, with every field at its default
 /// left out: a field a later server adds then changes no digest of a request
-/// that does not send it.
+/// that does not send it. It is not called for a request with no key.
 ///
 /// # Errors
 /// 400 for a key that is not 1 to 128 visible ASCII characters, or sent twice.
@@ -73,7 +74,7 @@ pub(crate) fn start_key(
     headers: &HeaderMap,
     caller: &Caller,
     scope: KeyScope<'_>,
-    request: &Value,
+    request: impl FnOnce() -> Value,
 ) -> Result<Option<RunStartKey>, ApiError> {
     let mut sent = headers.get_all(HEADER).iter();
     let Some(key) = sent.next() else {
@@ -92,6 +93,10 @@ pub(crate) fn start_key(
             ))
         })?;
     // The Project's name is compared as a role on it is: ASCII case folded.
+    // It is not the repository's id on the forge, which a renamed repository
+    // keeps: a binding has none until the forge was read
+    // (`ResolvedRepo::forge_repo_id`), and a key whose digest changes when
+    // the id arrives would start a second Run.
     let project = scope
         .project
         .map(|(org, name)| [org.to_string(), scarab_forge::project_name_key(name)]);
@@ -104,7 +109,7 @@ pub(crate) fn start_key(
             "project": project,
             "key": key,
         }),
-        request,
+        &request(),
     )))
 }
 
@@ -159,42 +164,57 @@ fn write_sorted(value: &Value, out: &mut String) {
 /// Start a Run with `start`, unless a Run holds `key`: then answer with that
 /// Run and never poll `start`. `start` claims the key as it writes the Run.
 ///
+/// With a key, `start` runs to its end when the client goes away
+/// ([`RunStarts`](crate::state::RunStarts)): its Run holds the key from its
+/// first row on, and the client that sends the request again is told of it.
+///
 /// An error of a keyed `start` is not answered before the key is looked up
 /// again: the same request sent twice at once may lose to the other one
 /// anywhere, at an Upload the other claimed or at a per-person limit it took,
-/// and both are the same start.
+/// and both are the same start. A lookup that fails is the answer then, a 500
+/// that leaves open whether a Run is started, where the refusal would say
+/// that none is.
 pub(crate) async fn start_once(
-    db: &dyn Db,
+    st: &AppState,
     caller: &Caller,
     key: Option<&RunStartKey>,
-    start: impl Future<Output = Result<RunId, ApiError>> + Send,
+    start: impl Future<Output = Result<RunId, ApiError>> + Send + 'static,
 ) -> StartAnswer {
-    if let Some(key) = key {
-        if let Some(answer) = held_answer(db, caller, key).await? {
-            return answer;
-        }
+    let Some(key) = key else {
+        return start.await.map(started);
+    };
+    let db = st.db.as_ref();
+    if let Some(answer) = held_answer(db, caller, key).await? {
+        return answer;
     }
-    let refused = match start.await {
-        Ok(run) => {
-            return Ok((
-                StatusCode::CREATED,
-                Json(CreateRunResponse {
-                    id: run.0,
-                    status: Some(run_status_name(RunStatus::Pending).to_string()),
-                    created_at: None,
-                    already_started: None,
-                }),
-            ))
-        }
+    let refused = match st.run_starts.finish(start).await? {
+        Ok(run) => return Ok(started(run)),
+        // No index, so no Run was started, and a lookup reads every Run.
+        Err(
+            unavailable @ ApiError::Coded {
+                code: IDEMPOTENCY_UNAVAILABLE,
+                ..
+            },
+        ) => return Err(unavailable),
         Err(refused) => refused,
     };
-    let Some(key) = key else {
-        return Err(refused);
-    };
-    match held_answer(db, caller, key).await {
-        Ok(Some(answer)) => answer,
-        Ok(None) | Err(_) => Err(refused),
+    match held_answer(db, caller, key).await? {
+        Some(answer) => answer,
+        None => Err(refused),
     }
+}
+
+/// The answer to the request that started `run`.
+fn started(run: RunId) -> (StatusCode, Json<CreateRunResponse>) {
+    (
+        StatusCode::CREATED,
+        Json(CreateRunResponse {
+            id: run.0,
+            status: Some(run_status_name(RunStatus::Pending).to_string()),
+            created_at: None,
+            already_started: None,
+        }),
+    )
 }
 
 /// The answer to a request whose key a Run holds; `None` when none does. The

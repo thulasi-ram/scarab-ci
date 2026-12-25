@@ -438,6 +438,11 @@ struct InMemoryState {
     /// Test-only one-shot fault: the next `run_file_roots` read fails with a
     /// backend error. See [`InMemoryDb::fail_next_run_file_roots`].
     run_file_roots_failure: bool,
+    /// Test-only one-shot faults of a keyed Run creation. See
+    /// [`InMemoryDb::lose_next_keyed_creation_answer`] and
+    /// [`InMemoryDb::fail_next_start_key_read`].
+    keyed_creation_answer_lost: bool,
+    start_key_read_failure: bool,
 }
 
 /// An in-memory [`Db`] for tests: an append-only event log, run/step state
@@ -560,6 +565,22 @@ impl InMemoryDb {
     /// [`record_delivery_refusal`]: scarab_engine::stores::RunCreationStore::record_delivery_refusal
     pub fn fail_next_delivery_refusal(&self) {
         self.state().fail_next_delivery_refusal();
+    }
+
+    /// Write the next Run [`begin_keyed_run_creation`] writes, and answer a
+    /// store error (test seam): a commit whose answer was lost.
+    ///
+    /// [`begin_keyed_run_creation`]: scarab_engine::stores::RunCreationStore::begin_keyed_run_creation
+    pub fn lose_next_keyed_creation_answer(&self) {
+        self.state().lose_next_keyed_creation_answer();
+    }
+
+    /// Fail the next [`start_key_holder`] read with a store error (test
+    /// seam).
+    ///
+    /// [`start_key_holder`]: scarab_engine::stores::RunCreationStore::start_key_holder
+    pub fn fail_next_start_key_read(&self) {
+        self.state().fail_next_start_key_read();
     }
 
     /// Fail the next [`run_file_roots`] read with a store error (test seam):
@@ -765,6 +786,14 @@ impl InMemoryState {
 
     fn fail_next_delivery_refusal(&mut self) {
         self.delivery_refusal_failure = true;
+    }
+
+    fn lose_next_keyed_creation_answer(&mut self) {
+        self.keyed_creation_answer_lost = true;
+    }
+
+    fn fail_next_start_key_read(&mut self) {
+        self.start_key_read_failure = true;
     }
 
     fn fail_next_run_file_roots(&mut self) {

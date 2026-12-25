@@ -9,7 +9,8 @@
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use scarab_engine::{
-    DbError, EventKind, EventPayload, RunId, RunStartKey, StepId, StepSpec, EVENT_VERSION,
+    DbError, DelegationTrail, EventKind, EventPayload, RunId, RunStartKey, StepId, StepSpec,
+    EVENT_VERSION,
 };
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
@@ -339,7 +340,7 @@ fn inline_step_asks_for(step: &StepDto) -> Value {
         (status = 201, description = "Run created", body = CreateRunResponse),
         (status = 200, description = "a request sent earlier with this `Idempotency-Key` started the run named here, and this one started nothing: `already_started` is true, and `status` and `created_at` are that run's", body = CreateRunResponse),
         (status = 400, description = "the pipeline or its parameters are refused, or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice; the body says why. No run is created"),
-        (status = 409, description = "with an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run"),
+        (status = 409, description = "with an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)"),
         (status = 503, description = "with an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing. No run is created")
     )
 )]
@@ -357,23 +358,19 @@ pub(crate) async fn create_run(
         route: "POST /v1/runs",
         project: None,
     };
-    let key = start_key(&headers, &caller, scope, &inline_run_asks_for(&req))?;
-    start_once(
-        st.db.as_ref(),
-        &caller,
-        key.as_ref(),
-        start_inline_run(&st, &caller, &req, key.as_ref()),
-    )
-    .await
+    let key = start_key(&headers, &caller, scope, || inline_run_asks_for(&req))?;
+    let start = start_inline_run(st.clone(), caller.delegation_trail(), req, key.clone());
+    start_once(&st, &caller, key.as_ref(), start).await
 }
 
-/// Check the inline pipeline of `req` and create its Run, which holds `key`.
-/// Any error creates **no** run, or ends the one it began.
+/// Check the inline pipeline of `req` and create its Run, which holds `key`
+/// and records `via`, how the start arrived. Any error creates **no** run, or
+/// ends the one it began.
 async fn start_inline_run(
-    st: &AppState,
-    caller: &Caller,
-    req: &CreateRunRequest,
-    key: Option<&RunStartKey>,
+    st: AppState,
+    via: Option<DelegationTrail>,
+    req: CreateRunRequest,
+    key: Option<RunStartKey>,
 ) -> Result<RunId, ApiError> {
     // An inline pipeline skips the compile checks, so nothing has checked a
     // file input's `path:` or its triggers: refuse it outright, whatever
@@ -575,7 +572,7 @@ async fn start_inline_run(
 
     // Out of the scheduler's work list until its steps and their `inputs:`
     // are all written (`end_run_creation` below), as in `persist_run_from_ir`.
-    let claim = RunClaim::start_key(key);
+    let claim = RunClaim::start_key(key.as_ref());
     if !begin_run(st.db.as_ref(), &run, req.pipeline.ir_version, claim, now).await? {
         return Err(ApiError::IdempotencyKeyInProgress);
     }
@@ -599,8 +596,8 @@ async fn start_inline_run(
             st.db.set_run_trigger_title(&run, &title).await?;
         }
         // How the start arrived when a token made it (ADR-0086 §6).
-        if let Some(via) = caller.delegation_trail() {
-            st.db.set_run_origin_via(&run, &via).await?;
+        if let Some(via) = &via {
+            st.db.set_run_origin_via(&run, via).await?;
         }
         st.db
             .append_event(&EventKind {
@@ -742,7 +739,7 @@ async fn refuse_recreated_repo(
         (status = 201, description = "Run created", body = CreateRunResponse),
         (status = 200, description = "a request sent earlier with this `Idempotency-Key` started the run named here, and this one started nothing: `already_started` is true, and `status` and `created_at` are that run's (both absent for a token or a Plugin that may not read Runs, `run.read`). Who may dispatch is checked; the Policies, the Environment and the repository are not asked again", body = CreateRunResponse),
         (status = 400, description = "the request is malformed (an `Idempotency-Key` that is not 1 to 128 visible ASCII characters or is sent twice, a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"),
-        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run"),
+        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)"),
         (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created"),
         (status = 429, description = "the caller has as many uploads or file dispatches in progress on this server as allowed, with `Retry-After`. No run is created"),
         (status = 503, description = "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created")
@@ -765,38 +762,43 @@ pub(crate) async fn dispatch(
         route: "POST /v1/repos/{org}/{repo}/dispatch",
         project: Some((&org, &repo)),
     };
-    let key = start_key(&headers, &caller, scope, &dispatch_asks_for(&req))?;
+    let key = start_key(&headers, &caller, scope, || dispatch_asks_for(&req))?;
+    // Decided here: what a Plugin's call may do is known in the request's
+    // own task only.
+    let claimant = Claimant {
+        subject: caller.principal.subject.clone(),
+        may_claim: !caller.is_app(),
+        // Reusing a Run's file reads that Run: the token, and a Plugin
+        // call's handle, must name `run.read`.
+        may_read_runs: caller.admits_operation("run.read"),
+    };
     let repo = scarab_forge::RepoRef {
         owner: org,
         name: repo,
     };
-    start_once(
-        st.db.as_ref(),
-        &caller,
-        key.as_ref(),
-        start_dispatch(&st, &caller, repo, req, key.as_ref()),
-    )
-    .await
+    let start = start_dispatch(st.clone(), caller.clone(), claimant, repo, req, key.clone());
+    start_once(&st, &caller, key.as_ref(), start).await
 }
 
-/// Check that `repo` can start a Run now and dispatch `req` in it. The Run
-/// holds `key`.
+/// Check that `repo` can start a Run now and dispatch `req` in it, its files
+/// named by `claimant`. The Run holds `key`.
 async fn start_dispatch(
-    st: &AppState,
-    caller: &Caller,
+    st: AppState,
+    caller: Caller,
+    claimant: Claimant,
     repo: scarab_forge::RepoRef,
     req: DispatchRequest,
-    key: Option<&RunStartKey>,
+    key: Option<RunStartKey>,
 ) -> Result<RunId, ApiError> {
     let principal = &caller.principal;
-    refuse_unreachable_repo(st, &repo.owner, &repo.name).await?;
+    refuse_unreachable_repo(&st, &repo.owner, &repo.name).await?;
 
     // Dispatch rides the read-at-ref machinery, so a forge must be wired.
     let forge = st
         .forge
         .as_ref()
         .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
-    refuse_recreated_repo(st, forge.as_ref(), &repo.owner, &repo.name).await?;
+    refuse_recreated_repo(&st, forge.as_ref(), &repo.owner, &repo.name).await?;
 
     // A file input's Upload or reused Run file (ADR 0096 §3, §7): only a
     // person puts an Upload into a Run. A file's bytes stay in memory while
@@ -813,13 +815,6 @@ async fn start_dispatch(
         Some(st.take_upload_slot(&principal.subject)?)
     } else {
         None
-    };
-    let claimant = Claimant {
-        subject: principal.subject.clone(),
-        may_claim: !caller.is_app(),
-        // Reusing a Run's file reads that Run: the token, and a Plugin
-        // call's handle, must name `run.read`.
-        may_read_runs: caller.admits_operation("run.read"),
     };
 
     dispatch_run_via(
@@ -840,7 +835,7 @@ async fn start_dispatch(
         caller.delegation_trail(),
         req.sha.as_deref(),
         Some(&claimant),
-        key,
+        key.as_ref(),
     )
     .await
     .map_err(ApiError::from)
@@ -891,7 +886,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("idempotency-key", "release-1.4".parse().unwrap());
         let scope = KeyScope { route, project };
-        let start = start_key(&headers, caller, scope, request)
+        let start = start_key(&headers, caller, scope, || request.clone())
             .unwrap()
             .expect("the request has a key");
         (start.key, start.request)
@@ -957,6 +952,47 @@ mod tests {
                 "704d866a392c3e50992bd494937a172bed2d920e343f4b44022621900b26c64b",
             )
         );
+    }
+
+    /// The blocks an inline Run takes as `scarab_pipeline` types are digested
+    /// with their unset fields left out, as each is here. Kills: an unset
+    /// field of one written as `null` or empty, which changes the digest of
+    /// every stored request that has the block.
+    #[test]
+    fn an_inline_run_is_digested_without_its_unset_fields() {
+        let with = |field: &str, value: Value| {
+            let mut pipeline = json!({
+                "ir_version": 2,
+                "steps": [{ "id": "a", "image": "busybox" }],
+            });
+            match field {
+                "interface" => pipeline[field] = value,
+                _ => pipeline["steps"][0][field] = value,
+            }
+            pipeline
+        };
+        let service = |ready: Value| json!([{ "image": "postgres:16", "ready": ready }]);
+        for pipeline in [
+            with("interface", json!({ "outputs": ["a"] })),
+            with(
+                "interface",
+                json!({ "inputs": [{ "name": "region", "type": "string", "required": true }] }),
+            ),
+            with("security", json!({ "run_as_root": true })),
+            with("security", json!({ "run_as_user": 1000 })),
+            with("retry", json!({ "on": "failure", "max": 2 })),
+            with(
+                "resources",
+                json!({ "cpu_millis": 500, "memory_mib": null }),
+            ),
+            with("services", json!([{ "image": "redis:7" }])),
+            with("services", service(json!({ "tcp": 5432 }))),
+            with("services", service(json!({ "exec": ["pg_isready"] }))),
+        ] {
+            let sent: CreateRunRequest =
+                serde_json::from_value(json!({ "pipeline": pipeline })).unwrap();
+            assert_eq!(inline_run_asks_for(&sent), pipeline);
+        }
     }
 
     /// An app acting for a person must not learn, by guessing a key, what the

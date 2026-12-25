@@ -23,6 +23,10 @@ pub const SLOT_RETRY_AFTER_SECS: u64 = 2;
 /// ([`ApiError::IdempotencyKeyInProgress`]): a creation is a few writes.
 const START_RETRY_AFTER_SECS: u64 = 2;
 
+/// The code of a keyed start refused because nothing keeps its key to one
+/// Run now ([`DbError::StartKeysUnenforced`]).
+pub(crate) const IDEMPOTENCY_UNAVAILABLE: &str = "idempotency_unavailable";
+
 /// What a reader is told when a log cannot be read. The store's own error
 /// can name its address and bucket, so it is in the server's log only.
 pub(crate) const LOG_READ_FAILED: &str =
@@ -135,7 +139,7 @@ impl From<DbError> for ApiError {
             // the server is restarted.
             DbError::StartKeysUnenforced => ApiError::Coded {
                 status: StatusCode::SERVICE_UNAVAILABLE,
-                code: "idempotency_unavailable",
+                code: IDEMPOTENCY_UNAVAILABLE,
                 message: "no run was started: this server cannot keep an Idempotency key to one \
                           run now, because an index of its database (`runs_start_key_idx`) is \
                           missing or not finished. The server builds it when it starts; send \

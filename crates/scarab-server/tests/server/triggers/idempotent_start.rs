@@ -6,6 +6,7 @@
 //! index and the decision's transaction, so they need Postgres.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
@@ -19,8 +20,10 @@ use scarab_engine::{
 use scarab_identity::{ApiTokenStore, PrincipalToken, PrincipalTokenKind, Role, Scope};
 use scarab_policy::policy::Policy;
 use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};
-use scarab_server::{router, AppState, LogService};
-use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryObjectStore, SeedRoles};
+use scarab_server::{drain_run_starts, router, AppState, LogService};
+use scarab_testkit::{
+    FakeClock, FakeExecutor, FakeForge, InMemoryObjectStore, InMemoryPolicies, SeedRoles,
+};
 
 use crate::step_up_harness::*;
 
@@ -38,17 +41,53 @@ fn forge() -> FakeForge {
 struct World {
     h: Harness,
     forge: Arc<FakeForge>,
+    /// Shares the running starts of the state `h` serves.
+    state: AppState,
 }
 
 /// wes and val are Members of `acme`.
 async fn world() -> World {
+    world_with(|st| st).await
+}
+
+/// [`world`], its state adjusted by `extra`.
+async fn world_with(extra: impl FnOnce(AppState) -> AppState) -> World {
     let forge = Arc::new(forge());
     let served = forge.clone();
-    let h = harness_with(move |st| st.with_forge(served));
+    let mut kept = None;
+    let h = harness_with(|st| {
+        let st = extra(st.with_forge(served));
+        kept = Some(st.clone());
+        st
+    });
     for who in ["wes", "val"] {
         h.grant(who, Scope::Org("acme".into()), Role::Member).await;
     }
-    World { h, forge }
+    World {
+        h,
+        forge,
+        state: kept.expect("the harness made its state"),
+    }
+}
+
+/// An org Policy that denies nothing: a decision is recorded with each Run.
+fn policy() -> NewPolicy {
+    let body = json!({
+        "name": "no-steps",
+        "checkpoint": "run.create",
+        "mode": "enforce",
+        "rules": [{ "when": "size(steps) == 0", "effect": "deny", "message": "no steps" }]
+    });
+    NewPolicy {
+        id: "pol-1".into(),
+        scope: PolicyScope::Org { org: "acme".into() },
+        body: Policy::from_json(body).expect("a valid Policy"),
+        author: "amy".into(),
+        reason: "test".into(),
+        at: 1,
+        source: None,
+        step_up_ref: None,
+    }
 }
 
 fn body() -> Value {
@@ -408,6 +447,94 @@ async fn a_creation_that_fails_gives_its_key_back() {
     assert_eq!(w.runs().await, 2);
 }
 
+/// The client goes away while its Run is being created. Kills: a creation
+/// dropped with the connection, whose Run holds the key until the sweep; a
+/// creation the server's shutdown does not wait for.
+#[tokio::test]
+async fn a_start_whose_client_went_away_is_finished_and_found_again() {
+    let w = world().await;
+    let s = w.h.browser_session(scoped("wes")).await;
+    let (entered, reached) = tokio::sync::oneshot::channel();
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    w.h.db.interleave_before_next(
+        "finish_run_creation",
+        Box::new(move || {
+            Box::pin(async move {
+                let _ = entered.send(());
+                let _ = held.await;
+            })
+        }),
+    );
+    let mut dropped = Box::pin(w.h.app.clone().oneshot(keyed(URI, &body(), &s)));
+    tokio::select! {
+        _ = &mut dropped => panic!("answered before the Run was created"),
+        _ = reached => {}
+    }
+    drop(dropped);
+
+    assert_eq!(drain_run_starts(&w.state, Duration::ZERO).await, 1);
+    release.send(()).expect("the creation was dropped");
+    assert_eq!(drain_run_starts(&w.state, Duration::from_secs(10)).await, 0);
+    let (st, b) = w.start(&body(), &s).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["already_started"], true);
+    assert_eq!(w.runs().await, 1);
+}
+
+/// The Run's first row is committed and the database's answer is lost, in
+/// the Run store and in the decision's transaction. Kills: a key held until
+/// the sweep by a Run nobody goes on creating.
+#[tokio::test]
+async fn a_first_row_whose_answer_was_lost_gives_its_key_back() {
+    for with_policy in [false, true] {
+        let policies = Arc::new(InMemoryPolicies::new());
+        if with_policy {
+            policies.create(&policy()).await.unwrap();
+        }
+        let wired = policies.clone();
+        let w = world_with(|st| st.with_policies(wired)).await;
+        let s = w.h.browser_session(scoped("wes")).await;
+        if with_policy {
+            policies.lose_next_run_answer(w.h.db.clone());
+        } else {
+            w.h.db.lose_next_keyed_creation_answer();
+        }
+        let (st, b) = w.start(&body(), &s).await;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+        let runs = w.h.db.list_runs(10).await.unwrap();
+        let statuses: Vec<_> = runs.iter().map(|r| r.status).collect();
+        assert_eq!(statuses, [RunStatus::Failed], "policy: {with_policy}");
+
+        let (st, b) = w.start(&body(), &s).await;
+        assert_eq!(st, StatusCode::CREATED, "{b}");
+        assert_eq!(w.runs().await, 2);
+    }
+}
+
+/// A request loses to the same one sent at once, and the key cannot be read
+/// again. Kills: its refusal answered as if no Run held the key, after which
+/// a client starts a second one under another key.
+#[tokio::test]
+async fn a_refusal_is_not_the_answer_when_the_key_cannot_be_read() {
+    let w = world().await;
+    let s = w.h.browser_session(scoped("wes")).await;
+    let (app, req, db) = (w.h.app.clone(), keyed(URI, &body(), &s), w.h.db.clone());
+    w.h.db.interleave_before_next(
+        "begin_run_creation",
+        Box::new(move || {
+            Box::pin(async move {
+                answer(&app, req).await;
+                db.fail_next_start_key_read();
+            })
+        }),
+    );
+    let (st, b) = w.start(&body(), &s).await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+    let (st, b) = w.start(&body(), &s).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(w.runs().await, 1);
+}
+
 /// The leader's sweep ends a Run whose creation takes too long, and the
 /// resend starts another; the first request, still at work, is answered with
 /// that one. Kills: a key the sweep does not give back; the first request
@@ -476,8 +603,7 @@ struct PgWorld {
 }
 
 /// The server over a fresh Postgres, with no login: every caller is the same
-/// Owner. With `policies`, an org Policy that denies nothing is stored, so a
-/// decision is recorded with each Run.
+/// Owner. With `policies`, [`policy`] is stored.
 async fn pg_world(policies: bool) -> Option<PgWorld> {
     let (tdb, pg) = crate::common::fresh_pg().await?;
     let logs = Arc::new(LogService::new(
@@ -487,24 +613,7 @@ async fn pg_world(policies: bool) -> Option<PgWorld> {
     let mut st =
         AppState::new(pg.clone(), Arc::new(FakeClock::new(T0)), logs).with_forge(Arc::new(forge()));
     if policies {
-        let policy = json!({
-            "name": "no-steps",
-            "checkpoint": "run.create",
-            "mode": "enforce",
-            "rules": [{ "when": "size(steps) == 0", "effect": "deny", "message": "no steps" }]
-        });
-        pg.create(&NewPolicy {
-            id: "pol-1".into(),
-            scope: PolicyScope::Org { org: "acme".into() },
-            body: Policy::from_json(policy).expect("a valid Policy"),
-            author: "amy".into(),
-            reason: "test".into(),
-            at: 1,
-            source: None,
-            step_up_ref: None,
-        })
-        .await
-        .expect("saved");
+        pg.create(&policy()).await.expect("saved");
         st = st.with_policies(pg);
     }
     Some(PgWorld {

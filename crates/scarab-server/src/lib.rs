@@ -86,5 +86,5 @@ pub use serve::openapi::openapi_json;
 pub use serve::router::{request_id_middleware, router};
 pub use serve::routes::route_table;
 pub use serve::{broker, converged, forgejo_hook_move, repository_check};
-pub use state::{drain_webhook_deliveries, flush_api_token_uses, AppState};
+pub use state::{drain_run_starts, drain_webhook_deliveries, flush_api_token_uses, AppState};
 pub use step_up::guard::RouteEntry;

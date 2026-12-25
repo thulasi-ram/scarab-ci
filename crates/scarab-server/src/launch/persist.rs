@@ -60,9 +60,32 @@ pub(crate) async fn begin_run(
         RunClaim::StartKey(key) => {
             let written = db
                 .begin_keyed_run_creation(run, ir_version, EVENT_VERSION, key, now)
-                .await?;
-            Ok(matches!(written, KeyedRunWrite::Written))
+                .await;
+            match written {
+                Ok(written) => Ok(matches!(written, KeyedRunWrite::Written)),
+                Err(e) => {
+                    end_unanswered_start(db, run, e.to_string(), now).await;
+                    Err(e)
+                }
+            }
         }
+    }
+}
+
+/// The write of the first row of `run`, which claims an Idempotency key,
+/// answered `error`. The row may be committed all the same, its answer lost,
+/// and would hold the key for a Run nobody creates: end that Run, so the
+/// request sent again starts another at once. Usually there is no row, and
+/// nothing to end.
+pub(crate) async fn end_unanswered_start(db: &dyn Db, run: &RunId, error: String, now: Timestamp) {
+    match scarab_engine::fail_run_creation(db, run, error, now).await {
+        Ok(()) | Err(DbError::Conflict) => {}
+        // The sweep ends it, if it is there.
+        Err(e) => tracing::warn!(
+            run = %run.0,
+            error = %e,
+            "a run whose first write was not answered could not be ended"
+        ),
     }
 }
 
