@@ -78,6 +78,10 @@ release.yml uses that version's section as the GitHub Release text. See
 - `just test e2e` deletes finished step Pods before each pass, when a mode's database says their Run has ended. On
   kind, a finished Pod's network policies could be applied to a new Pod with the same address.
 
+### Dependency
+
+- The end-to-end tests run Argo CD plugin 0.3.1, whose gate says on the Run why Argo CD could not be read.
+
 ## [0.29.1] - 2026-12-24
 
 ### Enhancement
