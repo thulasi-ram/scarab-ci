@@ -2082,8 +2082,9 @@ still uses them fails the pipeline check; replace the gate with a wait step as s
 ## Placement & resources
 
 Every step Pod gets the operator's placement baseline. A step that names no profile also gets the
-profile the operator marks `default: true`, if there is one; a step that names profiles gets those
-instead. An author targets scheduling by **naming profiles** (never raw Kubernetes) via
+profile the operator marks `default: true`, if there is one, except a step with a privileged grant
+(see [Placement of a privileged step](#placement-of-a-privileged-step)); a step that names profiles
+gets those instead. An author targets scheduling by **naming profiles** (never raw Kubernetes) via
 `placement_profiles`, and requests exact compute with `resources`:
 
 ```yaml

@@ -68,13 +68,17 @@ Retry are checked too. A refusal there is a `Config` failure: the Step fails onc
 
 By the server and by the chart, whose default strategy stops the old server first: a privileged-only profile that does
 not say where its Pods run (a `nodeSelector`, a required node affinity or a `runtimeClassName`), that is also `default`
-or `registry_auth_only`, or whose name another entry has.
+or `registry_auth_only`, or whose name another entry has. The chart also refuses a profile key the server does not
+know and a mark that is neither `true` nor `false`, which the server cannot load.
 
 ### 5. What is warned about at start
 
 - The profile's tolerations name no taint, or the baseline, another profile or `author_overlay.toleration_keys`
   tolerates one of its taints. Neither is said of a profile with a `runtimeClassName`.
-- The baseline or a profile that is not privileged-only makes a container privileged by itself.
+- The baseline or a profile that is not privileged-only opens a way to other Pods' Secrets by itself: a container with
+  a privileged grant, `hostPID`, or a `hostPath` volume that contains or lies in `/var/lib/kubelet`. It is not a full
+  list: `hostNetwork`, `hostIPC` and other `hostPath` volumes are left out, because caches use them and a warning that
+  is always there is not read.
 - `allow_privileged_on_shared_nodes` is set.
 
 ### 6. The way out
@@ -85,7 +89,7 @@ privileged-only, as they did before. It is off by default. With a privileged-onl
 ### 7. What the Run page shows
 
 The profile's name, whether Scarab added it, and the grants that need it, worked out from the placement config when
-the page is read. The server's log line at the first Attempt is the record of where the Step went.
+the page is read. The server's log line at each Attempt is the record of where the Step went.
 
 ## Consequences
 
@@ -106,6 +110,7 @@ the page is read. The server's log line at the first Attempt is the record of wh
 - With several privileged-only profiles, an invoke's profiles do not reach a Library Step that has `forge_token` or
   names its own. The Library has to name the privileged-only one.
 - An older server refuses a placement file with `privileged_only`, so the mark and the new image go in one upgrade.
+- A privileged Step that is running when the server is replaced keeps its Pod where it is.
 - No migration.
 
 ## Alternatives considered

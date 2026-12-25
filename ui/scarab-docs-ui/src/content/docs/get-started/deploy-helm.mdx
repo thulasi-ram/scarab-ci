@@ -1615,7 +1615,7 @@ Scarab does not look at the nodes. `privileged_only` is your word that they are 
 **Which profile a step gets.** With one privileged-only profile, Scarab adds it to every step with a
 privileged grant. With several, each step names one in `placement_profiles`. With none, the Run is
 refused when it is created, and a Rerun of an older Run fails at the step. The step's page names the
-profile, and the server's log records it at the first attempt.
+profile, and the server's log records it at each attempt.
 
 **What else the step gets.** The privileged-only profile is merged last, after the other profiles the
 step names. When Scarab adds it, the step does not get the `default: true` profile, so put the pull
@@ -1626,9 +1626,14 @@ fails. Use the same key in both, or write `pool: null` in the privileged-only pr
 **Add a new profile for this.** If you mark one that other steps already use, their waiting Runs and
 their Reruns fail.
 
+**Let running privileged steps finish before you upgrade** from a version without `privileged_only`. A
+step that is already running when the server is replaced keeps its Pod on the node it is on, beside
+other Pods.
+
 **What the server and the chart refuse.** A privileged-only profile must say where its Pods run, with a
 `nodeSelector`, a required node affinity or a `runtimeClassName`. It cannot also be `default: true` or
-`registry_auth_only: true`, and no other profile may have its name.
+`registry_auth_only: true`, and no other profile may have its name. The chart also refuses a key that a
+profile does not have, such as `privilegedOnly`, and a mark that is neither `true` nor `false`.
 
 #### What still puts another Pod on these nodes
 
@@ -1645,9 +1650,18 @@ their Reruns fail.
 
 The server warns at start about the first three, and about a privileged-only profile whose
 tolerations name no taint. It cannot see the last two. It gives neither warning for a profile with a
-`runtimeClassName`. It also warns about a baseline or a profile that makes a container privileged by
-itself and is not privileged-only: any step that names such a profile gets that with no grant, a
-fork pull request's included.
+`runtimeClassName`.
+
+The server also warns about a baseline, or a profile that is not privileged-only, that by itself opens
+a way to other Pods' Secrets. Any step that gets it needs no privilege grant for that, a fork pull
+request's included. The warning covers three settings:
+
+- a container with `privileged: true` or a capability beyond Docker's default set;
+- `hostPID: true`;
+- a `hostPath` volume that is, contains or lies in `/var/lib/kubelet`, so `/` and `/var/lib` too.
+
+This is not a full list. The server does not warn about `hostNetwork`, `hostIPC` or any other `hostPath`,
+and these can give a step more of the node than you mean to.
 
 #### What the profile does not do
 
