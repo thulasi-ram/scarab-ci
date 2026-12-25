@@ -85,8 +85,8 @@ release.yml uses that version's section as the GitHub Release text. See
   See [Profiles for some Orgs or Projects](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#profiles-for-some-orgs-or-projects).
 
 - **A Rerun or a Retry whose answer was lost can be sent again without running twice.** `GET /v1/runs/{id}` answers
-  `rerun_etag`. A Rerun, a Retry or an ask anyway that sends it as `If-Match` is accepted only while nobody has rerun,
-  retried or cancelled the Run since, and otherwise gets 412. The web UI sends it. `scarab rerun` and `scarab retry`
+  `rerun_etag`. A Rerun, a Retry or an ask anyway that sends it as `If-Match` is accepted only while the Run was not
+  changed since (a Rerun, a Retry, a cancel or another intervention), and otherwise gets 412. The web UI sends it. `scarab rerun` and `scarab retry`
   send it too, and try up to three times when the answer is lost. They exit with 3, a new code, when the server may
   have accepted the request and the command cannot tell. With `strategy.type: RollingUpdate` this holds once every
   server Pod is new. See [From the CLI](https://thulasi-ram.github.io/scarab-ci/usage/runs/#from-the-cli).
