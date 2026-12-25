@@ -145,10 +145,10 @@ describe("repoChip", () => {
   });
 
   it("warns when no rule protects a deploy, or the repo is not eligible", () => {
-    expect(repoChip(env({}))).toEqual({ text: "no rules", warn: true });
+    expect(repoChip(env({}))).toEqual({ text: "No rules", warn: true });
     // A wait timer alone protects nothing: it needs approvers.
-    expect(repoChip(env({ wait_timer_s: 600 }))).toEqual({ text: "no rules", warn: true });
-    expect(repoChip(env({}, { approvers: ["b"] }, { eligible: false }))).toEqual({ text: "not eligible", warn: true });
+    expect(repoChip(env({ wait_timer_s: 600 }))).toEqual({ text: "No rules", warn: true });
+    expect(repoChip(env({}, { approvers: ["b"] }, { eligible: false }))).toEqual({ text: "Not eligible", warn: true });
   });
 
   it("shows nothing when the baseline alone protects the environment", () => {

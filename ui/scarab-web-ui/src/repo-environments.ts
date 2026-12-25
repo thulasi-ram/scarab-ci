@@ -178,7 +178,7 @@ export function protectsNothing(effective: RepoEnvLike["effective"]): boolean {
 /** The This repo cell: a chip saying what this repository's overlay adds, a
  *  warning when nothing protects a deploy, or `null` (the baseline alone). */
 export function repoChip(env: RepoEnvLike): { text: string; warn: boolean } | null {
-  if (!env.eligible) return { text: "not eligible", warn: true };
+  if (!env.eligible) return { text: "Not eligible", warn: true };
   if (env.overlay) {
     const n = addedApprovers(env).length;
     const parts: string[] = [];
@@ -186,7 +186,7 @@ export function repoChip(env: RepoEnvLike): { text: string; warn: boolean } | nu
     if (tightensBeyondApprovers(env)) parts.push("tightened");
     return { text: parts.join(", ") || "adds nothing", warn: false };
   }
-  if (protectsNothing(env.effective)) return { text: "no rules", warn: true };
+  if (protectsNothing(env.effective)) return { text: "No rules", warn: true };
   return null;
 }
 

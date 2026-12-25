@@ -21,14 +21,17 @@ for (const [start, heading, count] of [
     const errors = collectErrors(page);
     await page.goto(start);
     const nav = page.getByRole("navigation", { name: "Settings" });
-    await expect(nav.getByText(heading, { exact: true })).toBeVisible();
+    // An org's twelve sections sit under four headings, in place of one.
+    const groups = heading === "Organization settings" ? ["Code", "People", "Deploys", "Guardrails"] : [heading];
+    for (const group of groups) await expect(nav.getByText(group, { exact: true })).toBeVisible();
     const links = nav.getByRole("link");
     await expect(links).toHaveCount(count);
 
     const seen = new Set<string>();
     for (let i = 0; i < count; i++) {
       const link = links.nth(i);
-      const label = (await link.textContent())!.trim();
+      // Repairs has the count of open ones beside its name.
+      const label = (await link.textContent())!.replace(/\d+.*$/, "").trim();
       const href = (await link.getAttribute("href"))!;
       expect(href.startsWith(start.slice(0, start.lastIndexOf("/") + 1)), href).toBe(true);
       await link.click();
@@ -1082,12 +1085,12 @@ test("switching org on a section shows the other org's settings, not the first's
   const errors = collectErrors(page);
   // The mock's caller administers acme and globex.
   await page.goto("/orgs/acme/settings/secrets");
-  await expect(page.getByText("Org secrets · acme", { exact: true })).toBeVisible();
+  await expect(page.locator(".page-sub")).toContainText("acme · org-wide secrets");
 
   await choose(page, page.getByRole("combobox", { name: "Organization" }), "globex");
   await expect(page).toHaveURL(/\/orgs\/globex\/settings\/secrets$/);
-  await expect(page.getByText("Org secrets · globex", { exact: true })).toBeVisible();
-  await expect(page.getByText("Org secrets · acme", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".page-sub")).toContainText("globex · org-wide secrets");
+  await expect(page.locator(".page-sub")).not.toContainText("acme");
   expect(errors).toEqual([]);
 });
 
@@ -1110,7 +1113,7 @@ test("the org dropdown works from the keyboard, keeps the section, and skips an 
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/orgs\/acme\/settings\/secrets(\?|$)/);
-  await expect(page.getByText("Org secrets · acme", { exact: true })).toBeVisible();
+  await expect(page.locator(".page-sub")).toContainText("acme · org-wide secrets");
   await expect(pick).toBeFocused();
 
   // Type-ahead opens the list on the entry it matches; Enter takes it.

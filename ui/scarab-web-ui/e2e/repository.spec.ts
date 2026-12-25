@@ -176,8 +176,8 @@ test("a repository's Environments tab is one table whose rows expand into the ru
   const production = table.getByRole("row", { name: /Production/ });
   await expect(production).toContainText("+1 approver");
   await expect(production).toContainText("5 min");
-  await expect(table.getByRole("row", { name: /qa/ })).toContainText("no rules");
-  await expect(table.getByRole("row", { name: /Staging/ })).toContainText("not eligible");
+  await expect(table.getByRole("row", { name: /qa/ })).toContainText("No rules");
+  await expect(table.getByRole("row", { name: /Staging/ })).toContainText("Not eligible");
 
   // Expanding: the sentence, the org's rules beside the rules in force, and the actions.
   await expect(production).toHaveAttribute("aria-expanded", "false");

@@ -4278,6 +4278,18 @@ a.lgtog { text-decoration: none; }
   .envt.ci-table > tbody > .envt-detail > td { padding-left: 32px; }
   .envt.ci-table > :is(thead, tbody) > tr > :last-child { padding-right: 12px; }
 }
+/* On a phone a row is two lines: the name and its actions, then where it is
+   used. */
+@media (max-width: 560px) {
+  .envt.ci-table > thead { display: none; }
+  .envt.ci-table, .envt.ci-table > tbody, .envt.ci-table > tbody > tr.envt-detail { display: block; }
+  .envt.ci-table > tbody > tr.envt-detail > td { display: block; }
+  .envt.ci-table > tbody > tr.envt-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 12px; }
+  .envt.ci-table > tbody > tr.envt-row + tr { border-top: 1px solid var(--border-soft); }
+  .envt.ci-table > tbody > tr.envt-row > td:nth-child(n) { padding: 0; border: 0; }
+  .envt.ci-table > tbody > tr.envt-row > td:last-child { grid-column: 2; grid-row: 1; }
+  .envt.ci-table > tbody > tr.envt-row > td:nth-child(2) { grid-column: 1 / -1; padding-left: 20px; }
+}
 /* The cloud identity dialog: a note above its sections, short fields side by
    side, and a plugin's settings one to a line, each beside its name. */
 .dlg-b > .ci-note { display: flex; gap: 8px; align-items: flex-start; margin: 16px 24px 0; padding: 7px 12px; }
@@ -4314,7 +4326,7 @@ a.lgtog { text-decoration: none; }
    scrolls the table, not the page. */
 .table-scroll { overflow-x: auto; }
 .person-table tbody tr { cursor: default; }
-.person-table td .mono { overflow-wrap: anywhere; }
+.person-table td :is(.mono, .person-name) { overflow-wrap: anywhere; }
 .person-table { min-width: 600px; }
 @media (max-width: 760px) { .person-table.fold { min-width: 0; } }
 .person-line { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -4808,14 +4820,14 @@ a.lgtog { text-decoration: none; }
    header. Actions sit in one footer row (.panel-foot, .rv-foot). */
 .rv { display: grid; gap: 16px; }
 .rv > .panel { margin: 0; }
-.kv { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 8px 16px; align-items: baseline; padding: 12px 14px; margin: 0; }
+.kv { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 8px 16px; align-items: baseline; padding: 12px 18px; margin: 0; }
 .kv dt { font: var(--t-label); color: var(--muted-sage); }
 .kv dd { margin: 0; min-width: 0; font: var(--t-body); color: var(--soft-white); overflow-wrap: anywhere; }
 .kv dd.m { font: var(--t-mono); }
 .kv dd a { color: var(--emerald); text-underline-offset: 3px; }
 .kv dd a:hover { color: var(--emerald-bright); }
 .kv .lib-checks li svg { margin-top: 4px; }
-.kv-note { margin: 0; padding: 0 14px 12px; font: var(--t-body); color: var(--sage); }
+.kv-note { margin: 0; padding: 0 18px 12px; font: var(--t-body); color: var(--sage); }
 .kv + .kv-note { margin-top: -4px; }
 .kv-note.kv-lead { padding-top: 12px; }
 .panel-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border-soft); }
@@ -5310,7 +5322,7 @@ fieldset.as-is { display: contents; }
 /* Settings › Policies */
 /* The org's policies: the name, its tags and version under it. */
 .pol-table td .mono { overflow-wrap: anywhere; }
-.pol-table .pol-name { white-space: normal; }
+@media (max-width: 1000px) { .pol-table .nowrap { white-space: normal; } }
 .pol-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; white-space: normal; }
 .pol-envs { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Library and Plugin policies: one block per list, with room between them. */
