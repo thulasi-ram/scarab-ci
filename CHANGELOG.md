@@ -91,10 +91,11 @@ release.yml uses that version's section as the GitHub Release text. See
   for good. The same held for the status of a check lane. The server now reads the status again after it posts it, and
   posts again when it has changed.
 
-- **A fork's pull request that names a refused placement profile gets a failed check.** The webhook was answered with
-  502, so the forge kept sending it again and the pull request showed nothing. The Run is now listed as refused, with
-  the step and the profile, and its commit status fails. The same holds for a privilege or a `k8s_overlay` a step may
-  not have.
+- **A Run refused for what a step asks for gets a failed check.** When a push or a pull request started a pipeline with
+  a step that may not have its privilege, its `k8s_overlay` or its placement profile, the webhook was answered with 502:
+  the forge reported a failed delivery and the commit showed nothing. The Run is now listed as refused, with the step
+  and the reason, and its commit status fails. A fork's pull request that names a profile closed to forks is refused
+  the same way.
 
 - **The next run of a concurrency group waits until the Pods of the run before it are gone.** A run that was
   cancelled, or that ended because its `budget:` or a step's `timeout:` ran out or a step's Pod was lost, gave up its
