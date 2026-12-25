@@ -352,6 +352,7 @@ fn test_event(
             allowed_failures: Vec::new(),
             skipped_by_condition: Vec::new(),
             skipped_by_condition_truncated: false,
+            check_lanes: Default::default(),
         },
     })
 }

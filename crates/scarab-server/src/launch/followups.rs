@@ -172,13 +172,16 @@ async fn follow(
 /// finished Run starts no follow-up.
 async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event>, DbError> {
     let run = &msg.run;
-    let status = match msg
+    let Some(to) = msg
         .payload
         .get("to")
         .and_then(|v| serde_json::from_value::<RunStatus>(v.clone()).ok())
-    {
-        Some(RunStatus::Succeeded) => "succeeded",
-        Some(RunStatus::Failed) => "failed",
+    else {
+        return Ok(None);
+    };
+    let status = match to {
+        RunStatus::Succeeded => "succeeded",
+        RunStatus::Failed => "failed",
         _ => return Ok(None),
     };
     let Some(generation) = msg.payload.get("generation").and_then(Value::as_u64) else {
@@ -240,6 +243,10 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
             .into_iter()
             .map(|s| s.0)
             .collect();
+    let check_lanes = scarab_engine::check_lanes(&steps, to)
+        .into_iter()
+        .map(|lane| (lane.name, lane.verdict.as_str().to_string()))
+        .collect();
     if generation < db.run_reopen_generation(run).await? {
         return Ok(None);
     }
@@ -263,6 +270,7 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
         allowed_failures,
         skipped_by_condition,
         skipped_by_condition_truncated,
+        check_lanes,
     }))
 }
 

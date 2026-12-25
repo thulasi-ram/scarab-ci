@@ -326,6 +326,7 @@ async fn the_same_upstream_event_twice_starts_one_run() {
         allowed_failures: Vec::new(),
         skipped_by_condition: Vec::new(),
         skipped_by_condition_truncated: false,
+        check_lanes: Default::default(),
     };
     assert_eq!(w.start(&event).await.len(), 1);
     assert!(w.start(&event).await.is_empty(), "already started");
@@ -473,6 +474,7 @@ steps:
         allowed_failures: Vec::new(),
         skipped_by_condition: Vec::new(),
         skipped_by_condition_truncated: false,
+        check_lanes: Default::default(),
     };
     let older = w
         .start(&event("0190a1b2-c3d4-7e5f-8a9b-000000000001"))
@@ -678,6 +680,35 @@ steps:
         "size(event.allowed_failures) == 0 is false"
     );
     assert_eq!(w.runs_of("noisy").await.len(), 1);
+}
+
+/// A follower reads the verdict of each Check lane, whether the Run
+/// succeeded or not.
+#[tokio::test]
+async fn a_follow_up_event_has_the_verdict_of_each_check_lane() {
+    const CI_LANE: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: scan, image: busybox, command: ["true"], check_lane: security }
+"#;
+    const REPORT: &str = r#"
+on:
+  upstream:
+    pipeline: ci
+    when: "event.status == 'succeeded' && event.check_lanes['security'] == 'failed'"
+steps:
+  - { id: report, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[
+        (".scarab/ci.yaml", CI_LANE),
+        (".scarab/report.yaml", REPORT),
+    ]);
+    let runs = w.start(&push()).await;
+    assert_eq!(runs.len(), 1);
+    w.finish(&runs[0], failed()).await;
+    assert_eq!(w.drain().await, 1);
+    assert_eq!(w.runs_of("report").await.len(), 1);
 }
 
 /// A follower tests for its deploy Step: the Steps skipped behind a Step
