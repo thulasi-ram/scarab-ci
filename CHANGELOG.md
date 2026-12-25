@@ -53,6 +53,9 @@ release.yml uses that version's section as the GitHub Release text. See
   See [Manage an Environment](https://thulasi-ram.github.io/scarab-ci/usage/environments/#manage-an-environment).
 - **The organization's settings are in four groups**: Code, People, Deploys and Guardrails. The menu counts the open
   repairs. Lists show one line per item, the button that adds one is beside the page title, and grey text is darker.
+- **A plugin's page has tabs**: Overview, Connections and Journal. **Trusted library sources are one list**, on the
+  org's Libraries page, and a repository's Policies show it read-only. A policy's Save sits in a bar that shows once
+  there is something to save. API tokens sort from the column headers.
 - **An Environment's page lists its cloud identities**, for org admins. The form for a new one always shows the
   Environment, and says so when there is none or the list cannot be read. Someone who may not read a repository's
   secrets or cloud identities now reads who can, in place of an error and a New button.
