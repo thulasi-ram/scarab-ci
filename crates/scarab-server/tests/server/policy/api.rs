@@ -1444,7 +1444,7 @@ async fn a_forks_run_may_not_name_a_profile_with_a_service_account() {
              placement_profiles: [{profile}] }}\n"
         );
         let forge = FakeForge::new()
-            .with_file(".scarab/ci.yaml", &yaml)
+            .with_file(".scarab/ci.yaml", yaml.as_str())
             .with_commit("refs/heads/main", SHA);
         let event = Event::PullRequest {
             actor: "mallory".into(),

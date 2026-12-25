@@ -2748,6 +2748,137 @@
         ]
       }
     },
+    "/v1/orgs/{org}/diagnoses/bulk-moves": {
+      "post": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "Check the moves of a connection's Projects to another connection, for review (admin)",
+        "operationId": "check_moves",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckMovesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "what was found of each Project; some may be refused or not checked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckMovesResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "both ids name one connection (plain text)"
+          },
+          "403": {
+            "description": "not an admin of the org"
+          },
+          "404": {
+            "description": "no such connection in the org"
+          },
+          "409": {
+            "description": "JSON `{code, message}`: no Project can move between these connections: `connection_mismatch`, `app_webhook_unconfirmed` or `forge_unread` (see the single Repair's answer). Nothing was recorded"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/diagnoses/bulk-moves/repair": {
+      "post": {
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "Move several Projects to another connection (admin; one passkey for the named Projects)",
+        "operationId": "repair_moves",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairMovesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "how each Project ended; some may not have moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairMovesResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "no Project, more than 100, one named twice, or both ids name one connection (plain text); nothing changed"
+          },
+          "403": {
+            "description": "not an admin of the org, or `step_up_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "this server keeps no Diagnoses or no connections"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/diagnoses/moves": {
       "post": {
         "tags": [
@@ -15652,6 +15783,177 @@
           }
         }
       },
+      "CheckLaneDto": {
+        "type": "object",
+        "description": "A Check lane of the Run beside the default one, whose verdict is the\nRun's `status`. The forge shows it as the commit status\n`scarab/<pipeline>/<name>`.",
+        "required": [
+          "name",
+          "verdict"
+        ],
+        "properties": {
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the lane's steps that failed it. Omitted when none."
+          },
+          "name": {
+            "type": "string"
+          },
+          "not_run": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the lane's steps that did not run because a step before\nthem failed the Run. They fail the lane too. Omitted when none."
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/CheckLaneVerdict"
+          }
+        }
+      },
+      "CheckLaneVerdict": {
+        "type": "string",
+        "description": "The verdict of a Check lane: `pending` until each of its steps finished.",
+        "enum": [
+          "pending",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ]
+      },
+      "CheckMovesRequest": {
+        "type": "object",
+        "description": "`POST …/diagnoses/bulk-moves` body: the connections to move Projects\nfrom and to.",
+        "required": [
+          "from_connection_id",
+          "to_connection_id"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Check only the Projects whose name sorts after this one: the last\nanswer's `resume_after`."
+          },
+          "from_connection_id": {
+            "type": "string",
+            "description": "A connection of the Org: the Projects bound through it are checked."
+          },
+          "to_connection_id": {
+            "type": "string",
+            "description": "Another connection of the Org, on the same forge and account."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckMovesResultDto": {
+        "type": "object",
+        "description": "What a check of the Projects of a connection found.",
+        "required": [
+          "total",
+          "results",
+          "notes",
+          "moved_per_request"
+        ],
+        "properties": {
+          "moved_per_request": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many Projects one Repair, and so one passkey, moves at most.",
+            "minimum": 0
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What to know of the moves beside what they change, one line each."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckedMoveDto"
+            },
+            "description": "The Projects of this answer, by name."
+          },
+          "resume_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ask again with this as `after` for the Projects not checked yet.\nAbsent when none is left, or, beside `stopped`, to start again from\nthe first."
+          },
+          "stopped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the check stopped before the last Project: the forge is limiting\nrequests or does not answer. Every Project after that is in `results`\nas `not_checked`. Wait before you ask again."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many Projects of the Org are bound through the connection.",
+            "minimum": 0
+          }
+        }
+      },
+      "CheckedMoveDto": {
+        "type": "object",
+        "description": "One Project of a check.",
+        "required": [
+          "owner",
+          "name",
+          "outcome"
+        ],
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it is not `ready`: a code of the single move's check, `not_found`\n(the Org has no such Project any more) or `store_failed` (the\ndatabase failed)."
+          },
+          "diagnosis": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DiagnosisDto",
+                "description": "The open move, when it is `ready`."
+              }
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CheckedMoveOutcome"
+          },
+          "owner": {
+            "type": "string"
+          }
+        }
+      },
+      "CheckedMoveOutcome": {
+        "type": "string",
+        "description": "What the check of one Project found.",
+        "enum": [
+          "ready",
+          "refused",
+          "not_checked"
+        ]
+      },
       "ChooseLibraryIdentityRequest": {
         "type": "object",
         "required": [
@@ -16008,6 +16310,35 @@
             "description": "The browser's `AuthenticationResponseJSON`, from a passkey of the\nPrincipal being merged in."
           }
         }
+      },
+      "ConfirmedMove": {
+        "type": "object",
+        "description": "One Project of a Repair, as the check showed it.",
+        "required": [
+          "diagnosis_id",
+          "owner",
+          "name",
+          "forge_repo_id"
+        ],
+        "properties": {
+          "diagnosis_id": {
+            "type": "string",
+            "description": "The open Diagnosis of its move."
+          },
+          "forge_repo_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The repository id the Project records.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "ConnectionDto": {
         "type": "object",
@@ -20335,6 +20666,16 @@
           "refuse"
         ]
       },
+      "MoveOutcome": {
+        "type": "string",
+        "description": "How the Repair of one Project ended.",
+        "enum": [
+          "moved",
+          "refused",
+          "not_applied",
+          "unknown"
+        ]
+      },
       "MoveRequest": {
         "type": "object",
         "description": "`POST …/diagnoses/moves` body: the Project and the connection it is to\nbe bound through.",
@@ -20357,6 +20698,51 @@
           }
         },
         "additionalProperties": false
+      },
+      "MovedProjectDto": {
+        "type": "object",
+        "description": "One Project of a Repair, and how it ended.",
+        "required": [
+          "diagnosis_id",
+          "owner",
+          "name",
+          "outcome",
+          "follow_up"
+        ],
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it did not move: a code of the single Repair, `not_found` (the Org\nhas no such Diagnosis), `not_confirmed` (its Diagnosis has other facts\nthan the ones confirmed) or `store_failed` (the database failed)."
+          },
+          "diagnosis_id": {
+            "type": "string"
+          },
+          "follow_up": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What is left for a person to do for this Project, one line each (a\nwebhook that could not be removed)."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/MoveOutcome"
+          },
+          "owner": {
+            "type": "string"
+          }
+        }
       },
       "OpSummary": {
         "type": "object",
@@ -23859,6 +24245,89 @@
           }
         }
       },
+      "RepairMovesRequest": {
+        "type": "object",
+        "description": "`POST …/diagnoses/bulk-moves/repair` body: every fact the admin confirms.",
+        "required": [
+          "from_connection_id",
+          "to_connection_id",
+          "account_id",
+          "projects"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The account both connections serve.",
+            "minimum": 0
+          },
+          "from_connection_id": {
+            "type": "string",
+            "description": "The connection the Projects are bound through now."
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfirmedMove"
+            },
+            "description": "The Projects to move, at most 100. No other Project moves."
+          },
+          "to_connection_id": {
+            "type": "string",
+            "description": "The connection they move to."
+          },
+          "to_github_app_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The registered GitHub App the new connection uses.",
+            "minimum": 0
+          },
+          "to_installation_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The GitHub installation the new connection uses.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "RepairMovesResultDto": {
+        "type": "object",
+        "description": "What a Repair of several moves did. Some Projects may have moved and\nothers not.",
+        "required": [
+          "results",
+          "notes"
+        ],
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What to know of the moved Projects, one line each."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MovedProjectDto"
+            },
+            "description": "Every Project of the request, in its order."
+          },
+          "stopped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the Repair stopped before the last Project. Every Project after\nthat is `not_applied`."
+          }
+        }
+      },
       "RepairRequest": {
         "type": "object",
         "description": "`POST …/repair` body: the facts the admin confirms, as the Diagnosis\nshowed them.",
@@ -24322,6 +24791,13 @@
           "snapshot_retention"
         ],
         "properties": {
+          "check_lanes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckLaneDto"
+            },
+            "description": "The Run's Check lanes beside the default one, by name, each with its\nown verdict. `status` is the default lane's. Omitted when the Run\nhas none."
+          },
           "environment": {
             "oneOf": [
               {
@@ -24455,7 +24931,7 @@
           "allowed_failures": {
             "type": "integer",
             "format": "int32",
-            "description": "How many of the run's steps are allowed failures: failed with an\nexit code their `allow_failure` lists, so the run does not fail.\nOmitted when none.",
+            "description": "How many of the run's steps are allowed failures: failed with an\nexit code their `allow_failure` lists, or in a Check lane other than\nthe default one, so the run does not fail. Omitted when none.",
             "minimum": 0
           },
           "created_at": {
@@ -25634,7 +26110,7 @@
         "properties": {
           "allowed_failure": {
             "type": "boolean",
-            "description": "A `failed` step whose failure its author allowed: its last attempt\nexited with a code its `allow_failure` lists, so the step does not\nfail the Run. Omitted when false."
+            "description": "A `failed` step whose failure does not fail the Run: its last\nattempt exited with a code its `allow_failure` lists, or the step\ncounts toward another Check lane (`check_lane`), which it fails\ninstead. Omitted when false."
           },
           "approval_release_at": {
             "type": [
@@ -25665,6 +26141,13 @@
           "attempts": {
             "type": "integer",
             "minimum": 0
+          },
+          "check_lane": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Check lane the step counts toward (`check_lanes` has its\nverdict). Absent for a step of the default lane, whose verdict is\nthe Run's status."
           },
           "deploy": {
             "type": "boolean",
