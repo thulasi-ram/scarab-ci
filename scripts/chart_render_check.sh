@@ -344,6 +344,7 @@ only_for "an empty list" 'profile "gpu" has an empty `only_for`' '{"orgs":[]}'
 only_for "a misspelled key" 'profile "gpu": unknown key "org" in `only_for`' '{"org":["acme"]}'
 only_for "null for a list" '`only_for.projects` is null; it takes a list' '{"orgs":["acme"],"projects":null}'
 only_for "text for a list" '`only_for.orgs` is "acme"; it takes a list' '{"orgs":"acme"}'
+only_for "a number for a name" 'lists 1234 in `only_for.orgs`, which is not text' '{"orgs":["acme",1234]}'
 only_for "a Project in orgs" 'lists "acme/web" in `only_for.orgs`' '{"orgs":["acme/web"]}'
 for entry in web 'acme/*' acme/ acme/web/api acme/web.git 'acme/ web'; do
   only_for "$entry in projects" "lists \"$entry\" in \`only_for.projects\`" "{\"projects\":[\"acme/web\",\"$entry\"]}"

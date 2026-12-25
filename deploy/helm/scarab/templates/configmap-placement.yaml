@@ -84,6 +84,9 @@
 {{- fail (printf "scarab.placement: profile %q: `only_for.%s` is %s; it takes a list" (toString $p.name) $key (toJson $entries)) }}
 {{- end }}
 {{- range $entry := $entries }}
+{{- if not (kindIs "string" $entry) }}
+{{- fail (printf "scarab.placement: profile %q lists %s in `only_for.%s`, which is not text; put a name such as \"1234\" or \"true\" in quotes" (toString $p.name) (toJson $entry) $key) }}
+{{- end }}
 {{- if and (eq $key "orgs") (not (regexMatch "^[A-Za-z0-9._-]+$" (toString $entry))) }}
 {{- fail (printf "scarab.placement: profile %q lists %s in `only_for.orgs`; write an Org's name, such as `acme`" (toString $p.name) (toJson $entry)) }}
 {{- end }}
