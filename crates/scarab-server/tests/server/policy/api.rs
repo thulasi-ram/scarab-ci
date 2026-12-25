@@ -1416,6 +1416,86 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
     assert_eq!(created.runs.len(), 1, "{:?}", created.refused);
 }
 
+// git-bug 952b9d8. Attack: the author of a fork's pull request writes the
+// Pipeline its Run reads and names an operator profile with a ServiceAccount.
+// Safe outcome: Run creation refuses it, and the policy test says the same.
+// The profile that only chooses nodes stays open to the fork.
+#[tokio::test]
+async fn a_forks_run_may_not_name_a_profile_with_a_service_account() {
+    let config: scarab_executor_k8s::PlacementConfig = serde_json::from_value(json!({
+        "profiles": [
+            { "name": "big", "k8s": { "spec": { "nodeSelector": { "pool": "big" } } } },
+            { "name": "deployer", "k8s": { "spec": { "serviceAccountName": "prod-sa" } } }
+        ]
+    }))
+    .unwrap();
+    let h = harness_with(|st| {
+        st.with_policies(Arc::new(InMemoryPolicies::new()))
+            .with_placement(config.clone())
+    });
+    let (s, _) = admin(&h).await;
+    for (profile, fork, refused) in [
+        ("deployer", true, true),
+        ("deployer", false, false),
+        ("big", true, false),
+    ] {
+        let yaml = format!(
+            "on: {{ pull_request: {{}} }}\nsteps:\n  - {{ id: b, image: busybox, \
+             placement_profiles: [{profile}] }}\n"
+        );
+        let forge = FakeForge::new()
+            .with_file(".scarab/ci.yaml", &yaml)
+            .with_commit("refs/heads/main", SHA);
+        let event = Event::PullRequest {
+            actor: "mallory".into(),
+            actor_id: String::new(),
+            repo: RepoRef {
+                owner: "acme".into(),
+                name: "web".into(),
+            },
+            number: 7,
+            head: SHA.into(),
+            title: "fix".into(),
+            base: "main".into(),
+            head_branch: "feature".into(),
+            fork,
+        };
+        let created = trigger_runs_from_event(
+            &forge,
+            h.db.as_ref(),
+            &FakeClock::new(1_000),
+            AdmissionPorts {
+                placement: Some(&config),
+                ..AdmissionPorts::default()
+            },
+            &event,
+        )
+        .await;
+        let trigger = json!({
+            "kind": "pull_request", "ref": "refs/pull/7/head", "sha": SHA, "fork": fork
+        });
+        let (st, b) = h
+            .cookie(
+                "POST",
+                "/v1/orgs/acme/policy-test",
+                Some(form(&yaml, trigger)),
+                &s,
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        if refused {
+            let err = created.expect_err("Run creation refuses").to_string();
+            let refusal = b["refusal"].as_str().expect("a refusal");
+            assert!(refusal.contains("`deployer`"), "{refusal}");
+            assert!(!refusal.contains("prod-sa"), "{refusal}");
+            assert!(err.contains(refusal), "{err} / {refusal}");
+        } else {
+            created.unwrap_or_else(|e| panic!("{profile}, fork {fork}: {e}"));
+            assert!(b.get("refusal").is_none(), "{profile}, fork {fork}: {b}");
+        }
+    }
+}
+
 // git-bug 625c337: a Step with an admitted `privileged` or `SYS_ADMIN` runs
 // only on a `privileged_only` placement profile, and no other Step may name
 // one. Run creation refuses what the config cannot place, the policy test

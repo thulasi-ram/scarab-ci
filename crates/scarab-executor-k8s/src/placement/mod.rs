@@ -2,10 +2,12 @@
 //! and the named PlacementProfiles a step may ask for.
 
 use crate::author_overlay::AuthorOverlayConfig;
+use fork_code::fork_code_refusal;
 use privileged_only::GivenBy;
 use scarab_engine::StepSpec;
 use service_account::{beside_identities_refusal, shared_layer_for, without_service_account};
 
+mod fork_code;
 mod node_metadata;
 mod privileged_only;
 pub(crate) mod service_account;
@@ -106,8 +108,9 @@ impl PlacementConfig {
     /// zero; a profile that carries a registry credential
     /// (`registry_auth_only`) cannot be the `default`, which a Step gets
     /// without naming any; each `author_overlay` entry is a key,
-    /// `prefix/*` or `*`; and a `privileged_only` profile says where its Pods
-    /// run and is not another kind of profile too.
+    /// `prefix/*` or `*`; a `privileged_only` profile says where its Pods
+    /// run and is not another kind of profile too; and the `default` profile
+    /// is not kept from fork code.
     pub fn validate(&self) -> Result<(), String> {
         let problems = self.default_resources.problems();
         if !problems.is_empty() {
@@ -126,7 +129,8 @@ impl PlacementConfig {
                 ));
             }
         }
-        self.validate_privileged_only()
+        self.validate_privileged_only()?;
+        self.validate_fork_code()
     }
 
     /// What the server warns about when it loads the config: an
@@ -189,8 +193,10 @@ impl PlacementConfig {
     /// What Run creation refuses in a Step's `placement_profiles`, one
     /// message per name, each naming the Step: a name the registry does not
     /// hold, a `registry_auth_only` profile on a Step without
-    /// `registry_auth`, and a profile that sets a ServiceAccount on a Step
-    /// with `identities:`. With none of these, one message when the Step's
+    /// `registry_auth`, a profile that sets a ServiceAccount on a Step
+    /// with `identities:`, and in a Run that builds fork code a profile a fork
+    /// may not have (`placement/fork_code.rs`). With none of these, one
+    /// message when the Step's
     /// privileged grants and its profiles do not go together
     /// ([`Self::privileged_only_refusal`]). They come from the Pipeline file
     /// or, for a privileged grant, from an operator config that has no profile
@@ -209,6 +215,9 @@ impl PlacementConfig {
                 }
                 Some(_) if asks.identities && self.profile_names_service_account(name) => {
                     Some(beside_identities_refusal(step, name))
+                }
+                Some(p) if asks.fork_code && !self.allows_fork_code(p) => {
+                    Some(fork_code_refusal(step, name))
                 }
                 Some(_) => None,
             })
@@ -427,6 +436,8 @@ pub struct StepAsks<'a> {
     pub privileged: bool,
     /// The capabilities admitted.
     pub add_capabilities: &'a [String],
+    /// Its Run builds fork code.
+    pub fork_code: bool,
 }
 
 /// Whether Pod fragment `layer` sets the step container's `resources`.
@@ -706,6 +717,7 @@ mod tests {
                 k8s: Some(serde_json::json!({ "spec": spec })),
                 registry_auth_only: false,
                 privileged_only: false,
+                allow_fork_code: None,
             }],
             ..Default::default()
         };

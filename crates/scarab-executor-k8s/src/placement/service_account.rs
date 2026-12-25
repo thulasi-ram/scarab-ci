@@ -29,7 +29,7 @@ const DEFAULT_PROFILE: &str = "the operator's default placement profile";
 
 /// The ServiceAccount Pod fragment `layer` gives a Pod, if it names one other
 /// than `default`.
-fn named_by(layer: &Value) -> Option<&str> {
+pub(super) fn named_by(layer: &Value) -> Option<&str> {
     let spec = layer.get("spec")?;
     NAME_FIELDS
         .into_iter()

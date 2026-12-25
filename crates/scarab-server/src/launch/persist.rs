@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 
 use crate::launch::file_inputs::CheckedFiles;
 use crate::launch::governance::{
-    admit_step_privileges, cache_config, AdmittedFacts, RunGovernance,
+    admit_step_privileges, cache_config, AdmittedFacts, PlacementAdmission, RunGovernance,
 };
 use crate::launch::origin::{
     config_ref, origin_pr_base, origin_pr_head, origin_pr_number, origin_sha, run_pipeline_name,
@@ -687,8 +687,11 @@ async fn write_run_from_ir(
                     step,
                     gov,
                     &image,
-                    admitted.author_overlay,
-                    admitted.placement,
+                    PlacementAdmission {
+                        author_overlay: admitted.author_overlay,
+                        config: admitted.placement,
+                        fork_code: event.is_fork_code(),
+                    },
                 )
                 .map_err(TriggerError::Pipeline)?
             };

@@ -424,6 +424,12 @@ scarab:
   #       k8s:                 # the launch found eligible for one; named on
   #         spec:              # any other step it fails the launch. Cannot be
   #           serviceAccountName: ecr-pusher   # combined with `default: true`.
+  #     - name: gpu
+  #       allow_fork_code: false   # a Run of a fork's code may not name it.
+  #       k8s:                 # Unset: it may, unless the profile gives a
+  #         spec:              # ServiceAccount, a Secret, a privileged grant
+  #           nodeSelector:    # or a way to the node (hostPath, hostPID,
+  #             gpu: a100      # hostIPC, hostNetwork); `true` allows those
   #     - name: shed           # the only nodes a step with a privileged grant
   #       privileged_only: true   # runs on; no other step may name it
   #       k8s:

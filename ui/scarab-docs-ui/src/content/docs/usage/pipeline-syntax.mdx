@@ -2383,6 +2383,17 @@ launch did not find eligible, and on a library step whose `registry_auth` input 
 marked profile cannot be the `default` ([Building an image](#building-an-image) shows the map form
 that routes one to the push step).
 
+### Profiles in a Run of a fork's code
+
+A step in a fork's pull request, or in another Run that builds fork code, may not name every profile.
+Scarab refuses the Run when a step names one that gives its Pod a ServiceAccount, a Secret, a
+privileged grant or a way to the node, or one the operator marked `allow_fork_code: false`. Profiles
+that only choose nodes, such as `arm64`, work for forks unless the operator marked them. The operator
+can open any profile to forks with `allow_fork_code: true`.
+
+A `registry_auth_only` profile does not refuse a fork's Run: the push step runs without it. `scarab
+validate --server` and the policy test report the refusal, and it is checked again at launch.
+
 ### Placement of a privileged step
 
 A step with `privileged`, or with a capability beyond Docker's default set, may be able to read the

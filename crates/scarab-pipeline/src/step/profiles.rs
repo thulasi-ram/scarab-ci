@@ -202,6 +202,13 @@ pub struct PlacementProfile {
     /// `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub privileged_only: bool,
+    /// Whether a Step of a Run that builds fork code may name this profile.
+    /// Absent: it may, unless the profile gives the Pod a credential or a way
+    /// to its node (a ServiceAccount, a Secret, a privileged grant, a
+    /// namespace of the node, a `hostPath` volume). `false` on the `default`
+    /// profile is refused: a fork's Step that names none gets that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_fork_code: Option<bool>,
 }
 
 /// A **RetentionProfile** (ADR-0065 s2, git-bug 82c5775): an operator-owned,

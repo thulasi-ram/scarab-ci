@@ -651,6 +651,17 @@ them yourself, and tolerate that taint in this profile alone. The docs page "Dep
 `allow_privileged_on_shared_nodes: true` lets these steps run beside other Pods while no profile is
 `privileged_only`.
 
+**Code from a fork may not name every profile.** The author of a fork's pull request writes the
+pipeline its Run reads, so they choose its profiles. A Run of fork code is refused when a step names
+a profile that gives its Pod a ServiceAccount or its token, a Secret a container can read, a
+privileged grant, `hostPID`, `hostIPC`, `hostNetwork` or a `hostPath` volume. A profile that only
+chooses nodes stays open to forks. Set `allow_fork_code: true` on a profile a fork may have whatever
+it holds, and `allow_fork_code: false` on one it may not, such as nodes that cost much. Scarab does
+not see what a PersistentVolumeClaim holds or what a node can reach, so mark those yourself. A fork's
+step gets the baseline and the `default: true` profile without naming them; the server warns at start
+when one of them sets a ServiceAccount or opens the node. `allow_fork_code: false` on the default
+profile is refused.
+
 **`baseline` and `k8s` are Pod fragments, not pod-spec fragments.** They are
 strategic-merged onto the whole Pod, as Kubernetes does, so tolerations live
 under `spec:`. Containers, volumes and env merge by name; a profile's

@@ -619,8 +619,11 @@ async fn pipeline_input(
                 &gov,
                 &params,
                 &facts,
-                &st.author_overlay,
-                st.placement.as_deref(),
+                crate::launch::governance::PlacementAdmission {
+                    author_overlay: &st.author_overlay,
+                    config: st.placement.as_deref(),
+                    fork_code: event.is_fork_code(),
+                },
             ))
         })
         .map_or_else(

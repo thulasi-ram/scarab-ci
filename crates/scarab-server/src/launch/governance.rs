@@ -700,6 +700,18 @@ pub(crate) fn admit_k8s_overlay(
     }
 }
 
+/// What the operator's placement config lets a Run's Steps ask for.
+#[derive(Clone, Copy)]
+pub(crate) struct PlacementAdmission<'a> {
+    /// The keys a step author's `k8s_overlay` may set.
+    pub(crate) author_overlay: &'a scarab_executor_k8s::AuthorOverlayConfig,
+    /// The profile registry; `None` when this server runs no k8s executor.
+    pub(crate) config: Option<&'a scarab_executor_k8s::PlacementConfig>,
+    /// Whether the Run builds fork code, whose Steps may not name every
+    /// profile (git-bug 952b9d8).
+    pub(crate) fork_code: bool,
+}
+
 /// Admit one Step's privilege request ([`admit_step_grants`]), its
 /// `k8s_overlay` ([`admit_k8s_overlay`]) and its `placement_profiles`
 /// ([`placement_profile_refusals`]) under the Run's governance, against
@@ -711,8 +723,7 @@ pub(crate) fn admit_step_privileges(
     step: &scarab_pipeline::StepSpec,
     gov: &RunGovernance,
     image: &str,
-    allowed: &scarab_executor_k8s::AuthorOverlayConfig,
-    placement: Option<&scarab_executor_k8s::PlacementConfig>,
+    placement: PlacementAdmission<'_>,
 ) -> Result<(scarab_project::AdmittedGrants, Option<serde_json::Value>), String> {
     let locked_out = gov.locked_out();
     let grants = admit_step_grants(
@@ -732,7 +743,7 @@ pub(crate) fn admit_step_privileges(
         gov.privilege_grant_scope(),
         step.k8s_overlay.as_ref(),
         locked_out,
-        allowed,
+        placement.author_overlay,
     )
     .map_err(|v| format!("step `{}`: {}", step.id, v.join("; ")))?;
     // A map left by a Step that was not inlined is refused when the Run is
@@ -743,8 +754,9 @@ pub(crate) fn admit_step_privileges(
             identities: !step.identities.is_empty(),
             privileged: grants.privileged,
             add_capabilities: &grants.add_capabilities,
+            fork_code: placement.fork_code || locked_out,
         };
-        let refused = placement_profile_refusals(placement, &step.id, names, asks);
+        let refused = placement_profile_refusals(placement.config, &step.id, names, asks);
         if !refused.is_empty() {
             return Err(refused.join("; "));
         }
@@ -755,7 +767,8 @@ pub(crate) fn admit_step_privileges(
 /// What the operator's placement config refuses in a Step's
 /// `placement_profiles` (RT-R2-2): a name its registry does not hold, a
 /// `registry_auth_only` profile on a Step without `registry_auth`, a profile
-/// that sets a ServiceAccount on a Step with `identities:`, a
+/// that sets a ServiceAccount on a Step with `identities:`, a profile the
+/// operator does not give to fork code (git-bug 952b9d8), a
 /// `privileged_only` profile on a Step with no privileged grant, and a Step
 /// with one that has no such profile to run on (git-bug 625c337). Each
 /// message names the Step. They come from the Pipeline file or, for a
@@ -783,8 +796,7 @@ pub(crate) fn step_privilege_refusals(
     gov: &RunGovernance,
     params: &std::collections::BTreeMap<String, serde_json::Value>,
     event: &serde_json::Map<String, serde_json::Value>,
-    allowed: &scarab_executor_k8s::AuthorOverlayConfig,
-    placement: Option<&scarab_executor_k8s::PlacementConfig>,
+    placement: PlacementAdmission<'_>,
 ) -> Vec<String> {
     ir.steps
         .iter()
@@ -797,7 +809,7 @@ pub(crate) fn step_privilege_refusals(
                 params,
                 event,
             );
-            admit_step_privileges(step, gov, &image, allowed, placement).err()
+            admit_step_privileges(step, gov, &image, placement).err()
         })
         .collect()
 }

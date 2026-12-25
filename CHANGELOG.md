@@ -18,11 +18,21 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **A Run of a fork's code may not name every placement profile.** It is refused when a step names a profile that gives
+  its Pod a ServiceAccount, a Secret, a privileged grant or a way to the node (`hostPath`, `hostPID`, `hostIPC`,
+  `hostNetwork`). Until now the author of a fork's pull request could name any profile that is not `registry_auth_only`
+  or `privileged_only`. Profiles that only choose nodes stay open to forks. If your
+  forks need such a profile, set `allow_fork_code: true` on it in the same upgrade: the 0.30 chart does not know the
+  key. `allow_fork_code: false` closes any other profile to forks, except the default one.
+  See [Profiles in a Run of a fork's code](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#profiles-in-a-run-of-a-forks-code).
+
 ### Bug Fixes
 
-- **A step with one upstream step prefers the node it ran on.** The placement setting `prefer_upstream_node` had no effect:
-  the scheduler launched every step without the steps it needs. Its Pod now has the soft node affinity the setting
-  describes. `prefer_upstream_node: false` turns it off.
+- **A step with one upstream step prefers the node that one ran on.** The placement setting `prefer_upstream_node` had
+  no effect: the scheduler launched every step without the steps it needs. Its Pod now has the soft node affinity the
+  setting describes. `prefer_upstream_node: false` turns it off.
 
 ## [0.30.0] - 2026-12-25
 

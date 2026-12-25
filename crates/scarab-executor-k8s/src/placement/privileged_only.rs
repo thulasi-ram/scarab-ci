@@ -429,8 +429,10 @@ impl PlacementConfig {
                 } else if default == Some(&p.name) {
                     "every step that names it or names no placement profile, a fork pull request's \
                      included,"
-                } else {
+                } else if self.allows_fork_code(p) {
                     "any step that names it, a fork pull request's included,"
+                } else {
+                    "any step that names it, except a fork pull request's,"
                 };
                 Some((
                     format!("placement profile `{}`", p.name),
@@ -538,7 +540,7 @@ fn opens_the_node(k8s: &Value) -> Vec<String> {
 }
 
 /// The privileged grants that Pod fragment `k8s` itself gives a container.
-fn container_grants(k8s: &Value) -> Vec<String> {
+pub(super) fn container_grants(k8s: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for container in ["/spec/containers", "/spec/initContainers"]
         .into_iter()
@@ -856,9 +858,12 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(
             got[0].contains("placement profile `dind` gives a container `privileged`")
-                && got[0].contains("fork pull request's included"),
+                && got[0].contains("except a fork pull request's"),
             "{got:?}"
         );
+        dind["allow_fork_code"] = json!(true);
+        let got = with_profiles(json!([dind])).warnings();
+        assert!(got[0].contains("fork pull request's included"), "{got:?}");
 
         // The same in the baseline, and the other ways to those Secrets. A
         // hostPath a cache uses is not one.
