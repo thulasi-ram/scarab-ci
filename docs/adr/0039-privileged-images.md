@@ -6,6 +6,11 @@
 - **Builds on:** [0037](0037-environment-governance.md) (Environment = admin-owned governed bundle), [0038](0038-invoke-and-local-reuse.md) (third-party reuse = OCI image), [0008](0008-step-contract.md) (OCI image = the step), [0005](0005-tenancy-and-k8s-only.md) (soft tenancy), [0018](0018-image-building.md) (rootless BuildKit)
 - **Depends-later-on:** [0015](0015-supply-chain-oidc.md) (provenance/cosign — deferred; not required to ship this)
 
+> **Status note (2026-12-25):**
+> [0104](0104-a-privileged-step-runs-only-on-a-privileged-only-placement-profile.md) changes §4 to §6.
+> An admitted `privileged`, or a capability beyond Docker's default set, also needs a placement
+> profile marked `privileged_only`.
+
 ## Context
 
 [0038](0038-invoke-and-local-reuse.md) established that reuse across a trust boundary is an
