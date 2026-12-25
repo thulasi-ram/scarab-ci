@@ -4,6 +4,7 @@ mod changed_paths;
 mod cron;
 mod dispatch;
 mod dispatch_contract;
+mod idempotent_start;
 mod params;
 mod relaunch_contract;
 mod trigger;

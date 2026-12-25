@@ -37,10 +37,78 @@ impl RunCreationStore for PostgresDb {
         event_schema_version: u32,
         at: Timestamp,
     ) -> Result<(), DbError> {
-        insert_creating_run(self.pool(), &run.0, ir_version, event_schema_version, at.0)
+        let mut conn = self.pool().acquire().await.map_err(db_err)?;
+        insert_creating_run(
+            &mut conn,
+            &run.0,
+            ir_version,
+            event_schema_version,
+            None,
+            at.0,
+        )
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn begin_keyed_run_creation(
+        &self,
+        run: &RunId,
+        ir_version: u32,
+        event_schema_version: u32,
+        start: &scarab_engine::RunStartKey,
+        at: Timestamp,
+    ) -> Result<scarab_engine::KeyedRunWrite, DbError> {
+        let mut conn = self.pool().acquire().await.map_err(db_err)?;
+        let inserted = insert_creating_run(
+            &mut conn,
+            &run.0,
+            ir_version,
+            event_schema_version,
+            Some(start),
+            at.0,
+        )
+        .await
+        .map_err(db_err)?;
+        match inserted {
+            RunRowInsert::Written => Ok(scarab_engine::KeyedRunWrite::Written),
+            RunRowInsert::KeyHeld => Ok(scarab_engine::KeyedRunWrite::Held),
+            RunRowInsert::KeysUnenforced => Err(DbError::StartKeysUnenforced),
+        }
+    }
+
+    async fn start_key_holder(
+        &self,
+        key: &str,
+    ) -> Result<Option<scarab_engine::StartKeyHolder>, DbError> {
+        // Read again after a key was taken from an ended Run: another request
+        // may have it by then.
+        loop {
+            let row = sqlx::query(
+                "SELECT id, start_request, status, creating, created_at FROM runs
+                 WHERE start_key = $1",
+            )
+            .bind(key)
+            .fetch_optional(self.pool())
             .await
             .map_err(db_err)?;
-        Ok(())
+            let Some(r) = row else {
+                return Ok(None);
+            };
+            let holder = scarab_engine::StartKeyHolder {
+                run: RunId(r.get("id")),
+                request: r.get("start_request"),
+                status: run_status_from_str(r.get("status"))?,
+                creating: r.get("creating"),
+                created_at: Timestamp(r.get("created_at")),
+            };
+            if !holder.creating || holder.status == RunStatus::Pending {
+                return Ok(Some(holder));
+            }
+            release_ended_start_key(self.pool(), key)
+                .await
+                .map_err(db_err)?;
+        }
     }
 
     async fn finish_run_creation(&self, run: &RunId) -> Result<bool, DbError> {

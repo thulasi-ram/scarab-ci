@@ -40,6 +40,10 @@ pub struct AboutDto {
     pub github_app: bool,
     /// The plugin system is on.
     pub plugins: bool,
+    /// This server starts at most one Run for an `Idempotency-Key`, so a
+    /// client that lost the answer to a start may send the same request
+    /// again. Always `true`; a server from before it has no such field.
+    pub idempotent_starts: bool,
 }
 
 /// **This server's version and how it runs**: the web UI's About page. Any
@@ -72,6 +76,7 @@ pub(crate) async fn about(
         login: st.auth.is_some(),
         github_app,
         plugins: st.plugins.is_some(),
+        idempotent_starts: true,
     }))
 }
 

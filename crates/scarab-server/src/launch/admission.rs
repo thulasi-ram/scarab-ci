@@ -24,7 +24,8 @@ use crate::launch::origin::{
     forge_read_retried, origin_sha, repo_page_path, run_id_for, TriggerError,
 };
 use crate::launch::persist::{
-    concurrency_group_key, persist_run_from_ir, Persisted, PipelineRead, RunRow,
+    concurrency_group_key, end_unanswered_start, persist_run_from_ir, Persisted, PipelineRead,
+    RunClaim, RunRow,
 };
 use crate::plugin;
 
@@ -341,7 +342,7 @@ pub(crate) async fn admit_and_create_run(
     read: PipelineRead<'_>,
     guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
-    claim: Option<&scarab_engine::DeliveryRunClaim>,
+    claim: RunClaim<'_>,
     files: Option<&CheckedFiles<'_>>,
 ) -> Result<Admission, TriggerError> {
     let admission = admit_unrecorded(
@@ -361,7 +362,7 @@ pub(crate) async fn admit_and_create_run(
     .await?;
     // On the webhook path the caller records the refusal with its delivery
     // outcome, in one transaction (ADR-0083 §2).
-    if claim.is_some() {
+    if let RunClaim::Delivery(_) = claim {
         return Ok(admission);
     }
     if let (Admission::Refused(refusal), Some(repo)) = (&admission, event.repo()) {
@@ -542,7 +543,7 @@ async fn admit_unrecorded(
     read: PipelineRead<'_>,
     guarded_off: &scarab_pipeline::GuardedOff,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
-    claim: Option<&scarab_engine::DeliveryRunClaim>,
+    claim: RunClaim<'_>,
     files: Option<&CheckedFiles<'_>>,
 ) -> Result<Admission, TriggerError> {
     // `files` (ADR 0096 §3): a dispatch's file inputs, checked before this
@@ -727,7 +728,7 @@ async fn admit_unrecorded(
     // Failed, and the decision still names a real Run.
     let mut run_row_written = false;
     if let Some(policies) = ports.policies {
-        match consult_run_create(
+        let consulted = match consult_run_create(
             policies,
             linked.clone(),
             event,
@@ -745,8 +746,17 @@ async fn admit_unrecorded(
             guarded_off,
             gate_requirement.into_iter().collect(),
         )
-        .await?
+        .await
         {
+            Ok(consulted) => consulted,
+            Err(e) => {
+                if let RunClaim::StartKey(_) = claim {
+                    end_unanswered_start(db, &run, e.to_string(), now).await;
+                }
+                return Err(e);
+            }
+        };
+        match consulted {
             Ok(RunRow::Written) => run_row_written = true,
             Ok(RunRow::NotWritten) => {}
             Ok(RunRow::Claimed) => return Ok(Admission::Claimed),
@@ -1304,7 +1314,7 @@ async fn consult_run_create(
     repo: &scarab_forge::RepoRef,
     gov: &RunGovernance,
     run: &RunId,
-    creates_run: Option<Option<&scarab_engine::DeliveryRunClaim>>,
+    creates_run: Option<RunClaim<'_>>,
     now: scarab_engine::Timestamp,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     files: Option<&CheckedFiles<'_>>,
@@ -1316,6 +1326,7 @@ async fn consult_run_create(
     use scarab_policy::evaluate::evaluate_with_builtins;
     use scarab_policy::policy::Checkpoint;
     use scarab_policy::run_create;
+    use scarab_policy::store::{PolicyStoreError, RunCreationClaim};
 
     let stored = policies
         .effective(&repo.owner, Some(&repo.name), Checkpoint::RunCreate)
@@ -1366,7 +1377,7 @@ async fn consult_run_create(
         )
     })
     .await
-    .map_err(|e| policy_store_err(scarab_policy::store::PolicyStoreError::Store(e.to_string())))?;
+    .map_err(|e| policy_store_err(PolicyStoreError::Store(e.to_string())))?;
 
     let denied = decision.is_denied();
     // Each message with the Policy it came from, for the refusal.
@@ -1387,18 +1398,33 @@ async fn consult_run_create(
             ir_version: ir.ir_version,
             event_schema_version: EVENT_VERSION,
             created_at: now.0,
-            delivery: claim.map(|c| scarab_policy::store::RunCreationDelivery {
-                connection_id: c.key.connection_id.clone(),
-                delivery_id: c.key.delivery_id.clone(),
-                pipeline: c.key.pipeline.clone(),
-                forge: c.key.forge.clone(),
-                replaces: c.replaces.as_ref().map(|r| r.0.clone()),
-            }),
+            claim: match claim {
+                RunClaim::Nothing => RunCreationClaim::Nothing,
+                RunClaim::Delivery(c) => {
+                    RunCreationClaim::Delivery(scarab_policy::store::RunCreationDelivery {
+                        connection_id: c.key.connection_id.clone(),
+                        delivery_id: c.key.delivery_id.clone(),
+                        pipeline: c.key.pipeline.clone(),
+                        forge: c.key.forge.clone(),
+                        replaces: c.replaces.as_ref().map(|r| r.0.clone()),
+                    })
+                }
+                RunClaim::StartKey(k) => RunCreationClaim::StartKey {
+                    key: k.key.clone(),
+                    request: k.request.clone(),
+                },
+            },
         };
         return match policies.record_run_create_decision(&record, &row).await {
             Ok((_, true)) => Ok(Ok(RunRow::Written)),
             Ok((_, false)) => Ok(Ok(RunRow::NotWritten)),
-            Err(scarab_policy::store::PolicyStoreError::DeliveryClaimed) => Ok(Ok(RunRow::Claimed)),
+            Err(PolicyStoreError::DeliveryClaimed | PolicyStoreError::StartKeyHeld) => {
+                Ok(Ok(RunRow::Claimed))
+            }
+            // Refused as the Run store refuses it: 503, and nothing started.
+            Err(PolicyStoreError::StartKeysUnenforced) => {
+                Err(TriggerError::Db(DbError::StartKeysUnenforced))
+            }
             Err(e) => Err(policy_store_err(e)),
         };
     }

@@ -7,24 +7,30 @@
 //! converts.
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
-use scarab_engine::{DbError, EventKind, EventPayload, RunStatus, StepId, StepSpec, EVENT_VERSION};
+use axum::http::HeaderMap;
+use scarab_engine::{
+    DbError, DelegationTrail, EventKind, EventPayload, RunId, RunStartKey, StepId, StepSpec,
+    EVENT_VERSION,
+};
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use utoipa::ToSchema;
 
 use crate::api::runs::results::refuse_nul_reason;
-use crate::auth::authorize_scoped_caller;
+use crate::auth::{authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::forge::logged_words;
-use crate::base::run_facts::run_status_name;
 use crate::launch::dispatch::dispatch_run_via;
 use crate::launch::file_inputs::Claimant;
 use crate::launch::governance::{admit_k8s_overlay, admit_step_grants, placement_profile_refusals};
 use crate::launch::origin::new_run_id;
-use crate::launch::persist::{end_run_creation, DispatchKind};
+use crate::launch::persist::{begin_run, end_run_creation, DispatchKind, RunClaim};
 use crate::state::AppState;
+
+pub mod start;
+
+use start::{start_key, start_once, CreateRunResponse, KeyScope, StartAnswer};
 
 /// `POST /v1/runs` body: an inline pipeline to run immediately, plus any launch
 /// parameters declared by the pipeline's `interface`. A key this body, its
@@ -160,12 +166,6 @@ pub struct StepDto {
     pub gate: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
-pub struct CreateRunResponse {
-    pub id: String,
-    pub status: String,
-}
-
 /// `POST /v1/repos/{org}/{repo}/dispatch` body: dispatch a **named** pipeline at
 /// a `ref`, supplying its declared launch parameters. Unlike
 /// the inline `POST /v1/runs` escape hatch, this rides the read-at-ref → compile
@@ -215,24 +215,163 @@ pub struct DispatchRequest {
     pub reason: Option<String>,
 }
 
+/// What `value` has when it is not the default: a field of a request the
+/// digest of an Idempotency key covers ([`start_key`]).
+fn unless_default<T: Serialize + Default + PartialEq>(
+    into: &mut Map<String, Value>,
+    name: &str,
+    value: &T,
+) {
+    if *value != T::default() {
+        into.insert(name.to_string(), json!(value));
+    }
+}
+
+/// What a dispatch asks for, as the digest of its Idempotency key covers it:
+/// what the caller sent, not what it resolves to, which needs the forge. A
+/// branch that moved is then the same request, and `main` beside
+/// `refs/heads/main` another one.
+///
+/// Every field is named here, so a new one does not compile until it is. Left
+/// out at its default, it keeps the digests of the requests that do not send
+/// it. The names and forms written here never change.
+fn dispatch_asks_for(req: &DispatchRequest) -> Value {
+    let DispatchRequest {
+        r#ref,
+        sha,
+        pipeline,
+        params,
+        kind,
+        reason,
+    } = req;
+    let mut asked = Map::new();
+    asked.insert("ref".into(), json!(r#ref));
+    asked.insert("pipeline".into(), json!(pipeline));
+    unless_default(&mut asked, "sha", sha);
+    unless_default(&mut asked, "params", params);
+    unless_default(&mut asked, "reason", reason);
+    if *kind != DispatchKind::default() {
+        asked.insert("kind".into(), json!(kind.trigger_kind().as_str()));
+    }
+    Value::Object(asked)
+}
+
+/// What an inline Run asks for ([`dispatch_asks_for`]). The blocks that are
+/// types of `scarab_pipeline` are written as the stored IR has them, which
+/// leaves out the fields added since at their default.
+fn inline_run_asks_for(req: &CreateRunRequest) -> Value {
+    let CreateRunRequest {
+        pipeline,
+        params,
+        reason,
+    } = req;
+    let PipelineDto {
+        ir_version,
+        interface,
+        budget,
+        steps,
+    } = pipeline;
+    let mut asked = Map::new();
+    asked.insert("ir_version".into(), json!(ir_version));
+    unless_default(&mut asked, "interface", interface);
+    unless_default(&mut asked, "budget", budget);
+    let steps: Vec<Value> = steps.iter().map(inline_step_asks_for).collect();
+    asked.insert("steps".into(), Value::Array(steps));
+    unless_default(&mut asked, "params", params);
+    unless_default(&mut asked, "reason", reason);
+    Value::Object(asked)
+}
+
+fn inline_step_asks_for(step: &StepDto) -> Value {
+    let StepDto {
+        id,
+        image,
+        command,
+        env,
+        secrets,
+        identities,
+        needs,
+        inputs,
+        outputs,
+        security,
+        retry,
+        timeout,
+        placement_profiles,
+        resources,
+        k8s_overlay,
+        services,
+        uses,
+        deployment_requests,
+        gate,
+    } = step;
+    let mut asked = Map::new();
+    asked.insert("id".into(), json!(id));
+    asked.insert("image".into(), json!(image));
+    unless_default(&mut asked, "command", command);
+    unless_default(&mut asked, "env", env);
+    unless_default(&mut asked, "secrets", secrets);
+    unless_default(&mut asked, "identities", identities);
+    unless_default(&mut asked, "needs", needs);
+    // An empty list is not an absent one: no input, against every need's.
+    unless_default(&mut asked, "inputs", inputs);
+    unless_default(&mut asked, "outputs", outputs);
+    unless_default(&mut asked, "security", security);
+    unless_default(&mut asked, "retry", retry);
+    unless_default(&mut asked, "timeout", timeout);
+    unless_default(&mut asked, "placement_profiles", placement_profiles);
+    unless_default(&mut asked, "resources", resources);
+    unless_default(&mut asked, "k8s_overlay", k8s_overlay);
+    unless_default(&mut asked, "services", services);
+    unless_default(&mut asked, "uses", uses);
+    unless_default(&mut asked, "deployment_requests", deployment_requests);
+    unless_default(&mut asked, "gate", gate);
+    Value::Object(asked)
+}
+
 /// Create and durably persist a new run from an inline pipeline.
 #[utoipa::path(
     post,
     path = "/v1/runs",
+    params(
+        ("Idempotency-Key" = Option<String>, Header, description = "1 to 128 visible ASCII characters that name this start. The same request sent again with the same key starts no second run: it answers with the run the first one started, as long as that run exists. A request that was refused, or whose run could not be created, does not use the key up. The key is the caller's own: another person's, another app's and another route do not meet it")
+    ),
     request_body = CreateRunRequest,
-    responses((status = 201, description = "Run created", body = CreateRunResponse))
+    responses(
+        (status = 201, description = "Run created", body = CreateRunResponse),
+        (status = 200, description = "a request sent earlier with this `Idempotency-Key` started the run named here, and this one started nothing: `already_started` is true, and `status` and `created_at` are that run's", body = CreateRunResponse),
+        (status = 400, description = "the pipeline or its parameters are refused, or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice; the body says why. No run is created"),
+        (status = 409, description = "with an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)"),
+        (status = 503, description = "with an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing. No run is created")
+    )
 )]
 pub(crate) async fn create_run(
     State(st): State<AppState>,
     headers: HeaderMap,
     StrictJson(req): StrictJson<CreateRunRequest>,
-) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
+) -> StartAnswer {
     // The caller, for the DelegationTrail its Run's start records (ADR-0086
     // §6). Global roles only: an inline Run names no org or Project.
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, None).await?;
     // No `run.create` Policy is consulted (ADR-0075): an inline Run names no org or Project.
     refuse_nul_reason(req.reason.as_deref())?;
+    let scope = KeyScope {
+        route: "POST /v1/runs",
+        project: None,
+    };
+    let key = start_key(&headers, &caller, scope, || inline_run_asks_for(&req))?;
+    let start = start_inline_run(st.clone(), caller.delegation_trail(), req, key.clone());
+    start_once(&st, &caller, key.as_ref(), start).await
+}
 
+/// Check the inline pipeline of `req` and create its Run, which holds `key`
+/// and records `via`, how the start arrived. Any error creates **no** run, or
+/// ends the one it began.
+async fn start_inline_run(
+    st: AppState,
+    via: Option<DelegationTrail>,
+    req: CreateRunRequest,
+    key: Option<RunStartKey>,
+) -> Result<RunId, ApiError> {
     // An inline pipeline skips the compile checks, so nothing has checked a
     // file input's `path:` or its triggers: refuse it outright, whatever
     // `ir_version` the caller wrote.
@@ -433,9 +572,10 @@ pub(crate) async fn create_run(
 
     // Out of the scheduler's work list until its steps and their `inputs:`
     // are all written (`end_run_creation` below), as in `persist_run_from_ir`.
-    st.db
-        .begin_run_creation(&run, req.pipeline.ir_version, EVENT_VERSION, now)
-        .await?;
+    let claim = RunClaim::start_key(key.as_ref());
+    if !begin_run(st.db.as_ref(), &run, req.pipeline.ir_version, claim, now).await? {
+        return Err(ApiError::IdempotencyKeyInProgress);
+    }
     let written: Result<(), DbError> = async {
         // Store the compiled IR on the run — self-describing (ADR-0022).
         let ir = serde_json::to_value(&req.pipeline).map_err(|e| DbError::Other(e.to_string()))?;
@@ -456,8 +596,8 @@ pub(crate) async fn create_run(
             st.db.set_run_trigger_title(&run, &title).await?;
         }
         // How the start arrived when a token made it (ADR-0086 §6).
-        if let Some(via) = caller.delegation_trail() {
-            st.db.set_run_origin_via(&run, &via).await?;
+        if let Some(via) = &via {
+            st.db.set_run_origin_via(&run, via).await?;
         }
         st.db
             .append_event(&EventKind {
@@ -493,14 +633,7 @@ pub(crate) async fn create_run(
         // The creation sweep ended it while it was being written.
         return Err(ApiError::Db(DbError::Conflict));
     }
-
-    Ok((
-        StatusCode::CREATED,
-        Json(CreateRunResponse {
-            id: run.0,
-            status: run_status_name(RunStatus::Pending).to_string(),
-        }),
-    ))
+    Ok(run)
 }
 
 /// `409` when `owner/name` is bound but its connection no longer reaches it
@@ -592,22 +725,24 @@ async fn refuse_recreated_repo(
 /// Dispatch a named repo pipeline at a ref. Authorized as a
 /// write (like [`create_run`]); a dispatch is a *trigger*, so a deploy pipeline
 /// still hits its Environment's protection rules at admission. Returns the new
-/// run id (mirrors [`CreateRunResponse`]); creates **no** run on any error.
+/// run id (mirrors [`create_run`]); creates **no** run on any error.
 #[utoipa::path(
     post,
     path = "/v1/repos/{org}/{repo}/dispatch",
     params(
         ("org" = String, Path, description = "repo owner"),
-        ("repo" = String, Path, description = "repo name")
+        ("repo" = String, Path, description = "repo name"),
+        ("Idempotency-Key" = Option<String>, Header, description = "1 to 128 visible ASCII characters that name this start. The same request sent again with the same key starts no second run: it answers with the run the first one started, as long as that run exists. A request that was refused, or whose run could not be created, does not use the key up. The key is the caller's own: another person's, another app's and another repository do not meet it")
     ),
     request_body = DispatchRequest,
     responses(
         (status = 201, description = "Run created", body = CreateRunResponse),
-        (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"),
-        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it"),
+        (status = 200, description = "a request sent earlier with this `Idempotency-Key` started the run named here, and this one started nothing: `already_started` is true, and `status` and `created_at` are that run's (both absent for a token or a Plugin that may not read Runs, `run.read`). Who may dispatch is checked; the Policies, the Environment and the repository are not asked again", body = CreateRunResponse),
+        (status = 400, description = "the request is malformed (an `Idempotency-Key` that is not 1 to 128 visible ASCII characters or is sent twice, a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"),
+        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)"),
         (status = 403, description = "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created"),
         (status = 429, description = "the caller has as many uploads or file dispatches in progress on this server as allowed, with `Retry-After`. No run is created"),
-        (status = 503, description = "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it")
+        (status = 503, description = "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created")
     )
 )]
 pub(crate) async fn dispatch(
@@ -615,23 +750,55 @@ pub(crate) async fn dispatch(
     Path((org, repo)): Path<(String, String)>,
     headers: HeaderMap,
     StrictJson(req): StrictJson<DispatchRequest>,
-) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
+) -> StartAnswer {
     let scope = scarab_identity::Scope::Project {
         org: org.clone(),
         name: repo.clone(),
     };
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, Some(&scope)).await?;
-    let principal = caller.principal.clone();
     refuse_nul_reason(req.reason.as_deref())?;
     refuse_malformed_sha(req.sha.as_deref())?;
-    refuse_unreachable_repo(&st, &org, &repo).await?;
+    let scope = KeyScope {
+        route: "POST /v1/repos/{org}/{repo}/dispatch",
+        project: Some((&org, &repo)),
+    };
+    let key = start_key(&headers, &caller, scope, || dispatch_asks_for(&req))?;
+    // Decided here: what a Plugin's call may do is known in the request's
+    // own task only.
+    let claimant = Claimant {
+        subject: caller.principal.subject.clone(),
+        may_claim: !caller.is_app(),
+        // Reusing a Run's file reads that Run: the token, and a Plugin
+        // call's handle, must name `run.read`.
+        may_read_runs: caller.admits_operation("run.read"),
+    };
+    let repo = scarab_forge::RepoRef {
+        owner: org,
+        name: repo,
+    };
+    let start = start_dispatch(st.clone(), caller.clone(), claimant, repo, req, key.clone());
+    start_once(&st, &caller, key.as_ref(), start).await
+}
+
+/// Check that `repo` can start a Run now and dispatch `req` in it, its files
+/// named by `claimant`. The Run holds `key`.
+async fn start_dispatch(
+    st: AppState,
+    caller: Caller,
+    claimant: Claimant,
+    repo: scarab_forge::RepoRef,
+    req: DispatchRequest,
+    key: Option<RunStartKey>,
+) -> Result<RunId, ApiError> {
+    let principal = &caller.principal;
+    refuse_unreachable_repo(&st, &repo.owner, &repo.name).await?;
 
     // Dispatch rides the read-at-ref machinery, so a forge must be wired.
     let forge = st
         .forge
         .as_ref()
         .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
-    refuse_recreated_repo(&st, forge.as_ref(), &org, &repo).await?;
+    refuse_recreated_repo(&st, forge.as_ref(), &repo.owner, &repo.name).await?;
 
     // A file input's Upload or reused Run file (ADR 0096 §3, §7): only a
     // person puts an Upload into a Run. A file's bytes stay in memory while
@@ -649,15 +816,8 @@ pub(crate) async fn dispatch(
     } else {
         None
     };
-    let claimant = Claimant {
-        subject: principal.subject.clone(),
-        may_claim: !caller.is_app(),
-        // Reusing a Run's file reads that Run: the token, and a Plugin
-        // call's handle, must name `run.read`.
-        may_read_runs: caller.admits_operation("run.read"),
-    };
 
-    let run = dispatch_run_via(
+    dispatch_run_via(
         forge.as_ref(),
         st.db.as_ref(),
         st.clock.as_ref(),
@@ -665,10 +825,7 @@ pub(crate) async fn dispatch(
         // The Actor of a dispatch is the Principal's handle (ADR-0080 §4):
         // what `when: event.actor == …` compares and the Runs list shows.
         principal.handle().to_string(),
-        scarab_forge::RepoRef {
-            owner: org,
-            name: repo,
-        },
+        repo,
         req.r#ref,
         req.pipeline,
         req.params,
@@ -678,17 +835,10 @@ pub(crate) async fn dispatch(
         caller.delegation_trail(),
         req.sha.as_deref(),
         Some(&claimant),
+        key.as_ref(),
     )
     .await
-    .map_err(ApiError::from)?;
-
-    Ok((
-        StatusCode::CREATED,
-        Json(CreateRunResponse {
-            id: run.0,
-            status: run_status_name(RunStatus::Pending).to_string(),
-        }),
-    ))
+    .map_err(ApiError::from)
 }
 
 /// Refuse a dispatch `sha` that is not a full commit SHA: 40 lowercase hex
@@ -702,5 +852,188 @@ fn refuse_malformed_sha(sha: Option<&str>) -> Result<(), ApiError> {
             "`sha` must be a full commit SHA: 40 lowercase hex characters".into(),
         )),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DISPATCH: &str = "POST /v1/repos/{org}/{repo}/dispatch";
+
+    fn wes() -> Caller {
+        Caller {
+            principal: scarab_identity::Principal {
+                subject: "wes".into(),
+                handle: "wes".into(),
+                display_name: None,
+                roles: vec![],
+            },
+            grant: None,
+            via: None,
+            session: None,
+            plugin_installation: None,
+        }
+    }
+
+    /// The digests of `request` sent by `caller` with the key `release-1.4`.
+    fn digests(
+        caller: &Caller,
+        route: &'static str,
+        project: Option<(&str, &str)>,
+        request: &Value,
+    ) -> (String, String) {
+        let mut headers = HeaderMap::new();
+        headers.insert("idempotency-key", "release-1.4".parse().unwrap());
+        let scope = KeyScope { route, project };
+        let start = start_key(&headers, caller, scope, || request.clone())
+            .ok()
+            .flatten()
+            .expect("the request has a key");
+        (start.key, start.request)
+    }
+
+    fn pair(key: &str, request: &str) -> (String, String) {
+        (key.into(), request.into())
+    }
+
+    /// The digests a server stored must be the ones a later server computes,
+    /// or a request sent again after an upgrade starts a second Run or is
+    /// refused as another one. The values were computed outside this code. A
+    /// failure here means a new field is written at its default, or the form
+    /// changed: fix that, not the values.
+    #[test]
+    fn a_request_keeps_its_v1_digests() {
+        let web = Some(("Acme", "Web"));
+        let full: DispatchRequest = serde_json::from_value(json!({
+            "ref": "refs/heads/main",
+            "pipeline": "deploy",
+            "sha": "a".repeat(40),
+            "params": { "region": "eu", "replicas": 2 },
+            "kind": "api",
+            "reason": "go",
+        }))
+        .unwrap();
+        assert_eq!(
+            digests(&wes(), DISPATCH, web, &dispatch_asks_for(&full)),
+            pair(
+                "a7c46b1d64eab310f25b94ca2d7f2168cd21b12359dcea4408417dc67fd5dc73",
+                "b9d636ddd43aa800c34fbcc33f154aa4b83592d9871c80f6cac079d58da8fbe5",
+            )
+        );
+        let least: DispatchRequest =
+            serde_json::from_value(json!({ "ref": "refs/heads/main", "pipeline": "deploy" }))
+                .unwrap();
+        assert_eq!(
+            digests(&wes(), DISPATCH, web, &dispatch_asks_for(&least)),
+            pair(
+                "a7c46b1d64eab310f25b94ca2d7f2168cd21b12359dcea4408417dc67fd5dc73",
+                "28fc0c4220268ecca9a4d2a980e155e9e5fba3945d3e697fac033f78e7d603ac",
+            )
+        );
+        let inline: CreateRunRequest = serde_json::from_value(json!({
+            "pipeline": {
+                "ir_version": 2,
+                "steps": [{
+                    "id": "a",
+                    "image": "busybox",
+                    "command": ["true"],
+                    "env": { "A": "1" },
+                    "inputs": [],
+                    "retry": { "max": 2 },
+                    "resources": { "cpu_millis": 500 },
+                }],
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            digests(&wes(), "POST /v1/runs", None, &inline_run_asks_for(&inline)),
+            pair(
+                "0b405b521479fbfa065caaf77a1d7642023ecf3b2a3b1971d6e436e9ddfefc54",
+                "704d866a392c3e50992bd494937a172bed2d920e343f4b44022621900b26c64b",
+            )
+        );
+    }
+
+    /// The blocks an inline Run takes as `scarab_pipeline` types are digested
+    /// with their unset fields left out, as each is here. Kills: an unset
+    /// field of one written as `null` or empty, which changes the digest of
+    /// every stored request that has the block.
+    #[test]
+    fn an_inline_run_is_digested_without_its_unset_fields() {
+        let with = |field: &str, value: Value| {
+            let mut pipeline = json!({
+                "ir_version": 2,
+                "steps": [{ "id": "a", "image": "busybox" }],
+            });
+            match field {
+                "interface" => pipeline[field] = value,
+                _ => pipeline["steps"][0][field] = value,
+            }
+            pipeline
+        };
+        let service = |ready: Value| json!([{ "image": "postgres:16", "ready": ready }]);
+        for pipeline in [
+            with("interface", json!({ "outputs": ["a"] })),
+            with(
+                "interface",
+                json!({ "inputs": [{ "name": "region", "type": "string", "required": true }] }),
+            ),
+            with("security", json!({ "run_as_root": true })),
+            with("security", json!({ "run_as_user": 1000 })),
+            with("retry", json!({ "on": "failure", "max": 2 })),
+            with(
+                "resources",
+                json!({ "cpu_millis": 500, "memory_mib": null }),
+            ),
+            with("services", json!([{ "image": "redis:7" }])),
+            with("services", service(json!({ "tcp": 5432 }))),
+            with("services", service(json!({ "exec": ["pg_isready"] }))),
+        ] {
+            let sent: CreateRunRequest =
+                serde_json::from_value(json!({ "pipeline": pipeline })).unwrap();
+            assert_eq!(inline_run_asks_for(&sent), pipeline);
+        }
+    }
+
+    /// An app acting for a person must not learn, by guessing a key, what the
+    /// person started: neither through an OAuth token nor through a Plugin.
+    /// Kills: a key scoped by the person alone.
+    #[test]
+    fn an_app_does_not_meet_the_keys_of_its_person() {
+        let request = json!({});
+        let key_of = |caller: &Caller| digests(caller, DISPATCH, None, &request).0;
+        let person = key_of(&wes());
+        let by_plugin = key_of(&Caller {
+            plugin_installation: Some("inst-1".into()),
+            ..wes()
+        });
+        let by_client = |client: Option<&str>| {
+            key_of(&Caller {
+                grant: Some(scarab_identity::ApiToken {
+                    id: "t1".into(),
+                    name: "t1".into(),
+                    owner_subject: "wes".into(),
+                    scope: scarab_identity::Scope::Org("acme".into()),
+                    role: scarab_identity::Role::Member,
+                    expires_at: 2,
+                    created_by: "wes".into(),
+                    created_at: 1,
+                    last_used_at: None,
+                    use_count: 0,
+                    revoked_at: None,
+                    kind: scarab_identity::PrincipalTokenKind::Issued,
+                    operations: None,
+                    audience: None,
+                    oauth_client: client.map(str::to_string),
+                }),
+                ..wes()
+            })
+        };
+        assert_ne!(by_plugin, person);
+        assert_ne!(by_client(Some("client-1")), person);
+        assert_ne!(by_client(Some("client-1")), by_client(Some("client-2")));
+        // The person's own API token is the person.
+        assert_eq!(by_client(None), person);
     }
 }

@@ -89,6 +89,8 @@ async fn about_reports_the_version_and_how_the_server_was_started() {
     assert_eq!(about["login"], false);
     assert_eq!(about["github_app"], false);
     assert_eq!(about["plugins"], false);
+    // A client sends a start again only to a server that says this.
+    assert_eq!(about["idempotent_starts"], true);
 }
 
 #[tokio::test]

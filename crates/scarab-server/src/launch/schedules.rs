@@ -503,7 +503,7 @@ pub async fn dispatch_cron(
             },
             &guarded_off,
             Some(&params),
-            None,
+            crate::launch::persist::RunClaim::Nothing,
             None,
         )
         .await?
@@ -525,7 +525,7 @@ pub async fn dispatch_cron(
             // Recorded by admission, except a branch-scoped Environment that
             // does not admit the default branch, which is the rule working.
             Admission::Refused(_) => Ok(FireOutcome::Refused),
-            // Only the webhook path claims a delivery outcome.
+            // A scheduled Run claims nothing.
             Admission::Claimed | Admission::Ended(_) => Ok(FireOutcome::Skipped),
         };
     }

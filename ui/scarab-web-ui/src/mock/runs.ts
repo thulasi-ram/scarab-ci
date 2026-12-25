@@ -105,11 +105,18 @@ export const mockInputs: Record<string, unknown[]> = {
 // move under the form by setting `window.__scarabMockDispatchMoved` to the new
 // commit before the app boots: a form read at a branch or tag then reads at
 // that commit, and a dispatch whose `sha` is not that commit is refused with
-// 409, as the server refuses it.
+// 409, as the server refuses it. The `Idempotency-Key` of each request is in
+// `window.__scarabMockDispatchKeys`; a request with a key that started a run is
+// answered with that run. `window.__scarabMockDispatchLost` is how many
+// answers are lost: the run is started, and the page gets a network error.
 type DispatchKnobs = {
   __scarabMockDispatches?: { ref?: string; sha?: string }[];
   __scarabMockDispatchMoved?: string;
+  __scarabMockDispatchKeys?: string[];
+  __scarabMockDispatchLost?: number;
 };
+/** The keys that started a run. */
+const startedKeys = new Set<string>();
 const dispatchKnobs = () => globalThis as unknown as DispatchKnobs;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
@@ -118,10 +125,14 @@ export function mockMovedSha(): string | undefined {
   return dispatchKnobs().__scarabMockDispatchMoved;
 }
 
-export function mockDispatch(raw: string): Response {
+export function mockDispatch(raw: string, key: string): Response {
   const knobs = dispatchKnobs();
   const body = JSON.parse(raw || "{}") as { ref?: string; sha?: string; params?: Record<string, unknown> };
   (knobs.__scarabMockDispatches ??= []).push(body);
+  (knobs.__scarabMockDispatchKeys ??= []).push(key);
+  if (key && startedKeys.has(key)) {
+    return json({ id: RICH_RUN_ID, status: "running", created_at: now, already_started: true });
+  }
   // A file input names an Upload or the run to reuse its file from; the
   // expired run's file is refused as the server refuses it.
   for (const [name, v] of Object.entries(body.params ?? {})) {
@@ -147,7 +158,12 @@ export function mockDispatch(raw: string): Response {
       { status: 409 },
     );
   }
-  return json({ id: RICH_RUN_ID });
+  if (key) startedKeys.add(key);
+  if (knobs.__scarabMockDispatchLost) {
+    knobs.__scarabMockDispatchLost -= 1;
+    throw new TypeError("Failed to fetch");
+  }
+  return json({ id: RICH_RUN_ID, status: "pending" }, { status: 201 });
 }
 
 // A spec shows the notices of a run treated as code from a fork by setting

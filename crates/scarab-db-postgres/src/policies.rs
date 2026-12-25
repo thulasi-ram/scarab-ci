@@ -24,7 +24,7 @@ use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::store::{
     decision_page_limit, DecisionCursor, DecisionFilter, DecisionRecord, NewPolicy, PolicyChange,
     PolicyDecisionCounts, PolicyScope, PolicyStore, PolicyStoreError, PolicyVersion,
-    RunCreationRow, StoredPolicy,
+    RunCreationClaim, RunCreationRow, StoredPolicy,
 };
 
 use scarab_org_settings::ItemKey;
@@ -545,7 +545,7 @@ impl PolicyStore for PostgresDb {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
         // The webhook delivery outcome first (ADR-0083 §2): a key another
         // try recorded leaves nothing of this write, the decision included.
-        if let Some(d) = &run.delivery {
+        if let RunCreationClaim::Delivery(d) = &run.claim {
             let claim = crate::delivery::RunClaim::of_policy_row(d, run.created_at);
             if !crate::delivery::claim_delivery_run(&mut tx, &claim, &run.run_id)
                 .await
@@ -556,15 +556,33 @@ impl PolicyStore for PostgresDb {
             }
         }
         insert_decision(&mut *tx, record).await?;
-        crate::insert_creating_run(
+        let start = match &run.claim {
+            RunCreationClaim::StartKey { key, request } => Some(scarab_engine::RunStartKey {
+                key: key.clone(),
+                request: request.clone(),
+            }),
+            RunCreationClaim::Nothing | RunCreationClaim::Delivery(_) => None,
+        };
+        let inserted = crate::insert_creating_run(
             &mut *tx,
             &run.run_id,
             run.ir_version,
             run.event_schema_version,
+            start.as_ref(),
             run.created_at,
         )
         .await
         .map_err(store_err)?;
+        // A key another Run holds leaves nothing of this write either.
+        let refused = match inserted {
+            crate::RunRowInsert::Written => None,
+            crate::RunRowInsert::KeyHeld => Some(PolicyStoreError::StartKeyHeld),
+            crate::RunRowInsert::KeysUnenforced => Some(PolicyStoreError::StartKeysUnenforced),
+        };
+        if let Some(refused) = refused {
+            tx.rollback().await.map_err(store_err)?;
+            return Err(refused);
+        }
         tx.commit().await.map_err(store_err)?;
         Ok((record.id.clone(), true))
     }

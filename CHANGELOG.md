@@ -55,17 +55,34 @@ release.yml uses that version's section as the GitHub Release text. See
   `CREATE INDEX CONCURRENTLY outbox_pending_kind_idx ON outbox (kind, id) WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL;`
 - **It also builds an index on the `runs` table**, in the same way. To build it while 0.30 still runs:
   `CREATE INDEX CONCURRENTLY runs_origin_sha_idx ON runs (origin_sha) WHERE origin_sha IS NOT NULL;`
+- **And a unique index on `runs`, for the idempotency keys.** You cannot build this one ahead, since its column is new:
+  `CREATE UNIQUE INDEX CONCURRENTLY runs_start_key_idx ON runs (start_key) WHERE start_key IS NOT NULL;`
+  No Run has a key yet, so the index starts empty, but the build still reads the whole table and waits as the others do.
+  If the index is ever missing or invalid, a start with a key is refused with 503 (`idempotency_unavailable`), which
+  includes every start from `scarab run` and the web UI. The next server start builds it again.
 - **With `strategy.type: RollingUpdate`, a commit can show the wrong Run's status until every server Pod is new.** The
   0.30 Pods still post whichever Run ended last. A status of a Run that starts, ends or is rerun after the upgrade
   follows the new rule, listed under Bug Fixes.
-- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0172_revert.sql`,
-  `rollback/0171_revert.sql`, `rollback/0170_revert.sql`, `rollback/0169_revert.sql` and `rollback/0168_revert.sql`, in
-  that order. 0169 builds the old index on `outbox` again. 0168 drops the column that records the check lane of each
-  step, so the lanes of existing steps are lost: after another upgrade, a failure in one of them fails its Run. Take
-  `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does not start with them. Every
-  profile that is not `registry_auth_only` or `privileged_only` is then open to forks and to every Project again.
+- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0174_revert.sql`,
+  `rollback/0173_revert.sql`, `rollback/0172_revert.sql`, `rollback/0171_revert.sql`, `rollback/0170_revert.sql`,
+  `rollback/0169_revert.sql` and `rollback/0168_revert.sql`, in that order. 0173 drops every idempotency key: a request
+  sent again with its key then starts a second Run. 0169 builds the old index on `outbox` again. 0168 drops the column
+  that records the check lane of each step, so the lanes of existing steps are lost: after another upgrade, a failure in
+  one of them fails its Run. Take `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does
+  not start with them. Every profile that is not `registry_auth_only` or `privileged_only` is then open to forks and to
+  every Project again.
 
 ### Features
+
+- **A start whose answer was lost can be sent again without starting a second Run.** Send an `Idempotency-Key`, such as
+  `release-1.4`, with `POST /v1/repos/{org}/{repo}/dispatch` or `POST /v1/runs`. The same request with the same key is
+  answered 200 with the Run the first one started, for as long as that Run exists, and 409
+  (`idempotency_key_in_progress`, with `Retry-After`) while that Run is still being created. A Run that failed keeps its
+  key: rerun it, or use another key. `scarab run` sends a key with every start, `--idempotency-key` or a random one, and
+  tries up to three times when the answer is lost. It exits with 3, a new code, when the server may have started the Run
+  and the command cannot tell. The Run form in the web UI sends a key too. With `strategy.type: RollingUpdate` this
+  holds once every server Pod is new.
+  See [Starting a Run once](https://thulasi-ram.github.io/scarab-ci/usage/runs/#starting-a-run-once).
 
 - **An org admin moves every Project of a connection to another one with one passkey.** Before, each Project needed its
   own. Settings › Repairs › **Move Projects** checks each Project on the forge and lists which can move; the passkey

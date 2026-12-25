@@ -5,7 +5,9 @@
 use async_trait::async_trait;
 use scarab_engine::ports::{Claim, Inserted, RunFileRoot, Upload, UploadOwner, UploadTotals};
 use scarab_engine::stores::{RunCreationStore, RunFileStore, UploadStore};
-use scarab_engine::{DbError, RunId, RunStatus, Timestamp};
+use scarab_engine::{
+    DbError, KeyedRunWrite, RunId, RunStartKey, RunStatus, StartKeyHolder, Timestamp,
+};
 
 use super::{InMemoryDb, InMemoryState};
 
@@ -36,6 +38,63 @@ impl InMemoryState {
         self.run_status_claimed.insert(run.clone(), at);
         self.creating.insert(run.clone());
         Ok(())
+    }
+
+    fn begin_keyed_run_creation(
+        &mut self,
+        run: &RunId,
+        ir_version: u32,
+        event_schema_version: u32,
+        start: &RunStartKey,
+        at: Timestamp,
+    ) -> Result<KeyedRunWrite, DbError> {
+        // One lock: the key is free and taken in the same step (the Postgres
+        // unique index).
+        self.release_ended_start_key(&start.key);
+        if self.start_keys.values().any(|held| held.key == start.key) {
+            return Ok(KeyedRunWrite::Held);
+        }
+        self.begin_run_creation(run, ir_version, event_schema_version, at)?;
+        self.start_keys.insert(run.clone(), start.clone());
+        if std::mem::take(&mut self.keyed_creation_answer_lost) {
+            return Err(DbError::Other("the answer was lost (test)".into()));
+        }
+        Ok(KeyedRunWrite::Written)
+    }
+
+    /// Take `key` from a run that ended before its creation finished
+    /// (mirrors the Postgres `release_ended_start_key`).
+    fn release_ended_start_key(&mut self, key: &str) {
+        let (runs, creating) = (&self.runs, &self.creating);
+        self.start_keys.retain(|run, held| {
+            held.key != key || !creating.contains(run) || runs.get(run) == Some(&RunStatus::Pending)
+        });
+    }
+
+    fn start_key_holder(&mut self, key: &str) -> Result<Option<StartKeyHolder>, DbError> {
+        if std::mem::take(&mut self.start_key_read_failure) {
+            return Err(DbError::Other("the key could not be read (test)".into()));
+        }
+        self.release_ended_start_key(key);
+        let Some((run, held)) = self.start_keys.iter().find(|(_, held)| held.key == key) else {
+            return Ok(None);
+        };
+        Ok(self.run_creation_state(run)?.map(|state| StartKeyHolder {
+            run: run.clone(),
+            request: held.request.clone(),
+            status: state.status,
+            creating: state.creating,
+            created_at: state.created_at,
+        }))
+    }
+
+    /// Move `run` into `to`. One that ends before its creation finished
+    /// gives its Idempotency key back (the Postgres `cas_run_status`).
+    pub(super) fn write_run_status(&mut self, run: &RunId, to: RunStatus) {
+        self.runs.insert(run.clone(), to);
+        if to.is_terminal() && self.creating.contains(run) {
+            self.start_keys.remove(run);
+        }
     }
 
     fn finish_run_creation(&mut self, run: &RunId) -> Result<bool, DbError> {
@@ -281,6 +340,23 @@ impl RunCreationStore for InMemoryDb {
         self.interleave_point("begin_run_creation").await;
         self.state()
             .begin_run_creation(run, _ir_version, _event_schema_version, at)
+    }
+
+    async fn begin_keyed_run_creation(
+        &self,
+        run: &RunId,
+        ir_version: u32,
+        event_schema_version: u32,
+        start: &RunStartKey,
+        at: Timestamp,
+    ) -> Result<KeyedRunWrite, DbError> {
+        self.interleave_point("begin_run_creation").await;
+        self.state()
+            .begin_keyed_run_creation(run, ir_version, event_schema_version, start, at)
+    }
+
+    async fn start_key_holder(&self, key: &str) -> Result<Option<StartKeyHolder>, DbError> {
+        self.state().start_key_holder(key)
     }
 
     async fn finish_run_creation(&self, run: &RunId) -> Result<bool, DbError> {

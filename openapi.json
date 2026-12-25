@@ -11511,7 +11511,7 @@
         "tags": [
           "Repositories"
         ],
-        "summary": "Dispatch a named repo pipeline at a ref. Authorized as a\nwrite (like [`create_run`]); a dispatch is a *trigger*, so a deploy pipeline\nstill hits its Environment's protection rules at admission. Returns the new\nrun id (mirrors [`CreateRunResponse`]); creates **no** run on any error.",
+        "summary": "Dispatch a named repo pipeline at a ref. Authorized as a\nwrite (like [`create_run`]); a dispatch is a *trigger*, so a deploy pipeline\nstill hits its Environment's protection rules at admission. Returns the new\nrun id (mirrors [`create_run`]); creates **no** run on any error.",
         "operationId": "dispatch",
         "parameters": [
           {
@@ -11531,6 +11531,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 visible ASCII characters that name this start. The same request sent again with the same key starts no second run: it answers with the run the first one started, as long as that run exists. A request that was refused, or whose run could not be created, does not use the key up. The key is the caller's own: another person's, another app's and another repository do not meet it",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -11544,6 +11556,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "a request sent earlier with this `Idempotency-Key` started the run named here, and this one started nothing: `already_started` is true, and `status` and `created_at` are that run's (both absent for a token or a Plugin that may not read Runs, `run.read`). Who may dispatch is checked; the Policies, the Environment and the repository are not asked again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRunResponse"
+                }
+              }
+            }
+          },
           "201": {
             "description": "Run created",
             "content": {
@@ -11555,19 +11577,19 @@
             }
           },
           "400": {
-            "description": "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"
+            "description": "the request is malformed (an `Idempotency-Key` that is not 1 to 128 visible ASCII characters or is sent twice, a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; or a file input's Upload is not one of the caller's unexpired Uploads in this Project, is larger than the input takes, or no longer matches its record; or a reused file is not a stored file of a Run of this Project, has expired, is larger than the input takes, or no longer matches the Run's record. The body says why. No run is created"
           },
           "403": {
             "description": "the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created"
           },
           "409": {
-            "description": "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it"
+            "description": "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`; or a file input's Upload is already used by another Run, and no run is created. JSON `{code: \"upload_not_claimed\", message}` when the Run, once created, could not claim the Upload (another Run took it, it expired, or the Run's creation ended): the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)"
           },
           "429": {
             "description": "the caller has as many uploads or file dispatches in progress on this server as allowed, with `Retry-After`. No run is created"
           },
           "503": {
-            "description": "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it"
+            "description": "a file input names a file and this server has no object storage or no Data Depot, could not read a reused file now, or is handling as many files as it allows (with `Retry-After`): no run is created. JSON `{code: \"file_not_stored\", message}` when the Data Depot did not store the file: the Run is Failed and the message names it. With an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing, and no run is created"
           }
         },
         "security": [
@@ -12448,6 +12470,20 @@
         ],
         "summary": "Create and durably persist a new run from an inline pipeline.",
         "operationId": "create_run",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 visible ASCII characters that name this start. The same request sent again with the same key starts no second run: it answers with the run the first one started, as long as that run exists. A request that was refused, or whose run could not be created, does not use the key up. The key is the caller's own: another person's, another app's and another route do not meet it",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -12459,6 +12495,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "a request sent earlier with this `Idempotency-Key` started the run named here, and this one started nothing: `already_started` is true, and `status` and `created_at` are that run's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRunResponse"
+                }
+              }
+            }
+          },
           "201": {
             "description": "Run created",
             "content": {
@@ -12468,6 +12514,15 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "the pipeline or its parameters are refused, or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice; the body says why. No run is created"
+          },
+          "409": {
+            "description": "with an `Idempotency-Key`: JSON `{code: \"idempotency_key_reused\", message, run}` when another request started run `run` with this key, and nothing is started; JSON `{code: \"idempotency_key_in_progress\", message}`, with `Retry-After`, while another request with this key is creating its run (a server stopped in the middle of that leaves the key taken for about 10 minutes)"
+          },
+          "503": {
+            "description": "with an `Idempotency-Key`: JSON `{code: \"idempotency_unavailable\", message}` when the server cannot keep a key to one run now, because an index of its database is missing. No run is created"
           }
         },
         "security": [
@@ -14961,7 +15016,8 @@
           "started_at",
           "login",
           "github_app",
-          "plugins"
+          "plugins",
+          "idempotent_starts"
         ],
         "properties": {
           "commit": {
@@ -14981,6 +15037,10 @@
           "github_app": {
             "type": "boolean",
             "description": "The server runs a GitHub App (`SCARAB_GITHUB_APP_ID` is set)."
+          },
+          "idempotent_starts": {
+            "type": "boolean",
+            "description": "This server starts at most one Run for an `Idempotency-Key`, so a\nclient that lost the answer to a start may send the same request\nagain. Always `true`; a server from before it has no such field."
           },
           "login": {
             "type": "boolean",
@@ -16829,16 +16889,35 @@
       },
       "CreateRunResponse": {
         "type": "object",
+        "description": "The answer to a request that starts a Run: the Run it started, or the one\nan earlier request with the same Idempotency key started.",
         "required": [
-          "id",
-          "status"
+          "id"
         ],
         "properties": {
+          "already_started": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` when an earlier request with the same Idempotency key started\nthis Run and this request started nothing. Absent otherwise."
+          },
+          "created_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When an earlier request started the Run, in unix milliseconds. Absent\nfor a Run this request started, and where `status` is."
+          },
           "id": {
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Run's status now. Absent only when an earlier request started the\nRun and the caller's token or Plugin may not read Runs (`run.read`)."
           }
         }
       },

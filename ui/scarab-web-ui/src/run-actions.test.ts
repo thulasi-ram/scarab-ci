@@ -126,6 +126,9 @@ describe("a rerun, a retry and ask anyway carry the run's tag", () => {
   });
 });
 
+/** How a dispatch is sent to a server from before idempotency keys. */
+const noKeys = { key: "k1", oneRun: false };
+
 describe("a dispatch that does not reach the server", () => {
   it("says the run may have started, and where to look", async () => {
     net.answer = () => Promise.reject(new TypeError("Failed to fetch"));
@@ -135,7 +138,7 @@ describe("a dispatch that does not reach the server", () => {
       pipeline: "deploy",
       params: {},
       kind: "manual",
-    });
+    }, noKeys);
     expect(res).toEqual({
       ok: false,
       status: 0,
@@ -161,7 +164,7 @@ describe("a dispatch refused with no text", () => {
 
   it("says what failed, with the status", async () => {
     net.answer = empty(403);
-    const res = await dispatchRun("acme", "web", body);
+    const res = await dispatchRun("acme", "web", body, noKeys);
     expect(res).toEqual({ ok: false, status: 403, message: "Could not start the run (403)." });
   });
 
@@ -169,7 +172,7 @@ describe("a dispatch refused with no text", () => {
   // may have passed the request on before it failed.
   it("from a gateway, says the run may have started", async () => {
     net.answer = empty(502);
-    const res = await dispatchRun("acme", "web", body);
+    const res = await dispatchRun("acme", "web", body, noKeys);
     expect(res).toEqual({
       ok: false,
       status: 502,
@@ -178,6 +181,69 @@ describe("a dispatch refused with no text", () => {
         "Could not start the run (502), and the answer does not say whether it started. " +
         "Check the repository's runs before you run it again.",
     });
+  });
+});
+
+// Kills: a lost answer that sends the person to press Run on a server that
+// would start a second run, or away from it on one that would not; and a run an
+// earlier request started, or one still being created, shown as a refusal.
+describe("a dispatch with an idempotency key", () => {
+  const body = {
+    ref: "refs/heads/main",
+    sha: "1234567890abcdef1234567890abcdef12345678",
+    pipeline: "deploy",
+    params: {},
+    kind: "manual" as const,
+  };
+  const start = { key: "k1", oneRun: true };
+  const json = (status: number, value: unknown) =>
+    new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+
+  it("sends the key, and opens the run an earlier request with it started", async () => {
+    const keys: (string | null)[] = [];
+    net.answer = (r) => {
+      keys.push(r.headers.get("idempotency-key"));
+      return json(200, { id: "r1", status: "failed", created_at: 1_792_845_296_000, already_started: true });
+    };
+    expect(await dispatchRun("acme", "web", body, start)).toEqual({ ok: true, id: "r1" });
+    expect(keys).toEqual(["k1"]);
+  });
+
+  it("says after a lost answer that Run can be pressed again", async () => {
+    const again = /Press Run again without changing the form: .* cannot start a second run\.$/;
+    net.answer = () => Promise.reject(new TypeError("Failed to fetch"));
+    const lost = await dispatchRun("acme", "web", body, start);
+    expect(lost).toMatchObject({ ok: false, unreached: true, message: expect.stringMatching(again) });
+    // A gateway's own page.
+    net.answer = () => new Response("<html>504 Gateway Time-out</html>", { status: 504, headers: { "content-type": "text/html" } });
+    const gateway = await dispatchRun("acme", "web", body, start);
+    expect(gateway).toMatchObject({ ok: false, unreached: true, message: expect.stringMatching(again) });
+  });
+
+  it("says that the run is still being created", async () => {
+    net.answer = () => json(409, { code: "idempotency_key_in_progress", message: "the server's words" });
+    expect(await dispatchRun("acme", "web", body, start)).toEqual({
+      ok: false,
+      status: 409,
+      code: "idempotency_key_in_progress",
+      message: "The server is still creating this run. Press Run again in a few seconds to open it.",
+    });
+  });
+
+  // The server's own 503 is not a gateway's: nothing was started.
+  it("shows the server's words when it cannot keep a key to one run now", async () => {
+    net.answer = () => json(503, { code: "idempotency_unavailable", message: "no run was started" });
+    expect(await dispatchRun("acme", "web", body, start)).toEqual({
+      ok: false,
+      status: 503,
+      code: "idempotency_unavailable",
+      message: "no run was started",
+    });
+  });
+
+  it("shows the server's words for a key of another request", async () => {
+    net.answer = () => json(409, { code: "idempotency_key_reused", message: "the server's words", run: "r0" });
+    expect(await dispatchRun("acme", "web", body, start)).toMatchObject({ ok: false, message: "the server's words" });
   });
 });
 

@@ -1540,7 +1540,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let state = state
         .seal_plugin_frames()
         .map_err(|e| format!("plugin frames: {e}"))?;
-    let deliveries_state = state.clone();
+    let draining_state = state.clone();
     let app = router(state);
 
     let listener = tokio::net::TcpListener::bind(&config.addr).await?;
@@ -1559,10 +1559,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     .await;
     // A webhook delivery whose forge stopped waiting runs in a task no
     // connection waits for, with its id already recorded: wait for those
-    // (git-bug 23e3a09). 20 s leaves room in the Pod's 30 s grace period
-    // (the chart sets no `terminationGracePeriodSeconds`).
-    let running =
-        scarab_server::drain_webhook_deliveries(&deliveries_state, Duration::from_secs(20)).await;
+    // (git-bug 23e3a09). So does a start of a Run with an Idempotency key,
+    // which would keep the key until the sweep. 20 s leaves room in the
+    // Pod's 30 s grace period (the chart sets no
+    // `terminationGracePeriodSeconds`).
+    let wait = Duration::from_secs(20);
+    let (running, starting) = tokio::join!(
+        scarab_server::drain_webhook_deliveries(&draining_state, wait),
+        scarab_server::drain_run_starts(&draining_state, wait),
+    );
     if running > 0 {
         tracing::warn!(
             running,
@@ -1570,6 +1575,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     } else {
         tracing::info!("shutdown: no webhook delivery running");
+    }
+    if starting > 0 {
+        tracing::warn!(
+            starting,
+            "shutdown: starts of a Run with an Idempotency key still running after 20 s; \
+             their keys are free when the sweep ends those Runs"
+        );
     }
     // Whatever serve returned: stop the flusher between flushes, then write
     // what is left.

@@ -839,6 +839,60 @@ fn allow_record(id: &str, run: &str) -> scarab_policy::store::DecisionRecord {
     }
 }
 
+/// A Run another transaction starts with an Idempotency key, uncommitted. The
+/// Run writer with the `run.create` decision waits for it, then answers held
+/// with nothing written.
+/// Kills: a key looked up before the insert only (a unique violation here,
+/// so a 500 for the second of two requests sent at once); a decision left
+/// behind that names a Run nobody started.
+#[tokio::test]
+async fn a_start_key_clash_under_a_lock_leaves_nothing_of_the_losing_write() {
+    use scarab_policy::store::{PolicyStore, PolicyStoreError, RunCreationClaim, RunCreationRow};
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = tdb.pool.clone();
+    let db = Arc::new(PostgresDb::with_pool(pool.clone()));
+    db.migrate().await.unwrap();
+
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at,
+                           creating, start_key, start_request)
+         VALUES ('r-first', 'pending', 1, 1, 1, 1, TRUE, 'k', 'q')",
+    )
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    let writer = {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let row = RunCreationRow {
+                run_id: "r-loser".into(),
+                ir_version: 1,
+                event_schema_version: 1,
+                created_at: 1,
+                claim: RunCreationClaim::StartKey {
+                    key: "k".into(),
+                    request: "q".into(),
+                },
+            };
+            db.record_run_create_decision(&allow_record("dec-loser", "r-loser"), &row)
+                .await
+        })
+    };
+    wait_until_blocked(&pool, "INSERT INTO runs%").await;
+    holder.commit().await.unwrap();
+    assert!(matches!(
+        writer.await.unwrap(),
+        Err(PolicyStoreError::StartKeyHeld)
+    ));
+    assert_eq!(db.run_status(&RunId("r-loser".into())).await.unwrap(), None);
+    assert!(db.decision("dec-loser").await.unwrap().is_none());
+    tdb.cleanup().await;
+}
+
 /// P1: an outcome row another transaction holds uncommitted. The Run writer
 /// with the `run.create` decision (Postgres writes the decision, the first
 /// row and the outcome together) waits for it, then answers claimed with
@@ -848,7 +902,7 @@ fn allow_record(id: &str, run: &str) -> scarab_policy::store::DecisionRecord {
 #[tokio::test]
 async fn a_key_clash_under_a_lock_leaves_nothing_of_the_losing_write() {
     use scarab_policy::store::{
-        PolicyStore, PolicyStoreError, RunCreationDelivery, RunCreationRow,
+        PolicyStore, PolicyStoreError, RunCreationClaim, RunCreationDelivery, RunCreationRow,
     };
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
@@ -875,7 +929,7 @@ async fn a_key_clash_under_a_lock_leaves_nothing_of_the_losing_write() {
                 ir_version: 1,
                 event_schema_version: 1,
                 created_at: 1,
-                delivery: Some(RunCreationDelivery {
+                claim: RunCreationClaim::Delivery(RunCreationDelivery {
                     connection_id: "acme-conn".into(),
                     delivery_id: "d1".into(),
                     pipeline: ".scarab/a.yaml".into(),

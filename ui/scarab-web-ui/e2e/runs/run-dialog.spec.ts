@@ -41,6 +41,28 @@ test("a branch that moved since the form was read is refused, and the form can b
   expect((await dispatches(page)).map((b) => (b as { sha: string }).sha)).toEqual([MOCK_PIPELINE_SHA, MOVED_SHA]);
 });
 
+// The answer to the first request is lost: the dialog says that Run can be
+// pressed again, the second request has the same key, and the run opens.
+test("after a lost answer, Run sends the same request again and opens the run", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __scarabMockDispatchLost: number }).__scarabMockDispatchLost = 1;
+  });
+  await page.goto("/acme/scarab/run");
+  await page.getByRole("button", { name: /^ci$/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Run ci" });
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("it cannot start a second run");
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/\/acme\/scarab\/runs\/0190f8a2000071fb8c0099887766ccdd/);
+  const keys = await page.evaluate(
+    () => (window as unknown as { __scarabMockDispatchKeys?: string[] }).__scarabMockDispatchKeys ?? [],
+  );
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toMatch(/^[0-9a-f]{32}$/);
+  expect(keys[1]).toBe(keys[0]);
+});
+
 // "New run with these inputs" on a run of `main`: the form is read at main's
 // latest commit, and the dispatch names main.
 test("a new run with a run's inputs sends the run's branch", async ({ page }) => {

@@ -7,6 +7,7 @@ import {
   matchRefs,
   pickedRef,
   relaunchAt,
+  requestKeys,
   startsAtCommit,
   type FormRef,
 } from "./dispatch-request";
@@ -34,6 +35,44 @@ describe("the Run dialog's dispatch body", () => {
       reason: " hotfix ",
     });
     expect(body).toMatchObject({ ref: "refs/heads/main", reason: "hotfix", params: { version: "1.2.0" } });
+  });
+});
+
+// Kills: a second run by a second click after a lost answer, and a changed form
+// refused because its key belongs to the request before the change.
+describe("the idempotency key of a dialog's request", () => {
+  const body = (params: Record<string, unknown>, reason = "", sha = contract.sha) =>
+    dispatchRequest({ kind: "branch", name: "main" }, { sha, pipeline: "deploy", params, reason });
+  const counted = () => {
+    let n = 0;
+    return requestKeys(() => `k${++n}`);
+  };
+
+  it("stays while the form does not change", () => {
+    const keyOf = counted();
+    expect([keyOf(body({ region: "eu" })), keyOf(body({ region: "eu" }))]).toEqual(["k1", "k1"]);
+  });
+
+  it("is another one when an input, the reason or the commit changes", () => {
+    const keyOf = counted();
+    const keys = [
+      body({ region: "eu" }),
+      body({ region: "us" }),
+      body({ region: "eu" }, "hotfix"),
+      body({ region: "eu" }, "", "abcdefabcdefabcdefabcdefabcdefabcdefabcd"),
+    ].map(keyOf);
+    expect(keys).toEqual(["k1", "k2", "k3", "k4"]);
+  });
+
+  it("is the first one again when the change is undone", () => {
+    const keyOf = counted();
+    expect([body({ region: "eu" }), body({ region: "us" }), body({ region: "eu" })].map(keyOf)).toEqual(["k1", "k2", "k1"]);
+  });
+
+  it("differs between two dialogs, and is one the server takes", () => {
+    const [a, b] = [requestKeys()(body({})), requestKeys()(body({}))];
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/^[!-~]{1,128}$/);
   });
 });
 

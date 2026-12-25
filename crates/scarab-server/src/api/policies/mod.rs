@@ -393,9 +393,10 @@ fn store_api_error(e: PolicyStoreError) -> ApiError {
             ApiError::Conflict(e.to_string())
         }
         PolicyStoreError::Invalid(m) => ApiError::BadRequest(m),
-        e @ (PolicyStoreError::Store(_) | PolicyStoreError::DeliveryClaimed) => {
-            ApiError::Db(DbError::Other(e.to_string()))
-        }
+        e @ (PolicyStoreError::Store(_)
+        | PolicyStoreError::DeliveryClaimed
+        | PolicyStoreError::StartKeyHeld
+        | PolicyStoreError::StartKeysUnenforced) => ApiError::Db(DbError::Other(e.to_string())),
     }
 }
 

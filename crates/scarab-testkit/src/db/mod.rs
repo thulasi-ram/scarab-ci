@@ -265,6 +265,9 @@ struct InMemoryState {
     /// Runs from `begin_run_creation` whose creation has not finished —
     /// left out of `active_runs`.
     creating: std::collections::HashSet<RunId>,
+    /// The Idempotency key each keyed run holds (mirrors `runs.start_key`
+    /// and `runs.start_request`).
+    start_keys: HashMap<RunId, scarab_engine::RunStartKey>,
     /// Per-run Workspace-Snapshot **pin** (ADR-0061 s5): `(by, at)` while pinned,
     /// absent otherwise — mirrors `runs.snapshots_pinned_{at,by}`.
     snapshot_pins: HashMap<RunId, (Option<String>, Timestamp)>,
@@ -435,6 +438,11 @@ struct InMemoryState {
     /// Test-only one-shot fault: the next `run_file_roots` read fails with a
     /// backend error. See [`InMemoryDb::fail_next_run_file_roots`].
     run_file_roots_failure: bool,
+    /// Test-only one-shot faults of a keyed Run creation. See
+    /// [`InMemoryDb::lose_next_keyed_creation_answer`] and
+    /// [`InMemoryDb::fail_next_start_key_read`].
+    keyed_creation_answer_lost: bool,
+    start_key_read_failure: bool,
 }
 
 /// An in-memory [`Db`] for tests: an append-only event log, run/step state
@@ -559,6 +567,22 @@ impl InMemoryDb {
         self.state().fail_next_delivery_refusal();
     }
 
+    /// Write the next Run [`begin_keyed_run_creation`] writes, and answer a
+    /// store error (test seam): a commit whose answer was lost.
+    ///
+    /// [`begin_keyed_run_creation`]: scarab_engine::stores::RunCreationStore::begin_keyed_run_creation
+    pub fn lose_next_keyed_creation_answer(&self) {
+        self.state().lose_next_keyed_creation_answer();
+    }
+
+    /// Fail the next [`start_key_holder`] read with a store error (test
+    /// seam).
+    ///
+    /// [`start_key_holder`]: scarab_engine::stores::RunCreationStore::start_key_holder
+    pub fn fail_next_start_key_read(&self) {
+        self.state().fail_next_start_key_read();
+    }
+
     /// Fail the next [`run_file_roots`] read with a store error (test seam):
     /// what a reader that must fail closed sees when the database is down.
     ///
@@ -595,7 +619,7 @@ impl InMemoryDb {
     /// `steps_with_rearm_seq` also fires),
     /// `begin_delivery_try`,
     /// `delivery_outcomes`, `begin_run_creation` (also the first row of a
-    /// delivery's Run), `finish_run_creation`, `record_delivery_refusal`.
+    /// delivery's Run and of a keyed one), `finish_run_creation`, `record_delivery_refusal`.
     pub fn interleave_before_next(&self, method: &'static str, hook: DbHook) {
         *self.interleave.lock().unwrap() = Some((method, hook));
     }
@@ -762,6 +786,14 @@ impl InMemoryState {
 
     fn fail_next_delivery_refusal(&mut self) {
         self.delivery_refusal_failure = true;
+    }
+
+    fn lose_next_keyed_creation_answer(&mut self) {
+        self.keyed_creation_answer_lost = true;
+    }
+
+    fn fail_next_start_key_read(&mut self) {
+        self.start_key_read_failure = true;
     }
 
     fn fail_next_run_file_roots(&mut self) {
