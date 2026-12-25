@@ -20,7 +20,7 @@ export default function DurationInput(props: {
   const [shown, setShown] = createSignal(splitDuration(props.value, fallback));
   // What is typed stays in the unit it was typed in: 60 minutes does not turn
   // into 1 hour under the cursor. Only a value from outside (a discard, a
-  // reload) is split again.
+  // reload, a form filled as it opens) is split again.
   createEffect(
     on(
       () => props.value,
@@ -28,7 +28,6 @@ export default function DurationInput(props: {
         const s = shown();
         if (v !== joinDuration(s.amount, s.unit)) setShown(splitDuration(v, s.unit));
       },
-      { defer: true },
     ),
   );
   const set = (amount: string, unit: DurationUnit) => {

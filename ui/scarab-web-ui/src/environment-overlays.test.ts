@@ -3,7 +3,6 @@ import {
   eligibilityLabel,
   isPermissive,
   listedOverlayTag,
-  refLayersLabel,
   rulesToForm,
   STAR_ONLY_PATTERN_ERROR,
   toEligibilityBody,
@@ -46,17 +45,6 @@ describe("labels", () => {
     const permissive = toProtectionBody(blank()).body!;
     expect(isPermissive(permissive)).toBe(true);
     expect(isPermissive({ ...permissive, require_reason: true })).toBe(false);
-  });
-
-  it("ref layers are ANDed, never intersected", () => {
-    expect(refLayersLabel([[], []])).toBe("any ref");
-    // [main] and [tags/*] intersect to [] — which would wrongly read "any ref".
-    expect(refLayersLabel([["refs/heads/main"], ["refs/tags/*"]])).toBe(
-      "refs/heads/main  AND  refs/tags/*",
-    );
-    expect(refLayersLabel([[], ["refs/heads/main", "refs/heads/release/*"]])).toBe(
-      "refs/heads/main | refs/heads/release/*",
-    );
   });
 
   it("an empty eligibility list admits no project", () => {

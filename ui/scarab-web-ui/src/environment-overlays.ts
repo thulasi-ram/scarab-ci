@@ -89,26 +89,6 @@ export function isPermissive(rules: RulesLike): boolean {
   );
 }
 
-/** `any ref`, or each restricting layer's globs, joined — a ref must match
- *  EVERY layer (never their intersection, which would read "any ref" for
- *  `[main]` + `[tags/*]`). */
-export function refLayersLabel(layers: readonly (readonly string[])[]): string {
-  const restricting = layers.filter((l) => l.length > 0);
-  if (restricting.length === 0) return "any ref";
-  return restricting.map((l) => l.join(" | ")).join("  AND  ");
-}
-
-/** One-line summary of a layer's rules. */
-export function rulesSummary(rules: RulesLike): string {
-  const parts = [
-    `${rules.approvers.length} approver${rules.approvers.length === 1 ? "" : "s"}`,
-    refLayersLabel([rules.allowed_refs]),
-  ];
-  if (rules.wait_timer_s > 0) parts.push(`${rules.wait_timer_s}s wait`);
-  if (rules.require_reason) parts.push("reason required");
-  return parts.join(" · ");
-}
-
 /** An Environment's eligibility as the server serialises it. */
 export type EligibilityLike = { all_projects: boolean; projects?: readonly string[] };
 
