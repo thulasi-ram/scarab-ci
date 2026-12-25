@@ -1121,7 +1121,7 @@ test("Connections lists only the org's own connections", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/connections");
   const page_ = page.locator("section.page");
-  const list = page_.getByRole("table", { name: "Forge connections" });
+  const list = page_.getByRole("list", { name: "Forge connections" });
   await expect(list.getByText("forgejo-7f3a91c2", { exact: true })).toBeVisible();
   // The connections that serve no org wait on the New organization page,
   // even for a global admin.
@@ -1131,18 +1131,30 @@ test("Connections lists only the org's own connections", async ({ page }) => {
 
   // One row per connection: forge and host linking to its page, how many
   // repositories it has enabled, and none of them listed.
-  const row = list.getByRole("row", { name: /forgejo-7f3a91c2/ });
+  const row = list.getByRole("listitem").filter({ hasText: "forgejo-7f3a91c2" });
   await expect(row.getByRole("link", { name: "Forgejo git.acme.dev" })).toHaveAttribute(
     "href",
     "/orgs/acme/settings/connections/forgejo-7f3a91c2",
   );
   await expect(row).toContainText("1 enabled repository");
-  await expect(list.getByRole("row", { name: /gh-acme/ })).toContainText("7 enabled repositories");
+  await expect(list.getByRole("listitem").filter({ hasText: "gh-acme" })).toContainText("7 enabled repositories");
   await expect(list.getByRole("link", { name: "acme/infra" })).toHaveCount(0);
   // Re-sync and Remove live on the connection's page, not on the list.
   await expect(list.getByRole("button", { name: /Re-sync|Remove/ })).toHaveCount(0);
 
-  // Add forge connection sits in the panel header and opens a dialog that
+  // A registered GitHub App's row: Install in view, the rest in its menu.
+  const app = page_.getByRole("list", { name: "GitHub Apps" }).getByRole("listitem");
+  await expect(app.getByRole("link", { name: "Install" })).toBeInViewport();
+  await app.getByRole("button", { name: "Actions for Acme CI" }).click();
+  await expect(page.getByRole("menuitem")).toContainText([
+    "Find installations",
+    "Rotate webhook secret",
+    "Replace key",
+    "Remove",
+  ]);
+  await page.keyboard.press("Escape");
+
+  // Add forge connection sits beside the page title and opens a dialog that
   // asks which forge. GitHub shows the install steps with the App's install
   // page from the server; Forgejo shows the URL and token form.
   await page_.getByRole("button", { name: "Add forge connection" }).click();
@@ -1163,15 +1175,15 @@ test("Connections lists only the org's own connections", async ({ page }) => {
 test("a connection's page holds its credential, deliveries, app check, re-sync and remove", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/connections");
-  await page.getByRole("row", { name: /gh-acme/ }).getByRole("link", { name: "Manage", exact: true }).click();
+  await page.getByRole("listitem").filter({ hasText: "gh-acme" }).getByRole("link", { name: "Manage", exact: true }).click();
   await expect(page).toHaveURL(/\/orgs\/acme\/settings\/connections\/gh-acme$/);
   // Inside the settings frame, with Connections marked.
   const nav = page.getByRole("navigation", { name: "Settings" });
   await expect(nav.getByRole("link", { name: "Connections" })).toHaveAttribute("aria-current", "page");
   const page_ = page.locator("section.page");
   await expect(page_.getByRole("heading", { level: 1 })).toContainText("gh-acme");
-  await expect(page_.locator(".panel", { hasText: "Credential" })).toContainText(/github-app\s*Status\s*Resolves\./);
-  await expect(page_).toContainText("app configuration matches what Scarab needs");
+  await expect(page_.locator(".drow", { hasText: "Credential" })).toContainText(/github-app\s*resolves/);
+  await expect(page_.locator(".drow", { hasText: "App configuration" })).toContainText("matches what Scarab needs");
   await expect(page_.getByRole("link", { name: "Manage on GitHub →" })).toHaveAttribute(
     "href",
     "https://github.com/settings/installations",
@@ -1334,22 +1346,25 @@ test("New organization lists the connections waiting for an org, and a global ad
       "Scarab could not prove these accounts own organizations of the same names, so they serve none until you choose.",
     ),
   ).toBeVisible();
-  const acmeRow = waiting.locator("li.conn", { hasText: "github-install-90211" });
-  const otherRow = waiting.locator("li.conn", { hasText: "github-install-90377" });
-  await expect(acmeRow.getByText("GitHub · github.com")).toBeVisible();
-  await expect(acmeRow.getByText("90211", { exact: true })).toBeVisible();
+  const acmeRow = waiting.getByRole("listitem").filter({ hasText: "github-install-90211" });
+  const otherRow = waiting.getByRole("listitem").filter({ hasText: "github-install-90377" });
+  await expect(acmeRow).toContainText("GitHub · github.com");
+  await expect(acmeRow).toContainText("installation 90211");
   // Each names its account, so two waiting connections tell apart.
-  await expect(acmeRow.getByText("acme (id 1029384)", { exact: true })).toBeVisible();
-  await expect(otherRow.getByText("umbrella (id 5530911)", { exact: true })).toBeVisible();
-  await expect(acmeRow.getByText("resolves")).toBeVisible();
-  await expect(acmeRow.getByText(/none recorded yet/)).toBeVisible();
-  await expect(acmeRow.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+  await expect(acmeRow).toContainText("account acme (id 1029384)");
+  await expect(otherRow).toContainText("account umbrella (id 5530911)");
+  await expect(acmeRow).not.toContainText("is missing");
+  await expect(acmeRow).toContainText("last delivery none");
+  await acmeRow.getByRole("button", { name: "Actions for github-install-90211" }).click();
+  await expect(page.getByRole("menuitem", { name: "Manage on GitHub" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Remove", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
   // It binds nothing on a re-sync, so it offers none.
   await expect(acmeRow.getByRole("button", { name: /Re-sync/ })).toHaveCount(0);
 
   // acme is also served by a Forgejo connection, so the server refuses to
   // assign a GitHub connection to it, and the page shows its reason as is.
-  await acmeRow.getByRole("button", { name: "Assign to an organization" }).click();
+  await acmeRow.getByRole("button", { name: "Assign github-install-90211" }).click();
   await expect(acmeRow.getByRole("combobox", { name: "Organization to assign" })).toHaveText("acme");
   await acmeRow.getByRole("button", { name: "Assign", exact: true }).click();
   await expect(
@@ -1361,12 +1376,13 @@ test("New organization lists the connections waiting for an org, and a global ad
 
   // A new org from the other one, named from its account's login to start;
   // an existing org's name is refused here.
-  await otherRow.getByRole("button", { name: "Create a new organization from it" }).click();
+  await otherRow.getByRole("button", { name: "Actions for github-install-90377" }).click();
+  await page.getByRole("menuitem", { name: "Create organization" }).click();
   const name = otherRow.getByRole("textbox", { name: "New organization name" });
   const create = otherRow.getByRole("button", { name: "Create organization" });
   await expect(name).toHaveValue("umbrella");
   await name.fill("acme");
-  await expect(otherRow.getByText("acme is already an organization. Use Assign to an organization.")).toBeVisible();
+  await expect(otherRow.getByText("acme is already an organization. Assign the connection to it instead.")).toBeVisible();
   await expect(create).toBeDisabled();
   await name.fill("a/b");
   await expect(create).toBeDisabled();
@@ -1385,7 +1401,7 @@ test("New organization lists the connections waiting for an org, and a global ad
   await expect(
     waiting.getByText("Scarab could not prove this account owns an organization of the same name, so it serves none until you choose."),
   ).toBeVisible();
-  await acmeRow.getByRole("button", { name: "Assign to an organization" }).click();
+  await acmeRow.getByRole("button", { name: "Assign github-install-90211" }).click();
   await choose(page, acmeRow.getByRole("combobox", { name: "Organization to assign" }), "umbrella");
   await acmeRow.getByRole("button", { name: "Assign", exact: true }).click();
   await expect(page).toHaveURL(/\/orgs\/umbrella\/settings\/connections$/);

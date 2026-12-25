@@ -273,8 +273,8 @@ Each row names the forge account: its login and immutable id, and for GitHub the
 id, as the last `installation` delivery recorded them (the login follows a rename on the next
 delivery; a row no delivery has reached since the upgrade shows neither). A Forgejo connection
 names the account as it last read it from Forgejo. A global admin assigns
-it there with **Assign to an organization**, or makes a new org from it with **Create a new
-organization from it**, whose name starts as the account's login. Both call `PUT /v1/connections/{id}/org` with
+it there with **Assign**, or makes a new org from it with **Create organization** in the row's
+menu, whose name starts as the account's login. Both call `PUT /v1/connections/{id}/org` with
 `{ "org": "<name>" }`; a name no org has yet creates the org. It asks for step-up confirmation and
 is recorded in the org's event log.
 The server answers 409 with the reason when a repository bound through the connection is owned
@@ -435,19 +435,19 @@ address. The user menu links the pages you may use:
   last entry is **New organization…** (`/orgs/_new`), where a new org is created with its first
   Forgejo connection, and where the connections that serve no org wait for one.
 
-Connections is the one place a forge connection is added: **Add forge connection**, top right
-of an org's Connections, or New organization… for an org Scarab does not have yet. The dialog asks
+Connections is the one place a forge connection is added: **Add forge connection**, beside the
+title of an org's Connections, or New organization… for an org Scarab does not have yet. The dialog asks
 which forge. For GitHub it lists the steps to install the App on the org's account and links to
 the App's install page, which the server reads from GitHub (`GET /v1/forges/github/app`); a
 server without a GitHub App says so. For Forgejo or Codeberg it asks for the instance URL and an
 access token. Connections
-lists one row per connection: its forge and host, tags such as **credential missing**, **no
-deliveries yet** or **managed by configuration**, how many repositories it has enabled and its
-last webhook delivery. The forge and host link to the connection's page
-(`/orgs/<org>/settings/connections/<id>`), which shows its id, whether its credential resolves,
+lists one row per connection: its forge and host, how many repositories it has enabled, its id
+and its last webhook delivery, and a tag such as **credential missing** when something is wrong. The forge and host link to the connection's page
+(`/orgs/<org>/settings/connections/<id>`), which shows its addresses, whether its credential resolves,
 its last delivery and, for GitHub, the App's configuration check, and has **Manage
 repositories**, **Re-sync**, **Manage on GitHub** and **Remove**. Removing asks you to type the
-connection's id. A connection managed by configuration has no Re-sync or Remove there.
+connection's id. A connection managed by configuration has no Re-sync or Remove there, and what
+the configuration sets is grey.
 
 On Security, an owner resets the passkeys of a member who lost theirs with **Reset passkeys**, at
 the top right: pick the member (the admins without a passkey are marked), then type their name.

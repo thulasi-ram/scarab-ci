@@ -44,7 +44,8 @@ import {
 import LinkedAccounts from "../components/LinkedAccounts";
 import SecuritySettings from "../components/SecuritySettings";
 import AppearanceSettings from "../components/AppearanceSettings";
-import Connections, { NewOrgConnection, WaitingConnections } from "../components/Connections";
+import Connections from "../components/Connections";
+import { NewOrgConnection, WaitingConnections } from "../components/NewOrgConnection";
 import { waitingCount } from "../waiting-connections";
 import Members from "../components/Members";
 import Groups from "../components/Groups";
@@ -99,7 +100,7 @@ export function NewOrgSettings() {
       <div class="page-head">
         <h1>{NEW_ORG_LABEL}</h1>
       </div>
-      <p class="page-sub">its first forge connection</p>
+      <p class="page-sub">a forge account, created by its first connection</p>
       <WaitingConnections />
       <NewOrgConnection />
     </SettingsFrame>

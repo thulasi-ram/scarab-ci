@@ -12,10 +12,31 @@
 // right in place of an action ("Org admins only", "Set by Helm"). When the
 // same reason covers every row, lock the rows and put it once in the panel's
 // heading.
+//
+// Rows that are the items of a list (connections, policies) sit each in a
+// `DetailItem`, with what opens under the row, and the `DetailRows` names the
+// list.
 import { Show, type JSX } from "solid-js";
 
-export function DetailRows(props: { children: JSX.Element }) {
-  return <div class="drows">{props.children}</div>;
+export function DetailRows(props: {
+  /** The name of the list its `DetailItem`s make. */
+  list?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <div class="drows" role={props.list ? "list" : undefined} aria-label={props.list}>
+      {props.children}
+    </div>
+  );
+}
+
+/** One item of a list: its row, and the form or result under it. */
+export function DetailItem(props: { children: JSX.Element }) {
+  return (
+    <div class="drow-item" role="listitem">
+      {props.children}
+    </div>
+  );
 }
 
 export function DetailRow(props: {

@@ -356,7 +356,7 @@ samp {
   max-width: 1200px;
   margin: 0 auto;
   padding: 44px 32px 80px;
-  overflow: hidden; /* keep rotated doodles from spawning scrollbars */
+  overflow: clip; /* keep rotated doodles from spawning scrollbars */
   min-height: calc(100vh - 57px);
 }
 
@@ -710,6 +710,22 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .panel .table th:last-child, .panel .table td:last-child { padding-right: 14px; }
 .panel .secrets-body > :is(.table-scroll, .tok-table-scroll) { margin: 0 -14px; }
 .panel .plg-body > .plg-journal-wrap { margin: 0 -14px; }
+/* A panel that is one table: the table's own padding is enough. */
+.panel > .secrets-body:first-child:has(> :is(.table-scroll, .tok-table-scroll):only-child) { padding-block: 4px; }
+
+/* A table that folds on a phone: each row becomes a block, its actions beside
+   the first cell, and a cell with a `data-th` says what it holds. */
+@media (max-width: 760px) {
+  .table.fold thead { display: none; }
+  .table.fold, .table.fold tbody { display: block; }
+  .table.fold tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 14px; border-bottom: 1px solid var(--border-soft); }
+  .table.fold tbody tr:last-child { border-bottom: 0; }
+  .panel .table.fold tbody td { grid-column: 1 / -1; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .panel .table.fold tbody td:empty { display: none; }
+  .panel .table.fold tbody td.acts { grid-column: 2; grid-row: 1; }
+  .panel .table.fold tbody td:first-child:not(:last-child) { grid-column: 1; }
+  .table.fold td[data-th]::before { content: attr(data-th) " "; color: var(--muted-sage); }
+}
 
 /* ---- Pills ------------------------------------------------------------ */
 /* The one pill (components/Pill.tsx): every status, state, role and kind tag.
@@ -1546,9 +1562,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* The section's main action, beside its title (components/PageAction.tsx). */
 .page-actions, .page-action { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .page-actions { flex: none; }
+@media (max-width: 640px) {
+  .page-head { flex-wrap: wrap; }
+  .page-head h1 { flex: 1 1 auto; }
+}
 .page-actions.inline { justify-content: flex-end; margin-bottom: 12px; }
 .page-actions .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.page-sub { margin: 6px 0 26px; font: var(--t-mono); color: var(--muted-sage); }
+.page-sub { margin: 6px 0 22px; font: var(--t-body); color: var(--muted-sage); }
 /* Contextual CTA sits one level below the header, not inline with it. */
 /* Fixed-height row: rendered even without a CTA so tabs never shift. */
 .page-toolbar { display: flex; justify-content: flex-end; align-items: center; min-height: 39px; margin-top: 12px; }
@@ -2238,6 +2258,12 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .envt-mono { font: var(--t-mono); }
 .envt-name.envt-mono { font: var(--t-mono); }
 .envt-quiet { color: var(--muted-sage); }
+/* The org's list: the name opens the Environment's page. */
+.envt-open { color: var(--emerald); }
+.envt-open ~ .pill { margin-left: 8px; }
+.envt-beside { margin-left: 8px; color: var(--muted-sage); }
+.envt-desc { color: var(--muted-sage); overflow-wrap: anywhere; }
+.envt-projects { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The This repo cell: plain Body text like the row's other cells, not a
    pill; a warning gets the warn ink and an icon. */
 .envt-repo { display: inline-flex; align-items: center; gap: 5px; color: var(--sage); }
@@ -2294,13 +2320,11 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .prov .cell .v .sha { color: var(--copper); }
 .prov .tglyph { color: var(--copper); }
 
-/* A repository's secret key list: one row per key, one line per scope on
-   expand. Lines wrap at phone width; actions drop under the state. */
-.skey-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.skey-bar .btn-primary { margin-left: auto; }
-/* Org list only: "Check a leaked value" sits right, before New secret. */
-.skey-bar .skey-check { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
-.skey-bar .skey-check + .btn-primary { margin-left: 0; }
+/* The secret key list: the Environment filter, then one row per key, one line
+   per scope on expand. Lines wrap at phone width; actions drop under the
+   state. */
+.skey-bar, .skey-partial { margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--border-soft); }
+.skey-partial { color: var(--muted-sage); }
 /* The matches of a leaked-value check: name and where on one line, who gets
    it under them, "open" at the right. */
 .smatch-list {
@@ -2328,9 +2352,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    not reach the shared tracks. A key's header spans them all. */
 .skey-list {
   list-style: none; margin: 0; padding: 0;
-  border: 1px solid var(--border); border-radius: var(--radius-sm);
   display: grid;
-  grid-template-columns: 16px 1em max-content minmax(0, 1fr) max-content 2px;
+  grid-template-columns: 32px 1em max-content minmax(0, 1fr) max-content 8px;
   column-gap: 10px;
 }
 .skey { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
@@ -2338,13 +2361,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .skey + .skey { border-top: 1px solid var(--border-soft); }
 .skey-h {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
-  width: 100%; padding: 10px 12px;
+  position: relative; width: 100%; padding: 12px 18px 12px 42px;
   background: transparent; border: 0; color: inherit; font: inherit;
   text-align: left; cursor: pointer;
 }
 .skey-h:hover { background: var(--pine-deep); }
 .skey-h:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
-.skey-h > svg { align-self: center; flex: none; color: var(--muted-sage); }
+/* The chevron hangs in the margin, so a long name and its summary wrap under
+   where the name starts. */
+.skey-h > svg { position: absolute; left: 18px; top: 15px; color: var(--muted-sage); }
 .skey-name { color: var(--soft-white); font: var(--t-mono); min-width: 0; overflow-wrap: anywhere; }
 .skey-tag {
   font: var(--t-mono); color: var(--muted-sage);
@@ -2366,40 +2391,26 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .skey-fold > .skey-state { grid-column: 2 / 5; }
 .skey-scope { min-width: 10em; color: var(--soft-white); overflow-wrap: anywhere; }
 .skey-state { color: var(--muted-sage); min-width: 0; }
-.skey-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-/* "set" and "edit" take the same width, so the second button lines up too. */
-.skey-acts > .btn:first-child { min-width: 4.5em; justify-content: center; }
+.skey-acts { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+/* "Set" and "Edit" take the same width, so the second action lines up too. */
+.skey-line:not(.skey-fold) > .skey-acts > :first-child { min-width: 26px; text-align: left; }
 .skey-g { display: inline-block; width: 1em; text-align: center; }
 .skey-g-set { color: var(--ok); }
 .skey-g-inherited { color: var(--copper); }
 .skey-g-unset { color: var(--muted-sage); }
 /* Unset on purpose: dimmer than unset, since the marker says the gap is meant. */
 .skey-g-silenced { color: var(--muted-sage); opacity: 0.55; }
-.skey-legend b { font: var(--t-body); }
-/* One scope's names (org secrets): the same bordered list, a row per name
-   with nothing to expand. */
-.skey-list-flat { display: block; }
-/* Two classes, so the phone rule that makes a .skey a block does not win. */
-.skey-list-flat .skey-row {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
-  padding: 7px 12px;
-}
-.skey-row > svg { flex: none; color: var(--muted-sage); }
-.skey-row .skey-acts { margin-left: auto; }
-.skey-row .skey-sum { flex: 1 1 16em; }
+/* What the marks mean, at the end of an opened key. */
+.skey-lines > .skey-legend { grid-column: 2 / -2; display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 6px; color: var(--muted-sage); }
 @media (max-width: 560px) {
   .skey-list, .skey { display: block; }
-  .skey-lines { padding: 0 12px 10px; display: flex; flex-direction: column; }
+  .skey-lines { padding: 0 18px 12px 42px; display: flex; flex-direction: column; }
   .skey-line { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .skey-scope { min-width: 0; }
   .skey-acts { margin-left: auto; }
 }
 
-/* Forge connections. One block per connection: identity line with its
-   actions, a health line, then the Projects it serves. */
-.conn-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-/* The Forgejo connection form: numbered sections (the org, the instance, the
-   token), in the Add dialog and on the New organization page. */
+/* The New organization page's form: the forge, then what that forge needs. */
 .conn-form { display: flex; flex-direction: column; gap: 14px; }
 /* Add forge connection, GitHub: the install steps, numbered. */
 .conn-steps {
@@ -2411,38 +2422,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .conn-steps li > span, .conn-steps li > .conn-install { display: block; }
 .conn-install { width: max-content; margin-top: 6px; }
 .conn-forge { display: grid; gap: 2px; }
-.conn .typed-confirm { margin-top: 10px; }
-.conn .typed-confirm p { margin: 0; font: var(--t-body); }
-.conn {
-  border: 1px solid var(--border-soft);
-  border-radius: 5px;
-  padding: 10px 12px;
-  display: grid;
-  gap: 7px;
-}
-.conn-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-.conn-kind {
-  font: var(--t-label);
-  color: var(--emerald); border: 1px solid var(--border); border-radius: 4px;
-  padding: 1px 6px;
-}
-.conn-base { color: var(--muted-sage); }
-/* A config-owned connection is read-only here; the tag is the explanation, so it
-   reads as deliberate rather than as a missing edit button. */
-.conn-tag {
-  font: var(--t-mono);
-  color: var(--copper); border: 1px dashed var(--copper); border-radius: 4px;
-  padding: 1px 6px;
-}
-.conn-facts {
-  display: flex; gap: 18px; flex-wrap: wrap;
-  align-items: center;
-}
-.conn-facts > span { display: inline-flex; align-items: center; gap: 5px; }
 .conn-ok { color: var(--muted-sage); }
 .conn-bad { color: var(--danger); }
+/* An App's installation that waits for an admin to confirm its account. */
+.gha-held { display: grid; gap: 8px; justify-items: start; }
+.gha-held .error { margin: 0; }
 /* App preflight (git-bug 90644c6): the health line for what the forge app is
-   ALLOWED to do, under the credential line it deepens. The gap list is dotted
+   ALLOWED to do. The gap list is dotted
    rather than boxed — it is a diagnosis being read out, not a panel. */
 .conn-preflight {
   display: grid; gap: 5px;
@@ -2465,11 +2451,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   padding: 0 4px;
 }
 .preflight-sev.req { color: var(--danger); border-color: var(--danger); }
-
-/* The Connections list: a connection's id under its forge and host. */
-.conn-id { display: block; margin-top: 2px; color: var(--muted-sage); }
-/* A connection page's panel body that is not a label and value grid. */
-.conn-detail { padding: 12px 14px; }
 
 /* ════════════════════════════════════════════════════════════════════════
    Dashboard (engineer landing): action inbox · activity · all-clear
@@ -4171,7 +4152,7 @@ a.lgtog { text-decoration: none; }
    Issued API tokens — Settings › API tokens
    ════════════════════════════════════════════════════════════════════════ */
 
-/* One block per token, same rhythm as .conn: an identity line with its action,
+/* One block per token: an identity line with its action,
    then a fact line. A dead token stays legible rather than being hidden — the
    graveyard is how you tell that a credential you were worried about is
    genuinely gone — but it recedes. */
@@ -4197,8 +4178,11 @@ a.lgtog { text-decoration: none; }
 .tok-revoke { margin-left: auto; }
 .tok-count { font: var(--t-mono); color: var(--sage); }
 /* Members › the switch between the org's members and the people who signed
-   in with no role, in the panel header. */
-.mem-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+   in with no role, and the filter beside it, above the table. */
+.mem-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 14px; }
+/* A member's org role: the dropdown and the button that grants it. */
+.mem-role { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.mem-role .f-sel { width: 160px; }
 .mem-switch {
   display: flex; flex-wrap: wrap;
   border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden;
@@ -4233,20 +4217,32 @@ a.lgtog { text-decoration: none; }
    stay in view. A phone keeps the name, the Environment and the actions; the
    opened row has the rest. */
 .ci-table { table-layout: fixed; }
+.envt.ci-table > :is(thead, tbody) > tr > :first-child { padding-left: 18px; }
+.envt.ci-table > :is(thead, tbody) > tr > :last-child { padding-right: 18px; }
+.envt.ci-table > tbody > .envt-detail > td { padding-left: 38px; }
 .envt.ci-table > tbody > tr.envt-row > td { white-space: normal; overflow-wrap: anywhere; vertical-align: baseline; }
 .ci-name { width: 28%; }
 .ci-env { width: 21%; }
 .ci-updated { width: 108px; }
 .ci-acts { width: 150px; }
+/* The chevron, then the name, so a long name breaks under itself. */
+.ci-id { display: flex; }
+.ci-id .envt-chev { margin-top: 3px; }
 .ci-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; }
 .envt-detail .kv { padding: 0; }
 .narrow-row { display: none; }
 @media (max-width: 760px) {
   .envt .wide-col { display: none; }
   .kv > .narrow-row { display: block; }
-  .ci-name { width: 40%; }
-  .ci-env { width: auto; }
-  .ci-acts { width: 128px; }
+  /* The whole width: the opened row spans the hidden columns too, and what
+     these leave over would go to them. */
+  .ci-name { width: 36%; }
+  .ci-env { width: 28%; }
+  .ci-acts { width: 36%; }
+  .envt.ci-table > :is(thead, tbody) > tr:not(.envt-detail) > * { padding-inline: 8px; }
+  .envt.ci-table > :is(thead, tbody) > tr > :first-child { padding-left: 12px; }
+  .envt.ci-table > tbody > .envt-detail > td { padding-left: 32px; }
+  .envt.ci-table > :is(thead, tbody) > tr > :last-child { padding-right: 12px; }
 }
 /* The cloud identity dialog: a note above its sections, short fields side by
    side, and a plugin's settings one to a line, each beside its name. */
@@ -4294,6 +4290,7 @@ a.lgtog { text-decoration: none; }
 .table-scroll { overflow-x: auto; }
 .person-table tbody tr { cursor: default; }
 .person-table { min-width: 600px; }
+@media (max-width: 760px) { .person-table.fold { min-width: 0; } }
 .person-line { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .person-name { font: var(--t-label); color: var(--soft-white); }
 .person-id { display: block; margin-top: 2px; }
@@ -4303,6 +4300,8 @@ a.lgtog { text-decoration: none; }
 .panel-h .btn { display: inline-flex; align-items: center; gap: 6px; }
 /* The same space around the button on every side. */
 .panel-h:has(.btn) { padding-block: 14px; }
+/* A quiet fact at the right of a heading. */
+.panel-h > .subtle { font: var(--t-body); }
 .access-panel .panel-h .oenv-actions { flex-wrap: wrap; }
 .access-note { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Access that comes from an org role: listed under its own group row for the
@@ -4337,7 +4336,11 @@ a.lgtog { text-decoration: none; }
 
 /* Facts and settings as rows (components/DetailRows.tsx). */
 .drow { display: grid; grid-template-columns: 190px minmax(0, 1fr) auto; gap: 4px 20px; align-items: baseline; padding: 13px 18px; }
-.drow + .drow, .drow + .dedit, .dedit + .drow, .dedit + .dedit { border-top: 1px solid var(--border-soft); }
+.drow + .drow, .drow + .dedit, .dedit + .drow, .dedit + .dedit, .drow-item + .drow-item { border-top: 1px solid var(--border-soft); }
+/* What an action of the row answered, or a refusal, under it. */
+.drow-msg { margin: 0; padding: 0 18px 13px; }
+/* An action picked from the row's menu, while it runs. */
+.drow-busy { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-sage); white-space: nowrap; }
 .drow-k { min-width: 0; font: var(--t-label); color: var(--soft-white); overflow-wrap: anywhere; }
 .drow-v { min-width: 0; color: var(--soft-white); overflow-wrap: anywhere; }
 .drow-n { color: var(--muted-sage); }
@@ -4353,12 +4356,40 @@ a.lgtog { text-decoration: none; }
 .dedit { padding: 16px 18px 20px; background: color-mix(in srgb, var(--pine-deep) 35%, var(--emerald-surface)); }
 .dedit-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; font: var(--t-label); color: var(--soft-white); }
 .dedit-b { display: flex; flex-direction: column; gap: 16px; }
+.dedit-b > .f-help { margin: 0; }
+.drow-more { padding: 13px 18px; border-top: 1px solid var(--border-soft); }
+/* A line of text in a panel whose list is rows: empty, loading, a failure. */
+.panel-note { margin: 0; padding: 13px 18px; }
+.panel-note + .drows { border-top: 1px solid var(--border-soft); }
+/* Unsaved edits of a page, in view wherever the page is scrolled to. */
+.save-bar {
+  position: sticky; bottom: 16px; z-index: 10; margin-bottom: 16px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px 10px 18px;
+  background: var(--emerald-elevated); border: 1px solid var(--soft-white); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); color: var(--soft-white);
+}
+.save-bar .error { margin: 2px 0 0; }
+.save-bar-a { display: flex; flex: none; gap: 8px; }
+/* What a deploy needs here (routes/EnvironmentPage.tsx). */
+.env-needs {
+  margin: 0 0 16px; padding: 14px 18px; line-height: 1.6; color: var(--soft-white);
+  background: var(--emerald-surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.env-needs.warn { color: var(--warn); border: 1px dashed var(--border-warn); }
+.env-needs-why { color: var(--warn); }
+.rule-warn { display: flex; gap: 6px; align-items: baseline; margin: 4px 0 0; }
+.rule-warn svg { flex: none; position: relative; top: 2px; }
+.appr-edit { display: flex; flex-direction: column; gap: 10px; }
 .row-act {
   padding: 0; border: 0; background: none; cursor: pointer; white-space: nowrap;
   font: var(--t-label); color: var(--emerald);
   text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px;
 }
-.row-act:hover { text-decoration-color: currentColor; }
+/* A BusyButton keeps its label in a grid, which the button's own line under
+   the text does not reach. */
+.row-act .btn-act-stack { justify-items: start; }
+.row-act .btn-act-face:first-child { text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px; }
+.row-act:hover, .row-act:hover .btn-act-face:first-child { text-decoration-color: currentColor; }
 .row-act:focus-visible { outline: 2px solid var(--emerald); outline-offset: 3px; border-radius: 2px; }
 @media (max-width: 760px) {
   .drow { grid-template-columns: minmax(0, 1fr) auto; }
@@ -4660,11 +4691,7 @@ a.lgtog { text-decoration: none; }
   color: var(--warn); border: 1px dashed var(--border-warn);
   border-radius: var(--radius-sm); padding: 2px 8px;
 }
-/* A sub-block of the step-up panel: its heading, chips and note, spaced by the
-   grid, not by the heading's margins. */
-.sec-block { display: grid; gap: 8px; }
-.sec-block .sec-sub { margin: 0; }
-.sec-block p { margin: 0; }
+.sec-missing { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; }
 /* An admin chip an owner can click to reset that admin's passkeys. */
 .sec-chip-btn {
   background: none; border: 0; padding: 0; margin: 0;
@@ -4722,6 +4749,10 @@ a.lgtog { text-decoration: none; }
 .lib-table tr.dead td:not(.keep) { opacity: .6; }
 .lib-table .acts { white-space: nowrap; text-align: right; }
 .lib-table .acts .btn { margin-left: 4px; }
+/* A second line under a row, across the table: why the row is as it is. */
+.table tr.has-line > td { border-bottom: 0; padding-bottom: 4px; }
+.table tr.row-line { cursor: default; }
+.panel .table tbody tr.row-line > td { padding-top: 0; color: var(--muted-sage); overflow-wrap: anywhere; }
 .lib-table .nowrap { white-space: nowrap; }
 /* What a library asks a cloud identity for, above its picker. */
 .lib-ask { margin: 0 0 8px; }
@@ -4945,6 +4976,10 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .lib-table td.lib-src { font: var(--t-mono); }
 .lib-table td { font: var(--t-body); }
 
+/* A panel heading in settings names its list and no more, so it is lighter
+   than on the run and repository pages. */
+.settings-main .panel-h { background: none; border-bottom-color: var(--border-soft); padding-inline: 18px; min-height: 45px; }
+
 /* Settings shell (git-bug 734ffa1): an in-page sidebar inside the .page
    column, one page's sections only; under 900px the list becomes a dropdown
    above the section, and the sidebar keeps only its heading and the org
@@ -5092,6 +5127,7 @@ code.c { font: var(--t-mono); color: var(--copper); }
 /* A field is as wide as what goes in it, and no wider than 520px on a page. A
    code editor (.f.wide) takes the column. */
 .settings-main .f:not(.wide) { max-width: 520px; }
+.f .f-num { width: 128px; }
 .f-dur { display: flex; align-items: center; gap: 8px; }
 .f-dur > .f-num { width: 84px; }
 .f-dur > .f-sel { width: 128px; }

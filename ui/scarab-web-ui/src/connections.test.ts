@@ -4,6 +4,7 @@ import {
   connectionChips,
   connectionHost,
   connectionHref,
+  connectionNotes,
   enabledReposLabel,
   forgeName,
   installationLine,
@@ -101,19 +102,18 @@ describe("a connection's list row", () => {
     expect(connectionChips(healthy)).toEqual([]);
   });
 
-  it("puts a missing credential first, then no deliveries, then configuration", () => {
-    const chips = connectionChips({
+  it("tags only what is wrong; the rest are notes", () => {
+    const c = {
       ...healthy,
       credential_present: false,
       last_delivery_at: null,
       managed_by_config: true,
-    });
-    expect(chips.map((c) => [c.label, c.tone])).toEqual([
-      ["credential missing", "danger"],
-      ["no deliveries yet", "muted"],
-      ["managed by configuration", "muted"],
-    ]);
-    expect(chips[1]!.title).toContain("GitHub");
+      github_app_id: 42,
+    };
+    expect(connectionChips(c).map((x) => [x.label, x.tone])).toEqual([["credential missing", "danger"]]);
+    const ago = (at: number) => `${at} ago`;
+    expect(connectionNotes(c, ago)).toEqual(["no deliveries yet", "GitHub App 42", "managed by configuration"]);
+    expect(connectionNotes(healthy, ago)).toEqual(["last delivery 1 ago"]);
   });
 
   it("tells an installation of another App from a check that could not ask GitHub", () => {
@@ -162,16 +162,14 @@ describe("connections waiting for an organization", () => {
   };
 
   it("lists the forge, the account, the installation and how many repositories are enabled", () => {
-    expect(waitingFacts(install)).toEqual([
-      { label: "forge", value: "GitHub · github.com" },
-      { label: "account", value: "acme (id 1029384)" },
-      { label: "installation", value: "90211" },
-      { label: "repositories", value: "none enabled" },
-    ]);
-    expect(waitingFacts(legacy)).toEqual([
-      { label: "forge", value: "Forgejo · git.umbrella.dev" },
-      { label: "repositories", value: "2 enabled" },
-    ]);
+    expect(waitingFacts(install)).toEqual({
+      facts: ["GitHub · github.com", "account acme (id 1029384)"],
+      notes: ["installation 90211", "no enabled repositories"],
+    });
+    expect(waitingFacts(legacy)).toEqual({
+      facts: ["Forgejo · git.umbrella.dev"],
+      notes: ["2 enabled repositories"],
+    });
   });
 
   it("names the account by login and id, by whichever is known, or not at all", () => {
@@ -184,7 +182,7 @@ describe("connections waiting for an organization", () => {
 
   it("refuses an existing org's name for a new org, and every name orgNameProblem refuses", () => {
     expect(newOrgNameProblem("acme", ["acme", "globex"])).toBe(
-      "acme is already an organization. Use Assign to an organization.",
+      "acme is already an organization. Assign the connection to it instead.",
     );
     expect(newOrgNameProblem(" umbrella ", ["acme"])).toBeNull();
     expect(newOrgNameProblem("_new", ["acme"])).toBe(orgNameProblem("_new"));
