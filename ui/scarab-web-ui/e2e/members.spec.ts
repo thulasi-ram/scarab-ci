@@ -276,7 +276,7 @@ test("a repository's Access lists its roles and the org roles that reach it, and
   await view.getByRole("navigation", { name: "Repository settings" }).getByRole("link", { name: "Access" }).click();
   const access = view.locator(".panel", { has: page.locator(".panel-h", { hasText: "Access" }) });
   const table = access.getByRole("table", { name: "Access to scarab" });
-  await expect(table.getByRole("row").first().getByRole("columnheader")).toHaveText(["Person", "Role", "Source", ""]);
+  await expect(table.getByRole("row").first().getByRole("columnheader")).toHaveText(["Person", "Role", "Source", "Actions"]);
   const row = (who: string) => table.getByRole("row").filter({ hasText: who });
   await expect(row("Jordan Lee").getByRole("cell").nth(2)).toHaveText("granted in Scarab");
   await expect(row("Jordan Lee").getByRole("button", { name: "Revoke" })).toBeVisible();
