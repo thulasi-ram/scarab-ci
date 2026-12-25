@@ -1,8 +1,8 @@
 //! The gate and rerun state machine of the Scarab scheduler, as a Stateright
 //! model. Function names follow the scheduler's (`fork_approval_hold`,
-//! `plan_rerun_over`, `fork_run_approval_rearm`, `when_excluded`,
-//! `skipped_by_when`, `admit`, `reconcile_services`); the README maps each one
-//! to its file and line.
+//! `plan_rerun_over`, `fork_run_approval_rearm`, `guarded_off`,
+//! `skipped_by_when`, `settle_unneeded_gates`, `reconcile_services`); the
+//! README maps each one to where the scheduler has it.
 //!
 //! A step set is a `u16` bit mask (bit `i` is step `i`), so a scenario has at
 //! most 16 Steps.
@@ -31,8 +31,9 @@ pub struct StepDef {
     pub needs: Vec<usize>,
     /// Indices into the scenario's services.
     pub uses: Vec<usize>,
-    /// Its `when:` is false: Run creation makes it `Skipped`.
-    pub when_excluded: bool,
+    /// Its `when:` is false: Run creation makes it `Skipped`, and it stays
+    /// `Skipped` for the whole Run (ADR 0093).
+    pub guarded_off: bool,
     /// The environment may finish it `Failed` (only Steps marked so, to keep
     /// the state space small).
     pub can_fail: bool,
@@ -65,8 +66,8 @@ pub struct Flags {
     /// Bug 1 (fixed in 5440858e): Run creation puts the gate only in front of
     /// roots whose `when:` is true, and adds no gate when no root starts.
     pub bug1_gate_skips_excluded_roots: bool,
-    /// Bug 2a (fixed in 4e8cd19e): no `RerunError::WhenExcluded`; a Rerun of
-    /// a `when:`-excluded Step is accepted.
+    /// Bug 2a (fixed in 4e8cd19e): no refusal; a Rerun of a guarded-off
+    /// Step is accepted.
     pub bug2a_rerun_excluded_accepted: bool,
     /// Bug 2b (fixed in 2dde89c7): the Rerun plan re-arms `when:` skips on
     /// the path from the gate (no `skipped_by_when`).
@@ -128,6 +129,15 @@ pub struct Flags {
     /// commit ([`Action::RerunRest`]), and it can stop after the gate's
     /// re-arm ([`Action::RerunPartial`]).
     pub g9_rerun_several_commits: bool,
+    /// A1 (fixed in 18d5284f): an admission pass commits what it decided without checking the
+    /// Run's intervention count, so a Rerun that commits between the pass's
+    /// read and its writes is not seen: it re-armed what a Step needs, and
+    /// the Step, `Pending` before and after, is Skipped or started all the
+    /// same.
+    pub a1_admit_without_count: bool,
+    /// A2 (bb19af6, ADR 0093): a guarded-off Step stays Skipped,
+    /// and a Rerun of it is refused, only in a Run with a fork gate.
+    pub a2_guarded_off_only_in_fork_runs: bool,
 }
 
 impl Flags {
@@ -151,6 +161,8 @@ impl Flags {
             ("G7 a stale rerun naming an unneeded gate refuses it", Flags { g7_rerun_naming_gate_refuses_it: true, ..f() }),
             ("G8 a settle lands over a Rerun it did not read", Flags { g8_settle_without_count: true, ..f() }),
             ("G9 a Rerun is several commits", Flags { g9_rerun_several_commits: true, ..f() }),
+            ("A1 an admission pass commits over a Rerun it did not read", Flags { a1_admit_without_count: true, ..f() }),
+            ("A2 a guarded-off Step comes back in a Run with no fork gate", Flags { a2_guarded_off_only_in_fork_runs: true, ..f() }),
         ]
     }
 }
@@ -235,6 +247,28 @@ pub mod ghost {
     /// A Step was Skipped for a gate skipped as no longer needed: nobody
     /// refused it, and it had something behind it to run.
     pub const SKIPPED_BEHIND_UNNEEDED: u16 = 1 << 6;
+    /// An admission pass Skipped a Step, or failed it for a service, for a
+    /// reason that no longer held when it committed.
+    pub const STALE_SKIP: u16 = 1 << 8;
+    /// An admission pass started a Step whose needs were not all met, or
+    /// whose fork gates were not all released, when it committed.
+    pub const STALE_START: u16 = 1 << 9;
+}
+
+/// An admission pass that has read the Run and not yet committed: the
+/// intervention count it read and what it decided for each `Pending` Step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Pass {
+    pub seq: u8,
+    /// Steps to move to `Skipped`.
+    pub skip: u16,
+    /// Steps to move to `Failed`: a service they use is gone.
+    pub fail: u16,
+    /// Steps to start.
+    pub start: u16,
+    /// Ghost: some Step is to be Skipped only for a gate skipped as no
+    /// longer needed.
+    pub behind_unneeded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -255,12 +289,19 @@ pub struct State {
     pub settle_read: Option<u8>,
     /// G9: the Steps a Rerun still has to re-arm in its next commit.
     pub pending_rearm: u16,
+    /// The admission pass between its read and its writes, if any.
+    pub pass: Option<Pass>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
-    /// The scheduler's admission pass (`admit`).
-    Admit,
+    /// `settle_unneeded_gates`, the first writes of an admission pass.
+    SettleGates,
+    /// An admission pass reads the Steps and the intervention count, and
+    /// decides (`admit_as_leader`).
+    AdmitRead,
+    /// The same pass commits what it decided.
+    AdmitCommit,
     /// The scheduler's services pass (`reconcile_services`).
     ReconcileServices,
     /// A Running Step's Pod ends.
@@ -334,7 +375,7 @@ fn members(mask: u16) -> impl Iterator<Item = usize> {
 /// gate when none is.
 fn add_fork_run_approval_gate(steps: &[StepDef], skip_excluded: bool) -> Vec<StepDef> {
     let roots: Vec<usize> = (0..steps.len())
-        .filter(|&i| steps[i].needs.is_empty() && !(skip_excluded && steps[i].when_excluded))
+        .filter(|&i| steps[i].needs.is_empty() && !(skip_excluded && steps[i].guarded_off))
         .collect();
     if roots.is_empty() {
         return steps.to_vec();
@@ -344,7 +385,7 @@ fn add_fork_run_approval_gate(steps: &[StepDef], skip_excluded: bool) -> Vec<Ste
         kind: Kind::ForkGate,
         needs: vec![],
         uses: vec![],
-        when_excluded: false,
+        guarded_off: false,
         can_fail: false,
     }];
     for (i, s) in steps.iter().enumerate() {
@@ -509,15 +550,13 @@ impl GateModel {
 
     // ------------------------------------------------------------ admission
 
-    /// `admit` (admit.rs) with `settle_unneeded_gates` and the gate pre-pass
-    /// (gates.rs). Promotion and launch are one move here (Pending to
-    /// Running).
-    fn admit(&self, st: &mut State) {
+    /// `settle_unneeded_gates` (gates.rs). One move: the scheduler checks the
+    /// intervention count here too.
+    fn settle_unneeded_gates(&self, st: &mut State) {
         if st.settled {
             return; // a settled Run leaves the active set
         }
         let n = self.n();
-        // settle_unneeded_gates
         let run_has_failure = st.steps.iter().any(|r| r.status == Status::Failed);
         for g in (0..n).filter(|&g| self.is_gate(g)) {
             if !(0..n).any(|d| self.ir[d].needs.contains(&g)) {
@@ -544,85 +583,140 @@ impl GateModel {
                 _ => {}
             }
         }
-        let snapshot: Vec<Status> = st.steps.iter().map(|r| r.status).collect();
-        // A gate skipped as no longer needed is not refused: what is behind
-        // it waits, and the next pass puts it back to Pending. G5's flag
-        // puts back the skip; `strict` is the fixed rule, for the ghost.
-        let unneeded: Vec<bool> = st.steps.iter().map(|r| r.unneeded).collect();
-        let named: Vec<bool> = st.steps.iter().map(|r| r.rerun_named).collect();
-        let strict = |d: usize| snapshot[d].terminal() && snapshot[d] != Status::Succeeded && !unneeded[d];
-        let refused = |d: usize| {
-            strict(d)
-                || (self.flags.g5_unneeded_reads_direct_dependents && unneeded[d])
-                || (self.flags.g7_rerun_naming_gate_refuses_it && unneeded[d] && named[d])
-        };
-        let deps_satisfied = |i: usize| self.ir[i].needs.iter().all(|&d| snapshot[d] == Status::Succeeded);
-        let dep_dead = |i: usize| self.ir[i].needs.iter().any(|&d| refused(d));
-        // Skipped only for a gate skipped as unneeded: the fixed rule would
-        // not have skipped it.
-        let only_unneeded = |i: usize, gates: u16| {
-            !self.ir[i].needs.iter().any(|&d| strict(d)) && !members(gates).any(strict)
-        };
-        // Gate pre-pass: a gate behind a dead need is Skipped.
-        for g in (0..n).filter(|&g| self.is_gate(g)) {
-            if snapshot[g] == Status::Pending && dep_dead(g) {
-                if only_unneeded(g, 0) {
-                    st.ghost |= ghost::SKIPPED_BEHIND_UNNEEDED;
-                }
-                st.steps[g].status = Status::Skipped;
-                st.steps[g].unneeded = false;
-                st.steps[g].rerun_named = false;
-            }
+    }
+
+    /// A Step that ended and was not `Succeeded`, so nothing behind it can
+    /// run: a gate skipped as no longer needed is not one, since nobody
+    /// refused it.
+    fn dead(st: &State, d: usize) -> bool {
+        let r = &st.steps[d];
+        r.status.terminal() && r.status != Status::Succeeded && !r.unneeded
+    }
+
+    /// Whether shared service `s` can no longer serve a Step of this Take: it
+    /// failed or, unless G3's flag puts back the hold, was torn down.
+    fn service_gone(&self, st: &State, s: usize) -> bool {
+        match st.svcs[s].phase {
+            Phase::Failed => true,
+            Phase::TornDown => !self.flags.g3_retry_uses_torn_down_service,
+            _ => false,
         }
-        for i in (0..n).filter(|&i| !self.is_gate(i)) {
-            if snapshot[i] != Status::Pending {
+    }
+
+    /// The fork gates upstream of Step `i` (`fork_gates_upstream`).
+    fn fork_gates_upstream(&self, i: usize) -> u16 {
+        Self::upstream_in(&self.ir, i) & self.fork_gates()
+    }
+
+    /// The read half of `admit_as_leader` (admit.rs): the count, and what the
+    /// pass decides for each `Pending` Step. `None` when it moves nothing.
+    /// Promotion and launch are one move here (Pending to Running).
+    fn admit_read(&self, st: &State) -> Option<Pass> {
+        if st.settled {
+            return None;
+        }
+        let mut pass = Pass { seq: st.rearm_seq, skip: 0, fail: 0, start: 0, behind_unneeded: false };
+        let succeeded = |d: usize| st.steps[d].status == Status::Succeeded;
+        // A gate skipped as no longer needed is not refused: what is behind
+        // it waits, and the next pass puts it back to Pending. G5's and G7's
+        // flags put back the skip; `dead` is the fixed rule, for the ghost.
+        let refused = |d: usize| {
+            Self::dead(st, d)
+                || (st.steps[d].unneeded
+                    && (self.flags.g5_unneeded_reads_direct_dependents
+                        || (self.flags.g7_rerun_naming_gate_refuses_it && st.steps[d].rerun_named)))
+        };
+        for i in 0..self.n() {
+            if st.steps[i].status != Status::Pending {
                 continue;
             }
-            // `fork_gates_upstream`: behind a fork gate a Step starts only
-            // while every such gate upstream of it has Succeeded, and is
-            // Skipped once one has ended otherwise.
+            let needs = &self.ir[i].needs;
+            let need_refused = needs.iter().any(|&d| refused(d));
+            let need_dead = needs.iter().any(|&d| Self::dead(st, d));
+            // Gate pre-pass: a gate behind a dead need is Skipped.
+            if self.is_gate(i) {
+                if need_refused {
+                    pass.skip |= bit(i);
+                    pass.behind_unneeded |= !need_dead;
+                }
+                continue;
+            }
+            // Behind a fork gate a Step starts only while every such gate
+            // upstream of it has Succeeded, and is Skipped once one has ended
+            // otherwise.
             let mut gate_waits = false;
             if !self.flags.g4_admit_ignores_upstream_gate {
-                let up = Self::upstream_in(&self.ir, i) & self.fork_gates();
+                let up = self.fork_gates_upstream(i);
                 if members(up).any(refused) {
-                    if only_unneeded(i, up) {
-                        st.ghost |= ghost::SKIPPED_BEHIND_UNNEEDED;
-                    }
-                    st.steps[i].status = Status::Skipped;
+                    pass.skip |= bit(i);
+                    pass.behind_unneeded |= !need_dead && !members(up).any(|g| Self::dead(st, g));
                     continue;
                 }
-                gate_waits = members(up).any(|g| snapshot[g] != Status::Succeeded);
+                gate_waits = !members(up).all(succeeded);
             }
-            if deps_satisfied(i) && !gate_waits {
+            if needs.iter().all(|&d| succeeded(d)) && !gate_waits {
                 let uses = &self.ir[i].uses;
-                // Fail closed on a service that failed or, unless G3's flag
-                // puts back the hold, was torn down.
-                let gone = |p: Phase| {
-                    p == Phase::Failed
-                        || (p == Phase::TornDown && !self.flags.g3_retry_uses_torn_down_service)
-                };
-                if uses.iter().any(|&s| gone(st.svcs[s].phase)) {
-                    st.steps[i].status = Status::Failed;
-                    continue;
-                }
-                if !uses.iter().all(|&s| st.svcs[s].phase == Phase::Ready) {
-                    continue; // the readiness hold
-                }
-                // Ghost checks on a start.
-                let gates = self.intended_gates_of_step(i);
-                if !Self::released_since(st, gates, st.steps[i].armed_take) {
-                    st.ghost |= ghost::STEP_BEFORE_RELEASE;
-                }
-                if self.ir[i].when_excluded {
-                    st.ghost |= ghost::EXCLUDED_RAN;
-                }
-                st.steps[i].status = Status::Running;
-            } else if dep_dead(i) {
-                if only_unneeded(i, 0) {
-                    st.ghost |= ghost::SKIPPED_BEHIND_UNNEEDED;
-                }
-                st.steps[i].status = Status::Skipped;
+                if uses.iter().any(|&s| self.service_gone(st, s)) {
+                    pass.fail |= bit(i);
+                } else if uses.iter().all(|&s| st.svcs[s].phase == Phase::Ready) {
+                    pass.start |= bit(i);
+                } // else the readiness hold
+            } else if need_refused {
+                pass.skip |= bit(i);
+                pass.behind_unneeded |= !need_dead;
             }
+        }
+        (pass.skip | pass.fail | pass.start != 0).then_some(pass)
+    }
+
+    /// The write half of `admit_as_leader`: each decision lands only on a
+    /// Step still `Pending`, and only while the Run's intervention count is
+    /// the one read with the Steps (`holds_rearm_seq`). A1's flag drops the
+    /// count check. The ghosts ask whether each decision still holds.
+    ///
+    /// The scheduler commits Step by Step. One commit here loses nothing: a
+    /// Rerun between two of those commits is this commit coming after it.
+    fn admit_commit(&self, st: &mut State) {
+        let Some(pass) = st.pass.take() else { return };
+        if pass.seq != st.rearm_seq && !self.flags.a1_admit_without_count {
+            return; // Conflict: the next pass decides again
+        }
+        if pass.behind_unneeded {
+            st.ghost |= ghost::SKIPPED_BEHIND_UNNEEDED;
+        }
+        let now = st.clone();
+        let pending = |i: &usize| now.steps[*i].status == Status::Pending;
+        for i in members(pass.skip).filter(pending) {
+            let dead_need = self.ir[i].needs.iter().any(|&d| Self::dead(&now, d));
+            let dead_gate = members(self.fork_gates_upstream(i)).any(|g| Self::dead(&now, g));
+            if !dead_need && !dead_gate {
+                st.ghost |= ghost::STALE_SKIP;
+            }
+            st.steps[i].status = Status::Skipped;
+            st.steps[i].unneeded = false;
+            st.steps[i].rerun_named = false;
+        }
+        for i in members(pass.fail).filter(pending) {
+            if !self.ir[i].uses.iter().any(|&s| self.service_gone(&now, s)) {
+                st.ghost |= ghost::STALE_SKIP;
+            }
+            st.steps[i].status = Status::Failed;
+        }
+        for i in members(pass.start).filter(pending) {
+            let gates = self.intended_gates_of_step(i);
+            if !Self::released_since(&now, gates, now.steps[i].armed_take) {
+                st.ghost |= ghost::STEP_BEFORE_RELEASE;
+            }
+            if self.ir[i].guarded_off {
+                st.ghost |= ghost::EXCLUDED_RAN;
+            }
+            let succeeded = |d: usize| now.steps[d].status == Status::Succeeded;
+            if !self.ir[i].needs.iter().all(|&d| succeeded(d))
+                || !members(self.fork_gates_upstream(i)).all(succeeded)
+            {
+                st.ghost |= ghost::STALE_START;
+            }
+            st.steps[i].status = Status::Running;
         }
     }
 
@@ -671,7 +765,7 @@ impl GateModel {
                 return false;
             }
             let fork_held = !self.flags.g6_suspend_reads_direct_needs
-                && members(Self::upstream_in(&self.ir, i) & self.fork_gates())
+                && members(self.fork_gates_upstream(i))
                     .any(|g| st.steps[g].status != Status::Succeeded);
             behind[i] || fork_held
         })
@@ -822,23 +916,29 @@ impl GateModel {
 
     // ------------------------------------------------------------ rerun
 
-    /// `when_excluded` (rerun.rs): a Step Run creation skipped for its
+    /// `guarded_off_steps` (rerun.rs): a Step Run creation skipped for its
     /// `when:`, a fact the code reads from the event log. G2's flag puts
     /// back the pre-fix reading from statuses: a non-gate Step, `Skipped`,
     /// every need `Succeeded`.
-    fn when_excluded(&self, st: &State, i: usize) -> bool {
+    fn guarded_off(&self, st: &State, i: usize) -> bool {
         if !self.flags.g2_when_excluded_from_statuses {
-            return self.ir[i].when_excluded;
+            return self.ir[i].guarded_off;
         }
         !self.is_gate(i)
             && st.steps[i].status == Status::Skipped
             && self.ir[i].needs.iter().all(|&d| st.steps[d].status == Status::Succeeded)
     }
 
+    /// Whether the Run keeps its guarded-off Steps Skipped: every Run does
+    /// (ADR 0093). A2's flag puts back a Run with a fork gate only.
+    fn keeps_guarded_off(&self) -> bool {
+        self.fork_gates() != 0 || !self.flags.a2_guarded_off_only_in_fork_runs
+    }
+
     /// `skipped_by_when` (rerun.rs).
     fn skipped_by_when(&self, st: &State) -> u16 {
         let mut out = 0u16;
-        for e in (0..self.n()).filter(|&e| self.when_excluded(st, e)) {
+        for e in (0..self.n()).filter(|&e| self.guarded_off(st, e)) {
             for d in members(self.cascade(e)) {
                 if st.steps[d].status == Status::Skipped {
                     out |= bit(d);
@@ -881,13 +981,10 @@ impl GateModel {
             invalid |= self.fork_run_approval_rearm(rearmable, invalid);
             return invalid;
         }
-        // A Rerun and a Retry both leave `when:` skips alone in a Run with a
-        // fork gate; before G2's fix a Retry (no gates to re-arm) did not.
-        let when_rule = if self.flags.g2_when_excluded_from_statuses {
-            fork_gates != 0
-        } else {
-            self.fork_gates() != 0
-        };
+        // A Rerun and a Retry both leave `when:` skips alone; before G2's
+        // fix a Retry did not.
+        let when_rule = self.keeps_guarded_off()
+            && (rearm_fork_gates || !self.flags.g2_when_excluded_from_statuses);
         let stays_skipped = if when_rule { self.skipped_by_when(st) } else { 0 };
         invalid &= !stays_skipped | bit(target);
         let behind_skipped = members(stays_skipped).fold(0, |m, e| m | self.cascade(e));
@@ -917,11 +1014,14 @@ impl GateModel {
         if !self.needs_settled(st, t) {
             return false;
         }
-        if self.fork_gates() != 0
-            && self.when_excluded(st, t)
-            && !self.flags.bug2a_rerun_excluded_accepted
-        {
-            return false; // RerunError::WhenExcluded
+        // `refuse_kept_skipped`: a guarded-off Step, or one skipped behind it.
+        if self.keeps_guarded_off() && st.steps[t].status == Status::Skipped {
+            if self.guarded_off(st, t) {
+                return self.flags.bug2a_rerun_excluded_accepted; // RerunError::GuardedOff
+            }
+            if members(Self::upstream_in(&self.ir, t)).any(|e| self.guarded_off(st, e)) {
+                return false; // RerunError::BehindGuardedOff
+            }
         }
         true
     }
@@ -1078,7 +1178,7 @@ impl Model for GateModel {
             .ir
             .iter()
             .map(|s| StepRow {
-                status: if s.when_excluded { Status::Skipped } else { Status::Pending },
+                status: if s.guarded_off { Status::Skipped } else { Status::Pending },
                 armed_take: 1,
                 unneeded: false,
                 rerun_named: false,
@@ -1101,12 +1201,22 @@ impl Model for GateModel {
             rearm_seq: 0,
             settle_read: None,
             pending_rearm: 0,
+            pass: None,
         }]
     }
 
     fn actions(&self, st: &State, out: &mut Vec<Action>) {
-        // Scheduler passes: offered only when they change something.
-        for a in [Action::Admit, Action::ReconcileServices, Action::TimePasses] {
+        // Scheduler passes: offered only when they change something. One
+        // leader runs them one after another, so none starts while an
+        // admission pass is between its read and its writes, and a pass is
+        // shorter than a tick of the readiness clock.
+        let passes: &[Action] = if st.pass.is_some() {
+            out.push(Action::AdmitCommit);
+            &[]
+        } else {
+            &[Action::SettleGates, Action::AdmitRead, Action::ReconcileServices, Action::TimePasses]
+        };
+        for &a in passes {
             if a == Action::TimePasses
                 && st.svcs.iter().any(|s| s.phase == Phase::Launched && s.clock > self.deadline)
             {
@@ -1162,7 +1272,9 @@ impl Model for GateModel {
     fn next_state(&self, last: &State, action: Action) -> Option<State> {
         let mut st = last.clone();
         match action {
-            Action::Admit => self.admit(&mut st),
+            Action::SettleGates => self.settle_unneeded_gates(&mut st),
+            Action::AdmitRead => st.pass = self.admit_read(&st),
+            Action::AdmitCommit => self.admit_commit(&mut st),
             Action::ReconcileServices => self.reconcile_services(&mut st),
             Action::TimePasses => self.time_passes(&mut st),
             Action::Finish(i, ok) => {
@@ -1214,7 +1326,7 @@ impl Model for GateModel {
                 GateModel::run_terminal(s) || m.can_progress(s)
             }),
             // Added for the seeded bugs.
-            Property::always("P5 a when:-excluded Step never runs", |_: &GateModel, s: &State| {
+            Property::always("P5 a guarded-off Step never runs", |_: &GateModel, s: &State| {
                 s.ghost & ghost::EXCLUDED_RAN == 0
             }),
             Property::always("P6 a readiness timeout counts only time the service could start", |_: &GateModel, s: &State| {
@@ -1239,6 +1351,13 @@ impl Model for GateModel {
             Property::always("P11 after a gate re-arm and a services pass, no service of an earlier Take is live", |_: &GateModel, s: &State| {
                 s.ghost & ghost::OLD_TAKE_LIVE == 0
             }),
+            // Added with the admission pass in two moves (A1).
+            Property::always("P12 no Step is skipped or failed for a need, gate or service a Rerun replaced", |_: &GateModel, s: &State| {
+                s.ghost & ghost::STALE_SKIP == 0
+            }),
+            Property::always("P13 a Step starts only while its needs are met and its fork gates released", |_: &GateModel, s: &State| {
+                s.ghost & ghost::STALE_START == 0
+            }),
             // Reachability: states the switches and exemptions must leave
             // reachable, so that a pass is not a pass over a pruned space.
             Property::sometimes("R1 a Step runs in a later Take after a new release", |m: &GateModel, s: &State| {
@@ -1260,6 +1379,15 @@ impl Model for GateModel {
             }),
             Property::sometimes("R5 a gate skipped as unneeded goes back to Pending", |_: &GateModel, s: &State| {
                 s.ghost & ghost::UNNEEDED_REARMED != 0
+            }),
+            Property::sometimes("R6 a Rerun or Retry lands between a pass's read and its writes", |_: &GateModel, s: &State| {
+                s.pass.is_some_and(|p| p.seq != s.rearm_seq)
+            }),
+            Property::sometimes("R7 a Rerun above a guarded-off Step, with no fork gate", |m: &GateModel, s: &State| {
+                m.fork_gates() == 0
+                    && (0..m.n()).any(|i| {
+                        m.ir[i].guarded_off && m.ir[i].needs.iter().any(|&d| s.steps[d].armed_take >= 2)
+                    })
             }),
         ]
     }

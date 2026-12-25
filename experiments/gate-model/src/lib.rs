@@ -1,10 +1,13 @@
 //! Experiment for git-bug 6460a7d: does a model checker find the gate and
 //! rerun bugs reviewers found by reading the code on 2026-11-28? See README.md.
 
+pub mod lanes;
 pub mod model;
 
 use model::{Flags, GateModel, Kind, Placement, Scenario, StepDef};
 use stateright::{Checker, CheckerVisitor, Expectation, HasDiscoveries, Model, Path};
+use std::fmt::Debug;
+use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,13 +17,13 @@ fn step(name: &'static str, kind: Kind, needs: &[usize], uses: &[usize]) -> Step
         kind,
         needs: needs.to_vec(),
         uses: uses.to_vec(),
-        when_excluded: false,
+        guarded_off: false,
         can_fail: false,
     }
 }
 
-fn excluded(mut s: StepDef) -> StepDef {
-    s.when_excluded = true;
+fn guarded_off(mut s: StepDef) -> StepDef {
+    s.guarded_off = true;
     s
 }
 
@@ -40,7 +43,7 @@ pub fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "S1 creator: excluded root uses a service",
             steps: vec![
-                excluded(step("docs", Work, &[], &[0])),
+                guarded_off(step("docs", Work, &[], &[0])),
                 step("report", Work, &[0], &[]),
                 step("build", Work, &[], &[]),
                 can_fail(step("test", Work, &[2], &[0])),
@@ -77,7 +80,7 @@ pub fn scenarios() -> Vec<Scenario> {
             name: "S4 creator: chain behind an excluded Step",
             steps: vec![
                 step("build", Work, &[], &[]),
-                excluded(step("docs", Work, &[0], &[])),
+                guarded_off(step("docs", Work, &[0], &[])),
                 step("report", Work, &[1], &[]),
             ],
             services: vec![],
@@ -114,13 +117,54 @@ pub fn scenarios() -> Vec<Scenario> {
             services: vec![],
             placement: Placement::Creator,
         },
+        // A trusted Run: no fork gate. `docs` is guarded off behind `build`,
+        // so a Rerun of `build` is a Rerun above a guarded-off Step.
+        Scenario {
+            name: "S8 as written: no fork gate, a guarded-off Step",
+            steps: vec![
+                can_fail(step("build", Work, &[], &[])),
+                guarded_off(step("docs", Work, &[0], &[])),
+                step("report", Work, &[1], &[]),
+                step("test", Work, &[0], &[]),
+            ],
+            services: vec![],
+            placement: Placement::AsWritten,
+        },
+        // A Step outside the gate that uses no service: a Rerun of it
+        // re-arms no gate and needs no new services.
+        Scenario {
+            name: "S9 as written: a Step outside the gate, with no service",
+            steps: vec![
+                step("approve", ForkGate, &[], &[]),
+                step("test", Work, &[0], &[0]),
+                step("lint", Work, &[], &[]),
+            ],
+            services: vec!["db"],
+            placement: Placement::AsWritten,
+        },
     ]
 }
 
-/// The model for one scenario and one set of flags.
+/// The gate model for one scenario and one set of flags.
 pub fn model(sc: &Scenario, flags: Flags) -> GateModel {
     GateModel::new(sc, flags)
 }
+
+/// One checker run of the gate model.
+pub fn check_gates(sc: &Scenario, flags: Flags, stop_at_first: bool) -> Outcome {
+    check(sc.name, model(sc, flags), stop_at_first)
+}
+
+/// One checker run of the lane model.
+pub fn check_lanes(flags: lanes::Flags, stop_at_first: bool) -> Outcome {
+    check(lanes::SCENARIO, lanes::LaneModel::new(flags), stop_at_first)
+}
+
+/// The most unique states a scenario of the gate model may have with every
+/// flag off, and the lane model. The tests check them, so that a change that
+/// multiplies the space is seen.
+pub const MAX_GATE_STATES: usize = 20_000;
+pub const MAX_LANE_STATES: usize = 300_000;
 
 /// One checker run.
 pub struct Outcome {
@@ -146,7 +190,7 @@ pub struct Failure {
     pub elapsed: Duration,
 }
 
-type Condition = fn(&GateModel, &model::State) -> bool;
+type Condition<M> = fn(&M, &<M as Model>::State) -> bool;
 
 /// States visited, the failures so far, the `sometimes` properties reached.
 type Seen = (usize, Vec<Failure>, Vec<&'static str>);
@@ -154,15 +198,20 @@ type Seen = (usize, Vec<Failure>, Vec<&'static str>);
 /// Records, for each property, the first state that violates it in visit
 /// order. Stateright's own discovery map keeps the latest violation it
 /// checked, which after a breadth-first pass is often a deeper one.
-struct FirstViolation {
-    properties: Vec<(&'static str, Condition)>,
-    witnesses: Vec<(&'static str, Condition)>,
+struct FirstViolation<M: Model> {
+    properties: Vec<(&'static str, Condition<M>)>,
+    witnesses: Vec<(&'static str, Condition<M>)>,
     start: Instant,
     seen: Arc<Mutex<Seen>>,
 }
 
-impl CheckerVisitor<GateModel> for FirstViolation {
-    fn visit(&self, m: &GateModel, path: Path<model::State, model::Action>) {
+impl<M> CheckerVisitor<M> for FirstViolation<M>
+where
+    M: Model,
+    M::State: Clone + PartialEq,
+    M::Action: Clone + PartialEq + Debug,
+{
+    fn visit(&self, m: &M, path: Path<M::State, M::Action>) {
         let mut seen = self.seen.lock().unwrap();
         seen.0 += 1;
         let state = path.last_state();
@@ -190,9 +239,13 @@ impl CheckerVisitor<GateModel> for FirstViolation {
 /// Breadth-first on one thread. `stop_at_first`: stop soon after the first
 /// failed property (Stateright checks the stop condition every 1,500
 /// states); otherwise explore the whole space.
-pub fn check(m: GateModel, stop_at_first: bool) -> Outcome {
-    let scenario = m.scenario;
-    let of = |e: Expectation| -> Vec<(&'static str, Condition)> {
+pub fn check<M>(scenario: &'static str, m: M, stop_at_first: bool) -> Outcome
+where
+    M: Model + Send + Sync + 'static,
+    M::State: Clone + PartialEq + Hash + Send + Sync + 'static,
+    M::Action: Clone + PartialEq + Debug + 'static,
+{
+    let of = |e: Expectation| -> Vec<(&'static str, Condition<M>)> {
         m.properties()
             .iter()
             .filter(|p| p.expectation == e)
@@ -229,14 +282,30 @@ pub fn check(m: GateModel, stop_at_first: bool) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
+    /// The first word of each property an outcome failed: `P12`, `L1`.
+    fn failed(out: &Outcome) -> BTreeSet<&'static str> {
+        out.failures.iter().map(|f| id(f.property)).collect()
+    }
+
+    fn id(property: &'static str) -> &'static str {
+        property.split(' ').next().unwrap()
+    }
+
+    /// No property fails, no scenario outgrows its bound, and the states the
+    /// properties are about are reached. R4 and R5 are not: with a Rerun one
+    /// commit no pass skips a fork gate as no longer needed (README).
     #[test]
     fn the_fixed_model_passes_every_scenario() {
+        let mut reached = BTreeSet::new();
         for sc in scenarios() {
-            let out = check(model(&sc, Flags::default()), false);
-            let failed: Vec<_> = out.failures.iter().map(|f| f.property).collect();
-            assert!(failed.is_empty(), "{}: {failed:?}", sc.name);
+            let out = check_gates(&sc, Flags::default(), false);
+            assert!(failed(&out).is_empty(), "{}: {:?}", sc.name, failed(&out));
+            assert!(out.states <= MAX_GATE_STATES, "{}: {} states", sc.name, out.states);
+            reached.extend(out.reached.into_iter().map(id));
         }
+        assert_eq!(reached, BTreeSet::from(["R1", "R2", "R3", "R6", "R7"]));
     }
 
     /// G1 with a service already launched in the first Take: with the
@@ -245,16 +314,19 @@ mod tests {
     #[test]
     fn g1_relaunches_on_the_previous_takes_release() {
         use model::{ghost, Action};
-        let s1 = &scenarios()[0];
+        let all = scenarios();
+        let s9 = all.iter().find(|s| s.name.starts_with("S9 ")).unwrap();
         let flags = Flags { g1_rerun_births_without_gate: true, ..Flags::default() };
-        let m = model(s1, flags);
-        let report = m.ir.iter().position(|s| s.name == "report").unwrap();
+        let m = model(s9, flags);
+        let lint = m.ir.iter().position(|s| s.name == "lint").unwrap();
         let mut st = m.init_states().remove(0);
         for a in [
-            Action::Admit,
+            Action::AdmitRead,
+            Action::AdmitCommit,
+            Action::Finish(lint, true),
             Action::Release(0),
             Action::ReconcileServices,
-            Action::Rerun(report),
+            Action::Rerun(lint),
         ] {
             let mut offered = Vec::new();
             m.actions(&st, &mut offered);
@@ -279,28 +351,58 @@ mod tests {
         for (bug, flags) in Flags::all() {
             let found = scenarios()
                 .iter()
-                .any(|sc| !check(model(sc, flags), true).failures.is_empty());
+                .any(|sc| !check_gates(sc, flags, true).failures.is_empty());
             let masked = ["3 ", "G5 ", "G7 "].iter().any(|m| bug.starts_with(m));
             assert_eq!(found, !masked, "{bug}: found {found}");
         }
     }
 
+    /// The three things an admission pass does wrong over a Rerun it did not
+    /// read: a Step Skipped for a need that runs again (P12), a Step started
+    /// before its need (P13), and fork code started on the release of an
+    /// earlier Take (P1).
+    #[test]
+    fn a1_skips_and_starts_steps_a_rerun_re_armed() {
+        let flags = Flags { a1_admit_without_count: true, ..Flags::default() };
+        let of = |scenario: &str| {
+            let all = scenarios();
+            let sc = all.iter().find(|s| s.name.starts_with(scenario)).unwrap();
+            failed(&check_gates(sc, flags, false))
+        };
+        assert_eq!(of("S8 "), BTreeSet::from(["P12", "P13"]));
+        assert_eq!(of("S6 "), BTreeSet::from(["P1", "P13"]));
+    }
+
     /// G5 and G7 still show on the Rerun of several commits they were found
     /// in (G9's flag), and P8 is what finds each: with G9's flag alone P8
-    /// holds.
+    /// holds. In S6, the smallest scenario that shows both.
     #[test]
     fn g5_and_g7_show_with_a_rerun_of_several_commits() {
-        let p8 = |flags: Flags| {
-            scenarios().iter().any(|sc| {
-                check(model(sc, flags), false)
-                    .failures
-                    .iter()
-                    .any(|f| f.property.starts_with("P8 "))
-            })
-        };
+        let all = scenarios();
+        let s6 = all.iter().find(|s| s.name.starts_with("S6 ")).unwrap();
+        let p8 = |flags: Flags| failed(&check_gates(s6, flags, false)).contains("P8");
         let g9 = Flags { g9_rerun_several_commits: true, ..Flags::default() };
         assert!(!p8(g9));
         assert!(p8(Flags { g5_unneeded_reads_direct_dependents: true, ..g9 }));
         assert!(p8(Flags { g7_rerun_naming_gate_refuses_it: true, ..g9 }));
+    }
+
+    /// L1 holds, the space keeps its bound, and the states L1 is about are
+    /// reached.
+    #[test]
+    fn the_fixed_lane_model_passes() {
+        let out = check_lanes(lanes::Flags::default(), false);
+        assert!(failed(&out).is_empty(), "{:?}", out.failures[0].trace);
+        assert!(out.states <= MAX_LANE_STATES, "{} states", out.states);
+        let reached: BTreeSet<_> = out.reached.into_iter().map(id).collect();
+        assert_eq!(reached, BTreeSet::from(["LR1", "LR2", "LR3", "LR4"]));
+    }
+
+    #[test]
+    fn each_seeded_lane_bug_is_found() {
+        for (bug, flags) in lanes::Flags::all() {
+            let out = check_lanes(flags, true);
+            assert_eq!(failed(&out), BTreeSet::from(["L1"]), "{bug}");
+        }
     }
 }
