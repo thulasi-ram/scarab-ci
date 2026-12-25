@@ -678,6 +678,43 @@ A fork's step gets the baseline and the `default: true` profile without naming t
 warns at start when one of them sets a ServiceAccount, gives a Secret or opens the node.
 `allow_fork_code: false` on the default profile is refused.
 
+**`only_for` opens a profile to some Orgs and Projects only.** Without it a step of any Project may
+name the profile:
+
+```yaml
+scarab:
+  placement:
+    profiles:
+      - name: gpu
+        only_for:
+          orgs: [acme]               # every Project of the Org
+          projects: [globex/render]  # and this one
+        k8s:
+          spec:
+            nodeSelector: { gpu: a100 }
+```
+
+A Run whose step names the profile in another Project is refused when it is created. The refusal
+names the step and the profile and does not say who may have it. A step of a Run from before you
+added the list fails when it is launched. A Run with no repository gets no profile that has
+`only_for`.
+
+- **Names.** They are the names on the forge, in any case. After you rename or move a repository, its
+  new Runs are refused until you edit the list. Remove the old name: whoever has a repository of that
+  name later gets the profile. A Rerun uses the name its Run was created with.
+- **Together with the other marks.** Each one still applies: a fork's step of a listed Project may
+  not name a profile that is closed to forks.
+- **On a `privileged_only` profile.** Scarab adds only a profile that is open to the Project. When the
+  install has such profiles and none is open to the Project, its steps with a privileged grant are
+  refused, also with `allow_privileged_on_shared_nodes: true`.
+- **What the chart and the server refuse.** `only_for` on the `default: true` profile, on a profile
+  that shares its name with another, empty or without a value, and an entry that is not a name:
+  `acme/*` (write `orgs: [acme]`), `acme/web.git` or a URL.
+- **Upgrade and rollback.** Finish the upgrade to a version that has `only_for` before you add the
+  key: a server Pod of the older version that is still running does not check it. An older server
+  does not start with a config that has it, so remove `only_for` before you install an older version.
+  The profile is then open to every Project; remove the whole profile if it must not be.
+
 **`baseline` and `k8s` are Pod fragments, not pod-spec fragments.** They are
 strategic-merged onto the whole Pod, as Kubernetes does, so tolerations live
 under `spec:`. Containers, volumes and env merge by name; a profile's
