@@ -228,7 +228,9 @@ breaking changes first. The README says
 .sc-wire.later { border-top: 2px dashed var(--muted-foreground); opacity: 0.6; }
 .sc-stage .sc-row { position: relative; display: flex; align-items: center; height: 2.4rem; }
 .sc-stage .sc-name, .sc-stage .sc-text { padding-right: 1.25rem; }
-.sc-rail { display: flex; align-items: center; gap: 0.9rem; height: 2.3rem; margin-left: 7.6rem !important; padding: 0 1rem; border: 2px dotted var(--scarab-copper); border-radius: 0.5rem; font-size: 0.95rem; color: var(--muted-foreground); }
+/* From just before the first diamond to just after the last one, which centres
+ * it over push to deploy. The percentages follow the columns of .sc-steps. */
+.sl-markdown-content .sc-flow .sc-rail { display: flex; align-items: center; justify-content: center; width: calc(55.05% + 83px); height: 2.3rem; margin-left: calc(11.62% + 12px); padding: 0 0.6rem; border: 2px dotted var(--scarab-copper); border-radius: 0.5rem; font-size: 0.9rem; text-align: center; color: var(--muted-foreground); }
 .sl-markdown-content .sc-rail a { font-family: var(--scarab-display); font-weight: 700; color: var(--scarab-copper); border-color: var(--scarab-copper); text-decoration-color: var(--scarab-copper); }
 .sc-steps { display: grid; grid-template-columns: 1.15fr 1.5fr 1.3fr 1fr; padding-top: 2.6rem; }
 .sc-drop { position: relative; z-index: 1; flex: none; width: 0.8rem; height: 0.8rem; margin: 0 0.15rem !important; }
@@ -239,7 +241,7 @@ breaking changes first. The README says
 .sc-over .sc-drop { display: block; }
 .sc-over .sc-drop::before { height: 2.2rem; }
 @media (max-width: 900px) {
-  .sl-markdown-content .sc-flow .sc-rail { margin: 0 0 1.5rem !important; height: auto; padding: 0.6rem 0.9rem; }
+  .sl-markdown-content .sc-flow .sc-rail { width: auto; margin: 0 0 1.5rem; height: auto; padding: 0.6rem 0.9rem; }
   .sc-steps { grid-template-columns: 1fr; padding-top: 0; }
   .sc-stage { padding-bottom: 1.5rem; }
   .sc-drop::before { display: none; }
