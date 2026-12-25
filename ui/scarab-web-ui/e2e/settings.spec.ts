@@ -1708,7 +1708,7 @@ test("a token minted under Account settings shows in the org's list", async ({ p
   // A row opens on the rest of its record: its calls and its operations.
   await page_.getByRole("button", { name: "release-bot" }).click();
   await expect(page_.getByRole("button", { name: "release-bot" })).toHaveAttribute("aria-expanded", "true");
-  await expect(page_.getByText(/^18,412/)).toBeVisible();
+  await expect(page_.locator("tr.tok-more").getByText(/^18,412/)).toBeVisible();
 
   // Revoking asks for the token's name typed exactly.
   await row.getByRole("button", { name: "Revoke", exact: true }).click();

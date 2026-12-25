@@ -360,29 +360,31 @@ test("a single new policy from Import YAML opens in the editor", async ({ page }
   expect(errors).toEqual([]);
 });
 
-test("a policy saved from YAML keeps its comments, and Save is off until something changes", async ({ page }) => {
+test("a policy saved from YAML keeps its comments, and Save shows once something changes", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies/pol-2");
   const save = page.getByRole("button", { name: "Save" });
-  await expect(page.getByText("Its YAML has comments, which saving from the form drops.")).toBeVisible();
-  await expect(save).toBeDisabled();
+  // The bar with Save shows once there is something to save.
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("Deploy from main.");
+  await expect(save).toHaveCount(0);
   // An edit undone is no change.
   const message = page.getByRole("textbox", { name: "Message" });
   await message.fill("Deploy from main only.");
   await expect(save).toBeEnabled();
+  await expect(page.getByText("Its YAML has comments, which saving from the form drops.")).toBeVisible();
   await message.fill("Deploy from main.");
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
 
   await page.getByRole("button", { name: "YAML", exact: true }).click();
   const yaml = page.getByRole("textbox", { name: "Policy YAML" });
   await expect(yaml).toHaveValue(/^# Deploys come from main/);
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   // A comment is a change.
   await yaml.fill((await yaml.inputValue()).replace("# at who", "# at who still"));
   await expect(save).toBeEnabled();
   await save.click();
   await expect(page.getByText("Saved as version 2.")).toBeVisible();
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   await page.getByRole("button", { name: "History", exact: true }).click();
   await expect(page.getByRole("list", { name: "Versions" }).getByRole("listitem").first()).toContainText(
     "+ # at who still",
@@ -395,13 +397,13 @@ test("a comment added to a policy saved from the form can be saved from the YAML
   await page.goto("/orgs/acme/settings/policies/pol-1");
   await page.getByRole("button", { name: "YAML", exact: true }).click();
   const save = page.getByRole("button", { name: "Save" });
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   const yaml = page.getByRole("textbox", { name: "Policy YAML" });
   const rendered = await yaml.inputValue();
   await yaml.fill(`# Forks never deploy.\n${rendered}`);
   await expect(save).toBeEnabled();
   await yaml.fill(rendered);
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -418,6 +420,7 @@ test("a policy's history diffs each version against the one before", async ({ pa
   await expect(newest).toContainText("+ mode: enforce");
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Condition" })).toHaveValue("trigger.fork && pipeline.deploy");
+  await page.getByRole("textbox", { name: "Message" }).fill("Forks never deploy.");
   await expect(page.getByText("This policy is enforced: saving a change asks for a passkey.")).toBeVisible();
   expect(errors).toEqual([]);
 });

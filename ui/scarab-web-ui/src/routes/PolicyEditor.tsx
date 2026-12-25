@@ -382,6 +382,16 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
   const formDropsComments = () =>
     view() === "form" && (hasYamlComments(source()?.text) || hasYamlComments(props.stored?.yaml));
 
+  // A comment typed in the YAML view that the form cannot hold: the form reads
+  // as the saved version, and leaving would lose the comment.
+  const formHidesEdit = () =>
+    view() === "form" && hasYamlComments(source()?.text) && source()?.text !== props.stored?.yaml;
+  // A stored policy has the Save bar once there is something to save, so it
+  // does not cover the form of one that is only read.
+  const showsSave = () =>
+    !managed() &&
+    (!props.stored || !unchanged() || formHidesEdit() || refusedUnchanged() || saving() || error() !== null);
+
   const saveAction = useAction(async () => {
     setError(null);
     setNotice(null);
@@ -710,9 +720,8 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
       </div>
 
       {/* Outside the panel, which clips what it holds: it sticks to the
-          bottom of the window. A stored policy has it once there is something
-          to save, so it does not cover the form of one that is only read. */}
-      <Show when={!managed() && (!props.stored || !unchanged() || refusedUnchanged() || saving() || error())}>
+          bottom of the window. */}
+      <Show when={showsSave()}>
         <div class="save-bar pol-save" role="region" aria-label="Save the policy">
           <div class="pol-save-b">
             <Input
