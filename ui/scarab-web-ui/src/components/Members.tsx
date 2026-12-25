@@ -40,6 +40,7 @@ import { me } from "../session";
 import Icon from "./Icon";
 import Chips from "./Chips";
 import BusyButton, { useAction } from "./BusyButton";
+import { RowAction } from "./DetailRows";
 import Modal, { ModalMessage } from "./Modal";
 import PageAction from "./PageAction";
 import { Checkbox, Field, Select } from "./Field";
@@ -229,11 +230,9 @@ export default function Members(props: { org: string }) {
                                 </Show>
                                 <td class="acts keep">
                                   <Show when={roleless(r)}>
-                                    <button class="btn btn-ghost btn-sm" type="button" onClick={() => setGranting(r)}>
-                                      Grant role
-                                    </button>
+                                    <RowAction onClick={() => setGranting(r)}>Grant role</RowAction>
                                   </Show>
-                                  <A class="btn btn-ghost btn-sm" href={memberHref(props.org, r.id)}>
+                                  <A class="row-act" href={memberHref(props.org, r.id)}>
                                     Manage
                                   </A>
                                 </td>
@@ -435,13 +434,7 @@ function SignedInPeople(props: {
                         </span>
                       </td>
                       <td class="acts keep">
-                        <button
-                          class="btn btn-ghost btn-sm"
-                          type="button"
-                          onClick={() => props.onGrant({ id: r.id, handle: r.handle })}
-                        >
-                          Grant role
-                        </button>
+                        <RowAction onClick={() => props.onGrant({ id: r.id, handle: r.handle })}>Grant role</RowAction>
                       </td>
                     </tr>
                   )}

@@ -90,7 +90,7 @@ export default function Groups(props: { org: string }) {
                             </Show>
                           </td>
                           <td class="acts keep">
-                            <A class="btn btn-ghost btn-sm" href={groupHref(props.org, g.id)}>
+                            <A class="row-act" href={groupHref(props.org, g.id)}>
                               Manage
                             </A>
                           </td>

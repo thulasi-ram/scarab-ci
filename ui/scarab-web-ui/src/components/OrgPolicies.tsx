@@ -26,6 +26,7 @@ import { policyEditHref, windowCountLabel, type WindowCounts } from "../policy-e
 import { exportYaml, hasYamlComments, withMode } from "../policy-yaml";
 import { absTime, relTime } from "../fmt";
 import BusyButton, { useAction } from "./BusyButton";
+import { RowAction } from "./DetailRows";
 import Icon from "./Icon";
 import { ManagedPill } from "./ManagedByChart";
 import Modal, { ModalMessage } from "./Modal";
@@ -152,7 +153,7 @@ export default function OrgPolicies(props: { org: string }) {
                                 </span>
                               </td>
                               <td data-th="Checkpoint:">
-                                <span class="mono">{p.policy.checkpoint}</span>
+                                <span class="mono nowrap">{p.policy.checkpoint}</span>
                               </td>
                               <td data-th="Applies to:">
                                 <span class="mono">{appliesToProjects(p.policy)}</span>
@@ -167,11 +168,9 @@ export default function OrgPolicies(props: { org: string }) {
                               </td>
                               <td class="acts keep">
                                 <Show when={p.policy.mode === "audit" && !p.managed_by_chart}>
-                                  <button class="btn btn-ghost btn-sm" type="button" onClick={() => setEnforcing(p)}>
-                                    Enforce
-                                  </button>
+                                  <RowAction onClick={() => setEnforcing(p)}>Enforce</RowAction>
                                 </Show>
-                                <A class="btn btn-ghost btn-sm" href={policyEditHref(props.org, p.id)}>
+                                <A class="row-act" href={policyEditHref(props.org, p.id)}>
                                   {p.managed_by_chart ? "Open" : "Manage"}
                                 </A>
                               </td>

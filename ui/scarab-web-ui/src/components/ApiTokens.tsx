@@ -65,7 +65,7 @@ import { roleName } from "../identities";
 import { accountHref } from "../settings-nav";
 import { relTime, absTime } from "../fmt";
 import Chips from "./Chips";
-import { DetailRow, DetailRows } from "./DetailRows";
+import { DetailRow, DetailRows, RowAction } from "./DetailRows";
 import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import BusyButton, { useAction } from "./BusyButton";
@@ -202,6 +202,7 @@ function TokenTable(props: {
             </Show>
             <th>Scope</th>
             {sortable("last_used", "Last used")}
+            <Show when={props.showOwner}>{sortable("use_count", "Calls")}</Show>
             {sortable("created", "Created")}
             <th>Expires</th>
             <th class="acts" />
@@ -261,6 +262,12 @@ function TokenRow(props: {
         <td class="nw" data-th="Last used:" title={t().last_used_at ? absTime(t().last_used_at!) : undefined}>
           {t().last_used_at ? relTime(t().last_used_at!) : "never"}
         </td>
+        {/* On the org's list, which sorts by it. */}
+        <Show when={props.showOwner}>
+          <td class="nw" data-th="Calls:">
+            {t().use_count.toLocaleString("en-US")}
+          </td>
+        </Show>
         <td class="nw" data-th="Created:" title={absTime(t().created_at)}>
           {relTime(t().created_at)}
         </td>
@@ -276,15 +283,13 @@ function TokenRow(props: {
         </td>
         <td class="acts">
           <Show when={state() === "live"}>
-            <button class="btn btn-danger btn-sm" onClick={props.onRevoke}>
-              Revoke
-            </button>
+            <RowAction onClick={props.onRevoke}>Revoke</RowAction>
           </Show>
         </td>
       </tr>
       <Show when={props.open}>
         <tr class="tok-more">
-          <td colspan={props.showOwner ? 7 : 6}>
+          <td colspan={props.showOwner ? 8 : 6}>
             <DetailRows>
               <DetailRow label="Operations">
                 <Show when={t().operations} fallback="Every operation its role allows">

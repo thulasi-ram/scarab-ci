@@ -285,7 +285,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
   // The server found nothing to save in a draft the page took for a change.
   const [refusedUnchanged, setRefusedUnchanged] = createSignal(false);
   const [notice, setNotice] = createSignal<string | null>(arrived?.notice ?? null);
-  // What the last save did, shown beside the Save button.
+  // What the last save did.
   const [saved, setSaved] = createSignal<string | null>(null);
   // What it applies to is folded while it is everything, until it is opened.
   const [matching, setMatching] = createSignal(false);
@@ -457,6 +457,9 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
     <div class="env-edit pol-edit">
       <Show when={notice()}>
         <p class="notice-ok">{notice()}</p>
+      </Show>
+      <Show when={saved()}>
+        <p class="notice-ok" role="status">{saved()}</p>
       </Show>
       <div class="panel">
         <div class="panel-h">
@@ -707,8 +710,9 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
       </div>
 
       {/* Outside the panel, which clips what it holds: it sticks to the
-          bottom of the window. */}
-      <Show when={!managed()}>
+          bottom of the window. A stored policy has it once there is something
+          to save, so it does not cover the form of one that is only read. */}
+      <Show when={!managed() && (!props.stored || !unchanged() || refusedUnchanged() || saving() || error())}>
         <div class="save-bar pol-save" role="region" aria-label="Save the policy">
           <div class="pol-save-b">
             <Input
@@ -717,16 +721,13 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
               aria-label="Reason"
               placeholder="Reason, kept in its history"
             />
-            <Show when={saved()}>
-              <p class="notice-ok" role="status">{saved()}</p>
-            </Show>
             <Show when={error()}>
               <p class="error">{error()}</p>
             </Show>
             <Show when={touched() && hasErrors(diagnostics())}>
               <p class="subtle">Fix the problems above to save.</p>
             </Show>
-            <Show when={!saved() && (unchanged() || refusedUnchanged())}>
+            <Show when={unchanged() || refusedUnchanged()}>
               <p class="subtle">{NOTHING_TO_SAVE}</p>
             </Show>
             <Show when={formDropsComments()}>
