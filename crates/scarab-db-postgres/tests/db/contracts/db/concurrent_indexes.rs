@@ -59,7 +59,8 @@ async fn rebuilds_an_invalid_concurrent_index(
     };
     let db = PostgresDb::with_pool(tdb.pool.clone());
     db.migrate().await.unwrap();
-    assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+    let built = index_state(&tdb.pool, name).await;
+    assert!(matches!(built, Some((true, _))), "{built:?}");
     seed(&db).await;
 
     // The build failed, so the migration was not recorded: it runs again.
@@ -70,12 +71,12 @@ async fn rebuilds_an_invalid_concurrent_index(
         .await
         .unwrap();
     db.migrate().await.unwrap();
-    assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+    assert_eq!(index_state(&tdb.pool, name).await, built);
 
     // The migration recorded with the index invalid.
     break_index(&tdb.pool, name, table, column).await;
     db.migrate().await.unwrap();
-    assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+    assert_eq!(index_state(&tdb.pool, name).await, built);
 
     // Recorded with no index: a server killed between the drop of the invalid
     // one and the build.
@@ -84,7 +85,7 @@ async fn rebuilds_an_invalid_concurrent_index(
         .await
         .unwrap();
     db.migrate().await.unwrap();
-    assert_eq!(index_state(&tdb.pool, name).await, Some((true, false)));
+    assert_eq!(index_state(&tdb.pool, name).await, built);
     tdb.cleanup().await;
 }
 
@@ -167,6 +168,23 @@ async fn migrate_builds_runs_origin_sha_idx_again_when_it_is_invalid() {
                 let run = RunId(id.into());
                 db.create_run(&run, 1, 1, Timestamp(7)).await.unwrap();
                 db.set_run_origin(&run, "push", None, None, Some("abc123"), None, None, None)
+                    .await
+                    .unwrap();
+            }
+        })
+    })
+    .await;
+}
+
+/// 0174's `runs_start_key_idx`, one Run per Idempotency key. No failed build
+/// can leave it over two rows with one key, so the invalid index here is on
+/// another column.
+#[tokio::test]
+async fn migrate_builds_runs_start_key_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index("runs_start_key_idx", "runs", "status", 174, |db| {
+        Box::pin(async move {
+            for id in ["r1", "r2"] {
+                db.create_run(&RunId(id.into()), 1, 1, Timestamp(7))
                     .await
                     .unwrap();
             }

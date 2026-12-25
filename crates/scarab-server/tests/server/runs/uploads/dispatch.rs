@@ -982,6 +982,72 @@ async fn a_crash_between_claim_and_copy_is_released_by_the_sweeps() {
     depot.cleanup().await;
 }
 
+/// A dispatch of `notes` naming Upload `id`, with an Idempotency key.
+fn keyed_dispatch(s: &Sess, id: &str) -> axum::http::Request<Body> {
+    let mut req = cookie_req(
+        "POST",
+        "/v1/repos/acme/web/dispatch",
+        Some(dispatch_body("notes", json!({ "notes": { "upload": id } }))),
+        s,
+    );
+    req.headers_mut()
+        .insert("idempotency-key", "release-1.4".parse().unwrap());
+    req
+}
+
+/// The Data Depot does not answer, twice, for one request with its key: each
+/// time a Run is tried and fails, and the Upload is free for the next try.
+/// Kills: a key held by the Run that failed, so the resend answers with it;
+/// a resend refused because the Upload is used.
+#[tokio::test]
+async fn a_file_not_stored_leaves_the_key_and_the_upload_for_the_resend() {
+    let w = world(Some(CLOSED)).await;
+    let s = w.h.browser_session(scoped("wes")).await;
+    let id = w.upload(&s, b"hello").await;
+
+    let mut tried = Vec::new();
+    for _ in 0..2 {
+        let (st, b) = w.h.send(keyed_dispatch(&s, &id)).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+        assert_eq!(b["code"], "file_not_stored", "{b}");
+        tried.push(named_run(&b));
+    }
+    assert_ne!(tried[0], tried[1]);
+    assert_eq!(w.upload_row(&id).await.claimed_by_run, None);
+}
+
+/// The same request twice at once, held while it reads its Upload until the
+/// other one has started the Run and claimed the Upload. Kills: "the Upload is
+/// used by another Run" answered to a person whose own request used it.
+#[tokio::test]
+async fn the_loser_of_two_keyed_dispatches_of_one_upload_gets_the_winners_run() {
+    let Some(depot) = Depot::start().await else {
+        return;
+    };
+    let w = world(Some(&depot.base)).await;
+    let s = w.h.browser_session(scoped("wes")).await;
+    let id = w.upload(&s, b"hello").await;
+
+    w.staging.gate.arm();
+    let (app, req) = (w.h.app.clone(), keyed_dispatch(&s, &id));
+    let pending = tokio::spawn(async move { app.oneshot(req).await.unwrap() });
+    w.staging.gate.reached.notified().await;
+    let (st, won) = w.h.send(keyed_dispatch(&s, &id)).await;
+    assert_eq!(st, StatusCode::CREATED, "{won}");
+    w.staging.gate.open.notify_one();
+
+    let resp = pending.await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let lost: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(lost["id"], won["id"]);
+    assert_eq!(lost["already_started"], true);
+    assert_eq!(w.runs().await, 1);
+    depot.cleanup().await;
+}
+
 /// `RunFileDepot::store` twice under one fence answers the same root (the
 /// second POST finds the record standing), and a store through a second
 /// replica succeeds while the same bytes sit in the first replica's open
