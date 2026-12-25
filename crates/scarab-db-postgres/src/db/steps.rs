@@ -142,12 +142,16 @@ impl StepStore for PostgresDb {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError> {
         // One fenced transaction: the CAS takes the step row's lock, the
         // signature lands only with the promotion, an early return rolls back.
         let mut tx = self.begin_fenced(leader).await?;
+        if !holds_rearm_seq(&mut tx, run, rearm_seq).await? {
+            return Err(DbError::Conflict);
+        }
         let promoted = sqlx::query(
             "UPDATE step_runs
              SET status = 'ready', input_signature = $3,
@@ -175,10 +179,14 @@ impl StepStore for PostgresDb {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError> {
         let mut tx = self.begin_fenced(leader).await?;
+        if !holds_rearm_seq(&mut tx, run, rearm_seq).await? {
+            return Err(DbError::Conflict);
+        }
         let skipped = sqlx::query(
             "UPDATE step_runs
              SET status = 'succeeded',
@@ -203,6 +211,10 @@ impl StepStore for PostgresDb {
     }
 
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
+        Ok(self.steps_with_rearm_seq(run).await?.1)
+    }
+
+    async fn steps_with_rearm_seq(&self, run: &RunId) -> Result<(u64, Vec<StepRun>), DbError> {
         Ok(steps_with_attempts(self.pool(), std::slice::from_ref(run))
             .await?
             .remove(run)
@@ -216,7 +228,11 @@ impl StepStore for PostgresDb {
         if runs.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
-        steps_with_attempts(self.pool(), runs).await
+        Ok(steps_with_attempts(self.pool(), runs)
+            .await?
+            .into_iter()
+            .map(|(run, (_, steps))| (run, steps))
+            .collect())
     }
 
     async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError> {
@@ -264,15 +280,22 @@ impl StepStore for PostgresDb {
         from: StepStatus,
         to: StepStatus,
         frontier: scarab_engine::AttemptFrontier<'_>,
+        rearm_seq: Option<u64>,
         stamp: Option<(&AttemptId, &scarab_engine::AttemptStamp)>,
         events: &[EventKind],
         outbox: &[OutboxMessage],
     ) -> Result<(), DbError> {
         // ONE transaction (git-bug 586187a): the CAS takes the step row's
-        // lock first, so a peer's competing CAS waits and then sees the
-        // committed status (Conflict) — or, if we roll back, the old one. An
-        // early return drops `tx`, which rolls everything back.
+        // lock before any write, so a peer's competing CAS waits and then
+        // sees the committed status (Conflict) — or, if we roll back, the
+        // old one. An early return drops `tx`, which rolls everything back.
         let mut tx = self.pool().begin().await.map_err(db_err)?;
+        if let Some(seq) = rearm_seq {
+            if !holds_rearm_seq(&mut tx, run, seq).await? {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(DbError::Conflict);
+            }
+        }
         if !cas_step_status(&mut *tx, run, step, from, to).await? {
             tx.rollback().await.map_err(db_err)?;
             return Err(DbError::Conflict);
@@ -312,16 +335,9 @@ impl StepStore for PostgresDb {
         events: &[EventKind],
     ) -> Result<bool, DbError> {
         let mut tx = self.begin_fenced(leader).await?;
-        // FOR SHARE, as `decide_gate_reach`: an intervention's FOR NO KEY
-        // UPDATE waits for this decision, or this sees its count and writes
-        // nothing.
-        let seq: Option<i64> =
-            sqlx::query_scalar("SELECT rearm_seq FROM runs WHERE id = $1 FOR SHARE")
-                .bind(&run.0)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        if seq != Some(rearm_seq as i64) || !lock_pending_step(&mut tx, run, step).await? {
+        if !holds_rearm_seq(&mut tx, run, rearm_seq).await?
+            || !lock_pending_step(&mut tx, run, step).await?
+        {
             return Ok(false);
         }
         let latest = latest_attempt_on(&mut tx, run, step).await?;
@@ -569,21 +585,23 @@ impl StepStore for PostgresDb {
     }
 }
 
-/// The steps of `runs`, each run's by id, each step's Attempts oldest first.
-/// One statement, so a step's status and its latest Attempt's
-/// allowed-failure mark come from the same snapshot: two reads could pair a
-/// `failed` status with an Attempt minted after it.
+/// The steps of `runs`, each run's by id, each step's Attempts oldest first,
+/// and each run's intervention count. One statement, so a step's status, its
+/// latest Attempt's allowed-failure mark and the count come from the same
+/// snapshot: two reads could pair a `failed` status with an Attempt minted
+/// after it, or a status with a Rerun that came after it.
 async fn steps_with_attempts(
     pool: &PgPool,
     runs: &[RunId],
-) -> Result<std::collections::HashMap<RunId, Vec<StepRun>>, DbError> {
+) -> Result<std::collections::HashMap<RunId, (u64, Vec<StepRun>)>, DbError> {
     let ids: Vec<&str> = runs.iter().map(|r| r.0.as_str()).collect();
     let rows = sqlx::query(concat!(
         "SELECT s.run_id, s.step_id, s.status, s.needs, s.gate_kind, s.step_key,
-                s.spec->>'check_lane' AS check_lane,
+                s.spec->>'check_lane' AS check_lane, r.rearm_seq,
                 l.attempt_id, l.started_at, l.failure, l.failure_detail, l.outcome,
                 l.exit_code, l.allowed_failure
          FROM step_runs s
+         JOIN runs r ON r.id = s.run_id
          LEFT JOIN attempts l ON l.run_id = s.run_id AND l.step_id = s.step_id
          WHERE s.run_id = ANY($1)
          ORDER BY s.run_id, s.step_id, ",
@@ -593,11 +611,14 @@ async fn steps_with_attempts(
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
-    let mut out: std::collections::HashMap<RunId, Vec<StepRun>> = std::collections::HashMap::new();
+    let mut out: std::collections::HashMap<RunId, (u64, Vec<StepRun>)> =
+        std::collections::HashMap::new();
     for r in &rows {
         let run = RunId(r.get::<String, _>("run_id"));
         let step = StepId(r.get::<String, _>("step_id"));
-        let steps = out.entry(run.clone()).or_default();
+        let (_, steps) = out
+            .entry(run.clone())
+            .or_insert_with(|| (r.get::<i64, _>("rearm_seq") as u64, Vec::new()));
         // A step's rows are adjacent: the first one starts it.
         if steps.last().is_none_or(|s| s.step != step) {
             steps.push(StepRun {
@@ -618,7 +639,7 @@ async fn steps_with_attempts(
             }
         }
     }
-    for s in out.values_mut().flatten() {
+    for s in out.values_mut().flat_map(|(_, steps)| steps) {
         s.attempts.reverse();
     }
     Ok(out)

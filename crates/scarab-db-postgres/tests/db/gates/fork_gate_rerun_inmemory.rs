@@ -64,6 +64,7 @@ async fn skip_at_creation(db: &InMemoryDb, run: &RunId, step: &str) {
         Skipped,
         AttemptFrontier::Any,
         None,
+        None,
         std::slice::from_ref(&skipped),
         &[],
     )

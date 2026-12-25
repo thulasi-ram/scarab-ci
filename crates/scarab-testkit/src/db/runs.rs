@@ -221,11 +221,25 @@ impl InMemoryState {
         Ok(())
     }
 
+    /// `run`'s intervention count (`runs.rearm_seq`).
+    pub(super) fn rearm_seq(&self, run: &RunId) -> u64 {
+        self.run_rearm_seqs.get(run).copied().unwrap_or(0)
+    }
+
+    /// `Conflict` once an intervention was committed on `run` since
+    /// `rearm_seq` was read.
+    pub(super) fn holds_rearm_seq(&self, run: &RunId, rearm_seq: u64) -> Result<(), DbError> {
+        if self.rearm_seq(run) != rearm_seq {
+            return Err(DbError::Conflict);
+        }
+        Ok(())
+    }
+
     fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError> {
         Ok(self.runs.get(run).map(|status| RunGuard {
             status: *status,
             generation: self.run_reopen_generations.get(run).copied().unwrap_or(0),
-            rearm_seq: self.run_rearm_seqs.get(run).copied().unwrap_or(0),
+            rearm_seq: self.rearm_seq(run),
         }))
     }
 

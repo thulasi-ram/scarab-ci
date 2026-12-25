@@ -406,7 +406,7 @@ impl InMemoryState {
     ) -> Result<Option<Attempt>, DbError> {
         // One lock = the Postgres transaction.
         self.holds_leader_term(leader)?;
-        if self.run_rearm_seqs.get(run).copied().unwrap_or(0) != rearm_seq {
+        if self.rearm_seq(run) != rearm_seq {
             return Ok(None);
         }
         let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) else {

@@ -162,7 +162,7 @@ async fn deposed_leader_writes_are_refused(db: &dyn Db) {
         "acquire_slot",
     );
     refused(
-        db.promote_step(&a, &run_id(), &StepId("p".into()), "sig", &[])
+        db.promote_step(&a, &run_id(), &StepId("p".into()), 0, "sig", &[])
             .await,
         "promote_step",
     );
@@ -199,7 +199,7 @@ async fn deposed_leader_writes_are_refused(db: &dyn Db) {
         db.claim_ready_steps(&b, 10, &launch).await.unwrap().len(),
         1
     );
-    db.promote_step(&b, &run_id(), &StepId("p".into()), "sig", &[])
+    db.promote_step(&b, &run_id(), &StepId("p".into()), 0, "sig", &[])
         .await
         .unwrap();
     admit_run(db, &b).await.unwrap();

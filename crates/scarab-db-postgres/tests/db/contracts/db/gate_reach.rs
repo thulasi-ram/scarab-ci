@@ -462,3 +462,109 @@ contract_test!(
     decide_skip_when,
     decide_skip_when_writes_once_and_only_on_its_reads
 );
+
+/// Admission's three writes of a Step (a promotion, a skip for unchanged
+/// inputs, a transition), the same in both stores: each lands at the
+/// intervention count read with the Steps, and writes nothing (status, input
+/// signature, events) once an intervention landed since, even one that left
+/// the Step `Pending` on the same Attempt with its signature kept, as a Rerun
+/// of a Step it needs does.
+/// Kills: a write guarded by the Step's status alone.
+async fn admission_moves_a_step_only_at_the_count_it_read(db: &dyn Db) {
+    use scarab_engine::{
+        AttemptFrontier, EventKind, InterventionWrite, RunIntervention, StepChange, EVENT_VERSION,
+    };
+    let leader = leader(db).await;
+    let step = StepId("test".into());
+    for (write, to) in [
+        ("promote", StepStatus::Ready),
+        ("skip-unchanged", StepStatus::Succeeded),
+        ("transition", StepStatus::Skipped),
+    ] {
+        let run = RunId(write.into());
+        seed_run_and_step(db, &run, &step).await;
+        db.set_step_input(&run, &step, Some("sig")).await.unwrap();
+        let events = [EventKind {
+            version: EVENT_VERSION,
+            run: run.clone(),
+            kind: EventPayload::StepTransitioned {
+                step: step.clone(),
+                from: StepStatus::Pending,
+                to,
+            },
+            at: Timestamp(7),
+        }];
+        let attempt_at = async |count: u64| match write {
+            "promote" => {
+                db.promote_step(&leader, &run, &step, count, "sig-2", &events)
+                    .await
+            }
+            "skip-unchanged" => {
+                db.skip_unchanged_step(&leader, &run, &step, count, "sig", &events)
+                    .await
+            }
+            _ => {
+                db.commit_step_transition(
+                    &run,
+                    &step,
+                    StepStatus::Pending,
+                    to,
+                    AttemptFrontier::Any,
+                    Some(count),
+                    None,
+                    &events,
+                    &[],
+                )
+                .await
+            }
+        };
+
+        let (read, steps) = db.steps_with_rearm_seq(&run).await.unwrap();
+        assert_eq!(steps, db.steps_of_run(&run).await.unwrap(), "{write}");
+        db.commit_intervention(
+            None,
+            &RunIntervention {
+                run: run.clone(),
+                guard: db.run_guard(&run).await.unwrap().unwrap(),
+                at: Timestamp(5),
+                writes: vec![InterventionWrite::Step(StepChange {
+                    step: step.clone(),
+                    from: StepStatus::Pending,
+                    to: StepStatus::Pending,
+                    frontier: None,
+                    stamp: None,
+                    events: Vec::new(),
+                    outbox: Vec::new(),
+                })],
+            },
+        )
+        .await
+        .unwrap();
+
+        let stale = attempt_at(read).await;
+        assert!(
+            matches!(stale, Err(DbError::Conflict)),
+            "{write}: {stale:?}"
+        );
+        let (now, steps) = db.steps_with_rearm_seq(&run).await.unwrap();
+        assert_eq!(now, read + 1, "{write}");
+        assert_eq!(steps[0].status, StepStatus::Pending, "{write}");
+        assert_eq!(
+            db.step_input(&run, &step).await.unwrap().as_deref(),
+            Some("sig"),
+            "{write}"
+        );
+        assert!(db.events(&run).await.unwrap().is_empty(), "{write}");
+
+        attempt_at(now).await.unwrap();
+        let (after, steps) = db.steps_with_rearm_seq(&run).await.unwrap();
+        assert_eq!(after, now, "{write}: an admission write is no intervention");
+        assert_eq!(steps[0].status, to, "{write}");
+        assert_eq!(db.events(&run).await.unwrap().len(), 1, "{write}");
+    }
+}
+
+contract_test!(
+    admission_step_moves,
+    admission_moves_a_step_only_at_the_count_it_read
+);

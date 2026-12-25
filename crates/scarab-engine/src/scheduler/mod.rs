@@ -993,7 +993,7 @@ impl<'a> Scheduler<'a> {
     /// inputs, every run transition, and shared-service rows. Its other
     /// writes are step transitions, Attempt closes and gate resolutions,
     /// each a compare-and-set on the state it read (status, Attempt
-    /// frontier, open wait), so a late commit lands only where it is still
+    /// frontier, intervention count, open wait), so a late commit lands only where it is still
     /// the move this leader's successor makes; and `release_slot`, which
     /// frees only the slot a settled run holds. A refused write ends the leg
     /// ([`leader_leg`]).
@@ -1033,15 +1033,18 @@ impl<'a> Scheduler<'a> {
     }
 
     /// A guarded step transition and its `StepTransitioned` as one commit
-    /// (git-bug 586187a). A lost CAS is benign (`Ok`, nothing written).
+    /// (git-bug 586187a). It lands only while the Run's intervention count is
+    /// still `rearm_seq`, the one read with the steps that decided it. A lost
+    /// CAS is benign (`Ok`, nothing written).
     async fn transition_step(
         &self,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         from: StepStatus,
         to: StepStatus,
     ) -> Result<(), SchedulerError> {
-        self.transition_step_with(run, step, from, to, Vec::new())
+        self.transition_step_with(run, step, rearm_seq, from, to, Vec::new())
             .await
     }
 
@@ -1052,6 +1055,7 @@ impl<'a> Scheduler<'a> {
         &self,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         from: StepStatus,
         to: StepStatus,
         preceding: Vec<EventPayload>,
@@ -1074,6 +1078,7 @@ impl<'a> Scheduler<'a> {
                 from,
                 to,
                 AttemptFrontier::Any,
+                Some(rearm_seq),
                 None,
                 &events,
                 &[],

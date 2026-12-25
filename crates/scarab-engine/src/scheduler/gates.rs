@@ -1392,7 +1392,7 @@ impl<'a> Scheduler<'a> {
         run: &RunId,
         fork_gates: &mut ForkGates,
     ) -> Result<(), SchedulerError> {
-        let steps = self.db.steps_of_run(run).await?;
+        let (seq, steps) = self.db.steps_with_rearm_seq(run).await?;
         if !steps
             .iter()
             .any(|s| s.is_gate() && matches!(s.status, StepStatus::Pending | StepStatus::Skipped))
@@ -1442,8 +1442,10 @@ impl<'a> Scheduler<'a> {
                         },
                     ]
                     .map(|kind| event(run, kind, now));
-                    // Fenced on the Attempt read: a wait opened or closed
-                    // since is a Conflict, and the next pass decides again.
+                    // Fenced on the Attempt and the intervention count read:
+                    // a wait opened or closed since, or a Rerun of a Step
+                    // the gate holds, is a Conflict, and the next pass
+                    // decides again.
                     match self
                         .db
                         .commit_step_transition(
@@ -1452,6 +1454,7 @@ impl<'a> Scheduler<'a> {
                             StepStatus::Pending,
                             StepStatus::Skipped,
                             AttemptFrontier::Is(gate.attempts.last().map(|a| &a.id)),
+                            Some(seq),
                             stamp,
                             &journal,
                             &[],
@@ -1481,6 +1484,7 @@ impl<'a> Scheduler<'a> {
                         self.transition_step(
                             run,
                             &gate.step,
+                            seq,
                             StepStatus::Skipped,
                             StepStatus::Pending,
                         )

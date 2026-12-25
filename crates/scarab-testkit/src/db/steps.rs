@@ -116,11 +116,13 @@ impl InMemoryState {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError> {
         // One lock = the postgres fenced transaction.
         self.holds_leader_term(leader)?;
+        self.holds_rearm_seq(run, rearm_seq)?;
         self.check_step_transition(run, step, StepStatus::Pending)?;
         self.take_event_append_failure(events)?;
         let rec = self
@@ -138,11 +140,13 @@ impl InMemoryState {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError> {
         // One lock = the postgres fenced transaction.
         self.holds_leader_term(leader)?;
+        self.holds_rearm_seq(run, rearm_seq)?;
         self.check_step_transition(run, step, StepStatus::Pending)?;
         let rec = self
             .steps
@@ -240,6 +244,7 @@ impl InMemoryState {
         from: StepStatus,
         to: StepStatus,
         frontier: scarab_engine::AttemptFrontier<'_>,
+        rearm_seq: Option<u64>,
         stamp: Option<(&AttemptId, &scarab_engine::AttemptStamp)>,
         events: &[EventKind],
         outbox: &[OutboxMessage],
@@ -247,6 +252,9 @@ impl InMemoryState {
         // One lock = the Postgres transaction: every check (including the
         // crash injector) runs before the first mutation, so a failure leaves
         // nothing behind.
+        if let Some(seq) = rearm_seq {
+            self.holds_rearm_seq(run, seq)?;
+        }
         self.check_step_transition(run, step, from)?;
         // The frontier (red team R2-E3) — the Postgres latest-attempt read.
         if let scarab_engine::AttemptFrontier::Is(expected) = frontier {
@@ -288,7 +296,7 @@ impl InMemoryState {
     ) -> Result<bool, DbError> {
         // One lock = the Postgres transaction.
         self.holds_leader_term(leader)?;
-        if self.run_rearm_seqs.get(run).copied().unwrap_or(0) != rearm_seq {
+        if self.rearm_seq(run) != rearm_seq {
             return Ok(false);
         }
         let Some(rec) = self.steps.get(&(run.clone(), step.clone())) else {
@@ -493,11 +501,13 @@ impl StepStore for InMemoryDb {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError> {
+        self.interleave_point("promote_step").await;
         self.state()
-            .promote_step(leader, run, step, signature, events)
+            .promote_step(leader, run, step, rearm_seq, signature, events)
     }
 
     async fn skip_unchanged_step(
@@ -505,17 +515,25 @@ impl StepStore for InMemoryDb {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError> {
         self.interleave_point("skip_unchanged_step").await;
         self.state()
-            .skip_unchanged_step(leader, run, step, signature, events)
+            .skip_unchanged_step(leader, run, step, rearm_seq, signature, events)
     }
 
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
         self.interleave_point("steps_of_run").await;
         self.state().steps_of_run(run)
+    }
+
+    async fn steps_with_rearm_seq(&self, run: &RunId) -> Result<(u64, Vec<StepRun>), DbError> {
+        self.interleave_point("steps_of_run").await;
+        // One lock = the one statement of the Postgres read.
+        let state = self.state();
+        Ok((state.rearm_seq(run), state.steps_of_run(run)?))
     }
 
     async fn step_key(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
@@ -564,13 +582,15 @@ impl StepStore for InMemoryDb {
         from: StepStatus,
         to: StepStatus,
         frontier: scarab_engine::AttemptFrontier<'_>,
+        rearm_seq: Option<u64>,
         stamp: Option<(&AttemptId, &scarab_engine::AttemptStamp)>,
         events: &[EventKind],
         outbox: &[OutboxMessage],
     ) -> Result<(), DbError> {
         self.interleave_point("commit_step_transition").await;
-        self.state()
-            .commit_step_transition(run, step, from, to, frontier, stamp, events, outbox)
+        self.state().commit_step_transition(
+            run, step, from, to, frontier, rearm_seq, stamp, events, outbox,
+        )
     }
 
     async fn decide_skip_when(

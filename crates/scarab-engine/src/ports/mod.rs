@@ -776,7 +776,11 @@ pub trait StepStore: Send + Sync {
     /// `signature` it will consume ([`set_step_input`](EvidenceStore::set_step_input))
     /// and move it `Pending → Ready`, with `events`, as ONE commit. A step no
     /// longer `Pending` is a [`DbError::Conflict`] with nothing written — the
-    /// signature never lands without the promotion it belongs to.
+    /// signature never lands without the promotion it belongs to. So is an
+    /// intervention count that is no longer `rearm_seq`, the one read with
+    /// the steps ([`steps_with_rearm_seq`](Self::steps_with_rearm_seq)): a
+    /// Rerun or Retry that found the step already `Pending` leaves its status
+    /// alone and re-arms what it needs, so the status cannot show it.
     ///
     /// Leader-only, fenced on `leader` in this transaction (see
     /// [`LeaderTerm`]): a deposed leader's late write could otherwise
@@ -787,6 +791,7 @@ pub trait StepStore: Send + Sync {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError>;
@@ -796,7 +801,9 @@ pub trait StepStore: Send + Sync {
     /// while the step's stored input signature is still `signature`, the one
     /// admission compared. A Rerun that named the step since cleared it, so
     /// the skip is a [`DbError::Conflict`] with nothing written and the step
-    /// runs (git-bug 05a9dc5).
+    /// runs (git-bug 05a9dc5). A Rerun of a step it needs keeps this step's
+    /// signature, so the intervention count must also still be `rearm_seq`,
+    /// as in [`promote_step`](Self::promote_step).
     ///
     /// Leader-only, fenced on `leader` in this transaction.
     async fn skip_unchanged_step(
@@ -804,6 +811,7 @@ pub trait StepStore: Send + Sync {
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        rearm_seq: u64,
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError>;
@@ -811,6 +819,26 @@ pub trait StepStore: Send + Sync {
     /// All step projections of a run (with their attempts) — the DAG snapshot
     /// the scheduler folds to decide admission and completion.
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError>;
+
+    /// [`steps_of_run`](Self::steps_of_run) with the Run's intervention count
+    /// ([`RunGuard::rearm_seq`]) from the same snapshot: what an admission
+    /// pass decides from. Each step it then moves names the count, and a
+    /// Rerun, Retry or cancel committed since makes that move a
+    /// [`DbError::Conflict`]: the next pass decides again.
+    ///
+    /// Cost per pass: no query more than `steps_of_run`, whose statement
+    /// also reads the Run's row by its primary key, and none for a step that
+    /// stays where it is. Each step that moves
+    /// ([`promote_step`](Self::promote_step),
+    /// [`skip_unchanged_step`](Self::skip_unchanged_step), or
+    /// [`commit_step_transition`](Self::commit_step_transition) with a count)
+    /// adds one primary-key read, which holds the Run's row `FOR SHARE`
+    /// until that move commits. The lock order is the Run's row before the
+    /// step's, as [`commit_intervention`](RunStore::commit_intervention)
+    /// takes them.
+    ///
+    /// The count is 0 for a run with no steps.
+    async fn steps_with_rearm_seq(&self, run: &RunId) -> Result<(u64, Vec<StepRun>), DbError>;
 
     /// The key of `step` of `run` ([`StepRun::key`]), or `None` for an
     /// unknown step.
@@ -847,7 +875,9 @@ pub trait StepStore: Send + Sync {
 
     /// One step transition as ONE commit (git-bug 586187a): the guarded
     /// `from → to` CAS (exactly [`record_step_transition`](Self::record_step_transition),
-    /// plus the `frontier` requirement on the step's latest Attempt), then —
+    /// plus the `frontier` requirement on the step's latest Attempt and, when
+    /// `rearm_seq` is given, that the Run's intervention count is still it),
+    /// then —
     /// only if it won — `stamp` on its Attempt, every one of `events`, in
     /// order, and every one of `outbox` (each idempotent on its key, as
     /// [`enqueue_outbox`](JournalStore::enqueue_outbox)). The outbox carries the
@@ -857,15 +887,21 @@ pub trait StepStore: Send + Sync {
     /// then failed — and kill a live attempt of a Run nobody cancelled. All
     /// of it lands or none of it does:
     ///
-    /// - the step is no longer in `from`, or its latest Attempt is not what
-    ///   `frontier` names → [`DbError::Conflict`], nothing written (the
-    ///   duplicate/stale finalizer writes no events);
+    /// - the step is no longer in `from`, its latest Attempt is not what
+    ///   `frontier` names, or the count moved → [`DbError::Conflict`],
+    ///   nothing written (the duplicate/stale finalizer writes no events);
     /// - any later write fails → an error, and the CAS rolls back with it: the
     ///   step stays in `from` for the caller's re-drive.
     ///
     /// The separate CAS-then-append it replaces could crash in between and
     /// leave a terminal step with no journal entry — and no re-drive could
     /// ever write one, because its CAS now conflicts.
+    ///
+    /// Admission passes the count it read with the steps
+    /// ([`steps_with_rearm_seq`](Self::steps_with_rearm_seq)): it moves
+    /// `Pending` steps, which a Rerun may leave `Pending`. A finish passes
+    /// `None`: it names the Attempt, which a Rerun moves, and takes no lock
+    /// on the Run's row.
     #[allow(clippy::too_many_arguments)]
     async fn commit_step_transition(
         &self,
@@ -874,6 +910,7 @@ pub trait StepStore: Send + Sync {
         from: StepStatus,
         to: StepStatus,
         frontier: crate::AttemptFrontier<'_>,
+        rearm_seq: Option<u64>,
         stamp: Option<(&AttemptId, &crate::AttemptStamp)>,
         events: &[EventKind],
         outbox: &[OutboxMessage],

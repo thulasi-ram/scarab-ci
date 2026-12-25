@@ -55,6 +55,11 @@ release.yml uses that version's section as the GitHub Release text. See
   no effect: the scheduler launched every step without the steps it needs. Its Pod now has the soft node affinity the
   setting describes. `prefer_upstream_node: false` turns it off.
 
+- **A Rerun or Retry while the Run goes on no longer leaves a later step skipped or started too early.** When it landed
+  while the scheduler was deciding on a step that waited for the rerun one, that decision still went through. The step
+  stayed skipped in a green Run, was skipped as unchanged on the old output, or started before the rerun step finished.
+  In a Run of a fork's code it could start before the new Fork Run approval. The scheduler now decides again.
+
 ## [0.30.0] - 2026-12-25
 
 ### Breaking changes

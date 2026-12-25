@@ -1266,6 +1266,28 @@ async fn insert_event<'e, E: sqlx::PgExecutor<'e>>(
     Ok(())
 }
 
+/// Whether `run`'s intervention count is still `rearm_seq`, holding the run
+/// row `FOR SHARE` for the rest of `conn`'s transaction. An intervention
+/// takes that row `FOR NO KEY UPDATE`, so it waits for this transaction, or
+/// this waits for it and reads the count it committed. A subquery in the
+/// caller's own UPDATE would not do: an UPDATE that waited for the
+/// intervention's lock on a step row checks that row again, and the rest of
+/// its `WHERE` against the snapshot it started with.
+///
+/// Call it before taking a step row: an intervention locks in that order.
+async fn holds_rearm_seq(
+    conn: &mut sqlx::PgConnection,
+    run: &RunId,
+    rearm_seq: u64,
+) -> Result<bool, DbError> {
+    let seq: Option<i64> = sqlx::query_scalar("SELECT rearm_seq FROM runs WHERE id = $1 FOR SHARE")
+        .bind(&run.0)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(seq == Some(rearm_seq as i64))
+}
+
 /// Lock step `step`'s row for the rest of `conn`'s transaction and report
 /// whether it is `Pending` — the serialisation point of every gate-wait write.
 async fn lock_pending_step(

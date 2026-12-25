@@ -832,6 +832,7 @@ async fn write_run_from_ir(
                 StepStatus::Skipped,
                 scarab_engine::AttemptFrontier::Any,
                 None,
+                None,
                 &[transitioned, marker],
                 &[],
             )
