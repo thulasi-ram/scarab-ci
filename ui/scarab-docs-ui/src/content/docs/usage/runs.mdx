@@ -225,7 +225,7 @@ once. The exit code says what happened:
 | Exit code | Meaning |
 |---|---|
 | 0 | Accepted. Also when the answer was lost and the Run shows this Rerun or Retry as its one change since. |
-| 1 | Refused, or never sent. When the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention), look at it and run the command again. |
+| 1 | Refused, never sent, or the server answered 500; the message says which. After a 500, look at the Run first. When the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention), look at it and run the command again. |
 | 3 | No answer, and the server may have accepted it. Look at the Run before you run the command again. |
 
 The API takes the tag on Rerun, Retry and ask anyway. With `If-Match` it answers 412 when the Run was

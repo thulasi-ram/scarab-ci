@@ -21,7 +21,7 @@ const MAX_SENDS: u32 = 3;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The exit code when the server may have accepted the request and the CLI
-/// cannot tell. A refusal is 1.
+/// cannot tell. A refusal is 1, and so is a 500.
 const EXIT_UNKNOWN: i32 = 3;
 
 /// The journal's records of a person's request on a Run.
@@ -35,7 +35,7 @@ const REQUESTS: [&str; 3] = [
 #[derive(Debug, Args)]
 #[command(after_help = "Exit codes:\n  \
     0  accepted\n  \
-    1  refused, or not sent: nothing was changed\n  \
+    1  refused, not sent, or the server failed (500): the message says which\n  \
     3  no answer, and the server may have accepted it: look at the Run before you send it again")]
 pub struct RerunArgs {
     /// The run id.
