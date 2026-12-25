@@ -7,6 +7,7 @@ use futures::StreamExt as _;
 use k8s_openapi::api::core::v1::{Pod, Secret, Service};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api as KubeApi, ListParams};
+use kube::ResourceExt as _;
 use object_store::{path::Path as ObjPath, ObjectStoreExt as _};
 
 use super::facts::{Facts, RunFileRow};
@@ -14,6 +15,9 @@ use crate::pods::PodRecord;
 use crate::rows::{AttemptRow, EventRow, LiveObject, PackRow, RunRow, SnapshotCheck, StepRow};
 use crate::scenario::Scenario;
 use crate::time::now_ms;
+
+/// The label the executor puts on every object of a Run.
+const RUN_LABEL: &str = "scarab.io/run";
 
 /// A pack member's byte range: (pack key, offset, length).
 type RangeKey = (String, i64, i64);
@@ -96,23 +100,7 @@ pub async fn gather(
             payload,
         });
     }
-    for (run, step, attempt, outcome, output_snapshot) in
-        sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(
-            "SELECT run_id, step_id, attempt_id, outcome, output_snapshot FROM attempts WHERE run_id = ANY($1)",
-        )
-        .bind(runs)
-        .fetch_all(src.pg)
-        .await
-        .map_err(db_err)?
-    {
-        f.attempts.push(AttemptRow {
-            run,
-            step,
-            attempt,
-            outcome,
-            output_snapshot,
-        });
-    }
+    f.attempts = attempt_rows(src.pg, runs).await?;
     for (run, step, status, output_snapshot, evidence_attempt) in
         sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(
             "SELECT run_id, step_id, status, output_snapshot, evidence_attempt FROM step_runs WHERE run_id = ANY($1)",
@@ -142,21 +130,7 @@ pub async fn gather(
     .into_iter()
     .collect();
 
-    for (run, param, path, root) in sqlx::query_as::<_, (String, String, String, String)>(
-        "SELECT run_id, param, path, root FROM run_file_inputs WHERE run_id = ANY($1)",
-    )
-    .bind(runs)
-    .fetch_all(src.pg)
-    .await
-    .map_err(db_err)?
-    {
-        f.run_files.push(RunFileRow {
-            run,
-            param,
-            path,
-            root,
-        });
-    }
+    f.run_files = run_file_rows(src.pg, runs).await?;
 
     let fences = scenario_fences(&f.attempts, &f.run_files);
     f.recorded_fences = sqlx::query_scalar::<_, String>(
@@ -221,7 +195,7 @@ pub async fn gather(
             .metadata
             .labels
             .as_ref()
-            .and_then(|l| l.get("scarab.io/run"))
+            .and_then(|l| l.get(RUN_LABEL))
             .cloned();
         if run.as_deref().is_some_and(|x| scenario_runs.contains(x)) {
             f.live.push(LiveObject {
@@ -232,50 +206,19 @@ pub async fn gather(
             });
         }
     }
-    let lp = ListParams::default().labels("scarab.io/run");
     let svcs: KubeApi<Service> = KubeApi::namespaced(src.kube.clone(), src.step_namespace);
-    for s in svcs
-        .list(&lp)
-        .await
-        .map_err(|e| format!("list services: {e}"))?
-        .items
-    {
-        let run = s
-            .metadata
-            .labels
-            .as_ref()
-            .and_then(|l| l.get("scarab.io/run"))
-            .cloned();
-        if run.as_deref().is_some_and(|x| scenario_runs.contains(x)) {
-            f.live.push(LiveObject {
-                kind: "Service".into(),
-                name: s.metadata.name.unwrap_or_default(),
-                run,
-                phase: None,
-            });
-        }
-    }
     let nps: KubeApi<NetworkPolicy> = KubeApi::namespaced(src.kube.clone(), src.step_namespace);
-    for n in nps
-        .list(&lp)
-        .await
-        .map_err(|e| format!("list networkpolicies: {e}"))?
-        .items
-    {
-        let run = n
-            .metadata
-            .labels
-            .as_ref()
-            .and_then(|l| l.get("scarab.io/run"))
-            .cloned();
-        if run.as_deref().is_some_and(|x| scenario_runs.contains(x)) {
-            f.live.push(LiveObject {
-                kind: "NetworkPolicy".into(),
-                name: n.metadata.name.unwrap_or_default(),
-                run,
+    for (kind, of_runs) in [
+        ("Service", labelled(&svcs, runs).await?),
+        ("NetworkPolicy", labelled(&nps, runs).await?),
+    ] {
+        f.live
+            .extend(of_runs.into_iter().map(|(run, name)| LiveObject {
+                kind: kind.into(),
+                name,
+                run: Some(run),
                 phase: None,
-            });
-        }
+            }));
     }
     // Per-Pod workspace Secrets (`<pod>-workspace`, owned by the Pod): one
     // whose Pod is gone has outlived it.
@@ -300,6 +243,88 @@ pub async fn gather(
     }
     f.now_ms = now_ms();
     Ok(f)
+}
+
+/// The objects of `api` that carry the label of one of `runs`, as (Run, name).
+pub(crate) async fn labelled<K>(
+    api: &KubeApi<K>,
+    runs: &[String],
+) -> Result<Vec<(String, String)>, String>
+where
+    K: kube::Resource + Clone + std::fmt::Debug + serde::de::DeserializeOwned,
+{
+    let list = api
+        .list(&ListParams::default().labels(RUN_LABEL))
+        .await
+        .map_err(|e| format!("list {}: {e}", api.resource_url()))?;
+    Ok(list
+        .items
+        .into_iter()
+        .filter_map(|o| {
+            let run = o.labels().get(RUN_LABEL).filter(|r| runs.contains(r))?;
+            Some((run.clone(), o.name_any()))
+        })
+        .collect())
+}
+
+async fn attempt_rows(pg: &sqlx::PgPool, runs: &[String]) -> Result<Vec<AttemptRow>, String> {
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(
+        "SELECT run_id, step_id, attempt_id, outcome, output_snapshot FROM attempts WHERE run_id = ANY($1)",
+    )
+    .bind(runs)
+    .fetch_all(pg)
+    .await
+    .map_err(db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(run, step, attempt, outcome, output_snapshot)| AttemptRow {
+                run,
+                step,
+                attempt,
+                outcome,
+                output_snapshot,
+            },
+        )
+        .collect())
+}
+
+async fn run_file_rows(pg: &sqlx::PgPool, runs: &[String]) -> Result<Vec<RunFileRow>, String> {
+    let rows = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT run_id, param, path, root FROM run_file_inputs WHERE run_id = ANY($1)",
+    )
+    .bind(runs)
+    .fetch_all(pg)
+    .await
+    .map_err(db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|(run, param, path, root)| RunFileRow {
+            run,
+            param,
+            path,
+            root,
+        })
+        .collect())
+}
+
+/// The uncommitted packs of `runs` whose fence has a drain record, as (pack
+/// key, `created_at`): what I10 fails once they are past the linger.
+pub(crate) async fn uncommitted_recorded_packs(
+    pg: &sqlx::PgPool,
+    runs: &[String],
+) -> Result<Vec<(String, i64)>, String> {
+    let attempts = attempt_rows(pg, runs).await?;
+    let run_files = run_file_rows(pg, runs).await?;
+    sqlx::query_as(
+        "SELECT p.pack_key, p.created_at FROM depot_packs p
+          WHERE p.fence_key = ANY($1) AND NOT p.committed
+            AND EXISTS (SELECT 1 FROM depot_drain_records r WHERE r.fence_key = p.fence_key)",
+    )
+    .bind(scenario_fences(&attempts, &run_files))
+    .fetch_all(pg)
+    .await
+    .map_err(db_err)
 }
 
 #[derive(Debug, Clone)]

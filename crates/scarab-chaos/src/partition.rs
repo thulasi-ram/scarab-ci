@@ -14,6 +14,7 @@ use sqlx::Connection as _;
 
 use crate::env::{fence_pack_rows, log, Stack};
 use crate::fault::{Fault, PgCut, Trigger};
+use crate::pod_proxy;
 use crate::pods::{PodRecord, PodView, Views};
 use crate::scenario::{Kind, PG_CUT_SECS};
 use crate::servers::{scheduler_lease, server_pods, ServerPod};
@@ -34,22 +35,24 @@ fn proxied_url(proxy: &str) -> Result<String, String> {
 }
 
 /// Cut `kind`'s proxy for [`PG_CUT_SECS`], end the cut, and wait for the
-/// release to recover. An error means the cut or its end did not happen as
+/// release to recover. `before`: the servers before the scenario's Runs. Returns
+/// the fault, and a note for each server whose `/livez` could not always be
+/// read. An error means the cut or its end did not happen as
 /// planned; the proxies are cleared on every path out of here.
 pub async fn cut_postgres(
     stack: &Stack,
     views: &Views,
     t: Trigger,
     kind: Kind,
+    before: &[ServerPod],
     holds: &impl Fn(&PodView) -> bool,
-) -> Result<Fault, String> {
+) -> Result<(Fault, Vec<String>), String> {
     let proxy = kind
         .cut_proxy()
         .ok_or_else(|| format!("{} cuts nothing", kind.as_str()))?;
     let toxi = Toxi::from_env()?;
     let url = proxied_url(proxy)?;
     let pods: KubeApi<Pod> = KubeApi::namespaced(stack.kube.clone(), &stack.namespace);
-    let before = server_pods(&pods, &stack.release).await?;
     let mut witness = Witness::connect(&url).await?;
     let fence_rows = match &t.attempt {
         Some(a) => fence_pack_rows(&stack.pg, &t.run, &t.step, a).await,
@@ -67,13 +70,17 @@ pub async fn cut_postgres(
     log(&format!(
         "cut {proxy} for {PG_CUT_SECS} s; condition held: {held}; fence pack rows: {fence_rows:?}"
     ));
-    // A renewal Postgres already had lands within this.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let lease_early = lease_expiry(stack).await?;
-    let answered_during_cut = witness.answers().await;
-    let left_ms = fired_at_ms + PG_CUT_SECS as i64 * 1000 - now_ms();
-    tokio::time::sleep(Duration::from_millis(left_ms.max(0) as u64)).await;
-    let lease_late = lease_expiry(stack).await?;
+    let cut_ends_ms = fired_at_ms + PG_CUT_SECS as i64 * 1000;
+    let during = async {
+        // A renewal Postgres already had lands within this.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let lease_early = lease_expiry(stack).await?;
+        let answered = witness.answers().await;
+        tokio::time::sleep(until(cut_ends_ms)).await;
+        Ok::<_, String>((lease_early, answered, lease_expiry(stack).await?))
+    };
+    let asked = async { Ok::<_, String>(ask_livez(stack, before, fired_at_ms, cut_ends_ms).await) };
+    let ((lease_early, answered_during_cut, lease_late), livez) = tokio::try_join!(during, asked)?;
 
     toxi.heal(proxy).await?;
     let resumed_at_ms = now_ms();
@@ -86,11 +93,13 @@ pub async fn cut_postgres(
     Witness::connect(&url).await?;
 
     let recovered_ms = wait_recovered(stack, &pods, before.len(), lease_late, resumed_at_ms).await;
-    let restarted_servers = restarted(&before, &server_pods(&pods, &stack.release).await?);
+    let restarted_servers = restarted(before, &server_pods(&pods, &stack.release).await?);
     log(&format!(
-        "recovered after {recovered_ms:?} ms; restarted servers: {restarted_servers:?}"
+        "recovered after {recovered_ms:?} ms; restarted servers: {restarted_servers:?}; \
+         /livez answered 503: {:?}",
+        livez.failed
     ));
-    Ok(Fault {
+    let fault = Fault {
         action: "cut-postgres".into(),
         pod: proxy.into(),
         trigger: Some(t),
@@ -106,9 +115,103 @@ pub async fn cut_postgres(
             lease_late,
             recovered_ms,
             restarted_servers,
+            livez_failed: livez.failed,
         }),
         ..Default::default()
-    })
+    };
+    Ok((fault, livez.notes))
+}
+
+/// How long from now until `at_ms`.
+fn until(at_ms: i64) -> Duration {
+    Duration::from_millis((at_ms - now_ms()).max(0) as u64)
+}
+
+/// How often each server is asked `/livez` during a cut, and how long one
+/// answer may take.
+const LIVEZ_EVERY: Duration = Duration::from_secs(5);
+
+/// What the servers answered to `/livez` during a cut.
+#[derive(Default)]
+struct Livez {
+    /// [`PgCut::livez_failed`].
+    failed: Vec<String>,
+    /// One line for each server some of whose answers are missing.
+    notes: Vec<String>,
+}
+
+/// Ask each of `servers` for `/livez` from `from_ms` until `until_ms`. In chaos
+/// mode the kubelet restarts a server only after 120 s of failures, so a cut
+/// of [`PG_CUT_SECS`] cannot show one by a restart.
+async fn ask_livez(stack: &Stack, servers: &[ServerPod], from_ms: i64, until_ms: i64) -> Livez {
+    let each = servers.iter().map(|s| async move {
+        let (mut failed, mut unread, mut asked) = (None, Vec::new(), 0);
+        while now_ms() < until_ms {
+            let next_ms = now_ms() + LIVEZ_EVERY.as_millis() as i64;
+            let answer = pod_proxy::get(
+                &stack.kube,
+                &stack.namespace,
+                &s.name,
+                "/livez",
+                None,
+                until(next_ms.min(until_ms)),
+            )
+            .await;
+            asked += 1;
+            match livez_answer(answer) {
+                Answer::Alive => {}
+                Answer::Failed(why) => {
+                    let at_secs = (now_ms() - from_ms) / 1000;
+                    failed.get_or_insert(format!("{} {at_secs} s into the cut: {why}", s.name));
+                }
+                Answer::Unread(why) => unread.push(why),
+            }
+            tokio::time::sleep(until(next_ms.min(until_ms))).await;
+        }
+        let note = unread.last().map(|last| {
+            format!(
+                "/livez of {} was not read {} of {asked} times during the cut, last: {last}",
+                s.name,
+                unread.len()
+            )
+        });
+        (failed, note)
+    });
+    let mut livez = Livez::default();
+    for (failed, note) in futures::future::join_all(each).await {
+        livez.failed.extend(failed);
+        livez.notes.extend(note);
+    }
+    livez
+}
+
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Alive,
+    /// The server's own 503, with its reason.
+    Failed(String),
+    /// Nothing the server said.
+    Unread(String),
+}
+
+/// Sort one answer of the Pod proxy. The API server answers 503 too when it
+/// cannot reach the Pod: a `Status` object, or a line of text in some versions.
+fn livez_answer(answer: Result<(u16, Vec<u8>), String>) -> Answer {
+    let (status, body) = match answer {
+        Ok(answer) => answer,
+        Err(e) => return Answer::Unread(e),
+    };
+    let text = String::from_utf8_lossy(&body).trim().to_string();
+    let from_api_server = serde_json::from_slice::<serde_json::Value>(&body)
+        .is_ok_and(|v| v["kind"] == "Status")
+        || text
+            .to_lowercase()
+            .contains("error trying to reach service");
+    match status {
+        200 => Answer::Alive,
+        503 if !from_api_server => Answer::Failed(text),
+        _ => Answer::Unread(format!("{status}: {text}")),
+    }
 }
 
 /// A connection the harness opened through the proxy before the cut. It shows
@@ -208,7 +311,7 @@ async fn wait_recovered(
 }
 
 /// The servers of `before` that are gone or whose container restarted.
-fn restarted(before: &[ServerPod], after: &[ServerPod]) -> Vec<String> {
+pub fn restarted(before: &[ServerPod], after: &[ServerPod]) -> Vec<String> {
     before
         .iter()
         .filter_map(|old| match after.iter().find(|p| p.uid == old.uid) {
@@ -254,9 +357,10 @@ pub fn not_cut(kind: Kind, fault: &Fault) -> Vec<String> {
 }
 
 /// P1 over a scenario's faults and Pod records: (cuts judged, what does not
-/// hold). No server or Depot container restarted, every server was ready and
-/// the scheduler lease renewed within [`RECOVERY_SECS`] of the cut's end, and
-/// every Depot Pod stayed ready: a Depot serves what it has without Postgres.
+/// hold). No server or Depot container restarted, no server answered `/livez`
+/// with 503 during the cut, every server was ready and the scheduler lease
+/// renewed within [`RECOVERY_SECS`] of the cut's end, and every Depot Pod
+/// stayed ready: a Depot serves what it has without Postgres.
 pub fn p1(faults: &[Fault], records: &[PodRecord]) -> (usize, Vec<String>) {
     let mut cuts = 0;
     let mut broken = Vec::new();
@@ -264,6 +368,11 @@ pub fn p1(faults: &[Fault], records: &[PodRecord]) -> (usize, Vec<String>) {
         let Some(cut) = &fault.pg_cut else { continue };
         cuts += 1;
         broken.extend(cut.restarted_servers.iter().map(|s| format!("server {s}")));
+        broken.extend(
+            cut.livez_failed
+                .iter()
+                .map(|s| format!("/livez answered 503 on server {s}")),
+        );
         if cut.recovered_ms.is_none() {
             broken.push(format!(
                 "not every server was ready with the scheduler lease renewed {RECOVERY_SECS} s after the cut"
@@ -313,6 +422,23 @@ mod tests {
             restarts,
             ready: true,
             last_termination: serde_json::Value::Null,
+        }
+    }
+
+    #[test]
+    fn only_a_503_of_the_server_itself_fails_livez() {
+        let said = |status, body: &str| livez_answer(Ok((status, body.as_bytes().to_vec())));
+        assert_eq!(said(200, "ok"), Answer::Alive);
+        let stalled = "the scheduler driver has made no progress for 91s";
+        assert_eq!(said(503, stalled), Answer::Failed(stalled.into()));
+        let status = r#"{"kind":"Status","code":503,"message":"no endpoints"}"#;
+        for unread in [
+            said(503, status),
+            said(503, "Error trying to reach service: 'dial tcp: refused'"),
+            said(502, ""),
+            livez_answer(Err("no answer in 5 s".into())),
+        ] {
+            assert!(matches!(unread, Answer::Unread(_)), "{unread:?}");
         }
     }
 

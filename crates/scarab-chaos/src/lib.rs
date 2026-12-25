@@ -10,6 +10,7 @@ pub mod finding;
 pub mod nemesis;
 pub mod node;
 pub mod partition;
+pub mod pod_proxy;
 pub mod pods;
 pub mod probes;
 pub mod rows;

@@ -1029,6 +1029,7 @@ fn cut_off(kind: Kind) -> Facts {
             lease_late: Some(1_000),
             recovered_ms: Some(4_000),
             restarted_servers: vec![],
+            livez_failed: vec![],
         }),
         ..fault("mid-drain", true)
     }];
@@ -1058,7 +1059,7 @@ fn a_postgres_cut_is_judged_by_what_the_release_did_after_it() {
         f.faults[0].pg_cut.as_mut().unwrap()
     }
     use Outcome::{Fail, Inconclusive, Pass};
-    let rows: [(&str, Kind, Change, Outcome); 13] = [
+    let rows: [(&str, Kind, Change, Outcome); 14] = [
         ("servers cut", Kind::PgServers, |_| {}, Pass),
         ("Depot cut", Kind::PgDepot, |_| {}, Pass),
         // The servers renew it as usual while only the Depot is cut.
@@ -1072,6 +1073,16 @@ fn a_postgres_cut_is_judged_by_what_the_release_did_after_it() {
             "server restarted",
             Kind::PgServers,
             |f| cut(f).restarted_servers.push("scarab-1 restarted".into()),
+            Fail,
+        ),
+        (
+            "/livez answered 503",
+            Kind::PgServers,
+            |f| {
+                cut(f)
+                    .livez_failed
+                    .push("scarab-1 10 s into the cut".into())
+            },
             Fail,
         ),
         (

@@ -123,6 +123,11 @@ pub struct PgCut {
     pub recovered_ms: Option<i64>,
     /// The servers whose container restarted or whose Pod was gone after it.
     pub restarted_servers: Vec<String>,
+    /// The servers that answered `/livez` with 503 during the cut, each with
+    /// its first such answer. The kubelet restarts a server that goes on
+    /// failing: after 45 s with the chart's defaults, 120 s in chaos mode.
+    #[serde(default)]
+    pub livez_failed: Vec<String>,
 }
 
 /// One fault, as fired.

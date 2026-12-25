@@ -16,6 +16,12 @@ use crate::scenario::Kind;
 /// for a slow seal on a 2-vCPU VM.
 pub const LINGER_BOUND_MS: i64 = 60_000;
 
+/// Whether a pack created at `created_at` (unix seconds) is older than
+/// [`LINGER_BOUND_MS`].
+pub(crate) fn past_linger(created_at: i64, now_ms: i64) -> bool {
+    created_at < (now_ms - LINGER_BOUND_MS) / 1000
+}
+
 /// A step container's (start, finish), unix ms.
 type Interval = (Option<i64>, Option<i64>);
 
@@ -857,9 +863,8 @@ pub fn evaluate(f: &Facts) -> Verdict {
     checked.insert("I8".into(), f.runs.len());
 
     // I10: no stale uncommitted pack rows; committed packs have their object.
-    let cutoff_s = (f.now_ms - LINGER_BOUND_MS) / 1000;
     for p in &f.packs {
-        if !p.committed && p.created_at < cutoff_s {
+        if !p.committed && past_linger(p.created_at, f.now_ms) {
             let age = f.now_ms / 1000 - p.created_at;
             if f.recorded_fences.contains(&p.fence_key) {
                 findings.push(fail(

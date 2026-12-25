@@ -18,9 +18,9 @@
 #   pg-servers    rank 3: while a producer drains, drop every byte between the
 #                 servers and Postgres for 45 s (longer than the 30 s lease TTL
 #                 and claim window), then close those connections and let new
-#                 ones through. No server may restart, every server must be
-#                 ready again within 60 s and every Run must still succeed;
-#                 about 3 minutes.
+#                 ones through. No server may restart or answer /livez with
+#                 503, every server must be ready again within 60 s and every
+#                 Run must still succeed; about 3 minutes.
 #   pg-depot      rank 3: the same between the Depot and Postgres; the Depot
 #                 must stay ready; about 3 minutes.
 #   stop-leader   rank 4: SIGSTOP the scheduler leader until a peer takes the

@@ -42,8 +42,9 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     }
     if scenario.kind.cut_proxy().is_some() {
         crate::toxi::heal_on_signal()?;
-        crate::toxi::Toxi::from_env()?.start_clear().await?;
     }
+    // Every scenario: a harness killed during a cut leaves Postgres cut off.
+    crate::toxi::Toxi::from_env()?.start_clear().await?;
 
     // One watcher on the step namespace (step Pods), one on the release
     // namespace (Depot Pods), into one `pods.jsonl` and one map of views.
@@ -169,6 +170,7 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
         .cloned()
         .ok_or("plan.target_run is past the last run")?;
     let kind = scenario.kind;
+    let servers_before = crate::servers::server_pods(&pods_api, &stack.release).await?;
     if kind.has_fault() {
         let holds = move |p: &PodView| match kind {
             Kind::MidDrain
@@ -233,7 +235,17 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
                         .await?
                     }
                     Kind::PgServers | Kind::PgDepot => {
-                        crate::partition::cut_postgres(stack, &views, t, kind, &holds).await?
+                        let (fault, notes) = crate::partition::cut_postgres(
+                            stack,
+                            &views,
+                            t,
+                            kind,
+                            &servers_before,
+                            &holds,
+                        )
+                        .await?;
+                        scenario.notes.extend(notes);
+                        fault
                     }
                     Kind::StopLeader => {
                         crate::servers::stop_leader(
@@ -304,8 +316,18 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
         }
     }
     // The watchers record until the teardown is over, for I8.
-    let note = crate::settle::wait(stack, &views, &waited).await;
+    // A leader resumed after its stop may still launch a Pod it had decided on.
+    let quiet = match kind {
+        Kind::StopLeader => Duration::from_secs(5),
+        _ => Duration::ZERO,
+    };
+    let note = crate::settle::wait(stack, &views, &waited, quiet).await;
     scenario.notes.extend(note);
+    // Again: a server may have restarted after it had recovered.
+    if let Some(cut) = scenario.faults.iter_mut().find_map(|f| f.pg_cut.as_mut()) {
+        let after = crate::servers::server_pods(&pods_api, &stack.release).await?;
+        cut.restarted_servers = crate::partition::restarted(&servers_before, &after);
+    }
     let _ = stop_tx.send(true);
     for watcher in watchers {
         watcher

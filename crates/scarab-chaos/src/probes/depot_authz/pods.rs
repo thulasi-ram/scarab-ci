@@ -1,6 +1,5 @@
-//! The Depot's Pods, read one by one through the API server's Pod proxy: the
-//! Service answers from any one replica, and a port-forward does not survive
-//! a kubelet restart. What is read goes into a [`Record`].
+//! The Depot's Pods, read one by one through the API server's Pod proxy
+//! ([`crate::pod_proxy`]). What is read goes into a [`Record`].
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -9,10 +8,10 @@ use std::time::Duration;
 
 use futures::{AsyncBufReadExt as _, StreamExt as _};
 use k8s_openapi::api::core::v1::Pod;
-use kube::api::{Api, GetParams, ListParams, LogParams};
-use kube::client::Body;
+use kube::api::{Api, ListParams, LogParams};
 use tokio::task::JoinSet;
 
+use crate::pod_proxy;
 use crate::pods::PodView;
 use crate::probes::depot_authz::{Counters, Reading, Record};
 use crate::time::now_ms;
@@ -90,27 +89,8 @@ impl Depots {
         path: &str,
         token: Option<&str>,
     ) -> Result<(u16, Vec<u8>), String> {
-        let what = format!("GET {path} on {pod}");
-        let url = format!(
-            "/api/v1/namespaces/{}/pods/{pod}:8080/proxy{path}",
-            self.namespace
-        );
-        // kube builds the request, so this crate needs no `http` of its own.
-        let mut req = kube::core::Request::new("/api/v1/pods")
-            .get(pod, &GetParams::default())
-            .map_err(|e| format!("{what}: {e}"))?;
-        *req.uri_mut() = url.parse().map_err(|e| format!("{what}: {e}"))?;
-        if let Some(token) = token {
-            let value = token.parse().map_err(|e| format!("{what}: {e}"))?;
-            req.headers_mut().insert(TOKEN_HEADER, value);
-        }
-        in_time(&what, async {
-            let resp = self.kube.send(req.map(Body::from)).await?;
-            let status = resp.status().as_u16();
-            let body = resp.into_body().collect_bytes().await?;
-            Ok::<_, kube::Error>((status, body.to_vec()))
-        })
-        .await
+        let token = token.map(|t| (TOKEN_HEADER, t));
+        pod_proxy::get(&self.kube, &self.namespace, pod, path, token, TIMEOUT).await
     }
 
     async fn reading(&self, p: &PodView) -> Result<Reading, String> {
@@ -278,8 +258,5 @@ async fn in_time<T>(
     what: &str,
     f: impl std::future::Future<Output = Result<T, kube::Error>>,
 ) -> Result<T, String> {
-    match tokio::time::timeout(TIMEOUT, f).await {
-        Ok(r) => r.map_err(|e| format!("{what}: {e}")),
-        Err(_) => Err(format!("{what}: no answer in {} s", TIMEOUT.as_secs())),
-    }
+    pod_proxy::in_time(what, TIMEOUT, f).await
 }

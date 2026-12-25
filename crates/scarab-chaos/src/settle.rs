@@ -1,18 +1,28 @@
 //! What a scenario waits for after its last Run ended: the teardown. A Run
 //! is terminal before its last Pod has stopped and before the Pod's Secret
-//! is gone, and I8 counts whichever is left when the checker looks.
+//! is gone, and I8 counts whichever is left when the checker looks. The last
+//! packs of a drain may not be committed yet either: I10 leaves one out until
+//! it is past the linger, so a check before that would not judge it.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use k8s_openapi::api::core::v1::Secret;
+use k8s_openapi::api::core::v1::{Secret, Service};
+use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api as KubeApi, ListParams};
 
+use crate::check::{labelled, past_linger, uncommitted_recorded_packs, LINGER_BOUND_MS};
 use crate::env::{log, Stack};
 use crate::pods::{PodView, Views};
+use crate::time::now_ms;
 
-/// The longest wait. A Pod the server stops has 30 s.
+/// The longest wait for the teardown. A Pod the server stops has 30 s.
 const BOUND: Duration = Duration::from_secs(45);
+
+/// The longest wait when only packs are left. One of a drain that ended with
+/// the last Run is past the linger 60 s later; the rest is for a Depot clock
+/// that runs ahead.
+const PACKS_BOUND: Duration = Duration::from_millis(LINGER_BOUND_MS as u64 + 15_000);
 
 /// `step_runs.status` values a Step ends in.
 const STEP_ENDED: &[&str] = &["succeeded", "failed", "skipped", "cancelled"];
@@ -27,29 +37,41 @@ const UNIT_INTENTS: &[&str] = &[
 ];
 
 /// Wait until nothing of `runs` is still moving: no Pod starting, running or
-/// being deleted, no Secret left of a Pod that is gone, no Step that has not
-/// ended and no message that would start or stop a Pod. A Pod that ended
-/// stays for a while: the server keeps it for its logs. Returns a note when
-/// [`BOUND`] ran out first.
-pub async fn wait(stack: &Stack, views: &Views, runs: &[String]) -> Option<String> {
-    let secrets: KubeApi<Secret> = KubeApi::namespaced(stack.kube.clone(), &stack.step_namespace);
+/// being deleted, no Secret left of a Pod that is gone, no Service or
+/// NetworkPolicy, no Step that has not ended, no message that would start or
+/// stop a Pod, and no pack that a finished drain has still to commit. A Pod
+/// that ended stays for a while: the server keeps it for its logs. It must
+/// stay so for `quiet`. Returns a note when [`BOUND`] or [`PACKS_BOUND`] ran
+/// out first.
+pub async fn wait(
+    stack: &Stack,
+    views: &Views,
+    runs: &[String],
+    quiet: Duration,
+) -> Option<String> {
+    let objects = Objects::of(stack);
     let started = Instant::now();
+    let mut quiet_since = None;
     // A Pod that went away leaves the views, and its Secret may still be there.
     let mut pods = BTreeSet::new();
     loop {
-        let left = left(stack, views, &secrets, runs, &mut pods).await;
+        let mut left = left(stack, views, &objects, runs, &mut pods).await;
+        let bound = if left.is_empty() { PACKS_BOUND } else { BOUND };
+        left.extend(waiting_packs(&stack.pg, runs).await);
         let waited = started.elapsed();
-        if left.is_empty() {
+        if !left.is_empty() {
+            quiet_since = None;
+        } else if quiet_since.get_or_insert_with(Instant::now).elapsed() >= quiet {
             log(&format!(
                 "settled {} ms after the last Run",
                 waited.as_millis()
             ));
             return None;
         }
-        if waited > BOUND {
+        if !left.is_empty() && waited > bound {
             let note = format!(
                 "not settled {} s after the last Run: {}",
-                BOUND.as_secs(),
+                bound.as_secs(),
                 left.join("; ")
             );
             log(&note);
@@ -59,11 +81,29 @@ pub async fn wait(stack: &Stack, views: &Views, runs: &[String]) -> Option<Strin
     }
 }
 
+/// What the executor makes for a Run beside its Pods, in the Steps' namespace.
+struct Objects {
+    secrets: KubeApi<Secret>,
+    services: KubeApi<Service>,
+    policies: KubeApi<NetworkPolicy>,
+}
+
+impl Objects {
+    fn of(stack: &Stack) -> Self {
+        let (kube, ns) = (&stack.kube, &stack.step_namespace);
+        Self {
+            secrets: KubeApi::namespaced(kube.clone(), ns),
+            services: KubeApi::namespaced(kube.clone(), ns),
+            policies: KubeApi::namespaced(kube.clone(), ns),
+        }
+    }
+}
+
 /// What still moves. A read that failed counts: it showed nothing.
 async fn left(
     stack: &Stack,
     views: &Views,
-    secrets: &KubeApi<Secret>,
+    objects: &Objects,
     runs: &[String],
     pods: &mut BTreeSet<String>,
 ) -> Vec<String> {
@@ -80,7 +120,7 @@ async fn left(
         .map(|p| format!("Pod {} is {}", p.name, p.phase))
         .collect();
     pods.extend(of_runs.iter().map(|p| p.name.clone()));
-    match secrets.list(&ListParams::default()).await {
+    match objects.secrets.list(&ListParams::default()).await {
         Ok(list) => left.extend(
             list.items
                 .into_iter()
@@ -90,6 +130,19 @@ async fn left(
         ),
         Err(e) => left.push(format!("the Secrets could not be listed: {e}")),
     }
+    for (kind, of_runs) in [
+        ("Service", labelled(&objects.services, runs).await),
+        ("NetworkPolicy", labelled(&objects.policies, runs).await),
+    ] {
+        match of_runs {
+            Ok(there) => left.extend(
+                there
+                    .into_iter()
+                    .map(|(run, name)| format!("{kind} {name} of Run {run} is there")),
+            ),
+            Err(e) => left.push(e),
+        }
+    }
     match open_rows(&stack.pg, runs).await {
         Ok((0, 0)) => {}
         Ok((steps, intents)) => left.push(format!(
@@ -98,6 +151,26 @@ async fn left(
         Err(e) => left.push(e),
     }
     left
+}
+
+/// The packs of `runs` I10 cannot judge yet. A read that failed counts.
+async fn waiting_packs(pg: &sqlx::PgPool, runs: &[String]) -> Vec<String> {
+    match uncommitted_recorded_packs(pg, runs).await {
+        Ok(packs) => within_linger(packs, now_ms())
+            .into_iter()
+            .map(|key| format!("pack {key} is not committed"))
+            .collect(),
+        Err(e) => vec![e],
+    }
+}
+
+/// The keys of the `packs` (key, `created_at`) that are not past the linger.
+fn within_linger(packs: Vec<(String, i64)>, now_ms: i64) -> Vec<String> {
+    packs
+        .into_iter()
+        .filter(|(_, created_at)| !past_linger(*created_at, now_ms))
+        .map(|(key, _)| key)
+        .collect()
 }
 
 /// A Pod that has not ended, or that is being deleted.
@@ -159,6 +232,18 @@ mod tests {
                 "{phase} {deleting}"
             );
         }
+    }
+
+    /// The wait ends at the age I10 starts to judge a pack, and not before.
+    #[test]
+    fn a_pack_past_the_linger_is_left_to_i10() {
+        let now = 1_000_000;
+        let packs = vec![
+            ("new".to_string(), 1_000),
+            ("at the bound".to_string(), 940),
+            ("past".to_string(), 939),
+        ];
+        assert_eq!(within_linger(packs, now), ["new", "at the bound"]);
     }
 
     #[test]
