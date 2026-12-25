@@ -1266,6 +1266,13 @@ impl Executor for ForgeCredentialExecutor {
             // fork code (git-bug 952b9d8). A Rerun or Retry of a Run from
             // before that check, or from before the operator changed the
             // profile, is refused here, before any credential is asked for.
+            // So is one the operator does not open to the Run's Project
+            // (git-bug 9045415).
+            if let Some(reason) = self.placement.as_ref().and_then(|placement| {
+                placement.closed_to_project_refusal(&step.step.0, spec)
+            }) {
+                return Err(ExecError::Refused(reason));
+            }
             if let Some(reason) = self.placement.as_ref().and_then(|placement| {
                 placement.fork_code_refusal(&step.step.0, &spec.placement_profiles)
             }) {

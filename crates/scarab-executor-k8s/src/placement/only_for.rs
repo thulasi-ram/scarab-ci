@@ -60,6 +60,18 @@ pub(super) fn only_for_refusal(step: &str, name: &str) -> String {
 }
 
 impl PlacementConfig {
+    /// The refusal of the first profile `spec` names that is not open to its
+    /// Project; `None` when all are. For a check before the launch asks for a
+    /// credential; the launch itself refuses the same, and the profile Scarab
+    /// adds too. A name the registry does not hold is refused elsewhere.
+    pub fn closed_to_project_refusal(&self, step: &str, spec: &StepSpec) -> Option<String> {
+        spec.placement_profiles
+            .iter()
+            .filter_map(|name| self.profile(name))
+            .find(|p| !is_open_to(p, RunProject::of(spec)))
+            .map(|p| only_for_refusal(step, &p.name))
+    }
+
     /// The mistakes in an `only_for` the server refuses to start with, each
     /// of which would leave a profile open to more Runs than the operator
     /// meant, or to none. The chart refuses the same
