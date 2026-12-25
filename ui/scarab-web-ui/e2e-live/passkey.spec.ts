@@ -50,7 +50,7 @@ test("a person signs in, enrolls a passkey, and confirms a secret write with it"
   });
 
   // The first passkey: this login is fresh, so nothing else is asked.
-  await page.locator("#security").getByRole("button", { name: "Add passkey" }).click();
+  await page.getByRole("button", { name: "Add passkey" }).click();
   const add = page.getByRole("dialog", { name: "Add a passkey" });
   await add.getByRole("textbox", { name: "Passkey name" }).fill("e2e key");
   await add.getByRole("button", { name: "Add passkey" }).click();

@@ -147,7 +147,14 @@ function SettingsShell(props: { kind: SettingsGroupKind; org?: string; section?:
     >
       <SettingsFrame kind={props.kind} org={props.org} section={props.section}>
         <Show when={section()} fallback={<NotFound />}>
-          {(s) => <SectionPage kind={props.kind} org={props.org} section={s()} />}
+          {(s) => (
+            <SectionPage
+              kind={props.kind}
+              org={props.org}
+              handle={me.error ? undefined : me()?.handle}
+              section={s()}
+            />
+          )}
         </Show>
       </SettingsFrame>
     </Show>
@@ -310,7 +317,13 @@ function OrgPick(props: { org?: string; orgs: OrgChoice[]; newOrg: boolean; sect
   );
 }
 
-function SectionPage(props: { kind: SettingsGroupKind; org?: string; section: SettingsSection }) {
+function SectionPage(props: {
+  kind: SettingsGroupKind;
+  org?: string;
+  /** Your handle: the id grants and approver lists name, matched exactly. */
+  handle?: string;
+  section: SettingsSection;
+}) {
   // The body is built once per org and section: a body reads the org when it
   // is built, so switching org on the same section (the org picker, ⌘K) must
   // build it again, not only switching section. The child keeps its
@@ -323,8 +336,8 @@ function SectionPage(props: { kind: SettingsGroupKind; org?: string; section: Se
         <PageActionSlot />
       </div>
       <p class="page-sub">
-        <Show when={props.kind === "org"} fallback="your account">
-          <span class="mono">{props.org}</span>
+        <Show when={props.kind === "org" || props.handle} fallback="your account">
+          <span class="mono">{props.kind === "org" ? props.org : props.handle}</span>
         </Show>{" "}
         · {props.section.sub}
       </p>

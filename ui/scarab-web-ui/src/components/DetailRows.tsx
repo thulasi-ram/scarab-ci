@@ -74,9 +74,20 @@ export function DetailRow(props: {
 }
 
 /** The quiet action of a row: Edit, Close, Remove. */
-export function RowAction(props: { onClick: () => void; "aria-label"?: string; children: JSX.Element }) {
+export function RowAction(props: {
+  onClick: () => void;
+  "aria-label"?: string;
+  disabled?: boolean;
+  children: JSX.Element;
+}) {
   return (
-    <button type="button" class="row-act" aria-label={props["aria-label"]} onClick={props.onClick}>
+    <button
+      type="button"
+      class="row-act"
+      aria-label={props["aria-label"]}
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
       {props.children}
     </button>
   );

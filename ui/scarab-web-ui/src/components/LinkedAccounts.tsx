@@ -17,9 +17,11 @@ import {
   unlinkIdentity,
 } from "../api/client";
 import BusyButton, { untilShownAgain, useBusy } from "./BusyButton";
+import { DetailItem, DetailRow, DetailRows, RowAction } from "./DetailRows";
 import Icon from "./Icon";
 import ConfirmDestructive from "./ConfirmDestructive";
 import Modal from "./Modal";
+import PageAction from "./PageAction";
 import {
   canUnlink,
   confirmMerge as runMergeConfirm,
@@ -57,7 +59,7 @@ export default function LinkedAccounts() {
       const m = merge();
       if (!m) return;
       setMergeError(null);
-        const outcome = await runMergeConfirm(m.id, m.public_key, {
+      const outcome = await runMergeConfirm(m.id, m.public_key, {
         assert: getAssertion,
         confirm: confirmIdentityMerge,
         reload: reloadMerge,
@@ -85,7 +87,9 @@ export default function LinkedAccounts() {
       // the page goes, or until Back shows this page again.
       await untilShownAgain();
     });
-  const linkingAny = () => linkable(providers() ?? [], identities()).some((p) => work.busy(linkKey(p.id)));
+  const left = () => linkable(providers() ?? [], identities());
+  const unlinkable = (provider: string) => canUnlink(identities(), providers() ?? [], provider);
+  const linkingAny = () => left().some((p) => work.busy(linkKey(p.id)));
 
   // The account the confirm dialog is about to unlink. A refusal shows in
   // the dialog.
@@ -98,14 +102,6 @@ export default function LinkedAccounts() {
 
   return (
     <>
-      <Show when={me()}>
-        {/* The id grants and approver lists name — shown verbatim in Mono,
-            not in the panel header, because it is matched exactly. */}
-        <p class="subtle">
-          You are <code class="mono">{me()!.handle}</code>.
-        </p>
-      </Show>
-
       <Show when={notice()}>
         {(n) => <p class={n().kind === "error" ? "error" : "notice-ok"}>{n().text}</p>}
       </Show>
@@ -154,135 +150,128 @@ export default function LinkedAccounts() {
         </div>
       </Show>
 
+      <Show when={left().length > 0 && identities().length > 0}>
+        <PageAction>
+          {/* One button whatever the operator named its providers: with one
+              left to link it goes straight there, with several it asks
+              which. */}
+          <BusyButton
+            class="btn btn-primary btn-sm"
+            busy={linkingAny()}
+            busyLabel="Linking…"
+            disabled={busy() && !linkingAny()}
+            onClick={() => {
+              if (left().length === 1) link(left()[0]!.id);
+              else setChoosing(true);
+            }}
+          >
+            <Icon icon="plus" size={14} /> Link a forge account
+          </BusyButton>
+        </PageAction>
+      </Show>
+      <Show when={error()}>
+        <p class="error">{error()}</p>
+      </Show>
       <div class="panel">
         <div class="panel-h">
           <span>Sign-in accounts</span>
         </div>
-        <div class="secrets-body">
-          <Show when={me.error}>
-            <p class="error">Could not load your identity.</p>
-          </Show>
-          <Show when={error()}>
-            <p class="error">{error()}</p>
-          </Show>
-          <Show
-            when={identities().length > 0}
-            fallback={
-              <Show when={me()}>
-                <p class="empty">
-                  This server is running without the identity store, so there are no linked
-                  accounts to show.
-                </p>
-              </Show>
-            }
-          >
-            <ul class="tok-list">
-              <For each={identities()}>
-                {(i) => (
-                  <li class="tok">
-                    <div class="tok-head">
-                      <Icon icon="user" size={15} class="tok-icon" />
-                      <span class="tok-name">{providerName(providers() ?? [], i.provider)}</span>
-                      <span class="tok-scope mono">{i.handle}</span>
-                      <button
-                        class="btn btn-ghost btn-sm tok-revoke"
-                        disabled={busy() || !canUnlink(identities(), providers() ?? [], i.provider)}
-                        title={
-                          canUnlink(identities(), providers() ?? [], i.provider)
-                            ? undefined
-                            : "Your only way to sign in — link an account you can sign in with first"
-                        }
+        <Show when={me.error}>
+          <p class="panel-note error">Could not load your identity.</p>
+        </Show>
+        <Show when={me.loading && !me.latest}>
+          <p class="panel-note subtle">loading…</p>
+        </Show>
+        <Show
+          when={identities().length > 0}
+          fallback={
+            <Show when={!me.error && me()}>
+              <p class="panel-note subtle">This server keeps no linked accounts.</p>
+            </Show>
+          }
+        >
+          <DetailRows list="Sign-in accounts">
+            <For each={identities()}>
+              {(i) => (
+                <DetailItem>
+                  <DetailRow
+                    label={providerName(providers() ?? [], i.provider)}
+                    note={unlinkable(i.provider) ? undefined : "Your only way to sign in. Link another account to unlink it."}
+                    action={
+                      <RowAction
+                        aria-label={`Unlink ${i.handle}`}
+                        disabled={busy() || !unlinkable(i.provider)}
                         onClick={() => setUnlinking({ provider: i.provider, handle: i.handle })}
                       >
-                        unlink
-                      </button>
-                    </div>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </Show>
-
-          <Show when={linkable(providers() ?? [], identities()).length > 0 && identities().length > 0}>
-            <div class="secrets-actions">
-              {/* One button whatever the operator named its providers: with
-                  one left to link it goes straight there, with several it
-                  asks which. */}
-              <BusyButton
-                class="btn btn-primary btn-sm"
-                busy={linkingAny()}
-                busyLabel="Linking…"
-                disabled={busy() && !linkingAny()}
-                onClick={() => {
-                  const left = linkable(providers() ?? [], identities());
-                  if (left.length === 1) link(left[0]!.id);
-                  else setChoosing(true);
-                }}
-              >
-                <Icon icon="plus" size={14} /> Link a forge account
-              </BusyButton>
-            </div>
-          </Show>
-          <Show when={choosing()}>
-            <Modal
-              title="Link a forge account"
-              purpose="Pick where the account lives. You will sign in there and come back here."
-              icon="plus"
-              busy={busy()}
-              onClose={() => setChoosing(false)}
-              footer={
-                <button class="btn btn-ghost" type="button" onClick={() => setChoosing(false)}>
-                  Cancel
-                </button>
-              }
-            >
-              <div class="link-choices">
-                <For each={linkable(providers() ?? [], identities())}>
-                  {(p) => (
-                    <BusyButton
-                      class="btn btn-ghost"
-                      type="button"
-                      busy={work.busy(linkKey(p.id))}
-                      busyLabel={`Linking ${p.name}…`}
-                      disabled={busy() && !work.busy(linkKey(p.id))}
-                      onClick={() => link(p.id)}
-                    >
-                      {p.name}
-                    </BusyButton>
-                  )}
-                </For>
-              </div>
-            </Modal>
-          </Show>
-          <Show when={unlinking()}>
-            {(u) => (
-              <ConfirmDestructive
-                title={`Unlink your ${providerName(providers() ?? [], u().provider)} account?`}
-                purpose={
-                  isLinkOnly(providers() ?? [], u().provider)
-                    ? "Runs started from that account on the forge will no longer name you."
-                    : "You will no longer be able to sign in with it."
-                }
-                name={u().handle}
-                confirmLabel="Unlink account"
-                busyLabel="Unlinking account…"
-                onConfirm={() => unlink(u().provider)}
-                onClose={() => setUnlinking(null)}
-              >
-                <p>Any roles that were imported from that forge account are removed with it.</p>
-              </ConfirmDestructive>
-            )}
-          </Show>
-          <p class="subtle">
-            <small>
-              <Icon icon="shield-check" size={12} /> Accounts are linked only by signing in to
-              them from here — never by matching email addresses. Linking an account that
-              already signed in on its own folds that history into yours; if it has passkeys,
-              one of them must confirm.
-            </small>
-          </p>
-        </div>
+                        Unlink
+                      </RowAction>
+                    }
+                  >
+                    <span class="mono">{i.handle}</span>
+                  </DetailRow>
+                </DetailItem>
+              )}
+            </For>
+          </DetailRows>
+          <div class="panel-foot">
+            <p>
+              Accounts link by signing in to them, never by email address. Linking an account that already
+              signed in here merges it into yours; if it has passkeys, one of them must confirm.
+            </p>
+          </div>
+        </Show>
       </div>
+
+      <Show when={choosing()}>
+        <Modal
+          title="Link a forge account"
+          purpose="Pick where the account lives. You will sign in there and come back here."
+          icon="plus"
+          busy={busy()}
+          onClose={() => setChoosing(false)}
+          footer={
+            <button class="btn btn-ghost" type="button" onClick={() => setChoosing(false)}>
+              Cancel
+            </button>
+          }
+        >
+          <div class="link-choices">
+            <For each={left()}>
+              {(p) => (
+                <BusyButton
+                  class="btn btn-ghost"
+                  type="button"
+                  busy={work.busy(linkKey(p.id))}
+                  busyLabel={`Linking ${p.name}…`}
+                  disabled={busy() && !work.busy(linkKey(p.id))}
+                  onClick={() => link(p.id)}
+                >
+                  {p.name}
+                </BusyButton>
+              )}
+            </For>
+          </div>
+        </Modal>
+      </Show>
+      <Show when={unlinking()}>
+        {(u) => (
+          <ConfirmDestructive
+            title={`Unlink your ${providerName(providers() ?? [], u().provider)} account?`}
+            purpose={
+              isLinkOnly(providers() ?? [], u().provider)
+                ? "Runs started from that account on the forge will no longer name you."
+                : "You will no longer be able to sign in with it."
+            }
+            name={u().handle}
+            confirmLabel="Unlink account"
+            busyLabel="Unlinking account…"
+            onConfirm={() => unlink(u().provider)}
+            onClose={() => setUnlinking(null)}
+          >
+            <p>Any roles that were imported from that forge account are removed with it.</p>
+          </ConfirmDestructive>
+        )}
+      </Show>
     </>
   );
 }
