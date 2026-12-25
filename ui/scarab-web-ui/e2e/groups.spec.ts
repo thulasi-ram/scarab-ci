@@ -42,15 +42,17 @@ test("a group is created, named as an approver, and warns once it is empty", asy
 
   // Named on an environment, its people are who can approve.
   await nav.getByRole("link", { name: "Environments", exact: true }).click();
-  const list = page.getByRole("list", { name: "Environments" });
-  await list.getByRole("listitem").filter({ hasText: "Production" }).getByRole("link", { name: "Manage" }).click();
+  await page.getByRole("table", { name: "Environments" }).getByRole("link", { name: "Production" }).click();
+  await main.getByRole("button", { name: "Edit Approvers" }).click();
   await main.getByRole("textbox", { name: "Find a person or a group" }).fill("db-");
   await main.getByRole("button", { name: /db-admins/ }).click();
-  await expect(main.getByRole("heading", { name: "2 people can approve now" })).toBeVisible();
-  const who = main.getByRole("list", { name: "Who can approve" });
-  await expect(who.getByRole("listitem").filter({ hasText: "m.diaz" })).toContainText("db-admins");
+  const approvers = main.getByRole("region", { name: "Approvers" });
+  await expect(approvers.getByText(/^2 people can approve now: .*m\.diaz/)).toBeVisible();
+  await expect(
+    approvers.getByRole("list", { name: "Approvers" }).getByRole("listitem").filter({ hasText: "db-admins" }),
+  ).toContainText("Scarab group · 1 person");
   await main.getByRole("button", { name: "Remove ops-lead" }).click();
-  await expect(main.getByRole("heading", { name: "1 person can approve now" })).toBeVisible();
+  await expect(approvers.getByText("1 person can approve now: m.diaz.")).toBeVisible();
   await main.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Production is saved.")).toBeVisible();
 
@@ -66,7 +68,7 @@ test("a group is created, named as an approver, and warns once it is empty", asy
   await dialog.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(main.getByText(/Nobody can approve through db-admins, so deploys that need it wait/)).toBeVisible();
   await main.getByRole("link", { name: "production" }).first().click();
-  await expect(main.getByRole("heading", { name: "Nobody can approve now" })).toBeVisible();
+  await expect(main.getByText(/Nobody can approve now/).first()).toBeVisible();
   await expect(main.getByText(/The gate never opens to everyone/)).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -80,8 +82,8 @@ test("a team of the forge is named as an approver from the search", async ({ pag
 
   const nav = page.getByRole("navigation", { name: "Settings" });
   await nav.getByRole("link", { name: "Environments", exact: true }).click();
-  const list = page.getByRole("list", { name: "Environments" });
-  await list.getByRole("listitem").filter({ hasText: "Production" }).getByRole("link", { name: "Manage" }).click();
+  await page.getByRole("table", { name: "Environments" }).getByRole("link", { name: "Production" }).click();
+  await main.getByRole("button", { name: "Edit Approvers" }).click();
   const search = main.getByRole("textbox", { name: "Find a person or a group" });
   // One nobody named here before, then one that was.
   await search.fill("acme/s");
@@ -91,6 +93,6 @@ test("a team of the forge is named as an approver from the search", async ({ pag
   await search.fill("acme/p");
   await main.getByRole("button", { name: /acme\/platform/ }).click();
   // ops-lead, and two people of whom one is in both teams.
-  await expect(main.getByRole("heading", { name: "3 people can approve now" })).toBeVisible();
+  await expect(main.getByText(/^3 people can approve now/)).toBeVisible();
   await expect(main.getByText("zed-contractor in acme/platform has not signed in to Scarab.")).toBeVisible();
 });
