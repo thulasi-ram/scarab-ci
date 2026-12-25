@@ -21,8 +21,10 @@ use crate::launch::origin::{origin_sha, run_id_for};
 pub const REFUSAL_STATUS: &str = "refusal_status";
 
 /// How long one `set_status` may take, token mint included, before the drain
-/// counts it as failed.
-const POST_TIMEOUT: Duration = Duration::from_secs(60);
+/// counts it as failed. Shorter than the shortest stall cutoff an operator may
+/// give the driver (30 s), so a forge that does not answer costs its post and
+/// not the driver's cycle.
+const POST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How long a message stays claimed from just before its post: longer than
 /// [`POST_TIMEOUT`] and the reads around it, so no other replica takes the
@@ -188,6 +190,33 @@ pub async fn drain_forge_statuses(
     visibility_ms: i64,
     public_url: &str,
 ) -> Result<usize, DbError> {
+    drain_forge_statuses_telling(
+        forge,
+        identities,
+        db,
+        owner,
+        limit,
+        visibility_ms,
+        public_url,
+        &|| {},
+    )
+    .await
+}
+
+/// [`drain_forge_statuses`], calling `progress` before each post, of which
+/// one message may take [`POSTS_PER_DELIVERY`]. A batch against a slow forge
+/// can take longer than the driver's stall cutoff, and each post is progress.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn drain_forge_statuses_telling(
+    forge: &dyn scarab_forge::ForgePort,
+    identities: &dyn scarab_identity::IdentityStore,
+    db: &dyn Db,
+    owner: &str,
+    limit: u32,
+    visibility_ms: i64,
+    public_url: &str,
+    progress: &(dyn Fn() + Sync),
+) -> Result<usize, DbError> {
     let mut msgs = db
         .claim_outbox(owner, Some(RUN_STATUS_CHANGED), limit, visibility_ms)
         .await?;
@@ -206,6 +235,7 @@ pub async fn drain_forge_statuses(
         identities,
         db,
         public_url,
+        progress,
     };
     let mut posted = 0;
     for msg in &msgs {
@@ -383,6 +413,7 @@ struct Drain<'a> {
     identities: &'a dyn scarab_identity::IdentityStore,
     db: &'a dyn Db,
     public_url: &'a str,
+    progress: &'a (dyn Fn() + Sync),
 }
 
 impl Drain<'_> {
@@ -411,6 +442,7 @@ impl Drain<'_> {
                     .renew_outbox_claim(msg.id, owner, POST_CLAIM_MS)
                     .await?;
             }
+            (self.progress)();
             let answer =
                 tokio::time::timeout(POST_TIMEOUT, self.forge.set_status(&repo, &commit, status))
                     .await
