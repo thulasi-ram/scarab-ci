@@ -17,7 +17,7 @@ use crate::common::{fresh_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::stores::*;
-use scarab_engine::{cancel_run_request, EventPayload, RunId, RunStatus, Scheduler};
+use scarab_engine::{cancel_run_request, EventPayload, RunId, RunStatus, Scheduler, RUN_FINISHED};
 use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::{drain_forge_statuses, trigger_runs_from_event, AdmissionPorts};
 use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryIdentities, PgCut};
@@ -53,6 +53,8 @@ struct Outcome {
     /// Every journalled event but `AttemptReadopted`, which says a unit was
     /// found again.
     journal: Vec<String>,
+    /// How many messages tell a follow-up Pipeline that the Run finished.
+    finished: i64,
     /// The last commit status of the Run and of its Check lane.
     ci: Option<StatusState>,
     advisory: Option<StatusState>,
@@ -221,7 +223,8 @@ impl Shard {
         );
     }
 
-    /// The Run ended and no message of it waits.
+    /// The Run ended and no message of it waits for the scheduler or the
+    /// status drain.
     async fn settled(&self, run: &RunId) -> bool {
         let status = self.direct.run_status(run).await.unwrap().unwrap();
         status.is_terminal() && self.pending(run).await.is_empty()
@@ -229,9 +232,12 @@ impl Shard {
 
     async fn pending(&self, run: &RunId) -> Vec<String> {
         sqlx::query_scalar(
-            "SELECT kind FROM outbox WHERE run_id = $1 AND dispatched_at IS NULL ORDER BY id",
+            "SELECT kind FROM outbox WHERE run_id = $1 AND kind <> $2 AND dispatched_at IS NULL
+             ORDER BY id",
         )
         .bind(&run.0)
+        // The follow-up drain takes these, and it does not run here.
+        .bind(RUN_FINISHED)
         .fetch_all(self.pool())
         .await
         .unwrap()
@@ -254,6 +260,13 @@ impl Shard {
         };
         let journal = self.direct.events(run).await.unwrap();
         let steps = self.direct.steps_of_run(run).await.unwrap();
+        let finished =
+            sqlx::query_scalar("SELECT count(*) FROM outbox WHERE run_id = $1 AND kind = $2")
+                .bind(&run.0)
+                .bind(RUN_FINISHED)
+                .fetch_one(self.pool())
+                .await
+                .unwrap();
         let units = unit(run, "");
         let mut stopped: Vec<String> = exec
             .cancelled_handles()
@@ -274,6 +287,7 @@ impl Shard {
                         .replace(sha, "SHA")
                 })
                 .collect(),
+            finished,
             ci: last("scarab/ci"),
             advisory: last("scarab/ci/advisory"),
             attempts: steps
@@ -326,6 +340,7 @@ async fn a_run_ends_the_same_whichever_write_loses_its_answer() {
         return;
     };
     assert_eq!(ended.status, RunStatus::Succeeded, "{ended:#?}");
+    assert_eq!(ended.finished, 1);
     assert_eq!(ended.ci, Some(StatusState::Success));
     assert_eq!(ended.advisory, Some(StatusState::Failure));
     assert_eq!(ended.attempts, ["scan/a1", "test/a1", "test/a2"]);
