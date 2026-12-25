@@ -125,9 +125,32 @@ pace that used to take a much larger team. This is the Woodpecker "speed of
 development" point. Keep it about development pace and never imply an AI
 product feature.
 
-**Never** write "AI-native CI", "built for the age of AI", "LLM-powered", or any AI
-capability; there is none in the code. If a sentence can't be tied to cheap
-waiting or the auditable log, drop the AI angle instead of forcing it in.
+The home page answers "is this AI slop?" by naming what checks the code. Keep each item to what
+exists:
+
+- ✅ The counts, while they hold: 7 faults (the `just test chaos` scenarios without
+  `two-replicas`, which has none), 11 invariants (P1 to P11 of the model), and 5,000+ tests (the Rust
+  suite in `ci.yml`, 5,388 on 2026-12-25). Change the page when they change.
+- ✅ "Jepsen-style fault tests" (`crates/scarab-chaos`, `just test chaos`), run by hand on a kind
+  cluster. Not "Jepsen-tested": Jepsen did not test Scarab.
+- ✅ "A model checker" (`experiments/gate-model`, Stateright), run by hand, on a model of the gate
+  and rerun rules.
+- ✅ "Formal invariants, model-checked": P1 to P11 are all `always` properties, checked in every state
+  the model can reach. Say beside it that this proves the model, not the Rust code.
+- ❌ "Formally verified", "Lean proofs", or any proof about the Rust code. There are none.
+
+The home page's "Why now" names one AI integration, the MCP plugin, and two directions: more human
+approval points and more integrations for agents. What we may say there:
+
+- ✅ With the MCP plugin, an agent can read Runs and logs, start a pipeline, and rerun, retry or
+  cancel, as the person who connected it and within the operations they ticked.
+- ✅ "It can't approve a gate." No plugin can be granted `gate.approve`.
+- ✅ "We want … more HITL and more ~~AI-native~~ AI-first integrations", as a direction.
+  "AI-native" appears only struck out. Name a feature only once it ships.
+
+**Never** write "AI-native CI", "built for the age of AI", "LLM-powered", or any AI capability in
+the engine; there is none. If a sentence can't be tied to cheap waiting, the auditable log or the
+MCP plugin, drop the AI angle instead of forcing it in.
 
 ## The Woodpecker lineage (mention it respectfully)
 
@@ -138,6 +161,19 @@ can keep up. Supporting only Kubernetes drops the extra backends on purpose
 ([ADR-0005](adr/0005-tenancy-and-k8s-only.md)), and the durable core addresses
 the orphaned-build problem that Woodpecker and Drone operators hit.
 Show respect and say where we differ; never take a swipe.
+
+The home page says Scarab was born out of frustration with Jenkins, Drone and Woodpecker: we found
+no free, open-source CI we wanted to run, and Woodpecker came closest. What we may say about
+Woodpecker there (checked against v3.21.0, 2026-12-25):
+
+- ✅ "Lowest common denominator", with the reason beside it: six forges and three backends
+  (Docker, Kubernetes, local), so it keeps to what they share.
+- ✅ "No approval inside a pipeline." A maintainer confirms it in
+  [discussion 3638](https://github.com/woodpecker-ci/woodpecker/discussions/3638).
+- ❌ "Woodpecker has no approvals." Its `Require approval for` setting holds a whole pipeline
+  before it starts.
+- ❌ "There is no free, open-source CI", or "none has approvals". There are several, and Jenkins
+  has an `input` step. Say what *we* could not find.
 
 ## Claims we don't make (the code or the market won't back them)
 
@@ -168,10 +204,11 @@ Show respect and say where we differ; never take a swipe.
    Postgres test fails the job), but `e2e.yml` runs the live-cluster and full-stack
    tiers (`just test e2e`) only on PRs labelled `ci:full` and weekly.
 
-**Keep a visible Status line, and don't apologise for it.** Durable engine:
+**Say "beta" until 1.0.0, and don't apologise for it.** Every release before 1.0.0 is a beta, past
+alpha. The home page says so and links the README's Status section, which keeps the detail. Durable engine:
 proven. Forge-native domain model: proven against a fake forge. Forge adapters
 and Kubernetes execution: implemented and tested, not yet hardened. Being upfront
-in that one line is what makes every other claim believable.
+there is what makes every other claim believable.
 
 ## Voice
 

@@ -7,8 +7,9 @@
 // `?gates=` picks another state for the inbox: `empty` (all clear),
 // `waiting` (nothing failed), `failed` (nothing waiting), `error` (both
 // lists fail), `error-failed` (the failed list fails), `live` (a gate
-// starts waiting 12s after load, and an agent rejects one 24s after load)
-// and `cut` (more gates wait than the server reads in one request).
+// starts waiting 12s after load, and an agent rejects one 24s after load),
+// `cut` (more gates wait than the server reads in one request) and `few`
+// (two Runs wait, so the docs' screenshot has room for the whole dashboard).
 import type { components } from "../api/schema";
 import type { GateFailure, GateFailuresPage } from "../api/runs";
 import { ENV_GATE_RUN_ID, GATES_RUN_ID, RICH_RUN_ID } from "./runs";
@@ -22,8 +23,8 @@ type GateRunDto = components["schemas"]["GateRunDto"];
 const hour = 60 * min;
 const day = 24 * hour;
 
-export type GateScene = "default" | "empty" | "waiting" | "failed" | "error" | "error-failed" | "live" | "cut";
-const SCENES: readonly GateScene[] = ["default", "empty", "waiting", "failed", "error", "error-failed", "live", "cut"];
+export type GateScene = "default" | "empty" | "waiting" | "failed" | "error" | "error-failed" | "live" | "cut" | "few";
+const SCENES: readonly GateScene[] = ["default", "empty", "waiting", "failed", "error", "error-failed", "live", "cut", "few"];
 let scene: GateScene = "default";
 
 /** Pick the inbox's state from `?gates=`; anything else keeps the default. */
@@ -260,6 +261,7 @@ const unavailable = () => new Response("unavailable", { status: 503, statusText:
 export function waitingGatesRoute(): Response {
   if (scene === "error") return unavailable();
   let gates = scene === "empty" || scene === "failed" ? [] : WAITING;
+  if (scene === "few") gates = gates.filter((g) => [envRun.run_id, forkRun.run_id].includes(g.run_id));
   if (scene === "live" && Date.now() >= LIVE_WAIT.reached_at) gates = [LIVE_WAIT, ...gates];
   // The server reads at most 1000 open waits per request.
   const page: GateWaitsPage =

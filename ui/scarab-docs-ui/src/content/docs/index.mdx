@@ -4,7 +4,11 @@ description: A CI engine for Kubernetes that plugs into your forge. The control 
 template: splash
 hero:
   layout: split-left
-  tagline: A CI engine for Kubernetes that plugs into your forge. Each run is saved as state, so it survives a control-plane restart.
+  announcement:
+    text: Beta until 1.0.0
+    link: https://github.com/thulasi-ram/scarab-ci/releases
+  tagline: |
+    <p class="sc-lead">A modern CI engine for Kubernetes, born out of frustration with Jenkins, Drone and Woodpecker.</p>
   image:
     # The beetle mark: ink and gold on light, cream and gold on dark.
     light: ../../assets/brand/scarab.svg
@@ -19,27 +23,92 @@ hero:
       link: https://demo-scarab.ahiravan.dev/
       icon: external
       variant: secondary
-    - text: Why an engine, not a runner
-      link: /scarab-ci/tech/adr/0001-ci-as-durable-execution/
-      icon: open-book
-      variant: minimal
 ---
 
 import AsciiScene from '../../components/AsciiScene.astro';
 
-Scarab gives you a CI that plugs into your forge (pipelines in your repo, PR checks, secrets,
-approvals, a UI) on a control plane that saves each run as durable **state**. If the control
-plane restarts partway through a run, the run carries on from its last completed step.
+<div class="sc-flow">
+  <div class="sc-rail"><span><a href="/scarab-ci/usage/policies/">Policies</a>: org rules such as "no deploys from a fork", checked at every diamond</span></div>
+  <div class="sc-steps">
+    <div class="sc-stage">
+      <div class="sc-row"><span class="sc-node from">push</span><span class="sc-link"><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span></span></div>
+      <p class="sc-name">GitHub and Forgejo</p>
+      <p class="sc-text">Both at once, on one server.</p>
+    </div>
+    <div class="sc-stage">
+      <div class="sc-row"><span class="sc-node ok">build</span><span class="sc-link"><span class="sc-wire"></span><span class="sc-drop"></span><span class="sc-wire"></span><svg class="sc-fan" aria-hidden="true"><path d="M0 75H60M60 19H9Q1 19 1 27V123Q1 131 9 131H60"/></svg></span></div>
+      <p class="sc-name"><a href="/scarab-ci/usage/pipeline-syntax/">Steps</a></p>
+      <p class="sc-text">Each in its own Pod, in parallel.</p>
+    </div>
+    <div class="sc-stage fan">
+      <span class="sc-up lib"></span>
+      <div class="sc-row"><div class="sc-branches"><span class="sc-node ok">test</span><span class="sc-node ok">lint</span><span class="sc-node ok">scan</span></div><span class="sc-link"><svg class="sc-fan join" aria-hidden="true"><path d="M0 75H60M60 19H9Q1 19 1 27V123Q1 131 9 131H60"/></svg><span class="sc-wire"></span></span></div>
+    </div>
+    <div class="sc-stage">
+      <div class="sc-row"><span class="sc-over"><span class="sc-drop"></span></span><span class="sc-node wait">approve</span><span class="sc-link"><span class="sc-wire"></span><span class="sc-drop later"></span><span class="sc-wire"></span></span></div>
+      <p class="sc-name"><a href="/scarab-ci/usage/environments/">Environment approvers</a></p>
+      <p class="sc-text">The Run waits here. The org says who can let it through.</p>
+    </div>
+    <div class="sc-stage">
+      <div class="sc-row"><span class="sc-node todo">deploy</span><span class="sc-link"><span class="sc-wire"></span></span></div>
+      <p class="sc-name"><a href="/scarab-ci/usage/cloud-identities/">Cloud identities</a></p>
+      <p class="sc-text">Short-lived credentials, no keys to store.</p>
+    </div>
+    <div class="sc-stage">
+      <span class="sc-up plug"></span>
+      <div class="sc-row"><span class="sc-node todo">live</span></div>
+    </div>
+  </div>
+  <div class="sc-base"><span><a href="/scarab-ci/usage/libraries/">Libraries</a>: Steps to reuse</span><span><a href="/scarab-ci/usage/deploying-with-argo-cd/">Plugins</a>: Argo CD, MCP</span></div>
+</div>
 
-Most CI tools give you one half of that. **Workflow engines** (Argo, Tekton, Temporal) have a
-durable core that survives a crash, but forge integration, in-repo config, PR checks, identity,
-secrets, the DSL and the UI are all yours to build. **CIs that live in your forge** (GitHub
-Actions, GitLab, Woodpecker, Drone) hand you all of that, but underneath they are plain job
-runners: if the control plane restarts mid-run, the run is orphaned or starts over.
+<div class="sc-slop">
+  <h2 id="ai-slop">AI <del>slop</del> <span>maybe not.</span></h2>
+  <p>We build Scarab with AI tools, which is a fair reason to doubt the code. So we kill its servers mid‑run, freeze its leader, and check what is left.</p>
+</div>
 
-![The Scarab dashboard: an action inbox of runs paused on a gate, recently visited repos shown as pass/fail status cards, and the repo list sorted by what you touched last](../../assets/dashboard.jpg)
+<div class="sc-proof">
+  <div class="sc-proof-item">
+    <p class="sc-proof-num">7</p>
+    <div>
+      <p class="sc-proof-head">distributed-system faults</p>
+      <p class="sc-proof-text">[Jepsen-style tests](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) on a live cluster kill a server while it saves a Step's output, freeze the scheduler's leader, or delete a storage Pod mid-transfer. A checker then looks for [broken rules](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) in the event log, the Pods, the database and the bucket.</p>
+    </div>
+  </div>
+  <div class="sc-proof-item">
+    <p class="sc-proof-num">11</p>
+    <div>
+      <p class="sc-proof-head">formal invariants, model-checked</p>
+      <p class="sc-proof-text">[A formal model](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model) of approvals and reruns. [Stateright](https://github.com/stateright/stateright) checks it in every order of events, over seven small pipelines. It found four engine bugs our tests had missed, all fixed since. It proves the model, not the Rust code.</p>
+    </div>
+  </div>
+  <div class="sc-proof-item">
+    <p class="sc-proof-num">5,000+</p>
+    <div>
+      <p class="sc-proof-head">tests, on every PR</p>
+      <p class="sc-proof-text">The ones that save state use a real Postgres and a real object store. Some stop the engine partway through a Run and check that it resumes from the last completed Step. A PR with no Rust in it skips them all.</p>
+    </div>
+  </div>
+</div>
+
+## Why
+
+We couldn't find a free, open-source CI that we wanted to run.
+[Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common denominator of
+the forges and backends it supports.
+
+We wanted a deploy that waits for the right people to approve it, and a run that survives a server
+restart. In Scarab you name the approvers on an [Environment](/scarab-ci/usage/environments/), and
+the Step that deploys there waits for them. If the server restarts, the run carries on from its last
+completed step.
+
+![The Scarab dashboard: the Runs waiting for your approval, your pinned and recently visited repositories with their latest results, and the list of repositories](../../assets/dashboard.jpg)
 
 ## What makes it different
+
+Argo, Tekton and Temporal survive a crash, but you build the CI yourself: webhooks, PR checks,
+secrets, the UI. GitHub Actions, GitLab, Woodpecker and Drone give you the CI, but if the control
+plane restarts mid-run, the run is orphaned or starts over. We wanted both.
 
 <figure class="sc-home-camps" role="img" aria-label="Workflow engines have a durable core but are not CI; forge CIs are batteries-included but not durable. Scarab is both at once.">
   <svg viewBox="0 0 640 224" xmlns="http://www.w3.org/2000/svg" class="sc-home-camps-svg">
@@ -68,31 +137,24 @@ runners: if the control plane restarts mid-run, the run is orphaned or starts ov
 
 <dl class="sc-home-specsheet">
   <div class="sc-home-spec-row">
-    <dt class="sc-home-spec-key">cohesion</dt>
-    <dd class="sc-home-spec-body">
-      <p class="sc-home-spec-claim">Forge CI and engine, shipped together.</p>
-      <p class="sc-home-spec-support">A CI that plugs into your forge (DSL, secrets, approvals, identity, UI) on a durable engine. You don't have to build a CI on top of a workflow engine, and you don't have to accept a job-runner CI with nothing durable underneath.</p>
-    </dd>
-  </div>
-  <div class="sc-home-spec-row">
     <dt class="sc-home-spec-key">durability</dt>
     <dd class="sc-home-spec-body">
       <p class="sc-home-spec-claim">Runs survive control-plane restarts.</p>
-      <p class="sc-home-spec-support">A durable state machine on Postgres, modelled on DBOS. When the control plane restarts, a run resumes from its last completed step, and each step runs exactly once.</p>
+      <p class="sc-home-spec-support">Each run is saved in Postgres as it goes, an idea we took from [DBOS](https://www.dbos.dev/). After a restart it resumes from the last completed step, and each step runs exactly once.</p>
     </dd>
   </div>
   <div class="sc-home-spec-row">
     <dt class="sc-home-spec-key">identity</dt>
     <dd class="sc-home-spec-body">
       <p class="sc-home-spec-claim">No long-lived cloud keys.</p>
-      <p class="sc-home-spec-support">A step asks for a cloud identity by name and gets a short-lived token Scarab signs for it, which your cloud exchanges for its own credentials, instead of a long-lived key. The cloud is given Scarab's public keys once, so the server needs no public URL. The identity isn't tied to one forge; adapters for GitHub and Forgejo are implemented today. See Status.</p>
+      <p class="sc-home-spec-support">A step asks for a cloud identity by name and gets a short-lived token, which your cloud exchanges for its own credentials. You give the cloud Scarab's public keys once, so the server needs no public URL.</p>
     </dd>
   </div>
   <div class="sc-home-spec-row">
     <dt class="sc-home-spec-key">the DSL</dt>
     <dd class="sc-home-spec-body">
       <p class="sc-home-spec-claim">Typed pipelines, not templated YAML.</p>
-      <p class="sc-home-spec-support">You write YAML with CEL expressions, and Scarab compiles it to a typed intermediate representation. Every pipeline becomes one flat recursive DAG: <code>invoke</code> handles reuse, and matrix is a modifier on a step.</p>
+      <p class="sc-home-spec-support">You write YAML with CEL expressions, and Scarab compiles it to a typed DAG. <code>invoke</code> handles reuse, and matrix is a modifier on a step.</p>
     </dd>
   </div>
 </dl>
@@ -101,22 +163,18 @@ runners: if the control plane restarts mid-run, the run is orphaned or starts ov
 
 <AsciiScene name="dungroller" fontSize={3.33} class="ascii-accent" />
 
-As pipelines get longer and more autonomous (agents, review gates that sit open for hours,
-workflows that span days), "the job died, click re-run" stops being good enough. Scarab can hold
-a paused run at almost no cost and pick up where it left off, and it keeps an event log that
-only ever grows, so you can see everything that happened.
-We also build Scarab with AI tools: a small team writing systems software at a pace that used to
-need many more people.
+Agents write more of the code and start more of the builds, and a person still has to say yes. We
+want Scarab to be good at both, with more HITL (human in the loop) and more ~~AI-native~~ AI-first
+integrations.
+
+**People decide.** A Run waits for an approval at almost no cost, for hours or for days, and then
+picks up where it left off.
+
+**Agents do the work.** With the [MCP plugin](/scarab-ci/usage/mcp-plugin/), Claude can read your
+Runs and logs, start a pipeline, or retry a failed Step. It acts as you, and only does what you
+allowed. It can't approve a gate.
 
 ![A Scarab run: the step DAG, live logs, and an event timeline showing a retried step and the run paused on a manual deploy gate](../../assets/run-detail.jpg)
-
-## Lineage
-
-Scarab owes its shape to [Woodpecker](https://woodpecker-ci.org/): lean CI that lives in your
-forge, without enterprise overhead. It's shaped just as much by Woodpecker's *limits*: the many
-backends it has to support, and the pace a volunteer project can sustain. Supporting only
-Kubernetes drops that backend burden on purpose, and a small team using AI can now keep up a
-faster pace.
 
 ## Where to go next
 
@@ -124,46 +182,171 @@ faster pace.
   <a class="sc-home-next-el" href="/scarab-ci/get-started/run-locally/">
     <span class="sc-home-next-main">
       <span class="sc-home-next-label">Run it locally</span>
-      <span class="sc-home-next-desc">bring up Postgres + MinIO + a kind cluster and watch a pipeline complete</span>
+      <span class="sc-home-next-desc">Postgres, MinIO and a kind cluster on your machine, and a pipeline to watch</span>
     </span>
     <span class="sc-home-next-arrow" aria-hidden="true">&rarr;</span>
   </a>
   <a class="sc-home-next-el" href="/scarab-ci/tech/context/">
     <span class="sc-home-next-main">
-      <span class="sc-home-next-label">Read the design</span>
-      <span class="sc-home-next-desc">the core idea, the durability contract (what is and isn't guaranteed), the domain vocabulary, and 40+ ADRs explaining the decisions</span>
+      <span class="sc-home-next-label">See how it works</span>
+      <span class="sc-home-next-desc">what Scarab guarantees, what it doesn't, and the words we use</span>
+    </span>
+    <span class="sc-home-next-arrow" aria-hidden="true">&rarr;</span>
+  </a>
+  <a class="sc-home-next-el" href="/scarab-ci/tech/adr/readme/">
+    <span class="sc-home-next-main">
+      <span class="sc-home-next-label">Read the ADRs</span>
+      <span class="sc-home-next-desc">100+ decisions, and the alternatives we turned down</span>
     </span>
     <span class="sc-home-next-arrow" aria-hidden="true">&rarr;</span>
   </a>
 </div>
 
-:::note[Status]
-Scarab is not a shipped product yet. **Tested against real Postgres, in CI:** the durable
-engine, crash and resume, exactly-once execution, restarting a single step, gates, the
-content-addressed workspace, `invoke`, secrets, and cloud identity tokens. `ci.yml` runs the
-workspace suite on every push to main and on every PR that touches Rust code. **Tested against
-a fake forge:** webhook → in-repo config → run → commit statuses posted back. **Implemented, and
-run against real forges by hand:** the GitHub and Forgejo adapters (webhook ingest and commit
-statuses); `just test e2e` drives a real Forgejo from hook to Run, and the live demo takes
-its webhooks from a GitHub App. **Implemented, and tested on a kind cluster:** Pod execution and
-re-attach (`scarab-executor-k8s`) and the results-egress sidecar (`docker/sidecar/`).
-`e2e.yml` runs those tests with `just test e2e` on PRs labelled `ci:full` and weekly, not on every
-PR. **Tested for one case:** control-plane crash and resume with a real Pod in flight. The
-`just test e2e` test SIGKILLs the server while a step Pod runs, the server restarts in the same Pod
-and re-adopts the Attempt; it passes on a local kind cluster and in `e2e.yml`. **Not
-proven yet:** a server moved to another node or a lost node, and production-scale load.
-**Missing:** `on: upstream` across repositories; it follows pipelines in the same repository only.
-**Out of scope:** continuous delivery.
-Scarab runs and governs the run that deploys and keeps no record of what is live after it ends;
-your CD tool does that ([Deploying with Argo CD](/scarab-ci/usage/deploying-with-argo-cd/)).
-:::
-
-## References
-
-- [ADR-0005: Tenancy & deployment: Kubernetes as the only backend](/scarab-ci/tech/adr/0005-tenancy-and-k8s-only/)
+Every release before 1.0.0 is a beta, so things can still change. The
+[release notes](https://github.com/thulasi-ram/scarab-ci/releases) list the breaking changes first,
+and the README says [what is tested and how](https://github.com/thulasi-ram/scarab-ci#status).
 
 <style>{`
-/* ===== Home-page scoped styles (sc-home-*) — do not leak to other pages ===== */
+/* ===== Home-page scoped styles — do not leak to other pages ===== */
+
+/* ---- A section starts well clear of the one above it ---- */
+.sl-markdown-content > .sl-heading-wrapper.level-h2 { margin-top: 5.5rem; }
+.sl-markdown-content > .sl-heading-wrapper.level-h2 h2 { font-size: 1.5rem; line-height: 1.3; }
+@media (max-width: 900px) { .sl-markdown-content > .sl-heading-wrapper.level-h2 { margin-top: 4.5rem; } }
+
+/* ---- Beside the logo: what Scarab is, and what it gives you ---- */
+.hero .tagline { max-width: 31rem; }
+@media (min-width: 1024px) { .hero .hero-info { flex: 0 0 29rem; } .hero .hero-image { flex: 1 1 0; min-width: 0; } }
+.sc-lead { margin: 0; font-size: 1.25rem; line-height: 1.45; }
+.sl-markdown-content .sc-flow p, .sl-markdown-content .sc-flow div { margin: 0; }
+.sc-flow { --sc-line: color-mix(in oklab, var(--muted-foreground) 80%, var(--background)); margin: 0 0 4rem; }
+.sl-markdown-content .sc-flow .sc-node { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 0.5rem; height: 2.375rem; padding: 0 0.85rem; border: 1.5px solid var(--scarab-emerald); border-radius: 3px; background: var(--background); font-family: var(--sl-font-mono); font-size: 0.9rem; font-weight: 500; line-height: 1; white-space: nowrap; color: var(--foreground); }
+.sc-node.ok::before { content: "\\2713"; color: var(--scarab-emerald); }
+.sl-markdown-content .sc-flow .sc-node.from { border-color: var(--border); }
+.sl-markdown-content .sc-flow .sc-node.wait { border-color: var(--scarab-copper); box-shadow: 0 0 0 4px color-mix(in oklab, var(--scarab-copper) 18%, transparent); }
+.sc-node.wait::before { content: "1 of 2"; color: var(--scarab-copper); }
+.sl-markdown-content .sc-flow .sc-node.todo { border-color: var(--border); color: var(--muted-foreground); }
+.sl-markdown-content .sc-flow .sc-name { margin-top: 1rem; font-family: var(--scarab-display); font-size: 1.05rem; font-weight: 700; line-height: 1.3; color: var(--foreground); }
+.sl-markdown-content .sc-flow .sc-name a { font: inherit; }
+.sl-markdown-content .sc-flow .sc-text { margin-top: 0.3rem; font-size: 0.9rem; line-height: 1.5; color: var(--muted-foreground); }
+/* 1.5px, like the fan's strokes. A 1.5px border is rounded down to 1px on a
+ * 1x screen, so this is a 2px one scaled. */
+.sc-wire { flex: 1 1 0; height: 0; border-top: 2px solid var(--sc-line); transform: scaleY(0.75); }
+.sc-stage .sc-row { position: relative; display: flex; align-items: center; height: 2.375rem; }
+.sc-stage .sc-name, .sc-stage .sc-text { padding-right: 1.25rem; }
+/* From just before the first diamond, which is in the middle of the first gap,
+ * and as far in from the right, so it is centred over the Run. */
+.sl-markdown-content .sc-flow .sc-rail { display: flex; align-items: center; justify-content: center;  height: 2.3rem; margin: 0 calc(10% + 10px); padding: 0 0.6rem; border: 2px dotted var(--scarab-copper); border-radius: 0.5rem; font-size: 0.9rem; text-align: center; color: var(--muted-foreground); }
+.sl-markdown-content .sc-rail a { font-family: var(--scarab-display); font-weight: 700; color: var(--scarab-copper); border-color: var(--scarab-copper); text-decoration-color: var(--scarab-copper); }
+/* Every gap between two boxes is the same: each stage is its box and a link,
+ * and grows by an equal share. The captions add no width of their own. */
+.sc-steps { display: flex; padding-top: 4.9rem; }
+.sc-stage { flex: 1 0 auto; }
+.sc-stage:last-child { flex: none; width: 5.6rem; }
+.sl-markdown-content .sc-flow .sc-stage .sc-name, .sl-markdown-content .sc-flow .sc-stage .sc-text { width: 0; min-width: 100%; text-wrap: balance; }
+.sl-markdown-content .sc-flow .sc-node:not(.wait) { width: 5.6rem; justify-content: center; }
+/* What the org adds, on a rail under the Run, from where a library joins it (a
+ * Step) to where a plugin does (Argo CD says the deploy is live). */
+.sc-stage { position: relative; }
+.sc-up { position: absolute; bottom: -1.5rem; border-left: 2px dotted var(--sc-line); }
+.sc-up { left: calc(2.8rem - 1px); }
+.sc-up.lib { top: 94px; }
+.sc-up.plug { top: 38px; }
+.sl-markdown-content .sc-flow .sc-base { display: flex; align-items: center; justify-content: space-between; gap: 0.3rem 2.5rem; height: 2.3rem; margin: 1.5rem 1.4rem 0 calc(40% - 37px); padding: 0 1rem; border: 2px dotted var(--sc-line); border-radius: 0.5rem; font-size: 0.9rem; color: var(--muted-foreground); }
+.sl-markdown-content .sc-base span { margin: 0; }
+.sl-markdown-content .sc-base a { font-family: var(--scarab-display); font-weight: 700; }
+.sc-link { display: flex; align-items: center; flex: 1 1 0; }
+.sc-link { min-width: 4rem; }
+.sc-drop { position: relative; z-index: 1; flex: none; width: 0.6rem; height: 0.6rem; margin: 0 0.15rem !important; }
+.sc-drop::before { content: ""; position: absolute; left: calc(50% - 1px); bottom: 100%; height: 5.8rem; border-left: 2px dotted var(--scarab-copper); }
+.sc-drop::after { content: ""; position: absolute; inset: 0; transform: rotate(45deg); border-radius: 0.1rem; background: var(--scarab-copper); }
+.sc-drop.later::after { background: var(--background); border: 1.5px solid var(--scarab-copper); }
+.sc-over { position: absolute; left: 4.2rem; top: -0.3rem; z-index: 2; }
+.sc-over .sc-drop { display: block; }
+.sc-over .sc-drop::before { height: 4.6rem; }
+/* Three Steps side by side: centred on the wire, taller than the row. */
+.sc-branches { display: grid; gap: 18px 0.5rem; flex: none; }
+.sl-markdown-content .sc-flow .sc-branches .sc-node { margin: 0; }
+/* Drawn like the Run page's graph (Dag.tsx): one shared vertical, 8px corners.
+ * Unlike there, the single line meets that vertical square. The strokes run
+ * past the edge, so the width sets how long the lines to the boxes are. */
+.sl-markdown-content .sc-flow .sc-fan { flex: none; width: 32px; height: 150px; max-width: none; margin: 0; overflow: hidden; }
+.sc-fan.join { transform: scaleX(-1); }
+.sc-fan path { fill: none; stroke: var(--sc-line); stroke-width: 1.5; }
+@media (max-width: 1023px) {
+  .sc-up { display: none; }
+  .sl-markdown-content .sc-flow .sc-base { flex-wrap: wrap; justify-content: center; height: auto; margin: 0; padding: 0.6rem 0.9rem; }
+  .sl-markdown-content .sc-flow .sc-rail { width: auto; margin: 0 0 1.5rem; height: auto; padding: 0.6rem 0.9rem; }
+  .sc-flow { padding-right: 0; }
+  .sc-steps { flex-direction: column; padding-top: 0; }
+  .sc-stage { padding-bottom: 1.5rem; }
+  .sc-stage:last-child { width: auto; }
+  .sc-drop::before, .sl-markdown-content .sc-flow .sc-fan { display: none; }
+  .sc-stage.fan { padding-bottom: 2.1rem; }
+  .sc-stage.fan .sc-link { display: none; }
+  .sc-branches { grid-auto-flow: column; }
+  .sc-link > .sc-drop + .sc-wire, .sc-link > .sc-wire:only-child { display: none; }
+}
+@media (max-width: 350px) {
+  .sl-markdown-content .sc-flow .sc-branches .sc-node { width: auto; }
+}
+
+/* ---- "AI slop" introduction ---- */
+.sc-slop { display: grid; grid-template-columns: auto 1fr; gap: 3.5rem; align-items: center; margin: 0; }
+.sl-markdown-content .sc-slop > * { margin: 0; }
+.sl-markdown-content .sc-slop h2 {
+  font-family: var(--scarab-display);
+  font-size: clamp(2.75rem, 4.6vw, 3.75rem);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 0.86;
+  white-space: nowrap;
+  border: 0;
+  padding: 0;
+}
+/* The theme sets body-text elements to 15px on wide screens. */
+.sl-markdown-content .sc-slop h2 del { position: relative; display: inline-block; font-size: 1em; line-height: inherit; text-decoration: none; }
+.sc-slop del::after {
+  content: "";
+  position: absolute;
+  inset: 0.51em -0.04em auto;
+  height: 0.085em;
+  background: var(--scarab-copper);
+}
+.sl-markdown-content .sc-slop h2 span {
+  display: block;
+  margin-top: 0.45em;
+  font-size: 0.5em;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--muted-foreground);
+}
+.sl-markdown-content .sc-slop p { font-size: 1.1rem; line-height: 1.6; }
+
+/* ---- What checks the code ---- */
+.sc-proof { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.5rem; margin: 3rem 0 1.75rem; }
+.sl-markdown-content .sc-proof p, .sl-markdown-content .sc-proof-item, .sl-markdown-content .sc-proof-item > * { margin: 0; }
+.sc-proof-item { border-top: 2px solid var(--foreground); padding-top: 1.25rem; }
+.sl-markdown-content .sc-proof .sc-proof-num {
+  margin-bottom: 0.8rem;
+  font-family: var(--scarab-display);
+  font-size: 3rem;
+  font-weight: 700;
+  letter-spacing: -0.05em;
+  line-height: 0.85;
+}
+.sc-proof-head { font-family: var(--scarab-display); font-size: 1.15rem; font-weight: 700; line-height: 1.25; }
+.sl-markdown-content .sc-proof .sc-proof-text {
+  margin-top: 0.4rem;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+@media (max-width: 860px) {
+  .sc-slop, .sc-proof { grid-template-columns: 1fr; }
+  .sc-slop { gap: 1.75rem; }
+}
 
 /* ---- Positioning diagram ---- */
 .sc-home-camps { margin: 0 0 2.5rem; padding: 0; }
@@ -256,7 +439,7 @@ your CD tool does that ([Deploying with Argo CD](/scarab-ci/usage/deploying-with
 }
 
 /* ---- Editorial "next" links ---- */
-.sc-home-next { margin: 0; }
+.sl-markdown-content .sc-home-next { margin: 1rem 0 0; }
 .sc-home-next-el {
   display: flex;
   align-items: center;

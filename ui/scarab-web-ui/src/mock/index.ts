@@ -92,7 +92,7 @@ export function installMock() {
   setMaintainsScene(new URLSearchParams(window.location.search).get("maintains"));
   // An org with no Environments: `?environments=none`.
   setEnvironmentsScene(new URLSearchParams(window.location.search).get("environments"));
-  // The dashboard inbox's state: `?gates=empty|waiting|failed|error|error-failed|live|cut`.
+  // The dashboard inbox's state: `?gates=empty|waiting|failed|error|error-failed|live|cut|few`.
   setGateScene(new URLSearchParams(window.location.search).get("gates"));
   // A plugin page's Connections section: `?connections=cap|error|loading`.
   setConnectionScene(new URLSearchParams(window.location.search).get("connections"));
