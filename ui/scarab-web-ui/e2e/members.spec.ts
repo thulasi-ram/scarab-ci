@@ -1,6 +1,6 @@
 // Org Members and a repository's Access, in mock mode: who holds which role,
-// the people who signed in with no role, granting from a row or from the
-// header, and a member's page addressed by id.
+// the people who signed in with no role, granting from a row or from beside
+// the page title, and a member's page addressed by id.
 import { test, expect, type Locator, type Page } from "@playwright/test";
 
 function collectErrors(page: Page): string[] {
@@ -47,14 +47,13 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   const sam = table.getByRole("row").filter({ hasText: "Sam Patel" });
   await expect(sam.getByRole("cell").nth(3)).toHaveText("not linked");
   // "No forge account" shows only the people with none, with a count.
-  const noForge = page.getByRole("button", { name: /^No forge account/ });
-  await expect(noForge.locator(".tok-count")).toHaveText("1");
-  await expect(noForge).toHaveAttribute("aria-pressed", "false");
-  await noForge.click();
-  await expect(noForge).toHaveAttribute("aria-pressed", "true");
+  const noForge = page.getByRole("checkbox", { name: /^No forge account/ });
+  await expect(noForge).toHaveAccessibleName(/1$/);
+  await expect(noForge).not.toBeChecked();
+  await noForge.check();
   await expect(table.getByRole("row")).toHaveCount(2);
   await expect(sam).toHaveCount(1);
-  await noForge.click();
+  await noForge.uncheck();
   await expect(jordan).toHaveCount(1);
   // Repository roles only: listed, with no org role.
   const okafor = table.getByRole("row").filter({ hasText: "r.okafor" });
@@ -85,7 +84,7 @@ test("Members lists one row per person, each managed on its own page", async ({ 
     "/acme/scarab?tab=settings&section=access",
   );
   await expect(page.getByText("granted in Scarab").first()).toBeVisible();
-  await expect(page.getByText(/changed on that repository's Settings › Access/)).toHaveCount(1);
+  await expect(page.getByText("The higher of an org role and a repository role applies.")).toHaveCount(1);
 
   // Change the org role: a grant replaces it.
   const role = page.getByRole("combobox", { name: "Org role" });
@@ -103,7 +102,7 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   await dialog.getByRole("textbox").fill("j.lee");
   await go.click();
   await expect(page.getByText("Jordan Lee no longer holds an org role in acme.")).toBeVisible();
-  await expect(page.locator(".kv").getByText("no org role")).toBeVisible();
+  await expect(page.getByText("No org role", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "scarab", exact: true }).click();
   await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings&section=access$/);
@@ -151,7 +150,7 @@ test("a person with no role is granted one on their own page", async ({ page }) 
   await page.goto("/orgs/acme/settings/members");
   const dana = page.getByRole("table", { name: "Members" }).getByRole("row").filter({ hasText: "Dana Okoye" });
   await dana.getByRole("link", { name: "Manage" }).click();
-  await expect(page.locator(".kv").getByText("no org role")).toBeVisible();
+  await expect(page.getByText("No org role", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
 
   await choose(page, page.getByRole("combobox", { name: "Org role" }), "Reader");
@@ -173,7 +172,7 @@ test("Members › Signed in, no role lists who opened the org, and a grant takes
   await expect(signedIn.locator(".tok-count")).toHaveText("3");
 
   // The Grant role dialog's picker lists them before anything is typed.
-  await page.locator(".panel-h").getByRole("button", { name: "Grant role" }).click();
+  await page.locator(".page-head").getByRole("button", { name: "Grant role" }).click();
   const picker = page.getByRole("dialog");
   await expect(picker.getByText("Signed in and opened acme, no role yet:")).toBeVisible();
   await expect(picker.locator(".ps-hit")).toHaveCount(3);
@@ -188,7 +187,7 @@ test("Members › Signed in, no role lists who opened the org, and a grant takes
   await expect(table.getByRole("row")).toHaveCount(4);
   const kofi = table.getByRole("row").filter({ hasText: "Kofi Osei" });
   await expect(kofi.getByRole("cell").nth(0)).toContainText("default:k.osei");
-  await expect(kofi.getByRole("cell").nth(1)).toHaveText("last opened 20m ago");
+  await expect(kofi.getByRole("cell").nth(1)).toHaveText("20m ago");
 
   await kofi.getByRole("button", { name: "Grant role" }).click();
   const dialog = page.getByRole("dialog");
@@ -230,10 +229,10 @@ test("an admin who is not an owner is offered roles up to admin, and no change t
   expect(errors).toEqual([]);
 });
 
-test("Grant role opens a dialog from the section header and grants an org role", async ({ page }) => {
+test("Grant role opens a dialog from beside the page title and grants an org role", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/members");
-  await page.locator(".panel-h").getByRole("button", { name: "Grant role" }).click();
+  await page.locator(".page-head").getByRole("button", { name: "Grant role" }).click();
   const dialog = page.getByRole("dialog");
   const grant = dialog.getByRole("button", { name: "Grant role" });
   await expect(grant).toBeDisabled();
@@ -353,7 +352,7 @@ test("a role reads Writer and is sent as member", async ({ page }) => {
     });
   });
   await page.goto("/orgs/acme/settings/members");
-  await page.locator(".panel-h").getByRole("button", { name: "Grant role" }).click();
+  await page.locator(".page-head").getByRole("button", { name: "Grant role" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("textbox", { name: "Find a user" }).fill("t.ng");
   await dialog.getByRole("button", { name: /Taylor Nguyen/ }).click();

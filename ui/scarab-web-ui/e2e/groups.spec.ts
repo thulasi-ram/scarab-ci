@@ -27,6 +27,19 @@ test("a group is created, named as an approver, and warns once it is empty", asy
   await main.getByRole("button", { name: "Add 1 person" }).click();
   await expect(main.getByRole("table", { name: "People" })).toContainText("m.diaz");
 
+  // Renamed from the menu beside the title, and back.
+  for (const [was, is] of [
+    ["db-admins", "dba"],
+    ["dba", "db-admins"],
+  ] as const) {
+    await main.getByRole("button", { name: `Actions for ${was}` }).click();
+    await main.getByRole("menuitem", { name: "Rename" }).click();
+    await dialog.getByRole("textbox", { name: "Name" }).fill(is);
+    await dialog.getByRole("button", { name: "Rename" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(new RegExp(`Groups\\s*${is}$`));
+  }
+
   // Named on an environment, its people are who can approve.
   await nav.getByRole("link", { name: "Environments", exact: true }).click();
   const list = page.getByRole("list", { name: "Environments" });
@@ -44,7 +57,11 @@ test("a group is created, named as an approver, and warns once it is empty", asy
   // In use it cannot be deleted; emptied, both pages say that deploys wait.
   await nav.getByRole("link", { name: "Groups", exact: true }).click();
   await page.getByRole("link", { name: "db-admins" }).click();
-  await expect(main.getByRole("button", { name: "Delete group" })).toBeDisabled();
+  await main.getByRole("button", { name: "Actions for db-admins" }).click();
+  const remove = main.getByRole("menuitem", { name: "Delete group" });
+  await expect(remove).toBeDisabled();
+  await expect(remove).toContainText("Approver for production. Take it off those lists first.");
+  await page.keyboard.press("Escape");
   await main.getByRole("button", { name: "Remove", exact: true }).click();
   await dialog.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(main.getByText(/Nobody can approve through db-admins, so deploys that need it wait/)).toBeVisible();
