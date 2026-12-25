@@ -927,6 +927,18 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "POST",
+        "/v1/orgs/{org}/diagnoses/bulk-moves",
+        "diagnosis.moves.check",
+        "NG",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/diagnoses/bulk-moves/repair",
+        "diagnosis.moves.repair",
+        "CJ-A",
+    ),
+    (
+        "POST",
         "/v1/orgs/{org}/diagnoses/{id}/repair",
         "diagnosis.repair",
         "CJ-A",
@@ -1704,6 +1716,15 @@ fn well_formed(r: &scarab_server::RouteEntry) -> (String, Option<Value>) {
         ("POST", "/v1/orgs/{org}/diagnoses/moves") => {
             Some(json!({"owner": "acme", "name": "web", "to_connection_id": "c"}))
         }
+        ("POST", "/v1/orgs/{org}/diagnoses/bulk-moves") => {
+            Some(json!({"from_connection_id": "a", "to_connection_id": "b"}))
+        }
+        ("POST", "/v1/orgs/{org}/diagnoses/bulk-moves/repair") => Some(json!({
+            "from_connection_id": "a", "to_connection_id": "b", "account_id": 7,
+            "projects": [{
+                "diagnosis_id": "dg_1", "owner": "acme", "name": "web", "forge_repo_id": 11,
+            }],
+        })),
         ("PUT", "/v1/connections/{id}/org") => Some(json!({"org": "acme"})),
         ("POST", "/v1/orgs/{org}/library-installations") => {
             Some(json!({"name": "acme::libs::deploy", "content_hash": "a".repeat(64)}))

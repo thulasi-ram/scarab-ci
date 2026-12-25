@@ -18,7 +18,10 @@
 //! The org admin's API, the operator's command and the hourly repository
 //! check all come here; it reads no `AppState`.
 
+use std::future::Future;
 use std::sync::Arc;
+
+use tokio::time::Instant;
 
 use scarab_forge::{
     github_app_of, ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind,
@@ -66,6 +69,11 @@ pub enum RefusalCode {
     NotReached,
     /// The forge or the registry could not be read; nothing is known.
     ForgeUnread,
+    /// As [`ForgeUnread`](Self::ForgeUnread), and asking for another
+    /// repository now would end the same way: the forge is limiting the
+    /// server's requests, or did not answer in the time a request may take.
+    /// Whoever checks or moves several Projects stops here.
+    ForgeBusy,
     /// The target's webhook could not be put on the repository.
     HookFailed,
     /// The Project or a connection changed since the move was checked.
@@ -73,7 +81,7 @@ pub enum RefusalCode {
 }
 
 impl RefusalCode {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::NotFound => "not_found",
             Self::ConnectionMismatch => "connection_mismatch",
@@ -81,7 +89,7 @@ impl RefusalCode {
             Self::IdsDiffer => "ids_differ",
             Self::OwnerDiffers => "owner_differs",
             Self::NotReached => "not_reached",
-            Self::ForgeUnread => "forge_unread",
+            Self::ForgeUnread | Self::ForgeBusy => "forge_unread",
             Self::HookFailed => "hook_failed",
             Self::DiagnosisStale => "diagnosis_stale",
         }
@@ -110,6 +118,28 @@ fn label(repo: &RepoRef) -> String {
     format!("{}/{}", repo.owner, repo.name)
 }
 
+/// The connection `id` of `org`. Another Org's is `not_found`, as one that
+/// does not exist: its id is not disclosed.
+async fn org_connection(
+    ports: MovePorts<'_>,
+    org: &str,
+    id: &str,
+) -> Result<ForgeConnection, MoveRefusal> {
+    let found = ports
+        .connections
+        .get_connection(id)
+        .await
+        .map_err(unread)?
+        .filter(|c| c.org.as_deref() == Some(org));
+    match found {
+        Some(c) => Ok(c),
+        None => refuse(
+            RefusalCode::NotFound,
+            format!("{org} has no connection `{id}`"),
+        ),
+    }
+}
+
 /// The binding of `repo` in `org` and the connection `to_connection_id` of
 /// `org`. Another Org's binding or connection is `not_found`, as one that
 /// does not exist: its id is not disclosed.
@@ -131,18 +161,7 @@ async fn locate(
             format!("{org} has no Project {}", label(repo)),
         );
     };
-    let to = ports
-        .connections
-        .get_connection(to_connection_id)
-        .await
-        .map_err(unread)?
-        .filter(|c| c.org.as_deref() == Some(org));
-    let Some(to) = to else {
-        return refuse(
-            RefusalCode::NotFound,
-            format!("{org} has no connection `{to_connection_id}`"),
-        );
-    };
+    let to = org_connection(ports, org, to_connection_id).await?;
     Ok((binding, to))
 }
 
@@ -288,7 +307,10 @@ async fn adapter(
 /// the server's requests.
 fn forge_unread(to: &ForgeConnection, e: ForgeError) -> MoveRefusal {
     MoveRefusal {
-        code: RefusalCode::ForgeUnread,
+        code: match e {
+            ForgeError::RateLimited { .. } => RefusalCode::ForgeBusy,
+            _ => RefusalCode::ForgeUnread,
+        },
         message: match e {
             ForgeError::RateLimited {
                 retry_after_secs, ..
@@ -426,8 +448,72 @@ pub async fn check(
         to_installation_id: to.installation_id,
         to_github_app_id: github_app_of(&to),
     };
-    let notes = notes(ports, &facts, false).await;
+    let notes = notes(ports, Moving::one(&facts), false).await;
     Ok(Checked { facts, notes })
+}
+
+/// `read`, a read of the forge through connection `to`, unless it takes
+/// longer than `by`: an adapter waits minutes for a forge that limits its
+/// requests, and a request that asks about many repositories cannot. A read
+/// given up on changes nothing.
+async fn answered<T>(
+    by: Instant,
+    to: &str,
+    read: impl Future<Output = Result<T, MoveRefusal>>,
+) -> Result<T, MoveRefusal> {
+    match tokio::time::timeout_at(by, read).await {
+        Ok(answer) => answer,
+        Err(_) => refuse(
+            RefusalCode::ForgeBusy,
+            format!(
+                "the forge did not answer through `{to}` in time; it may be limiting the \
+                 server's requests. Try again later"
+            ),
+        ),
+    }
+}
+
+/// The Projects of `org` bound through connection `from`, by name, when a
+/// move of them to connection `to` can be checked at all: both connections
+/// are `org`'s, on one forge and one known account, and the target's App is
+/// `org`'s. The forge is not read. Another Org's connection is `not_found`,
+/// and a repository of another Org is not listed.
+pub async fn projects_to_move(
+    ports: MovePorts<'_>,
+    org: &str,
+    from: &str,
+    to: &str,
+) -> Result<Vec<RepoRef>, MoveRefusal> {
+    let from = org_connection(ports, org, from).await?;
+    let to = org_connection(ports, org, to).await?;
+    same_account(org, &from, &to)?;
+    target_app(ports, org, &to).await?;
+    let mut projects = ports.connections.repos_of(&from.id).await.map_err(unread)?;
+    // A binding's Org is its owner; the store refuses to move any other.
+    projects.retain(|r| r.owner == org);
+    projects.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(projects)
+}
+
+/// [`check`] one of the [`projects_to_move`] from connection `from`, giving
+/// up on the forge at `by`. Refused when the Project is bound through
+/// another connection by now.
+pub async fn check_from(
+    ports: MovePorts<'_>,
+    org: &str,
+    repo: &RepoRef,
+    from: &str,
+    to: &str,
+    by: Instant,
+) -> Result<Checked, MoveRefusal> {
+    let checked = answered(by, to, check(ports, org, repo, to)).await?;
+    if checked.facts.from_connection_id != from {
+        return refuse(
+            RefusalCode::DiagnosisStale,
+            format!("{} is no longer bound through `{from}`", label(repo)),
+        );
+    }
+    Ok(checked)
 }
 
 /// Read `f` on the forge again: the Project is still bound through the
@@ -511,7 +597,7 @@ pub async fn review(
     f: &ConnectionMove,
 ) -> (Option<String>, Vec<String>) {
     let blocked = verify(ports, org, f).await.err().map(|r| r.message);
-    (blocked, notes(ports, f, false).await)
+    (blocked, notes(ports, Moving::one(f), false).await)
 }
 
 /// [`verify`] `f`, for its Repair by an org admin or an operator. For a
@@ -525,6 +611,28 @@ pub async fn confirm(
     f: &ConnectionMove,
 ) -> Result<bool, MoveRefusal> {
     let to = verify(ports, org, f).await?;
+    put_target_hook(ports, &to, f).await
+}
+
+/// [`confirm`] `f` as one of several moves in one request: the forge is
+/// read until `by` at most, before anything is changed on it.
+pub async fn confirm_by(
+    ports: MovePorts<'_>,
+    org: &str,
+    f: &ConnectionMove,
+    by: Instant,
+) -> Result<bool, MoveRefusal> {
+    let to = answered(by, &f.to_connection_id, verify(ports, org, f)).await?;
+    put_target_hook(ports, &to, f).await
+}
+
+/// For a Forgejo target `to`, put its webhook on the repository of `f`:
+/// `true` when it was put.
+async fn put_target_hook(
+    ports: MovePorts<'_>,
+    to: &ForgeConnection,
+    f: &ConnectionMove,
+) -> Result<bool, MoveRefusal> {
     let repo = f.repo();
     if to.kind != ForgeKind::Forgejo {
         return Ok(false);
@@ -542,13 +650,13 @@ pub async fn confirm(
     let Some(secrets) = ports.secrets else {
         return hook_failed("the server has no secret store for its webhook secret".into());
     };
-    let forge = adapter(ports, &to).await?;
+    let forge = adapter(ports, to).await?;
     if let Err(why) = put_hook(
         ports.connections,
         secrets,
         forge.as_ref(),
         ports.public_url,
-        &to,
+        to,
         &repo,
         Vec::new(),
     )
@@ -571,12 +679,13 @@ pub struct Settled {
 }
 
 /// After the Repair of `f`, whose [`confirm`] answered `hook_put`. When it
-/// was `applied`, remove the old connection's webhook and say what is left
-/// for a person. When it was not, the new webhook [`confirm`] put is
-/// removed only when the Project is not bound through the target: a
-/// concurrent Repair of the same move, an enable on the target meanwhile,
-/// or a store error after the commit all leave the Project there, and that
-/// webhook is then the one its events arrive through.
+/// was `applied`, remove the old connection's webhook, and say so when it
+/// could not be ([`left_after`] has the rest a person should know). When it
+/// was not, the new webhook [`confirm`] put is removed only when the Project
+/// is not bound through the target: a concurrent Repair of the same move, an
+/// enable on the target meanwhile, or a store error after the commit all
+/// leave the Project there, and that webhook is then the one its events
+/// arrive through.
 pub async fn settle(
     ports: MovePorts<'_>,
     f: &ConnectionMove,
@@ -653,9 +762,9 @@ async fn withdraw(ports: MovePorts<'_>, f: &ConnectionMove) -> Result<bool, Stri
     Ok(true)
 }
 
-/// What is left after the Repair of `f` was applied, one line each for a
-/// person. For a Forgejo target, the old connection's webhook is removed
-/// now (its endpoint refuses the repository already).
+/// Remove the old connection's webhook after the Repair of `f` was applied,
+/// for a Forgejo target (its endpoint refuses the repository already). One
+/// line for a person when it could not be.
 async fn finish(ports: MovePorts<'_>, f: &ConnectionMove) -> Vec<String> {
     let mut lines = Vec::new();
     let repo = f.repo();
@@ -686,7 +795,6 @@ async fn finish(ports: MovePorts<'_>, f: &ConnectionMove) -> Vec<String> {
             ));
         }
     }
-    lines.extend(notes(ports, f, true).await);
     lines
 }
 
@@ -696,35 +804,77 @@ pub async fn config_detail(
     connections: &dyn ForgeConnectionStore,
     f: &ConnectionMove,
 ) -> serde_json::Value {
+    let (from, to) = declared(connections, &f.from_connection_id, &f.to_connection_id).await;
+    serde_json::json!({
+        "from_managed_by_config": from,
+        "to_managed_by_config": to,
+    })
+}
+
+/// Whether configuration declares connections `from` and `to`.
+async fn declared(connections: &dyn ForgeConnectionStore, from: &str, to: &str) -> (bool, bool) {
     let owned = connections
         .config_owned_connection_ids()
         .await
         .unwrap_or_default();
     let declared = |id: &str| owned.iter().any(|o| o == id);
-    serde_json::json!({
-        "from_managed_by_config": declared(&f.from_connection_id),
-        "to_managed_by_config": declared(&f.to_connection_id),
-    })
+    (declared(from), declared(to))
 }
 
-/// What a person should know of the move of `f` beside what it changes:
-/// what stays on the old connection, and what configuration says of either
-/// connection. `applied`: written for after the Repair.
-async fn notes(ports: MovePorts<'_>, f: &ConnectionMove, applied: bool) -> Vec<String> {
+/// What the notes of a move are about.
+struct Moving {
+    from: String,
+    to: String,
+    /// The repository as the notes name it: `acme/app`, or `each moved
+    /// repository` for several.
+    repo: String,
+}
+
+impl Moving {
+    fn one(f: &ConnectionMove) -> Self {
+        Self {
+            from: f.from_connection_id.clone(),
+            to: f.to_connection_id.clone(),
+            repo: label(&f.repo()),
+        }
+    }
+}
+
+/// What a person should know after the Repair of `f` was applied, beside
+/// what [`settle`] says.
+pub async fn left_after(ports: MovePorts<'_>, f: &ConnectionMove) -> Vec<String> {
+    notes(ports, Moving::one(f), true).await
+}
+
+/// What a person should know of moving several Projects from connection
+/// `from` to `to`, said once for all of them. `applied`: written for after
+/// the Repairs.
+pub async fn notes_for_several(
+    ports: MovePorts<'_>,
+    from: &str,
+    to: &str,
+    applied: bool,
+) -> Vec<String> {
+    let moving = Moving {
+        from: from.to_string(),
+        to: to.to_string(),
+        repo: "each moved repository".to_string(),
+    };
+    notes(ports, moving, applied).await
+}
+
+/// What a person should know of a move beside what it changes: what stays
+/// on the old connection, and what configuration says of either connection.
+/// `applied`: written for after the Repair.
+async fn notes(ports: MovePorts<'_>, moving: Moving, applied: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    let repo = label(&f.repo());
-    let from = ports
-        .connections
-        .get_connection(&f.from_connection_id)
-        .await
-        .ok()
-        .flatten();
-    if from.as_ref().is_some_and(|c| c.kind == ForgeKind::GitHub) {
+    let Moving { from, to, repo } = moving;
+    let old = ports.connections.get_connection(&from).await.ok().flatten();
+    if old.as_ref().is_some_and(|c| c.kind == ForgeKind::GitHub) {
         lines.push(format!(
-            "The installation of `{}` keeps its access to {repo} on GitHub: remove the \
+            "The installation of `{from}` keeps its access to {repo} on GitHub: remove the \
              repository from it there if it should not have it. A branch protection rule that \
-             requires a status from that App's checks waits until it names the new App",
-            f.from_connection_id
+             requires a status from that App's checks waits until it names the new App"
         ));
     }
     lines.push(
@@ -733,32 +883,25 @@ async fn notes(ports: MovePorts<'_>, f: &ConnectionMove, applied: bool) -> Vec<S
          that a redelivery was to finish is not taken again"
             .to_string(),
     );
-    let config = config_detail(ports.connections, f).await;
-    if config["from_managed_by_config"] == true {
+    let (from_declared, to_declared) = declared(ports.connections, &from, &to).await;
+    if from_declared {
         lines.push(format!(
-            "`{}` is declared in configuration: remove {repo} from its `repos:`. Until then the \
-             server's start warns that it is bound elsewhere",
-            f.from_connection_id
+            "`{from}` is declared in configuration: remove {repo} from its `repos:`. Until then \
+             the server's start warns that it is bound elsewhere"
         ));
     }
-    if config["to_managed_by_config"] == true {
+    if to_declared {
         lines.push(format!(
-            "`{}` is declared in configuration: add {repo} to its `repos:`. Until then only the \
-             configuration can disable the Project",
-            f.to_connection_id
+            "`{to}` is declared in configuration: add {repo} to its `repos:`. Until then only \
+             the configuration can disable the Project"
         ));
     }
     if applied {
-        let left = ports
-            .connections
-            .repo_count_of(&f.from_connection_id)
-            .await
-            .unwrap_or(1);
+        let left = ports.connections.repo_count_of(&from).await.unwrap_or(1);
         if left == 0 {
             lines.push(format!(
-                "`{}` serves no Project now; delete it in Settings > Connections if it is not \
-                 needed",
-                f.from_connection_id
+                "`{from}` serves no Project now; delete it in Settings > Connections if it is \
+                 not needed"
             ));
         }
     }

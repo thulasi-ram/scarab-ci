@@ -142,6 +142,62 @@ async fn plugin_install_and_plugin_connection_are_always_ask() {
     }
 }
 
+/// The passkey for several moves covers the exact list of Projects it
+/// showed: one more Project, another repository id for one of them, or
+/// another connection asks again, and the confirmed list still runs, once.
+#[tokio::test]
+async fn a_confirmation_of_several_moves_covers_only_the_projects_it_listed() {
+    let h = harness();
+    let (s, mut soft) = signed_in_owner(&h).await;
+    let uri = "/v1/orgs/acme/diagnoses/bulk-moves/repair";
+    let project = |n: u64| {
+        json!({
+            "diagnosis_id": format!("dg_{n}"), "owner": "acme",
+            "name": format!("app-{n}"), "forge_repo_id": n,
+        })
+    };
+    let moves = |to: &str, projects: Vec<Value>| {
+        json!({
+            "from_connection_id": "forgejo-1", "to_connection_id": to, "account_id": 7,
+            "projects": projects,
+        })
+    };
+    let shown = moves("forgejo-2", vec![project(1), project(2)]);
+    let (st, b) = h.cookie("POST", uri, Some(shown.clone()), &s).await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(b["op"], "diagnosis.moves.repair");
+    assert_eq!(
+        b["summary"]["target"],
+        "acme: forgejo-1 → forgejo-2, 2 Projects"
+    );
+    let changes = b["summary"]["changes"].as_array().unwrap();
+    for line in [
+        "1. acme/app-1, repository id 1",
+        "2. acme/app-2, repository id 2",
+    ] {
+        assert!(changes.contains(&json!(line)), "{changes:?}");
+    }
+    let (st, _) = h.answer(&s, &mut soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let mut other_id = project(2);
+    other_id["forge_repo_id"] = json!(3);
+    for not_shown in [
+        moves("forgejo-2", vec![project(1), project(2), project(3)]),
+        moves("forgejo-2", vec![project(1), other_id]),
+        moves("forgejo-3", vec![project(1), project(2)]),
+    ] {
+        let (st, b) = h.cookie("POST", uri, Some(not_shown), &s).await;
+        assert_step_up(st, &b, "action");
+    }
+
+    // Past the guard: no Diagnosis store is wired here.
+    let (st, b) = h.cookie("POST", uri, Some(shown.clone()), &s).await;
+    assert!(!is_step_up(st, &b), "{st} {b}");
+    let (st, b) = h.cookie("POST", uri, Some(shown), &s).await;
+    assert_step_up(st, &b, "action");
+}
+
 /// An API token never satisfies a step-up, even when its human holds an open
 /// window — and gets no browser challenge.
 #[tokio::test]

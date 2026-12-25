@@ -4,7 +4,7 @@ use scarab_identity::Role;
 
 use crate::step_up::ops::describe::{
     describe_cloud_identity, describe_generic, describe_library_install, describe_library_trust,
-    describe_library_unyank, describe_secret_match,
+    describe_library_unyank, describe_moves_repair, describe_secret_match,
 };
 use crate::step_up::ops::{
     Class, Mode, Op, OrgOf, ProjectOf, StepUpMachineUse, DEFAULT_MAX_REQUEST_BODY,
@@ -792,6 +792,39 @@ pub static DIAGNOSIS_MOVE_CHECK: Op = op(
         "path:org",
         "body:/owner",
         "body:/name",
+        "body:/to_connection_id",
+    ],
+);
+
+// The Repair of several moves with one passkey (git-bug cab52ae). The body
+// names both connections and every Project with its repository id and
+// Diagnosis, and is in the digest the passkey confirms, so no other Project
+// moves by it; its summary lists each one.
+pub static DIAGNOSIS_MOVES_REPAIR: Op = op(
+    "diagnosis.moves.repair",
+    "Move Projects to another connection",
+    Class::CrownJewel(A),
+    "§3 ForgeConnection edits (which connection a Project is bound through)",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org"],
+)
+.describe_with(describe_moves_repair);
+
+// The check of every move from one connection to another: as
+// `diagnosis.move.check`, for each Project.
+pub static DIAGNOSIS_MOVES_CHECK: Op = op(
+    "diagnosis.moves.check",
+    "Check the moves of a connection's Projects to another connection",
+    Class::NotGoverned("reads the forge and records Diagnoses for review; moves nothing"),
+    "§3 ForgeConnection edits: the moves themselves are diagnosis.moves.repair",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &[
+        "path:org",
+        "body:/from_connection_id",
         "body:/to_connection_id",
     ],
 );
@@ -1833,7 +1866,7 @@ pub static LIBRARY_IDENTITY_CLEAR: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 140] = [
+pub static ALL: [&Op; 142] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1897,6 +1930,8 @@ pub static ALL: [&Op; 140] = [
     &FORGE_GROUP_ADD,
     &DIAGNOSIS_REPAIR,
     &DIAGNOSIS_MOVE_CHECK,
+    &DIAGNOSIS_MOVES_REPAIR,
+    &DIAGNOSIS_MOVES_CHECK,
     &ENVIRONMENT_DELETE,
     &ENVIRONMENT_APPROVER_CONFIRM,
     &ENVIRONMENT_MAINTAINER_GRANT,

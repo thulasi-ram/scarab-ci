@@ -173,6 +173,57 @@ pub fn describe_secret_match(op: &Op, input: &OpInput) -> OpSummary {
     }
 }
 
+/// `diagnosis.moves.repair`: the two connections and how many Projects move
+/// in the target (`acme: github-install-1 → github-install-2, 2 Projects`),
+/// then what the new connection is, then one line for each Project, numbered,
+/// with its repository id. A Project the body does not name in full is shown
+/// as the body has it; its Repair is refused.
+pub fn describe_moves_repair(op: &Op, input: &OpInput) -> OpSummary {
+    let generic = describe_generic(op, input);
+    let (Some(org), Some(from), Some(to), Some(Value::Array(projects))) = (
+        input.param("org"),
+        input.body_str("/from_connection_id"),
+        input.body_str("/to_connection_id"),
+        input.body.pointer("/projects"),
+    ) else {
+        return generic;
+    };
+    let count = match projects.len() {
+        1 => "1 Project".to_string(),
+        n => format!("{n} Projects"),
+    };
+    let mut changes = vec![
+        format!("bound through now = {}", long_value(&from)),
+        format!("moves to = {}", long_value(&to)),
+    ];
+    for (key, pointer) in [
+        ("account id", "/account_id"),
+        ("new connection's GitHub App", "/to_github_app_id"),
+        ("new connection's installation", "/to_installation_id"),
+    ] {
+        if let Some(value) = input.body_str(pointer) {
+            changes.push(format!("{key} = {}", long_value(&value)));
+        }
+    }
+    for (i, project) in projects.iter().enumerate() {
+        let field = |name: &str| project.get(name).and_then(Value::as_str);
+        let id = project.get("forge_repo_id").and_then(Value::as_u64);
+        let n = i + 1;
+        changes.push(match (field("owner"), field("name"), id) {
+            (Some(owner), Some(name), Some(id)) => format!(
+                "{n}. {}, repository id {id}",
+                long_value(&format!("{owner}/{name}"))
+            ),
+            _ => format!("{n}. {}", long_value(&project.to_string())),
+        });
+    }
+    OpSummary {
+        operation: generic.operation,
+        target: escape_invisible(&format!("{org}: {from} → {to}, {count}")),
+        changes,
+    }
+}
+
 /// The summary lines of URL `url` under `key`, as a request body's URL
 /// field gets them: the URL in full, never cut, escaped, then a line with
 /// its host (noting userinfo or an internationalized host). For a handler
@@ -328,8 +379,8 @@ pub fn redact(body: &Value, redact: &[&str]) -> Value {
 mod tests {
     use super::*;
     use crate::step_up::ops::catalog::{
-        BINDING_PUT, CONNECTION_DELETE, LIBRARY_INSTALL, LIBRARY_TRUST, LIBRARY_UNYANK, RUN_READ,
-        SECRET_DELETE, SECRET_MATCH, SECRET_PUT,
+        BINDING_PUT, CONNECTION_DELETE, DIAGNOSIS_MOVES_REPAIR, LIBRARY_INSTALL, LIBRARY_TRUST,
+        LIBRARY_UNYANK, RUN_READ, SECRET_DELETE, SECRET_MATCH, SECRET_PUT,
     };
     use crate::step_up::ops::tests::input;
     use crate::step_up::ops::OpInput;
@@ -447,6 +498,47 @@ mod tests {
         let s = LIBRARY_UNYANK.summary(&u);
         assert_eq!(s.target, "version 5d1e0c7a9b3f in acme");
         assert_eq!(s.changes, vec![format!("content_hash = {old}")]);
+    }
+
+    /// Every Project a passkey moves is a line of the summary, however many
+    /// there are: the generic summary would cut the list to its two ends.
+    #[test]
+    fn a_move_of_many_projects_names_each_one() {
+        let projects: Vec<Value> = (1..=100)
+            .map(|n| {
+                json!({
+                    "diagnosis_id": format!("dg_{n}"), "owner": "acme",
+                    "name": format!("app-{n}"), "forge_repo_id": 1000 + n,
+                })
+            })
+            .collect();
+        let mut i = input(json!({
+            "from_connection_id": "github-install-1",
+            "to_connection_id": "github-install-2",
+            "account_id": 7,
+            "to_installation_id": 2,
+            "to_github_app_id": 42,
+            "projects": projects,
+        }));
+        i.params = vec![("org".into(), "acme".into())];
+        let s = DIAGNOSIS_MOVES_REPAIR.summary(&i);
+        assert_eq!(
+            s.target,
+            "acme: github-install-1 → github-install-2, 100 Projects"
+        );
+        assert_eq!(
+            s.changes[..5],
+            [
+                "bound through now = github-install-1",
+                "moves to = github-install-2",
+                "account id = 7",
+                "new connection's GitHub App = 42",
+                "new connection's installation = 2",
+            ]
+        );
+        assert_eq!(s.changes.len(), 105);
+        assert_eq!(s.changes[5], "1. acme/app-1, repository id 1001");
+        assert_eq!(s.changes[104], "100. acme/app-100, repository id 1100");
     }
 
     #[test]

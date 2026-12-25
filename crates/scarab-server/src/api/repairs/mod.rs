@@ -3,6 +3,7 @@
 //! `POST /v1/orgs/{org}/diagnoses/{id}/repair`, and
 //! `POST /v1/orgs/{org}/diagnoses/moves`, which checks a Project's move to
 //! another connection and records it as a Diagnosis (git-bug ea2fa30).
+//! [`bulk_moves`] checks and repairs the moves of many Projects at once.
 //!
 //! Only an org admin reads or repairs them. A Repair asks for a passkey each
 //! time (`diagnosis.repair`), and its body names the facts the admin saw
@@ -12,11 +13,17 @@
 //! [`connection_move`]). The change and its record in the
 //! OrgSecurityEventLog (`repair.applied`) are one transaction.
 
+/// The moves of many Projects from one connection to another.
+pub(crate) mod bulk_moves;
 /// A Project's move to another connection of its Org.
 pub(crate) mod connection_move;
 /// A repository created again on the forge.
 mod recreated;
 
+pub use bulk_moves::{
+    CheckMovesRequest, CheckMovesResultDto, CheckedMoveDto, CheckedMoveOutcome, ConfirmedMove,
+    MoveOutcome, MovedProjectDto, RepairMovesRequest, RepairMovesResultDto,
+};
 pub use connection_move::MoveRequest;
 
 use axum::extract::{Path, State};
@@ -33,6 +40,7 @@ use scarab_project::repair::{
 use crate::auth::authorize_scoped_caller;
 use crate::base::error::{ApiError, StrictJson};
 use crate::state::AppState;
+use crate::step_up::ops::{Op, DIAGNOSIS_REPAIR};
 use crate::step_up::GuardCtx;
 
 /// How many closed Diagnoses a list shows.
@@ -361,20 +369,12 @@ pub(crate) async fn repair_diagnosis(
         ));
     }
     let now = st.clock.now().await.0;
-    let mut event = crate::step_up::event(
-        kind::REPAIR_APPLIED,
-        &caller.principal.subject,
-        caller.event_label(),
-        Some(org.clone()),
-        now,
-    );
-    event.op = Some(crate::step_up::ops::DIAGNOSIS_REPAIR.id.to_string());
-    event.target = Some(match &d.facts {
+    let target = match &d.facts {
         DiagnosisFacts::RepositoryRecreated(f) => recreated::target(f),
         DiagnosisFacts::ConnectionMove(f) => connection_move::target(f),
-    });
-    event.confirmation_id = guard.and_then(|Extension(g)| g.confirmation_id());
-    event.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
+    };
+    let confirmation = guard.and_then(|Extension(g)| g.confirmation_id());
+    let event = repair_event(&caller, &DIAGNOSIS_REPAIR, &org, target, confirmation, now);
     let r = Repairing {
         st: &st,
         store: store.as_ref(),
@@ -392,6 +392,30 @@ pub(crate) async fn repair_diagnosis(
         diagnosis: (&repaired).into(),
         follow_up,
     }))
+}
+
+/// The record of a Repair of `target` that `caller` applies under operation
+/// `op`, confirmed by `confirmation`.
+fn repair_event(
+    caller: &crate::auth::Caller,
+    op: &Op,
+    org: &str,
+    target: String,
+    confirmation: Option<String>,
+    now: i64,
+) -> scarab_identity::SecurityEvent {
+    let mut event = crate::step_up::event(
+        kind::REPAIR_APPLIED,
+        &caller.principal.subject,
+        caller.event_label(),
+        Some(org.to_string()),
+        now,
+    );
+    event.op = Some(op.id.to_string());
+    event.target = Some(target);
+    event.confirmation_id = confirmation;
+    event.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
+    event
 }
 
 /// A Repair past the checks every kind shares: the caller is an admin of
