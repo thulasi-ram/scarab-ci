@@ -431,7 +431,10 @@ What it does, in order:
    - mid-feed: the consumer's `scarab-workspace-init` fetcher is running.
 4. Waits until every Run is terminal or the quiesce bound runs out: the
    lease TTL (30 s) + the workload's time (300 s) + the drain escalation
-   (300 s), counted from the fault.
+   (300 s), counted from the fault. Then waits, up to 45 s, until no Pod of
+   the Runs runs or is being deleted, no Secret of a Pod that is gone is left,
+   and no Step or launch or teardown message is open. A wait that runs out is a
+   note in `scenario.json`, and the checker judges what is left.
 5. Runs the checker and prints one line per invariant and a `VERDICT` line.
 6. Cancels, through the API, every Run the chaos database still holds
    non-terminal (one the quiesce bound gave up on would otherwise resume

@@ -26,9 +26,6 @@ use crate::time::now_ms;
 
 /// How long to wait for the trigger before giving up on the fault.
 const TRIGGER_TIMEOUT: Duration = Duration::from_secs(600);
-/// After the last Run ends, how long the watcher keeps recording, so Pod
-/// teardown (sidecar release, deletes) lands in `pods.jsonl` before I8 runs.
-const SETTLE: Duration = Duration::from_secs(45);
 
 /// Run `scenario` (fresh or a replay) and write `<dir>/scenario.json`,
 /// `<dir>/pods.jsonl` and `<dir>/depot-authz.json`. Returns the filled scenario.
@@ -294,7 +291,9 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
-    tokio::time::sleep(SETTLE).await;
+    // The watchers record until the teardown is over, for I8.
+    let note = crate::settle::wait(stack, &views, &waited).await;
+    scenario.notes.extend(note);
     let _ = stop_tx.send(true);
     for watcher in watchers {
         watcher

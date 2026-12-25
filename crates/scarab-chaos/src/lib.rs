@@ -14,4 +14,5 @@ pub mod probes;
 pub mod rows;
 pub mod scenario;
 pub mod servers;
+mod settle;
 pub mod time;
