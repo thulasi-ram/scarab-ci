@@ -77,7 +77,9 @@ export default function RowMenu(props: {
           queueMicrotask(() => items()[0]?.focus());
         }}
       >
-        {props.text ?? "⋯"}
+        <Show when={props.text} fallback="⋯">
+          {props.text} <Icon icon="chevron-down" size={13} />
+        </Show>
       </button>
       <Show when={open()}>
         <div class="vdrop-backdrop" aria-hidden="true" onClick={() => close(false)} />

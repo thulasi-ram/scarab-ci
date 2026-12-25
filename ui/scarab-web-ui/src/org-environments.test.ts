@@ -17,6 +17,7 @@ import {
   environmentsHref,
   nameBeside,
   nameError,
+  planDetails,
   planSave,
   runSave,
   DELETED_ELSEWHERE,
@@ -177,6 +178,31 @@ describe("confirmsName", () => {
   });
 });
 
+describe("planDetails", () => {
+  const stored = { name: "prod", description: "the one prod" };
+  const form = { displayName: "", description: "the one prod" };
+
+  it("sends nothing when nothing, or spacing alone, changed", () => {
+    expect(planDetails(stored, form)).toEqual({ writes: [] });
+    expect(planDetails(stored, { ...form, description: "  the one prod " })).toEqual({ writes: [] });
+    const spaced = { ...stored, description: "  the one prod \n" };
+    expect(planDetails(spaced, { ...form, description: spaced.description })).toEqual({ writes: [] });
+  });
+
+  it("sends both fields, trimmed, when one changed", () => {
+    expect(planDetails(stored, { ...form, displayName: " Production " }).writes).toEqual([
+      { part: "details", body: { display_name: "Production", description: "the one prod" } },
+    ]);
+    expect(planDetails({ ...stored, display_name: "Production" }, { ...form, displayName: " " }).writes).toEqual([
+      { part: "details", body: { display_name: null, description: "the one prod" } },
+    ]);
+  });
+
+  it("sends nothing when the display name has a control character", () => {
+    expect(planDetails(stored, { ...form, displayName: "bad\u0007" }).error).toMatch(/control characters/);
+  });
+});
+
 describe("planSave", () => {
   const stored: EditableEnvironmentLike = {
     name: "prod",
@@ -196,45 +222,9 @@ describe("planSave", () => {
 
   it("sends nothing when only spacing changed", () => {
     const form = toEditForm(stored);
-    form.description = "  the one prod ";
     form.baseline.approvers = "a.kim,j.lee , ";
-    form.patterns = " payments ,team-a-*";
+    form.patterns = " payments ,team-a-*\n";
     expect(planSave(stored, form)).toEqual({ writes: [] });
-  });
-
-  it("sends nothing when the stored description has edge spaces and the form is untouched", () => {
-    const spaced = { ...stored, description: "  the one prod \n" };
-    expect(planSave(spaced, toEditForm(spaced))).toEqual({ writes: [] });
-  });
-
-  it("sends the trimmed description when it changed beyond its edge spaces", () => {
-    const spaced = { ...stored, description: "  the one prod " };
-    const form = toEditForm(spaced);
-    form.description = "the other prod";
-    expect(planSave(spaced, form).writes).toEqual([
-      { part: "details", body: { display_name: null, description: "the other prod" } },
-    ]);
-  });
-
-  it("sends the display name with the description it keeps", () => {
-    const form = toEditForm(stored);
-    form.displayName = "Production";
-    expect(planSave(stored, form).writes).toEqual([
-      { part: "details", body: { display_name: "Production", description: "the one prod" } },
-    ]);
-    const named = { ...stored, display_name: "Production" };
-    expect(planSave(named, toEditForm(named))).toEqual({ writes: [] });
-    const cleared = toEditForm(named);
-    cleared.displayName = " ";
-    expect(planSave(named, cleared).writes).toEqual([
-      { part: "details", body: { display_name: null, description: "the one prod" } },
-    ]);
-  });
-
-  it("sends nothing when the display name has a control character", () => {
-    const form = toEditForm(stored);
-    form.displayName = "bad\u0007";
-    expect(planSave(stored, form).error).toMatch(/control characters/);
   });
 
   it("sends only the part that changed", () => {
@@ -262,16 +252,11 @@ describe("planSave", () => {
     });
   });
 
-  it("sends every changed part in order: details, baseline, eligibility", () => {
+  it("sends every changed part in order: baseline, eligibility", () => {
     const form = toEditForm(stored);
     form.allProjects = true;
     form.baseline.requireReason = false;
-    form.description = "prod, EU";
-    expect(planSave(stored, form).writes?.map((w) => w.part)).toEqual([
-      "details",
-      "baseline",
-      "eligibility",
-    ]);
+    expect(planSave(stored, form).writes?.map((w) => w.part)).toEqual(["baseline", "eligibility"]);
   });
 
   it("treats a changed pattern list as an eligibility change", () => {
@@ -291,7 +276,7 @@ describe("planSave", () => {
 
   it("sends nothing when the baseline does not parse", () => {
     const form = toEditForm(stored);
-    form.description = "changed";
+    form.allProjects = true;
     form.baseline.waitTimerS = "1.5";
     const plan = planSave(stored, form);
     expect(plan.writes).toBeUndefined();
@@ -415,7 +400,7 @@ describe("toBaselineBody", () => {
 
   it("refuses an expiry or maximum age that is not a whole number above 0", () => {
     expect(toBaselineBody(rules, { ...gate, addedGateExpiryS: "0" }).error).toMatch(/expiry/);
-    expect(toBaselineBody(rules, { ...gate, maxApprovalAgeS: "1.5" }).error).toMatch(/maximum approval age/);
+    expect(toBaselineBody(rules, { ...gate, maxApprovalAgeS: "1.5" }).error).toMatch(/an approval is valid/);
   });
 });
 
@@ -436,7 +421,7 @@ describe("requiredApprovalsError", () => {
 describe("idleTimerWarning", () => {
   it("warns only for a timer with no approvers", () => {
     expect(idleTimerWarning({ approvers: [], wait_timer_s: 300 })).toMatch(
-      /5 minutes wait timer does nothing until this environment has approvers/,
+      /wait of 5 minutes does nothing without an approver/,
     );
     expect(idleTimerWarning({ approvers: ["a.kim"], wait_timer_s: 300 })).toBeNull();
     expect(idleTimerWarning({ approvers: [], wait_timer_s: 0 })).toBeNull();
@@ -445,10 +430,10 @@ describe("idleTimerWarning", () => {
 
 describe("durationText", () => {
   it("names at most two units", () => {
-    expect(durationText(86400)).toBe("24 hours");
+    expect(durationText(86400)).toBe("1 day");
     expect(durationText(5400)).toBe("1 hour 30 minutes");
     expect(durationText(45)).toBe("45 seconds");
-    expect(durationText(90061)).toBe("25 hours 1 minute");
+    expect(durationText(90061)).toBe("1 day 1 hour");
   });
 });
 
@@ -514,7 +499,7 @@ describe("runSave", () => {
       },
     });
     expect(problem).toBe(
-      "Could not save the list of projects that may use it: pattern list is empty. The display name and description saved.",
+      "Could not save the projects: pattern list is empty. The display name and description saved.",
     );
   });
 

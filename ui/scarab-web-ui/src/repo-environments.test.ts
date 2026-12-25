@@ -48,17 +48,25 @@ describe("deploySentence", () => {
   });
 
   it("says a deploy needs nothing when no rule protects it", () => {
-    expect(sentence(env({}))).toBe("A deploy from any ref needs no approval.");
+    expect(sentence(env({}))).toBe("A deploy from any branch or tag needs no approval.");
   });
 
   it("leaves out a wait timer that has no approvers to wait on", () => {
-    expect(sentence(env({ wait_timer_s: 600, require_reason: true }))).toBe("A deploy from any ref needs a reason.");
+    expect(sentence(env({ wait_timer_s: 600, require_reason: true }))).toBe("A deploy from any branch or tag needs a reason.");
   });
 
   it("counts the baseline's required approvals, plus each approver the overlay adds", () => {
     const e = env({ approvers: ["a", "b", "c"] }, { approvers: ["d"] });
     e.effective.approval_gate = { required_approvals: 1 };
-    expect(sentence(e)).toBe("A deploy from any ref needs 2 approvals.");
+    expect(sentence(e)).toBe("A deploy from any branch or tag needs 2 approvals.");
+  });
+
+  it("names the one approver there is", () => {
+    expect(sentence(env({ approvers: ["ops-lead"], allowed_refs: ["refs/heads/main"] }))).toBe(
+      "A deploy from `main` needs approval from ops-lead.",
+    );
+    // A group the server did not name is counted, never shown as its id.
+    expect(sentence(env({ approvers: ["~group:01"] }))).toBe("A deploy from any branch or tag needs 1 approval.");
   });
 
   it("reads two ref layers as a ref that must match both", () => {

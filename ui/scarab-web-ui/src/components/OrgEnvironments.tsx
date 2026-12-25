@@ -10,7 +10,7 @@
 //     to one project, never to the Environment as a whole.
 //
 // This section is the list and the way to create one: New environment, top
-// right, opens a dialog for its name. Each row links to the Environment's
+// right, opens a dialog for its name. Each row's name opens the Environment's
 // manage page (`…/environments/<name>/manage`, routes/EnvironmentPage.tsx,
 // git-bug c11abc5), which holds every change to it.
 //
@@ -19,13 +19,11 @@
 //
 // Every server refusal (400/409) is shown verbatim: it is the answer to "why
 // will this not save".
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, For, Match, Show, Switch, type JSX } from "solid-js";
 import { A, useNavigate } from "@solidjs/router";
 import { listOrgEnvironments, putOrgEnvironment, type OrgEnvironment } from "../api/client";
 import {
   eligibilityLabel,
-  isPermissive,
-  rulesSummary,
   unprotectedBanner,
   unprotectedButOpen,
 } from "../environment-overlays";
@@ -37,6 +35,7 @@ import {
   shownName,
   toPutBody,
 } from "../org-environments";
+import { approversCell, baselineAlone, refsCell, waitCell } from "../repo-environments";
 import { relTime, absTime } from "../fmt";
 import { me } from "../session";
 import { administers, maintains } from "../settings-nav";
@@ -46,7 +45,7 @@ import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Input } from "./Field";
 import { ManagedPill } from "./ManagedByChart";
-import Pill from "./Pill";
+import PageAction from "./PageAction";
 
 export default function OrgEnvironments(props: { org: string }) {
   const nav = useNavigate();
@@ -66,52 +65,31 @@ export default function OrgEnvironments(props: { org: string }) {
     (environments() ?? []).filter((e) => admin() || maintains(me(), props.org, e.name));
 
   return (
-    <div class="panel">
-      <div class="panel-h">
-        <span>
-          Environments · {props.org} <span class="tok-count">{rows().length}</span>
-        </span>
-        <Show when={admin() && !unavailable() && !environments.error}>
+    <>
+      <Show when={admin() && !unavailable() && !environments.error}>
+        <PageAction>
           <button class="btn btn-primary btn-sm" onClick={() => setCreating(true)}>
             <Icon icon="plus" size={14} /> New environment
           </button>
-        </Show>
-      </div>
-      <div class="secrets-body">
-        <Show when={environments.error}>
+        </PageAction>
+      </Show>
+      <Switch fallback={<EnvironmentTable org={props.org} rows={rows()} />}>
+        <Match when={environments.error}>
           <p class="error">Could not load the org's environments.</p>
-        </Show>
-
-        <Show when={!environments.loading} fallback={<p class="empty">loading…</p>}>
-          <Show
-            when={!unavailable()}
-            fallback={<p class="empty">This server does not keep org-level environments.</p>}
-          >
-            <Show when={rows().length > 0} fallback={<p class="empty">No environments in {props.org} yet.</p>}>
-              <Show when={unprotectedBanner(rows())}>
-                {(w) => (
-                  <p class="tok-warn env-warn" role="status">
-                    <Icon icon="alert-triangle" size={14} /> {w()}
-                  </p>
-                )}
-              </Show>
-              <ul class="tok-list" aria-label="Environments">
-                <For each={rows()}>{(env) => <EnvironmentRow org={props.org} env={env} />}</For>
-              </ul>
-            </Show>
-
-            <p class="subtle">
-              <small>
-                <Icon icon="rocket" size={12} /> An environment is where deploys land, shared by
-                every repository that deploys there. A pipeline's{" "}
-                <span class="mono">environment:</span> is refused until an environment of that name
-                exists here and lets the project use it. Each environment decides which projects may
-                use it and under which rules; a repository can only tighten those for itself.
-              </small>
-            </p>
-          </Show>
-        </Show>
-      </div>
+        </Match>
+        <Match when={environments.loading}>
+          <p class="empty">loading…</p>
+        </Match>
+        <Match when={unavailable()}>
+          <p class="empty">This server does not keep org-level environments.</p>
+        </Match>
+        <Match when={rows().length === 0}>
+          <p class="empty">
+            None yet. An environment is where deploys land: a pipeline's <span class="mono">environment:</span> is
+            refused until one of that name exists here and lets the project use it.
+          </p>
+        </Match>
+      </Switch>
 
       <Show when={creating()}>
         <CreateDialog
@@ -125,69 +103,101 @@ export default function OrgEnvironments(props: { org: string }) {
           }}
         />
       </Show>
-    </div>
+    </>
   );
 }
 
-/** One registered Environment: its name, rules, who last changed it, and a
- *  link to its manage page, where every change is made. */
+/** The Environments, a line each: the name opens its page, where every change
+ *  is made. The rules read as they do on a repository's Environments tab. */
+function EnvironmentTable(props: { org: string; rows: OrgEnvironment[] }) {
+  return (
+    <>
+      <Show when={unprotectedBanner(props.rows)}>
+        {(w) => (
+          <p class="tok-warn env-warn" role="status">
+            <Icon icon="alert-triangle" size={14} /> {w()}
+          </p>
+        )}
+      </Show>
+      <div class="panel envt-panel">
+        <div class="envt-scroll">
+          <table class="envt" aria-label="Environments">
+            <thead>
+              <tr>
+                <th scope="col">Environment</th>
+                <th scope="col">Approvers</th>
+                <th scope="col">Refs</th>
+                <th scope="col">Wait</th>
+                <th scope="col">Projects</th>
+                <th scope="col">Changed</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={props.rows}>{(env) => <EnvironmentRow org={props.org} env={env} />}</For>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
 function EnvironmentRow(props: { org: string; env: OrgEnvironment }) {
   const env = () => props.env;
+  const rules = () => baselineAlone(env());
+  const approvers = () => approversCell(rules());
+  const wait = () => waitCell(rules().effective);
+  const missing = () => (env().managed_by_chart?.waiting?.length ?? 0) > 0;
   return (
-    <li class="tok">
-      <div class="tok-head">
-        <Icon icon="rocket" size={15} class="tok-icon" />
+    <tr>
+      <td>
         <A
           href={environmentHref(props.org, env().name)}
-          class="tok-name oenv-link"
-          classList={{ mono: nameBeside(env()) === null }}
+          class="envt-name envt-open"
+          classList={{ "envt-mono": nameBeside(env()) === null }}
         >
           {shownName(env())}
         </A>
         <Show when={nameBeside(env())}>
           {(name) => (
-            <span class="oenv-name mono" title="The name pipelines use">
+            <span class="envt-beside mono" title="The name pipelines use">
               {name()}
             </span>
           )}
         </Show>
         <Show when={env().managed_by_chart}>{(m) => <ManagedPill managed={m()} />}</Show>
-        <Show when={env().managed_by_chart?.waiting?.length}>
-          <Pill tone="warn" look="dashed" title="Approvers the Helm chart names were not found: open the environment">
-            approvers not found
-          </Pill>
+        <Show when={env().description}>
+          <div class="envt-desc">{env().description}</div>
         </Show>
-        <Show when={unprotectedButOpen(env())}>
-          <Pill tone="copper" title="Projects may deploy here and no org-wide rule protects it, only each project's own overlay">
-            permissive baseline
-          </Pill>
-        </Show>
-        <span class="oenv-actions">
-          <A class="btn btn-ghost btn-sm" href={environmentHref(props.org, env().name)}>
-            {env().managed_by_chart ? "Open" : "Manage"}
-          </A>
-        </span>
-      </div>
-      <Show when={env().description}>
-        <div class="oenv-desc">{env().description}</div>
-      </Show>
-      <div class="tok-facts">
-        <span title="Baseline: every project's deploys obey it">
-          <Icon icon="shield-check" size={12} />
-          {isPermissive(env().protection) ? "no baseline rule" : rulesSummary(env().protection)}
-        </span>
-        <span title="Eligibility: the projects that may use it">
-          <Icon icon="user" size={12} />
-          {eligibilityLabel(env().eligibility)}
-        </span>
-        <span title={absTime(env().updated_at)}>
-          <Icon icon="user" size={12} />
-          {actorName(env().updated_by)} · {relTime(env().updated_at)}
-        </span>
-      </div>
-    </li>
+      </td>
+      <td title={approvers().problem}>
+        <Switch fallback={approvers().text}>
+          <Match when={missing()}>
+            <Caution>Not found</Caution>
+          </Match>
+          <Match when={approvers().problem}>
+            <Caution>{approvers().text}</Caution>
+          </Match>
+          <Match when={unprotectedButOpen(env())}>
+            <Caution>No rules</Caution>
+          </Match>
+        </Switch>
+      </td>
+      <td class="envt-mono">{refsCell(rules().effective.allowed_ref_layers)}</td>
+      <td title={wait().title}>{wait().text}</td>
+      <td class="envt-projects" title={eligibilityLabel(env().eligibility)}>
+        {eligibilityLabel(env().eligibility)}
+      </td>
+      <td title={`${actorName(env().updated_by)}, ${absTime(env().updated_at)}`}>{relTime(env().updated_at)}</td>
+    </tr>
   );
 }
+
+const Caution = (props: { children: JSX.Element }) => (
+  <span class="envt-repo warn">
+    <Icon icon="alert-triangle" size={13} /> {props.children}
+  </span>
+);
 
 /** Create an Environment: its name, display name and description. The name is
  *  fixed once it exists: it is the key every pipeline's `environment:` names.
@@ -227,7 +237,7 @@ function CreateDialog(props: {
       onClose={props.onClose}
       after={{
         label: "After creating",
-        value: "A new environment has no baseline rule and admits no project. Set both on its page.",
+        value: "No rules yet, and no project may use it. Set both on its page.",
       }}
       footer={
         <>

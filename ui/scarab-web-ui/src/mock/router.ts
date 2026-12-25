@@ -456,12 +456,11 @@ export function route(pathname: string, search: string, method: string, body = "
       return new Response(null, { status: 204 });
     }
     if (method === "PUT") {
-      // Echo the stored record with the body's display name and description;
-      // a change to one is not stored. A new one is kept for the life of the
-      // page, so its manage page opens.
+      // Both a change and a new one are kept for the life of the page, so the
+      // manage page shows them.
       const req = JSON.parse(body || "{}") as { display_name?: string | null; description?: string };
       const written = { display_name: req.display_name ?? null, description: req.description ?? "" };
-      if (found) return json({ ...servedEnvironment(found), ...written });
+      if (found) return json(servedEnvironment(Object.assign(found, written, { updated_at: now })));
       const created = {
         id: mockEnvironmentId(name),
         org: decodeURIComponent(m[1]!),
@@ -494,7 +493,8 @@ export function route(pathname: string, search: string, method: string, body = "
     return maintainersRoute(decodeURIComponent(m[1]!), m[2] && decodeURIComponent(m[2]), method, body);
   }
   // Governance: baseline, eligibility, projects, overlays,
-  // grants. Bodies are not visible here, so writes echo what is stored.
+  // grants. The baseline and eligibility are kept for the page load; overlay
+  // and grant writes echo what is stored.
   if ((m = p.match(/^\/v1\/orgs\/[^/]+\/environments\/([^/]+)\/(protection|eligibility|projects)$/))) {
     const env = orgEnvironments.find((e) => e.name === decodeURIComponent(m![1]!));
     if (!env) return new Response("not found", { status: 404 });
@@ -522,6 +522,11 @@ export function route(pathname: string, search: string, method: string, body = "
       };
       env.updated_at = now;
       return json(servedEnvironment(env));
+    }
+    if (method === "PUT") {
+      const req = JSON.parse(body || "{}") as { all_projects?: boolean; projects?: string[] };
+      env.eligibility = { all_projects: req.all_projects === true, projects: req.projects ?? [] };
+      env.updated_at = now;
     }
     return json(env.eligibility);
   }

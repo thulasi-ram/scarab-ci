@@ -203,11 +203,12 @@ export type BaselineBody = ProtectionBody & {
   };
 };
 
-/** A duration in seconds in words: "24 hours", "1 hour 30 minutes",
- *  "45 seconds". */
+/** A duration in seconds in words: "1 day", "1 hour 30 minutes",
+ *  "45 seconds", "7 days". */
 export function durationText(seconds: number): string {
   if (seconds <= 0) return "0 seconds";
   const units: [number, string][] = [
+    [86400, "day"],
     [3600, "hour"],
     [60, "minute"],
     [1, "second"],
@@ -270,11 +271,11 @@ export function toBaselineBody(rules: RulesForm, gate: ApprovalGateForm): Built<
   if (required !== null) return { error: `Required approvals: ${required}` };
   const expiry = positiveSeconds(gate.addedGateExpiryS);
   if (expiry === undefined) {
-    return { error: "The added gate's expiry must be a whole number of seconds above 0, or blank." };
+    return { error: "The added gate's expiry must be a whole number above 0, or blank." };
   }
   const maxAge = positiveSeconds(gate.maxApprovalAgeS);
   if (maxAge === undefined) {
-    return { error: "The maximum approval age must be a whole number of seconds above 0." };
+    return { error: "How long an approval is valid must be a whole number above 0." };
   }
   const requiredN = gate.requiredApprovals.trim() === "" ? null : Number(gate.requiredApprovals.trim());
   return {
@@ -296,7 +297,7 @@ export function toBaselineBody(rules: RulesForm, gate: ApprovalGateForm): Built<
  *  `null`. The timer waits on the approval gate, which needs approvers. */
 export function idleTimerWarning(rules: { approvers: readonly string[]; wait_timer_s: number }): string | null {
   if (rules.approvers.length > 0 || rules.wait_timer_s <= 0) return null;
-  return `The ${durationText(rules.wait_timer_s)} wait timer does nothing until this environment has approvers: it waits on the approval gate, which only an environment with approvers has.`;
+  return `The wait of ${durationText(rules.wait_timer_s)} does nothing without an approver.`;
 }
 
 /** The warning for allowed refs that can never match, or `null`. A Run's
@@ -319,15 +320,13 @@ export function unmatchableRefsWarning(allowedRefs: string): string | null {
   return `${bad.length === 1 ? "This ref matches" : "These refs match"} no run: ${each}. Refs are matched whole, so use full refs.`;
 }
 
-/** What the manage page's form holds: the display name, the description, the
- *  baseline and its approval gate settings, eligibility. */
+/** What the manage page's rules hold: the baseline and its approval gate
+ *  settings, and eligibility. */
 export type EnvironmentEditForm = {
-  displayName: string;
-  description: string;
   baseline: RulesForm;
   gate: ApprovalGateForm;
   allProjects: boolean;
-  /** Comma-separated project-name patterns. */
+  /** Project-name patterns, one per line. */
   patterns: string;
 };
 
@@ -338,15 +337,14 @@ export type EditableEnvironmentLike = OrgEnvironmentLike & {
   eligibility: EligibilityLike;
 };
 
-/** The edit form for a stored Environment. */
+/** The rules form for a stored Environment. */
 export function toEditForm(env: EditableEnvironmentLike): EnvironmentEditForm {
   return {
-    displayName: env.display_name ?? "",
-    description: env.description,
-    baseline: rulesToForm(env.protection),
+    // One ref per line: the page edits them in a box.
+    baseline: { ...rulesToForm(env.protection), allowedRefs: env.protection.allowed_refs.join("\n") },
     gate: approvalGateToForm(env.protection.approval_gate),
     allProjects: env.eligibility.all_projects,
-    patterns: (env.eligibility.projects ?? []).join(", "),
+    patterns: (env.eligibility.projects ?? []).join("\n"),
   };
 }
 
@@ -364,33 +362,36 @@ export type EnvironmentWrite =
 const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((x, i) => x === b[i]);
 
+/** What saving a form sends, or the error that stops it before any is. */
+export type SavePlan =
+  | { writes: EnvironmentWrite[]; error?: undefined }
+  | { writes?: undefined; error: string };
+
+/** The write that gives `env` the display name and description of `form`,
+ *  none when they are what it has. */
+export function planDetails(env: OrgEnvironmentLike, form: OrgEnvironmentForm): SavePlan {
+  const problem = displayNameError(form.displayName);
+  if (problem !== null) return { error: problem };
+  const body = toPutBody(form).body;
+  // The stored values are compared trimmed too: one stored with edge spaces
+  // (set through the API) is not a change the form made.
+  const same =
+    body.description === env.description.trim() && body.display_name === (env.display_name?.trim() || null);
+  return { writes: same ? [] : [{ part: "details", body }] };
+}
+
 /**
- * The writes that turn `env` into `form`, in the order they are sent
- * (display name and description, baseline, eligibility), or the error that stops the Save
- * before any is sent. Compared on the bodies the server would store, so
+ * The writes that give `env` the rules of `form`, in the order they are sent
+ * (baseline, eligibility). Compared on the bodies the server would store, so
  * re-ordering spaces or commas alone sends nothing.
  */
-export function planSave(
-  env: EditableEnvironmentLike,
-  form: EnvironmentEditForm,
-): { writes: EnvironmentWrite[]; error?: undefined } | { writes?: undefined; error: string } {
-  const displayProblem = displayNameError(form.displayName);
-  if (displayProblem !== null) return { error: displayProblem };
+export function planSave(env: EditableEnvironmentLike, form: EnvironmentEditForm): SavePlan {
   const protection = toBaselineBody(form.baseline, form.gate);
   if (protection.error !== undefined) return { error: protection.error };
   const eligibility = toEligibilityBody(form.allProjects, form.patterns);
   if (eligibility.error !== undefined) return { error: eligibility.error };
 
   const writes: EnvironmentWrite[] = [];
-  const details = toPutBody({ displayName: form.displayName, description: form.description }).body;
-  // The stored values are compared trimmed too: one stored with edge spaces
-  // (set through the API) is not a change the form made.
-  if (
-    details.description !== env.description.trim() ||
-    details.display_name !== (env.display_name?.trim() || null)
-  ) {
-    writes.push({ part: "details", body: details });
-  }
   const p = protection.body;
   const was = env.protection;
   const wasGate = was.approval_gate ?? DEFAULT_APPROVAL_GATE;
@@ -420,8 +421,8 @@ export function planSave(
 /** How each part is named when a Save reports what did or did not save. */
 export const PART_LABEL: Record<EnvironmentWrite["part"], string> = {
   details: "display name and description",
-  baseline: "baseline",
-  eligibility: "list of projects that may use it",
+  baseline: "rules",
+  eligibility: "projects",
 };
 
 /** What a Save says when the Environment is gone before its first write. */
