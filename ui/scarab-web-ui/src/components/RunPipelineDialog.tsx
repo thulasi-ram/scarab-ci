@@ -16,12 +16,17 @@
 // Run button waits until every file input has one. Opened from a run's page,
 // a file input starts with that run's file, sent as a reference to it.
 //
+// The dispatch carries an idempotency key, the same for the same form. When no
+// answer came, Run sends the request again: the server then answers with the
+// run the first one started, and the dialog opens it.
+//
 // Layout: required inputs first, then the optional ones, both in a two-column
 // grid so short controls sit side by side; on/off inputs gather at the end of
 // their section. The reason is not a pipeline input, so it sits last, apart.
 import { createEffect, createResource, createSignal, For, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import {
+  aboutServer,
   pipelineInterface,
   dispatchRun,
   listRefs,
@@ -51,7 +56,7 @@ import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
 import BusyButton from "./BusyButton";
 import FileParamField from "./FileParamField";
-import { dispatchRequest, startsAtCommit, type FormRef } from "../dispatch-request";
+import { dispatchRequest, requestKeys, startsAtCommit, type FormRef } from "../dispatch-request";
 
 /** A choice shows as one row of buttons when its options are few and short
  * (this many characters in all); otherwise as a dropdown. */
@@ -145,6 +150,15 @@ export default function RunPipelineDialog(props: {
   const [reset, setReset] = createSignal<string[]>([]);
   const [notCarried, setNotCarried] = createSignal<string[]>([]);
   const [submitting, setSubmitting] = createSignal(false);
+  const keyOf = requestKeys();
+  // Whether the server starts one run for a key. Read when the dialog opens,
+  // because it is needed when the server cannot be reached.
+  const [oneRun] = createResource(() =>
+    aboutServer().then(
+      (a) => a.idempotent_starts === true,
+      () => false,
+    ),
+  );
   const [reason, setReason] = createSignal("");
 
   // Start from the prior run's inputs when given (leaving out ones the
@@ -203,13 +217,13 @@ export default function RunPipelineDialog(props: {
         params: toRequestParams(i.inputs, values()),
         reason: reason(),
       });
-      const res = await dispatchRun(props.org, props.repo, body);
+      const res = await dispatchRun(props.org, props.repo, body, { key: keyOf(body), oneRun: oneRun.latest === true });
       if (res.ok) {
         props.onClose();
         nav(`/${props.org}/${props.repo}/runs/${res.id}`);
         return;
       }
-      // No answer came: the run may exist, and the message says where to look.
+      // No answer came: the run may exist, and the message says what to do.
       if (res.unreached) {
         setFormError(res.message);
         return;

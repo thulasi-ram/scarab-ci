@@ -93,7 +93,13 @@ export type GithubApp = components["schemas"]["GithubAppDto"];
  * is a live call: the Add forge connection dialog asks only when GitHub is
  * picked.
  */
-export type About = components["schemas"]["AboutDto"];
+export type About = components["schemas"]["AboutDto"] & {
+  // Written out here: schema.ts gets it the next time it is generated from
+  // the server's openapi.json.
+  /** The server starts one run for an idempotency key. Absent on a server
+   * from before the keys. */
+  idempotent_starts?: boolean;
+};
 
 /** The server's version, build commit and how it runs, for the About page
  *  (`GET /v1/about`). */

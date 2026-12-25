@@ -304,6 +304,20 @@ export type DispatchResult =
   | { ok: true; id: string }
   | { ok: false; status: number; message: string; code?: string; unreached?: true };
 
+/** How a dispatch is sent, so that it can be sent again after a lost answer. */
+export type DispatchStart = {
+  /** The request's `Idempotency-Key`: the same for the same request
+   * (`requestKeys` in dispatch-request.ts). */
+  key: string;
+  /** `GET /v1/about` said that the server starts one run for a key. A server
+   * from before the keys ignores it, and starts a second run. */
+  oneRun: boolean;
+};
+
+/** The `code` of the 409 a dispatch answers while the run an earlier request
+ * with the same key asked for is still being created. */
+const DISPATCH_IN_PROGRESS = "idempotency_key_in_progress";
+
 /** The `code` of the 409 a dispatch answers when its ref moved since the form
  * was read: the dialog offers to read the form again for it alone. */
 export const DISPATCH_REF_MOVED = "dispatch_ref_moved";
@@ -376,7 +390,8 @@ export async function pipelineInterface(
 }
 
 /** Dispatch a named pipeline at a ref (`POST …/dispatch`). Returns a result
- * union rather than throwing, so a fail-closed 4xx maps onto the form. */
+ * union rather than throwing, so a fail-closed 4xx maps onto the form. The run
+ * an earlier request with the same key started is a success too, with its id. */
 export async function dispatchRun(
   org: string,
   repo: string,
@@ -391,7 +406,11 @@ export async function dispatchRun(
     /** Optional operator reason — stamped as the run Headline. */
     reason?: string;
   },
+  start: DispatchStart,
 ): Promise<DispatchResult> {
+  const next = start.oneRun
+    ? "Press Run again without changing the form: the same request is sent again, and it cannot start a second run."
+    : "Check the repository's runs before you run it again.";
   let sent;
   try {
     sent = await api.POST("/v1/repos/{org}/{repo}/dispatch", {
@@ -399,6 +418,7 @@ export async function dispatchRun(
       // The generated body types `params` opaquely (`Record<string, never>`); our
       // typed map is the intended JSON payload.
       body: body as never,
+      headers: { "Idempotency-Key": start.key },
     });
   } catch (e) {
     // No answer: the request may have reached the server before the
@@ -409,8 +429,7 @@ export async function dispatchRun(
       status: 0,
       unreached: true,
       message:
-        `Could not reach the server${why}, so the run may or may not have started. ` +
-        "Check the repository's runs before you run it again.",
+        `Could not reach the server${why}, so the run may or may not have started. ${next}`,
     };
   }
   const { data, error, response } = sent;
@@ -425,8 +444,15 @@ export async function dispatchRun(
       status: response.status,
       unreached: true,
       message:
-        `Could not start the run (${response.status}), and the answer does not say whether it started. ` +
-        "Check the repository's runs before you run it again.",
+        `Could not start the run (${response.status}), and the answer does not say whether it started. ${next}`,
+    };
+  }
+  if (code === DISPATCH_IN_PROGRESS) {
+    return {
+      ok: false,
+      status: response.status,
+      code,
+      message: "The server is still creating this run. Press Run again in a few seconds to open it.",
     };
   }
   return {

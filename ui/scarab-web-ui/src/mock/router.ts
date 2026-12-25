@@ -143,7 +143,8 @@ function mockEnvironmentId(name: string): string {
 // `method` matters where one path serves several verbs — minting a token POSTs
 // to the path the list GETs; an org Environment is GET/PUT/DELETE on one path —
 // so it is threaded through rather than having a route guess from the body.
-export function route(pathname: string, search: string, method: string, body = ""): Response | null {
+// `key` is the request's `Idempotency-Key`.
+export function route(pathname: string, search: string, method: string, body = "", key = ""): Response | null {
   const p = pathname;
   if (p === "/v1/me") return json(me);
   const shell = shellRoute(p, method);
@@ -172,6 +173,7 @@ export function route(pathname: string, search: string, method: string, body = "
       login: true,
       github_app: true,
       plugins: true,
+      idempotent_starts: true,
     });
   }
   // Ahead of the library routes, which answer every other repo's refused
@@ -365,7 +367,7 @@ export function route(pathname: string, search: string, method: string, body = "
     return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[entry.name] ?? [] });
   }
   if (/^\/v1\/repos\/[^/]+\/[^/]+\/dispatch$/.test(p) && method === "POST") {
-    return mockDispatch(body);
+    return mockDispatch(body, key);
   }
 
   // API tokens (git-bug a4cb94f): your own under /v1/me/tokens, every token in

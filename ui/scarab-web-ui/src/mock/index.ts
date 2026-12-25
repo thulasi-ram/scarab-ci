@@ -60,6 +60,12 @@ function methodOf(input: RequestInfo | URL, init?: RequestInit): string {
   return "GET";
 }
 
+/** The request's `Idempotency-Key`, empty when it has none. */
+function keyOf(input: RequestInfo | URL, init?: RequestInit): string {
+  const headers = typeof input === "string" || input instanceof URL ? new Headers(init?.headers) : input.headers;
+  return headers.get("idempotency-key") ?? "";
+}
+
 export function installMock() {
   // Optional theme pin via `?theme=dark|light` — deterministic for capture.
   // Without it, the app's normal stored/toggle theme applies.
@@ -121,7 +127,7 @@ export function installMock() {
     const slow = slowFor(method, pathname);
     return bodyOf(input, init, reads).then(async (body) => {
       if (slow) await new Promise((r) => setTimeout(r, slow.delayMs));
-      const res = route(pathname, search, method, body);
+      const res = route(pathname, search, method, body, keyOf(input, init));
       return res ?? realFetch(input as RequestInfo, init);
     });
   }) as typeof window.fetch;
