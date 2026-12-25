@@ -83,18 +83,15 @@ import AsciiScene from '../../components/AsciiScene.astro';
     </div>
   </div>
   <div class="sc-proof-item">
-    <p class="sc-proof-num">0</p>
+    <p class="sc-proof-num">5,000+</p>
     <div>
-      <p class="sc-proof-head">finished Steps run again</p>
-      <p class="sc-proof-text">Crash tests stop the engine partway through a Run, on a real Postgres, and check that it resumes from the last completed Step. CI runs them on every PR that touches Rust code.</p>
+      <p class="sc-proof-head">tests, on every Rust PR</p>
+      <p class="sc-proof-text">The ones that save state use a real Postgres and a real object store. The crash tests stop the engine partway through a Run and check that it resumes from the last completed Step, without running a finished one again.</p>
     </div>
   </div>
 </div>
 
-We run the fault tests and the model by hand, not on every PR, and the model is one rule behind the
-engine.
-
-## Why we started
+## Why
 
 We could not find a free, open-source CI that we wanted to run, Jenkins and Drone included.
 [Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common

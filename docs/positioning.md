@@ -129,8 +129,8 @@ The home page answers "is this AI slop?" by naming what checks the code. Keep ea
 exists:
 
 - ✅ The counts, while they hold: 7 faults (the `just test chaos` scenarios without
-  `two-replicas`, which has none) and 11 rules (P1 to P11 of the model). Change the page when they
-  change.
+  `two-replicas`, which has none), 11 rules (P1 to P11 of the model), and 5,000+ tests (the Rust
+  suite in `ci.yml`, 5,388 on 2026-12-25). Change the page when they change.
 - ✅ "Jepsen-style fault tests" (`crates/scarab-chaos`, `just test chaos`), run by hand on a kind
   cluster. Not "Jepsen-tested": Jepsen did not test Scarab.
 - ✅ "A model checker" (`experiments/gate-model`, Stateright), run by hand, on a model of the gate
