@@ -86,7 +86,7 @@ import {
   skipConditionLines,
 } from "../gates";
 import { isWidened, rerunLabel, rerunTitle, retentionNote, widenedNote } from "../snapshot-retention";
-import { isFileExpired, planDivergence, type ConfirmKind } from "../rerun-confirm";
+import { isFileExpired, isRunChanged, planDivergence, RUN_CHANGED_NOTE, type ConfirmKind } from "../rerun-confirm";
 import { clock, isYankRefusal, rerunYank, yankNote } from "../run-origin";
 import {
   clampRunUrl,
@@ -855,10 +855,13 @@ export default function RunDetail() {
 
   // The confirm dialog: the first click on Rerun, Retry or Ask anyway opens
   // it; the POST fires only from its confirm button.
-  const [confirming, setConfirming] = createSignal<{ kind: ConfirmKind; step: string } | null>(null);
+  // `tag` is the run's as it was when the dialog opened, and stays that one
+  // for every click on the confirm button: a poll reads newer ones, and a
+  // second click after a lost answer must not rerun again.
+  const [confirming, setConfirming] = createSignal<{ kind: ConfirmKind; step: string; tag?: string } | null>(null);
   function openConfirm(kind: ConfirmKind, step: string) {
     setAgainError(null);
-    setConfirming({ kind, step });
+    setConfirming({ kind, step, tag: run()?.rerun_etag });
   }
   // The plan FOR this step, or null: a plan for another step is a stale
   // leftover mid-fetch.
@@ -873,28 +876,32 @@ export default function RunDetail() {
     setConfirming(null);
   });
 
+  // The run has changed: read it again, and keep polling while it is live.
+  const readChangedRun = async () => {
+    setLive(true);
+    await refresh().catch(() => undefined);
+    if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
+  };
+
   // Rerun, Retry (another try in the CURRENT version, no fork; failed steps
   // only), or Ask anyway (a rerun of a gate its `skip_when` skipped, without
   // the condition, so a person decides). One runs at a time. The confirm dialog stays open, its
   // button busy, until the request and the refresh after it end; a failure
   // stays in the dialog. If the dialog is closed meanwhile, the button
   // that opened it shows the request running.
-  const againAct = useAction(async (kind: ConfirmKind, step: string) => {
+  const againAct = useAction(async (kind: ConfirmKind, step: string, tag?: string) => {
     const previewed = planFor(step);
-    const executed =
-      kind === "retry"
-        ? await retryStep(id(), step)
-        : kind === "ask_anyway"
-          ? await askAnyway(id(), step)
-          : await rerunStep(id(), step);
+    const send = kind === "retry" ? retryStep : kind === "ask_anyway" ? askAnyway : rerunStep;
+    const executed = await send(id(), step, tag);
     // Sent: the dialog closes even if reading the run again fails, so a
     // second confirm cannot send it twice.
     try {
       const note = planDivergence(previewed, executed, kind);
       if (note) showToast(note);
-      setLive(true);
-      await refresh().catch(() => undefined);
-      if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
+      // The tag for the next request, should reading the run again fail.
+      const next = executed?.rerun_etag;
+      if (next) setRun((r) => r && { ...r, rerun_etag: next });
+      await readChangedRun();
     } finally {
       setConfirming(null);
     }
@@ -904,12 +911,20 @@ export default function RunDetail() {
   const [againFor, setAgainFor] = createSignal<{ kind: ConfirmKind; step: string } | null>(null);
   // The refusal shown in the dialog; opening it again clears it.
   const [againError, setAgainError] = createSignal<string | null>(null);
-  const runAgain = async (kind: ConfirmKind, step: string) => {
+  const runAgain = async (kind: ConfirmKind, step: string, tag?: string) => {
     if (againAct.busy()) return;
     setAgainFor({ kind, step });
     setAgainError(null);
-    const out = await againAct.run(kind, step);
+    const out = await againAct.run(kind, step, tag);
     if (out.kind !== "failed") return;
+    if (isRunChanged(out.error)) {
+      // The dialog names the run as it was, so it closes and the page shows
+      // the run as it is.
+      setConfirming(null);
+      showToast(RUN_CHANGED_NOTE);
+      await readChangedRun();
+      return;
+    }
     const msg = failureText(out.error);
     if (isFileExpired(out.error)) setFileGone(true);
     // In the dialog when it is still open for this request; otherwise it
@@ -1762,7 +1777,7 @@ export default function RunDetail() {
                     void newRunWithInputs();
                   }}
                   onCancel={() => setConfirming(null)}
-                  onConfirm={() => void runAgain(c.kind, c.step)}
+                  onConfirm={() => void runAgain(c.kind, c.step, c.tag)}
                 />
               )}
             </Show>

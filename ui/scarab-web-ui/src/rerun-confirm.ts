@@ -248,6 +248,24 @@ export function isFileExpired(e: unknown): boolean {
   return !!e && typeof e === "object" && (e as { code?: unknown }).code === RERUN_FILE_EXPIRED;
 }
 
+/** The `code` of a refused rerun, retry or ask anyway whose tag no longer
+ * holds (412): the run was changed since the page read it. The server's
+ * answer is text, so the API client sets the code. */
+export const RUN_CHANGED = "run_changed";
+
+/** What the page says when a rerun, a retry or ask anyway is refused because
+ * the run was changed since the dialog opened: by someone else, or by this
+ * same request, whose first answer was lost. */
+export const RUN_CHANGED_NOTE =
+  "The run was changed since you opened this (a rerun, a retry, a cancel or another change). " +
+  "The page now shows it as it is; ask again if it still needs it.";
+
+/** Whether a refused rerun request (`RunActionError`) was refused because the
+ * run was changed since it was read. */
+export function isRunChanged(e: unknown): boolean {
+  return !!e && typeof e === "object" && (e as { code?: unknown }).code === RUN_CHANGED;
+}
+
 /** What the confirm dialog says in place of the plan when the run's file has
  * expired, naming the run's file inputs when they are known. */
 export function fileExpiredText(files: readonly { name: string; filename: string }[]): string {

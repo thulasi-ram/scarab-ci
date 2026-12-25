@@ -24,9 +24,10 @@ export function mockStepId(segment: string): string {
   return ids.get(s) ?? s;
 }
 
-/** `run` with a key on every step that has none. */
+/** `run` with a key on every step that has none, and with the tag of a run
+ * nobody has rerun. */
 export function withStepKeys<S extends { id: string; key?: string }, R extends { steps: S[] }>(
   run: R,
-): Omit<R, "steps"> & { steps: (S & { key: string })[] } {
-  return { ...run, steps: run.steps.map((s) => ({ ...s, key: s.key ?? mockStepKey(s.id) })) };
+): Omit<R, "steps"> & { rerun_etag: string; steps: (S & { key: string })[] } {
+  return { ...run, rerun_etag: '"0"', steps: run.steps.map((s) => ({ ...s, key: s.key ?? mockStepKey(s.id) })) };
 }

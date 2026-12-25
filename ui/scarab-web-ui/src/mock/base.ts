@@ -7,9 +7,9 @@
 import type { CheckLane } from "../api/runs";
 import type { components } from "../api/schema";
 
-/** A run detail fixture. Its steps carry no key: the route that serves it
- * adds them ([`withStepKeys`]). */
-export type RunStatusDto = Omit<components["schemas"]["RunStatusResponse"], "steps"> & {
+/** A run detail fixture. It has no tag and its steps carry no key: the route
+ * that serves it adds them ([`withStepKeys`]). */
+export type RunStatusDto = Omit<components["schemas"]["RunStatusResponse"], "steps" | "rerun_etag"> & {
   steps: (Omit<components["schemas"]["StepStatusDto"], "key"> & { check_lane?: string | null })[];
   check_lanes?: CheckLane[];
 };

@@ -29,8 +29,9 @@ const net = vi.hoisted(() => {
   return state;
 });
 
-import { approveGate, cancelRun, dispatchRun, getRun, listRefs, rejectGate, relaunchParams, rerunStep, retryStep } from "./api/client";
+import { approveGate, askAnyway, cancelRun, dispatchRun, getRun, listRefs, rejectGate, relaunchParams, rerunStep, retryStep } from "./api/client";
 import contract from "./fixtures/run-action-requests.json";
+import { isRunChanged } from "./rerun-confirm";
 
 const text = (status: number, body: string) => () => new Response(body, { status });
 
@@ -92,6 +93,36 @@ describe("a refused run action shows the server's text", () => {
     await expect(retryStep("r1", "build")).rejects.toThrow("Could not retry build (502).");
     await expect(cancelRun("r1")).rejects.toThrow("Could not cancel the run (502).");
     await expect(approveGate("r1", "g", "a1")).rejects.toThrow("Could not approve g (502).");
+  });
+});
+
+// Kills: a second Rerun by a second click after a lost answer, and a refusal
+// for a changed run shown like any other.
+describe("a rerun, a retry and ask anyway carry the run's tag", () => {
+  const send = { rerun: rerunStep, retry: retryStep, "ask anyway": askAnyway };
+  const answer = (status: number, body: string) => {
+    const tags: (string | null)[] = [];
+    net.answer = (r) => {
+      tags.push(r.headers.get("if-match"));
+      return new Response(body, { status });
+    };
+    return tags;
+  };
+  for (const [name, act] of Object.entries(send)) {
+    it(`${name} sends it as If-Match, and a 412 says the run was changed`, async () => {
+      const tags = answer(412, "the Run was changed since it was read");
+      const refused = await act("r1", "build", '"3"').catch((e: unknown) => e);
+      expect(tags).toEqual(['"3"']);
+      expect(isRunChanged(refused)).toBe(true);
+      expect((refused as Error).message).toBe("the Run was changed since it was read");
+    });
+  }
+
+  it("sends no header for a run read without a tag, and a 409 is not a changed run", async () => {
+    const tags = answer(409, "the run is still running; cancel it or wait");
+    const refused = await rerunStep("r1", "build").catch((e: unknown) => e);
+    expect(tags).toEqual([null]);
+    expect(isRunChanged(refused)).toBe(false);
   });
 });
 

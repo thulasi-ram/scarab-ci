@@ -3,6 +3,7 @@
 // cancel, gates).
 import type { components } from "./schema";
 import { asRunFileParams, priorParamsAsWritten, type ParamSpec, type PrefillFrom, type RunFileParam } from "../params";
+import { RUN_CHANGED } from "../rerun-confirm";
 import { api, csrfToken, errorText, rememberStepKeys, setUnauthenticated, stepPath, stepSegment } from "./http";
 
 // `check_lanes` and `check_lane` are written out here: schema.ts gets them the
@@ -497,7 +498,7 @@ export async function runManifest(run: string): Promise<RunManifest> {
 
 /** A refused run action: the server's text, and the `code` of its JSON
  * answer when it sent one (`file_expired`: a Rerun or Retry of a run whose
- * file has expired). */
+ * file has expired), or `RUN_CHANGED`. */
 export class RunActionError extends Error {
   readonly code: string | undefined;
   constructor(message: string, code?: string) {
@@ -515,17 +516,21 @@ function codeOf(error: unknown): string | undefined {
 /** The server's text for a refused run action, or what failed and the
  * status when it sent none. */
 function refusal(error: unknown, response: Response, what: string): RunActionError {
-  return new RunActionError(errorText(error) || `Could not ${what} (${response.status}).`, codeOf(error));
+  const code = response.status === 412 ? RUN_CHANGED : codeOf(error);
+  return new RunActionError(errorText(error) || `Could not ${what} (${response.status}).`, code);
 }
 
 /** Rerun a step and its transitive descendants (`POST …/steps/{step}/rerun`).
  * The 202 body is the EXECUTED plan (git-bug 4afaa3e) — what actually re-armed,
  * so a widening between preview and confirm can be disclosed after the fact.
+ * `tag` is the run's `rerun_etag` as read: the server refuses the request
+ * (412, `RUN_CHANGED`) when the run was changed since, so the same request
+ * sent again after a lost answer never reruns twice.
  * `null` if the server answered without a readable plan body (older server, or
  * the mock's catch-all) — the caller treats that as "nothing to compare". */
-export async function rerunStep(id: string, step: string): Promise<RerunPlan | null> {
+export async function rerunStep(id: string, step: string, tag?: string): Promise<RerunPlan | null> {
   const { data, error, response } = await api.POST("/v1/runs/{id}/steps/{step}/rerun", {
-    params: { path: { id, step: stepSegment(id, step) } },
+    params: { path: { id, step: stepSegment(id, step) }, header: { "If-Match": tag } },
   });
   if (error !== undefined || !response.ok) throw refusal(error, response, `rerun ${step}`);
   return data && Array.isArray(data.invalidated) ? data : null;
@@ -533,10 +538,10 @@ export async function rerunStep(id: string, step: string): Promise<RerunPlan | n
 
 /** Retry a FAILED step — another attempt in the CURRENT
  * Take, no fork. 409 if the step is not failed (rerun it instead). Returns the
- * EXECUTED plan like `rerunStep`. */
-export async function retryStep(id: string, step: string): Promise<RerunPlan | null> {
+ * EXECUTED plan, and takes the run's tag, like `rerunStep`. */
+export async function retryStep(id: string, step: string, tag?: string): Promise<RerunPlan | null> {
   const { data, error, response } = await api.POST("/v1/runs/{id}/steps/{step}/retry", {
-    params: { path: { id, step: stepSegment(id, step) } },
+    params: { path: { id, step: stepSegment(id, step) }, header: { "If-Match": tag } },
   });
   if (error !== undefined || !response.ok) throw refusal(error, response, `retry ${step}`);
   return data && Array.isArray(data.invalidated) ? data : null;
@@ -546,10 +551,10 @@ export async function retryStep(id: string, step: string): Promise<RerunPlan | n
  * (`POST …/gates/{step}/ask-anyway`): re-arm it without the condition, so a
  * person decides, and the Steps after it come back. A Rerun of the gate; 409
  * when the gate is not skipped by its condition now. Returns the EXECUTED
- * plan like `rerunStep`. */
-export async function askAnyway(id: string, step: string): Promise<RerunPlan | null> {
+ * plan, and takes the run's tag, like `rerunStep`. */
+export async function askAnyway(id: string, step: string, tag?: string): Promise<RerunPlan | null> {
   const { data, error, response } = await api.POST("/v1/runs/{id}/gates/{step}/ask-anyway", {
-    params: { path: { id, step: stepSegment(id, step) } },
+    params: { path: { id, step: stepSegment(id, step) }, header: { "If-Match": tag } },
   });
   if (error !== undefined || !response.ok) throw refusal(error, response, `ask anyway on ${step}`);
   return data && Array.isArray(data.invalidated) ? data : null;
