@@ -605,6 +605,11 @@ What the lane model leaves out:
 - How several Steps make one verdict (`check_lanes`, a pure function with unit
   tests), and more than one lane: each has its own context on the forge.
 - The Run's own status. It goes through the same drain and the same re-read.
+- Several Runs that post under one name. The model has one Run, so it does not
+  cover which Run owns the name, a Rerun that takes it, or the rule that a
+  fork's Run never takes it from one of the repository's own code. The server
+  tests in `crates/scarab-server/tests/server/forge/status_owner.rs` cover
+  them, each with the interleaving it names.
 - A request the server gave up on that the forge applies after the redelivery,
   and a message given up after its last delivery attempt. In both the forge can
   keep an old status.

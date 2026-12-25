@@ -327,6 +327,17 @@ the rule requires of that pipeline. A deploy pipeline whose Environment does not
 Project starts no Run, and its status is a `failure` that says why (see
 [Environments](/scarab-ci/usage/environments/#who-may-run-in-it)).
 
+One commit can have several Runs of a pipeline: a push and a pull request each start one, or someone
+starts it again. The status is that of the Run started last, and it links that Run. A Rerun or a
+Retry counts as a start: the status goes back to `pending` at once and then shows that Run's result.
+An older Run that ends later changes nothing. A Check lane shows the last started Run that has
+the lane.
+
+A Run of a fork's code never replaces the status of a Run of the repository's own code. Anyone can open a
+pull request from a fork whose head is a commit of your repository, and a pass there must not hide a
+failure. While the commit has only Runs of fork code, the status is that of the one started last. A
+fork's Run posts nothing when the repository's own code has a Run of the pipeline on that commit.
+
 A Run that succeeded with Steps [skipped by condition](#skipping-by-condition-skip_when) posts
 its `success` with how many Steps were skipped, counting those skipped by condition and the Steps
 skipped behind them: `Succeeded, 2 skipped by condition` for a gate and the deploy Step after it,
@@ -2711,6 +2722,9 @@ conditions succeeds, as a Run whose steps were all skipped does.
 - Its verdict when its own steps have finished, which can be before the Run ends.
 - `pending` again when a Rerun or a Retry brings one of its steps back, then the new verdict.
 - `error` when the Run was cancelled before the lane finished.
+
+When several Runs of the pipeline are on one commit, the status is that of one of them (see
+[Commit statuses](#commit-statuses)).
 
 A pipeline that is refused (it does not compile, or may not deploy) starts no Run and posts
 `scarab/<pipeline>` only. A lane your rule requires then has no status, and the forge keeps the
