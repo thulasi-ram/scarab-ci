@@ -2026,10 +2026,12 @@ group, for example `concurrency: { group: deploy-prod-payments-api }`. A group h
 and it is scoped to the repository, so two repositories that deploy one service do not wait for
 each other.
 
-A run that is cancelled, or that Scarab ends while a step still runs (its `budget:` ran out), can
-leave that step's Pod running for a while, because the Pod gets time to shut down. Under `queue`, the default, and `replace-waiting`, the next run of the group
-starts when those Pods are gone, so two deploys do not overlap. Scarab stops checking after about
-five minutes; the run's events then say that a Pod may still be running, and the next run starts.
+A run can end while a step's Pod still runs, because the Pod gets time to shut down: when it is
+cancelled, when its `budget:` or a step's `timeout:` ran out, or when Scarab lost a step's Pod.
+Under `queue`, the default, and `replace-waiting`, the next run of the group starts when those Pods
+are gone, usually within seconds of it, so two deploys do not overlap. Scarab stops checking after
+about five minutes; the run's events then say that a Pod may still be running, and the next run
+starts.
 Under `cancel-in-progress` the next run starts at once. The policy of the run that ended decides,
 not the policy of the run that waits.
 
@@ -2396,13 +2398,23 @@ that routes one to the push step).
 ### Profiles in a Run of a fork's code
 
 A step in a fork's pull request, or in another Run that builds fork code, may not name every profile.
-Scarab refuses the Run when a step names one that gives its Pod a ServiceAccount, a Secret, a
-privileged grant or a way to the node, or one the operator marked `allow_fork_code: false`. Profiles
-that only choose nodes, such as `arm64`, work for forks unless the operator marked them. The operator
-can open any profile to forks with `allow_fork_code: true`.
+Profiles that only choose nodes, such as `arm64`, work for forks unless the operator marked them
+`allow_fork_code: false`. Beside the nodes, such a profile may set resources, scheduling, DNS and
+shutdown fields, pull secrets, `emptyDir` and ConfigMap volumes, and plain environment variables.
+Scarab refuses the Run when a step names a profile with any other field: a ServiceAccount, a Secret,
+a `securityContext`, a label, another container, a volume of another kind, or a field Scarab does not
+know. The operator can open any profile to forks with `allow_fork_code: true`. The
+[chart README](https://github.com/thulasi-ram/scarab-ci/blob/main/deploy/helm/scarab/README.md) lists
+the fields.
 
-A `registry_auth_only` profile does not refuse a fork's Run: the push step runs without it. `scarab
-validate --server` and the policy test report the refusal, and it is checked again at launch.
+For operators: a fork's step chooses its image, so it can pull any image that the profile's
+`imagePullSecrets` reaches and copy what is in it. It can also read a literal `env` value of the
+profile.
+
+A `registry_auth_only` profile does not refuse a fork's Run: the push step runs without it. A
+refused Run is in the repository's list of refused runs, and its commit gets a failed status.
+`scarab validate --server` and the policy test report the refusal too, and it is checked again at
+launch.
 
 ### Placement of a privileged step
 
@@ -2696,14 +2708,16 @@ Tag and release Runs add the same suffix as for the Run's own status: `scarab/ci
 A `deploy: true` step cannot list a step of a lane in its `needs`, a library's step included,
 because the deploy would run after that step failed. Only the deploy's own `needs` are checked: if
 the deploy needs `build` and `build` needs a step of a lane, a failure in the lane does not stop
-the deploy. Leave `check_lane` out of a check that must pass before a deploy.
+the deploy. Leave `check_lane` out of a check that must pass before a deploy. A deploy in another
+pipeline is not checked either: see [Reading a lane](#reading-a-lane).
 
 A library's own step may set it, and it is kept: the step counts toward the lane of that name in
 your pipeline, together with your own steps of that lane. A library cannot decide the Run's status
 through it, and your lane stays as strict as your own steps make it.
 
-Two files of one commit cannot post the same status. If `ci` has a lane `security` and another
-pipeline is named `ci/security`, `ci` is refused with a message that names both.
+Two files that one event starts cannot post the same status. If `ci` has a lane `security` and
+another pipeline is named `ci/security`, `ci` is refused with a message that names both. A run you
+start by hand or over the API is not checked for this.
 
 ### Reading a lane
 
@@ -2720,7 +2734,16 @@ pipeline is named `ci/security`, `ci` is refused with a message that names both.
   ```
 
   `event.status` is the Run's own, and `event.allowed_failures` lists the failed steps of every
-  lane.
+  lane. A follower with `when: "event.status == 'succeeded'"` also runs after a lane failed. If it
+  deploys, let it read the lane too, or refuse every allowed failure:
+
+  ```yaml
+  on:
+    upstream:
+      pipeline: ci
+      when: "event.status == 'succeeded' && size(event.allowed_failures) == 0"
+  ```
+
 - A [`step.admit` policy](/scarab-ci/usage/policies/#where-a-policy-is-checked) reads
   `step.check_lane`, absent for the default lane:
   `has(step.check_lane) && step.check_lane == 'security'`.

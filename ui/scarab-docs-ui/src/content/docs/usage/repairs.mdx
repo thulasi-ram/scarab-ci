@@ -123,7 +123,8 @@ the org has a connection with Projects and another one on the same forge and acc
 1. **Check the moves** checks each Project as a single move is checked, 20 to a request and five
    at a time. Each Project gets its own line: it can move, it cannot (with the reason), or it was
    not checked. One that cannot move stops no other. Each that can is an open Diagnosis on the
-   Repairs page, which closes after a day.
+   Repairs page, which closes after a day. While another check of the org runs, yours is refused;
+   try again when it has ended.
 2. **Move** asks for a passkey, and the passkey dialog lists the Projects it covers: both
    connections, and each repository with its id. Only these Projects move. One enabled after
    the check stays where it is, and one whose repository or connection changed since is refused.
@@ -145,7 +146,9 @@ connections' webhooks.
 
 Over the API these are `POST /v1/orgs/{org}/diagnoses/bulk-moves` and
 `POST /v1/orgs/{org}/diagnoses/bulk-moves/repair`. An API token whose list of operations names
-`diagnosis.repair` needs `diagnosis.moves.repair` too.
+`diagnosis.move.check` needs `diagnosis.moves.check` too for the first, and one that names
+`diagnosis.repair` needs `diagnosis.moves.repair` too for the second. A server replica runs one bulk
+check of an org at a time and answers a second one with 409.
 
 ### From the command line
 
