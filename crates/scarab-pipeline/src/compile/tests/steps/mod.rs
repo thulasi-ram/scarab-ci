@@ -1114,6 +1114,44 @@ fn a_gate_a_deploy_step_and_an_invoke_step_cannot_set_a_check_lane() {
     }
 }
 
+/// A failure in a lane meets the need, so a deploy behind it would run. A
+/// lane Step further up is not refused, nor is a Step that does not deploy.
+#[test]
+fn a_deploy_step_cannot_need_a_step_of_a_check_lane() {
+    let l = libs(&[(
+        ".scarab/lib/a.yaml",
+        "steps: [{ id: a, image: busybox, check_lane: advisory }]",
+    )]);
+    let ship = "{ id: ship, image: busybox, deploy: true, needs: [scan] }";
+    let refused = |e: Vec<String>, need: &str| {
+        let why = format!("step `ship`: a `deploy: true` Step cannot need `{need}`");
+        assert_eq!(e.iter().filter(|d| d.contains(&why)).count(), 1, "{e:?}");
+    };
+    refused(
+        errors(&format!(
+            "steps: [{{ id: scan, image: busybox, check_lane: security }}, {ship}]"
+        )),
+        "scan",
+    );
+    refused(
+        errors(&format!(
+            "steps: [{{ id: scan, image: busybox, check_lane: security, matrix: {{ dimensions: {{ os: [linux, windows] }} }} }}, {ship}]"
+        )),
+        "scan",
+    );
+    refused(
+        errors_with(
+            &format!("steps: [{{ id: scan, invoke: file:.scarab/lib/a.yaml }}, {ship}]"),
+            &l,
+        ),
+        "scan/a",
+    );
+    compile(&format!(
+        "steps: [{{ id: lint, image: busybox, check_lane: advisory }}, \
+         {{ id: scan, image: busybox, needs: [lint] }}, {ship}]"
+    ));
+}
+
 #[test]
 fn a_pipeline_names_at_most_the_allowed_number_of_check_lanes() {
     let yaml = |lanes: usize| {

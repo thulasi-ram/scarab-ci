@@ -120,6 +120,34 @@ pub(crate) fn validate_check_lane(step: &StepSpec, diagnostics: &mut Vec<String>
     }
 }
 
+/// Check that no `deploy: true` Step needs a Step of a Check lane directly:
+/// a failure in a lane meets the need, so the deploy would run after it. A
+/// need on an `invoke:` is one on the library's Steps by now. A matrix's
+/// instances get one answer, under the id written.
+pub(crate) fn validate_deploy_needs_no_lane(steps: &[StepSpec], diagnostics: &mut Vec<String>) {
+    let written = |id: &str| id.split('[').next().unwrap_or(id).to_string();
+    let lanes: BTreeMap<&str, &str> = steps
+        .iter()
+        .filter_map(|s| Some((s.id.as_str(), s.check_lane.as_deref()?)))
+        .collect();
+    let mut told = BTreeSet::new();
+    for step in steps.iter().filter(|s| s.deploy) {
+        for need in &step.needs.0 {
+            let Some(lane) = lanes.get(need.as_str()) else {
+                continue;
+            };
+            let (step, need) = (written(&step.id), written(need));
+            if told.insert((step.clone(), need.clone())) {
+                diagnostics.push(format!(
+                    "step `{step}`: a `deploy: true` Step cannot need `{need}`, which counts \
+                     toward the check lane `{lane}`: the deploy would run after `{need}` failed. \
+                     Take `check_lane` off `{need}`, or `{need}` out of the deploy's `needs`"
+                ));
+            }
+        }
+    }
+}
+
 /// Check that a Pipeline's Steps, its libraries' included, name at most
 /// [`MAX_CHECK_LANES`] Check lanes.
 pub(crate) fn validate_check_lane_count(steps: &[StepSpec], diagnostics: &mut Vec<String>) {

@@ -38,7 +38,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A pipeline can post more than one commit status.** A step with `check_lane: security` counts toward
   `scarab/<pipeline>/security` instead of the Run's status, so your branch protection rule decides whether a merge needs
   it. Its failure, whatever the cause, fails that lane and not the Run. The Run page shows each lane beside the Run's
-  status, and a follow-up pipeline reads them as `event.check_lanes`. Finish the server upgrade before a pipeline uses
+  status, and a follow-up pipeline reads them as `event.check_lanes`. A `deploy: true` step cannot need a step of a lane:
+  it would deploy after that step failed. Finish the server upgrade before a pipeline uses
   the key: a 0.30 server refuses the pipeline, or fails a Run already started when a lane's step fails.
   See [Check lanes](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#check-lanes-check_lane).
 

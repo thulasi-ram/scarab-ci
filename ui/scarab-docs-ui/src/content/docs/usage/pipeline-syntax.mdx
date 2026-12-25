@@ -2658,9 +2658,8 @@ allowed exit code then fails neither the Run nor the lane.
 
 For the Run, a failed step of a lane is an allowed failure. The steps that need it run, on the
 workspace it was given, and it publishes no results
-([The steps after it](#the-steps-after-it)). A deploy step is one of them: leave `check_lane` out of
-a check that must pass before a deploy. The Run's status counts the failure: `Succeeded, 1 allowed
-failure`.
+([The steps after it](#the-steps-after-it)). The Run's status counts the failure: `Succeeded, 1
+allowed failure`.
 
 A lane also fails when one of its steps did not run because a step before it failed the Run: a scan
 that never started must not read as passed. A lane whose steps were all skipped by their own
@@ -2686,6 +2685,11 @@ Tag and release Runs add the same suffix as for the Run's own status: `scarab/ci
 - a gate, a [plugin gate](#plugin-gates) included, because a rejected gate must fail the Run;
 - a [`deploy: true`](#deploys-deploy-true) step, so that a failed deploy never posts green;
 - an `invoke:` step.
+
+A `deploy: true` step cannot list a step of a lane in its `needs`, a library's step included,
+because the deploy would run after that step failed. Only the deploy's own `needs` are checked: if
+the deploy needs `build` and `build` needs a step of a lane, a failure in the lane does not stop
+the deploy. Leave `check_lane` out of a check that must pass before a deploy.
 
 A library's own step may set it, and it is kept: the step counts toward the lane of that name in
 your pipeline, together with your own steps of that lane. A library cannot decide the Run's status
