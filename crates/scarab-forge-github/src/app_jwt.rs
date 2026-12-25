@@ -47,8 +47,8 @@ mod tests {
     fn app_jwt_carries_the_documented_claims() {
         use rsa::pkcs8::EncodePrivateKey;
         // A throwaway RSA key: sign with the private half, verify with the public.
-        let mut rng = rsa::rand_core::OsRng;
-        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let mut rng = getrandom::SysRng;
+        let private = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
         let pem = private
             .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
             .unwrap()
@@ -62,7 +62,8 @@ mod tests {
         let jwt = sign_app_jwt(&app, now).expect("signs");
 
         use rsa::pkcs1::EncodeRsaPublicKey;
-        let public_pem = rsa::RsaPublicKey::from(&private)
+        let public_pem = private
+            .to_public_key()
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .unwrap();
         let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);

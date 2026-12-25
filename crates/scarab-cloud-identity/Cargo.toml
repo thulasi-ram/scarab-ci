@@ -42,6 +42,7 @@ time = { workspace = true }
 pem = { workspace = true }
 
 [dev-dependencies]
+getrandom = { workspace = true }
 tokio = { workspace = true }
 # Test keys: an RSA token key and a CSR's key.
 rand = { workspace = true }

@@ -159,8 +159,8 @@ fn app_key() -> &'static AppKey {
     KEY.get_or_init(|| {
         use rsa::pkcs1::EncodeRsaPublicKey;
         use rsa::pkcs8::EncodePrivateKey;
-        let mut rng = rsa::rand_core::OsRng;
-        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("generate key");
+        let mut rng = getrandom::SysRng;
+        let private = rsa::PrivateKey::new(&mut rng, 2048).expect("generate key");
         AppKey {
             app: GithubApp {
                 app_id: "4323648".into(),
@@ -169,7 +169,8 @@ fn app_key() -> &'static AppKey {
                     .expect("encode private")
                     .to_string(),
             },
-            public_pem: rsa::RsaPublicKey::from(&private)
+            public_pem: private
+                .to_public_key()
                 .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
                 .expect("encode public"),
         }

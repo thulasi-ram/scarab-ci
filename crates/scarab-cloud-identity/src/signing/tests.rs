@@ -6,7 +6,6 @@ use crate::{CloudIdentityId, CloudIdentityName, CloudIdentityService};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384};
 use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-use rsa::RsaPrivateKey;
 use scarab_secrets::SecretScope;
 use x509_parser::prelude::*;
 
@@ -16,7 +15,7 @@ const NOW: i64 = 1_800_000_000;
 const REPOSITORY_ID: u64 = 9_007_199_254_740_993;
 
 fn rsa_pem(bits: usize) -> String {
-    RsaPrivateKey::new(&mut rand::rngs::OsRng, bits)
+    rsa::PrivateKey::new(&mut getrandom::SysRng, bits)
         .unwrap()
         .to_pkcs8_pem(LineEnding::LF)
         .unwrap()

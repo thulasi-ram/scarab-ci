@@ -19,15 +19,6 @@ yanked = "warn"
 # To accept an advisory, add its id with the reason and the date it is reviewed
 # again, e.g. { id = "RUSTSEC-2026-0000", reason = "...; review 2027-03-01" }.
 ignore = [
-    # rsa: the Marvin timing side channel on RSA private-key operations; no
-    # fixed release exists. In the shipped binaries rsa only generates keys,
-    # parses PEM and reads public parts (scarab-cloud-identity token keys,
-    # scarab-server's cloud identity setup). RS256 signing runs in aws-lc-rs
-    # through jsonwebtoken, WebAuthn verification in ring, and nothing decrypts
-    # with RSA. The one rsa signer is scarab-webauthn's test-only
-    # `soft-authenticator` feature. Look again when rsa ships a constant-time
-    # release, or if code starts signing or decrypting with rsa.
-    { id = "RUSTSEC-2023-0071", reason = "rsa used for keygen, PEM parsing and public parts only; signing is aws-lc-rs; review 2027-03-20" },
     # chrono: marked unmaintained, no known vulnerability. cel (CEL
     # timestamps) and object_store depend on it, so it stays in the tree even
     # if scarab-pipeline's cron and scarab-policy's Timestamp moved to jiff.

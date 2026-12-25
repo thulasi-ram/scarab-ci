@@ -50,16 +50,16 @@ struct SigningKeys {
 fn keys() -> &'static SigningKeys {
     static KEYS: OnceLock<SigningKeys> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let mut rng = rand::rngs::OsRng;
-        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let rogue = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let public = rsa::RsaPublicKey::from(&private);
+        let mut rng = getrandom::SysRng;
+        let private = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
+        let rogue = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
+        let public = private.to_public_key();
         SigningKeys {
             kid: "idp-key-1".into(),
             private_pem: private.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
             rogue_pem: rogue.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
-            n: b64url(&public.n().to_bytes_be()),
-            e: b64url(&public.e().to_bytes_be()),
+            n: b64url(&public.n_bytes()),
+            e: b64url(&public.e_bytes()),
         }
     })
 }

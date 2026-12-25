@@ -13,7 +13,7 @@ description = "WebAuthn Level 2 relying-party verifier for ADR-0073 step-up (pas
 [features]
 # `scarab_webauthn::soft::SoftPasskey`: a software authenticator for tests,
 # written independently of the verifier. Never enabled in a server build.
-soft-authenticator = ["dep:rsa", "dep:rand"]
+soft-authenticator = ["dep:rsa", "dep:getrandom"]
 
 [dependencies]
 ring = { workspace = true }
@@ -29,7 +29,7 @@ num-bigint = "0.4"
 # soft-authenticator only: RS256 signing and RSA key generation. The verifier
 # never touches these; it checks RS256 with ring.
 rsa = { workspace = true, optional = true }
-rand = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Self dev-dependency: `cargo test -p scarab-webauthn` always builds the soft

@@ -46,8 +46,8 @@ fn repo(owner: &str, name: &str) -> RepoRef {
 fn app_pem() -> &'static str {
     static PEM: OnceLock<String> = OnceLock::new();
     PEM.get_or_init(|| {
-        let mut rng = rand::rngs::OsRng;
-        rsa::RsaPrivateKey::new(&mut rng, 2048)
+        let mut rng = getrandom::SysRng;
+        rsa::PrivateKey::new(&mut rng, 2048)
             .unwrap()
             .to_pkcs8_pem(LineEnding::LF)
             .unwrap()
