@@ -273,6 +273,10 @@ A key is 1 to 128 visible ASCII characters, with no space. The rules:
 - It counts for as long as the Run exists. It does not expire.
 - It is yours: another person's `release-1.4` starts another Run, and so does yours in another
   repository, or sent by an app that acts for you.
+- It counts for the repository's name. After a repository is renamed or moved to another org, a request
+  sent to the new name with an old key starts a new Run.
+- Once the server has begun a start with a key, it goes on when the connection drops. The same request
+  sent again finds the Run.
 - A Run that failed, was cancelled or was replaced **keeps its key**, since its steps may have changed
   something. The same request is answered with that Run. To go on, rerun the Run, or start a new one
   with another key, such as `release-1.4-2`.
@@ -287,7 +291,7 @@ A key is 1 to 128 visible ASCII characters, with no space. The rules:
 | 201 | The Run is started. |
 | 200, `already_started: true` | An earlier request started this Run, at `created_at` (Unix ms). `status` is its status now. A caller without `run.read` gets the `id` only. |
 | 409, `idempotency_key_reused` | The key belongs to the Run in `run`, which another request started: another ref, parameter or reason, for example. Nothing is started. |
-| 409, `idempotency_key_in_progress` | The Run is still being created. Send the same request again after the seconds in `Retry-After`. |
+| 409, `idempotency_key_in_progress` | The Run is still being created. Send the same request again after the seconds in `Retry-After`. If the server was killed while it created the Run, the key stays taken for about 10 minutes; then the Run is ended as failed and the same request starts another. |
 | 400 | The key is not 1 to 128 visible ASCII characters, or the header is there twice. |
 | 503, `idempotency_unavailable` | The server cannot keep a key to one Run now, because an index of its database is missing or not finished. Nothing is started. |
 

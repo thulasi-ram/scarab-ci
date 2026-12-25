@@ -76,8 +76,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **A start whose answer was lost can be sent again without starting a second Run.** Send an `Idempotency-Key`, such as
   `release-1.4`, with `POST /v1/repos/{org}/{repo}/dispatch` or `POST /v1/runs`. The same request with the same key is
-  answered 200 with the Run the first one started, for as long as that Run exists. A Run that failed keeps its key:
-  rerun it, or use another key. `scarab run` sends a key with every start, `--idempotency-key` or a random one, and
+  answered 200 with the Run the first one started, for as long as that Run exists, and 409
+  (`idempotency_key_in_progress`, with `Retry-After`) while that Run is still being created. A Run that failed keeps its
+  key: rerun it, or use another key. `scarab run` sends a key with every start, `--idempotency-key` or a random one, and
   tries up to three times when the answer is lost. It exits with 3, a new code, when the server may have started the Run
   and the command cannot tell. The Run form in the web UI sends a key too. With `strategy.type: RollingUpdate` this
   holds once every server Pod is new.
