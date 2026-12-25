@@ -71,8 +71,8 @@ import AsciiScene from '../../components/AsciiScene.astro';
   <div class="sc-proof-item">
     <p class="sc-proof-num">7</p>
     <div>
-      <p class="sc-proof-head">faults, on a live cluster</p>
-      <p class="sc-proof-text">[Jepsen-style tests](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) kill a server while it saves a Step's output, freeze the scheduler's leader, or delete a storage Pod mid-transfer. A checker then looks for [broken rules](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) in the event log, the Pods, the database and the bucket.</p>
+      <p class="sc-proof-head">distributed-system faults</p>
+      <p class="sc-proof-text">[Jepsen-style tests](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) on a live cluster kill a server while it saves a Step's output, freeze the scheduler's leader, or delete a storage Pod mid-transfer. A checker then looks for [broken rules](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) in the event log, the Pods, the database and the bucket.</p>
     </div>
   </div>
   <div class="sc-proof-item">
