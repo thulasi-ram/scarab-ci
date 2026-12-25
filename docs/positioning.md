@@ -125,6 +125,15 @@ pace that used to take a much larger team. This is the Woodpecker "speed of
 development" point. Keep it about development pace and never imply an AI
 product feature.
 
+The home page answers "is this AI slop?" by naming what checks the code. Keep each item to what
+exists:
+
+- ✅ "Jepsen-style fault tests" (`crates/scarab-chaos`, `just test chaos`), run by hand on a kind
+  cluster. Not "Jepsen-tested": Jepsen did not test Scarab.
+- ✅ "A model checker" (`experiments/gate-model`, Stateright), run by hand, on a model of the gate
+  and rerun rules.
+- ❌ "Formally verified", "Lean proofs", or any proof about the Rust code. There are none.
+
 **Never** write "AI-native CI", "built for the age of AI", "LLM-powered", or any AI
 capability; there is none in the code. If a sentence can't be tied to cheap
 waiting or the auditable log, drop the AI angle instead of forcing it in.
@@ -138,6 +147,18 @@ can keep up. Supporting only Kubernetes drops the extra backends on purpose
 ([ADR-0005](adr/0005-tenancy-and-k8s-only.md)), and the durable core addresses
 the orphaned-build problem that Woodpecker and Drone operators hit.
 Show respect and say where we differ; never take a swipe.
+
+The home page opens with why we started: we found no free, open-source CI we wanted to run, and
+Woodpecker came closest. What we may say about it there (checked against v3.21.0, 2026-12-25):
+
+- ✅ "Lowest common denominator", with the reason beside it: six forges and three backends
+  (Docker, Kubernetes, local), so it keeps to what they share.
+- ✅ "No approval inside a pipeline." A maintainer confirms it in
+  [discussion 3638](https://github.com/woodpecker-ci/woodpecker/discussions/3638).
+- ❌ "Woodpecker has no approvals." Its `Require approval for` setting holds a whole pipeline
+  before it starts.
+- ❌ "There is no free, open-source CI", or "none has approvals". There are several, and Jenkins
+  has an `input` step. Say what *we* could not find.
 
 ## Claims we don't make (the code or the market won't back them)
 

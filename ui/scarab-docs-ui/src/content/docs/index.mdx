@@ -27,6 +27,16 @@ hero:
 
 import AsciiScene from '../../components/AsciiScene.astro';
 
+Scarab started with a frustration: we could not find a free, open-source CI that we wanted to
+run. [Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common
+denominator: it supports six forges and three places to run a step, so it keeps to what they
+share. It also has no approval inside a pipeline. You can
+[hold a whole pipeline](https://woodpecker-ci.org/docs/usage/project-settings#require-approval-for)
+before it starts, but you can't build, test, and then
+[wait for someone to approve the deploy](https://github.com/woodpecker-ci/woodpecker/discussions/3638).
+In Scarab you can: name the approvers on an [Environment](/scarab-ci/usage/environments/), and the
+Step that deploys there waits for them.
+
 Scarab gives you a CI that plugs into your forge (pipelines in your repo, PR checks, secrets,
 approvals, a UI) on a control plane that saves each run as durable **state**. If the control
 plane restarts partway through a run, the run carries on from its last completed step.
@@ -105,18 +115,38 @@ As pipelines get longer and more autonomous (agents, review gates that sit open 
 workflows that span days), "the job died, click re-run" stops being good enough. Scarab can hold
 a paused run at almost no cost and pick up where it left off, and it keeps an event log that
 only ever grows, so you can see everything that happened.
-We also build Scarab with AI tools: a small team writing systems software at a pace that used to
-need many more people.
 
 ![A Scarab run: the step DAG, live logs, and an event timeline showing a retried step and the run paused on a manual deploy gate](../../assets/run-detail.jpg)
 
+## AI ~~slop~~ (maybe not)
+
+We build Scarab with AI tools, and that is how a small team keeps up with a system of this size.
+It is also a fair reason to doubt the code, so here is what checks it:
+
+- **Jepsen-style fault tests.** [The harness](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) runs
+  pipelines on a local Kubernetes cluster and breaks something on purpose: it kills a server while it saves a
+  Step's output, freezes the scheduler's leader until another takes over, or deletes a storage Pod
+  in the middle of a transfer. A checker then reads the event log, the Pods, the database and the
+  bucket, and fails if a rule was broken, such as "at most one Pod per Attempt" or "every Run
+  ends". [ADR-0077](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) lists the
+  rules.
+- **A model checker for approvals and reruns.**
+  [The model](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model), written with
+  [Stateright](https://github.com/stateright/stateright), tries every order of events in seven
+  small pipelines and checks rules such as "a Step behind an approval never starts before it". It
+  found four bugs in the engine that our tests had missed, all fixed since. It proves the rules
+  for the model, not for the Rust code.
+- **Crash tests on a real Postgres.** They stop the engine partway through a Run and check that it
+  resumes without running a finished Step again. CI runs them on every PR that touches Rust code.
+
+We run the fault tests and the model by hand, not on every PR, and the model is one rule behind
+the engine. The Status note below says what is not tested yet.
+
 ## Lineage
 
-Scarab owes its shape to [Woodpecker](https://woodpecker-ci.org/): lean CI that lives in your
-forge, without enterprise overhead. It's shaped just as much by Woodpecker's *limits*: the many
-backends it has to support, and the pace a volunteer project can sustain. Supporting only
-Kubernetes drops that backend burden on purpose, and a small team using AI can now keep up a
-faster pace.
+Scarab owes its shape to Woodpecker: lean CI that lives in your forge, without enterprise
+overhead. The main difference is scope. Woodpecker runs steps on Docker, on Kubernetes or on the
+host; Scarab runs them only on Kubernetes, which leaves us one backend to maintain.
 
 ## Where to go next
 
