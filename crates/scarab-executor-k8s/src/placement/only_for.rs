@@ -56,10 +56,7 @@ pub(super) fn is_open_to(profile: &PlacementProfile, run: Option<RunProject<'_>>
 /// The refusal, at Run creation and at launch. A repository's author reads
 /// it, so it does not say which Orgs and Projects the profile is open to.
 pub(super) fn only_for_refusal(step: &str, name: &str) -> String {
-    format!(
-        "step `{step}` names placement profile `{name}`, which the operator has not opened to \
-         this Project"
-    )
+    format!("step `{step}` names placement profile `{name}`, which is not open to this Project")
 }
 
 impl PlacementConfig {
