@@ -11,6 +11,8 @@ use scarab_engine::{ExecError, Executor, RunId, StepRun, StepSpec};
 struct FakeExecState {
     /// Scripted outcomes a test wants `poll` to return, in order.
     scripted: Vec<ExecState>,
+    /// What every poll of a handle reports ([`FakeExecutor::settle`]).
+    settled: HashMap<String, ExecState>,
     /// The forge credential each launched unit holds (ADR-0076 §9), as the
     /// k8s per-Pod token Secret holds it, until `delete_unit_secrets`.
     forge_credentials: HashMap<String, scarab_engine::MountedForgeCredential>,
@@ -225,6 +227,18 @@ impl FakeExecutor {
     /// test scripts is the next one `poll` reports.
     pub fn clear_scripted_outcomes(&self) {
         self.inner.lock().unwrap().scripted.clear();
+    }
+
+    /// What every poll of `handle` reports from now on. Unlike
+    /// [`script_outcome`](Self::script_outcome), a poll does not use it up:
+    /// a unit that ended keeps its exit code, also for a caller that asks
+    /// again.
+    pub fn settle(&self, handle: &str, state: ExecState) {
+        self.inner
+            .lock()
+            .unwrap()
+            .settled
+            .insert(handle.to_string(), state);
     }
 
     /// Declare that `handle` has died (the backend lost it).
@@ -675,6 +689,9 @@ impl Executor for FakeExecutor {
         let mut st = self.inner.lock().unwrap();
         if st.dead.contains(handle) {
             return Ok(ExecState::Lost);
+        }
+        if let Some(state) = st.settled.get(&handle.0) {
+            return Ok(state.clone());
         }
         // Consume the next scripted outcome; default to Running while unscripted.
         if st.scripted.is_empty() {
