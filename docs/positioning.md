@@ -145,7 +145,8 @@ approval points and more integrations for agents. What we may say there:
 - ✅ With the MCP plugin, an agent can read Runs and logs, start a pipeline, and rerun, retry or
   cancel, as the person who connected it and within the operations they ticked.
 - ✅ "It can't approve a gate." No plugin can be granted `gate.approve`.
-- ✅ "We want more of both", as a direction. Name a feature only once it ships.
+- ✅ "We want more of both: more HITL, and more ~~AI-native~~ AI-first integrations", as a direction.
+  "AI-native" appears only struck out. Name a feature only once it ships.
 
 **Never** write "AI-native CI", "built for the age of AI", "LLM-powered", or any AI capability in
 the engine; there is none. If a sentence can't be tied to cheap waiting, the auditable log or the
