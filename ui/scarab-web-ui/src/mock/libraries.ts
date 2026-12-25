@@ -756,7 +756,7 @@ export function libraryRoute(
   }
   if (/^\/v1\/orgs\/[^/]+\/library-yanks\/[^/]+\/impact$/.test(p)) return json(yankImpact);
   if (/^\/v1\/orgs\/[^/]+\/library-trust$/.test(p)) {
-    // Echo a trust, without the commit; persist nothing.
+    // Echo a trust, without the commit; it is not kept.
     if (method === "POST") {
       const req = JSON.parse(body || "{}") as { source?: string; grant?: string };
       return json({
@@ -766,7 +766,14 @@ export function libraryRoute(
         trusted_at: now,
       });
     }
-    if (method === "DELETE") return new Response(null, { status: 204 });
+    if (method === "DELETE") {
+      // Gone for the life of the page, so the list shows it.
+      const q = new URLSearchParams(search);
+      const listed = fullLibraries.trusted_sources;
+      const at = listed.findIndex((t) => t.source === q.get("source") && t.grant === q.get("grant"));
+      if (at >= 0) listed.splice(at, 1);
+      return new Response(null, { status: 204 });
+    }
   }
   if (/^\/v1\/orgs\/[^/]+\/library-yanks$/.test(p) && method === "POST") {
     return json({
