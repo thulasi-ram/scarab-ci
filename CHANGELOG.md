@@ -53,11 +53,16 @@ release.yml uses that version's section as the GitHub Release text. See
   starts again and the build with it. If your table is large, build the index while 0.30 still runs, and the upgrade
   finds it:
   `CREATE INDEX CONCURRENTLY outbox_pending_kind_idx ON outbox (kind, id) WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL;`
-- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0170_revert.sql`,
-  `rollback/0169_revert.sql` and `rollback/0168_revert.sql`, in that order. The first drops a column of rows that live a
-  minute. The second builds the old index on `outbox` again. The third drops the column that records the check lane of
-  each step, so the lanes of existing steps are lost: after another upgrade, a failure in one of them fails its Run.
-  Take `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does not start with them. Every
+- **It also builds an index on the `runs` table**, in the same way. To build it while 0.30 still runs:
+  `CREATE INDEX CONCURRENTLY runs_origin_sha_idx ON runs (origin_sha) WHERE origin_sha IS NOT NULL;`
+- **With `strategy.type: RollingUpdate`, a commit can show the wrong Run's status until every server Pod is new.** The
+  0.30 Pods still post whichever Run ended last. A status of a Run that starts, ends or is rerun after the upgrade
+  follows the new rule, listed under Bug Fixes.
+- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0172_revert.sql`,
+  `rollback/0171_revert.sql`, `rollback/0170_revert.sql`, `rollback/0169_revert.sql` and `rollback/0168_revert.sql`, in
+  that order. 0169 builds the old index on `outbox` again. 0168 drops the column that records the check lane of each
+  step, so the lanes of existing steps are lost: after another upgrade, a failure in one of them fails its Run. Take
+  `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does not start with them. Every
   profile that is not `registry_auth_only` or `privileged_only` is then open to forks and to every Project again.
 
 ### Features
@@ -124,6 +129,15 @@ release.yml uses that version's section as the GitHub Release text. See
   finished or cancelled Run could keep a `pending` status on its commit, and a required check then blocked the merge
   for good. The same held for the status of a check lane. The server now reads the status again after it posts it, and
   posts again when it has changed.
+
+- **A commit shows the status of the Run started last.** When a pipeline had several Runs on one commit, such as one for
+  the push and one for the pull request, the commit showed whichever ended last. An older Run that failed late could
+  block a merge the newer one had cleared, and an older one that passed late could hide a failure. The status is now that
+  of the Run started, rerun or retried last. After a Rerun or a Retry it is `pending` at once, also while the Run still
+  goes on. A Run of a fork's code never replaces the status of a Run of the repository's own code: beside one, it posts as
+  `scarab/<pipeline> (fork)`. When a push fails `ci` and a fork's pull request on the same commit passes it, `scarab/ci`
+  stays red and `scarab/ci (fork)` is green. A commit with only a fork's Runs shows them under `scarab/ci`, as before.
+  See [Commit statuses](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#commit-statuses).
 
 - **A Run refused for what a step asks for gets a failed check.** When a push or a pull request started a pipeline with
   a step that may not have its privilege, its `k8s_overlay` or its placement profile, the webhook was answered with 502:

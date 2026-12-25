@@ -332,6 +332,33 @@ pub trait RunStore: Send + Sync {
     /// ([`RunGuard`]). `None` for an unknown run.
     async fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError>;
 
+    /// The Runs whose commit status may stand on commit `sha` of `run`'s
+    /// repository, the newest claim first (of two at one time, the larger
+    /// Run id): at most `limit`, after `after`.
+    ///
+    /// They are the Runs of that commit in the same org, of the same Project
+    /// or with the same recorded repository id
+    /// ([`RunFactStore::run_repository_id`]: a renamed repository), and always
+    /// `run` itself. An id alone is not enough: two forges number their
+    /// repositories apart. Left out are a Run a redelivery replaced, `run`
+    /// included, and one still being created; a Run that failed while it was
+    /// created is in. Which of them post under one status name is for the
+    /// caller to tell.
+    ///
+    /// A Run claims when it is created, and again at each Rerun and Retry
+    /// ([`InterventionWrite::ClaimStatusName`]). For a Run created by a server
+    /// that did not store the claim, it is the time of its last request in the
+    /// journal, else of its creation.
+    ///
+    /// [`InterventionWrite::ClaimStatusName`]: crate::InterventionWrite::ClaimStatusName
+    async fn status_claims(
+        &self,
+        run: &RunId,
+        sha: &str,
+        after: Option<&crate::StatusClaim>,
+        limit: u32,
+    ) -> Result<Vec<crate::StatusClaim>, DbError>;
+
     /// One run transition as ONE commit (review correctness F4, the run-level
     /// residual of git-bug 586187a): the guarded `guard.status → to` CAS,
     /// which ALSO requires the run's [`reopen generation`](Self::run_reopen_generation)

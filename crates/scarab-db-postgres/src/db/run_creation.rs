@@ -15,8 +15,9 @@ impl RunCreationStore for PostgresDb {
         at: Timestamp,
     ) -> Result<(), DbError> {
         sqlx::query(
-            "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $5)",
+            "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at,
+                               status_claimed_at)
+             VALUES ($1, $2, $3, $4, $5, $5, $5)",
         )
         .bind(&run.0)
         .bind(run_status_str(RunStatus::Pending))

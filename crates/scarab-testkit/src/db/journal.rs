@@ -19,6 +19,12 @@ impl InMemoryState {
     }
 
     fn run_trigger_record(&mut self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
+        if self.unreadable_triggers.contains(run) {
+            return Err(DbError::Other(format!(
+                "injected: the trigger of run {} cannot be read",
+                run.0
+            )));
+        }
         Ok(self
             .events
             .iter()

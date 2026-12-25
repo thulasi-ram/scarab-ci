@@ -1,4 +1,4 @@
-mod checks;
+mod commit_status;
 mod config_connections;
 mod connections;
 mod credentials;

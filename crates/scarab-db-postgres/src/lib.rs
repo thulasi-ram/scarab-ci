@@ -143,6 +143,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE INDEX CONCURRENTLY outbox_pending_kind_idx ON outbox (kind, id) \
          WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL",
     ),
+    (
+        "runs_origin_sha_idx",
+        "CREATE INDEX CONCURRENTLY runs_origin_sha_idx ON runs (origin_sha) \
+         WHERE origin_sha IS NOT NULL",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]
@@ -629,8 +634,8 @@ where
 {
     sqlx::query(
         "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at,
-                           creating)
-         VALUES ($1, $2, $3, $4, $5, $5, TRUE)",
+                           status_claimed_at, creating)
+         VALUES ($1, $2, $3, $4, $5, $5, $5, TRUE)",
     )
     .bind(run_id)
     .bind(run_status_str(RunStatus::Pending))

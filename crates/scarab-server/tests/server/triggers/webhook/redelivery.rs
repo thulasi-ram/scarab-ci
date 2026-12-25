@@ -917,9 +917,10 @@ async fn a_stalled_try_cannot_finish_a_replaced_run() {
 }
 
 /// S9 (red team A4): the old `b` Run's `failure` post fails while the forge
-/// is failing and stays queued. The new Run's `success` lands; the retried
-/// old post is dropped. Kills: a drain blind to `replaced_by` (a red
-/// required check on a green commit).
+/// is failing and stays queued, and the new Run takes over the status name.
+/// The retried message posts the new Run's status, and nothing of the old one
+/// is left. Kills: a drain blind to `replaced_by` (a red required check on a
+/// green commit).
 #[tokio::test(start_paused = true)]
 async fn a_replaced_runs_queued_status_is_dropped() {
     let (t, _first, _release, old_b, new_b) = replaced_b().await;
@@ -932,33 +933,14 @@ async fn a_replaced_runs_queued_status_is_dropped() {
     t.forge.set_failing_status(true);
     let _ = t.statuses_on("abc123").await;
     t.forge.set_failing_status(false);
-    t.forge
-        .set_status(
-            &scarab_forge::RepoRef {
-                owner: "acme".into(),
-                name: "app".into(),
-            },
-            &scarab_forge::Commit {
-                sha: "abc123".into(),
-                message: String::new(),
-            },
-            scarab_forge::Status {
-                context: "scarab/beta".into(),
-                state: scarab_forge::StatusState::Success,
-                target_url: format!("https://scarab.example/runs/{}", new_b.0),
-                description: None,
-            },
-        )
-        .await
-        .unwrap();
-    let beta: Vec<scarab_forge::StatusState> = t
+    let beta: Vec<(scarab_forge::StatusState, bool)> = t
         .statuses_on("abc123")
         .await
         .into_iter()
         .filter(|s| s.context == "scarab/beta")
-        .map(|s| s.state)
+        .map(|s| (s.state, s.target_url.ends_with(&new_b.0)))
         .collect();
-    assert_eq!(beta, [scarab_forge::StatusState::Success], "{beta:?}");
+    assert_eq!(beta, [(scarab_forge::StatusState::Pending, true)]);
     let queued = t.db.claim_outbox("probe", None, 100, 0).await.unwrap();
     assert!(
         queued.iter().all(|m| m.run != old_b),

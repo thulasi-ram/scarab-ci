@@ -3,7 +3,7 @@
 
 use scarab_engine::stores::RunStore;
 use scarab_engine::{
-    ending_outbox_message, InterventionWrite, RunGuard, RunIntervention, StepChange,
+    ending_outbox_message, InterventionWrite, RunGuard, RunIntervention, StatusClaim, StepChange,
 };
 
 use crate::*;
@@ -311,6 +311,68 @@ impl RunStore for PostgresDb {
         row.map(|r| run_guard_from_row(&r)).transpose()
     }
 
+    async fn status_claims(
+        &self,
+        run: &RunId,
+        sha: &str,
+        after: Option<&StatusClaim>,
+        limit: u32,
+    ) -> Result<Vec<StatusClaim>, DbError> {
+        // `named` finds the Runs through `runs_origin_sha_idx` (0172); an OR
+        // over both ways to be in it could read the whole table. A claim is
+        // NULL only for a Run created before 0171, or by a server older than
+        // it. The journal is read for those alone, and only with an
+        // intervention on them: a cancel is one too, and leaves no request.
+        let rows = sqlx::query(
+            "WITH me AS (
+                 SELECT id, tenant_org, tenant_project, forge_repo_id FROM runs WHERE id = $1
+             ), named AS (
+                 SELECT me.id FROM me
+                 UNION
+                 SELECT r.id FROM runs r, me
+                 WHERE r.origin_sha = $2
+                   AND r.tenant_org = me.tenant_org
+                   AND (r.tenant_project = me.tenant_project
+                        OR r.forge_repo_id = me.forge_repo_id)
+                   AND NOT (r.creating AND r.status = 'pending')
+             ), claims AS (
+                 SELECT r.id, r.pipeline, COALESCE(
+                     r.status_claimed_at,
+                     CASE WHEN r.rearm_seq > 0 THEN (
+                         SELECT e.at FROM events e
+                         WHERE e.run_id = r.id
+                           AND e.payload ?| ARRAY['RunRerunRequested', 'RunRestartRequested',
+                                                  'StepRetryRequested']
+                         ORDER BY e.seq DESC LIMIT 1
+                     ) END,
+                     r.created_at) AS claimed_at
+                 FROM named JOIN runs r ON r.id = named.id
+                 WHERE r.replaced_by IS NULL
+             )
+             SELECT id, pipeline, claimed_at FROM claims
+             WHERE $3::BIGINT IS NULL OR claimed_at < $3
+                OR (claimed_at = $3 AND id COLLATE \"C\" < $4::TEXT)
+             ORDER BY claimed_at DESC, id COLLATE \"C\" DESC
+             LIMIT $5",
+        )
+        .bind(&run.0)
+        .bind(sha)
+        .bind(after.map(|a| a.at.0))
+        .bind(after.map(|a| a.run.0.as_str()))
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| StatusClaim {
+                run: RunId(r.get("id")),
+                pipeline: r.get("pipeline"),
+                at: Timestamp(r.get("claimed_at")),
+            })
+            .collect())
+    }
+
     async fn commit_run_transition(
         &self,
         leader: Option<&LeaderTerm>,
@@ -500,6 +562,15 @@ async fn apply_intervention(
                 if born == 0 {
                     return Ok(false);
                 }
+            }
+            InterventionWrite::ClaimStatusName(message) => {
+                sqlx::query("UPDATE runs SET status_claimed_at = $2 WHERE id = $1")
+                    .bind(&run.0)
+                    .bind(iv.at.0)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                insert_outbox(&mut *tx, message).await?;
             }
             InterventionWrite::Run { to, events, outbox } => {
                 if !cas_run_status(&mut *tx, run, iv.guard.status, *to, Some(&iv.guard)).await? {

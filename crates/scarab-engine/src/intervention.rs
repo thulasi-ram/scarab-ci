@@ -39,6 +39,19 @@ pub struct RunGuard {
     pub rearm_seq: u64,
 }
 
+/// A Run whose commit status may be the one a commit shows under its name
+/// ([`RunStore::status_claims`]).
+///
+/// [`RunStore::status_claims`]: crate::stores::RunStore::status_claims
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusClaim {
+    pub run: RunId,
+    /// The Run's pipeline name as stamped.
+    pub pipeline: Option<String>,
+    /// When the Run was created, or last rerun or retried.
+    pub at: Timestamp,
+}
+
 /// A Rerun, a Retry, a cancel, or a Run ended with its Steps (a budget
 /// failure, a dead-letter): every write of it, in journal order, committed
 /// by [`RunStore::commit_intervention`] as one transaction against `guard`.
@@ -49,7 +62,8 @@ pub struct RunIntervention {
     pub run: RunId,
     /// The guard read before the writes were planned.
     pub guard: RunGuard,
-    /// When the writes land: the `created_at` of a service born here.
+    /// When the writes land: the `created_at` of a service born here, and
+    /// the time of a claim on the commit status name.
     pub at: Timestamp,
     /// The writes, applied in this order.
     pub writes: Vec<InterventionWrite>,
@@ -78,6 +92,12 @@ pub enum InterventionWrite {
     /// service reconcile launches it). Precondition: no `{run, take, name}`
     /// row exists.
     BirthService { take: i64, name: String },
+    /// Claim the commit status name the Run posts under at the
+    /// intervention's `at`, over every other Run of the name started or
+    /// rerun before, and enqueue the message that posts it. Written by a
+    /// Rerun and a Retry only: a cancel or a budget failure claims nothing.
+    /// No precondition.
+    ClaimStatusName(OutboxMessage),
     /// Move the Run from the guard's status to `to`, with `events` and
     /// `outbox`. Out of a terminal status it opens the next reopen
     /// generation and clears the supersede mark; into a terminal status it
@@ -137,7 +157,9 @@ impl RunIntervention {
                 InterventionWrite::Step(c) => out.extend(c.events.iter()),
                 InterventionWrite::CloseWait { event, .. } => out.extend(event.iter()),
                 InterventionWrite::Run { events, .. } => out.extend(events.iter()),
-                InterventionWrite::ClearInput(_) | InterventionWrite::BirthService { .. } => {}
+                InterventionWrite::ClearInput(_)
+                | InterventionWrite::BirthService { .. }
+                | InterventionWrite::ClaimStatusName(_) => {}
             }
         }
         out

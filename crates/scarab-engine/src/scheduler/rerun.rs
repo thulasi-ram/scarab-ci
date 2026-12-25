@@ -2,7 +2,7 @@
 
 use super::gate_wait::open_gate_attempt;
 use super::gates::{fork_run_approval_gate_ids, NeedsGraph};
-use super::run_status::{ensure_creation_finished, run_transition_writes};
+use super::run_status::{claim_status_message, ensure_creation_finished, run_transition_writes};
 use super::*;
 use crate::inputs::Recorded;
 use crate::{guarded_off_steps, skipped_by_condition};
@@ -1012,8 +1012,9 @@ impl Intervention<'_> {
     }
 
     /// The writes a Rerun and a Retry share, in journal order: the request
-    /// (`head`), the reopen of a settled Run, each Step of the plan back to
-    /// `Pending`, and the input signatures cleared.
+    /// (`head`), the reopen of a settled Run, the claim on the commit status
+    /// name, each Step of the plan back to `Pending`, and the input
+    /// signatures cleared.
     ///
     /// Each Step of the plan is re-armed from the status and Attempt it was
     /// read in, terminal or in flight, and one already `Pending` is required
@@ -1074,6 +1075,9 @@ impl Intervention<'_> {
                 run_transition_writes(run, guard, to, now, true, &[], Vec::new());
             writes.push(InterventionWrite::Run { to, events, outbox });
         }
+        writes.push(InterventionWrite::ClaimStatusName(claim_status_message(
+            run, guard, now,
+        )));
         let superseded = |s: &StepRun, a: &Attempt| {
             event(
                 run,

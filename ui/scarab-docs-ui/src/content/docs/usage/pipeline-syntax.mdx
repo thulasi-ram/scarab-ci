@@ -327,6 +327,35 @@ the rule requires of that pipeline. A deploy pipeline whose Environment does not
 Project starts no Run, and its status is a `failure` that says why (see
 [Environments](/scarab-ci/usage/environments/#who-may-run-in-it)).
 
+One commit can have several Runs of a pipeline: a push and a pull request each start one, or someone
+starts it again. The status is that of the Run started last, and it links that Run. A Rerun or a
+Retry counts as a start: the status goes back to `pending` at once and then shows that Run's result.
+An older Run that ends later changes nothing. A Check lane shows the last started Run that has
+the lane. A refused Run has no part in this order: its `failure` and the status of a Run on the same
+commit replace each other, and the one posted last shows.
+
+A Run of a fork's code never replaces the status of a Run of the repository's own code. Anyone can open a
+pull request from a fork whose head is a commit of your repository, and a pass there must not hide a
+failure. When both are on one commit, the fork's Run posts as `scarab/<pipeline> (fork)`, and its lanes as
+`scarab/<pipeline>/<lane> (fork)`. Say a push to your branch fails `ci`, and then a pull request from a
+fork with the same head commit passes it:
+
+| Status | State | Links |
+|--------|-------|-------|
+| `scarab/ci` | `failure` | the push's Run |
+| `scarab/ci (fork)` | `success` | the fork's Run |
+
+The fork's Run posts under the fork name also when the repository's own Run does not have the lane.
+When all Runs of a pipeline on a commit are of fork code, they post under `scarab/<pipeline>`, so a pull
+request from a fork answers the check your rule requires. If a Run of your own code starts on that commit later, it takes
+`scarab/<pipeline>` over; a fork's Run that has already finished is not posted again.
+
+Fork code is a pull request from a fork, a Run started by hand or through the API on a commit that is
+neither at the branch or tag it names nor in the history of your default branch, and any follow-up of
+such a Run. A pull request that says it comes from a branch of your repository also counts as fork code
+when that branch is not at the pull request's head commit as its Run starts. So does a Run for which
+Scarab has no record of whose code it is.
+
 A Run that succeeded with Steps [skipped by condition](#skipping-by-condition-skip_when) posts
 its `success` with how many Steps were skipped, counting those skipped by condition and the Steps
 skipped behind them: `Succeeded, 2 skipped by condition` for a gate and the deploy Step after it,
@@ -2712,11 +2741,15 @@ conditions succeeds, as a Run whose steps were all skipped does.
 - `pending` again when a Rerun or a Retry brings one of its steps back, then the new verdict.
 - `error` when the Run was cancelled before the lane finished.
 
+When several Runs of the pipeline are on one commit, the status is that of one of them (see
+[Commit statuses](#commit-statuses)).
+
 A pipeline that is refused (it does not compile, or may not deploy) starts no Run and posts
 `scarab/<pipeline>` only. A lane your rule requires then has no status, and the forge keeps the
 merge blocked.
 
-Tag and release Runs add the same suffix as for the Run's own status: `scarab/ci/security (tag)`.
+Tag and release Runs, and a fork's Run beside one of your own code, add the same suffix as for the
+Run's own status: `scarab/ci/security (tag)`, `scarab/ci/security (fork)`.
 
 ### Where it is refused
 
