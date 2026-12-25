@@ -843,11 +843,11 @@ test("a plugin's link slot is set from its manage page, prefilled from a connect
   const errors = collectErrors(page);
   // argocd-us: its `dashboard` slot is not set; its form starts from the
   // base URL of the `argocd` connection.
-  await page.goto("/orgs/acme/settings/plugins/9c0d33a1e5/manage");
-  const links = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
+  await page.goto("/orgs/acme/settings/plugins/9c0d33a1e5/manage?tab=connections");
+  const links = page.getByRole("list", { name: "Links" }).getByRole("listitem").filter({ hasText: "dashboard" });
   await expect(links).toContainText("The Application in Argo CD");
-  await expect(links).toContainText("Not set — the page shows no link");
-  await links.getByRole("button", { name: "set" }).click();
+  await expect(links).toContainText("Not set: the page shows no link");
+  await links.getByRole("button", { name: "Set", exact: true }).click();
   const field = links.getByRole("textbox", { name: "Base URL" });
   await expect(field).toHaveValue("http://argocd-server.argocd.svc:80");
   await expect(links).toContainText("The form starts from the base URL of the argocd connection.");
@@ -870,7 +870,7 @@ test("a plugin's link slot is set from its manage page, prefilled from a connect
   await expect(dialog.getByText(/^was/)).toHaveCount(0);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
-  await expect(links).toContainText("Not set — the page shows no link");
+  await expect(links).toContainText("Not set: the page shows no link");
   expect(errors).toEqual([]);
 });
 
@@ -879,11 +879,11 @@ test("changing a link slot that is or was set asks for a passkey each time; the 
 }) => {
   const errors = collectErrors(page);
   // argocd: its `dashboard` slot is set.
-  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage");
-  const row = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
-  const url = row.locator(".plg-link-text.mono");
+  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage?tab=connections");
+  const row = page.getByRole("list", { name: "Links" }).getByRole("listitem").filter({ hasText: "dashboard" });
+  const url = row.getByTitle("The plugin's page opens paths under this URL.");
   await expect(url).toHaveText("https://argocd.acme.example");
-  await row.getByRole("button", { name: "change" }).click();
+  await row.getByRole("button", { name: "Change", exact: true }).click();
   await expect(row).toContainText("Changing it asks you to confirm with your passkey, each time.");
   const field = row.getByRole("textbox", { name: "Base URL" });
   await expect(field).toHaveValue("https://argocd.acme.example");
@@ -901,7 +901,7 @@ test("changing a link slot that is or was set asks for a passkey each time; the 
 
   // Another URL opens the step-up dialog with the new URL and the one it
   // replaces, each with its host.
-  await row.getByRole("button", { name: "change" }).click();
+  await row.getByRole("button", { name: "Change", exact: true }).click();
   await field.fill("https://argocd.evil.example");
   await row.getByRole("button", { name: "Save" }).click();
   const dialog = page.getByRole("dialog");
@@ -925,17 +925,17 @@ test("changing a link slot that is or was set asks for a passkey each time; the 
   // Clear asks first and needs no passkey. Cleared, the slot keeps its
   // last URL: the form starts from it, and another URL asks for a passkey
   // as a change does.
-  await row.getByRole("button", { name: "clear" }).click();
+  await row.getByRole("button", { name: "Clear", exact: true }).click();
   const clear = page.getByRole("dialog");
   await expect(clear).toContainText("Run pages already open pick up the change within about 10 minutes.");
   await clear.getByRole("textbox").fill("dashboard");
   await clear.getByRole("button", { name: "Clear link" }).click();
   await expect(clear).toBeHidden();
   await expect(page.getByText(/^dashboard is cleared: the plugin's page shows no link there\./)).toBeVisible();
-  await expect(row).toContainText("Not set — the page shows no link");
+  await expect(row).toContainText("Not set: the page shows no link");
   await expect(url).toHaveCount(0);
-  await expect(row).toContainText("Last set to https://argocd.acme.example");
-  await row.getByRole("button", { name: "set" }).click();
+  await expect(row).toContainText("last set to https://argocd.acme.example");
+  await row.getByRole("button", { name: "Set", exact: true }).click();
   await expect(field).toHaveValue("https://argocd.acme.example");
   await expect(row).toContainText(
     "Setting a URL other than the last one asks you to confirm with your passkey, each time.",
@@ -945,7 +945,7 @@ test("changing a link slot that is or was set asks for a passkey each time; the 
   await expect(dialog.getByText("was (cleared) = https://argocd.acme.example/", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
-  await expect(row).toContainText("Not set — the page shows no link");
+  await expect(row).toContainText("Not set: the page shows no link");
 
   // The last URL again needs no passkey.
   await field.fill("https://argocd.acme.example");
@@ -957,22 +957,22 @@ test("changing a link slot that is or was set asks for a passkey each time; the 
 test("clearing a link slot someone else cleared first closes the dialog and reads the list again", async ({ page }) => {
   const errors = collectErrors(page);
   // argocd: its `dashboard` slot is set.
-  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage");
-  const row = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
-  await expect(row.locator(".plg-link-text.mono")).toHaveText("https://argocd.acme.example");
+  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage?tab=connections");
+  const row = page.getByRole("list", { name: "Links" }).getByRole("listitem").filter({ hasText: "dashboard" });
+  await expect(row.getByTitle("The plugin's page opens paths under this URL.")).toHaveText("https://argocd.acme.example");
   // Another admin clears it; this page still shows it set.
   const status = await page.evaluate(async () => {
     const res = await fetch("/v1/orgs/acme/plugins/argocd/links/dashboard", { method: "DELETE" });
     return res.status;
   });
   expect(status).toBe(204);
-  await row.getByRole("button", { name: "clear" }).click();
+  await row.getByRole("button", { name: "Clear", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("textbox").fill("dashboard");
   await dialog.getByRole("button", { name: "Clear link" }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByText("dashboard was already cleared: the plugin's page shows no link there.")).toBeVisible();
-  await expect(row).toContainText("Not set — the page shows no link");
+  await expect(row).toContainText("Not set: the page shows no link");
   expect(errors).toEqual([]);
 });
 
@@ -981,10 +981,10 @@ test("setting a link slot someone else set first says so and reads the list agai
   // argocd-us: its `dashboard` slot is not set. The mock answers a save to
   // host lost-a-race.example as the server answers a save that lost a race:
   // another admin's base URL is kept, with a 409.
-  await page.goto("/orgs/acme/settings/plugins/9c0d33a1e5/manage");
-  const row = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
-  await expect(row).toContainText("Not set — the page shows no link");
-  await row.getByRole("button", { name: "set" }).click();
+  await page.goto("/orgs/acme/settings/plugins/9c0d33a1e5/manage?tab=connections");
+  const row = page.getByRole("list", { name: "Links" }).getByRole("listitem").filter({ hasText: "dashboard" });
+  await expect(row).toContainText("Not set: the page shows no link");
+  await row.getByRole("button", { name: "Set", exact: true }).click();
   await row.getByRole("textbox", { name: "Base URL" }).fill("https://lost-a-race.example");
   await row.getByRole("button", { name: "Save" }).click();
   await expect(
@@ -994,12 +994,12 @@ test("setting a link slot someone else set first says so and reads the list agai
     ),
   ).toBeVisible();
   // The list is read again: the row shows the other admin's base URL.
-  await expect(row.locator(".plg-link-text.mono")).toHaveText("https://argocd.other-admin.example");
+  await expect(row.getByTitle("The plugin's page opens paths under this URL.")).toHaveText("https://argocd.other-admin.example");
   await expect(row).not.toContainText("Not set");
   expect(errors).toEqual([]);
 });
 
-test("Install plugin opens its dialog from the section header", async ({ page }) => {
+test("Install plugin opens its dialog from the page title", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/plugins");
   await page.getByRole("button", { name: "Install plugin" }).click();
@@ -1770,6 +1770,8 @@ test("on a phone no page scrolls sideways, and the top bar keeps every link", as
     ["/orgs/acme/settings/libraries", "Libraries"],
     ["/orgs/acme/settings/plugins", "Plugins"],
     ["/orgs/acme/settings/plugins/4f2a1c9e7b/manage", "argocd"],
+    ["/orgs/acme/settings/plugins/4f2a1c9e7b/manage?tab=connections", "argocd"],
+    ["/orgs/acme/settings/plugins/4f2a1c9e7b/manage?tab=journal", "argocd"],
     ["/orgs/acme/settings/connections", "Connections"],
     ["/orgs/acme/settings/security", "Security"],
     ["/settings/security", "Security"],

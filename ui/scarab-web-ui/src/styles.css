@@ -4246,6 +4246,7 @@ a.lgtog { text-decoration: none; }
 .th-sort:hover, th[aria-sort] .th-sort { color: var(--soft-white); }
 .tok-table td { vertical-align: middle; }
 .tok-table td.nw { white-space: nowrap; }
+.tok-table td .mono { overflow-wrap: anywhere; }
 .tok-table .chips { display: flex; margin-top: 5px; }
 .tok-table tr.tok-dead { opacity: 0.6; }
 .tok-table-scroll { overflow-x: auto; }
@@ -4313,6 +4314,7 @@ a.lgtog { text-decoration: none; }
    scrolls the table, not the page. */
 .table-scroll { overflow-x: auto; }
 .person-table tbody tr { cursor: default; }
+.person-table td .mono { overflow-wrap: anywhere; }
 .person-table { min-width: 600px; }
 @media (max-width: 760px) { .person-table.fold { min-width: 0; } }
 .person-line { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -4486,6 +4488,8 @@ a.lgtog { text-decoration: none; }
 .plg-journal .nowrap { white-space: nowrap; }
 .plg-journal .plg-journal-request { width: 100%; }
 .plg-journal-request > span { display: block; overflow-wrap: anywhere; }
+.plg-journal td .subtle { color: var(--muted-sage); }
+.plg-journal td .plg-killed { color: var(--danger); }
 @media (max-width: 760px) {
   .panel .table.fold.plg-journal tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; }
 }
@@ -4502,7 +4506,7 @@ a.lgtog { text-decoration: none; }
 .pc-slot-empty { margin: 0; padding: 0 18px 12px; }
 .pc-table-wrap { overflow-x: auto; }
 .pc-table thead th { padding: 8px 6px; }
-.panel .pc-table thead th:first-child, .pc-table tbody th { padding-left: 18px; }
+.panel .pc-table :is(thead, tbody) th:first-child { padding-left: 18px; }
 .panel .pc-table tbody td.pc-acts { padding-right: 18px; }
 .pc-table tbody td, .pc-table tbody th {
   padding: 9px 6px; vertical-align: top; text-align: left;
@@ -4594,7 +4598,7 @@ a.lgtog { text-decoration: none; }
 }
 .consent-warn b { font: var(--t-label); color: var(--warn); }
 /* A plugin's address: the URL wraps, its Copy button stays beside it. */
-.paddr-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0; }
+.paddr-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 4px; }
 .paddr-line .mono { min-width: 0; overflow-wrap: anywhere; color: var(--soft-white); }
 .paddr-choices { display: grid; gap: 10px; }
 /* A manifest capability on the install dialog: edged, not filled. */
@@ -5305,7 +5309,8 @@ fieldset.as-is { display: contents; }
 
 /* Settings › Policies */
 /* The org's policies: the name, its tags and version under it. */
-.pol-name { overflow-wrap: anywhere; }
+.pol-table td .mono { overflow-wrap: anywhere; }
+.pol-table .pol-name { white-space: normal; }
 .pol-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; white-space: normal; }
 .pol-envs { display: block; margin-top: 4px; color: var(--muted-sage); }
 /* Library and Plugin policies: one block per list, with room between them. */

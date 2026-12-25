@@ -33,12 +33,12 @@ test("a new address is set on the plugin's page, and stopping it makes it free",
   await page.getByRole("dialog", { name: "Stop using this address?" }).getByRole("button", { name: "Stop using it" }).click();
   await expect(endpoint.getByRole("button", { name: "Set a readable address" })).toBeVisible();
   await page.getByRole("link", { name: "Plugins", exact: true }).first().click();
-  await expect(page.getByRole("table", { name: "Free addresses" })).toContainText("/v1/plugins/acme/tools");
+  await expect(page.getByRole("list", { name: "Free addresses" })).toContainText("/v1/plugins/acme/tools");
 });
 
 test("a free address is pointed at the plugin installed since", async ({ page }) => {
   await page.goto("/orgs/acme/settings/plugins");
-  const free = page.getByRole("table", { name: "Free addresses" });
+  const free = page.getByRole("list", { name: "Free addresses" });
   await expect(free).toContainText("/v1/plugins/acme/mcp");
   await free.getByRole("button", { name: "Point mcp at a plugin" }).click();
   const dialog = page.getByRole("dialog", { name: "Point this address at another plugin" });

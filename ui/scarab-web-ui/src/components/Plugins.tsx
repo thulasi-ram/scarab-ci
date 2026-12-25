@@ -1,10 +1,11 @@
 // Plugins: the Settings section listing an org's plugin installations, one
-// row each, with its image digest, its state tags and a link to its own page
-// (`…/settings/plugins/<id>/manage`, routes/PluginManage.tsx), where it is
-// killed, enabled, given storage and connections, and uninstalled.
+// row each, with its version, its state tags and a link to its own page
+// (`…/settings/plugins/<id>/manage`, routes/PluginManage.tsx), which has its
+// image digest and where it is killed, enabled, given storage and
+// connections, and uninstalled.
 //
 // A PluginInstallation is the approval of exactly (image digest, manifest).
-// Every plugin installs the same way: Install, top right, opens a dialog
+// Every plugin installs the same way: Install, beside the page title, opens a dialog
 // where the admin names the manifest's git source, the server reads it (and
 // stores nothing), the dialog shows everything it asks for, and Install sends
 // the reviewed manifest's hash with an image pinned by digest. Who publishes
@@ -25,7 +26,6 @@ import {
 } from "../api/client";
 import {
   imageError,
-  imageRepository,
   imageRepositoryError,
   manifestImageFact,
   installNameError,
@@ -33,6 +33,7 @@ import {
   manifestSourceError,
   pluginChips,
   pluginManageHref,
+  pluginVersion,
   shortDigest,
   suggestedInstallName,
   toInstallBody,
@@ -48,6 +49,7 @@ import Icon from "./Icon";
 import { FreePluginAddresses } from "./PluginAddresses";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import { Field, Input, Select } from "./Field";
+import PageAction from "./PageAction";
 
 export default function Plugins(props: { org: string }) {
   const nav = useNavigate();
@@ -67,40 +69,35 @@ export default function Plugins(props: { org: string }) {
 
   return (
     <>
+      <Show when={!unavailable()}>
+        <PageAction>
+          <button class="btn btn-primary btn-sm" onClick={() => setInstalling(true)}>
+            <Icon icon="plus" size={14} /> Install plugin
+          </button>
+        </PageAction>
+      </Show>
       <div class="panel">
-        <div class="panel-h">
-          <span>
-            Plugins · {props.org} <span class="tok-count">{rows().length}</span>
-          </span>
-          <Show when={!unavailable()}>
-            <button class="btn btn-primary btn-sm" onClick={() => setInstalling(true)}>
-              <Icon icon="plus" size={14} /> Install plugin
-            </button>
-          </Show>
-        </div>
-        <div class="secrets-body">
-          <Show when={plugins.error}>
-            <p class="error">Could not load the org's plugins.</p>
-          </Show>
-
-          <Show when={!plugins.loading || data()} fallback={<p class="empty">loading…</p>}>
-            <Show when={!unavailable()} fallback={<p class="empty">This server does not run plugins.</p>}>
+        <Show when={!plugins.error} fallback={<p class="error panel-note">Could not load the org's plugins.</p>}>
+          <Show when={!plugins.loading || data()} fallback={<p class="empty panel-note">loading…</p>}>
+            <Show
+              when={!unavailable()}
+              fallback={<p class="empty panel-note">This server does not run plugins.</p>}
+            >
               <Show
                 when={rows().length > 0}
                 fallback={
-                  <p class="empty">
-                    No plugins installed. A plugin connects Scarab to a vendor tool, such as Argo CD.
-                    To install one, choose Install plugin and enter the git source of its manifest and
-                    the image to run.
+                  <p class="empty panel-note">
+                    No plugins installed. A plugin connects Scarab to a vendor tool, such as Argo CD. Choose
+                    Install plugin to read one's manifest from git.
                   </p>
                 }
               >
                 <div class="table-scroll">
-                  <table class="table lib-table" aria-label="Installed plugins">
+                  <table class="table lib-table fold" aria-label="Installed plugins">
                     <thead>
                       <tr>
                         <th>Installation</th>
-                        <th>Image</th>
+                        <th>Plugin</th>
                         <th>State</th>
                         <th>Approved</th>
                         <th />
@@ -113,24 +110,29 @@ export default function Plugins(props: { org: string }) {
                             <td>
                               <A class="mono oenv-link" href={pluginManageHref(props.org, p)}>
                                 {p.name}
-                              </A>{" "}
-                              <span class="subtle mono" title="The plugin's name, from its manifest">
-                                · {p.plugin}
-                              </span>
+                              </A>
                             </td>
-                            <td class="mono" title={p.image}>
-                              {imageRepository(p.image).split("/").pop()} · {shortDigest(p.image)}
+                            <td data-th="Plugin">
+                              <span class="mono">{p.plugin}</span>
+                              <Show when={pluginVersion(p)}>
+                                {(v) => (
+                                  <span class="subtle mono" title={p.source ?? undefined}>
+                                    {" "}
+                                    @{v()}
+                                  </span>
+                                )}
+                              </Show>
                             </td>
                             <td class="keep">
                               <Chips chips={pluginChips(p)} />
                               <Show when={p.unreadable}>{(u) => <div class="plg-warn">{u().reason}</div>}</Show>
                             </td>
-                            <td title={absTime(p.approved_at)}>
-                              <span class="mono">{p.approved_by}</span>{" "}
-                              <span class="subtle">· {relTime(p.approved_at)}</span>
+                            <td data-th="Approved by" title={absTime(p.approved_at)}>
+                              <span class="mono">{p.approved_by}</span>,{" "}
+                              <span class="subtle nowrap">{relTime(p.approved_at)}</span>
                             </td>
                             <td class="acts keep">
-                              <A class="btn btn-ghost btn-sm" href={pluginManageHref(props.org, p)}>
+                              <A class="row-act" href={pluginManageHref(props.org, p)}>
                                 Manage
                               </A>
                             </td>
@@ -141,33 +143,21 @@ export default function Plugins(props: { org: string }) {
                   </table>
                 </div>
               </Show>
-
-              <p class="subtle">
-                <small>
-                  <Icon icon="shield-check" size={12} /> An installation approves one image digest
-                  and exactly what its manifest asks for. An upgrade to a new digest is new code and is
-                  confirmed like an install; only narrowing the manifest on the installed digest is one
-                  click. A plugin acts
-                  as <span class="mono">plugin:&lt;name&gt;</span>, never as a person. Installing asks
-                  you to confirm with your passkey.
-                </small>
-              </p>
             </Show>
           </Show>
-        </div>
-
-        <Show when={installing()}>
-          <InstallDialog
-            org={props.org}
-            taken={rows().map((p) => p.name)}
-            onClose={() => setInstalling(false)}
-            onInstalled={(p: PluginInstallation) => {
-              setInstalling(false);
-              nav(pluginManageHref(props.org, p));
-            }}
-          />
         </Show>
       </div>
+      <Show when={installing()}>
+        <InstallDialog
+          org={props.org}
+          taken={rows().map((p) => p.name)}
+          onClose={() => setInstalling(false)}
+          onInstalled={(p: PluginInstallation) => {
+            setInstalling(false);
+            nav(pluginManageHref(props.org, p));
+          }}
+        />
+      </Show>
       <Show when={addresses.error}>
         <p class="error">Could not load the org's plugin addresses.</p>
       </Show>

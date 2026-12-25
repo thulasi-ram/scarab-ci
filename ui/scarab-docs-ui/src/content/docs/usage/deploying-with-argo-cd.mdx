@@ -187,7 +187,7 @@ plugin updates it each time the reason changes, and writes the same reason to it
 `argocd: gate waiting` line.
 
 To see what the plugin asked Argo CD for, open **Settings → Plugins**, then the installation's page,
-and read its **Broker journal**. It lists each request the broker forwarded or refused in the last 14 days,
+and read its **Journal** tab. It lists each request the broker forwarded or refused in the last 14 days,
 newest first: the path, the read rule that allowed it, the status, the bytes returned, and for a
 refusal the reason. Query parameter names are shown, their values are not. An org admin can read
 the same rows from `GET /v1/orgs/{org}/plugins/{name}/broker-journal`, filtered by `phase`

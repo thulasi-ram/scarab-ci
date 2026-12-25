@@ -1,9 +1,9 @@
-// The Connections section of a plugin's page: one table per connection slot
-// the manifest declares, one row per connection bound in it.
+// The Connections tab of a plugin's page: one table per connection slot the
+// manifest declares, one row per connection bound in it.
 //
 // A row shows the connection's name, its destination, whether its credential
-// is set, the plugin's last call through it (a link to those calls in the
-// broker journal below), how many open waits chose it, and, for each link
+// is set, the plugin's last call through it (a link to those calls on the
+// Journal tab), how many open waits chose it, and, for each link
 // slot set once per connection of this slot, the address that link opens
 // under. Rebind, Suspend or Resume, and Remove sit at the row's end; below
 // 640px the table folds into two-line rows and those actions move into one
@@ -211,14 +211,6 @@ export default function PluginConnections(props: {
               />
             )}
           </For>
-          <p class="subtle pc-foot">
-            <small>
-              <Icon icon="shield-check" size={12} /> The plugin never holds a credential: the broker adds it to the
-              plugin's reads and sends them to that connection's destination only. A step picks a connection with{" "}
-              <code>connections: {"{"} {slots()[0]?.slot ?? "slot"}: name {"}"}</code> under <code>invoke:</code>; a
-              step that names none uses <span class="mono">{DEFAULT_CONNECTION}</span>.
-            </small>
-          </p>
         </Show>
       </Show>
 
@@ -1257,16 +1249,5 @@ export function OpenWaitList(props: {
         <li class="subtle">More waits are open than listed.</li>
       </Show>
     </ul>
-  );
-}
-
-/** Scroll the Broker journal section into view when the address names a
- *  connection's calls: a Last call link was followed, or the page opened
- *  from one. */
-export function useScrollToJournal(key: () => string | null, id: string) {
-  createEffect(
-    on(key, (k) => {
-      if (k) queueMicrotask(() => document.getElementById(id)?.scrollIntoView({ block: "start" }));
-    }),
   );
 }

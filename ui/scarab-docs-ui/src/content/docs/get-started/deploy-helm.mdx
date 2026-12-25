@@ -1965,19 +1965,19 @@ slot `multiple`:
 - An upgrade that adds `multiple` to a slot asks for your passkey.
 
 The installation's page (Organization settings › Plugins › **Manage**) has a **Connections**
-section with a table for each slot and a row for each connection: its destination, whether its
+tab with a table for each slot and a row for each connection: its destination, whether its
 credential is set, when the plugin last called through it, how many open waits chose it and, for
 a link slot set once per connection, the address that link opens under. **Add connection**,
 **Rebind**, **Suspend** or **Resume**, and **Remove** each open a dialog. Adding, rebinding and
 resuming ask for your passkey; suspending and removing do not. A removal that open waits refuse
 lists those waits and offers to suspend the connection instead. The last call links to the
-**Broker journal** below, filtered to that connection; the journal's **Connection** filter picks
+**Journal** tab, filtered to that connection; the journal's **Connection** filter picks
 any connection. The last call and the filter go by the connection's slot and name: after you
 remove `qa` and bind a new `qa`, both show the old connection's calls beside the new one's until
 the journal drops them, 14 days after each call. On a narrow screen each row folds onto two
 lines and its actions move into a menu.
 
-![The Connections section of a plugin's page in the Scarab UI](../../../assets/plugin-connections.jpg)
+![The Connections tab of a plugin's page in the Scarab UI](../../../assets/plugin-connections.jpg)
 
 The API does the same, and asks for your passkey as the page does:
 
@@ -2153,7 +2153,7 @@ spec:
 ```
 
 Then name it on the installation's page (Settings › Plugins, then the installation's row), under
-**Storage**, or with
+**Storage** (**Edit**), or with
 `PUT /v1/orgs/{org}/plugins/{name}/storage` and a body of
 `{"claim": "argocd-state", "mount_path": "/data"}`. `mount_path` defaults to `/data`; it
 can't be `/`, and it can't overlap `/tmp`, `/var/run/secrets` or the other paths the runtime

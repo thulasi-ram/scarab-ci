@@ -733,6 +733,14 @@ export function shortDigest(imageOrDigest: string, chars = 12): string {
   return `sha256:${hex.slice(0, chars)}`;
 }
 
+/** The version an installation runs, as the list shows it: the commit its
+ *  manifest was read at, cut to 7 characters. `null` when the source was not
+ *  recorded. */
+export function pluginVersion(p: { source?: string | null }): string | null {
+  const commit = p.source?.match(/@([0-9a-f]{40,64})$/)?.[1];
+  return commit ? commit.slice(0, 7) : null;
+}
+
 /** The repository part of `<repository>@sha256:<digest>`. */
 export function imageRepository(image: string): string {
   const at = image.indexOf("@");
