@@ -78,14 +78,9 @@ pub async fn run(
                 one_run = Some(true);
                 eprintln!("run: {}", words(&answer));
             }
+            // The message names the Run that has the key.
             (409, Some("idempotency_key_reused")) => {
                 eprintln!("dispatch refused: {}", words(&answer));
-                if let Some(run) = answer["run"].as_str() {
-                    eprintln!(
-                        "The key `{key}` belongs to Run {}.",
-                        security::sanitize(run)
-                    );
-                }
                 return 1;
             }
             _ => {

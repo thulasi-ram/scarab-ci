@@ -312,11 +312,7 @@ async fn a_command_has_the_key_it_is_given_or_one_of_its_own() {
 /// one, and a key of another request that starts or repeats something.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_that_was_used_before() {
-    let mut reused = conflict(
-        "idempotency_key_reused",
-        "the key was used for another request",
-    );
-    reused["run"] = json!("r0");
+    let reused = conflict("idempotency_key_reused", "the key started run `r0`");
     let id_only = json!({ "id": "r1", "already_started": true });
     for (answer, exit, prints, says) in [
         (repeat("succeeded"), 0, "r1\n", "now succeeded\n"),
@@ -324,7 +320,12 @@ async fn a_key_that_was_used_before() {
         (repeat("dead_lettered"), 1, "r1\n", "now dead_lettered\n"),
         // A caller who may start a Run and not read it.
         (Reply::json(200, id_only), 0, "r1\n", "already started\n"),
-        (Reply::json(409, reused), 1, "", "belongs to Run r0"),
+        (
+            Reply::json(409, reused),
+            1,
+            "",
+            "refused: the key started run `r0`\n",
+        ),
     ] {
         let given = &["--idempotency-key", "release-1.4"];
         let (out, sent) = run(vec![], vec![answer], "0", given).await;
