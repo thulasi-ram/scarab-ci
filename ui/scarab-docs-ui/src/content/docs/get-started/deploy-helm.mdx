@@ -428,8 +428,9 @@ address. The user menu links the pages you may use:
   (your own tokens) and Appearance.
 - **Organization settings**, for the admins of an org, under `/orgs/<org>/settings/<section>`:
   Connections, Members, Environments, Plugins, Libraries, Secrets, API tokens (every token issued
-  in the org) and Security (the step-up settings, then the org's security event log with its
-  filters; **Refusals, last 24h** filters it to recent refusals). `/orgs/<org>/settings` opens
+  in the org) and Security (the step-up settings, then the newest ten events of the org's security
+  event log; **View all** opens the whole log with its filters, and **Refusals, last 24h** filters
+  it to recent refusals). `/orgs/<org>/settings` opens
   Connections. The old address `/orgs/<org>/settings/events` opens Security. The org
   dropdown at the top of the sidebar switches org and keeps the section. For a global admin its
   last entry is **New organization…** (`/orgs/_new`), where a new org is created with its first
@@ -449,9 +450,9 @@ repositories**, **Re-sync**, **Manage on GitHub** and **Remove**. Removing asks 
 connection's id. A connection managed by configuration has no Re-sync or Remove there, and what
 the configuration sets is grey.
 
-On Security, an owner resets the passkeys of a member who lost theirs with **Reset passkeys**, at
-the top right: pick the member (the admins without a passkey are marked), then type their name.
-Clicking an admin in **Admins without a passkey** opens the same dialog with that admin picked.
+On Security, an owner resets the passkeys of a member who lost theirs with **Reset passkeys**, on
+the **Passkeys** row: pick the member (the admins without a passkey are marked), then type their name.
+Clicking an admin in **Admins without one** opens the same dialog with that admin picked.
 The reset asks you to confirm with your own passkey, and the page says how many passkeys and
 confirmations it removed.
 
@@ -537,7 +538,7 @@ minutes early. An API token, and a configured owner, record nothing. A visit is 
 after the person last opened the org. An org admin sees the visits to their own org only. Being
 listed grants nothing; a role takes the person off the list.
 
-**Grant role**, at the right of the list's header,
+**Grant role**, beside the page title,
 grants an org role in a dialog. Its user search lists the people who signed in with no
 role before you type, marked **no role**. While you type it searches only the people the org
 knows: those who hold a role in it, those the forge listed as its members, and those who opened

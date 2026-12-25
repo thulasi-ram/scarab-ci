@@ -1,4 +1,4 @@
-// Organization settings → Security → Leak checks: how many times each person
+// The Leak checks row of Organization settings → Security: how many times each person
 // may run "Check a leaked value" (Org settings › Secrets) per rolling hour and
 // per rolling day. Admins read the two limits; an Owner changes them from a
 // dialog, and each change asks for its own passkey confirmation through the
@@ -6,7 +6,7 @@
 import { createResource, createSignal, Show } from "solid-js";
 import { getLeakCheckLimits, setLeakCheckLimits, type LeakCheckLimits } from "../api/client";
 import { leakChecksOff, limitsText, validateLimits } from "../leak-checks";
-import Icon from "./Icon";
+import { DetailItem, DetailRow, RowAction } from "./DetailRows";
 import BusyButton, { useAction } from "./BusyButton";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Input } from "./Field";
@@ -16,45 +16,38 @@ export default function LeakChecks(props: { org: string; owner: boolean }) {
   const [editing, setEditing] = createSignal(false);
   const [notice, setNotice] = createSignal<string | null>(null);
 
+  const failed = () => !!limits.error || (limits.state === "ready" && !limits());
+
   return (
-    <div class="panel">
-      <div class="panel-h">
-        <span>Leak checks</span>
-        <Show when={props.owner && limits()}>
-          <button
-            class="btn btn-ghost btn-sm"
-            type="button"
-            onClick={() => {
-              setNotice(null);
-              setEditing(true);
-            }}
-          >
-            Edit limits
-          </button>
-        </Show>
-      </div>
-      <div class="secrets-body">
-        <Show when={limits.error || (limits.state === "ready" && !limits())}>
-          <p class="error">Could not load the org's leak-check limits.</p>
+    <DetailItem>
+      <DetailRow
+        label="Leak checks"
+        note="How often each person can run Check a leaked value, in Secrets"
+        locked={!props.owner}
+        why="Owners only"
+        action={
+          props.owner && !failed() ? (
+            <RowAction
+              aria-label="Edit leak-check limits"
+              onClick={() => {
+                setNotice(null);
+                if (limits()) setEditing(true);
+              }}
+            >
+              Edit
+            </RowAction>
+          ) : undefined
+        }
+      >
+        <Show when={!failed()} fallback={<span class="error">Could not load the org's leak-check limits.</span>}>
+          <Show when={limits()} fallback={<span class="subtle">loading…</span>}>
+            {(l) => <span classList={{ "sec-warn": leakChecksOff(l()) }}>{limitsText(l())}</span>}
+          </Show>
         </Show>
         <Show when={notice()}>
-          <p class="notice-ok">{notice()}</p>
+          <p class="notice-ok" role="status">{notice()}</p>
         </Show>
-        <Show when={limits()}>
-          {(l) => (
-            <div class="sec-block">
-              <p class={leakChecksOff(l()) ? "tok-warn" : undefined}>
-                <Icon icon="search" size={14} /> <span>{limitsText(l())}</span>
-              </p>
-              <p class="subtle">
-                How many times each person can run Check a leaked value in Org settings › Secrets.
-                0 in either limit turns the check off for the org.
-                <Show when={!props.owner}> Only an org Owner can change the limits.</Show>
-              </p>
-            </div>
-          )}
-        </Show>
-      </div>
+      </DetailRow>
 
       <Show when={editing() && limits()}>
         {(l) => (
@@ -65,12 +58,12 @@ export default function LeakChecks(props: { org: string; owner: boolean }) {
             onSaved={(next) => {
               mutate(next);
               setEditing(false);
-              setNotice(leakChecksOff(next) ? "Saved. Leak checks are off for the org." : "Saved.");
+              setNotice("Saved.");
             }}
           />
         )}
       </Show>
-    </div>
+    </DetailItem>
   );
 }
 

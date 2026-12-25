@@ -18,7 +18,7 @@ export default function SecurityEventTable(props: {
       fallback={<p class="empty">{props.empty ?? "No security events yet."}</p>}
     >
       <div class="table-scroll">
-        <table class="table sec-table">
+        <table class="table sec-table fold">
           <thead>
             <tr>
               <th>When</th>
@@ -35,7 +35,7 @@ export default function SecurityEventTable(props: {
             <For each={props.events.map(eventRow)}>
               {(r) => (
                 <tr>
-                  <td class="mono" title={absTime(r.at)}>
+                  <td data-th="When:" title={absTime(r.at)}>
                     {relTime(r.at)}
                   </td>
                   <td>
@@ -44,10 +44,10 @@ export default function SecurityEventTable(props: {
                     </span>
                   </td>
                   <Show when={!props.hideWho}>
-                    <td class="mono">{r.who}</td>
+                    <td class="mono" data-th="Who:">{r.who}</td>
                   </Show>
-                  <td>{r.via}</td>
-                  <td class="mono">{r.what}</td>
+                  <td data-th="Via:">{r.via}</td>
+                  <td class="mono" data-th="What:">{r.what}</td>
                   <td class="subtle">{r.note}</td>
                 </tr>
               )}

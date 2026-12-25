@@ -5,6 +5,9 @@
 // Pure — no DOM, no fetch — so the no-DOM vitest tier covers how the URL
 // becomes a request and how the form becomes a URL.
 //
+// The section shows the newest events only; `events=all` opens the whole log
+// with its filters, and so does a URL that carries a filter or a page.
+//
 // The URL holds `kind`, `actor`, `target`, `from`, `to` and `cursor`. Times
 // are UTC instants in ISO form (`2026-11-01T09:30Z`), so a shared link means
 // the same moment wherever it is opened; the form shows them in local time.
@@ -39,6 +42,15 @@ export function readView(search: SearchLike): EventLogView {
   };
 }
 
+/** How many of the newest events the section shows before "View all". */
+export const NEWEST_EVENTS = 10;
+
+/** Does the URL ask for the whole log, with its filters? */
+export function wholeLog(search: SearchLike): boolean {
+  const v = readView(search);
+  return one(search.events) === "all" || isFiltered(v) || v.cursor !== "";
+}
+
 /** An instant from the URL as unix ms; `undefined` when unset or unreadable. */
 export function parseInstant(s: string): number | undefined {
   if (!s) return undefined;
@@ -70,9 +82,14 @@ export function eventsQuery(v: EventLogView): {
 
 /** The search params for a changed filter. Any filter change goes back to
  *  the newest page: a cursor belongs to the filter it was issued under. An
- *  empty value clears its param. */
+ *  empty value clears its param. The log stays open with no filter left. */
 export function filterSearch(f: EventLogFilter): Record<string, string> {
-  return { kind: f.kind, actor: f.actor.trim(), target: f.target.trim(), from: f.from, to: f.to, cursor: "" };
+  return { events: "all", kind: f.kind, actor: f.actor.trim(), target: f.target.trim(), from: f.from, to: f.to, cursor: "" };
+}
+
+/** The search params that close the log to its newest events. */
+export function newestSearch(): Record<string, string> {
+  return { events: "", kind: "", actor: "", target: "", from: "", to: "", cursor: "" };
 }
 
 /** Is any filter set? */
