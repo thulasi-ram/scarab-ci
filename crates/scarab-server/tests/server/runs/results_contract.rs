@@ -777,6 +777,73 @@ steps:
     assert!(withheld(&plain, "test").is_empty(), "{plain:#}");
 }
 
+/// The page of a Step with `privileged` names the privileged-only placement
+/// profile the server's config gives it now, and why (git-bug 625c337). A
+/// config that has none, or two the Step does not choose between, gives it
+/// nothing to name.
+#[tokio::test]
+async fn a_privileged_step_names_the_profile_the_servers_config_gives_it() {
+    let s = Stack::new(Store::InMemory, CI).await.unwrap();
+    let (run, now) = (RunId("r1".into()), scarab_engine::Timestamp(1_000));
+    let spec: scarab_engine::StepSpec = serde_json::from_value(serde_json::json!({
+        "image": "busybox", "command": ["true"], "env": [], "privileged": true,
+    }))
+    .unwrap();
+    s.db.create_run(&run, 1, 1, now).await.unwrap();
+    s.db.create_step_run(
+        &run,
+        &scarab_engine::StepId("flash".into()),
+        Some(&spec),
+        &[],
+        now,
+    )
+    .await
+    .unwrap();
+
+    for (names, want) in [
+        (
+            vec!["shed"],
+            serde_json::json!({ "profile": "shed", "added": true, "because": ["privileged"] }),
+        ),
+        (vec![], Value::Null),
+        (vec!["shed", "vault"], Value::Null),
+    ] {
+        let profiles: Vec<Value> = names
+            .iter()
+            .map(|name| {
+                serde_json::json!({ "name": name, "privileged_only": true,
+                    "k8s": { "spec": { "nodeSelector": { "pool": name } } } })
+            })
+            .collect();
+        let placement =
+            serde_json::from_value(serde_json::json!({ "profiles": profiles })).unwrap();
+        let logs = Arc::new(LogService::new(
+            Arc::new(InMemoryObjectStore::new()),
+            s.db.clone(),
+        ));
+        let app =
+            router(AppState::new(s.db.clone(), s.clock.clone(), logs).with_placement(placement));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/runs/{}", run.0))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let detail: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            detail["steps"][0]["privileged_placement"], want,
+            "{names:?}: {detail:#}"
+        );
+    }
+}
+
 /// X1: a deploy Run's `cancel-in-progress` is held as queue; the Run's
 /// roll-up carries a run-level entry with no Steps.
 #[tokio::test]

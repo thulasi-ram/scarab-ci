@@ -8602,6 +8602,18 @@ export interface components {
             handle: string;
             provider: string;
         };
+        /** @description The privileged-only placement profile a Step with a privileged grant gets. */
+        PrivilegedPlacementDto: {
+            /** @description Scarab added it: the step does not name it. */
+            added: boolean;
+            /**
+             * @description The grants that need it: `privileged`, or a capability beyond Docker's
+             *     default set, as the Pipeline spells it.
+             */
+            because: string[];
+            /** @description The profile's name. */
+            profile: string;
+        };
         /** @description One registered project (governed repo) in the repos list. */
         ProjectDto: {
             /**
@@ -10056,6 +10068,13 @@ export interface components {
              */
             origin?: components["schemas"]["OriginLinkDto"][];
             plugin_gate?: null | components["schemas"]["PluginGateViewDto"];
+            /**
+             * @description This Step has a privileged grant and the placement config allows it on
+             *     the nodes other Pods run on, as the config says now. Omitted when
+             *     false.
+             */
+            privileged_on_shared_nodes?: boolean;
+            privileged_placement?: null | components["schemas"]["PrivilegedPlacementDto"];
             /**
              * @description This Step declares `secrets:` and gets none of them, because the Run
              *     is treated as code from a fork. Omitted when false. The same as a

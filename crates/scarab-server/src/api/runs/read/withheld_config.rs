@@ -5,7 +5,8 @@
 //! `identities:` does not get (git-bug 5eeceea), `results:` a server without
 //! results egress never collects (RS4), and a `cancel-in-progress` or `replace-waiting` the Run does not get (X1,
 //! ADR-0092). The rest of the Run page's list is in
-//! [`super::withheld`].
+//! [`super::withheld`]. Beside them: which nodes a Step with a privileged
+//! grant runs on (git-bug 625c337).
 //!
 //! A derivation from the server's config says what the config says now,
 //! not what it said when the Step launched; the launch logs what it applied.
@@ -15,6 +16,18 @@ use scarab_engine::{
 };
 
 use super::withheld::{RunWithheldDto, WithheldDto};
+
+/// The privileged-only placement profile a Step with a privileged grant gets.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct PrivilegedPlacementDto {
+    /// The profile's name.
+    pub profile: String,
+    /// Scarab added it: the step does not name it.
+    pub added: bool,
+    /// The grants that need it: `privileged`, or a capability beyond Docker's
+    /// default set, as the Pipeline spells it.
+    pub because: Vec<String>,
+}
 
 /// What this server's config says of every Run it shows.
 pub(crate) struct ServerFacts<'a> {
@@ -52,6 +65,27 @@ impl<'a> ServerFacts<'a> {
             out.push(results_not_collected());
         }
         out.into_iter().map(WithheldDto::from).collect()
+    }
+
+    /// The privileged-only profile a Step with stored `spec` gets. `None` on
+    /// a server that runs the local executor.
+    pub(crate) fn privileged_placement(
+        &self,
+        spec: Option<&StepSpec>,
+    ) -> Option<PrivilegedPlacementDto> {
+        let placed = self.placement?.privileged_placement(spec?)?;
+        Some(PrivilegedPlacementDto {
+            profile: placed.profile,
+            added: placed.added,
+            because: placed.because,
+        })
+    }
+
+    /// Whether a Step with stored `spec` has a privileged grant and runs on
+    /// the nodes other Pods run on, which the placement config allows.
+    pub(crate) fn privileged_on_shared_nodes(&self, spec: Option<&StepSpec>) -> bool {
+        matches!((self.placement, spec), (Some(placement), Some(spec))
+            if placement.runs_privileged_on_shared_nodes(spec))
     }
 
     /// Whether reading a Step's declared `results:` can change what
