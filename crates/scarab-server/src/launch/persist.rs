@@ -775,6 +775,7 @@ async fn write_run_from_ir(
                 // The scheduler decides after the retry budget is
                 // spent whether the exit code is one the author allowed.
                 allow_failure: step.allow_failure.clone(),
+                check_lane: step.check_lane.clone(),
                 // Filled at each launch from the Run's stored file roots.
                 run_file_roots: Vec::new(),
                 org: None,

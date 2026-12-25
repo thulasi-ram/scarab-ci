@@ -12,6 +12,7 @@ use scarab_engine::{
 
 pub(crate) fn step_with_attempt(run: &str, step: &str, attempt: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run.into()),
         step: StepId(step.into()),
@@ -65,6 +66,7 @@ pub(crate) fn busybox() -> StepSpec {
         uses: vec![],
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

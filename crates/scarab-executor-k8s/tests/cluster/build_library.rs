@@ -145,6 +145,7 @@ fn build_library_step_run(run: &str, id: &str, needs: Vec<StepId>) -> StepRun {
 /// The running fence of the Step `step` (its full id) in `run`.
 fn library_step_run(run: &str, step: &str, needs: Vec<StepId>) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run.to_string()),
         step: StepId(step.to_string()),
@@ -268,6 +269,7 @@ fn library_spec_with(
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

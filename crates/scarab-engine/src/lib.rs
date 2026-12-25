@@ -20,6 +20,7 @@
 //!
 //! Everything below is a compiling skeleton — method bodies are stubs.
 
+pub mod check_lane;
 pub mod delivery;
 mod event;
 mod executor;
@@ -48,6 +49,9 @@ pub mod stores {
     };
 }
 
+pub use check_lane::{
+    check_lane_messages, check_lanes, CheckLane, CheckLaneChanged, LaneVerdict, CHECK_LANE_CHANGED,
+};
 pub use delivery::{
     DeliveryOutcome, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRefusal, DeliveryRunClaim,
     HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,
@@ -416,6 +420,11 @@ pub struct StepRun {
     /// (ADR-0008, slice b). `None` for ordinary executed steps.
     #[serde(default)]
     pub gate_kind: Option<String>,
+    /// The **Check lane** the step counts toward ([`StepSpec::check_lane`]).
+    /// `None` = the default lane, whose verdict is the Run's status. A
+    /// failure in any other lane does not fail the Run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_lane: Option<String>,
     /// The step's **key**: a random, URL-safe id ([`STEP_KEY_LEN`] characters
     /// of [`STEP_KEY_ALPHABET`]) unique within its run, minted by the store
     /// when the step row is created and never changed after. API paths name a
@@ -427,10 +436,17 @@ pub struct StepRun {
 }
 
 impl StepRun {
-    /// Whether the step is an allowed failure (ADR-0088): `Failed`, and its
-    /// latest Attempt failed with an exit code its author allowed. Its
+    /// Whether the step is an allowed failure (ADR-0088): `Failed`, and
+    /// either it counts toward a Check lane other than the default one, or
+    /// its latest Attempt failed with an exit code its author allowed. Its
     /// dependents run and the Run does not fail on it.
     pub fn is_allowed_failure(&self) -> bool {
+        self.status == StepStatus::Failed && (self.check_lane.is_some() || self.is_allowed_code())
+    }
+
+    /// Whether the step failed with an exit code its `allow_failure` names.
+    /// Such a failure fails no lane, the step's own included.
+    pub fn is_allowed_code(&self) -> bool {
         self.status == StepStatus::Failed && self.attempts.last().is_some_and(|a| a.allowed_failure)
     }
 
@@ -510,7 +526,7 @@ pub struct Attempt {
     pub exit_code: Option<i32>,
     /// The attempt failed with an exit code its step's author allowed. Set
     /// in the same commit as the step's move to `Failed`; see
-    /// [`StepRun::is_allowed_failure`].
+    /// [`StepRun::is_allowed_code`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allowed_failure: bool,
 }
@@ -1284,6 +1300,12 @@ pub struct StepSpec {
     /// as compiled. `None` for a spec stored before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_failure: Option<scarab_pipeline::AllowFailure>,
+    /// The Check lane this Step counts toward, as compiled. `None` = the
+    /// default lane, whose verdict is the Run's status; see [`check_lane`].
+    /// A store reads it into [`StepRun::check_lane`], so a spec without a
+    /// lane is stored as it was before lanes existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_lane: Option<String>,
 }
 
 /// A step's secret values for one launch, `(name, value)` in declared order.

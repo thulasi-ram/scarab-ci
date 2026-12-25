@@ -451,6 +451,7 @@ pub(crate) fn clone_forge_token() -> Option<scarab_engine::ForgeTokenConfig> {
 /// running sibling test sharing the fixture.
 pub(crate) fn step(run_prefix: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId(unique_run(run_prefix)),
         step: StepId("echo".into()),
@@ -473,6 +474,7 @@ pub(crate) fn step(run_prefix: &str) -> StepRun {
 /// — the shape every live test hand-builds; shared by the Phase-2 cases below.
 pub(crate) fn step_run_of(run: &str, step: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run.into()),
         step: StepId(step.into()),
@@ -527,6 +529,7 @@ pub(crate) fn busybox_spec(cmd: &str, run_as_root: bool) -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

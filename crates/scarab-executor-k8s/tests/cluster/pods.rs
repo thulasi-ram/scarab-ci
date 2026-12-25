@@ -57,6 +57,7 @@ async fn busybox_runs_to_completion_and_relaunch_reattaches() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
 
@@ -88,6 +89,7 @@ async fn sleeping_step_is_killed_at_its_deadline() {
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns.clone(), client.clone());
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(unique_run("run-timeout")),
         step: StepId("sleeper".into()),
@@ -141,6 +143,7 @@ async fn sleeping_step_is_killed_at_its_deadline() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
 
@@ -242,6 +245,7 @@ async fn log_stream_tails_pod_stdout() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
 
@@ -280,6 +284,7 @@ async fn cancel_tears_down_a_running_pod() {
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns.clone(), client.clone());
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId("sleeper".into()),
@@ -330,6 +335,7 @@ async fn cancel_tears_down_a_running_pod() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch");
@@ -545,6 +551,7 @@ async fn rerun_supersede_tears_down_the_in_flight_descendant_pod() {
     // Launch c's Pod for real: a sleeper that outlives the test if orphaned.
     let sleeper = busybox_spec("sleep 300", true); // busybox runs as root
     let c_run = StepRun {
+        check_lane: None,
         key: None,
         run: run.clone(),
         step: c.clone(),

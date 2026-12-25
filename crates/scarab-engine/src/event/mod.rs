@@ -388,8 +388,10 @@ pub enum EventPayload {
         /// reported it. Absent on events written before the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
-        /// The step ended an allowed failure (ADR-0088): `Failed`, and not
-        /// failing the Run. A field, not a new variant or status, because an
+        /// The step failed with an exit code its `allow_failure` names
+        /// (ADR-0088), which does not fail the Run. A failure in a Check
+        /// lane does not either and is not marked here: the lane is the
+        /// step's, not the attempt's. A field, not a new variant or status, because an
         /// older replica decodes the log strictly and ignores a field it does
         /// not know.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

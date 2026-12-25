@@ -34,7 +34,8 @@ impl StepStore for PostgresDb {
                  FOR UPDATE SKIP LOCKED
                  LIMIT $1
              )
-             RETURNING run_id, step_id, status, needs, gate_kind, step_key",
+             RETURNING run_id, step_id, status, needs, gate_kind, step_key,
+                       spec->>'check_lane' AS check_lane",
         )
         .bind(limit as i64)
         .fetch_all(&mut *tx)
@@ -48,6 +49,7 @@ impl StepStore for PostgresDb {
             let status = step_status_from_str(r.get::<String, _>("status"))?;
             let needs = needs_from_value(r.get::<Value, _>("needs"))?;
             let gate_kind = r.get::<Option<String>, _>("gate_kind");
+            let check_lane = r.get::<Option<String>, _>("check_lane");
             let key = r.get::<String, _>("step_key");
             let attempts = attempts_on(&mut *tx, &run, &step).await?;
             let step_run = StepRun {
@@ -57,6 +59,7 @@ impl StepStore for PostgresDb {
                 attempts,
                 needs,
                 gate_kind,
+                check_lane,
                 key: Some(key),
             };
             let launch = mint(&step_run)?;
@@ -577,6 +580,7 @@ async fn steps_with_attempts(
     let ids: Vec<&str> = runs.iter().map(|r| r.0.as_str()).collect();
     let rows = sqlx::query(concat!(
         "SELECT s.run_id, s.step_id, s.status, s.needs, s.gate_kind, s.step_key,
+                s.spec->>'check_lane' AS check_lane,
                 l.attempt_id, l.started_at, l.failure, l.failure_detail, l.outcome,
                 l.exit_code, l.allowed_failure
          FROM step_runs s
@@ -603,6 +607,7 @@ async fn steps_with_attempts(
                 attempts: Vec::new(),
                 needs: needs_from_value(r.get::<Value, _>("needs"))?,
                 gate_kind: r.get::<Option<String>, _>("gate_kind"),
+                check_lane: r.get::<Option<String>, _>("check_lane"),
                 key: Some(r.get::<String, _>("step_key")),
             });
         }

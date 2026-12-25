@@ -49,6 +49,7 @@ impl InMemoryState {
                 attempts,
                 needs: rec.needs.clone(),
                 gate_kind: rec.gate_kind.clone(),
+                check_lane: rec.check_lane(),
                 key: Some(rec.key.clone()),
             };
             launches.push(mint(&step)?);
@@ -181,6 +182,7 @@ impl InMemoryState {
                         attempts,
                         needs: rec.needs.clone(),
                         gate_kind: rec.gate_kind.clone(),
+                        check_lane: rec.check_lane(),
                         key: Some(rec.key.clone()),
                     }
                 })

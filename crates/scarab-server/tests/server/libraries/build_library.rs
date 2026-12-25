@@ -412,6 +412,7 @@ async fn push_false_leaves_out_a_profile_that_carries_a_registry_credential() {
 /// Run `r1`'s build library Step `id` ([`BUILD_STEP`] or `push`), running.
 fn step_run(id: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId(format!("image/{id}")),
@@ -471,6 +472,7 @@ fn build_spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

@@ -509,6 +509,7 @@ mod tests {
             }],
             needs: needs.iter().map(|n| StepId((*n).into())).collect(),
             gate_kind: None,
+            check_lane: None,
             key: None,
         }
     }

@@ -36,6 +36,7 @@ async fn clone_step_produces_a_source_workspace() {
         .with_workspace_service(ws.fetch.clone());
 
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId("checkout".into()),
@@ -86,6 +87,7 @@ async fn clone_step_produces_a_source_workspace() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
 
@@ -126,6 +128,7 @@ async fn clone_step_produces_a_source_workspace() {
     // AND its .git materialize into /workspace (clone → CAS → materialize),
     // and HEAD is the pinned SHA — asserted from inside the cluster.
     let build = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId("build".into()),
@@ -191,6 +194,7 @@ async fn clone_step_produces_a_source_workspace() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let bh = exec
@@ -229,6 +233,7 @@ async fn clone_depth_full_exposes_history() {
         .with_workspace_service(ws.fetch.clone());
 
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId("checkout".into()),
@@ -279,6 +284,7 @@ async fn clone_depth_full_exposes_history() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch full clone");
@@ -291,6 +297,7 @@ async fn clone_depth_full_exposes_history() {
         .expect("workspace snapshot");
 
     let count = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run_id.clone()),
         step: StepId("history".into()),
@@ -348,6 +355,7 @@ async fn clone_depth_full_exposes_history() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let ch = exec
@@ -385,6 +393,7 @@ async fn clone_vanished_sha_fails_fast_with_source_unavailable() {
         .with_workspace_service(ws.fetch.clone());
 
     let step = StepRun {
+        check_lane: None,
         key: None,
         run: RunId(unique_run("run-clone-gone")),
         step: StepId("checkout".into()),
@@ -435,6 +444,7 @@ async fn clone_vanished_sha_fails_fast_with_source_unavailable() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
 

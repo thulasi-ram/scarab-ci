@@ -1440,6 +1440,7 @@ mod tests {
             attempts: vec![],
             needs: needs.iter().map(|n| StepId(n.to_string())).collect(),
             gate_kind: None,
+            check_lane: None,
             key: None,
         };
         let steps = vec![

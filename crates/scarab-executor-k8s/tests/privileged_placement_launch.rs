@@ -63,6 +63,7 @@ fn executor(url: &str, profiles: Value) -> K8sExecutor {
 
 fn step(id: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId(id.into()),

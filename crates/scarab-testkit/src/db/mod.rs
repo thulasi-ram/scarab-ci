@@ -148,11 +148,17 @@ impl StepRec {
     /// [`StepRun::is_allowed_failure`] on the stored row.
     fn is_allowed_failure(&self) -> bool {
         self.status == Some(StepStatus::Failed)
-            && self
-                .attempts
-                .iter()
-                .max_by_key(|a| attempt_order_key(a))
-                .is_some_and(|a| a.allowed_failure)
+            && (self.check_lane().is_some()
+                || self
+                    .attempts
+                    .iter()
+                    .max_by_key(|a| attempt_order_key(a))
+                    .is_some_and(|a| a.allowed_failure))
+    }
+
+    /// The Check lane in the stored spec, as the Postgres store reads it.
+    fn check_lane(&self) -> Option<String> {
+        self.spec.as_ref().and_then(|s| s.check_lane.clone())
     }
 }
 

@@ -127,6 +127,7 @@ async fn install_in(
 
 fn step_run(run: &str, id: &str) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId(run.into()),
         step: StepId(id.into()),

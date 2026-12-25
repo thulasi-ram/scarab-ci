@@ -194,8 +194,11 @@ impl<'a> Scheduler<'a> {
                             );
                         }
                     }
+                    let contained = self.failed_in_its_lane(&msg).await?;
                     self.db.dead_letter_outbox(msg.id).await?;
-                    self.dead_letter_run(&msg.run, reason).await?;
+                    if !contained {
+                        self.dead_letter_run(&msg.run, reason).await?;
+                    }
                 }
             }
         }
@@ -368,6 +371,7 @@ impl<'a> Scheduler<'a> {
             }],
             needs: Vec::new(),
             gate_kind: None,
+            check_lane: None,
             key: None,
         };
         let Some(handle) = self.executor.unit_handle(&fenced) else {
@@ -478,6 +482,20 @@ impl<'a> Scheduler<'a> {
             Some(AttemptFailure::new(kind, Some(cause))),
         )
         .await
+    }
+
+    /// Whether the step of a launch Scarab gave up on is failed and counts
+    /// toward a Check lane other than the default one: the lane has the
+    /// failure, and the Run goes on.
+    async fn failed_in_its_lane(&self, msg: &OutboxMessage) -> Result<bool, SchedulerError> {
+        // A message that names no step has none to fail.
+        let Ok((run, step, _)) = launch_target(msg) else {
+            return Ok(false);
+        };
+        let steps = self.db.steps_of_run(&run).await?;
+        Ok(steps
+            .iter()
+            .any(|s| s.step == step && s.is_allowed_failure()))
     }
 
     /// Record the unit of a launch intent Scarab gives up on
@@ -767,6 +785,7 @@ impl<'a> Scheduler<'a> {
                         }],
                         needs,
                         gate_kind: None,
+                        check_lane: None,
                         key,
                     };
                     let handle = match self.executor.launch(&step_run, &spec).await {

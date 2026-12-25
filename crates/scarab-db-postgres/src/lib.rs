@@ -639,16 +639,16 @@ const TENANT_SCOPE_CONDITION: &str = "($1::boolean
          (SELECT o, p FROM unnest($3::text[], $4::text[]) AS t(o, p)))";
 
 /// SQL predicate over a `step_runs` row aliased `s`: the step is an allowed
-/// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and its
-/// latest attempt carries the mark).
+/// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and it
+/// counts toward a Check lane or its latest attempt carries the mark).
 const STEP_IS_ALLOWED_FAILURE: &str = concat!(
-    "(s.status = 'failed' AND COALESCE((
+    "(s.status = 'failed' AND (s.spec->>'check_lane' IS NOT NULL OR COALESCE((
     SELECT l.allowed_failure FROM attempts l
     WHERE l.run_id = s.run_id AND l.step_id = s.step_id
     ORDER BY ",
     attempts_latest_first!(),
     "
-    LIMIT 1), false))"
+    LIMIT 1), false)))"
 );
 
 /// SQL sort key over a `step_runs` row aliased `s`: where the step's latest

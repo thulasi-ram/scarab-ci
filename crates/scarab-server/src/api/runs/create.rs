@@ -416,6 +416,7 @@ pub(crate) async fn create_run(
             // matrix expansion), so there is never a coordinate here.
             matrix_values: Default::default(),
             scope: None,
+            check_lane: None,
             allow_failure: None,
             // An inline run declares no file input (refused above).
             run_file_roots: Vec::new(),

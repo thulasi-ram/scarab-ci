@@ -133,6 +133,7 @@ async fn cluster(fake: Fake, placement: PlacementConfig) -> (Arc<Fake>, K8sExecu
 
 fn step() -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: RunId("r1".into()),
         step: StepId("deploy".into()),
@@ -186,6 +187,7 @@ fn spec() -> StepSpec {
         uses: vec![],
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     }
 }

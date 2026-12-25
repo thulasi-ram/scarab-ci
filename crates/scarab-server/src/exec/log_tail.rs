@@ -177,6 +177,7 @@ impl TailSource {
 /// needs to address the unit's Pod.
 fn step_run_of(unit: &LogStreamId) -> StepRun {
     StepRun {
+        check_lane: None,
         key: None,
         run: unit.run.clone(),
         step: unit.step.clone(),

@@ -160,6 +160,7 @@ async fn secret_used_not_logged_and_build_produces_digest() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        check_lane: None,
         allow_failure: None,
     };
     let pod = build_pod(
