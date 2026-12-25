@@ -209,6 +209,10 @@ and the README says [what is tested and how](https://github.com/thulasi-ram/scar
 <style>{`
 /* ===== Home-page scoped styles — do not leak to other pages ===== */
 
+/* ---- A section starts well clear of the one above it ---- */
+.sl-markdown-content > .sl-heading-wrapper.level-h2 { margin-top: 5.5rem; }
+@media (max-width: 900px) { .sl-markdown-content > .sl-heading-wrapper.level-h2 { margin-top: 4.5rem; } }
+
 /* ---- Beside the logo: what Scarab is, and what it gives you ---- */
 .hero .tagline { max-width: 31rem; }
 @media (min-width: 1024px) { .hero .hero-info { flex: 0 0 29rem; } .hero .hero-image { flex: 1 1 0; min-width: 0; } }
@@ -434,7 +438,7 @@ and the README says [what is tested and how](https://github.com/thulasi-ram/scar
 }
 
 /* ---- Editorial "next" links ---- */
-.sc-home-next { margin: 0; }
+.sl-markdown-content .sc-home-next { margin: 1rem 0 0; }
 .sc-home-next-el {
   display: flex;
   align-items: center;
