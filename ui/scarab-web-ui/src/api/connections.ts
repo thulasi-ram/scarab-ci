@@ -447,62 +447,12 @@ export async function checkMove(
   return data;
 }
 
-// --- The moves of many Projects from one connection of the org to another.
-// These types are written out here: schema.ts gets them the next time it is
-// generated from the server's openapi.json. ---
+// --- The moves of many Projects from one connection of the org to another. ---
 
-/** One Project of a check. */
-export interface CheckedMove {
-  owner: string;
-  name: string;
-  outcome: "ready" | "refused" | "not_checked";
-  /** The open move, when it is `ready`. */
-  diagnosis?: Diagnosis | null;
-  code?: string | null;
-  message?: string | null;
-}
-
-/** What a check of a connection's Projects found: one page of them. */
-export interface CheckMovesResult {
-  /** How many Projects of the org are bound through the connection. */
-  total: number;
-  results: CheckedMove[];
-  /** The next page's `after`. */
-  resume_after?: string | null;
-  /** Why the check stopped before the last Project. */
-  stopped?: string | null;
-  notes: string[];
-  /** How many Projects one passkey moves at most. */
-  moved_per_request: number;
-}
-
-/** What one passkey confirms: both connections, what the new one is, and
- *  each Project with its repository id. */
-export interface RepairMovesBody {
-  from_connection_id: string;
-  to_connection_id: string;
-  account_id: number;
-  to_installation_id?: number | null;
-  to_github_app_id?: number | null;
-  projects: { diagnosis_id: string; owner: string; name: string; forge_repo_id: number }[];
-}
-
-/** How the Repair of one Project ended. */
-export interface MovedProject {
-  diagnosis_id: string;
-  owner: string;
-  name: string;
-  outcome: "moved" | "refused" | "not_applied" | "unknown";
-  code?: string | null;
-  message?: string | null;
-  follow_up: string[];
-}
-
-export interface RepairMovesResult {
-  results: MovedProject[];
-  stopped?: string | null;
-  notes: string[];
-}
+export type CheckedMove = components["schemas"]["CheckedMoveDto"];
+export type CheckMovesResult = components["schemas"]["CheckMovesResultDto"];
+export type RepairMovesBody = components["schemas"]["RepairMovesRequest"];
+export type RepairMovesResult = components["schemas"]["RepairMovesResultDto"];
 
 /** `POST /v1/orgs/{org}/diagnoses/bulk-moves`: check the moves of the
  *  Projects bound through `from`, a page at a time by name. Moves nothing. */
