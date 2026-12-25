@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-26
+
 ### Breaking changes
 
 - **A Run of a fork's code may name only placement profiles that choose nodes.** Until now the author of a fork's pull
@@ -6225,7 +6227,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.1...v0.29.0
