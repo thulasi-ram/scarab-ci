@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-25
+
 ### Breaking changes
 
 - **A step that uses `privileged`, or adds a capability beyond Docker's default set, runs only on a placement profile
@@ -79,7 +81,6 @@ release.yml uses that version's section as the GitHub Release text. See
   stored before the upgrade stay as they are and leave when they expire. A pack that is damaged in the bucket now takes
   down each Step of its Run that uses it; `depot verify` names them all. As with files, a Rerun of a Step does not store
   a damaged directory again.
-
 - **A step's page names the privileged-only placement profile** a privileged step is placed by, or says that it runs on
   shared nodes. The API has both on the step, as `privileged_placement` and `privileged_on_shared_nodes`.
 - **The server warns at start when its placement config lets other Pods onto the nodes of a privileged-only profile**,
@@ -6053,7 +6054,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.28.0...v0.28.1
