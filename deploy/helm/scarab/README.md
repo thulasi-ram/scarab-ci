@@ -620,7 +620,9 @@ scarab:
         privileged_only: true
         k8s:
           spec:
-            nodeSelector: { dedicated: scarab-privileged }
+            # `pool: null` drops the baseline's `pool`; without it a node
+            # needs both labels
+            nodeSelector: { pool: null, dedicated: scarab-privileged }
             tolerations:
               - { key: dedicated, operator: Equal, value: scarab-privileged, effect: NoSchedule }
 ```

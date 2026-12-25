@@ -429,6 +429,8 @@ scarab:
   #       k8s:
   #         spec:
   #           nodeSelector:
+  #             pool: null   # drops the baseline's `pool`; without it a
+  #                          # node needs both labels
   #             dedicated: scarab-privileged
   #           tolerations:
   #             - key: dedicated

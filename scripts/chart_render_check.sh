@@ -304,7 +304,7 @@ check_vap "a shared namespace, serviceAccount.name=builder" "$vap_want" "${vap_a
 check_vap "the step namespace, the server on default" "$vap_want" "${vap_api[@]}" --set serviceAccount.create=false
 refuses "admissionPolicy.enabled=maybe" "it takes auto, true or false" --set scarab.admissionPolicy.enabled=maybe
 
-# 4, the mistakes in a `privileged_only` profile.
+# 4, the mistakes in a profile, a `privileged_only` one above all.
 shed='"name":"shed","privileged_only":true'
 on_nodes='"k8s":{"spec":{"nodeSelector":{"pool":"shed"}}}'
 refuses "a privileged_only profile that chooses no node" "does not say where its Pods run" \
@@ -315,6 +315,23 @@ refuses "a privileged_only registry_auth_only profile" 'sets both `privileged_on
   --set-json "scarab.placement={\"profiles\":[{$shed,\"registry_auth_only\":true,$on_nodes}]}"
 refuses "a privileged_only profile with another's name" "another profile has the same name" \
   --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\"},{$shed,$on_nodes}]}"
+refuses "a misspelled mark" 'unknown key "privilegedOnly"' \
+  --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\",\"privilegedOnly\":true,$on_nodes}]}"
+for mark in privileged_only registry_auth_only default; do
+  for value in '"yes"' 1 null; do
+    refuses "$mark: $value" "\`$mark\` is $value; it takes true or false" \
+      --set-json "scarab.placement={\"profiles\":[{\"name\":\"shed\",\"$mark\":$value,$on_nodes}]}"
+  done
+done
+required='"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"dedicated","operator":"Exists"}]}]}'
+for spec in \
+  '"nodeSelector":{"pool":null,"dedicated":"scarab-privileged"}' \
+  "\"affinity\":{\"nodeAffinity\":{$required}}"; do
+  # The server reads a mark in quotes too, so the chart lets it pass.
+  helm template t "$chart" "${base[@]}" "${vap_api[@]}" --set-json \
+    "scarab.placement={\"profiles\":[{$shed,\"default\":\"false\",\"k8s\":{\"spec\":{$spec}}},{\"name\":\"base\",\"default\":\"true\"}]}" \
+    >/dev/null || fail "a valid privileged_only profile does not render: $spec"
+done
 
 # 6. The startupProbe: /livez, and at least 30 minutes before liveness counts.
 probe=$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].startupProbe' <<<"$plain")

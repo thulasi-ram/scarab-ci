@@ -23,7 +23,10 @@
 
        The server refuses to start with a mistake in a `privileged_only` profile.
        The chart refuses the same ones (placement/privileged_only.rs), because its
-       default strategy stops the old server before the new one starts. */ -}}
+       default strategy stops the old server before the new one starts. So does it
+       refuse a profile key the server does not know (`PlacementProfile`), a
+       misspelled mark for one, and a mark the server cannot read. The server
+       reads `"true"` in quotes too. */ -}}
 {{- $known := list "baseline" "default_resources" "omit_step_cpu_limit" "prefer_upstream_node" "profiles" "author_overlay" "allow_privileged_on_shared_nodes" -}}
 {{- range $key, $_ := .Values.scarab.placement }}
 {{- if not (has $key $known) }}
@@ -43,10 +46,21 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- $profileKeys := list "name" "default" "k8s" "registry_auth_only" "privileged_only" -}}
+{{- range $p := .Values.scarab.placement.profiles }}
+{{- range $key, $value := $p }}
+{{- if not (has $key $profileKeys) }}
+{{- fail (printf "scarab.placement profile %q: unknown key %q — a profile has %s (snake_case). Pod fields go in its `k8s: {spec: {...}}`." (toString $p.name) $key (join ", " $profileKeys)) }}
+{{- end }}
+{{- if and (has $key (list "default" "registry_auth_only" "privileged_only")) (not (has (lower (toString $value)) (list "true" "false"))) }}
+{{- fail (printf "scarab.placement profile %q: `%s` is %s; it takes true or false" (toString $p.name) $key (toJson $value)) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $names := list -}}
 {{- range $p := .Values.scarab.placement.profiles }}{{- $names = append $names (toString $p.name) }}{{- end }}
 {{- range $p := .Values.scarab.placement.profiles }}
-{{- if $p.privileged_only }}
+{{- if eq (lower (toString $p.privileged_only)) "true" }}
 {{- $spec := ($p.k8s | default dict).spec | default dict }}
 {{- $node := ($spec.affinity | default dict).nodeAffinity | default dict }}
 {{- $chooses := or $spec.runtimeClassName ($node.requiredDuringSchedulingIgnoredDuringExecution | default dict).nodeSelectorTerms }}
@@ -56,10 +70,10 @@
 {{- if not $chooses }}
 {{- fail (printf "scarab.placement: profile %q is marked `privileged_only` and does not say where its Pods run; set `spec.nodeSelector`, a required node affinity or `spec.runtimeClassName` in its `k8s`" $p.name) }}
 {{- end }}
-{{- if $p.default }}
+{{- if eq (lower (toString $p.default)) "true" }}
 {{- fail (printf "scarab.placement: profile %q sets both `privileged_only` and `default`; a step that names no profile would run on it" $p.name) }}
 {{- end }}
-{{- if $p.registry_auth_only }}
+{{- if eq (lower (toString $p.registry_auth_only)) "true" }}
 {{- fail (printf "scarab.placement: profile %q sets both `privileged_only` and `registry_auth_only`; use two profiles, and name both on a step that needs both" $p.name) }}
 {{- end }}
 {{- if gt (int $same) 1 }}
