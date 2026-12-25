@@ -3,7 +3,7 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::stores::{RunStore, StepStore};
+use scarab_engine::stores::{RunCreationStore, StepStore};
 use scarab_engine::{RunId, StepId, StepSpec, Timestamp};
 
 const REVERT: &str = include_str!("../../../../rollback/0168_revert.sql");
