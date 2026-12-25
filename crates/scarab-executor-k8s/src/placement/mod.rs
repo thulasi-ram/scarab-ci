@@ -67,8 +67,8 @@ pub struct PlacementConfig {
     #[serde(default)]
     pub author_overlay: AuthorOverlayConfig,
     /// A Step with a privileged grant (`privileged`, or a capability beyond
-    /// Docker's default set) runs on the nodes of other Pods, where it can
-    /// read their Secrets, while no profile is `privileged_only`. For an
+    /// Docker's default set) runs on the nodes of other Pods, where it may
+    /// be able to read their Secrets, while no profile is `privileged_only`. For an
     /// install that cannot set nodes apart. With such a profile it changes
     /// nothing. Off by default: the Step is refused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

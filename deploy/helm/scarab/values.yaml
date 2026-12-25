@@ -437,7 +437,7 @@ scarab:
   #               effect: NoSchedule
   #
   # A step that uses `privileged`, or adds a capability beyond Docker's default
-  # set, can read the Secrets of every Pod on its node. It runs only on a
+  # set, may be able to read the Secrets of every Pod on its node. It runs only on a
   # profile marked `privileged_only: true`, which must choose nodes (or a
   # runtimeClass) and cannot be `default` or `registry_auth_only`. With one
   # such profile the server places these steps itself and leaves the default

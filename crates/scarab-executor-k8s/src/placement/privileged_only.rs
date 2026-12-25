@@ -1,5 +1,5 @@
 //! Which nodes a Step with a **privileged grant** runs on (git-bug 625c337).
-//! `privileged`, or a capability beyond Docker's default set, lets a
+//! `privileged`, or a capability beyond Docker's default set, can let a
 //! container reach its node, and with it the Secrets of every Pod there. Such
 //! a Step runs only on a placement profile the operator marked
 //! `privileged_only`, and no other Step may name one. Two such Steps on one
@@ -16,8 +16,7 @@ use scarab_engine::StepSpec;
 use scarab_pipeline::PlacementProfile;
 use serde_json::Value;
 
-/// The capabilities Docker and containerd give a container that asks for
-/// none (moby `daemon/pkg/oci/caps/defaults.go`). Any other one, and any
+/// The capabilities Docker gives a container that asks for none (moby `daemon/pkg/oci/caps/defaults.go`). Any other one, and any
 /// other spelling, is a privileged grant.
 const CONTAINER_DEFAULT_CAPABILITIES: [&str; 14] = [
     "AUDIT_WRITE",
@@ -295,7 +294,7 @@ impl PlacementConfig {
             out.push(match self.privileged_only_profiles().next() {
                 None => format!(
                     "placement config: `allow_privileged_on_shared_nodes` is set and no \
-                     placement profile is `privileged_only`, so a step with {A_GRANT} can read the \
+                     placement profile is `privileged_only`, so a step with {A_GRANT} may be able to read the \
                      Secrets of every Pod on its node"
                 ),
                 Some(p) => format!(
@@ -324,7 +323,7 @@ impl PlacementConfig {
             return Some(format!(
                 "placement config: the privileged-only placement profile `{name}` names no taint \
                  in its tolerations, so nothing shows that other Pods stay off its nodes. \
-                 A step with {A_GRANT} can read the Secrets of every Pod on its node. Taint the \
+                 A step with {A_GRANT} may be able to read the Secrets of every Pod on its node. Taint the \
                  nodes and tolerate that taint in `{name}` only"
             ));
         }
@@ -351,7 +350,7 @@ impl PlacementConfig {
             format!(
                 "placement config: Pods of other steps can be scheduled on the nodes of the \
                  privileged-only placement profile `{name}`, because a taint it tolerates is also \
-                 tolerated by {}. A step with {A_GRANT} can read the Secrets of every Pod on its \
+                 tolerated by {}. A step with {A_GRANT} may be able to read the Secrets of every Pod on its \
                  node. Use a taint that only `{name}` tolerates",
                 joined(&also)
             )
@@ -713,7 +712,10 @@ mod tests {
     #[test]
     fn allowing_shared_nodes_is_warned_about() {
         for (profiles, says) in [
-            (json!([]), "can read the Secrets of every Pod on its node"),
+            (
+                json!([]),
+                "may be able to read the Secrets of every Pod on its node",
+            ),
             (
                 json!([shed()]),
                 "has no effect while placement profile `shed`",

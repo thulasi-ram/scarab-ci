@@ -637,8 +637,8 @@ is left out. For `lib:scarab-ci::image::build`, route it to the push step:
 cannot also be `default: true`; the server refuses that config at boot.
 
 **A step with a privileged grant runs only on a profile marked `privileged_only: true`.** A
-privileged grant is `privileged`, or a capability beyond Docker's default set. Such a step can read
-the Secrets of every Pod on its node, another privileged step's included. With one such profile the
+privileged grant is `privileged`, or a capability beyond Docker's default set. Such a step may be
+able to read the Secrets of every Pod on its node, another privileged step's included. With one such profile the
 server places these steps itself and leaves the `default: true` profile out; with several, each step
 names one in `placement_profiles`; with none, the Run is refused. No other step may name such a
 profile. The chart and the server refuse one that does not say where its Pods run (a `nodeSelector`,
