@@ -271,6 +271,10 @@ body {
    would each add a style; map every element to one of the four. The `.mono`
    class is set at the end of this file, so it wins over a component's own
    style on the same element. */
+/* A link with no style of its own takes the ink of an action, underlined. */
+:where(a) { color: var(--emerald); text-underline-offset: 3px; }
+:where(a:hover) { color: var(--emerald-bright); }
+
 button,
 input,
 select,
