@@ -4,7 +4,7 @@
 import { For, Show, createResource, createSignal } from "solid-js";
 import { disconnectApp, listConnectedApps, type ConnectedApp } from "../api/client";
 import { connectedAppState, endpointLabel } from "../connected-apps";
-import { absTime, relTime } from "../fmt";
+import { absTime, dayMonth, relTime } from "../fmt";
 import BusyButton, { useBusy } from "./BusyButton";
 import Pill from "./Pill";
 
@@ -21,9 +21,6 @@ export function ConnectedApps() {
 
   return (
     <div class="panel">
-      <div class="panel-h">
-        <span>Connected apps</span>
-      </div>
       <div class="secrets-body">
         <Show when={!apps.loading} fallback={<p class="empty">loading…</p>}>
           <Show
@@ -40,7 +37,7 @@ export function ConnectedApps() {
               }
             >
               <div class="tok-table-scroll">
-                <table class="table tok-table" aria-label="Connected apps">
+                <table class="table tok-table fold" aria-label="Connected apps">
                   <thead>
                     <tr>
                       <th>App</th>
@@ -48,7 +45,7 @@ export function ConnectedApps() {
                       <th>Operations</th>
                       <th>Last used</th>
                       <th>Ends</th>
-                      <th />
+                      <th class="acts" />
                     </tr>
                   </thead>
                   <tbody>
@@ -65,15 +62,15 @@ export function ConnectedApps() {
                                 </Pill>
                               </Show>
                             </td>
-                            <td class="mono">
+                            <td class="mono" data-th="Endpoint:">
                               {app.org}: {endpointLabel(app.resource)}
                             </td>
-                            <td class="mono">{app.operations.join(", ") || "none"}</td>
-                            <td class="nw" title={absTime(app.last_used_at)}>
+                            <td class="mono" data-th="Operations:">{app.operations.join(", ") || "none"}</td>
+                            <td class="nw" data-th="Last used:" title={absTime(app.last_used_at)}>
                               {relTime(app.last_used_at)}
                             </td>
-                            <td class="nw">{absTime(app.ends_at)}</td>
-                            <td class="nw">
+                            <td class="nw" data-th="Ends:" title={absTime(app.ends_at)}>{dayMonth(app.ends_at)}</td>
+                            <td class="acts">
                               <Show when={state() === "connected"}>
                                 <BusyButton
                                   class="btn btn-danger btn-sm"

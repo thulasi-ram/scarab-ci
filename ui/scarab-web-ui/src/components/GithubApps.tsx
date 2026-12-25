@@ -8,6 +8,10 @@
 // App's installations on the organization's account. When the App's webhook
 // posts elsewhere, the server asks first, and the admin confirms the move.
 //
+// A row's action is Install, on GitHub; finding the App's installations,
+// rotating its webhook secret, replacing its key and removing it are in the
+// row's menu, and what they answered shows under the row.
+//
 // The private key is typed once and never shown again; nothing here can
 // show it or the webhook secret.
 import { createResource, createSignal, For, Show } from "solid-js";
@@ -23,13 +27,15 @@ import {
   type OrgGithubApp,
 } from "../api/client";
 import { confirmationLine, githubAppChips, installationLines, needingConfirmation, privateKeyProblem } from "../github-apps";
-import { relTime } from "../fmt";
+import { absTime, relTime } from "../fmt";
 import BusyButton, { useBusy } from "./BusyButton";
 import Chips from "./Chips";
 import ConfirmDestructive from "./ConfirmDestructive";
+import { DetailItem, DetailRow, DetailRows } from "./DetailRows";
 import { Field, Input, Textarea } from "./Field";
 import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
+import RowMenu from "./RowMenu";
 
 export default function GithubApps(props: { org: string; onChange?: () => void }) {
   const [epoch, setEpoch] = createSignal(0);
@@ -44,22 +50,27 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
   const [registering, setRegistering] = createSignal(false);
   const [replacing, setReplacing] = createSignal<OrgGithubApp | null>(null);
   const [removing, setRemoving] = createSignal<OrgGithubApp | null>(null);
-  const [notes, setNotes] = createSignal<string[]>([]);
-  const [held, setHeld] = createSignal<{ appId: number; r: AppInstallationResult }[]>([]);
+  // What the last look for an App's installations answered, under its row.
+  const [found, setFound] = createSignal<{ appId: number; notes: string[]; held: AppInstallationResult[] } | null>(null);
+  const foundFor = (a: OrgGithubApp) => {
+    const f = found();
+    return f?.appId === a.app_id ? f : null;
+  };
   const acts = useBusy();
   const rows = () => (apps.error ? [] : (apps()?.apps ?? []));
 
   const sync = (appId: number, confirm?: number) =>
     acts.run(confirm == null ? `sync-${appId}` : `confirm-${appId}-${confirm}`, async () => {
       const r = await syncGithubApp(props.org, appId, confirm);
-      setHeld(needingConfirmation(r.installations).map((i) => ({ appId, r: i })));
-      setNotes(
-        r.installations_unavailable
+      setFound({
+        appId,
+        held: needingConfirmation(r.installations),
+        notes: r.installations_unavailable
           ? [`GitHub did not list the installations: ${r.installations_unavailable}`]
           : r.installations.length > 0
             ? installationLines(r.installations)
             : ["GitHub lists no installation of this App."],
-      );
+      });
       reload();
     });
   const rotate = (a: OrgGithubApp) =>
@@ -70,131 +81,139 @@ export default function GithubApps(props: { org: string; onChange?: () => void }
         reload();
       }
     });
+  /** The menu's request that runs on this App now. */
+  const running = (a: OrgGithubApp) =>
+    acts.busy(`sync-${a.app_id}`)
+      ? "Looking for installations…"
+      : acts.busy(`rotate-${a.app_id}`)
+        ? "Rotating the webhook secret…"
+        : null;
 
   return (
     <div class="panel">
       <div class="panel-h">
-        <span>
-          GitHub Apps · {props.org} <span class="tok-count">{rows().length}</span>
-        </span>
-        <button class="btn btn-sm" onClick={() => setRegistering(true)}>
+        <span>GitHub Apps</span>
+        <button class="btn btn-ghost btn-sm" onClick={() => setRegistering(true)}>
           <Icon icon="plus" size={14} /> Register GitHub App
         </button>
       </div>
-      <div class="secrets-body">
-        <Show when={apps.error}>
-          <p class="error">Could not load the GitHub Apps.</p>
-        </Show>
-        <Show when={rows().length > 0}>
-          <div class="table-scroll">
-            <table class="table lib-table conn-table" aria-label="GitHub Apps">
-              <thead>
-                <tr>
-                  <th>App</th>
-                  <th>State</th>
-                  <th>Connections</th>
-                  <th>Registered</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                <For each={rows()}>
-                  {(a) => (
-                    <tr>
-                      <td>
-                        <a class="oenv-link" href={a.html_url} target="_blank" rel="noreferrer">
-                          {a.name || a.slug}
-                        </a>
-                        <span class="conn-id mono">{a.app_id}</span>
-                      </td>
-                      <td class="keep">
-                        <Chips chips={githubAppChips(a)} />
-                      </td>
-                      <td class="mono">{a.connections.join(", ") || "none"}</td>
-                      <td>
-                        {relTime(a.registered_at)} by <span class="mono">{a.registered_by}</span>
-                      </td>
-                      <td class="acts keep">
-                        <a class="btn btn-ghost btn-sm" href={a.install_url} target="_blank" rel="noreferrer">
-                          Install
-                        </a>
-                        <BusyButton
-                          class="btn btn-ghost btn-sm"
-                          busy={acts.busy(`sync-${a.app_id}`)}
-                          busyLabel="Looking…"
-                          onClick={() => void sync(a.app_id)}
+      <Show when={!apps.error} fallback={<p class="error panel-note">Could not load the GitHub Apps.</p>}>
+        <Show
+          when={rows().length > 0}
+          fallback={
+            <p class="empty panel-note">
+              {apps.loading ? "loading…" : "No App of its own: the organization's connections use the server's App."}
+            </p>
+          }
+        >
+          <DetailRows list="GitHub Apps">
+            <For each={rows()}>
+              {(a) => (
+                <DetailItem>
+                  <DetailRow
+                    label={
+                      <a class="oenv-link" href={a.html_url} target="_blank" rel="noreferrer">
+                        {a.name || a.slug}
+                      </a>
+                    }
+                    note={
+                      <>
+                        <span class="mono">{a.app_id}</span> ·{" "}
+                        <span title={absTime(a.registered_at)}>registered {relTime(a.registered_at)}</span> by{" "}
+                        <span class="mono">{a.registered_by}</span>
+                      </>
+                    }
+                    action={
+                      <>
+                        <Show
+                          when={running(a)}
+                          fallback={
+                            <a class="row-act" href={a.install_url} target="_blank" rel="noreferrer">
+                              Install
+                            </a>
+                          }
                         >
-                          Find installations
-                        </BusyButton>
-                        <BusyButton
-                          class="btn btn-ghost btn-sm"
-                          busy={acts.busy(`rotate-${a.app_id}`)}
-                          busyLabel="Rotating…"
-                          onClick={() => void rotate(a)}
-                        >
-                          Rotate webhook secret
-                        </BusyButton>
-                        <button class="btn btn-ghost btn-sm" onClick={() => setReplacing(a)}>
-                          Replace key
-                        </button>
-                        <button class="btn btn-ghost btn-sm" onClick={() => setRemoving(a)}>
-                          Remove
-                        </button>
-                      </td>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
-          </div>
+                          {(label) => (
+                            <span class="drow-busy" role="status">
+                              <span class="btn-spin" aria-hidden="true" /> {label()}
+                            </span>
+                          )}
+                        </Show>
+                        <RowMenu
+                          label={`Actions for ${a.name || a.slug}`}
+                          items={[
+                            {
+                              label: "Find installations",
+                              icon: "search",
+                              note: "Adds the ones on the organization's account",
+                              off: running(a) ?? undefined,
+                              run: () => void sync(a.app_id),
+                            },
+                            {
+                              label: "Rotate webhook secret",
+                              icon: "rotate-cw",
+                              note: "The old one stops ten minutes after GitHub confirms",
+                              off: running(a) ?? undefined,
+                              run: () => void rotate(a),
+                            },
+                            { label: "Replace key", icon: "key-round", run: () => setReplacing(a) },
+                            { label: "Remove", icon: "trash-2", danger: true, rule: true, run: () => setRemoving(a) },
+                          ]}
+                        />
+                      </>
+                    }
+                  >
+                    <Show when={a.connections.length > 0} fallback="No connections">
+                      <span class="mono">{a.connections.join(", ")}</span>
+                    </Show>{" "}
+                    <Chips chips={githubAppChips(a)} />
+                  </DetailRow>
+                  <For each={[acts.failure(`sync-${a.app_id}`), acts.failure(`rotate-${a.app_id}`)]}>
+                    {(f) => (
+                      <Show when={f}>
+                        <p class="error drow-msg">{f}</p>
+                      </Show>
+                    )}
+                  </For>
+                  <Show when={foundFor(a)}>
+                    {(f) => (
+                      <>
+                        <For each={f().notes}>{(n) => <p class="subtle drow-msg">{n}</p>}</For>
+                        <For each={f().held}>
+                          {(h) => (
+                            <div class="drow-msg gha-held">
+                              <span>{confirmationLine(h)}</span>
+                              <BusyButton
+                                class="btn btn-ghost btn-sm"
+                                busy={acts.busy(`confirm-${a.app_id}-${h.installation_id}`)}
+                                busyLabel="Registering…"
+                                onClick={() => void sync(a.app_id, h.installation_id)}
+                              >
+                                Register this installation
+                              </BusyButton>
+                              <Show when={acts.failure(`confirm-${a.app_id}-${h.installation_id}`)}>
+                                {(why) => <p class="error">{why()}</p>}
+                              </Show>
+                            </div>
+                          )}
+                        </For>
+                      </>
+                    )}
+                  </Show>
+                </DetailItem>
+              )}
+            </For>
+          </DetailRows>
         </Show>
-        <For each={rows().flatMap((a) => [acts.failure(`sync-${a.app_id}`), acts.failure(`rotate-${a.app_id}`)])}>
-          {(f) => (
-            <Show when={f}>
-              <p class="error">{f}</p>
-            </Show>
-          )}
-        </For>
-        <For each={notes()}>{(n) => <p class="subtle">{n}</p>}</For>
-        <For each={held()}>
-          {(h) => (
-            <div class="run-toolbar">
-              <span class="subtle">{confirmationLine(h.r)}</span>
-              <BusyButton
-                class="btn btn-sm"
-                busy={acts.busy(`confirm-${h.appId}-${h.r.installation_id}`)}
-                busyLabel="Registering…"
-                onClick={() => void sync(h.appId, h.r.installation_id)}
-              >
-                Register this installation
-              </BusyButton>
-            </div>
-          )}
-        </For>
-        <For each={held().map((h) => acts.failure(`confirm-${h.appId}-${h.r.installation_id}`))}>
-          {(f) => (
-            <Show when={f}>
-              <p class="error">{f}</p>
-            </Show>
-          )}
-        </For>
-        <p class="subtle">
-          <small>
-            Register the organization's own GitHub App to have its connections use that App instead
-            of the server's. Its webhook must post to{" "}
-            <span class="mono url">{apps()?.webhook_url ?? "this server's /webhooks/github"}</span>.
-          </small>
-        </p>
-      </div>
+      </Show>
       <Show when={registering()}>
         <RegisterGithubApp
           org={props.org}
           webhookUrl={apps()?.webhook_url ?? ""}
           onDone={(lines, appId, installations) => {
-            setNotes(lines);
             // An installation known to be the org's only by its login waits
             // for the admin: the same confirm buttons as Find installations.
-            setHeld(needingConfirmation(installations).map((r) => ({ appId, r })));
+            setFound({ appId, notes: lines, held: needingConfirmation(installations) });
             setRegistering(false);
             reload();
           }}
@@ -320,19 +339,19 @@ function RegisterGithubApp(props: {
         </>
       }
     >
-      <ModalSection n={1} title="The App on GitHub">
+      <ModalSection title="The App on GitHub">
         <p class="subtle">
           On GitHub, create the App with its webhook active and posting to{" "}
           <span class="mono url">{props.webhookUrl}</span>, with the permissions and events in the
           docs. Then generate a private key.
         </p>
       </ModalSection>
-      <ModalSection n={2} title="App ID">
+      <ModalSection title="App ID">
         <Field id="gha-id" label="App ID" required help="On the App's General page on GitHub.">
           <Input mono placeholder="123456" value={appId()} onValue={setAppId} />
         </Field>
       </ModalSection>
-      <ModalSection n={3} title="Private key">
+      <ModalSection title="Private key">
         <Field
           id="gha-key"
           label="Private key (.pem)"
@@ -345,7 +364,7 @@ function RegisterGithubApp(props: {
       </ModalSection>
       <Show when={differs()}>
         {(d) => (
-          <ModalSection n={4} title="Webhook URL">
+          <ModalSection title="Webhook URL">
             <p>
               The App's webhook posts to <span class="mono url">{d().currentUrl}</span>. Registering it
               here points it at <span class="mono url">{props.webhookUrl}</span>, and the old URL stops

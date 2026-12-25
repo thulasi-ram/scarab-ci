@@ -185,19 +185,6 @@ export function mintableOrgs(tokenMintOrgs: readonly string[]): string[] {
   return [...new Set(tokenMintOrgs)].filter((o) => o !== "").sort();
 }
 
-/** The orders the org's token list offers, in the server's `sort` values. */
-export const TOKEN_SORTS = [
-  { sort: "last_used", label: "Last used" },
-  { sort: "use_count", label: "Calls" },
-  { sort: "created", label: "Created" },
-] as const;
-
-/** How many of `tokens` can still authenticate: the count beside a list's
- * heading. */
-export function activeCount(tokens: readonly TokenLike[], now: number): number {
-  return tokens.filter((t) => isLive(t, now)).length;
-}
-
 /**
  * A token's state tags: what it is (active, revoked or expired), then whether
  * a live one expires within two weeks, then whether it has never been used.

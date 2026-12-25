@@ -1,7 +1,7 @@
-// Organization settings → Security → Fork Run approval: which Runs of fork
+// The Fork Run approval row of Organization settings → Security: which Runs of fork
 // code (a pull request from a fork, or a commit no branch or tag of the
 // repository names) wait at an approval gate before any of their steps or
-// services start. Members read it; an org admin changes it from here. A
+// services start. Members read it; an org admin opens the row to change it. A
 // change that holds fewer Runs asks for a passkey confirmation through the
 // client's step-up retry; one that holds more does not.
 import { createResource, createSignal, For, Show } from "solid-js";
@@ -10,25 +10,16 @@ import {
   setForkRunApproval,
   type ForkRunApprovalChoice,
 } from "../api/client";
+import { DetailItem, DetailRow, RowAction } from "./DetailRows";
 
 const CHOICES: { id: ForkRunApprovalChoice; name: string; what: string }[] = [
-  {
-    id: "off",
-    name: "Off",
-    what: "No Run of fork code waits for approval.",
-  },
+  { id: "off", name: "Off", what: "No Run of fork code waits for approval." },
   {
     id: "agent_started",
     name: "Runs an app started",
-    what:
-      "A Run of fork code waits when an app connected to Scarab, such as an AI agent, " +
-      "started it. While no app is connected, no Run waits. The default.",
+    what: "Runs of fork code that an app connected to Scarab, such as an AI agent, started. The default.",
   },
-  {
-    id: "all",
-    name: "Every Run of fork code",
-    what: "Every Run of fork code waits, whoever or whatever started it.",
-  },
+  { id: "all", name: "Every Run of fork code", what: "Whoever or whatever started it." },
 ];
 
 /** Gates fewer Runs: off < agent_started < all. */
@@ -36,12 +27,13 @@ const RANK: Record<ForkRunApprovalChoice, number> = { off: 0, agent_started: 1, 
 
 export default function ForkRunApproval(props: { org: string }) {
   const [setting, { mutate }] = createResource(() => props.org, getForkRunApproval);
+  const [open, setOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [refusal, setRefusal] = createSignal<string | null>(null);
   // The radio inputs: the browser checks the clicked one before the server
   // answers, so a refused or cancelled change puts the saved value back.
-  const inputs: HTMLInputElement[] = [];
+  let inputs: HTMLInputElement[] = [];
   const showSaved = () => {
     const saved = setting()?.setting;
     for (const el of inputs) el.checked = el.value === saved;
@@ -64,32 +56,55 @@ export default function ForkRunApproval(props: { org: string }) {
     }
   };
 
+  const failed = () => !!setting.error || (setting.state === "ready" && !setting());
+  const current = () => CHOICES.find((c) => c.id === setting()?.setting);
+
   return (
-    <div class="panel">
-      <div class="panel-h">
-        <span>Fork Run approval</span>
-      </div>
-      <div class="secrets-body">
-        <Show when={setting.error || (setting.state === "ready" && !setting())}>
-          <p class="error">Could not load the org's Fork Run approval setting.</p>
-        </Show>
-        <Show when={notice()}>
-          <p class="notice-ok">{notice()}</p>
-        </Show>
-        <Show when={refusal()}>
-          <p class="error">{refusal()}</p>
-        </Show>
-        <Show when={setting()}>
-          {(s) => (
-            <div class="sec-block">
-              <p class="subtle">
-                A Run of code from a fork, or of a commit no branch or tag of the repository names,
-                can wait at an approval gate before any of its steps or services start. Anyone with
-                write on the repository approves it from the Run page; an API token's owner
-                confirms each approval, and an app cannot approve. An approved Run still gets no
-                Environment secrets, registry credentials or cloud roles. The gate fails the Run
-                after 72 hours, and a rerun waits for approval again.
-              </p>
+    <DetailItem>
+      <Show
+        when={open() && setting()}
+        fallback={
+          <DetailRow
+            label="Fork Run approval"
+            note={current()?.what}
+            locked={!!setting() && !setting()!.can_change}
+            why="Org admins only, in a browser"
+            action={
+              setting()?.can_change ? (
+                <RowAction aria-label="Edit Fork Run approval" onClick={() => {
+                    inputs = [];
+                    setOpen(true);
+                  }}>
+                  Edit
+                </RowAction>
+              ) : undefined
+            }
+          >
+            <Show
+              when={!failed()}
+              fallback={<span class="error">Could not load the org's Fork Run approval setting.</span>}
+            >
+              {current()?.name ?? <span class="subtle">loading…</span>}
+            </Show>
+          </DetailRow>
+        }
+      >
+        {(s) => (
+          <div class="dedit">
+            <div class="dedit-h">
+              <span>Fork Run approval</span>
+              <RowAction
+                aria-label="Close Fork Run approval"
+                onClick={() => {
+                  setNotice(null);
+                  setRefusal(null);
+                  setOpen(false);
+                }}
+              >
+                Close
+              </RowAction>
+            </div>
+            <div class="dedit-b">
               <div class="sec-pick" role="radiogroup" aria-label="Which Runs wait for approval">
                 <For each={CHOICES}>
                   {(c) => (
@@ -100,29 +115,34 @@ export default function ForkRunApproval(props: { org: string }) {
                         name="fork-run-approval"
                         value={c.id}
                         checked={s().setting === c.id}
-                        disabled={busy() || !s().can_change}
+                        disabled={busy()}
                         onChange={() => void change(c.id)}
                       />
                       <span class="conn-forge">
-                        <span class="tok-name">{c.name}</span>
+                        <span class="sec-pick-name">{c.name}</span>
                         <span class="subtle">{c.what}</span>
                       </span>
                     </label>
                   )}
                 </For>
               </div>
-              <p class="subtle">
-                Runs created before a change keep or lack their gate.
-                <Show when={!s().can_change}> Only an org admin, in a browser, can change this.</Show>
-                <Show when={s().can_change && RANK[s().setting] > 0}>
-                  {" "}
-                  A change that holds fewer Runs asks you to confirm with your passkey.
-                </Show>
+              <Show when={notice()}>
+                <p class="notice-ok" role="status">{notice()}</p>
+              </Show>
+              <Show when={refusal()}>
+                <p class="error" role="alert">{refusal()}</p>
+              </Show>
+              <p class="f-help">
+                Fork code is a pull request from a fork, or a commit no branch or tag of the repository
+                names. Anyone with Write approves it on the Run page; an app cannot. An approved Run still
+                gets no Environment secrets, registry credentials or cloud roles. The gate fails the Run
+                after 72 hours.
+                <Show when={RANK[s().setting] > 0}> A change that holds fewer Runs asks for your passkey.</Show>
               </p>
             </div>
-          )}
-        </Show>
-      </div>
-    </div>
+          </div>
+        )}
+      </Show>
+    </DetailItem>
   );
 }

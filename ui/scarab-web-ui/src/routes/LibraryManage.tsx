@@ -2,10 +2,9 @@
 // inside the settings frame with Libraries marked in the sidebar. The id is
 // the installation's; an upgrade keeps it.
 //
-// It holds everything done to the installation: its version, the ref and
-// commit it was fetched at, and its source,
-// Upgrade (the install dialog with the source filled in, then the review
-// page), what it asks the org for with Allow or Stop on each credential, its
+// It holds everything done to the installation: Upgrade beside the title (the
+// install dialog with the source filled in, then the review page), its state,
+// version, source and the ref and commit it was fetched at, what it asks the org for with Allow or Stop on each credential, its
 // cloud identities with Change and Clear, yanking the installed version, the
 // yanked versions of this library with Lift yank on each, and Remove, which
 // asks for the name to be typed. Allowing, choosing an identity and lifting a
@@ -17,7 +16,7 @@
 // ones. A yank keeps its version, so the yanked versions table lists earlier
 // versions too: every yank of this library's name, read from the org's
 // yanks, the installed version's marked.
-import { createMemo, createResource, createSignal, For, Match, Show, Switch, type JSX } from "solid-js";
+import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { A, useLocation, useNavigate, useParams } from "@solidjs/router";
 import {
   chooseLibraryIdentity,
@@ -71,7 +70,10 @@ import {
 } from "../components/LibraryPermissions";
 import Modal, { ModalMessage } from "../components/Modal";
 import ConfirmDestructive, { ConfirmAction } from "../components/ConfirmDestructive";
+import DangerPanel from "../components/DangerPanel";
+import { DetailRow, DetailRows, RowAction } from "../components/DetailRows";
 import { Checkbox, Field, Textarea } from "../components/Field";
+import { Section } from "../components/Section";
 
 /** `/orgs/:org/settings/libraries/:id/manage`. */
 export default function LibraryManage() {
@@ -113,14 +115,23 @@ function ById(props: { org: string; id: string }) {
     void refetchAll();
   };
 
+  const [upgrading, setUpgrading] = createSignal(false);
+
   return (
     <>
       <SettingsCrumbs
         trail={[{ label: "Libraries", href: back() }, { label: title(), mono: true }]}
         sub={
           <>
-            <span class="mono">{props.org}</span> · manage a library
+            <span class="mono">{props.org}</span> · an installed library
           </>
+        }
+        actions={
+          <Show when={lib()}>
+            <button class="btn btn-primary btn-sm" onClick={() => setUpgrading(true)}>
+              <Icon icon="arrow-up" size={14} /> Upgrade
+            </button>
+          </Show>
         }
       />
       <Show when={notice()}>
@@ -156,6 +167,16 @@ function ById(props: { org: string; id: string }) {
           </Show>
         </Show>
       </Show>
+      <Show when={upgrading() && lib()}>
+        {(l) => (
+          <InstallLibraryDialog
+            org={props.org}
+            upgrade
+            initial={{ source: l().source, ref: fetchedAt(l()).ref ?? l().resolved_commit, name: l().name }}
+            onClose={() => setUpgrading(false)}
+          />
+        )}
+      </Show>
     </>
   );
 }
@@ -179,7 +200,6 @@ function Installation(props: {
   /** The grant's entry in the library's list, when it has one. */
   const listed = (grant: TrustGrant) =>
     l().permissions?.declared ? l().permissions?.entries.find((e) => e.kind === grant) : undefined;
-  const [upgrading, setUpgrading] = createSignal(false);
   const [trusting, setTrusting] = createSignal<TrustGrant | null>(null);
   const [untrusting, setUntrusting] = createSignal<TrustGrant | null>(null);
   const [choosing, setChoosing] = createSignal<LibraryPermission | null>(null);
@@ -207,60 +227,60 @@ function Installation(props: {
 
   return (
     <>
-      <div class="run-toolbar">
-        <button class="btn btn-primary btn-sm" onClick={() => setUpgrading(true)}>
-          <Icon icon="arrow-up" size={14} /> Upgrade
-        </button>
-      </div>
-
-      <Section title="Library" aside={<Chips chips={libraryChips(l(), props.libs.trusted_sources)} />}>
-        <dl class="kv">
-          <dt>Name</dt>
-          <dd class="m">{libraryId(l())}</dd>
-          <dt>Version</dt>
-          <dd>
+      <div class="panel">
+        <DetailRows>
+          <DetailRow label="State">
+            <Chips chips={libraryChips(l(), props.libs.trusted_sources)} />
+          </DetailRow>
+          <DetailRow label="Version">
             <span class="lib-hash" title={l().content_hash}>
               {shortHash(l().content_hash)}
             </span>
-          </dd>
-          <dt>Ref</dt>
-          <dd>
+          </DetailRow>
+          <DetailRow label="Ref">
             <FetchedAt v={l()} />
-          </dd>
-          <dt>Source</dt>
-          <dd class="m">{l().source}</dd>
-          <dt>Repository id</dt>
-          <dd>
-            {l().repository_id ??
-              "Not recorded. Fetch the library again to record it. If it is still missing after that, remove the library, then fetch and install it again. Pipelines that invoke it do not compile in between."}
-          </dd>
-          <dt>Installed</dt>
-          <dd title={absTime(l().installed_at)}>
-            by <span class="mono">{l().installed_by}</span> · {relTime(l().installed_at)}
-          </dd>
-        </dl>
-      </Section>
+          </DetailRow>
+          <DetailRow label="Source">
+            <span class="mono">{l().source}</span>
+          </DetailRow>
+          <DetailRow
+            label="Repository id"
+            note={
+              l().repository_id == null
+                ? "Fetch the library again to record it. If it is still missing after that, remove the library, then fetch and install it again. Pipelines that invoke it do not compile in between."
+                : undefined
+            }
+          >
+            {l().repository_id ?? "Not recorded"}
+          </DetailRow>
+          <DetailRow label="Installed">
+            <span title={absTime(l().installed_at)}>
+              by <span class="mono">{l().installed_by}</span> · {relTime(l().installed_at)}
+            </span>
+          </DetailRow>
+        </DetailRows>
+      </div>
 
       <Show when={props.libs.yanks.some((y) => y.content_hash === replaced()) ? undefined : replaced()}>
         {(hash) => (
-          <Section
-            title="The version it replaced"
-            foot={
-              <>
-                <button class="btn btn-danger btn-sm" onClick={() => setYanking(hash())}>
-                  <Icon icon="ban" size={14} /> Yank the replaced version
-                </button>
-                <button class="btn btn-ghost btn-sm" onClick={() => setReplaced(undefined)}>
-                  Leave it
-                </button>
-              </>
-            }
-          >
-            <p class="kv-note kv-lead">
-              Yank <span class="lib-hash">{shortHash(hash())}</span>? Reruns of older Runs still use it, with the
-              permissions this source holds.
-            </p>
-          </Section>
+          <div class="panel">
+            <DetailRows>
+              <DetailRow
+                label="Replaced version"
+                note="Reruns of older Runs still use it, with the permissions this source holds."
+                action={
+                  <>
+                    <RowAction onClick={() => setReplaced(undefined)}>Leave it</RowAction>
+                    <button class="btn btn-danger btn-sm" onClick={() => setYanking(hash())}>
+                      <Icon icon="ban" size={14} /> Yank the replaced version
+                    </button>
+                  </>
+                }
+              >
+                <span class="lib-hash">{shortHash(hash())}</span>
+              </DetailRow>
+            </DetailRows>
+          </div>
         )}
       </Show>
 
@@ -285,13 +305,12 @@ function Installation(props: {
                     <Show
                       when={trustOf(grant())}
                       fallback={
-                        <button
-                          class="btn btn-ghost btn-sm"
+                        <RowAction
                           aria-label={`Allow ${grantLabel(grant())}`}
                           onClick={() => setTrusting(grant())}
                         >
-                          <Icon icon="key-round" size={14} /> Allow
-                        </button>
+                          Allow
+                        </RowAction>
                       }
                     >
                       {(t) => (
@@ -299,13 +318,12 @@ function Installation(props: {
                           <span title={absTime(t().trusted_at)}>
                             Allowed by <span class="mono">{t().trusted_by}</span> · {relTime(t().trusted_at)}
                           </span>{" "}
-                          <button
-                            class="btn btn-ghost btn-sm"
+                          <RowAction
                             aria-label={`Stop ${grantLabel(grant())}`}
                             onClick={() => setUntrusting(grant())}
                           >
                             Stop
-                          </button>
+                          </RowAction>
                         </>
                       )}
                     </Show>
@@ -322,21 +340,19 @@ function Installation(props: {
                   <Show when={e.identity} fallback={<span>None chosen</span>}>
                     <span class="mono">{e.identity}</span>
                   </Show>
-                  <button
-                    class="btn btn-ghost btn-sm"
+                  <RowAction
                     aria-label={`${e.identity ? "Change" : "Choose"} the identity for ${e.name}`}
                     onClick={() => setChoosing(e)}
                   >
                     {e.identity ? "Change" : "Choose"}
-                  </button>
+                  </RowAction>
                   <Show when={e.identity}>
-                    <button
-                      class="btn btn-ghost btn-sm"
+                    <RowAction
                       aria-label={`Clear the identity for ${e.name}`}
                       onClick={() => setClearing(e)}
                     >
                       Clear
-                    </button>
+                    </RowAction>
                   </Show>
                 </div>
               )}
@@ -355,11 +371,6 @@ function Installation(props: {
       <Section
         title="Yanked versions"
         aside={
-          <Show when={yanks().length > 0}>
-            <span class="tok-count">{yanks().length}</span>
-          </Show>
-        }
-        foot={
           <Show when={!l().yanked}>
             <button class="btn btn-danger btn-sm" onClick={() => setYanking(l().content_hash)}>
               <Icon icon="ban" size={14} /> Yank this version
@@ -367,20 +378,19 @@ function Installation(props: {
           </Show>
         }
       >
-        <p class="kv-note kv-lead">
+        <p class="panel-note subtle">
           {l().yanked
             ? `The installed version is yanked: it does not run in ${props.org}.`
             : `The installed version is not yanked. Yanking stops it from running in ${props.org}.`}
         </p>
         <Show when={yanks().length > 0}>
           <div class="table-scroll">
-            <table class="table lib-table" aria-label="Yanked versions">
+            <table class="table lib-table fold" aria-label="Yanked versions">
               <thead>
                 <tr>
                   <th>Version</th>
                   <th>Reason</th>
-                  <th class="nowrap">Yanked by</th>
-                  <th>When</th>
+                  <th>Yanked</th>
                   <th />
                 </tr>
               </thead>
@@ -400,15 +410,13 @@ function Installation(props: {
                         </Show>
                       </td>
                       <td>{y.reason}</td>
-                      <td class="nowrap">
-                        <span class="mono">{y.yanked_by}</span>
-                      </td>
-                      <td class="nowrap" title={absTime(y.yanked_at)}>
-                        {relTime(y.yanked_at)}
+                      <td data-th="Yanked by" title={absTime(y.yanked_at)}>
+                        <span class="mono">{y.yanked_by}</span>,{" "}
+                        <span class="subtle nowrap">{relTime(y.yanked_at)}</span>
                       </td>
                       <td class="acts">
                         <BusyButton
-                          class="btn btn-ghost btn-sm"
+                          class="row-act"
                           busy={unyanking.busy(y.content_hash)}
                           busyLabel="Lifting yank…"
                           onClick={() => unyank(y.content_hash)}
@@ -425,26 +433,10 @@ function Installation(props: {
         </Show>
       </Section>
 
-      <Section
-        title="Remove"
-        danger
-        foot={
-          <button class="btn btn-danger btn-sm" onClick={() => setRemoving(true)}>
-            Remove library
-          </button>
-        }
-      >
-        <p class="kv-note kv-lead">Pipelines that invoke it stop compiling until it is installed again.</p>
-      </Section>
+      <DangerPanel label="Remove" action="Remove library" onAction={() => setRemoving(true)}>
+        Pipelines that invoke it stop compiling until it is installed again.
+      </DangerPanel>
 
-      <Show when={upgrading()}>
-        <InstallLibraryDialog
-          org={props.org}
-          upgrade
-          initial={{ source: l().source, ref: fetchedAt(l()).ref ?? l().resolved_commit, name: l().name }}
-          onClose={() => setUpgrading(false)}
-        />
-      </Show>
       <Show when={yanking()}>
         {(hash) => (
           <YankDialog
@@ -597,13 +589,9 @@ function Unasked(props: {
         <p class="kv-note kv-lead">
           The source keeps {grantLabel(t.grant)}
           {props.unread ? "." : ", which this version does not ask for."}{" "}
-          <button
-            class="btn btn-ghost btn-sm"
-            aria-label={`Stop ${grantLabel(t.grant)}`}
-            onClick={() => props.onStop(t.grant)}
-          >
+          <RowAction aria-label={`Stop ${grantLabel(t.grant)}`} onClick={() => props.onStop(t.grant)}>
             Stop
-          </button>
+          </RowAction>
         </p>
       )}
     </For>
@@ -672,30 +660,6 @@ function ChooseIdentityDialog(props: {
         </p>
       </div>
     </Modal>
-  );
-}
-
-/** A panel of the manage page: a heading with an optional tag on the right,
- *  a label and value grid, and an optional footer row of actions. */
-export function Section(props: {
-  title: string;
-  aside?: JSX.Element;
-  foot?: JSX.Element;
-  /** Marks a panel whose action cannot be undone. */
-  danger?: boolean;
-  children: JSX.Element;
-}) {
-  return (
-    <div class="panel" classList={{ "env-danger": !!props.danger }}>
-      <div class="panel-h">
-        <span>{props.title}</span>
-        <Show when={props.aside}>{props.aside}</Show>
-      </div>
-      {props.children}
-      <Show when={props.foot}>
-        <div class="panel-foot">{props.foot}</div>
-      </Show>
-    </div>
   );
 }
 

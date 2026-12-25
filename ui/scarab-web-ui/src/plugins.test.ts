@@ -3,6 +3,7 @@ import {
   appendJournalPage,
   pluginChips,
   pluginManageHref,
+  pluginVersion,
   connectionBaseUrlError,
   formatBytes,
   journalEmptyText,
@@ -496,6 +497,10 @@ describe("the list and manage pages", () => {
     expect(pluginChips({ state: "enabled", runtime_status: "probe_failed" }).map((b) => [b.label, b.tone])).toEqual([
       ["probe failed", "danger"],
     ]);
+  });
+  it("names the version by the commit the manifest was read at", () => {
+    expect(pluginVersion({ source: `github.com/acme/plugin//manifest.json@${"6e1d0c9b".repeat(5)}` })).toBe("6e1d0c9");
+    expect(pluginVersion({ source: null })).toBeNull();
   });
   it("links an installation's manage page by its id", () => {
     expect(pluginManageHref("acme", { id: "4f2a1c9e7b" })).toBe("/orgs/acme/settings/plugins/4f2a1c9e7b/manage");

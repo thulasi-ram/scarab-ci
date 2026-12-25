@@ -203,9 +203,9 @@ describe("policyYaml", () => {
 describe("counts and replay in words", () => {
   it("counts denies for an enforced policy and would-denies for an audit one", () => {
     const c = { matched: 9, denied: 3, would_deny: 4 };
-    expect(windowCountLabel(c, "enforce", 7)).toBe("denied 3 in 7 days");
-    expect(windowCountLabel(c, "audit", 7)).toBe("would deny 4 in 7 days");
-    expect(windowCountLabel(undefined, "audit", 7)).toBe("would deny 0 in 7 days");
+    expect(windowCountLabel(c, "enforce")).toBe("3");
+    expect(windowCountLabel(c, "audit")).toBe("would deny 4");
+    expect(windowCountLabel(undefined, "audit")).toBe("would deny 0");
   });
 
   it("summarises a replay and links each change to its Run", () => {

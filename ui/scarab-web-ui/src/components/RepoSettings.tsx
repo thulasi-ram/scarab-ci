@@ -19,7 +19,8 @@
 // offers Register webhook: the retry for when enabling could not register it.
 // GitHub delivers every repository's events to the App, so there is none.
 //
-// Move to another connection, for an org admin when the org has another
+// Each fact is a row with its action beside it. Move to another connection,
+// for an org admin when the org has another
 // connection to the same forge: the server reads the repository through
 // that connection and records the move on the Repairs page, and the review
 // dialog opens here to apply it with a passkey. A repository an operator
@@ -56,7 +57,7 @@ import {
 import { moveCandidates } from "../repairs";
 import { RepairReview } from "./Repairs";
 import { me } from "../session";
-import { administers } from "../settings-nav";
+import { administers, orgHref } from "../settings-nav";
 import { grantableRoles, repoAccessRows, resyncDiff, roleName, type ResyncChange, type RoleSource } from "../identities";
 import {
   OLD_REPO_LIBRARY_POLICIES_ANCHOR,
@@ -64,12 +65,13 @@ import {
   repoPlaceQuery,
   type RepoSettingsSection,
 } from "../repo-settings-nav";
-import { forgeName } from "../connections";
+import { connectionHref, forgeName } from "../connections";
 import { absTime, relTime } from "../fmt";
 import { UNREACHABLE_NOTE, orgPageHref } from "../org-page";
 import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import ConfirmDestructive from "./ConfirmDestructive";
+import { DetailRow, DetailRows, RowAction } from "./DetailRows";
 import DisableRepository, { type DisableTarget } from "./DisableRepository";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import { Field, Select } from "./Field";
@@ -213,6 +215,11 @@ function RepoGeneral(props: {
     if (!c || !p || c.managed_by_config) return null;
     return { connection_id: c.id, owner: p.owner, name: p.name, project: p.project };
   };
+  /** Why it cannot be disabled here; none while that is not known. */
+  const whyNotDisable = () => {
+    if (!administers(me(), props.org)) return "Org admins only";
+    return connection()?.managed_by_config ? "Connection managed by configuration" : undefined;
+  };
   const [disabling, setDisabling] = createSignal(false);
   const navigate = useNavigate();
   // Where the Project may move: the org's other connections to its forge.
@@ -234,112 +241,101 @@ function RepoGeneral(props: {
     <>
       <div class="panel">
         <div class="panel-h"><span>Repository</span></div>
-        <div class="settings-body">
-          <Show
-            when={props.project?.repo_url}
-            fallback={<p class="empty">{props.org}/{props.repo} is not bound to a forge connection.</p>}
-          >
-            {(url) => (
-              <div class="set-row">
-                <span class="k">Forge</span>
+        <Show
+          when={props.project?.repo_url}
+          fallback={
+            <div class="settings-body">
+              <p class="empty">{props.org}/{props.repo} is not bound to a forge connection.</p>
+            </div>
+          }
+        >
+          {(url) => (
+            <DetailRows>
+              <DetailRow label="Forge">
                 <a class="mono" href={url()} target="_blank" rel="noopener noreferrer">
                   {url()}
                 </a>
-              </div>
-            )}
-          </Show>
-          <Show when={connectionError()}>
-            {(why) => <p class="error">Could not load the connection: {why()}</p>}
-          </Show>
-          <Show when={connection()}>
-            {(c) => (
-              <>
-                <div class="set-row">
-                  <span class="k">Connection</span>
-                  <span>
-                    {forgeName(c().kind)}{" "}
-                    <A class="mono" href={`/orgs/${encodeURIComponent(props.org)}/settings/connections`}>
-                      {c().id}
-                    </A>
-                  </span>
-                </div>
-                <div class="set-row">
-                  <span class="k">Credential</span>
-                  <span class={c().credential_present ? "" : "error"}>
-                    {c().credential_present ? "present" : "missing"}
-                  </span>
-                </div>
-                <div class="set-row">
-                  <span class="k">Last webhook delivery</span>
-                  <Show
-                    when={c().last_delivery_at}
-                    fallback={<span class="subtle">none yet</span>}
-                  >
-                    {(at) => (
-                      <span title={`${absTime(at())}. Recorded per forge kind, across all ${forgeName(c().kind)} connections.`}>
-                        {relTime(at())}
+              </DetailRow>
+              <Show when={connectionError()}>
+                {(why) => (
+                  <DetailRow label="Connection">
+                    <span class="error">Could not load it: {why()}</span>
+                  </DetailRow>
+                )}
+              </Show>
+              <Show when={connection()}>
+                {(c) => (
+                  <>
+                    <DetailRow
+                      label="Connection"
+                      note={<ConnectionWarnings project={props.project} />}
+                      action={
+                        candidates().length > 0 ? (
+                          <RowAction onClick={() => setMoving(true)}>Move to another connection</RowAction>
+                        ) : undefined
+                      }
+                    >
+                      {forgeName(c().kind)}{" "}
+                      <A class="mono" href={connectionHref(props.org, c().id)}>
+                        {c().id}
+                      </A>
+                    </DetailRow>
+                    <DetailRow label="Credential">
+                      <span class={c().credential_present ? "" : "error"}>
+                        {c().credential_present ? "Present" : "Missing"}
                       </span>
-                    )}
-                  </Show>
-                </div>
-              </>
-            )}
-          </Show>
-          <Show when={binding()}>
-            {(b) => (
-              <div class="repo-disable">
-                <Show when={connection()?.kind !== "github"}>
-                  <BusyButton
-                    class="btn btn-ghost btn-sm"
-                    type="button"
-                    busy={hook.busy()}
-                    busyLabel="Registering webhook…"
-                    title="Register (or register again) this repository's webhook on the forge"
-                    onClick={() => void hook.run(b())}
-                  >
-                    <Icon icon="rotate-cw" size={12} /> Register webhook
-                  </BusyButton>
-                </Show>
-                <button
-                  class="btn btn-danger btn-sm"
-                  type="button"
-                  disabled={hook.busy()}
-                  onClick={() => setDisabling(true)}
+                    </DetailRow>
+                    <DetailRow
+                      label="Last webhook delivery"
+                      note={
+                        hook.failure() ? <span class="error">{hook.failure()}</span> : (hookNote() ?? undefined)
+                      }
+                      action={
+                        <Show when={c().kind !== "github" && binding()}>
+                          {(b) => (
+                            <BusyButton
+                              class="row-act"
+                              type="button"
+                              busy={hook.busy()}
+                              busyLabel="Registering webhook…"
+                              title="Register (or register again) this repository's webhook on the forge"
+                              onClick={() => void hook.run(b())}
+                            >
+                              Register webhook
+                            </BusyButton>
+                          )}
+                        </Show>
+                      }
+                    >
+                      <Show when={c().last_delivery_at} fallback="None yet">
+                        {(at) => (
+                          <span title={`${absTime(at())}. Recorded per forge kind, across all ${forgeName(c().kind)} connections.`}>
+                            {relTime(at())}
+                          </span>
+                        )}
+                      </Show>
+                    </DetailRow>
+                  </>
+                )}
+              </Show>
+              <Show when={binding() || whyNotDisable()}>
+                <DetailRow
+                  label="Status"
+                  note={binding() ? "Disabled, it starts no runs and keeps its settings" : undefined}
+                  locked={!binding()}
+                  why={whyNotDisable()}
+                  action={
+                    binding() ? (
+                      <RowAction onClick={() => !hook.busy() && setDisabling(true)}>Disable repository</RowAction>
+                    ) : undefined
+                  }
                 >
-                  Disable repository
-                </button>
-                <Show when={props.project?.unreachable_since != null}>
-                  <span class="repo-unreachable-note">
-                    <Icon icon="alert-triangle" size={12} /> {UNREACHABLE_NOTE}
-                  </span>
-                </Show>
-              </div>
-            )}
-          </Show>
-          <Show when={props.project?.reach_unproven_from}>
-            {(from) => (
-              <p class="repo-unreachable-note">
-                <Icon icon="alert-triangle" size={12} /> An operator moved this repository here from{" "}
-                <span class="mono">{from()}</span> without reading the forge. Nobody has checked yet that
-                this connection reaches it; the hourly repository check does, and this note goes once it
-                has.
-              </p>
-            )}
-          </Show>
-          <Show when={candidates().length > 0 && props.project}>
-            <div class="repo-move">
-              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setMoving(true)}>
-                Move to another connection
-              </button>
-            </div>
-          </Show>
-          <Show when={hookNote()}>
-            <p class="subtle"><small>{hookNote()}</small></p>
-          </Show>
-          <Show when={hook.failure()}>
-            <p class="error">{hook.failure()}</p>
-          </Show>
-        </div>
+                  Enabled
+                </DetailRow>
+              </Show>
+            </DetailRows>
+          )}
+        </Show>
       </div>
       <Show when={moving() && props.project}>
         {(p) => (
@@ -373,6 +369,31 @@ function RepoGeneral(props: {
             onDisabled={() => navigate(orgPageHref(props.org))}
             onClose={() => setDisabling(false)}
           />
+        )}
+      </Show>
+    </>
+  );
+}
+
+/** Why the connection may not reach the repository: the forge says it no longer
+ *  covers it, or an operator moved it here without reading the forge. */
+function ConnectionWarnings(props: { project: Project | null }) {
+  return (
+    <>
+      <Show when={props.project?.unreachable_since != null}>
+        <span class="repo-unreachable-note">
+          <Icon icon="alert-triangle" size={12} /> {UNREACHABLE_NOTE}
+        </span>
+      </Show>
+      <Show when={props.project?.reach_unproven_from}>
+        {(from) => (
+          <span class="repo-unreachable-note">
+            <Icon icon="alert-triangle" size={12} />
+            <span>
+              An operator moved it here from <span class="mono">{from()}</span> without reading the forge.
+              The hourly repository check has not proved yet that this connection reaches it.
+            </span>
+          </span>
         )}
       </Show>
     </>
@@ -472,7 +493,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
   return (
     <div class="panel access-panel">
       <div class="panel-h">
-        <span>Access · {props.repo}</span>
+        <span>Access</span>
         <Show when={available()}>
           <span class="oenv-actions">
             <button class="btn btn-ghost btn-sm" onClick={() => setResyncing(true)}>
@@ -509,13 +530,15 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
             </Show>
             <Show when={rows().direct.length + rows().viaOrg.length > 0}>
               <div class="table-scroll">
-                <table class="table lib-table person-table access-table" aria-label={`Access to ${props.repo}`}>
+                <table class="table lib-table person-table access-table fold" aria-label={`Access to ${props.repo}`}>
                   <thead>
                     <tr>
                       <th>Person</th>
                       <th>Role</th>
                       <th>Source</th>
-                      <th />
+                      <th>
+                        <span class="sr-only">Actions</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -550,7 +573,8 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                     <Show when={rows().viaOrg.length > 0}>
                       <tr class="access-group">
                         <th colSpan={4} scope="colgroup">
-                          Through their org role
+                          Through their org role, set under{" "}
+                          <A href={orgHref(props.org, "members")}>Members</A>
                         </th>
                       </tr>
                       <For each={rows().viaOrg}>
@@ -571,12 +595,6 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
                   </tbody>
                 </table>
               </div>
-            </Show>
-            <Show when={rows().viaOrg.length > 0}>
-              <p class="f-help">
-                Org roles apply to every repository in {props.org}. Change them under{" "}
-                <A href={`/orgs/${encodeURIComponent(props.org)}/settings/members`}>Settings › Members</A>.
-              </p>
             </Show>
           </Show>
         </Show>
@@ -770,7 +788,7 @@ function ResyncDialog(props: {
         </>
       }
     >
-      <ModalSection n={1} title="What it does">
+      <ModalSection title="What it does">
         <p class="dlg-text">
           Each collaborator gets a role on {props.repo} from their permission on {props.forge}:
         </p>
@@ -789,7 +807,7 @@ function ResyncDialog(props: {
       </ModalSection>
       <Show when={result()}>
         {(r) => (
-          <ModalSection n={2} title="What changed">
+          <ModalSection title="What changed">
             <Show
               when={!unchanged()}
               fallback={<p class="dlg-text">Nothing changed: the roles already match {props.forge}.</p>}

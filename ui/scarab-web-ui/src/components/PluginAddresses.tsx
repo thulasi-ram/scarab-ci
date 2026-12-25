@@ -34,12 +34,13 @@ import {
   type EndpointTarget,
 } from "../plugin-addresses";
 import { absTime, relTime } from "../fmt";
-import { Section } from "../routes/LibraryManage";
 import BusyButton, { useAction } from "./BusyButton";
 import { ConfirmAction } from "./ConfirmDestructive";
 import CopyButton from "./CopyButton";
 import { Field, Input } from "./Field";
 import Modal, { ModalMessage } from "./Modal";
+import { DetailItem, DetailRow, DetailRows, RowAction } from "./DetailRows";
+import { Section } from "./Section";
 
 /** An address with its Copy button. */
 function AddressLine(props: { url: string; what: string }) {
@@ -48,6 +49,18 @@ function AddressLine(props: { url: string; what: string }) {
       <span class="mono">{props.url}</span>
       <CopyButton text={props.url} label="Copy" aria-label={`Copy the ${props.what}`} />
     </p>
+  );
+}
+
+function EndpointLabel(props: { path: string; several: boolean }) {
+  return (
+    <>
+      Address
+      <Show when={props.several}>
+        {" "}
+        <span class="mono">{props.path}</span>
+      </Show>
+    </>
   );
 }
 
@@ -67,59 +80,48 @@ export function PluginAddressSection(props: {
 
   return (
     <Show when={endpoints().length > 0}>
-      <Section title="Address">
-        <div class="plg-body">
-          <Show when={endpoints().some((e) => !addressOf(props.listed.addresses, target(e.path)))}>
-            <p class="paddr-text">
-              People connect to this plugin at a long address that changes if you remove the plugin and
-              install it again.
-            </p>
-          </Show>
+      <div class="panel">
+        <DetailRows>
           <For each={endpoints()}>
             {(e) => (
-              <div class="paddr-endpoint" role="group" aria-label={`Endpoint ${e.path}`}>
-                <Show when={endpoints().length > 1}>
-                  <p class="paddr-text">
-                    Endpoint <b class="mono">{e.path}</b>
-                  </p>
-                </Show>
+              <div class="drow-item" role="group" aria-label={`Endpoint ${e.path}`}>
                 <Show
                   when={addressOf(props.listed.addresses, target(e.path))}
                   fallback={
-                    <>
+                    <DetailRow
+                      label={<EndpointLabel path={e.path} several={endpoints().length > 1} />}
+                      note="Changes if you remove the plugin and install it again"
+                      action={<RowAction onClick={() => setSetting(e.path)}>Set a readable address</RowAction>}
+                    >
                       <AddressLine
                         url={longAddress(props.listed.url_prefix, props.org, target(e.path))}
                         what="long address"
                       />
-                      <button class="btn btn-ghost btn-sm" type="button" onClick={() => setSetting(e.path)}>
-                        Set a readable address
-                      </button>
-                    </>
+                    </DetailRow>
                   }
                 >
                   {(a) => (
-                    <>
+                    <DetailRow
+                      label={<EndpointLabel path={e.path} several={endpoints().length > 1} />}
+                      note={
+                        <>
+                          {e.registered
+                            ? "The long address keeps working. "
+                            : `This version of the plugin has no endpoint ${e.path}, so the address answers nothing. `}
+                          {peopleConnected(a().people)}
+                        </>
+                      }
+                      action={<RowAction onClick={() => setStopping(a())}>Stop using this address</RowAction>}
+                    >
                       <AddressLine url={a().url} what="readable address" />
-                      <p class="paddr-text">
-                        <Show
-                          when={e.registered}
-                          fallback={`This version of the plugin has no endpoint ${e.path}, so the address answers nothing. `}
-                        >
-                          The long address keeps working.{" "}
-                        </Show>
-                        {peopleConnected(a().people)}
-                      </p>
-                      <button class="btn btn-ghost btn-sm" type="button" onClick={() => setStopping(a())}>
-                        Stop using this address
-                      </button>
-                    </>
+                    </DetailRow>
                   )}
                 </Show>
               </div>
             )}
           </For>
-        </div>
-      </Section>
+        </DetailRows>
+      </div>
       <Show when={setting()}>
         {(path) => (
           <SetAddressDialog
@@ -236,7 +238,7 @@ function SetAddressDialog(props: {
               onChange={() => setExisting(null)}
             />
             <span class="conn-forge">
-              <span class="tok-name">New address</span>
+              <b>New address</b>
               <Show when={refused()}>{(why) => <span class="subtle">{why()}</span>}</Show>
             </span>
           </label>
@@ -293,37 +295,31 @@ export function FreePluginAddresses(props: {
   const [pointing, setPointing] = createSignal<PluginAddress | null>(null);
   return (
     <Show when={free().length > 0}>
-      <Section title="Free addresses">
-        <div class="table-scroll">
-          <table class="table lib-table" aria-label="Free addresses">
-            <tbody>
-              <For each={free()}>
-                {(a) => (
-                  <tr>
-                    <td class="mono">{new URL(a.url).pathname}</td>
-                    <td title={absTime(a.ended_at ?? 0)}>
+      <Section title="Free addresses" aside={<span class="subtle">Answer nothing until they point at a plugin</span>}>
+        <DetailRows list="Free addresses">
+          <For each={free()}>
+            {(a) => (
+              <DetailItem>
+                <DetailRow
+                  label={<span class="mono">{a.label}</span>}
+                  note={
+                    <span title={absTime(a.ended_at ?? 0)}>
                       was used by <span class="mono">{a.installation_name}</span>, free since{" "}
                       {relTime(a.ended_at ?? 0)}
-                    </td>
-                    <td class="acts keep">
-                      <button
-                        class="btn btn-ghost btn-sm"
-                        type="button"
-                        aria-label={`Point ${a.label} at a plugin`}
-                        onClick={() => setPointing(a)}
-                      >
-                        Point at a plugin
-                      </button>
-                    </td>
-                  </tr>
-                )}
-              </For>
-            </tbody>
-          </table>
-        </div>
-        <p class="kv-note kv-lead">
-          A free address stays {props.org}'s. It answers nothing until it points at a plugin again.
-        </p>
+                    </span>
+                  }
+                  action={
+                    <RowAction aria-label={`Point ${a.label} at a plugin`} onClick={() => setPointing(a)}>
+                      Point at a plugin
+                    </RowAction>
+                  }
+                >
+                  <span class="mono">{new URL(a.url).pathname}</span>
+                </DetailRow>
+              </DetailItem>
+            )}
+          </For>
+        </DetailRows>
       </Section>
       <Show when={pointing()}>
         {(a) => (

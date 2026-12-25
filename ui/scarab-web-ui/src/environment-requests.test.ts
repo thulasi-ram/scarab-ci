@@ -1,4 +1,4 @@
-// The requests the manage page's Save, the overlay dialog and its Remove
+// The requests the manage page's Save, its name and description dialog, the overlay dialog and its Remove
 // rules, the privilege grant form and the New secret dialog send: built by the same functions the pages use and sent through the
 // real API client, with only `fetch` replaced. The server suite posts the same
 // requests (environments/edit_contract.rs): a change to what the UI sends
@@ -45,7 +45,14 @@ import {
   sendEnvironmentWrite,
 } from "./api/client";
 import { toGrantBody, toProtectionBody, type ImageGrantRow, type RulesForm } from "./environment-overlays";
-import { planSave, runSave, toEditForm, type EditableEnvironmentLike } from "./org-environments";
+import {
+  planDetails,
+  planSave,
+  runSave,
+  toEditForm,
+  type EditableEnvironmentLike,
+  type OrgEnvironmentForm,
+} from "./org-environments";
 import contract from "./fixtures/environment-requests.json";
 
 /** The tag the form was read with. */
@@ -89,7 +96,12 @@ describe("the UI's secret and Environment requests", () => {
         const form = toEditForm(stored);
         const edit = c.edit as Partial<typeof form> & { baseline?: Partial<RulesForm> };
         const edited = { ...form, ...edit, baseline: { ...form.baseline, ...edit.baseline } };
-        const plan = planSave(stored, edited);
+        // The name and description have a dialog of their own.
+        const names = { displayName: stored.display_name ?? "", description: stored.description };
+        const plan =
+          c.name === "details"
+            ? planDetails(stored, { ...names, ...(c.edit as Partial<OrgEnvironmentForm>) })
+            : planSave(stored, edited);
         expect(plan.error).toBeUndefined();
         const refusal = await runSave(plan.writes!, {
           etag: READ,

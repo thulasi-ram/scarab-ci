@@ -80,18 +80,14 @@ const SHOTS = [
     },
   },
   {
-    // get-started/deploy-helm.mdx: the Connections section of a plugin's
+    // get-started/deploy-helm.mdx: the Connections tab of a plugin's
     // page (argocd: default, staging and a suspended qa).
     name: "plugin-connections",
-    path: "/orgs/acme/settings/plugins/4f2a1c9e7b/manage",
+    path: "/orgs/acme/settings/plugins/4f2a1c9e7b/manage?tab=connections",
     size: [1485, 812],
     files: ["ui/scarab-docs-ui/src/assets/plugin-connections.jpg"],
     async act(page) {
       await page.getByRole("region", { name: "Connection slot argocd" }).waitFor();
-      await page
-        .locator(".panel-h")
-        .filter({ hasText: /^Connections$/ })
-        .evaluate((el) => el.scrollIntoView({ block: "start" }));
     },
   },
   {

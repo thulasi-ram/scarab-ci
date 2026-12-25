@@ -421,12 +421,12 @@ export default function RunPipelineDialog(props: {
                   </p>
                 </Show>
                 <Show when={required().length > 0}>
-                  <ModalSection n={1} title="Required">
+                  <ModalSection title="Required">
                     <Grid specs={required()} />
                   </ModalSection>
                 </Show>
                 <Show when={optional().length > 0}>
-                  <ModalSection n={required().length > 0 ? 2 : 1} title="Optional">
+                  <ModalSection title="Optional">
                     <Grid specs={optional()} />
                   </ModalSection>
                 </Show>
@@ -434,7 +434,6 @@ export default function RunPipelineDialog(props: {
                   <p class="rpd-none">This pipeline takes no inputs.</p>
                 </Show>
                 <ModalSection
-                  n={(required().length > 0 ? 1 : 0) + (optional().length > 0 ? 1 : 0) + 1}
                   title="Reason"
                 >
                   <Field

@@ -1,8 +1,7 @@
 // What a page shows for an Environment or a Policy the Helm chart owns: the
-// "managed by configuration" pill, the panel that says where to change it, and
-// for an Environment the approvers the chart names whom nobody can approve as
+// "managed by configuration" pill, and for an Environment the approvers the chart names whom nobody can approve as
 // yet, each with the action that settles it.
-import { createSignal, For, Show, type JSX } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { A } from "@solidjs/router";
 import {
   addForgeGroup,
@@ -12,7 +11,7 @@ import {
   type WaitingApprover,
 } from "../api/client";
 import { waitingApproverText } from "../approvers";
-import { absTime, relTime } from "../fmt";
+import { relTime } from "../fmt";
 import { orgHref } from "../settings-nav";
 import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
@@ -30,27 +29,6 @@ export function ManagedPill(props: { managed: ManagedByChart }) {
   );
 }
 
-/** Where the item is changed, and since when the chart has it so. */
-export function ManagedPanel(props: { what: string; managed: ManagedByChart; children?: JSX.Element }) {
-  return (
-    <div class="panel">
-      <div class="panel-h">
-        <span>Managed by configuration</span>
-        <span class="subtle" title={absTime(props.managed.changed_at)}>
-          changed by the Helm chart · {relTime(props.managed.changed_at)}
-        </span>
-      </div>
-      <div class="secrets-body">
-        <p>
-          The Helm chart of this server sets this {props.what}, so nobody can change it here. Change
-          it in the chart's values, under <span class="mono">scarab.orgSettings</span>, and deploy.
-        </p>
-        {props.children}
-      </div>
-    </div>
-  );
-}
-
 /** The approvers the chart names whom nobody can approve as now. */
 export function WaitingApprovers(props: {
   org: string;
@@ -61,9 +39,6 @@ export function WaitingApprovers(props: {
 }) {
   return (
     <Show when={props.waiting.length > 0}>
-      <p class="tok-warn" role="status">
-        <Icon icon="alert-triangle" size={14} /> Nobody can approve through these approvers yet:
-      </p>
       <ul class="tok-list" aria-label="Approvers not found">
         <For each={props.waiting}>
           {(w) => <Waiting org={props.org} env={props.env} approver={w} onSettled={props.onSettled} />}

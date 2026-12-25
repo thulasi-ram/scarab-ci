@@ -137,7 +137,7 @@ test("an admin disables an unreachable repository from its Settings tab", async 
   const repository = page.locator(".panel", {
     has: page.locator(".panel-h", { hasText: "Repository" }),
   });
-  await expect(repository.locator(".repo-disable")).toContainText(
+  await expect(repository.locator(".drow", { hasText: "Connection" })).toContainText(
     "The GitHub App no longer covers this repository",
   );
   await repository.getByRole("button", { name: "Disable repository" }).click();
@@ -176,8 +176,8 @@ test("a repository's Environments tab is one table whose rows expand into the ru
   const production = table.getByRole("row", { name: /Production/ });
   await expect(production).toContainText("+1 approver");
   await expect(production).toContainText("5 min");
-  await expect(table.getByRole("row", { name: /qa/ })).toContainText("no rules");
-  await expect(table.getByRole("row", { name: /Staging/ })).toContainText("not eligible");
+  await expect(table.getByRole("row", { name: /qa/ })).toContainText("No rules");
+  await expect(table.getByRole("row", { name: /Staging/ })).toContainText("Not eligible");
 
   // Expanding: the sentence, the org's rules beside the rules in force, and the actions.
   await expect(production).toHaveAttribute("aria-expanded", "false");
@@ -205,9 +205,9 @@ test("a repository's Environments tab is one table whose rows expand into the ru
   await expect(production).toHaveAttribute("aria-expanded", "false");
   await expect(diff).toHaveCount(0);
 
-  // A withdrawn environment says so, and keeps its overlay until removed.
+  // A withdrawn environment says so, and keeps the rules of its own until removed.
   await table.getByRole("row", { name: /Staging/ }).locator(".envt-name").click();
-  await expect(table.getByText("An org admin withdrew this repo. Its overlay stays until removed.")).toBeVisible();
+  await expect(table.getByText("An org admin withdrew this repo. Its own rules stay until removed.")).toBeVisible();
   await expect(table.getByRole("button", { name: "Remove" })).toBeVisible();
 
   // The Runs link opens the Runs tab filtered by that environment.

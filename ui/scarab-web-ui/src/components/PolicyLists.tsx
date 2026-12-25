@@ -15,12 +15,10 @@
 // the form is the saved list; a list saved from YAML keeps no YAML when the
 // form saves it, which the dialog says when that YAML may hold comments.
 //
-// Under the library lists, a read-only list of the sources the org trusts
-// with the forge token, each with links to the installed libraries that come
-// from it. Trust is not a Policy: it is given on a library's manage page and
-// kept with the org's libraries, so this list only shows it.
+// A repository's page also shows the sources the org trusts, read-only, after
+// its library policies. The org's Libraries section has that list already.
 import { createEffect, createResource, createSignal, For, Show } from "solid-js";
-import { A, useLocation } from "@solidjs/router";
+import { useLocation } from "@solidjs/router";
 import {
   createPolicy,
   deletePolicy,
@@ -44,16 +42,16 @@ import {
   type SettingForm,
   type SettingKind,
 } from "../policies";
-import { libraryId, libraryManageHref, trustedSourceRows } from "../libraries";
 import { hasYamlComments, isNothingChanged, NOTHING_TO_SAVE, sameBody } from "../policy-yaml";
-import { absTime, relTime } from "../fmt";
 import BusyButton, { useAction } from "./BusyButton";
 import ConfirmDestructive from "./ConfirmDestructive";
+import { DetailItem, DetailRow, DetailRows, RowAction } from "./DetailRows";
 import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
 import { Field, Input, Select, Textarea } from "./Field";
 import { ManagedPill } from "./ManagedByChart";
 import Pill from "./Pill";
+import TrustedSources from "./TrustedSources";
 
 type ListRecord = PolicyRecord & { body: PolicyBody; kind: SettingKind };
 
@@ -78,8 +76,11 @@ export default function PolicyLists(props: {
   const [deleting, setDeleting] = createSignal<ListRecord | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
 
+  /** The lists last read: `null` when the server has no policies, `undefined`
+   *  until they load or when they do not. */
+  const loaded = () => (policies.error ? undefined : policies.latest);
   const rows = (): ListRecord[] =>
-    (policies() ?? [])
+    (loaded() ?? [])
       .filter((p) => !p.deleted)
       .map((p) => {
         const body = p.policy as unknown as PolicyBody;
@@ -111,71 +112,22 @@ export default function PolicyLists(props: {
     setEpoch((n) => n + 1);
   };
 
+  /** What a list covers, under its entries: its kind, and for an org list
+   *  the projects it applies to. */
+  const covers = (p: ListRecord) =>
+    [
+      settingLabel(p.kind),
+      ...(level() === "org" ? [appliesToProjects(p.body)] : []),
+      ...(p.kind === "plugins_allowed" && p.body.mode === "audit" ? ["allows nothing while in audit"] : []),
+    ].join(" · ");
+
   return (
-    <div class="panel" id={props.anchor} ref={panel}>
-      <div class="panel-h">
-        <span>{props.title}</span>
-        <Show when={rows().length > 0}>
-          <span class="tok-count">{rows().length}</span>
-        </Show>
-      </div>
-      <div class="secrets-body">
-        <Show when={policies.error}>
-          <p class="error">Could not load the policies.</p>
-        </Show>
-        <Show when={notice()}>
-          <p class="notice-ok">{notice()}</p>
-        </Show>
-        <Show when={!policies.loading || policies.latest} fallback={<p class="empty">loading…</p>}>
-          <Show when={policies.latest !== null} fallback={<p class="empty">Policies are not configured on this server.</p>}>
-            <Show
-              when={rows().length > 0}
-              fallback={
-                <p class="empty">{emptyText()}</p>
-              }
-            >
-              <ul class="tok-list pol-lists" aria-label={props.title}>
-                <For each={rows()}>
-                  {(p) => (
-                    <li class="tok">
-                      <div class="tok-head">
-                        <span class="tok-name mono">{p.name}</span>
-                        <Pill tone="copper">{settingLabel(p.kind)}</Pill>
-                        <Show when={p.body.mode === "audit"}>
-                          <Pill tone="copper" title="Its denies are recorded, not enforced">
-                            audit
-                          </Pill>
-                        </Show>
-                        <Show
-                          when={p.managed_by_chart}
-                          fallback={
-                            <span class="oenv-actions">
-                              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setEditing(p)}>
-                                Edit
-                              </button>
-                              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setDeleting(p)}>
-                                Delete
-                              </button>
-                            </span>
-                          }
-                        >
-                          {(m) => <ManagedPill managed={m()} />}
-                        </Show>
-                      </div>
-                      <dl class="lib-facts pol-facts">
-                        <Show when={level() === "org"}>
-                          <dt>Applies to projects</dt>
-                          <dd class="m">{appliesToProjects(p.body)}</dd>
-                        </Show>
-                        <dt>{p.kind === "plugins_allowed" ? "Installations" : "Sources"}</dt>
-                        <dd class="m">{splitEntries(settingFormOf(p.body).entries).join(", ") || "none"}</dd>
-                      </dl>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-            <div class="secrets-actions">
+    <>
+      <div class="panel" id={props.anchor} ref={panel}>
+        <div class="panel-h">
+          <span>{props.title}</span>
+          <Show when={loaded()}>
+            <span class="pol-add">
               <For each={props.kinds}>
                 {(kind) => (
                   <button class="btn btn-ghost btn-sm" type="button" onClick={() => setEditing(kind)}>
@@ -183,21 +135,60 @@ export default function PolicyLists(props: {
                   </button>
                 )}
               </For>
-            </div>
-            <Show when={props.kinds.includes("plugins_allowed")}>
-              <p class="subtle">
-                <small>
-                  A plugin's gates run only when an enforced org list names its installation; a
-                  list in audit mode allows nothing. A project's list can only narrow the org's.
-                </small>
-              </p>
-            </Show>
-            <Show when={!plugins()}>
-              <TrustedSources org={props.org} />
+            </span>
+          </Show>
+        </div>
+        <Show when={notice()}>
+          <p class="notice-ok panel-note">{notice()}</p>
+        </Show>
+        <Show when={!policies.error} fallback={<p class="error panel-note">Could not load the policies.</p>}>
+          <Show when={loaded() !== undefined} fallback={<p class="empty panel-note">loading…</p>}>
+            <Show
+              when={loaded() !== null}
+              fallback={<p class="empty panel-note">Policies are not configured on this server.</p>}
+            >
+              <Show when={rows().length > 0} fallback={<p class="empty panel-note">{emptyText()}</p>}>
+                <DetailRows list={props.title}>
+                  <For each={rows()}>
+                    {(p) => (
+                      <DetailItem>
+                        <DetailRow
+                          label={<span class="mono">{p.name}</span>}
+                          note={covers(p)}
+                          locked={!!p.managed_by_chart}
+                          action={
+                            <Show
+                              when={p.managed_by_chart}
+                              fallback={
+                                <>
+                                  <RowAction onClick={() => setEditing(p)}>Edit</RowAction>
+                                  <RowAction onClick={() => setDeleting(p)}>Delete</RowAction>
+                                </>
+                              }
+                            >
+                              {(m) => <ManagedPill managed={m()} />}
+                            </Show>
+                          }
+                        >
+                          <span class="mono">{splitEntries(settingFormOf(p.body).entries).join(", ") || "none"}</span>{" "}
+                          <Show when={p.body.mode === "audit"}>
+                            <Pill tone="copper" title="Its denies are recorded, not enforced">
+                              audit
+                            </Pill>
+                          </Show>
+                        </DetailRow>
+                      </DetailItem>
+                    )}
+                  </For>
+                </DetailRows>
+              </Show>
             </Show>
           </Show>
         </Show>
       </div>
+      <Show when={props.project !== undefined && !plugins() && loaded()}>
+        <OrgTrustedSources org={props.org} />
+      </Show>
 
       {/* Keyed: the dialog holds the value it opened with. Saving closes it
           (editing goes to null) and then posts the notice; a non-keyed
@@ -239,83 +230,20 @@ export default function PolicyLists(props: {
           />
         )}
       </Show>
-    </div>
+    </>
   );
 }
 
-/** The sources the org trusts with the forge token, read-only, each with
- *  the installed libraries that come from it. Nothing when the server does
- *  not manage libraries. */
-function TrustedSources(props: { org: string }) {
+/** The org's trusted sources, read-only. Nothing when the server does not
+ *  manage libraries. */
+function OrgTrustedSources(props: { org: string }) {
   const [libs] = createResource(
     () => props.org,
     (org) => listLibraries(org),
   );
-  const data = () => (libs.error ? undefined : libs());
-  const rows = () => {
-    const d = data();
-    return d
-      ? trustedSourceRows(
-          d.trusted_sources.filter((t) => t.grant === "forge_credentials"),
-          d.installations,
-        )
-      : [];
-  };
   return (
-    <Show when={data()}>
-      <h3 class="lib-sub-h">Sources trusted with the forge token</h3>
-      <Show
-        when={rows().length > 0}
-        fallback={<p class="empty">No source is trusted with the forge token.</p>}
-      >
-        <div class="table-scroll">
-          <table class="table lib-table" aria-label="Sources trusted with the forge token">
-            <thead>
-              <tr>
-                <th>Source</th>
-                <th>Trusted by</th>
-                <th>When</th>
-                <th>Installed libraries</th>
-              </tr>
-            </thead>
-            <tbody>
-              <For each={rows()}>
-                {(t) => (
-                  <tr>
-                    <td class="lib-src">{t.source}</td>
-                    <td>
-                      <span class="mono">{t.trusted_by}</span>
-                    </td>
-                    <td class="nowrap" title={absTime(t.trusted_at)}>
-                      {relTime(t.trusted_at)}
-                    </td>
-                    <td>
-                      <Show when={t.libraries.length > 0} fallback={<span class="subtle">no installed library</span>}>
-                        <For each={t.libraries}>
-                          {(l, k) => (
-                            <>
-                              {k() > 0 ? ", " : ""}
-                              <A class="mono oenv-link" href={libraryManageHref(props.org, l)}>
-                                {libraryId(l)}
-                              </A>
-                            </>
-                          )}
-                        </For>
-                      </Show>
-                    </td>
-                  </tr>
-                )}
-              </For>
-            </tbody>
-          </table>
-        </div>
-      </Show>
-      <p class="subtle">
-        <small>
-          Trust is given on a library's page and needs a passkey. A policy can still refuse the
-          forge token for some projects.
-        </small>
-      </p>
+    <Show when={libs.error ? undefined : libs()}>
+      {(d) => <TrustedSources org={props.org} trusted={d().trusted_sources} installed={d().installations} />}
     </Show>
   );
 }
@@ -403,7 +331,7 @@ function ListDialog(props: {
         </>
       }
     >
-      <ModalSection n={1} title="List">
+      <ModalSection title="List">
         <Field label="Name" required error={errors().name} help="Letters, digits, -, _ or .">
           <Input mono value={form().name} onValue={(v) => set("name", v)} disabled={!!props.record} />
         </Field>
@@ -421,7 +349,7 @@ function ListDialog(props: {
         </Field>
       </ModalSection>
       <Show when={props.level === "org"}>
-        <ModalSection n={2} title="Applies to">
+        <ModalSection title="Applies to">
           <Field label="Projects" help="Comma-separated; * matches any run of characters. Empty: every project.">
             <Input mono value={form().projects} onValue={(v) => set("projects", v)} />
           </Field>
@@ -430,7 +358,7 @@ function ListDialog(props: {
           </Field>
         </ModalSection>
       </Show>
-      <ModalSection n={props.level === "org" ? 3 : 2} title="Mode">
+      <ModalSection title="Mode">
         <Field
           label="Mode"
           help="Audit records what the list would deny and denies nothing. Enforce denies."

@@ -1,7 +1,7 @@
 // Who may change one environment's protection rules without being an admin of
 // the org: its maintainers. Shown to the org's admins on the environment's
 // manage page. Adding one asks for a passkey, which `send` handles.
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { A } from "@solidjs/router";
 import {
   addEnvironmentMaintainer,
@@ -11,6 +11,7 @@ import {
 import { absTime, relTime } from "../fmt";
 import { orgHref } from "../settings-nav";
 import BusyButton, { useAction, useBusy } from "./BusyButton";
+import { DetailRow, DetailRows } from "./DetailRows";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import PrincipalSearch from "./PrincipalSearch";
@@ -40,52 +41,54 @@ export default function EnvironmentMaintainers(props: { org: string; env: string
       <div class="panel-h">
         <span>Maintainers</span>
         <button class="btn btn-ghost btn-sm" onClick={() => setAdding(true)}>
-          <Icon icon="plus" size={14} /> Add a maintainer
+          <Icon icon="plus" size={14} /> Add maintainer
         </button>
       </div>
-      <div class="secrets-body">
-        <p class="f-help">
-          People who change who approves here and the other rules, and nothing else, without being an admin of{" "}
-          {props.org}. Each change asks for their passkey.
-        </p>
-        <Show when={failure()}>
-          <p class="error">{failure()}</p>
-        </Show>
-        <Show when={!maintainers.error} fallback={<p class="error">Could not load the maintainers.</p>}>
-          <Show when={maintainers.latest !== undefined} fallback={<p class="empty">loading…</p>}>
-            <Show when={rows().length > 0} fallback={<p class="empty">Nobody. Admins of {props.org} change the rules.</p>}>
-              <ul class="tok-list" aria-label="Maintainers">
-                <For each={rows()}>
-                  {(m) => (
-                    <li class="tok">
-                      <div class="tok-head">
-                        <Icon icon="user" size={15} class="tok-icon" />
-                        <span class="tok-name">{m.person.display_name || m.person.handle}</span>
-                        <span class="oenv-name mono">{m.person.handle}</span>
-                        <span class="oenv-actions">
-                          <BusyButton
-                            class="btn btn-ghost btn-sm"
-                            busy={removing.busy(m.person.id)}
-                            busyLabel="Removing…"
-                            onClick={() => remove(m.person.id)}
-                          >
-                            Remove
-                          </BusyButton>
-                        </span>
-                      </div>
-                      <div class="tok-facts">
-                        <span title={absTime(m.granted_at)}>
-                          added by {m.granted_by} · {relTime(m.granted_at)}
-                        </span>
-                      </div>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-          </Show>
-        </Show>
-      </div>
+      <Show when={failure()}>
+        <p class="error panel-note">{failure()}</p>
+      </Show>
+      <Switch
+        fallback={
+          <DetailRows>
+            <For each={rows()}>
+              {(m) => (
+                <DetailRow
+                  label={m.person.display_name || m.person.handle}
+                  note={
+                    <span title={absTime(m.granted_at)}>
+                      Added by {m.granted_by} · {relTime(m.granted_at)}
+                    </span>
+                  }
+                  action={
+                    <BusyButton
+                      class="row-act"
+                      busy={removing.busy(m.person.id)}
+                      busyLabel="Removing…"
+                      onClick={() => remove(m.person.id)}
+                    >
+                      Remove
+                    </BusyButton>
+                  }
+                >
+                  <span class="mono">{m.person.handle}</span>
+                </DetailRow>
+              )}
+            </For>
+          </DetailRows>
+        }
+      >
+        <Match when={maintainers.error}>
+          <p class="error panel-note">Could not load the maintainers.</p>
+        </Match>
+        <Match when={maintainers.latest === undefined}>
+          <p class="empty panel-note">loading…</p>
+        </Match>
+        <Match when={rows().length === 0}>
+          <p class="empty panel-note">
+            None. A maintainer changes these rules without being an admin of {props.org}.
+          </p>
+        </Match>
+      </Switch>
       <Show when={adding()}>
         <AddDialog
           org={props.org}
@@ -111,7 +114,7 @@ function AddDialog(props: { org: string; env: string; onClose: () => void; onAdd
     <Modal
       eyebrow={`${props.org} · ${props.env}`}
       title="Add a maintainer"
-      purpose={`They change who approves in ${props.env} and its other rules.`}
+      purpose={`They change the approvers and the other rules of ${props.env}, each time with their passkey.`}
       busy={add.busy()}
       onClose={props.onClose}
       footer={

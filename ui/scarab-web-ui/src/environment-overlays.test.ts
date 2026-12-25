@@ -3,16 +3,17 @@ import {
   eligibilityLabel,
   isPermissive,
   listedOverlayTag,
-  refLayersLabel,
   rulesToForm,
-  tightenable,
   STAR_ONLY_PATTERN_ERROR,
   toEligibilityBody,
   toGrantBody,
   toProtectionBody,
   unprotectedBanner,
   unprotectedButOpen,
+  withOverlay,
+  type ProtectionBody,
 } from "./environment-overlays";
+import fixture from "../../../crates/scarab-server/tests/fixtures/effective_protection_cases.json";
 
 const blank = () => rulesToForm(null);
 
@@ -46,17 +47,6 @@ describe("labels", () => {
     expect(isPermissive({ ...permissive, require_reason: true })).toBe(false);
   });
 
-  it("ref layers are ANDed, never intersected", () => {
-    expect(refLayersLabel([[], []])).toBe("any ref");
-    // [main] and [tags/*] intersect to [] — which would wrongly read "any ref".
-    expect(refLayersLabel([["refs/heads/main"], ["refs/tags/*"]])).toBe(
-      "refs/heads/main  AND  refs/tags/*",
-    );
-    expect(refLayersLabel([[], ["refs/heads/main", "refs/heads/release/*"]])).toBe(
-      "refs/heads/main | refs/heads/release/*",
-    );
-  });
-
   it("an empty eligibility list admits no project", () => {
     expect(eligibilityLabel({ all_projects: false, projects: [] })).toBe("no project yet");
     expect(eligibilityLabel({ all_projects: true, projects: [] })).toBe("all projects");
@@ -77,15 +67,13 @@ describe("labels", () => {
   });
 });
 
-describe("tightenable", () => {
-  it("offers eligible environments and ones already holding an overlay, by name", () => {
-    const envs = [
-      { name: "staging", eligible: true, overlay: null },
-      { name: "prod", eligible: false, overlay: { approvers: [] } },
-      { name: "qa", eligible: false, overlay: null },
-      { name: "dev", eligible: true },
-    ];
-    expect(tightenable(envs).map((e) => e.name)).toEqual(["dev", "prod", "staging"]);
+// The dialog's own copy of the server's merge, checked against the cases the
+// server's test reads.
+describe("withOverlay", () => {
+  const cases = fixture.cases as { name: string; baseline: ProtectionBody; overlay: ProtectionBody | null; effective: object }[];
+  it.each(cases.flatMap((c) => (c.overlay ? [[c.name, c, c.overlay] as const] : [])))("%s", (_name, c, overlay) => {
+    const env = { baseline: c.baseline, effective: { ...c.effective, approvers: ["stale"], wait_timer_s: -1 } };
+    expect(withOverlay(env, overlay).effective).toEqual(c.effective);
   });
 });
 
@@ -135,10 +123,10 @@ describe("unprotected environments", () => {
     expect(
       unprotectedBanner([env(permissive, true), env(permissive, false, ["api"]), env(guarded, true)]),
     ).toBe(
-      "2 environments take deploys with no baseline rule: only each project's own overlay protects them. Set a baseline on each.",
+      "2 environments take deploys with no rules.",
     );
     expect(unprotectedBanner([env(permissive, true)])).toBe(
-      "1 environment takes deploys with no baseline rule: only each project's own overlay protects it. Set a baseline on it.",
+      "1 environment takes deploys with no rules.",
     );
   });
 

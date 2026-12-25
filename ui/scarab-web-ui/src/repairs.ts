@@ -16,7 +16,7 @@ export interface FactRow {
 export function factRows(f: DiagnosisFacts): FactRow[] {
   if (f.kind === "connection_move") {
     const rows: FactRow[] = [
-      { label: "Repository", value: `${f.owner}/${f.name}` },
+      { label: "Repository", value: diagnosedRepo(f) },
       { label: "Bound through now", value: f.from_connection_id },
       { label: "Moves to", value: f.to_connection_id },
       { label: "Repository id", value: String(f.forge_repo_id) },
@@ -29,7 +29,7 @@ export function factRows(f: DiagnosisFacts): FactRow[] {
     return rows;
   }
   const rows: FactRow[] = [
-    { label: "Repository", value: `${f.owner}/${f.name}` },
+    { label: "Repository", value: diagnosedRepo(f) },
     { label: "Connection", value: f.connection_id },
     { label: "Id the Project records", value: String(f.recorded_id) },
     { label: "Id the forge answers", value: String(f.new_id) },
@@ -42,6 +42,18 @@ export function factRows(f: DiagnosisFacts): FactRow[] {
     rows.push(createdAt(f.new_created_at));
   }
   return rows;
+}
+
+/** The repository a Diagnosis is about, as its row names it. */
+export function diagnosedRepo(f: DiagnosisFacts): string {
+  return `${f.owner}/${f.name}`;
+}
+
+/** What holds until the Repair is applied, by kind. */
+export function untilRepaired(f: Pick<DiagnosisFacts, "kind">): string {
+  return f.kind === "connection_move"
+    ? "Closes in a day if it is not applied"
+    : "Runs nothing until it is repaired or disabled";
 }
 
 /** What the review dialog says of a kind: its title, what the Repair does,

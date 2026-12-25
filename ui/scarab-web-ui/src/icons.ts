@@ -49,6 +49,7 @@ import {
   Trash2,
   X,
   Copy,
+  Pencil,
   Info,
   Minus,
   Pause,
@@ -124,6 +125,8 @@ const ICONS: Record<string, IconNode> = {
   "file-code": FileCode as IconNode,
   "trash-2": Trash2 as IconNode,
   x: X as IconNode,
+  // Renaming, in a menu.
+  pencil: Pencil as IconNode,
   // Duplicating an Environment.
   copy: Copy as IconNode,
   // The About page and its user-menu entry.

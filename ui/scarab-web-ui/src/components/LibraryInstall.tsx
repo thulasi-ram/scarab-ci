@@ -97,7 +97,7 @@ export default function InstallLibraryDialog(props: {
         </>
       }
     >
-      <ModalSection n={1} title="Source">
+      <ModalSection title="Source">
         <Field
           label="File"
           required
@@ -139,7 +139,7 @@ export default function InstallLibraryDialog(props: {
           </Select>
         </Field>
       </ModalSection>
-      <ModalSection n={2} title="Name">
+      <ModalSection title="Name">
         <Field
           label="Name"
           error={props.upgrade ? null : libraryNameError(form().name.trim())}

@@ -19,11 +19,12 @@
 //
 // Gating here is presentation: the server enforces `Administer` on the org
 // for every request an org section makes.
-import { For, Match, Show, Switch, createMemo, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, type JSX } from "solid-js";
 import { A, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import { me } from "../session";
 import {
   activeSectionHref,
+  administers,
   legacyRedirect,
   navGroup,
   decodeParam,
@@ -43,7 +44,8 @@ import {
 import LinkedAccounts from "../components/LinkedAccounts";
 import SecuritySettings from "../components/SecuritySettings";
 import AppearanceSettings from "../components/AppearanceSettings";
-import Connections, { NewOrgConnection, WaitingConnections } from "../components/Connections";
+import Connections from "../components/Connections";
+import { NewOrgConnection, WaitingConnections } from "../components/NewOrgConnection";
 import { waitingCount } from "../waiting-connections";
 import Members from "../components/Members";
 import Groups from "../components/Groups";
@@ -71,6 +73,8 @@ import Icon from "../components/Icon";
 import { HomeCrumb } from "../components/PageCrumbs";
 import SearchSelect, { type SelectOption } from "../components/SearchSelect";
 import SettingsMenu from "../components/SettingsMenu";
+import { PageActions, PageActionSlot } from "../components/PageAction";
+import { openRepairs, watchDiagnoses } from "../open-repairs";
 
 const IDENTITY_ERROR = "Could not load your identity. Is the server up?";
 
@@ -96,7 +100,7 @@ export function NewOrgSettings() {
       <div class="page-head">
         <h1>{NEW_ORG_LABEL}</h1>
       </div>
-      <p class="page-sub">its first forge connection</p>
+      <p class="page-sub">a forge account, created by its first connection</p>
       <WaitingConnections />
       <NewOrgConnection />
     </SettingsFrame>
@@ -143,7 +147,14 @@ function SettingsShell(props: { kind: SettingsGroupKind; org?: string; section?:
     >
       <SettingsFrame kind={props.kind} org={props.org} section={props.section}>
         <Show when={section()} fallback={<NotFound />}>
-          {(s) => <SectionPage kind={props.kind} org={props.org} section={s()} />}
+          {(s) => (
+            <SectionPage
+              kind={props.kind}
+              org={props.org}
+              handle={me.error ? undefined : me()?.handle}
+              section={s()}
+            />
+          )}
         </Show>
       </SettingsFrame>
     </Show>
@@ -173,6 +184,11 @@ export function SettingsFrame(props: {
   const location = useLocation();
   const group = createMemo(() => (me() ? navGroup(me()!, props.kind, props.org) : undefined));
   const active = createMemo(() => activeSectionHref(location.pathname));
+  createEffect(() => {
+    if (props.kind === "org") watchDiagnoses(administers(me(), props.org) ? props.org! : null);
+  });
+  const items = () =>
+    (group()?.items ?? []).map((i) => (i.id === "repairs" ? { ...i, count: openRepairs() } : i));
 
   return (
     <section class="page">
@@ -184,7 +200,7 @@ export function SettingsFrame(props: {
           <SettingsMenu
             label="Settings"
             heading={g().heading}
-            items={g().items}
+            items={items()}
             active={active()}
             top={
               <Show when={showsOrgPick(g())}>
@@ -219,7 +235,12 @@ export interface Crumb {
  * the trail from the section down to this page, e.g.
  * Environments › production › Edit.
  */
-export function SettingsCrumbs(props: { trail: Crumb[]; sub: JSX.Element }) {
+export function SettingsCrumbs(props: {
+  trail: Crumb[];
+  sub: JSX.Element;
+  /** Actions beside the title. */
+  actions?: JSX.Element;
+}) {
   return (
     <>
       <div class="page-head">
@@ -249,6 +270,9 @@ export function SettingsCrumbs(props: { trail: Crumb[]; sub: JSX.Element }) {
             )}
           </For>
         </h1>
+        <Show when={props.actions}>
+          <div class="page-actions">{props.actions}</div>
+        </Show>
       </div>
       <p class="page-sub">{props.sub}</p>
     </>
@@ -293,20 +317,27 @@ function OrgPick(props: { org?: string; orgs: OrgChoice[]; newOrg: boolean; sect
   );
 }
 
-function SectionPage(props: { kind: SettingsGroupKind; org?: string; section: SettingsSection }) {
+function SectionPage(props: {
+  kind: SettingsGroupKind;
+  org?: string;
+  /** Your handle: the id grants and approver lists name, matched exactly. */
+  handle?: string;
+  section: SettingsSection;
+}) {
   // The body is built once per org and section: a body reads the org when it
   // is built, so switching org on the same section (the org picker, ⌘K) must
   // build it again, not only switching section. The child keeps its
   // parameter: Show calls a child function only when it takes one.
   const key = createMemo(() => `${props.kind}:${props.org ?? ""}:${props.section.id}`);
   return (
-    <>
+    <PageActions>
       <div class="page-head">
         <h1>{props.section.label}</h1>
+        <PageActionSlot />
       </div>
       <p class="page-sub">
-        <Show when={props.kind === "org"} fallback="your account">
-          <span class="mono">{props.org}</span>
+        <Show when={props.kind === "org" || props.handle} fallback="your account">
+          <span class="mono">{props.kind === "org" ? props.org : props.handle}</span>
         </Show>{" "}
         · {props.section.sub}
       </p>
@@ -315,7 +346,7 @@ function SectionPage(props: { kind: SettingsGroupKind; org?: string; section: Se
           props.kind === "account" ? accountBody(props.section.id) : orgBody(props.section.id, props.org!)
         }
       </Show>
-    </>
+    </PageActions>
   );
 }
 

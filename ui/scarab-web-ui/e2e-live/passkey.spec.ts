@@ -50,7 +50,7 @@ test("a person signs in, enrolls a passkey, and confirms a secret write with it"
   });
 
   // The first passkey: this login is fresh, so nothing else is asked.
-  await page.locator("#security").getByRole("button", { name: "Add passkey" }).click();
+  await page.getByRole("button", { name: "Add passkey" }).click();
   const add = page.getByRole("dialog", { name: "Add a passkey" });
   await add.getByRole("textbox", { name: "Passkey name" }).fill("e2e key");
   await add.getByRole("button", { name: "Add passkey" }).click();
@@ -60,8 +60,8 @@ test("a person signs in, enrolls a passkey, and confirms a secret write with it"
   // sends it again by itself.
   const secret = `STEP_UP_${Date.now()}`;
   await page.goto(`/orgs/${org}/settings/secrets`);
-  const panel = page.locator(".panel", { hasText: `Org secrets · ${org}` });
-  await panel.getByRole("button", { name: "New secret" }).click();
+  const secrets = page.locator("section.page");
+  await secrets.getByRole("button", { name: "New secret" }).click();
   const form = page.getByRole("dialog", { name: "New secret" });
   await form.getByRole("textbox", { name: "Name" }).fill(secret);
   await form.getByLabel("Value").fill("confirmed with a passkey");
@@ -69,7 +69,7 @@ test("a person signs in, enrolls a passkey, and confirms a secret write with it"
 
   const stepUp = page.getByRole("dialog", { name: "Confirm it's you" });
   await expect(stepUp).toContainText("Write a secret");
-  await expect(panel.getByRole("button", { name: new RegExp(secret) })).toHaveCount(0);
+  await expect(secrets.getByRole("button", { name: new RegExp(secret) })).toHaveCount(0);
   await stepUp.getByRole("button", { name: "Confirm with passkey" }).click();
-  await expect(panel.getByRole("button", { name: new RegExp(secret) })).toBeVisible();
+  await expect(secrets.getByRole("button", { name: new RegExp(secret) })).toBeVisible();
 });

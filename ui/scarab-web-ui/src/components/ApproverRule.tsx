@@ -1,10 +1,10 @@
 // An approver list being edited, and who it lets approve.
 //
 // `ApproverEntries` is the list: one line per person, group or forge team,
-// each with a remove button, and a search that adds one. `ApproverRoster` is the other
-// half: every person who can approve under the list as it stands in the form,
-// each once, with how they count. The Environment page shows both side by
-// side; the overlay dialog shows the list with `whoCanApprove` under it.
+// each with a remove button, and a search that adds one. `whoCanApprove` is
+// the other half in one line: every person who can approve under the list as
+// it stands in the form. The Environment page and the overlay dialog show it
+// under the list.
 import { createResource, createSignal, For, Show } from "solid-js";
 import { addForgeGroup, listForgeGroups, listForgeTeams, listGroups, type ForgeTeam } from "../api/client";
 import {
@@ -12,7 +12,6 @@ import {
   entryFacts,
   headCount,
   namesAGroup,
-  notSignedInText,
   peopleCount,
   roster,
   rosterHeading,
@@ -54,8 +53,6 @@ export function ApproverEntries(props: {
   org: string;
   entries: Entry[];
   groups: ApproverGroups;
-  /** Shown, not edited: no entry can be added or removed. */
-  readOnly?: boolean;
   /** The caller may not list the org's people or its forge's teams: they add
    *  a person by handle, or a group or team somebody named before. */
   byHandle?: boolean;
@@ -127,36 +124,32 @@ export function ApproverEntries(props: {
                     <div class="subtle">{e.problem}</div>
                   </Show>
                 </div>
-                <Show when={!props.readOnly}>
-                  <button
-                    type="button"
-                    class="appr-rm"
-                    aria-label={`Remove ${e.name}`}
-                    title="Take off the list"
-                    onClick={() => props.onRefs(refs().filter((r) => r !== e.ref))}
-                  >
-                    <Icon icon="x" size={14} />
-                  </button>
-                </Show>
+                <button
+                  type="button"
+                  class="appr-rm"
+                  aria-label={`Remove ${e.name}`}
+                  title="Take off the list"
+                  onClick={() => props.onRefs(refs().filter((r) => r !== e.ref))}
+                >
+                  <Icon icon="x" size={14} />
+                </button>
               </li>
             )}
           </For>
         </ul>
       </Show>
-      <Show when={!props.readOnly}>
-        <PrincipalSearch
-          org={props.org}
-          placeholder={
-            props.byHandle ? "Add a group, or a person by full handle" : "Add a person, a group or a forge team"
-          }
-          byHandle={props.byHandle}
-          groups={offered()}
-          onPickGroup={pickGroup}
-          onPick={add}
-          onTyping={onTyping}
-          asking={forgeTeams.loading ? "Asking the forge for its teams…" : null}
-        />
-      </Show>
+      <PrincipalSearch
+        org={props.org}
+        placeholder={
+          props.byHandle ? "Add a group, or a person by full handle" : "Add a person, a group or a forge team"
+        }
+        byHandle={props.byHandle}
+        groups={offered()}
+        onPickGroup={pickGroup}
+        onPick={add}
+        onTyping={onTyping}
+        asking={forgeTeams.loading ? "Asking the forge for its teams…" : null}
+      />
       <Show when={adding.busy()}>
         <p class="fieldnote" role="status">
           <span class="btn-spin" aria-hidden="true" /> Reading who is in the team…
@@ -173,55 +166,8 @@ export function ApproverEntries(props: {
   );
 }
 
-/** How many people the roster shows before "Show all". */
-const SHOWN = 12;
-
-export function ApproverRoster(props: { entries: Entry[] }) {
-  const [all, setAll] = createSignal(false);
-  const rows = () => roster(props.entries);
-  const shown = () => (all() ? rows() : rows().slice(0, SHOWN));
-  const hidden = () => props.entries.filter((e) => e.people === null && !e.problem);
-  return (
-    <>
-      <h3 class="appr-now-h" aria-live="polite">
-        {rosterHeading(props.entries)}
-      </h3>
-      <Show when={rows().length > 0}>
-        <ul class="appr-roster" aria-label="Who can approve">
-          <For each={shown()}>
-            {(r) => (
-              <li>
-                <span>
-                  <Show when={r.person.display_name}>
-                    <span class="ps-name">{r.person.display_name}</span>{" "}
-                  </Show>
-                  <span class="ps-id mono">{r.person.handle}</span>
-                </span>
-                <span class="appr-via">{r.via.join(", ")}</span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-      <Show when={rows().length > shown().length}>
-        <button type="button" class="btn btn-ghost btn-sm" onClick={() => setAll(true)}>
-          Show all {rows().length}
-        </button>
-      </Show>
-      <For each={props.entries.flatMap((e) => notSignedInText(e) ?? [])}>{(text) => <p class="f-help">{text}</p>}</For>
-      <For each={hidden()}>
-        {(e) => (
-          <p class="f-help">
-            {peopleCount(e.size)} in {e.name}
-          </p>
-        )}
-      </For>
-      <Show when={props.entries.length > 0}>
-        <p class="f-help">Each of them also needs Write on the repository the run belongs to.</p>
-      </Show>
-    </>
-  );
-}
+/** How many people the line names before "and 4 more". */
+const NAMED = 12;
 
 /** The roster in one line: `9 people can approve now: alice, bob, …`. */
 export function whoCanApprove(entries: readonly Entry[]): string {
@@ -229,6 +175,6 @@ export function whoCanApprove(entries: readonly Entry[]): string {
   const { people, exact } = headCount(entries);
   if (people === 0 || !exact) return `${heading}.`;
   const names = roster(entries).map((r) => r.person.handle);
-  const more = names.length - SHOWN;
-  return `${heading}: ${names.slice(0, SHOWN).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+  const more = names.length - NAMED;
+  return `${heading}: ${names.slice(0, NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
 }

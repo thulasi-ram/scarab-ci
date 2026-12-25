@@ -20,6 +20,8 @@ test("Enable shows a spinner, sends one request, and shows its result in the row
   const other = page.locator(".org-repo-row").filter({ hasText: "terraform-modules" });
   const enable = row.getByRole("button", { name: "Enable" });
   await expect(enable).toBeEnabled();
+  // Measured in the page's font: the fallback's label is under 1px narrower.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
   const idle = (await enable.boundingBox())!;
 
   // Started from the keyboard: the button keeps focus while it runs.

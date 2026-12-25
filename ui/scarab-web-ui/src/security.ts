@@ -41,12 +41,12 @@ export function bannerText(s: SummaryLike | null | undefined): string | null {
 
 /** The posture in one line for the Settings → Security header. */
 export function postureText(s: SummaryLike): string {
-  if (!s.enforced) return "Step-up is off on this server: crown-jewel changes need no passkey.";
+  if (!s.enforced) return "Off on this server: no change asks for a passkey.";
   const missing = s.admins_without_passkey.length;
   const have = Math.max(0, s.admins_total - missing);
-  return `Step-up is enforced. ${have} of ${s.admins_total} ${
+  return `Enforced · ${have} of ${s.admins_total} ${
     s.admins_total === 1 ? "admin holds" : "admins hold"
-  } a passkey.`;
+  } a passkey`;
 }
 
 /** The event kinds the server writes, in the order the filter offers them. */

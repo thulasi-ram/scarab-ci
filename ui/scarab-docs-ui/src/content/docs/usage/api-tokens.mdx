@@ -100,9 +100,10 @@ The id names the token; it is never the secret, and it cannot be used to authent
 Org admins see every token issued in their org under **Settings › Organization settings › API
 tokens** (`/orgs/<org>/settings/tokens`), or with `GET /v1/orgs/{org}/tokens`. Each row shows the
 token's name, owner, scope and ceiling, its state (**active**, **expires soon** within 14 days,
-**revoked**, **expired**, **never used**), when it was last used, how many calls it has made,
-when it was created, and when it expires. Sort it with `?sort=last_used` (the default),
-`?sort=use_count` or `?sort=created`; each sorts newest or largest first. An admin can revoke any
+**revoked**, **expired**, **never used**), when it was last used, when it was created, and when it expires.
+The name opens the rest: the operations it is limited to and how many calls it has made. The
+**Last used**, **Calls** and **Created** headers sort the list, the newest or the most first. The API sorts with
+`?sort=last_used` (the default), `?sort=use_count` or `?sort=created`. An admin can revoke any
 token in the org (`DELETE /v1/orgs/{org}/tokens/{id}`). Nobody mints from this page.
 
 Last use and the call count are approximate. The server counts calls in memory and writes them

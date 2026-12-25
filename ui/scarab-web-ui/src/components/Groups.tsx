@@ -16,6 +16,7 @@ import BusyButton, { useAction } from "./BusyButton";
 import { Field, Input } from "./Field";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
+import PageAction from "./PageAction";
 import Pill from "./Pill";
 
 export default function Groups(props: { org: string }) {
@@ -27,22 +28,15 @@ export default function Groups(props: { org: string }) {
 
   return (
     <>
+      <Show when={kept()}>
+        <PageAction>
+          <button class="btn btn-primary btn-sm" onClick={() => setCreating(true)}>
+            <Icon icon="plus" size={14} /> New group
+          </button>
+        </PageAction>
+      </Show>
       <div class="panel">
-        <div class="panel-h">
-          <span>
-            Groups · {props.org} <span class="tok-count">{groups.loading ? "" : rows().length}</span>
-          </span>
-          <Show when={kept()}>
-            <button class="btn btn-primary btn-sm" onClick={() => setCreating(true)}>
-              <Icon icon="plus" size={14} /> New group
-            </button>
-          </Show>
-        </div>
         <div class="secrets-body">
-          <p class="subtle">
-            A group names people an environment's approvers can list together. It gives nobody a role:
-            to approve, a person also needs Write on the repository.
-          </p>
           <Show when={groups.error}>
             <p class="error">Could not load the groups.</p>
           </Show>
@@ -52,19 +46,21 @@ export default function Groups(props: { org: string }) {
               fallback={
                 <Show when={!groups.error}>
                   <p class="empty">
-                    {kept() ? `No groups in ${props.org} yet.` : "This server does not keep groups."}
+                    {kept()
+                      ? `No groups in ${props.org}. A group names people who can approve a deploy together; it gives nobody a role.`
+                      : "This server does not keep groups."}
                   </p>
                 </Show>
               }
             >
               <div class="table-scroll">
-                <table class="table lib-table person-table" aria-label="Groups">
+                <table class="table lib-table person-table fold" aria-label="Groups">
                   <thead>
                     <tr>
                       <th>Group</th>
                       <th>People</th>
                       <th>Approver for</th>
-                      <th />
+                      <th class="acts" />
                     </tr>
                   </thead>
                   <tbody>
@@ -72,7 +68,7 @@ export default function Groups(props: { org: string }) {
                       {(g) => (
                         <tr>
                           <td class="keep">
-                            <A class="person-name" href={groupHref(props.org, g.id)}>
+                            <A class="person-name oenv-link" href={groupHref(props.org, g.id)}>
                               {g.name}
                             </A>
                           </td>
@@ -88,13 +84,13 @@ export default function Groups(props: { org: string }) {
                               {peopleCount(counted(g).length)}
                             </Show>
                           </td>
-                          <td>
+                          <td data-th="Approver for:">
                             <Show when={g.used_by.length > 0} fallback={<span class="subtle">nothing yet</span>}>
                               <UsedBy org={props.org} uses={g.used_by} />
                             </Show>
                           </td>
                           <td class="acts keep">
-                            <A class="btn btn-ghost btn-sm" href={groupHref(props.org, g.id)}>
+                            <A class="row-act" href={groupHref(props.org, g.id)}>
                               Manage
                             </A>
                           </td>
@@ -128,23 +124,20 @@ function ForgeTeams(props: { org: string }) {
           <span>
             Forge teams <span class="tok-count">{teams.error ? "" : rows().length}</span>
           </span>
+          <span class="subtle">Added on an environment's page</span>
         </div>
         <div class="secrets-body">
-          <p class="subtle">
-            Teams on the forge that an environment's approvers can name. Who is in one is decided there. Add a team on
-            an environment's page.
-          </p>
           <Show when={teams.error}>
             <p class="error">Could not load the forge teams.</p>
           </Show>
           <Show when={rows().length > 0}>
             <div class="table-scroll">
-              <table class="table lib-table person-table" aria-label="Forge teams">
+              <table class="table lib-table person-table fold" aria-label="Forge teams">
                 <thead>
                   <tr>
                     <th>Team</th>
                     <th>People</th>
-                    <th>Read</th>
+                    <th>Last read</th>
                     <th>Approver for</th>
                   </tr>
                 </thead>
@@ -153,35 +146,42 @@ function ForgeTeams(props: { org: string }) {
                     {(t) => {
                       const { people, notSignedIn } = teamMembers(t);
                       return (
-                        <tr>
-                          <td class="keep">
-                            <span class="person-name">{t.name}</span>
-                          </td>
-                          <td>
-                            {peopleCount(people.length)}
-                            <Show when={notSignedIn.length > 0}>
-                              <div class="subtle" title={notSignedIn.join(", ")}>
-                                {notSignedIn.length} not signed in
-                              </div>
-                            </Show>
-                          </td>
-                          <td>
-                            <span title={absTime(t.read_at)}>{relTime(t.read_at)}</span>
-                            <Show when={t.problem}>
-                              <div class="subtle">
+                        <>
+                          <tr classList={{ "has-line": !!t.problem }}>
+                            <td class="keep">
+                              <span class="person-name">{t.name}</span>
+                            </td>
+                            <td>
+                              {peopleCount(people.length)}
+                              <Show when={notSignedIn.length > 0}>
+                                <div class="subtle" title={notSignedIn.join(", ")}>
+                                  {notSignedIn.length} not signed in
+                                </div>
+                              </Show>
+                            </td>
+                            <td data-th="Last read:" title={absTime(t.read_at)}>
+                              {relTime(t.read_at)}
+                              <Show when={t.problem}>
+                                {" "}
                                 <Pill tone="warn" look="dashed">
                                   cannot be read
-                                </Pill>{" "}
-                                {t.problem}
-                              </div>
-                            </Show>
-                          </td>
-                          <td>
-                            <Show when={t.used_by.length > 0} fallback={<span class="subtle">nothing yet</span>}>
-                              <UsedBy org={props.org} uses={t.used_by} />
-                            </Show>
-                          </td>
-                        </tr>
+                                </Pill>
+                              </Show>
+                            </td>
+                            <td data-th="Approver for:">
+                              <Show when={t.used_by.length > 0} fallback={<span class="subtle">nothing yet</span>}>
+                                <UsedBy org={props.org} uses={t.used_by} />
+                              </Show>
+                            </td>
+                          </tr>
+                          {/* Why it cannot be read, on a line of its own: the
+                              forge's message can be long. */}
+                          <Show when={t.problem}>
+                            <tr class="row-line">
+                              <td colspan="4">{t.problem}</td>
+                            </tr>
+                          </Show>
+                        </>
                       );
                     }}
                   </For>

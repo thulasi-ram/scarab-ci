@@ -63,10 +63,10 @@ describe("bannerText", () => {
 describe("postureText", () => {
   it("counts the admins who CAN confirm, out of all of them", () => {
     expect(postureText(summary(true, ["j.lee"], 3))).toBe(
-      "Step-up is enforced. 2 of 3 admins hold a passkey.",
+      "Enforced · 2 of 3 admins hold a passkey",
     );
-    expect(postureText(summary(true, [], 1))).toBe("Step-up is enforced. 1 of 1 admin holds a passkey.");
-    expect(postureText(summary(false, [], 3))).toMatch(/off/);
+    expect(postureText(summary(true, [], 1))).toBe("Enforced · 1 of 1 admin holds a passkey");
+    expect(postureText(summary(false, [], 3))).toMatch(/^Off/);
   });
 });
 

@@ -1,23 +1,18 @@
-// A numbered section of a form: the Environment edit page and every dialog
-// that asks three or more questions.
+// A titled part of a long form on a page: the title at the left, its fields
+// beside it, as a dialog's ModalSection lays them out. No numbers: the parts
+// have no order.
 import { Show, type JSX } from "solid-js";
 
-export default function FormSection(props: {
-  n: number;
-  title: string;
-  note?: string;
-  children: JSX.Element;
-}) {
+export default function FormSection(props: { title: string; note?: string; children: JSX.Element }) {
   return (
-    <section class="env-sec">
-      <h2 class="env-sec-h">
-        <span class="env-sec-n mono">{props.n}</span>
-        {props.title}
-      </h2>
-      <Show when={props.note}>
-        <p class="fieldnote">{props.note}</p>
-      </Show>
-      <div class="env-sec-body">{props.children}</div>
+    <section class="fsec">
+      <h2 class="fsec-h">{props.title}</h2>
+      <div class="fsec-b">
+        <Show when={props.note}>
+          <p class="fieldnote">{props.note}</p>
+        </Show>
+        {props.children}
+      </div>
     </section>
   );
 }
