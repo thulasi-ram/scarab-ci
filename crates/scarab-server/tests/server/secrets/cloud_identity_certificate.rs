@@ -15,7 +15,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use x509_parser::prelude::*;
 
-use scarab_engine::ports::ExecState;
+use scarab_engine::ports::{ExecState, IdentityRefresh};
 use scarab_engine::{AdmittedCloudIdentity, FailureKind, RunStatus};
 use scarab_plugin::{PluginConnection, PluginConnectionAuthScheme, PluginStore};
 use scarab_secrets::SecretScope;
@@ -225,6 +225,53 @@ async fn a_certificate_identity_reaches_the_step_through_its_plugin() {
         journaled.iter().any(|(_, why)| why == "suspended"),
         "no `suspended` row in the journal: {journaled:?}"
     );
+}
+
+/// The leaf core signs for the plugin names the Project and the forge's id of
+/// the repository its Run was created from; a renewal after another repository
+/// became the Project names no id.
+///
+/// Kills: an id lost between the launch and the replica that signs; the id of
+/// the repository created again under the name in an older Run's certificate.
+#[tokio::test]
+async fn a_leaf_names_the_project_and_the_repository_its_run_was_created_from() {
+    let Some(stack) = Stack::new(Default::default()).await else {
+        return;
+    };
+    stack
+        .define(&identity(9, "deploy", "cloud", settings()))
+        .await;
+    stack.install(PLUGIN_ID, "cloud", manifest()).await;
+    stack.bind(&passthrough(PLUGIN_ID, &stack.cloud.url)).await;
+    let plugin = Plugin::default();
+    let does = plugin.clone();
+    stack.plugin_does(move |core| does.clone().exchange(core));
+    let named = || {
+        let der = plugin.exchanged.lock().unwrap().leaf.clone();
+        let (_, leaf) = parse_x509_certificate(&der).unwrap();
+        let subject = leaf.subject();
+        let locality = subject.iter_locality().map(|a| a.as_str().unwrap());
+        let id = subject
+            .iter_state_or_province()
+            .map(|a| a.as_str().unwrap());
+        locality.chain(id).map(String::from).collect::<Vec<_>>()
+    };
+
+    stack.enable_repository(100).await;
+    let run = stack.push("deploy").await;
+    stack.backend.script_outcome(ExecState::Running);
+    stack.launch(&run).await;
+    assert!(stack.launched(&run).await.1.is_some(), "launched");
+    assert_eq!(named(), ["web", "100"]);
+
+    stack.enable_repository(200).await;
+    let renewed = stack.refresh(&run).await;
+    assert!(
+        matches!(renewed, IdentityRefresh::Replaced { .. }),
+        "{renewed:?}"
+    );
+    assert_eq!(named(), ["web"]);
+    stack.cleanup().await;
 }
 
 /// Suspend the installation's exchange connection.

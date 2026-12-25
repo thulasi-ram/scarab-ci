@@ -53,12 +53,12 @@ release.yml uses that version's section as the GitHub Release text. See
   starts again and the build with it. If your table is large, build the index while 0.30 still runs, and the upgrade
   finds it:
   `CREATE INDEX CONCURRENTLY outbox_pending_kind_idx ON outbox (kind, id) WHERE dispatched_at IS NULL AND dead_lettered_at IS NULL;`
-- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0169_revert.sql`, then
-  `rollback/0168_revert.sql`. The first builds the old index on `outbox` again. The second drops the column that records
-  the check lane of each step, so the lanes of existing steps are lost: after another upgrade, a failure in one of them
-  fails its Run. Take `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does not start
-  with them. Every profile that is not `registry_auth_only` or `privileged_only` is then open to forks and to every
-  Project again.
+- **To roll back to 0.30**, scale the servers to zero, back up the database and run `rollback/0170_revert.sql`,
+  `rollback/0169_revert.sql` and `rollback/0168_revert.sql`, in that order. The first drops a column of rows that live a
+  minute. The second builds the old index on `outbox` again. The third drops the column that records the check lane of
+  each step, so the lanes of existing steps are lost: after another upgrade, a failure in one of them fails its Run.
+  Take `allow_fork_code` and `only_for` out of the placement config too: a 0.30 server does not start with them. Every
+  profile that is not `registry_auth_only` or `privileged_only` is then open to forks and to every Project again.
 
 ### Features
 
@@ -90,6 +90,13 @@ release.yml uses that version's section as the GitHub Release text. See
   `scarab rerun` and `scarab retry` send it too, and try up to three times when the answer is lost. They exit with 3, a
   new code, when the server may have accepted the request and the command cannot tell. With `strategy.type: RollingUpdate` this holds once every
   server Pod is new. See [From the CLI](https://thulasi-ram.github.io/scarab-ci/usage/runs/#from-the-cli).
+
+- **A cloud identity certificate names the repository.** Its subject has the Project's name as L and the forge's id of
+  the repository as ST, so one AWS role can give each repository its own resources. The role's trust policy must still
+  pin the identity id (CN), as two Orgs can each have a Project `web`, and the Environment id (OU). Projects' names
+  then show in the cloud's records. With `strategy.type: RollingUpdate`, add a rule on the two fields once every
+  server Pod is new.
+  See [One role for many repositories](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#one-role-for-many-repositories).
 
 ### Enhancement
 

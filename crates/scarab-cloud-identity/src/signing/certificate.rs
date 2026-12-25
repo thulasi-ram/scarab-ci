@@ -25,6 +25,10 @@ pub const CERTIFICATE_LIFETIME_SECS: i64 = 5 * 60;
 /// How long a CA certificate from [`ca_certificate`] is valid: 10 years.
 const CA_LIFETIME_DAYS: i64 = 3_653;
 
+/// The longest L of a certificate's subject, in characters (X.520,
+/// `ub-locality-name`).
+const MAX_LOCALITY_CHARS: usize = 128;
+
 /// The smallest RSA modulus, in bits, a CSR's key may have.
 const MIN_RSA_KEY_BITS: usize = 2048;
 
@@ -123,8 +127,11 @@ impl CertificateAuthority {
     /// The CSR proves its sender holds the key (its signature is checked);
     /// nothing else in it is used. Its subject and extensions are ignored:
     /// the leaf's subject is CN = the identity id, OU = the Environment id
-    /// or `none`, O = the org. Only a P-256 ECDSA or an RSA key of at least
-    /// 2048 bits is accepted.
+    /// or `none`, O = the org, L = the Project, ST = the forge's id of the
+    /// repository. A Project whose name is not fit for L gives no L, and a
+    /// Step with no repository id no ST: a name cut short or a placeholder
+    /// could be another repository's. Only a P-256 ECDSA or
+    /// an RSA key of at least 2048 bits is accepted.
     pub(super) fn sign_leaf(
         &self,
         identity: &CloudIdentityId,
@@ -140,6 +147,12 @@ impl CertificateAuthority {
             dn.push(DnType::OrganizationName, step.org.as_str());
             dn.push(DnType::OrganizationalUnitName, step.environment_id());
             dn.push(DnType::CommonName, identity.as_str());
+            if names_a_repository(&step.project) {
+                dn.push(DnType::LocalityName, step.project.as_str());
+            }
+            if let Some(id) = step.repository_id {
+                dn.push(DnType::StateOrProvinceName, id.to_string());
+            }
             dn
         };
         params.not_before = unix(now - NOT_BEFORE_SKEW_SECS)?;
@@ -258,4 +271,15 @@ pub(super) fn modulus_bits(modulus: &[u8]) -> usize {
         Some(top) => digits.len() * 8 - top.leading_zeros() as usize,
         None => 0,
     }
+}
+
+/// Whether L may hold `project`: the characters GitHub and Forgejo allow in a
+/// repository's name, and no more of them than an L takes. A cloud's rule
+/// puts L into the name of a resource, where `/`, `*` or `$` could reach
+/// another one.
+fn names_a_repository(project: &str) -> bool {
+    (1..=MAX_LOCALITY_CHARS).contains(&project.len())
+        && project
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }

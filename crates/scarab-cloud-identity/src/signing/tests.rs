@@ -238,8 +238,8 @@ fn a_bad_token_key_file_is_refused_without_its_bytes() {
     }
 }
 
-/// A leaf's subject is the identity, the Environment id and the org; it
-/// lives from a minute before signing to 5 minutes after; it is a client
+/// A leaf's subject is the identity, the Environment id, the org, the
+/// Project and the forge's repository id; it lives from a minute before signing to 5 minutes after; it is a client
 /// certificate that cannot sign others; and it verifies against the CA.
 /// What the CSR asked for (its subject, a name, CA:true) is ignored.
 /// Kills: a leaf that copies the CSR's subject or extensions (a Step could
@@ -253,6 +253,12 @@ fn a_leaf_names_the_identity_and_ignores_what_the_csr_asks_for() {
     asked
         .distinguished_name
         .push(rcgen::DnType::CommonName, "root");
+    asked
+        .distinguished_name
+        .push(rcgen::DnType::LocalityName, "api");
+    asked
+        .distinguished_name
+        .push(rcgen::DnType::StateOrProvinceName, "7");
     asked.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let csr = asked.serialize_request(&leaf_key).unwrap();
 
@@ -274,6 +280,11 @@ fn a_leaf_names_the_identity_and_ignores_what_the_csr_asks_for() {
         [prod().id.as_str()]
     );
     assert_eq!(strings(&mut subject.iter_organization()), ["acme"]);
+    assert_eq!(strings(&mut subject.iter_locality()), ["web"]);
+    assert_eq!(
+        strings(&mut subject.iter_state_or_province()),
+        ["9007199254740993"]
+    );
     assert_eq!(leaf.validity().not_before.timestamp(), NOW - 60);
     assert_eq!(leaf.validity().not_after.timestamp(), NOW + 300);
     assert!(!leaf.is_ca());
@@ -339,6 +350,59 @@ fn a_leaf_with_no_environment_says_none() {
         .map(|a| a.as_str().unwrap())
         .collect();
     assert_eq!(ou, [NO_ENVIRONMENT]);
+}
+
+/// A Project name of 128 characters is the L whole; a longer one, an empty one
+/// and one with a character no repository's name has give no L, and a
+/// repository with no recorded id no ST. Kills: a name cut to fit, which
+/// another repository can have; an empty or made-up value, which every such
+/// repository would share; a name that is a pattern or a path in the cloud's
+/// rule.
+#[test]
+fn a_leaf_leaves_out_a_project_or_repository_id_it_cannot_name() {
+    let signer = signer(&rsa_pem(2048));
+    let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let csr = CertificateParams::default()
+        .serialize_request(&leaf_key)
+        .unwrap();
+    for (project, id, named) in [
+        ("w".repeat(128), None, true),
+        ("Web_app-2.0".into(), Some(7), true),
+        ("w".repeat(129), Some(7), false),
+        (String::new(), None, false),
+        ("web/api".into(), None, false),
+        ("*".into(), None, false),
+        ("${aws:username}".into(), None, false),
+        ("web\n".into(), None, false),
+        ("w\u{e9}b".into(), None, false),
+    ] {
+        let of = CredentialStep {
+            project: project.clone(),
+            repository_id: id,
+            ..step(None)
+        };
+        let signed = signer
+            .sign_certificate(
+                &identity(CloudIdentityForm::Certificate),
+                &of,
+                csr.der(),
+                NOW,
+                [1; 16],
+            )
+            .unwrap();
+        let (_, leaf) = parse_x509_certificate(&signed.der).unwrap();
+        let subject = leaf.subject();
+        let locality: Vec<&str> = subject
+            .iter_locality()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        let expected: Vec<&str> = named.then_some(project.as_str()).into_iter().collect();
+        assert_eq!(locality, expected, "{project:?}");
+        assert_eq!(
+            subject.iter_state_or_province().count(),
+            usize::from(id.is_some())
+        );
+    }
 }
 
 /// An RSA key of 2048 bits is accepted; a P-384 key, a CSR whose signature
