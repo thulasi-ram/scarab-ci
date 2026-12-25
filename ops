@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1798225113,"nonce":"35Om0c2oC6f8XSS/9e/zTRPyHxw=","message":"Built and merged to main in pull request 380 (e8cb17ea4), 2026-12-26. Ships with the release after 0.30.0.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1798225113,"nonce":"42bFdQLgoYToi76G/7ZE0Q5VDb4=","status":2}]}
