@@ -9048,8 +9048,9 @@ export interface components {
              * @description `compile`, `when` (a `when:` that could not be decided), `yanked`,
              *     `policy`, `environment`, `event_field`, `forge_token`, `sandbox`,
              *     `registry_credential`, `cloud_identity`, `approval_gate`,
-             *     `plugin_connection`, `schedule` or `upstream` (a loop or too long a
-             *     chain of follow-ups).
+             *     `plugin_connection`, `step_privileges` (a privilege, a `k8s_overlay`
+             *     or a placement profile a Step may not have), `schedule` or `upstream`
+             *     (a loop or too long a chain of follow-ups).
              */
             reason_kind: string;
             sha?: string | null;
@@ -13149,7 +13150,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description JSON `{code, message}`: no Project can move between these connections: `connection_mismatch`, `app_webhook_unconfirmed` or `forge_unread` (see the single Repair's answer). Nothing was recorded */
+            /** @description JSON `{code, message}`: no Project can move between these connections: `connection_mismatch`, `app_webhook_unconfirmed` or `forge_unread` (see the single Repair's answer); or `check_running`: another check of the org's Projects has not ended, ask again when it has. Nothing was recorded */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -19786,7 +19787,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`); the body says why. No run is created */
+            /** @description the caller may not dispatch, an app (an OAuth token or a Plugin) named an Upload or reused a file of another Pipeline file or another input, a token or a Plugin call that may not read Runs (`run.read`) reused a Run's file, the pipeline's Environment does not exist in the org or does not admit this project, a run.create Policy denied the Run, or the Environment's approval-gate rule refused it (no `manual` gate in front of a Step that uses its authority, or one with `gate.approve_when`), or a Step asks for a privilege, a `k8s_overlay` or a placement profile it may not have; the body says why. No run is created */
             403: {
                 headers: {
                     [name: string]: unknown;

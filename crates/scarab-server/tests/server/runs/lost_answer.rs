@@ -12,7 +12,6 @@
 //!
 //! Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::PgPoolOptions;
