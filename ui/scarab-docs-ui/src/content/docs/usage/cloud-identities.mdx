@@ -260,7 +260,7 @@ every Pod that runs as that ServiceAccount. A cloud SDK can use that role in pla
 without a word. So a step that lists `identities:` runs with its identities alone:
 
 - It does not get the ServiceAccount that the operator's placement baseline or default profile sets,
-  also when its identity was withheld. It loses that ServiceAccount's cloud role, its Kubernetes API
+  or the `privileged_only` profile Scarab added to it, also when its identity was withheld. It loses that ServiceAccount's cloud role, its Kubernetes API
   rights and its `imagePullSecrets`. The Run page says so before the step starts, and the pages where
   an identity is created or edited say it when the install sets such a ServiceAccount.
 - It may not name a placement profile that sets a ServiceAccount. Scarab refuses the Run when it is

@@ -72,7 +72,9 @@ A Run started from an unlinked or never-linked account then waits: a person cann
 
 At `run.create`, a Step's `placement_profiles` lists only the profiles the Step names. A Step that
 names none gets the operator's `default: true` profile at launch, and its `placement_profiles` is
-empty.
+empty. Nor does it list the `privileged_only` profile Scarab adds at launch to a Step with
+`privileged` or a capability beyond Docker's default set. Such a Step has `privileged` or
+`add-capabilities:<CAP>` in its `grants`.
 
 ### Linking a forge account without signing in with it
 

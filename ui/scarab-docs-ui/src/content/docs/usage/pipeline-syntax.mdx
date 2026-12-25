@@ -435,7 +435,9 @@ env form are covered under
 A step asks for privilege above the hardened baseline under `security:`. `run_as_root` is
 self-service (root inside the unprivileged sandbox, with its capabilities already dropped, does not escape it);
 `add_capabilities` and `privileged` are governed and take effect only if the environment whitelists
-the image digest.
+the image digest. A step with `privileged`, or with a capability beyond Docker's default set, runs
+only on a placement profile the operator marked `privileged_only`
+([below](#placement-of-a-privileged-step)).
 
 ```yaml
 - id: check
@@ -2286,7 +2288,7 @@ that profile in `placement_profiles`. The baseline and profiles are written by t
 not limited by this list.
 
 The operator's baseline, each named profile in the order you list them (or the `default: true`
-profile when you list none), and then the `k8s_overlay` are merged onto the Pod one after another,
+profile when you list none; a `privileged_only` one last), and then the `k8s_overlay` are merged onto the Pod one after another,
 with a Kubernetes strategic merge:
 
 - Objects merge key by key, and a `null` deletes a key.
@@ -2335,8 +2337,8 @@ Step Pods, service Pods and debug Pods do not mount a Kubernetes ServiceAccount 
 (`automountServiceAccountToken: false`), so code in a step cannot call the Kubernetes API with the
 namespace's default ServiceAccount. A step that needs the API names a placement profile that sets
 both `serviceAccountName` and `automountServiceAccountToken: true`. It cannot also ask for a cloud
-identity: a step with `identities:` gets no ServiceAccount from the baseline or the default profile,
-and may not name a profile that sets one (see
+identity: a step with `identities:` gets no ServiceAccount from the baseline or a profile it did not
+name, and may not name a profile that sets one (see
 [Cloud identities](/scarab-ci/usage/cloud-identities/#the-serviceaccount-a-step-does-not-get)).
 
 A shared service's Pod (pipeline-level `services:`) gets the placement baseline and the
@@ -2379,6 +2381,31 @@ as a configuration error if such a Run reaches launch. It is left out on a `regi
 launch did not find eligible, and on a library step whose `registry_auth` input was `false`. A
 marked profile cannot be the `default` ([Building an image](#building-an-image) shows the map form
 that routes one to the push step).
+
+### Placement of a privileged step
+
+A step with `privileged`, or with a capability beyond Docker's default set, may be able to read the
+Secrets of every Pod on its node. It runs only on a profile the operator marked
+`privileged_only: true`, with the k8s executor:
+
+- When the install has one such profile, you name nothing. Scarab adds it, in place of the
+  `default: true` profile, and the step's page says so.
+- When it has several, name one in `placement_profiles`. The refusal does not list them; ask the
+  operator.
+- When it has none, the Run is refused when it is created, unless the operator allows such steps on
+  shared nodes.
+
+You may name ordinary profiles beside it. The privileged-only one is merged last, whatever order you
+write, so another profile cannot move the step to other nodes. A step without such a grant that names
+a privileged-only profile refuses the Run. `scarab validate --server` and the policy test report
+the same refusals. Each is checked again at launch, where it fails the step as a configuration error.
+
+When the install has several, an invoke step's `placement_profiles` does not reach a library step that
+has `forge_token` or names its own profiles. Such a step runs only if the library itself names the
+privileged-only profile.
+
+An operator sets this up as in
+[Nodes for privileged steps](/scarab-ci/get-started/deploy-helm/#nodes-for-privileged-steps).
 
 ### Node stickiness
 
@@ -2599,4 +2626,5 @@ published nothing.
 - [ADR-0076: Libraries and plugins through `invoke`](/scarab-ci/tech/adr/0076-libraries-and-plugins-through-invoke/)
 - [ADR-0084: One credentialed Step makes every registry write for a multi-arch image](/scarab-ci/tech/adr/0084-one-credentialed-step-makes-every-registry-write-for-a-multi-arch-image/)
 - [ADR-0088: Allowed failures and Check lanes](/scarab-ci/tech/adr/0088-allowed-failures-and-check-lanes/)
+- [ADR-0104: A privileged Step runs only on a privileged-only placement profile](/scarab-ci/tech/adr/0104-a-privileged-step-runs-only-on-a-privileged-only-placement-profile/)
 ```

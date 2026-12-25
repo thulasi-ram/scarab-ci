@@ -600,7 +600,7 @@ Every key in this table exists in `values.yaml`:
 | `scarab.namespace` | `<release ns>-steps` | namespace step Pods launch into (RBAC granted there); see [Where step Pods run](#where-step-pods-run) |
 | `scarab.createNamespace` | `true` | render `<release ns>-steps` when `scarab.namespace` is empty; `false` runs step Pods in the release namespace |
 | `scarab.admissionPolicy.*` | `auto`, `[Deny]` | the admission policy that holds step Pods to their own Secrets and ServiceAccount; see [The step Pod admission policy](#the-step-pod-admission-policy) |
-| `scarab.placement` | `{}` | step Pod baseline and placement profiles; `author_overlay` lists the label, annotation and toleration keys a step's own `k8s_overlay` may set (see [Placement & resources](/scarab-ci/usage/pipeline-syntax/#placement--resources)) |
+| `scarab.placement` | `{}` | step Pod baseline and placement profiles; `author_overlay` lists the label, annotation and toleration keys a step's own `k8s_overlay` may set (see [Placement & resources](/scarab-ci/usage/pipeline-syntax/#placement--resources)); a profile marked `privileged_only` takes the steps with a privileged grant (see [Nodes for privileged steps](#nodes-for-privileged-steps)) |
 | `scarab.publicUrl` | `http://localhost:8080` | where forges reach Scarab: webhook URLs and the run link in commit statuses |
 | `scarab.uiUrl` | `scarab.publicUrl` | where people open the web UI, when that differs from `publicUrl`; see [The UI URL](#the-ui-url) |
 | `scarab.s3.*` | — | object store; set `bucket` to enable S3/MinIO |
@@ -1566,6 +1566,138 @@ the AWS SDK for Go. The step relied on the node's role. Give it a
 that has the role it needs. An SDK may also have read its region from the service: set `AWS_REGION`
 on the step.
 
+### Nodes for privileged steps
+
+A **privileged grant** is `privileged`, or a capability beyond Docker's default set (`SYS_ADMIN`, for
+example). An org admin gives it to an image digest, for one Project in one
+[Environment](/scarab-ci/usage/environments/). Kubernetes warns that a container with
+`privileged: true` can access
+[all Secrets used on its node](https://kubernetes.io/docs/concepts/configuration/secret/), and some
+of these capabilities let a container reach the node too. So a step with such a grant runs only on
+a placement profile you marked `privileged_only: true`, and no other step may name that profile.
+
+Docker's default set is `AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `MKNOD`,
+`NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID` and `SYS_CHROOT`. A step that
+adds only these, or uses `run_as_root`, runs where every other step does.
+
+1. Label and taint the nodes. The taint is what keeps other Pods off. A `NoSchedule` taint does not
+   move the Pods that are already on a node, so take new nodes or drain them.
+
+   ```bash
+   kubectl label node <node> dedicated=scarab-privileged
+   kubectl taint node <node> dedicated=scarab-privileged:NoSchedule
+   ```
+
+2. Add the profile:
+
+   ```yaml
+   scarab:
+     placement:
+       profiles:
+         - name: shed
+           privileged_only: true
+           k8s:
+             spec:
+               nodeSelector: { dedicated: scarab-privileged }
+               tolerations:
+                 - { key: dedicated, operator: Equal, value: scarab-privileged, effect: NoSchedule }
+   ```
+
+3. Check that every node with the label has the taint:
+
+   ```bash
+   kubectl get nodes -l dedicated=scarab-privileged \
+     -o custom-columns=NODE:.metadata.name,TAINTS:.spec.taints
+   ```
+
+Scarab does not look at the nodes. `privileged_only` is your word that they are set apart.
+
+**Which profile a step gets.** With one privileged-only profile, Scarab adds it to every step with a
+privileged grant. With several, each step names one in `placement_profiles`. With none, the Run is
+refused when it is created, and a Rerun of an older Run fails at the step. The step's page names the
+profile, and the server's log records it at the first attempt.
+
+**What else the step gets.** The privileged-only profile is merged last, after the other profiles the
+step names. When Scarab adds it, the step does not get the `default: true` profile, so put the pull
+secrets and CA mounts that every step needs in the baseline. The baseline still applies: if it sets
+`nodeSelector: { pool: ci }` and your privileged nodes have no such label, no node fits and the step
+fails. Use the same key in both, or write `pool: null` in the privileged-only profile.
+
+**Add a new profile for this.** If you mark one that other steps already use, their waiting Runs and
+their Reruns fail.
+
+**What the server and the chart refuse.** A privileged-only profile must say where its Pods run, with a
+`nodeSelector`, a required node affinity or a `runtimeClassName`. It cannot also be `default: true` or
+`registry_auth_only: true`, and no other profile may have its name.
+
+#### What still puts another Pod on these nodes
+
+- The baseline tolerates the taint. It reaches every step, a fork pull request's included, and every
+  shared service. `{ key: dedicated, operator: Exists }` tolerates every value of `dedicated`, and
+  `{ operator: Exists }` every taint.
+- The default profile, or any other profile that is not privileged-only, tolerates it. Any author may
+  name such a profile.
+- `author_overlay.toleration_keys` lists the taint's key, in an Environment that permits
+  `k8s_overlay`.
+- The chart's own `tolerations` (the server, whose Pod holds the server's Secret),
+  `workspace.tolerations` (the Data Depot) or `plugins.tolerations` tolerate it.
+- The nodes have no taint. Then any Pod of the cluster can land there, a debug Pod included.
+
+The server warns at start about the first three, and about a privileged-only profile whose
+tolerations name no taint. It cannot see the last two. It gives neither warning for a profile with a
+`runtimeClassName`. It also warns about a baseline or a profile that makes a container privileged by
+itself and is not privileged-only: any step that names such a profile gets that with no grant, a
+fork pull request's included.
+
+#### What the profile does not do
+
+**It does not keep privileged steps apart from each other.** Two of them on one node may read each
+other's Secrets. The profile belongs to the install, so they can be of different repositories and
+different orgs. DaemonSet Pods run on these nodes too, and their Secrets count as well.
+
+To keep two such steps from running on one node at the same time, add a label and an anti-affinity to
+the profile:
+
+```yaml
+k8s:
+  metadata:
+    labels: { privileged-step: "true" }
+  spec:
+    affinity:
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          - topologyKey: kubernetes.io/hostname
+            labelSelector: { matchLabels: { privileged-step: "true" } }
+```
+
+A step can still leave a process on the node, or change its container runtime, and read the next
+step's Secrets. Steps are apart in time only if the node is replaced after each one.
+
+**A compromised node can set the label on itself.** A kubelet may not set a label whose prefix is
+`node-restriction.kubernetes.io/`, when the cluster uses the Node authorizer and the
+`NodeRestriction` admission plugin
+([Kubernetes: node isolation](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#node-isolation-restriction)).
+Use a label with that prefix to stop such a node from drawing privileged steps to itself.
+
+**A runtime class is not checked.** A class such as Kata Containers gives each Pod its own VM, and a
+`runtimeClassName` alone satisfies the check. Kubernetes does not say which class is one that uses a
+VM, so any name passes. With Kata, the container runtime tries to pass the host's devices to a
+privileged container unless it sets `privileged_without_host_devices = true`; `kata-deploy` sets it
+([Kata Containers: privileged containers](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/privileged.md)).
+
+#### A cluster that cannot set nodes apart
+
+```yaml
+scarab:
+  placement:
+    allow_privileged_on_shared_nodes: true   # default false
+```
+
+While no profile is `privileged_only`, a step with a privileged grant then runs beside other Pods, with
+the default profile, and may be able to read their Secrets. The server warns at start, and the step's
+page says that it runs on shared nodes. Once there is a privileged-only profile the key has no effect;
+remove it, because it takes effect again if the profile goes.
+
 ### Hardening the nodes that run step Pods
 
 We recommend `kernel.yama.ptrace_scope` set to 1 or more on the nodes that run step Pods. Scarab
@@ -2500,3 +2632,4 @@ for the details.
 
 - [ADR-0005: Tenancy & deployment: Kubernetes as the only backend](/scarab-ci/tech/adr/0005-tenancy-and-k8s-only/)
 - [ADR-0074: Deployments leave core](/scarab-ci/tech/adr/0074-deployments-leave-core/)
+- [ADR-0104: A privileged Step runs only on a privileged-only placement profile](/scarab-ci/tech/adr/0104-a-privileged-step-runs-only-on-a-privileged-only-placement-profile/)
