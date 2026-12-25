@@ -1024,7 +1024,12 @@ async fn the_loser_of_two_keyed_dispatches_of_one_upload_gets_the_winners_run() 
     let Some(depot) = Depot::start().await else {
         return;
     };
-    let w = world(Some(&depot.base)).await;
+    // Room for both at once: by default a person has one file dispatch at a time.
+    let limits = UploadLimits {
+        per_person: 2,
+        ..Default::default()
+    };
+    let w = world_with(Some(&depot.base), limits, None).await;
     let s = w.h.browser_session(scoped("wes")).await;
     let id = w.upload(&s, b"hello").await;
 
