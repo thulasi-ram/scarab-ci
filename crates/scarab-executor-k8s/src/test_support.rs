@@ -80,6 +80,7 @@ pub(crate) fn profile(name: &str, k8s: serde_json::Value) -> scarab_pipeline::Pl
         registry_auth_only: false,
         privileged_only: false,
         allow_fork_code: None,
+        only_for: None,
     }
 }
 

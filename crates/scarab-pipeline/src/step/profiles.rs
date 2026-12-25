@@ -210,6 +210,60 @@ pub struct PlacementProfile {
     /// profile is refused: a fork's Step that names none gets that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_fork_code: Option<bool>,
+    /// The Orgs and Projects whose Steps may run on this profile. Absent:
+    /// every one. It cannot be on the `default` profile.
+    #[serde(
+        default,
+        deserialize_with = "only_for_with_a_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub only_for: Option<ProfileOnlyFor>,
+}
+
+/// Which Runs a [`PlacementProfile`] is open to, by the names the forge gives
+/// their repository: a Run of a repository in one of `orgs`, or of one in
+/// `projects`. The server decides with it in one place, `placement/only_for.rs`
+/// of the k8s executor, which also checks the names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileOnlyFor {
+    /// Org names: every Project of each.
+    #[serde(
+        default,
+        deserialize_with = "names_with_a_value",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub orgs: Vec<String>,
+    /// Projects, each as `org/name`.
+    #[serde(
+        default,
+        deserialize_with = "names_with_a_value",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub projects: Vec<String>,
+}
+
+/// `only_for:` with nothing under it is an error: read as an absent key, it
+/// would open the profile to everyone.
+fn only_for_with_a_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ProfileOnlyFor>, D::Error> {
+    match Option::<ProfileOnlyFor>::deserialize(deserializer)? {
+        Some(only_for) => Ok(Some(only_for)),
+        None => Err(serde::de::Error::custom(
+            "`only_for` has no value; list `orgs` or `projects` under it, or remove the key to \
+             open the profile to every Project",
+        )),
+    }
+}
+
+/// `orgs:` or `projects:` with nothing under it is an error too.
+fn names_with_a_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    Option::<Vec<String>>::deserialize(deserializer)?.ok_or_else(|| {
+        serde::de::Error::custom("a list in `only_for` has no value; add a name or remove the key")
+    })
 }
 
 /// A **RetentionProfile** (ADR-0065 s2, git-bug 82c5775): an operator-owned,

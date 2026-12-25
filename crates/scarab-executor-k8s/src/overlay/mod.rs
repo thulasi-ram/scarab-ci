@@ -147,8 +147,9 @@ pub(crate) struct PlacementError {
     /// The Step as its author wrote it was refused: its `k8s_overlay` (a
     /// field it may not set, a change to what the layers before it set, or a
     /// Pod that does not decode once it is merged), or a profile named on a
-    /// Step that may not have it (`registry_auth_only`, `privileged_only`, or
-    /// one that sets a ServiceAccount beside `identities:`), or a privileged
+    /// Step that may not have it (`registry_auth_only`, `privileged_only`, one
+    /// not open to its Project, or one that sets a ServiceAccount beside
+    /// `identities:`), or a privileged
     /// grant with no one privileged-only profile to run on.
     /// The step fails with the reason. Otherwise the operator's config or
     /// Scarab's wiring is at fault (an unknown profile, a profile that
@@ -561,6 +562,40 @@ mod tests {
         let err = apply_placement(pod_for(&run), "steal", &run, &placement).unwrap_err();
         assert!(err.authored, "{err}");
         assert!(matches!(err.into_exec_error(), ExecError::Refused(m) if m.contains("`ecr-push`")),);
+    }
+
+    // Attack: a Run admitted before the operator limited a profile to other
+    // Projects is rerun. Safe outcome: the launch fails the step, which the
+    // scheduler does not retry, and the reason does not list those Projects.
+    #[test]
+    fn a_profile_closed_to_the_project_since_run_creation_fails_the_step() {
+        let mut gpu = profile(
+            "gpu",
+            serde_json::json!({"spec":{"nodeSelector":{"gpu":"a100"}}}),
+        );
+        gpu.only_for = Some(scarab_pipeline::ProfileOnlyFor {
+            orgs: vec![],
+            projects: vec!["acme/ml".into()],
+        });
+        let placement = PlacementConfig {
+            profiles: vec![gpu],
+            ..Default::default()
+        };
+        let mut spec = busybox();
+        spec.placement_profiles = vec!["gpu".into()];
+        spec.org = Some("acme".into());
+        spec.project = Some("ml".into());
+        apply_placement(pod_for(&spec), "train", &spec, &placement).expect("listed");
+
+        spec.project = Some("web".into());
+        let err = apply_placement(pod_for(&spec), "train", &spec, &placement).unwrap_err();
+        let ExecError::Refused(why) = err.into_exec_error() else {
+            panic!("the scheduler would retry it");
+        };
+        assert!(
+            why.contains("step `train`") && why.contains("`gpu`") && !why.contains("acme"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -1702,6 +1737,7 @@ mod tests {
                 registry_auth_only: false,
                 privileged_only: false,
                 allow_fork_code: None,
+                only_for: None,
             }
         };
         let placement = PlacementConfig {

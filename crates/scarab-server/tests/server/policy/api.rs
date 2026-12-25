@@ -16,6 +16,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
+use scarab_engine::stores::RunStore;
 use scarab_forge::{Event, RepoRef};
 use scarab_identity::{Role, Scope};
 use scarab_policy::store::PolicyStore;
@@ -1504,6 +1505,73 @@ async fn a_forks_run_may_not_name_a_profile_with_a_service_account() {
             let created = created.unwrap_or_else(|e| panic!("{profile}, fork {fork}: {e}"));
             assert_eq!(created.runs.len(), 1, "{:?}", created.refused);
             assert!(b.get("refusal").is_none(), "{profile}, fork {fork}: {b}");
+        }
+    }
+}
+
+// git-bug 9045415. Attack: an author names a profile the operator opened to
+// other Orgs and Projects only. Safe outcome: no Run is created, the policy
+// test gives the same refusal, and neither says who may have the profile. A
+// Run of a listed Org is created.
+#[tokio::test]
+async fn a_run_may_not_name_a_profile_closed_to_its_project() {
+    let yaml = "on: { push: {} }\nsteps:\n  - { id: b, image: busybox, \
+                placement_profiles: [gpu] }\n";
+    for (only_for, open) in [
+        (
+            json!({ "orgs": ["globex"], "projects": ["acme/ml"] }),
+            false,
+        ),
+        (json!({ "orgs": ["Acme"] }), true),
+    ] {
+        let config: scarab_executor_k8s::PlacementConfig = serde_json::from_value(json!({
+            "profiles": [{ "name": "gpu", "only_for": only_for }]
+        }))
+        .unwrap();
+        let h = harness_with(|st| {
+            st.with_policies(Arc::new(InMemoryPolicies::new()))
+                .with_placement(config.clone())
+        });
+        let (s, _) = admin(&h).await;
+        let forge = FakeForge::new()
+            .with_file(".scarab/ci.yaml", yaml)
+            .with_commit("refs/heads/main", SHA);
+        let created = trigger_runs_from_event(
+            &forge,
+            h.db.as_ref(),
+            &FakeClock::new(1_000),
+            AdmissionPorts {
+                placement: Some(&config),
+                ..AdmissionPorts::default()
+            },
+            &push(),
+        )
+        .await;
+        let trigger = json!({ "kind": "push", "ref": "refs/heads/main", "sha": SHA });
+        let (st, b) = h
+            .cookie(
+                "POST",
+                "/v1/orgs/acme/policy-test",
+                Some(form(yaml, trigger)),
+                &s,
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        if open {
+            let created = created.expect("admitted");
+            assert_eq!(created.runs.len(), 1, "{:?}", created.refused);
+            assert!(b.get("refusal").is_none(), "{b}");
+        } else {
+            let refusal = refused_reason(created);
+            assert!(
+                refusal.contains("step `b`")
+                    && refusal.contains("`gpu`")
+                    && !refusal.contains("globex")
+                    && !refusal.contains("acme/ml"),
+                "{refusal}"
+            );
+            assert_eq!(b["refusal"], json!(refusal), "{b}");
+            assert!(h.db.list_runs(10).await.unwrap().is_empty(), "no Run");
         }
     }
 }

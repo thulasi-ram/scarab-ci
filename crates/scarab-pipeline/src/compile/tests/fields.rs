@@ -498,6 +498,7 @@ fn the_shared_profile_registry_helper_serves_both_profile_kinds() {
             registry_auth_only: false,
             privileged_only: false,
             allow_fork_code: None,
+            only_for: None,
         },
         PlacementProfile {
             name: "big".into(),
@@ -506,6 +507,7 @@ fn the_shared_profile_registry_helper_serves_both_profile_kinds() {
             registry_auth_only: false,
             privileged_only: false,
             allow_fork_code: None,
+            only_for: None,
         },
     ];
     assert_eq!(
@@ -534,6 +536,29 @@ fn the_shared_profile_registry_helper_serves_both_profile_kinds() {
         err.contains("retention"),
         "the message names the registry: {err}"
     );
+}
+
+/// `only_for` with nothing under it, as its lines commented out leave it,
+/// must not read as an absent key, which opens the profile to everyone.
+#[test]
+fn a_placement_profiles_only_for_without_a_value_is_refused() {
+    let parse = |only_for: &str| {
+        scarab_yaml::from_str::<PlacementProfile>(&format!("name: gpu\n{only_for}\n"))
+    };
+    assert_eq!(parse("").unwrap().only_for, None);
+    let listed = parse("only_for: { orgs: [acme] }").unwrap();
+    assert_eq!(listed.only_for.unwrap().orgs, ["acme"]);
+    for (only_for, says) in [
+        ("only_for:", "`only_for` has no value"),
+        ("only_for: null", "`only_for` has no value"),
+        ("only_for: { orgs: }", "has no value"),
+        ("only_for: { orgs: [acme], projects: ~ }", "has no value"),
+        ("only_for: { orgs: acme }", ""),
+        ("only_for: { org: [acme] }", "org"),
+    ] {
+        let refused = parse(only_for).expect_err(only_for).to_string();
+        assert!(refused.contains(says), "{only_for}: {refused}");
+    }
 }
 
 #[test]

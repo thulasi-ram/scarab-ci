@@ -694,6 +694,7 @@ async fn write_run_from_ir(
                         author_overlay: admitted.author_overlay,
                         config: admitted.placement,
                         fork_code: event.is_fork_code(),
+                        repo: event.repo(),
                     },
                 )
                 .map_err(TriggerError::Pipeline)?

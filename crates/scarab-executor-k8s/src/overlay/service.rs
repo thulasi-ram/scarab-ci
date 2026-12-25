@@ -211,6 +211,7 @@ mod tests {
                     registry_auth_only: false,
                     privileged_only: false,
                     allow_fork_code: None,
+                    only_for: None,
                 },
                 scarab_pipeline::PlacementProfile {
                     name: "gpu".into(),
@@ -219,6 +220,7 @@ mod tests {
                     registry_auth_only: false,
                     privileged_only: false,
                     allow_fork_code: None,
+                    only_for: None,
                 },
             ],
             ..Default::default()
@@ -364,6 +366,7 @@ mod tests {
                 registry_auth_only: false,
                 privileged_only: false,
                 allow_fork_code: None,
+                only_for: None,
             }],
             ..Default::default()
         };

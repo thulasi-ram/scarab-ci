@@ -364,7 +364,8 @@ pub(crate) async fn create_run(
                 |v| ApiError::BadRequest(format!("step `{}`: {}", step.id, v.join("; "))),
             )?;
         // An inline step has no `registry_auth`, no `identities` and no
-        // privileged grant (refused above).
+        // privileged grant (refused above), and its Run is of no Project, so
+        // it may name no profile that has `only_for`.
         let refused = placement_profile_refusals(
             st.placement.as_deref(),
             &step.id,

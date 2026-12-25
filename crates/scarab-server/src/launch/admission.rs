@@ -692,6 +692,7 @@ async fn admit_unrecorded(
             author_overlay,
             config: ports.placement,
             fork_code: event.is_fork_code(),
+            repo: Some(repo),
         },
     ) {
         return Ok(Admission::Refused(refusal));

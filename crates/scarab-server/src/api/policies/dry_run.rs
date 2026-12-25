@@ -624,6 +624,7 @@ async fn pipeline_input(
                     author_overlay: &st.author_overlay,
                     config: st.placement.as_deref(),
                     fork_code: event.is_fork_code(),
+                    repo: Some(&repo),
                 },
             )
         })
