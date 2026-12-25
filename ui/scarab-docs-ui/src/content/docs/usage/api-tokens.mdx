@@ -79,6 +79,8 @@ use a route that names no operation.
 
 No operation implies another. A list needs `account.read` for `GET /v1/me` (the CLI calls it to
 say who you are) and to poll a confirmation request, and `server.read` for `GET /v1/about`.
+`scarab run` makes that call before it sends a request again whose answer was lost
+([Starting a Run once](/scarab-ci/usage/runs/#starting-a-run-once)).
 
 A token never acts as a [maintainer of an Environment](/scarab-ci/usage/environments/#maintainers): changing
 its protection rules with a token needs an org admin's.

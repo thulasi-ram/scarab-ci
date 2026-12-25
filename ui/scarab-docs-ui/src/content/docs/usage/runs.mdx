@@ -213,10 +213,11 @@ The pipeline is its file name without `.yaml` (`deploy`), its file name (`deploy
 (`.scarab/deploy.yml`). A name that both a `.yaml` and a `.yml` file have is refused: name the file.
 `--sha <commit>` refuses the Run when the ref no longer points at that commit. `--api` starts the
 `on: api` trigger instead of `on: manual`, and `--describe` prints the pipeline's inputs instead of
-starting a Run. `scarab retry <run> <step>` tries a failed step again, and `scarab rerun <run>
-<step>` runs a step and the steps after it again.
+starting a Run. When the answer is lost, `scarab run` can send the request again without starting a
+second Run: see [Starting a Run once](#starting-a-run-once).
 
-Both commands read the Run first and send its tag, `rerun_etag` in the answer of `GET /v1/runs/{id}`,
+`scarab retry <run> <step>` tries a failed step again, and `scarab rerun <run> <step>` runs a step
+and the steps after it again. Both commands read the Run first and send its tag, `rerun_etag` in the answer of `GET /v1/runs/{id}`,
 as `If-Match`. The server accepts the request only while the Run is as it was read, so when the
 answer is lost (the connection drops, the answer is 500, 502, 503 or 504, or nothing comes for 60
 seconds) the command can send the same request again, at most three times in all. It reads the Run
@@ -239,6 +240,81 @@ A Rerun or a Retry never brings back a step its own `when:` skipped when the Run
 a Rerun of such a step is refused: start a new Run whose event or inputs make its `when:` true.
 The Run page disables **Rerun from here** on it and says why. See
 [Guarded-off steps](/scarab-ci/usage/pipeline-syntax/#guarded-off-steps).
+
+### Starting a Run once
+
+When you start a Run and the answer is lost, you cannot tell whether it started. Sending the request
+again could start a second Run, a second deploy included. An **idempotency key** prevents that: a name
+you choose for this start. The server starts one Run for it, and when the same request comes again
+with the same key, it answers with that Run and starts nothing.
+
+```sh
+scarab run acme/web release --ref v1.4 --idempotency-key release-1.4
+```
+
+Run this twice and there is one Run. The second time, stdout has the same Run id and stderr says
+`already started on 2026-12-26 09:30:00 UTC, now running`.
+
+Through the API the key is the `Idempotency-Key` header, on `POST /v1/repos/{org}/{repo}/dispatch`
+and on `POST /v1/runs`:
+
+```sh
+curl -s -X POST "$SCARAB_ADDR/v1/repos/acme/web/dispatch" \
+  -H "Authorization: Bearer $SCARAB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: release-1.4" \
+  -d '{"ref": "v1.4", "pipeline": "release", "params": {}}'
+# the first time:  201 {"id":"8f1c…","status":"pending"}
+# after that:      200 {"id":"8f1c…","status":"running","created_at":1798277400000,"already_started":true}
+```
+
+A key is 1 to 128 visible ASCII characters, with no space. The rules:
+
+- It counts for as long as the Run exists. It does not expire.
+- It is yours: another person's `release-1.4` starts another Run, and so does yours in another
+  repository, or sent by an app that acts for you.
+- A Run that failed, was cancelled or was replaced **keeps its key**, since its steps may have changed
+  something. The same request is answered with that Run. To go on, rerun the Run, or start a new one
+  with another key, such as `release-1.4-2`.
+- A request that was refused holds no key, and neither does a Run that failed before it was ready to
+  start, such as one whose file could not be stored. The same request with the same key is then
+  tried afresh.
+- Whether you may start a Run is checked each time. Policies and an Environment's rules are not checked
+  again for a Run that is already started.
+
+| Answer | Meaning |
+|---|---|
+| 201 | The Run is started. |
+| 200, `already_started: true` | An earlier request started this Run, at `created_at` (Unix ms). `status` is its status now. A caller without `run.read` gets the `id` only. |
+| 409, `idempotency_key_reused` | The key belongs to the Run in `run`, which another request started: another ref, parameter or reason, for example. Nothing is started. |
+| 409, `idempotency_key_in_progress` | The Run is still being created. Send the same request again after the seconds in `Retry-After`. |
+| 400 | The key is not 1 to 128 visible ASCII characters, or the header is there twice. |
+| 503 | The server cannot keep a key to one Run now, because an index of its database is missing or not finished. Nothing is started. |
+
+Without the header, each request starts a Run.
+
+`scarab run` always sends a key: yours, or a random one for each command. When the connection drops
+or the answer is 500, 502, 503 or 504, it reads `GET /v1/about`. If that says `idempotent_starts:
+true`, it sends the same request again, at most three times in all. An API token that lists its
+operations needs `server.read` for that read; without it the command does not send again.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The Run is started, now or by an earlier request with the key. |
+| 1 | Refused or never sent; the message says which. Also when an earlier request started the Run and it has failed, was cancelled or was dead-lettered. |
+| 2 | An argument or a local file is not valid. |
+| 3 | No usable answer, and the server may have started the Run. The message has the key: run the command again with it as `--idempotency-key`. |
+
+A command run again is not always the same request. With `--file <name>=<path>` it uploads the file
+anew, and with `--param` or `--file` it names the commit it read the inputs at, which changes when the
+branch moves. The server then answers `idempotency_key_reused` and names the Run.
+
+The Run form in the web UI sends a key too. When no answer comes, it says so, and pressing **Run**
+again without changing the form opens the Run that was started, or starts it. A changed form is another
+request, with a key of its own.
+
+A server older than 0.31 ignores the key. During an upgrade with `strategy.type: RollingUpdate` the
+key prevents a second Run once every server Pod is new.
 
 ### Rerunning an old Run
 
