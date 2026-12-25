@@ -642,7 +642,7 @@ const TENANT_SCOPE_CONDITION: &str = "($1::boolean
 /// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and it
 /// counts toward a Check lane or its latest attempt carries the mark).
 const STEP_IS_ALLOWED_FAILURE: &str = concat!(
-    "(s.status = 'failed' AND (s.spec->>'check_lane' IS NOT NULL OR COALESCE((
+    "(s.status = 'failed' AND (s.check_lane IS NOT NULL OR COALESCE((
     SELECT l.allowed_failure FROM attempts l
     WHERE l.run_id = s.run_id AND l.step_id = s.step_id
     ORDER BY ",

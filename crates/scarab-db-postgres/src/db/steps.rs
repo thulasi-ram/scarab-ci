@@ -35,7 +35,7 @@ impl StepStore for PostgresDb {
                  LIMIT $1
              )
              RETURNING run_id, step_id, status, needs, gate_kind, step_key,
-                       spec->>'check_lane' AS check_lane",
+                       check_lane",
         )
         .bind(limit as i64)
         .fetch_all(&mut *tx)
@@ -88,14 +88,17 @@ impl StepStore for PostgresDb {
             .map(|s| serde_json::to_value(s).map_err(|e| DbError::Other(e.to_string())))
             .transpose()?;
         let needs_json = needs_to_value(needs);
+        // Beside the spec, so the frequent reads of a Step do not unpack it.
+        let check_lane = spec.and_then(|s| s.check_lane.as_deref());
         // The column's DEFAULT (`scarab_step_key()`, migration 0098) mints
         // the step's key. Two steps of one run drawing the same 60 bits fails
         // the unique index; the insert then runs again with a fresh draw.
         let mut tries = 0;
         loop {
             let inserted = sqlx::query(
-                "INSERT INTO step_runs (run_id, step_id, status, spec, needs, created_at, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $6)",
+                "INSERT INTO step_runs
+                     (run_id, step_id, status, spec, needs, created_at, updated_at, check_lane)
+                 VALUES ($1, $2, $3, $4, $5, $6, $6, $7)",
             )
             .bind(&run.0)
             .bind(&step.0)
@@ -103,6 +106,7 @@ impl StepStore for PostgresDb {
             .bind(&spec_json)
             .bind(&needs_json)
             .bind(at.0)
+            .bind(check_lane)
             .execute(self.pool())
             .await;
             match inserted {
@@ -597,7 +601,7 @@ async fn steps_with_attempts(
     let ids: Vec<&str> = runs.iter().map(|r| r.0.as_str()).collect();
     let rows = sqlx::query(concat!(
         "SELECT s.run_id, s.step_id, s.status, s.needs, s.gate_kind, s.step_key,
-                s.spec->>'check_lane' AS check_lane, r.rearm_seq,
+                s.check_lane, r.rearm_seq,
                 l.attempt_id, l.started_at, l.failure, l.failure_detail, l.outcome,
                 l.exit_code, l.allowed_failure
          FROM step_runs s
