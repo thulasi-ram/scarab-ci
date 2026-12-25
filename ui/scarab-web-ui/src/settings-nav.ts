@@ -57,7 +57,7 @@ export const ACCOUNT_SECTIONS: readonly SettingsSection[] = [
 // one there are no repositories, so nothing below it has anything to act on.
 export const ORG_SECTIONS: readonly SettingsSection[] = [
   { id: "connections", label: "Connections", sub: "the forges this org is connected to", group: "Code" },
-  { id: "repairs", label: "Repairs", sub: "repositories created again on the forge", group: "Code" },
+  { id: "repairs", label: "Repairs", sub: "repositories created again, and moves to another connection", group: "Code" },
   { id: "libraries", label: "Libraries", sub: "installed libraries", group: "Code" },
   { id: "plugins", label: "Plugins", sub: "installed plugins", group: "Code" },
   { id: "members", label: "Members", sub: "who holds which role", group: "People" },

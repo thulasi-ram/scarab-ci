@@ -3,7 +3,7 @@
 // key goes up once and never comes back); and the Diagnoses of an org's
 // repositories with their Repairs.
 import type { components } from "./schema";
-import { api, errorText } from "./http";
+import { api, errorText, send } from "./http";
 
 export type Project = components["schemas"]["ProjectDto"];
 
@@ -445,4 +445,84 @@ export async function checkMove(
     throw new Error(errorText(error) || `the move was not checked (${response.status})`);
   }
   return data;
+}
+
+// --- The moves of many Projects from one connection of the org to another.
+// These types are written out here: schema.ts gets them the next time it is
+// generated from the server's openapi.json. ---
+
+/** One Project of a check. */
+export interface CheckedMove {
+  owner: string;
+  name: string;
+  outcome: "ready" | "refused" | "not_checked";
+  /** The open move, when it is `ready`. */
+  diagnosis?: Diagnosis | null;
+  code?: string | null;
+  message?: string | null;
+}
+
+/** What a check of a connection's Projects found: one page of them. */
+export interface CheckMovesResult {
+  /** How many Projects of the org are bound through the connection. */
+  total: number;
+  results: CheckedMove[];
+  /** The next page's `after`. */
+  resume_after?: string | null;
+  /** Why the check stopped before the last Project. */
+  stopped?: string | null;
+  notes: string[];
+  /** How many Projects one passkey moves at most. */
+  moved_per_request: number;
+}
+
+/** What one passkey confirms: both connections, what the new one is, and
+ *  each Project with its repository id. */
+export interface RepairMovesBody {
+  from_connection_id: string;
+  to_connection_id: string;
+  account_id: number;
+  to_installation_id?: number | null;
+  to_github_app_id?: number | null;
+  projects: { diagnosis_id: string; owner: string; name: string; forge_repo_id: number }[];
+}
+
+/** How the Repair of one Project ended. */
+export interface MovedProject {
+  diagnosis_id: string;
+  owner: string;
+  name: string;
+  outcome: "moved" | "refused" | "not_applied" | "unknown";
+  code?: string | null;
+  message?: string | null;
+  follow_up: string[];
+}
+
+export interface RepairMovesResult {
+  results: MovedProject[];
+  stopped?: string | null;
+  notes: string[];
+}
+
+/** `POST /v1/orgs/{org}/diagnoses/bulk-moves`: check the moves of the
+ *  Projects bound through `from`, a page at a time by name. Moves nothing. */
+export async function checkMoves(
+  org: string,
+  from: string,
+  to: string,
+  after?: string,
+): Promise<CheckMovesResult> {
+  const res = await send(`/v1/orgs/${encodeURIComponent(org)}/diagnoses/bulk-moves`, "POST", {
+    from_connection_id: from,
+    to_connection_id: to,
+    ...(after ? { after } : {}),
+  });
+  return (await res.json()) as CheckMovesResult;
+}
+
+/** `POST /v1/orgs/{org}/diagnoses/bulk-moves/repair`: move exactly the
+ *  Projects `body` names. Always asks for a passkey. */
+export async function repairMoves(org: string, body: RepairMovesBody): Promise<RepairMovesResult> {
+  const res = await send(`/v1/orgs/${encodeURIComponent(org)}/diagnoses/bulk-moves/repair`, "POST", body);
+  return (await res.json()) as RepairMovesResult;
 }
