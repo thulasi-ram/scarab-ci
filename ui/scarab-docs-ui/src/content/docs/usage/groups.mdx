@@ -27,11 +27,10 @@ Org admins manage groups under the org's **Settings › Groups** (`/orgs/<org>/s
    org, ignoring case.
 2. On the group's page, find each person and choose **Add**. Adding people asks for your passkey,
    and the confirmation names each person and the group.
-3. On the Environment's page, under **Who approves**, find the group and add it. A Project's
+3. On the Environment's page, **Edit** the **Approvers** row, find the group and add it. A Project's
    overlay can name it too.
 
-**Who approves** shows every person who can approve under the list as it stands, and how each of
-them counts, before you save.
+The row then names every person who can approve under the list as it stands.
 
 You can rename a group at any time: Environments keep naming it. It asks for your passkey when the
 [Helm chart](/scarab-ci/usage/org-settings-from-helm/#approvers-who-were-not-found) names an approver
@@ -41,7 +40,7 @@ other groups.
 
 ## Forge teams
 
-On the Environment's page, under **Who approves**, type the team's name and add it, such as
+On the Environment's page, **Edit** the **Approvers** row, type the team's name and add it, such as
 `acme/platform`. You can add any team Scarab can see in the forge account the org's connection
 serves. **Settings › Groups** lists the teams added so far, who is in each, and where each is an
 approver. To change who is in a team, change it on the forge.

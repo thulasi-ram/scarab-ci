@@ -46,6 +46,13 @@ release.yml uses that version's section as the GitHub Release text. See
   See [Ask for it in a step](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#4-ask-for-it-in-a-step).
 - **A repository's Settings has a menu**: General, Access, Secrets, Cloud identities and Policies, each at its own
   address. Secrets is no longer a tab of its own. Old links open the right section.
+- **An Environment's page opens with what a deploy needs, in one sentence**, and lists its rules as rows: Approvers,
+  Branches and tags, Wait and reason, Approval gate and Projects. Each is edited in place, and one Save sends them all.
+  Durations are a number and a unit, not seconds. What you may not change is grey and says who may. The name,
+  Duplicate and Delete are in the More menu.
+  See [Manage an Environment](https://thulasi-ram.github.io/scarab-ci/usage/environments/#manage-an-environment).
+- **The organization's settings are in four groups**: Code, People, Deploys and Guardrails. The menu counts the open
+  repairs. Lists show one line per item, the button that adds one is beside the page title, and grey text is darker.
 - **An Environment's page lists its cloud identities**, for org admins. The form for a new one always shows the
   Environment, and says so when there is none or the list cannot be read. Someone who may not read a repository's
   secrets or cloud identities now reads who can, in place of an error and a New button.
