@@ -169,8 +169,8 @@ pub struct StartKeyHolder {
     /// [`RunStartKey::request`] of the request that started it.
     pub request: String,
     pub status: RunStatus,
-    /// Its creation has not finished: it may still fail, and give the key
-    /// back.
+    /// Its creation has not finished, and it is `Pending`: it may still fail,
+    /// and give the key back.
     pub creating: bool,
     pub created_at: Timestamp,
 }
@@ -254,7 +254,10 @@ pub trait RunCreationStore: Send + Sync {
     ///
     /// The run holds the key as long as it exists, except that one that ends
     /// before its creation finished gives it back in the write that ends it:
-    /// nothing of it ran, so the same request may start a run.
+    /// nothing of it ran, so the same request may start a run. A server from
+    /// before the keys ends such a run and leaves it the key; this call and
+    /// [`start_key_holder`](Self::start_key_holder) take the key from a run
+    /// still creating and no longer `Pending`, and go on as if it were free.
     ///
     /// [`DbError::StartKeysUnenforced`] when the store cannot keep a key to
     /// one run now; nothing is written.
@@ -268,7 +271,9 @@ pub trait RunCreationStore: Send + Sync {
     ) -> Result<KeyedRunWrite, DbError>;
 
     /// The run that holds the Idempotency key stored as `key`
-    /// ([`RunStartKey::key`]), if any.
+    /// ([`RunStartKey::key`]), if any. Never one that ended before its
+    /// creation finished: its key is given back first
+    /// ([`begin_keyed_run_creation`](Self::begin_keyed_run_creation)).
     async fn start_key_holder(&self, key: &str) -> Result<Option<StartKeyHolder>, DbError>;
 
     /// Make a run from [`begin_run_creation`](Self::begin_run_creation) visible

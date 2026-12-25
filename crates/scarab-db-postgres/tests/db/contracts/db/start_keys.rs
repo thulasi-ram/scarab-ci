@@ -96,6 +96,61 @@ async fn a_created_run_keeps_its_key_after_it_ends(db: &dyn Db) {
     assert_eq!(begin(db, "b", &k).await, KeyedRunWrite::Held);
 }
 
+/// `end` ends a Run the way a 0.30 server does, whose leader may sweep a Run
+/// a new one is creating: the status alone moves, and the row keeps
+/// `creating` and its key.
+/// Kills: a key held for good by such a Run, so every resend is told to wait;
+/// a release on the lookup alone, or on the write alone.
+async fn a_key_an_older_server_left_on_an_ended_run_is_free(
+    db: &dyn Db,
+    end: impl AsyncFn(&RunId),
+) {
+    let looked_up = start("k", "q");
+    begin(db, "a", &looked_up).await;
+    end(&rid("a")).await;
+    assert_eq!(db.start_key_holder("k").await.unwrap(), None);
+    assert_eq!(begin(db, "b", &looked_up).await, KeyedRunWrite::Written);
+
+    let written = start("k2", "q");
+    begin(db, "c", &written).await;
+    end(&rid("c")).await;
+    assert_eq!(begin(db, "d", &written).await, KeyedRunWrite::Written);
+    let holder = db.start_key_holder("k2").await.unwrap().expect("a holder");
+    assert_eq!(holder.run, rid("d"));
+    assert_eq!(
+        db.run_status(&rid("c")).await.unwrap(),
+        Some(RunStatus::Failed)
+    );
+}
+
+#[tokio::test]
+async fn left_by_an_older_server_in_memory() {
+    let db = InMemoryDb::new();
+    a_key_an_older_server_left_on_an_ended_run_is_free(&db, async |run: &RunId| {
+        db.seed_run(run, RunStatus::Failed)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn left_by_an_older_server_postgres() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    a_key_an_older_server_left_on_an_ended_run_is_free(&db, async |run: &RunId| {
+        sqlx::query("UPDATE runs SET status = 'failed' WHERE id = $1 AND status = 'pending'")
+            .bind(&run.0)
+            .execute(&tdb.pool)
+            .await
+            .unwrap();
+    })
+    .await;
+    tdb.cleanup().await;
+}
+
 contract_test!(one_holder, one_run_holds_a_key);
 contract_test!(
     given_back,

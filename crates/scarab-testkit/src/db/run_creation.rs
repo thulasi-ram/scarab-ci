@@ -50,6 +50,7 @@ impl InMemoryState {
     ) -> Result<KeyedRunWrite, DbError> {
         // One lock: the key is free and taken in the same step (the Postgres
         // unique index).
+        self.release_ended_start_key(&start.key);
         if self.start_keys.values().any(|held| held.key == start.key) {
             return Ok(KeyedRunWrite::Held);
         }
@@ -58,7 +59,17 @@ impl InMemoryState {
         Ok(KeyedRunWrite::Written)
     }
 
-    fn start_key_holder(&self, key: &str) -> Result<Option<StartKeyHolder>, DbError> {
+    /// Take `key` from a run that ended before its creation finished
+    /// (mirrors the Postgres `release_ended_start_key`).
+    fn release_ended_start_key(&mut self, key: &str) {
+        let (runs, creating) = (&self.runs, &self.creating);
+        self.start_keys.retain(|run, held| {
+            held.key != key || !creating.contains(run) || runs.get(run) == Some(&RunStatus::Pending)
+        });
+    }
+
+    fn start_key_holder(&mut self, key: &str) -> Result<Option<StartKeyHolder>, DbError> {
+        self.release_ended_start_key(key);
         let Some((run, held)) = self.start_keys.iter().find(|(_, held)| held.key == key) else {
             return Ok(None);
         };

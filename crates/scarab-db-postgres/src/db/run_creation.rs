@@ -37,8 +37,9 @@ impl RunCreationStore for PostgresDb {
         event_schema_version: u32,
         at: Timestamp,
     ) -> Result<(), DbError> {
+        let mut conn = self.pool().acquire().await.map_err(db_err)?;
         insert_creating_run(
-            self.pool(),
+            &mut conn,
             &run.0,
             ir_version,
             event_schema_version,
@@ -62,8 +63,9 @@ impl RunCreationStore for PostgresDb {
             key: &start.key,
             request: &start.request,
         };
+        let mut conn = self.pool().acquire().await.map_err(db_err)?;
         let inserted = insert_creating_run(
-            self.pool(),
+            &mut conn,
             &run.0,
             ir_version,
             event_schema_version,
@@ -83,24 +85,34 @@ impl RunCreationStore for PostgresDb {
         &self,
         key: &str,
     ) -> Result<Option<scarab_engine::StartKeyHolder>, DbError> {
-        let row = sqlx::query(
-            "SELECT id, start_request, status, creating, created_at FROM runs
-             WHERE start_key = $1",
-        )
-        .bind(key)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(db_err)?;
-        row.map(|r| {
-            Ok(scarab_engine::StartKeyHolder {
+        // Read again after a key was taken from an ended Run: another request
+        // may have it by then.
+        loop {
+            let row = sqlx::query(
+                "SELECT id, start_request, status, creating, created_at FROM runs
+                 WHERE start_key = $1",
+            )
+            .bind(key)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(db_err)?;
+            let Some(r) = row else {
+                return Ok(None);
+            };
+            let holder = scarab_engine::StartKeyHolder {
                 run: RunId(r.get("id")),
                 request: r.get("start_request"),
                 status: run_status_from_str(r.get("status"))?,
                 creating: r.get("creating"),
                 created_at: Timestamp(r.get("created_at")),
-            })
-        })
-        .transpose()
+            };
+            if !holder.creating || holder.status == RunStatus::Pending {
+                return Ok(Some(holder));
+            }
+            release_ended_start_key(self.pool(), key)
+                .await
+                .map_err(db_err)?;
+        }
     }
 
     async fn finish_run_creation(&self, run: &RunId) -> Result<bool, DbError> {

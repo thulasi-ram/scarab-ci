@@ -628,21 +628,57 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
 ///
 /// With `start`, the row holds that Idempotency key from this write on, and
 /// a key another Run holds is an answer, not a unique violation, which would
-/// abort the caller's transaction. After any answer but `Written` nothing is
-/// written.
+/// abort the caller's transaction. A key held by a Run that ended before its
+/// creation finished is taken from it first ([`release_ended_start_key`]).
+/// After any answer but `Written` no row is written.
 ///
 /// [`RunCreationStore::begin_run_creation`]: scarab_engine::stores::RunCreationStore::begin_run_creation
-pub(crate) async fn insert_creating_run<'e, E>(
-    executor: E,
+pub(crate) async fn insert_creating_run(
+    conn: &mut sqlx::PgConnection,
     run_id: &str,
     ir_version: u32,
     event_schema_version: u32,
     start: Option<StartKeyRow<'_>>,
     at: i64,
-) -> Result<RunRowInsert, sqlx::Error>
+) -> Result<RunRowInsert, sqlx::Error> {
+    let row = (run_id, ir_version, event_schema_version, at);
+    let inserted = try_insert_creating_run(&mut *conn, row, start).await?;
+    if let (RunRowInsert::KeyHeld, Some(held)) = (inserted, start) {
+        if release_ended_start_key(&mut *conn, held.key).await? {
+            return try_insert_creating_run(conn, row, start).await;
+        }
+    }
+    Ok(inserted)
+}
+
+/// Take the Idempotency key `key` from a Run that ended before its creation
+/// finished, of which nothing ran. `cas_run_status` does this as it ends the
+/// Run; a server from before 0173 does not. One compare-and-set: a Run still
+/// being created, or created, keeps its key. Whether it was taken.
+pub(crate) async fn release_ended_start_key<'e, E>(
+    executor: E,
+    key: &str,
+) -> Result<bool, sqlx::Error>
 where
     E: sqlx::PgExecutor<'e>,
 {
+    let released = sqlx::query(
+        "UPDATE runs SET start_key = NULL, start_request = NULL
+         WHERE start_key = $1 AND creating AND status <> 'pending'",
+    )
+    .bind(key)
+    .execute(executor)
+    .await?;
+    Ok(released.rows_affected() > 0)
+}
+
+/// One try of [`insert_creating_run`], of the row `(id, ir_version,
+/// event_schema_version, at)`.
+async fn try_insert_creating_run(
+    conn: &mut sqlx::PgConnection,
+    (run_id, ir_version, event_schema_version, at): (&str, u32, u32, i64),
+    start: Option<StartKeyRow<'_>>,
+) -> Result<RunRowInsert, sqlx::Error> {
     // Only a keyed row names the index: without it Postgres refuses the
     // statement, and a Run with no key starts as before.
     let sql = format!(
@@ -663,7 +699,7 @@ where
         .bind(at)
         .bind(start.map(|s| s.key))
         .bind(start.map(|s| s.request))
-        .execute(executor)
+        .execute(conn)
         .await;
     match inserted {
         Ok(done) if done.rows_affected() == 0 => Ok(RunRowInsert::KeyHeld),
