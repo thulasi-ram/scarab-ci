@@ -1,5 +1,7 @@
 //! `impl JournalStore for InMemoryDb`: the event log and the outbox.
 
+use std::sync::atomic::Ordering;
+
 use async_trait::async_trait;
 use scarab_engine::stores::JournalStore;
 use scarab_engine::{DbError, EventKind, OutboxId, OutboxMessage, RunId};
@@ -197,6 +199,7 @@ impl JournalStore for InMemoryDb {
     }
 
     async fn enqueue_outbox(&self, msg: &OutboxMessage) -> Result<(), DbError> {
+        self.outbox_enqueues.fetch_add(1, Ordering::Relaxed);
         self.state().enqueue_outbox(msg);
         Ok(())
     }

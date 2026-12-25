@@ -156,7 +156,8 @@ impl StepRec {
                     .is_some_and(|a| a.allowed_failure))
     }
 
-    /// The Check lane in the stored spec, as the Postgres store reads it.
+    /// The Check lane in the stored spec. The Postgres store keeps it in a
+    /// column of its own, written with the spec.
     fn check_lane(&self) -> Option<String> {
         self.spec.as_ref().and_then(|s| s.check_lane.clone())
     }
@@ -451,6 +452,9 @@ pub struct InMemoryDb {
     /// How often each Step's launch spec was read
     /// ([`step_spec_reads`](Self::step_spec_reads)).
     spec_reads: Mutex<HashMap<(RunId, StepId), usize>>,
+    /// How often `enqueue_outbox` was called
+    /// ([`outbox_enqueues`](Self::outbox_enqueues)).
+    outbox_enqueues: AtomicU64,
 }
 
 /// Work a test runs at a chosen point inside a sequence of [`Db`] calls.
@@ -469,7 +473,15 @@ impl InMemoryDb {
             clock: Mutex::new(None),
             policy_log: Mutex::new(None),
             spec_reads: Mutex::default(),
+            outbox_enqueues: AtomicU64::new(0),
         }
+    }
+
+    /// How many times `enqueue_outbox` was called, a message whose key was
+    /// already there included: a write each on Postgres, for a caller that
+    /// writes on every pass.
+    pub fn outbox_enqueues(&self) -> u64 {
+        self.outbox_enqueues.load(Ordering::Relaxed)
     }
 
     /// How many times `step_spec` was asked for this Step: a query each on

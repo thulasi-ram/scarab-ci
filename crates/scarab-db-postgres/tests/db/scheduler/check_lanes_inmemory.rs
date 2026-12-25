@@ -128,6 +128,44 @@ async fn a_rerun_reopens_the_lane_of_a_running_run() {
     assert_eq!(told(&db).await, [lane(LaneVerdict::Succeeded)]);
 }
 
+/// A pass that finds the lanes as the one before told them writes nothing,
+/// however long the Run waits, and a Rerun that leaves the verdict as it was
+/// is still told.
+/// Kills: a message written on every tick of a waiting Run; a memory of the
+/// verdicts alone, which keeps a new round from the forge.
+#[tokio::test]
+async fn a_waiting_run_tells_its_lanes_once_a_round() {
+    let run = RunId("r-quiet".into());
+    // A gate in the lane keeps it pending, whatever `lint` does.
+    let lane = Some("advisory");
+    let db = seed(&run, &[("lint", &[], lane), ("hold", &[], lane)]).await;
+    db.set_step_gate(&run, &id("hold"), "manual", None)
+        .await
+        .unwrap();
+    let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
+    exec.script_outcome(crash());
+    // One scheduler throughout, as a driver keeps one memory for its ticks.
+    let sched = Scheduler::new(&db, &clock, &exec, "sched").with_outbox_visibility_ms(0);
+    let pending = [("advisory".to_string(), LaneVerdict::Pending)];
+    let ticks = async |n: u32| {
+        for _ in 0..n {
+            sched.tick_all().await.unwrap();
+        }
+    };
+
+    ticks(4).await;
+    assert_eq!(told(&db).await, pending);
+    let before = db.outbox_enqueues();
+    ticks(5).await;
+    assert_eq!(db.outbox_enqueues(), before, "nothing changed");
+
+    scarab_engine::rerun_step(&db, &clock, &run, &id("lint"), None)
+        .await
+        .expect("rerun");
+    ticks(3).await;
+    assert_eq!(told(&db).await, pending, "the new round");
+}
+
 /// A launch that fails until Scarab gives up dead-letters its Run, except in
 /// a lane, whose failure it is.
 #[tokio::test]

@@ -122,12 +122,12 @@ pub const SERVICE_HOLD_LIMIT_MS: i64 = (600 + 5 * 60) * 1000;
 /// (git-bug 7f46a1a).
 pub const UNRECORDED_HANDLE_WAIT_MS: i64 = 90 * 1000;
 
-/// Slack the engine-side timeout backstop waits past a step's deadline before
-/// enforcing it (ADR-0047). The backend's own enforcement (kubelet
-/// `activeDeadlineSeconds`, the local kill-timer) is primary — it survives
-/// control-plane downtime and surfaces a classified `Timeout`; the backstop
-/// only fires when the backend could not enforce (hung kubelet, lost node),
-/// and the grace keeps the two from racing in the normal case.
+/// How long past a step's `timeout:` the engine waits before it stops the step
+/// itself (ADR-0047). The local backend's kill-timer fires at the timeout, and
+/// the slack keeps the two from racing. On Kubernetes the engine is what
+/// enforces `timeout:`: the Pod's `activeDeadlineSeconds` is the timeout plus
+/// [`PROVISIONING_DEADLINE_SECS`], counted from the Pod's start, so the kubelet
+/// ends the step itself only when no control plane did.
 const TIMEOUT_BACKSTOP_GRACE_MS: i64 = 60_000;
 
 /// How long an attempt may take, from its claim, to get its step process
@@ -599,10 +599,26 @@ impl LeaderPulse {
 /// pass it in via [`with_tick_health`](Scheduler::with_tick_health). A
 /// per-cycle map would make every failure look like the first one, and the
 /// bound would never be reached.
+///
+/// It also remembers what this process last wrote of each run's Check lanes,
+/// so a tick that changes no lane writes nothing. That memory saves writes and
+/// decides nothing: after a restart, or on another replica, the messages are
+/// written once more, and their keys make that add no row.
 #[derive(Clone, Default)]
-pub struct TickHealth(
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<RunId, Timestamp>>>,
-);
+pub struct TickHealth {
+    failing: std::sync::Arc<std::sync::Mutex<HashMap<RunId, Timestamp>>>,
+    lanes_told: std::sync::Arc<std::sync::Mutex<HashMap<RunId, LanesTold>>>,
+}
+
+/// The Check lanes of a run as a process last wrote them to the outbox. The
+/// round is part of it, because a Rerun can leave every verdict as it was and
+/// the forge must still be told in the new round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LanesTold {
+    generation: u64,
+    rearm_seq: u64,
+    verdicts: Vec<(String, crate::LaneVerdict)>,
+}
 
 impl TickHealth {
     pub fn new() -> Self {
@@ -613,7 +629,7 @@ impl TickHealth {
     /// streak started (`now` itself if this is the first failure).
     fn failing_since(&self, run: &RunId, now: Timestamp) -> Timestamp {
         *self
-            .0
+            .failing
             .lock()
             .expect("tick health map poisoned")
             .entry(run.clone())
@@ -622,16 +638,40 @@ impl TickHealth {
 
     /// End `run`'s failure streak — a clean per-run tick, or the run is gone.
     fn healthy(&self, run: &RunId) {
-        self.0.lock().expect("tick health map poisoned").remove(run);
+        self.failing
+            .lock()
+            .expect("tick health map poisoned")
+            .remove(run);
     }
 
-    /// Forget runs that are no longer active, so the map cannot grow for the
+    /// Whether `lanes` is what this process last wrote of `run`'s lanes.
+    fn told_lanes(&self, run: &RunId, lanes: &LanesTold) -> bool {
+        self.lanes_told
+            .lock()
+            .expect("lanes told map poisoned")
+            .get(run)
+            == Some(lanes)
+    }
+
+    /// Remember that every message of `lanes` was written.
+    fn record_lanes(&self, run: &RunId, lanes: LanesTold) {
+        self.lanes_told
+            .lock()
+            .expect("lanes told map poisoned")
+            .insert(run.clone(), lanes);
+    }
+
+    /// Forget runs that are no longer active, so neither map can grow for the
     /// life of the process.
     fn retain_active(&self, active: &[RunId]) {
         let live: std::collections::HashSet<&RunId> = active.iter().collect();
-        self.0
+        self.failing
             .lock()
             .expect("tick health map poisoned")
+            .retain(|run, _| live.contains(run));
+        self.lanes_told
+            .lock()
+            .expect("lanes told map poisoned")
             .retain(|run, _| live.contains(run));
     }
 }

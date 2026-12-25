@@ -111,10 +111,11 @@ impl<'a> Scheduler<'a> {
 
     /// Write what the forge is told of each Check lane of `run`
     /// ([`check_lane_messages`](crate::check_lane_messages)), from `steps`
-    /// read after `guard`. Every pass writes them, so a lane that settles, or
-    /// that a Rerun reopens while the Run goes on, is told by the next pass
-    /// whatever crashed before it; a message already written adds nothing. A
-    /// Run that has not started is told of when it does.
+    /// read after `guard`. Every pass compares them with what this process
+    /// wrote last ([`TickHealth`]) and writes them when they differ, so a lane
+    /// that settles, or that a Rerun reopens while the Run goes on, is told by
+    /// the next pass whatever crashed before it; a message already written
+    /// adds nothing. A Run that has not started is told of when it does.
     async fn tell_check_lanes(
         &self,
         run: &RunId,
@@ -128,10 +129,20 @@ impl<'a> Scheduler<'a> {
         if lanes.is_empty() {
             return Ok(());
         }
+        let told = LanesTold {
+            generation: guard.generation,
+            rearm_seq: guard.rearm_seq,
+            verdicts: lanes.iter().map(|l| (l.name.clone(), l.verdict)).collect(),
+        };
+        if self.health.told_lanes(run, &told) {
+            return Ok(());
+        }
         let now = self.clock.now().await;
         for msg in crate::check_lane_messages(run, guard, &lanes, now) {
             self.db.enqueue_outbox(&msg).await?;
         }
+        // Only now: after a failed write the next pass writes them all again.
+        self.health.record_lanes(run, told);
         Ok(())
     }
 
