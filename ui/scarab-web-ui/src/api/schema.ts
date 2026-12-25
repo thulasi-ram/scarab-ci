@@ -9238,6 +9238,11 @@ export interface components {
              */
             invalidated: string[];
             /**
+             * @description The Run's `rerun_etag` after an accepted Rerun, Retry or ask anyway,
+             *     to send with the next one. Absent on the preview.
+             */
+            rerun_etag?: string | null;
+            /**
              * @description The steps the rerun effectively **starts from** (no dependency inside the
              *     set). `[target]` on an ordinary rerun; on a widened one this is the phrase
              *     the affordance says out loud — "this re-runs from *clone*".
@@ -9443,6 +9448,14 @@ export interface components {
              */
             plugin_frames?: components["schemas"]["PluginFrameDto"][];
             rejection?: null | components["schemas"]["GateVerdictDto"];
+            /**
+             * @description The tag a Rerun, a Retry or ask anyway sends as `If-Match`, quotes
+             *     included, to be accepted only while the Run is as it was read. It
+             *     changes with every intervention on the Run (a Rerun, a Retry, a
+             *     cancel, a Run the server ended with its steps) and not as its steps
+             *     progress. Read together with `steps`.
+             */
+            rerun_etag: string;
             /**
              * Format: int64
              * @description The **run number** — the per-repo sequential `#N`,
@@ -20584,7 +20597,10 @@ export interface operations {
     ask_anyway: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description run id */
                 id: string;
@@ -20604,7 +20620,7 @@ export interface operations {
                     "application/json": components["schemas"]["RerunPlanResponse"];
                 };
             };
-            /** @description a body was sent; the route takes none */
+            /** @description a body was sent (the route takes none), or `If-Match` is not a `rerun_etag` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20620,6 +20636,13 @@ export interface operations {
             };
             /** @description the step is not a manual gate, the gate is not skipped by its `skip_when` now, the run's creation failed, or the Run kept changing (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21378,7 +21401,10 @@ export interface operations {
     rerun_step: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description run id */
                 id: string;
@@ -21398,7 +21424,7 @@ export interface operations {
                     "application/json": components["schemas"]["RerunPlanResponse"];
                 };
             };
-            /** @description a body was sent; the route takes none */
+            /** @description a body was sent (the route takes none), or `If-Match` is not a `rerun_etag` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -21414,6 +21440,13 @@ export interface operations {
             };
             /** @description target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21546,7 +21579,10 @@ export interface operations {
     retry_step: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description accept only while the Run's `rerun_etag` is this one: send it, and the same request sent again after a lost answer is not accepted twice */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description run id */
                 id: string;
@@ -21566,7 +21602,7 @@ export interface operations {
                     "application/json": components["schemas"]["RerunPlanResponse"];
                 };
             };
-            /** @description a body was sent; the route takes none */
+            /** @description a body was sent (the route takes none), or `If-Match` is not a `rerun_etag` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -21582,6 +21618,13 @@ export interface operations {
             };
             /** @description step is not failed, the run's creation failed, or the Run kept changing while retrying (try again); or a file the Run took has expired: then the body is JSON `{code: "file_expired", message}` */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the Run was changed since it was read (a Rerun, a Retry, a cancel or another intervention). Checked before every 409 but the one for a Run whose creation did not finish */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
