@@ -18,7 +18,9 @@
 //! Kinds: mid-drain, mid-feed (rank 1: a Depot Pod deleted with grace 0),
 //! two-replicas (rank 2 with no fault), kill-server (rank 2: SIGKILL of the
 //! producer's claim holder), kill-tailer (rank 2: SIGKILL of the holder of
-//! a printing step's tail lease; see `logs`), stop-leader (rank 4: SIGSTOP of the scheduler
+//! a printing step's tail lease; see `logs`), pg-servers and pg-depot (rank
+//! 3: Postgres cut off from the servers or the Depot for
+//! `scenario::PG_CUT_SECS`; see `partition`), stop-leader (rank 4: SIGSTOP of the scheduler
 //! leader past the lease TTL, then SIGCONT), pause-node (`docker pause` of
 //! the whole kind node mid-drain, past the lease TTL and short of the Pod's
 //! grace period, then `docker unpause`), depot-down (the workspace
@@ -32,7 +34,10 @@
 //! SCARAB_CHAOS_S3_ACCESS_KEY, SCARAB_CHAOS_S3_SECRET_KEY, and for the
 //! server signals and the pause SCARAB_CHAOS_NODE (the kind node container),
 //! and for pause-node SCARAB_CHAOS_FORWARD_PIDFILES (the PID files of the
-//! port-forwards the recipe keeps open, restarted after the unpause).
+//! port-forwards the recipe keeps open, restarted after the unpause). Rank 3
+//! needs SCARAB_CHAOS_TOXIPROXY (toxiproxy's API) and
+//! SCARAB_CHAOS_SERVERS_DATABASE_URL and SCARAB_CHAOS_DEPOT_DATABASE_URL (the
+//! chaos database through each proxy).
 
 use std::path::{Path, PathBuf};
 
@@ -220,6 +225,12 @@ async fn check_dir(conn: &Conn, file: &Path) -> Result<check::Outcome, String> {
                 if let Some(e) = &p.error {
                     line += &format!(" ({e})");
                 }
+            }
+            if let Some(c) = &f.pg_cut {
+                line += &format!(
+                    "; {} cut for {} s, answered during it: {}, recovered after {:?} ms",
+                    c.proxy, c.planned_secs, c.answered_during_cut, c.recovered_ms
+                );
             }
             if let Some(tl) = &f.tail {
                 line += &format!(

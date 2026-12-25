@@ -311,6 +311,11 @@ pub fn exercised(kind: Kind, faults: &[Fault]) -> Vec<String> {
                 None => why.push(format!("{} {}: no signal was recorded", x.action, x.pod)),
             }
         }
+        why.extend(
+            crate::partition::not_cut(kind, x)
+                .into_iter()
+                .map(|w| format!("{} {}: {w}", x.action, x.pod)),
+        );
         let role = x.victim_role.as_deref().unwrap_or("unknown");
         match kind {
             Kind::KillTailer if role != "tail-owner" => why.push(format!(
@@ -961,6 +966,13 @@ pub fn evaluate(f: &Facts) -> Verdict {
     }
     if f.kind == Some(Kind::StopLeader) {
         checked.insert("L2".into(), l2);
+    }
+
+    // P1: the release rode the Postgres cut out.
+    if f.kind.is_some_and(|k| k.cut_proxy().is_some()) {
+        let (n, broken) = crate::partition::p1(&f.faults, &f.pod_records);
+        findings.extend(broken.into_iter().map(|d| fail("P1", d)));
+        checked.insert("P1".into(), n);
     }
 
     // N1: no lost-node verdict across a freeze shorter than the Pod's grace.

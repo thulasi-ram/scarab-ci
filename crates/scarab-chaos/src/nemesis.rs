@@ -4,7 +4,8 @@
 //! goes into the scenario file. The faults: rank 1 deletes the planned Depot
 //! replica with grace 0; ranks 2 and 4 signal a server replica from the
 //! kind node (`crate::servers`); `pause-node` pauses the whole kind node
-//! container past the lease TTL and short of the Pod's grace period;
+//! container past the lease TTL and short of the Pod's grace period; rank 3
+//! cuts Postgres off through toxiproxy (`crate::partition`);
 //! `depot-down` scales the workspace StatefulSet to zero while a consumer
 //! fetches and back after `scenario::DEPOT_DOWN_SECS`; `two-replicas` fires
 //! nothing.
@@ -38,6 +39,10 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     if scenario.kind == Kind::PauseNode {
         // Before anything can pause the node: Ctrl-C or SIGTERM unpauses it.
         crate::node::unpause_on_signal()?;
+    }
+    if scenario.kind.cut_proxy().is_some() {
+        crate::toxi::heal_on_signal()?;
+        crate::toxi::Toxi::from_env()?.start_clear().await?;
     }
 
     // One watcher on the step namespace (step Pods), one on the release
@@ -166,7 +171,11 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
     let kind = scenario.kind;
     if kind.has_fault() {
         let holds = move |p: &PodView| match kind {
-            Kind::MidDrain | Kind::KillServer | Kind::PauseNode => pods::drain_in_flight(p),
+            Kind::MidDrain
+            | Kind::KillServer
+            | Kind::PgServers
+            | Kind::PgDepot
+            | Kind::PauseNode => pods::drain_in_flight(p),
             Kind::MidFeed | Kind::DepotDown => pods::feed_in_flight(p),
             Kind::StopLeader | Kind::KillTailer => pods::step_running(p),
             Kind::TwoReplicas => false,
@@ -222,6 +231,9 @@ pub async fn run(stack: &Stack, mut scenario: Scenario, dir: &Path) -> Result<Sc
                             &holds,
                         )
                         .await?
+                    }
+                    Kind::PgServers | Kind::PgDepot => {
+                        crate::partition::cut_postgres(stack, &views, t, kind, &holds).await?
                     }
                     Kind::StopLeader => {
                         crate::servers::stop_leader(
@@ -420,6 +432,8 @@ pub fn window(kind: Kind, records: &[pods::PodRecord], uid: &str) -> (Option<i64
         Kind::TwoReplicas
         | Kind::KillServer
         | Kind::KillTailer
+        | Kind::PgServers
+        | Kind::PgDepot
         | Kind::StopLeader
         | Kind::PauseNode
         | Kind::DepotDown => (None, None),
@@ -446,7 +460,11 @@ async fn wait_trigger(
                 pod: p.name.clone(),
                 pod_uid: p.uid.clone(),
                 condition: match kind {
-                    Kind::MidDrain | Kind::KillServer | Kind::PauseNode => {
+                    Kind::MidDrain
+                    | Kind::KillServer
+                    | Kind::PgServers
+                    | Kind::PgDepot
+                    | Kind::PauseNode => {
                         "step exited 0, egress running, no workspace-root annotation".into()
                     }
                     Kind::MidFeed | Kind::DepotDown => "scarab-workspace-init running".into(),

@@ -646,7 +646,13 @@ if e["V_MODE"] == "chaos":
     # the plugin runtime would delete the Deployments of plugins the chaos
     # database does not know.
     v["replicaCount"] = 2
-    v["workspace"] = {"replicaCount": 2}
+    # The Depot reaches Postgres through a proxy of its own (toxiproxy.yaml),
+    # so rank 3 can cut it off alone. The chart gives it the server's URL.
+    v["workspace"] = {"replicaCount": 2, "command": [
+        "sh", "-c",
+        'export SCARAB_DATABASE_URL="${SCARAB_DATABASE_URL%:15432/*}:15433/${SCARAB_DATABASE_URL##*/}"; '
+        "exec /opt/scarab/bin/scarab-server",
+    ]}
     v["plugins"] = {"enabled": False}
     # ADR-0077 rank 4 SIGSTOPs the scheduler leader for a little over the
     # 30 s lease TTL. At the chart's 3 failures x 15 s the kubelet restarts
