@@ -41,7 +41,7 @@ const A_GRANT: &str = "`privileged` or a capability beyond Docker's default set"
 /// The privileged grants among a container's: `privileged`, then each
 /// capability not in [`CONTAINER_DEFAULT_CAPABILITIES`], as the Pipeline
 /// spells it. Empty: the Step needs no privileged-only profile.
-fn privileged_grants(privileged: bool, add_capabilities: &[String]) -> Vec<String> {
+pub(super) fn privileged_grants(privileged: bool, add_capabilities: &[String]) -> Vec<String> {
     // ASCII only: `to_uppercase` maps `ſ` to `S`, and `ſETUID` is no name in
     // the list.
     let is_default = |capability: &String| {

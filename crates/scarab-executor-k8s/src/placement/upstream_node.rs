@@ -7,13 +7,18 @@
 //! the step gets no preference. The preference is soft; the scheduler still
 //! places the Pod anywhere its other constraints allow.
 //!
+//! An upstream whose step container had a privileged grant gives no
+//! preference: it can have left a process on its node that reads the Secrets
+//! of the next Pod there (git-bug 625c337).
+//!
 //! The only gain is the node's image cache: a step Pod fetches its workspace
 //! from the Depot, so no files are node-local. The executor does not know
 //! whether an upstream is a gate, so a gate as the sole upstream costs one
 //! LIST that finds no Pod and gives no preference.
 
+use super::privileged_only::privileged_grants;
 use super::PlacementConfig;
-use crate::names::{pod_name_for, sanitize_label};
+use crate::names::{pod_name_for, sanitize_label, STEP_CONTAINER};
 use k8s_openapi::api::core::v1::{
     Affinity, NodeAffinity, NodeSelectorRequirement, NodeSelectorTerm, Pod, PreferredSchedulingTerm,
 };
@@ -89,7 +94,8 @@ impl Upstream {
 
 /// What one read of an upstream's Pods found, and when.
 struct Remembered {
-    /// The node, or `None` when no Succeeded Pod was bound to one.
+    /// The node, or `None` when there is none to prefer
+    /// ([`node_of_latest_success`]).
     node: Option<String>,
     at: Instant,
 }
@@ -182,7 +188,8 @@ impl UpstreamNodes {
 }
 
 /// The node of the newest Succeeded Pod among `pods` that belongs to
-/// `upstream` and was bound to a node.
+/// `upstream` and was bound to a node. `None` when that Pod's step container
+/// had a privileged grant.
 fn node_of_latest_success(upstream: &Upstream, pods: &[Pod]) -> Option<String> {
     pods.iter()
         .filter(|p| upstream.owns(p))
@@ -194,10 +201,29 @@ fn node_of_latest_success(upstream: &Upstream, pods: &[Pod]) -> Option<String> {
                 .node_name
                 .as_deref()
                 .filter(|n| !n.is_empty())?;
-            Some((p.metadata.creation_timestamp.as_ref().map(|t| t.0), node))
+            Some((p, node))
         })
-        .max_by_key(|(created, _)| *created)
+        .max_by_key(|(p, _)| p.metadata.creation_timestamp.as_ref().map(|t| t.0))
+        .filter(|(p, _)| !had_privileged_grant(p))
         .map(|(_, node)| node.to_string())
+}
+
+/// Whether the step container of `pod`, as the API server stores it, has a
+/// privileged grant, also one a placement layer gave it.
+fn had_privileged_grant(pod: &Pod) -> bool {
+    pod.spec
+        .iter()
+        .flat_map(|spec| &spec.containers)
+        .filter(|c| c.name == STEP_CONTAINER)
+        .filter_map(|c| c.security_context.as_ref())
+        .any(|security| {
+            let added = security.capabilities.as_ref().and_then(|c| c.add.as_ref());
+            !privileged_grants(
+                security.privileged == Some(true),
+                added.map(Vec::as_slice).unwrap_or_default(),
+            )
+            .is_empty()
+        })
 }
 
 /// `pod` with a preferred node-affinity term for `node` added to its
@@ -387,6 +413,29 @@ mod tests {
             node_of_latest_success(&upstream("build"), &pods).as_deref(),
             Some("node-new")
         );
+    }
+
+    // Attack: a Step with a privileged grant leaves a process on its node, and the Step after it, which holds the deploy Secrets, is steered to that node. Safe outcome: no preference, whatever node an older attempt without the grant ran on.
+    #[test]
+    fn the_node_of_a_privileged_upstream_is_not_preferred() {
+        let older = pod_on(Some("node-old"), "Succeeded", "2026-12-08T10:00:00Z");
+        for (security, node) in [
+            (json!({ "privileged": true }), None),
+            (json!({ "capabilities": { "add": ["SYS_ADMIN"] } }), None),
+            (
+                json!({ "privileged": false, "capabilities": { "drop": ["ALL"], "add": ["CHOWN"] } }),
+                Some("node-new"),
+            ),
+        ] {
+            let mut newest = pod_on(Some("node-new"), "Succeeded", "2026-12-08T11:00:00Z");
+            newest.spec.as_mut().unwrap().containers[0].security_context =
+                Some(serde_json::from_value(security.clone()).unwrap());
+            assert_eq!(
+                node_of_latest_success(&upstream("build"), &[older.clone(), newest]).as_deref(),
+                node,
+                "{security}"
+            );
+        }
     }
 
     #[test]
