@@ -128,6 +128,9 @@ product feature.
 The home page answers "is this AI slop?" by naming what checks the code. Keep each item to what
 exists:
 
+- ✅ The counts, while they hold: 7 faults (the `just test chaos` scenarios without
+  `two-replicas`, which has none) and 11 rules (P1 to P11 of the model). Change the page when they
+  change.
 - ✅ "Jepsen-style fault tests" (`crates/scarab-chaos`, `just test chaos`), run by hand on a kind
   cluster. Not "Jepsen-tested": Jepsen did not test Scarab.
 - ✅ "A model checker" (`experiments/gate-model`, Stateright), run by hand, on a model of the gate
@@ -148,8 +151,9 @@ can keep up. Supporting only Kubernetes drops the extra backends on purpose
 the orphaned-build problem that Woodpecker and Drone operators hit.
 Show respect and say where we differ; never take a swipe.
 
-The home page opens with why we started: we found no free, open-source CI we wanted to run, and
-Woodpecker came closest. What we may say about it there (checked against v3.21.0, 2026-12-25):
+The home page says Scarab was born out of frustration with Jenkins, Drone and Woodpecker: we found
+no free, open-source CI we wanted to run, and Woodpecker came closest. What we may say about
+Woodpecker there (checked against v3.21.0, 2026-12-25):
 
 - ✅ "Lowest common denominator", with the reason beside it: six forges and three backends
   (Docker, Kubernetes, local), so it keeps to what they share.

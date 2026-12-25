@@ -4,7 +4,7 @@ description: A CI engine for Kubernetes that plugs into your forge. The control 
 template: splash
 hero:
   layout: split-left
-  tagline: A CI engine for Kubernetes that plugs into your forge. Each run is saved as state, so it survives a control-plane restart.
+  tagline: A modern CI engine for Kubernetes, born out of frustration with Jenkins, Drone and Woodpecker.
   image:
     # The beetle mark: ink and gold on light, cream and gold on dark.
     light: ../../assets/brand/scarab.svg
@@ -19,16 +19,46 @@ hero:
       link: https://demo-scarab.ahiravan.dev/
       icon: external
       variant: secondary
-    - text: Why an engine, not a runner
-      link: /scarab-ci/tech/adr/0001-ci-as-durable-execution/
-      icon: open-book
-      variant: minimal
 ---
 
 import AsciiScene from '../../components/AsciiScene.astro';
 
-Scarab started with a frustration: we could not find a free, open-source CI that we wanted to
-run. [Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common
+<div class="sc-slop">
+  <h2 id="ai-slop">AI <del>slop</del> <span>maybe not.</span></h2>
+  <p>We build Scarab with AI tools. That is how a small team keeps up with a system of this size, and it is a fair reason to doubt the code. So we kill its servers mid‑run, freeze its leader, and check what is left.</p>
+</div>
+
+<div class="sc-proof">
+  <div class="sc-proof-item">
+    <p class="sc-proof-num">7</p>
+    <div>
+      <p class="sc-proof-head">faults, on a live cluster</p>
+      <p class="sc-proof-text">[Jepsen-style tests](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) kill a server while it saves a Step's output, freeze the scheduler's leader, or delete a storage Pod in the middle of a transfer. A checker then reads the event log, the Pods, the database and the bucket, and fails if [a rule](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) was broken.</p>
+    </div>
+  </div>
+  <div class="sc-proof-item">
+    <p class="sc-proof-num">11</p>
+    <div>
+      <p class="sc-proof-head">rules, in every order of events</p>
+      <p class="sc-proof-text">[A model](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model) of approvals and reruns, checked with [Stateright](https://github.com/stateright/stateright) over seven small pipelines. It found four bugs in the engine that our tests had missed, all fixed since. It proves the rules for the model, not for the Rust code.</p>
+    </div>
+  </div>
+  <div class="sc-proof-item">
+    <p class="sc-proof-num">0</p>
+    <div>
+      <p class="sc-proof-head">finished Steps run again</p>
+      <p class="sc-proof-text">Crash tests stop the engine partway through a Run, on a real Postgres, and check that it resumes from the last completed Step. CI runs them on every PR that touches Rust code.</p>
+    </div>
+  </div>
+</div>
+
+We run the fault tests and the model by hand, not on every PR, and the model is one rule behind the
+engine. The Status note below says what is not tested yet.
+
+## Why we started
+
+We could not find a free, open-source CI that we wanted to run, Jenkins and Drone included.
+[Woodpecker](https://woodpecker-ci.org/) came closest, but it is the lowest common
 denominator: it supports six forges and three places to run a step, so it keeps to what they
 share. It also has no approval inside a pipeline. You can
 [hold a whole pipeline](https://woodpecker-ci.org/docs/usage/project-settings#require-approval-for)
@@ -118,30 +148,6 @@ only ever grows, so you can see everything that happened.
 
 ![A Scarab run: the step DAG, live logs, and an event timeline showing a retried step and the run paused on a manual deploy gate](../../assets/run-detail.jpg)
 
-## AI ~~slop~~ (maybe not)
-
-We build Scarab with AI tools, and that is how a small team keeps up with a system of this size.
-It is also a fair reason to doubt the code, so here is what checks it:
-
-- **Jepsen-style fault tests.** [The harness](https://github.com/thulasi-ram/scarab-ci/tree/main/crates/scarab-chaos) runs
-  pipelines on a local Kubernetes cluster and breaks something on purpose: it kills a server while it saves a
-  Step's output, freezes the scheduler's leader until another takes over, or deletes a storage Pod
-  in the middle of a transfer. A checker then reads the event log, the Pods, the database and the
-  bucket, and fails if a rule was broken, such as "at most one Pod per Attempt" or "every Run
-  ends". [ADR-0077](/scarab-ci/tech/adr/0077-end-to-end-fault-and-agent-driven-testing/) lists the
-  rules.
-- **A model checker for approvals and reruns.**
-  [The model](https://github.com/thulasi-ram/scarab-ci/tree/main/experiments/gate-model), written with
-  [Stateright](https://github.com/stateright/stateright), tries every order of events in seven
-  small pipelines and checks rules such as "a Step behind an approval never starts before it". It
-  found four bugs in the engine that our tests had missed, all fixed since. It proves the rules
-  for the model, not for the Rust code.
-- **Crash tests on a real Postgres.** They stop the engine partway through a Run and check that it
-  resumes without running a finished Step again. CI runs them on every PR that touches Rust code.
-
-We run the fault tests and the model by hand, not on every PR, and the model is one rule behind
-the engine. The Status note below says what is not tested yet.
-
 ## Lineage
 
 Scarab owes its shape to Woodpecker: lean CI that lives in your forge, without enterprise
@@ -193,7 +199,64 @@ your CD tool does that ([Deploying with Argo CD](/scarab-ci/usage/deploying-with
 - [ADR-0005: Tenancy & deployment: Kubernetes as the only backend](/scarab-ci/tech/adr/0005-tenancy-and-k8s-only/)
 
 <style>{`
-/* ===== Home-page scoped styles (sc-home-*) — do not leak to other pages ===== */
+/* ===== Home-page scoped styles — do not leak to other pages ===== */
+
+/* ---- "AI slop" introduction ---- */
+.sc-slop { display: grid; grid-template-columns: auto 1fr; gap: 3.5rem; align-items: center; margin: 0; }
+.sl-markdown-content .sc-slop > * { margin: 0; }
+.sl-markdown-content .sc-slop h2 {
+  font-family: var(--scarab-display);
+  font-size: clamp(4.6rem, 9vw, 7.5rem);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 0.86;
+  white-space: nowrap;
+  border: 0;
+  padding: 0;
+}
+/* The theme sets body-text elements to 15px on wide screens. */
+.sl-markdown-content .sc-slop h2 del { position: relative; display: inline-block; font-size: 1em; line-height: inherit; text-decoration: none; }
+.sc-slop del::after {
+  content: "";
+  position: absolute;
+  inset: 0.51em -0.04em auto;
+  height: 0.085em;
+  background: var(--scarab-copper);
+}
+.sl-markdown-content .sc-slop h2 span {
+  display: block;
+  margin-top: 0.5em;
+  font-size: 0.36em;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--muted-foreground);
+}
+.sl-markdown-content .sc-slop p { font-size: 1.2rem; line-height: 1.6; }
+
+/* ---- What checks the code ---- */
+.sc-proof { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.5rem; margin: 3rem 0 1.75rem; }
+.sl-markdown-content .sc-proof p, .sl-markdown-content .sc-proof-item, .sl-markdown-content .sc-proof-item > * { margin: 0; }
+.sc-proof-item { border-top: 2px solid var(--foreground); padding-top: 1.25rem; }
+.sl-markdown-content .sc-proof .sc-proof-num {
+  margin-bottom: 1rem;
+  font-family: var(--scarab-display);
+  font-size: 5rem;
+  font-weight: 700;
+  letter-spacing: -0.05em;
+  line-height: 0.85;
+}
+.sc-proof-head { font-family: var(--scarab-display); font-size: 1.15rem; font-weight: 700; line-height: 1.25; }
+.sl-markdown-content .sc-proof .sc-proof-text {
+  margin-top: 0.4rem;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+@media (max-width: 860px) {
+  .sc-slop, .sc-proof { grid-template-columns: 1fr; }
+  .sc-slop { gap: 1.75rem; }
+}
 
 /* ---- Positioning diagram ---- */
 .sc-home-camps { margin: 0 0 2.5rem; padding: 0; }
