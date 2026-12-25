@@ -15,6 +15,7 @@ use crate::author_overlay::listed;
 use scarab_engine::StepSpec;
 use scarab_pipeline::PlacementProfile;
 use serde_json::Value;
+use std::path::Path;
 
 /// The capabilities Docker gives a container that asks for none (moby `daemon/pkg/oci/caps/defaults.go`). Any other one, and any
 /// other spelling, is a privileged grant.
@@ -34,6 +35,10 @@ const CONTAINER_DEFAULT_CAPABILITIES: [&str; 14] = [
     "SETUID",
     "SYS_CHROOT",
 ];
+
+/// Where the kubelet keeps the volumes of the Pods on its node, their Secrets
+/// among them.
+const KUBELET_DIR: &str = "/var/lib/kubelet";
 
 /// A privileged grant, as every message here says it.
 const A_GRANT: &str = "`privileged` or a capability beyond Docker's default set";
@@ -97,7 +102,7 @@ impl PrivilegedOnlyRefusal {
             PrivilegedOnlyRefusal::NotEntitled { profile } => format!(
                 "placement profile `{profile}` is only for a step with {A_GRANT}; step `{step}` \
                  has neither. Name it only for a step that does (for an invoke, \
-                 `placement_profiles: {{ flash: [{profile}] }}`)"
+                 `placement_profiles: {{ <step id>: [{profile}] }}`)"
             ),
             PrivilegedOnlyRefusal::NoProfile => {
                 format!("{} none. Ask the operator to add one", needs())
@@ -212,13 +217,20 @@ impl PlacementConfig {
             .collect()
     }
 
+    /// Whether the registry holds every profile the Step with `spec` names.
+    /// The launch refuses it otherwise, so it runs nowhere.
+    fn knows_the_profiles_of(&self, spec: &StepSpec) -> bool {
+        spec.placement_profiles
+            .iter()
+            .all(|name| self.profile(name).is_some())
+    }
+
     /// The privileged-only profile a Step with `spec` gets. Of two it names,
     /// the last, whose choice of nodes wins. `None`: the Step has no
     /// privileged grant, or no such profile can be given to it.
     pub fn privileged_placement(&self, spec: &StepSpec) -> Option<PrivilegedPlacement> {
         let because = privileged_grants(spec.privileged, &spec.add_capabilities);
-        let unknown = |name: &String| self.profile(name).is_none();
-        if because.is_empty() || spec.placement_profiles.iter().any(unknown) {
+        if because.is_empty() || !self.knows_the_profiles_of(spec) {
             return None;
         }
         let (profile, by) = self
@@ -232,13 +244,17 @@ impl PlacementConfig {
         })
     }
 
-    /// Whether a Step with `spec` has a privileged grant and runs on the
-    /// nodes of other Pods, which `allow_privileged_on_shared_nodes` allows
-    /// while there is no privileged-only profile.
+    /// Whether a Step with `spec` has a privileged grant and is launched all
+    /// the same with no privileged-only profile, on the nodes of other Pods
+    /// (`allow_privileged_on_shared_nodes`).
     pub fn runs_privileged_on_shared_nodes(&self, spec: &StepSpec) -> bool {
-        self.allow_privileged_on_shared_nodes
-            && self.privileged_only_profiles().next().is_none()
-            && !privileged_grants(spec.privileged, &spec.add_capabilities).is_empty()
+        let grants = privileged_grants(spec.privileged, &spec.add_capabilities);
+        !grants.is_empty()
+            && self.knows_the_profiles_of(spec)
+            && self
+                .privileged_only_to_add(&spec.placement_profiles, &grants)
+                .is_ok()
+            && self.privileged_placement(spec).is_none()
     }
 
     /// The mistakes in a privileged-only profile the server refuses to start
@@ -282,7 +298,7 @@ impl PlacementConfig {
     /// What the server warns about when it loads the config: nodes of a
     /// privileged-only profile that another Pod can be scheduled on, as far
     /// as the config shows it, `allow_privileged_on_shared_nodes`, and a
-    /// layer that makes a container privileged by itself.
+    /// layer that opens the node to a Step by itself.
     pub(super) fn privileged_only_warnings(&self) -> Vec<String> {
         // With a runtimeClass the operator says that each Pod has its own VM.
         let mut out: Vec<String> = self
@@ -294,8 +310,8 @@ impl PlacementConfig {
             out.push(match self.privileged_only_profiles().next() {
                 None => format!(
                     "placement config: `allow_privileged_on_shared_nodes` is set and no \
-                     placement profile is `privileged_only`, so a step with {A_GRANT} may be able to read the \
-                     Secrets of every Pod on its node"
+                     placement profile is `privileged_only`, so a step with {A_GRANT} may be able \
+                     to read the Secrets of every Pod on its node"
                 ),
                 Some(p) => format!(
                     "placement config: `allow_privileged_on_shared_nodes` has no effect while \
@@ -323,43 +339,75 @@ impl PlacementConfig {
             return Some(format!(
                 "placement config: the privileged-only placement profile `{name}` names no taint \
                  in its tolerations, so nothing shows that other Pods stay off its nodes. \
-                 A step with {A_GRANT} may be able to read the Secrets of every Pod on its node. Taint the \
-                 nodes and tolerate that taint in `{name}` only"
+                 A step with {A_GRANT} may be able to read the Secrets of every Pod on its node. \
+                 Taint the nodes and tolerate that taint in `{name}` only"
             ));
         }
-        let shares = |layer: &Value| {
-            tolerations(layer)
-                .iter()
-                .any(|t| own.iter().any(|o| covers(t, o)))
+        // The layers other Pods get, each with which of `own` it tolerates
+        // too. A Step can get them all, so together they open a node.
+        let tolerated = |layer: &Value| -> Vec<bool> {
+            let theirs = tolerations(layer);
+            own.iter()
+                .map(|o| theirs.iter().any(|t| covers(t, o)))
+                .collect()
         };
-        let mut also: Vec<String> = Vec::new();
-        if self.baseline.as_ref().is_some_and(shares) {
-            also.push("the baseline".to_string());
-        }
-        also.extend(
-            self.profiles
-                .iter()
-                .filter(|p| !p.privileged_only && p.k8s.as_ref().is_some_and(shares))
-                .map(|p| format!("placement profile `{}`", p.name)),
-        );
+        let baseline = self
+            .baseline
+            .as_ref()
+            .map(|layer| ("the baseline".to_string(), tolerated(layer)));
+        let profiles = self
+            .profiles
+            .iter()
+            .filter(|p| !p.privileged_only)
+            .filter_map(|p| {
+                let source = format!("placement profile `{}`", p.name);
+                Some((source, tolerated(p.k8s.as_ref()?)))
+            });
         let keys = &self.author_overlay.toleration_keys;
-        if own.iter().any(|o| listed(keys, text(o, "key"))) {
-            also.push("`author_overlay.toleration_keys`".to_string());
+        let overlay = (
+            "`author_overlay.toleration_keys`".to_string(),
+            own.iter().map(|o| listed(keys, text(o, "key"))).collect(),
+        );
+        let (also, covered): (Vec<String>, Vec<Vec<bool>>) = baseline
+            .into_iter()
+            .chain(profiles)
+            .chain([overlay])
+            .filter(|(_, covered)| covered.contains(&true))
+            .unzip();
+        if also.is_empty() {
+            return None;
         }
-        (!also.is_empty()).then(|| {
-            format!(
-                "placement config: Pods of other steps can be scheduled on the nodes of the \
-                 privileged-only placement profile `{name}`, because a taint it tolerates is also \
-                 tolerated by {}. A step with {A_GRANT} may be able to read the Secrets of every Pod on its \
-                 node. Use a taint that only `{name}` tolerates",
-                joined(&also)
+        let also = joined(&also);
+        let every_taint = (0..own.len()).all(|taint| covered.iter().any(|layer| layer[taint]));
+        let (nodes, taint, advice) = if every_taint {
+            (
+                format!("the nodes of the privileged-only placement profile `{name}`"),
+                "every taint it tolerates is",
+                format!("Use a taint that only `{name}` tolerates"),
             )
-        })
+        } else {
+            (
+                format!(
+                    "a node of the privileged-only placement profile `{name}` that has no other \
+                     taint"
+                ),
+                "a taint it tolerates is",
+                format!(
+                    "Give each node a taint that only `{name}` tolerates, and leave out of \
+                     `{name}` a toleration the baseline already has"
+                ),
+            )
+        };
+        Some(format!(
+            "placement config: Pods of other steps can be scheduled on {nodes}, because {taint} \
+             also tolerated by {also}. A step with {A_GRANT} may be able to read the Secrets of \
+             every Pod on its node. {advice}"
+        ))
     }
 
     /// The warning for each layer other than a privileged-only profile that
-    /// gives a container `privileged` or a capability beyond the default set:
-    /// a Step gets that by naming the profile, or without naming any, and no
+    /// by itself opens the way to other Pods' Secrets ([`opens_the_node`]): a
+    /// Step gets that by naming the profile, or without naming any, and no
     /// privilege grant is asked for.
     fn self_privileged_warnings(&self) -> Vec<String> {
         let default = self.default_profile().map(|p| &p.name);
@@ -394,12 +442,14 @@ impl PlacementConfig {
             .into_iter()
             .chain(profiles)
             .filter_map(|(source, steps, layer)| {
-                let grants = container_grants(layer);
-                (!grants.is_empty()).then(|| {
+                let opens = opens_the_node(layer);
+                (!opens.is_empty()).then(|| {
                     format!(
-                        "placement config: {source} gives a container {} and is not \
-                         `privileged_only`; {steps} gets that with no privilege grant",
-                        quoted(&grants)
+                        "placement config: {source} {}; {steps} gets that with no privilege \
+                         grant, and may be able to read the Secrets of other Pods on its node. In \
+                         a profile marked `privileged_only` it reaches only steps with such a \
+                         grant",
+                        joined(&opens)
                     )
                 })
             })
@@ -453,6 +503,38 @@ fn covers(other: &Value, own: &Value) -> bool {
         || (text(other, "key") == text(own, "key")
             && (text(other, "value") == text(own, "value") || !equal(other) || !equal(own)));
     same_effect && same_taint
+}
+
+/// What in Pod fragment `k8s` leads to the Secrets of other Pods on the node:
+/// a privileged grant on a container, the node's process namespace, or a
+/// `hostPath` volume that holds the kubelet's directory or part of it, where
+/// the Secrets of every Pod are mounted. Not all that can: `hostNetwork`,
+/// `hostIPC` and other `hostPath` volumes, which caches use, are not named.
+fn opens_the_node(k8s: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let grants = container_grants(k8s);
+    if !grants.is_empty() {
+        out.push(format!("gives a container {}", quoted(&grants)));
+    }
+    if k8s.pointer("/spec/hostPID") == Some(&true.into()) {
+        out.push("sets `hostPID: true`".to_string());
+    }
+    let paths: Vec<String> = k8s
+        .pointer("/spec/volumes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|volume| volume.pointer("/hostPath/path")?.as_str())
+        .filter(|path| {
+            let (path, kubelet) = (Path::new(path), Path::new(KUBELET_DIR));
+            path.is_absolute() && (kubelet.starts_with(path) || path.starts_with(kubelet))
+        })
+        .map(str::to_string)
+        .collect();
+    if !paths.is_empty() {
+        out.push(format!("adds a hostPath volume of {}", quoted(&paths)));
+    }
+    out
 }
 
 /// The privileged grants that Pod fragment `k8s` itself gives a container.
@@ -634,7 +716,7 @@ mod tests {
                     .unwrap_err()
                     .into_exec_error();
                 let ExecError::Refused(text) = refused else {
-                    panic!("a retry does not change it: {refused:?}");
+                    panic!("the scheduler would retry it: {refused:?}");
                 };
                 assert!(text.contains(uses) && text.contains(why), "{text}");
             }
@@ -646,6 +728,7 @@ mod tests {
         for (mut placement, want) in [(none, on_base), (one, on_shed)] {
             placement.allow_privileged_on_shared_nodes = true;
             assert_eq!(node_selector(&step(true, &[], &[]), &placement), want);
+            assert!(!placement.runs_privileged_on_shared_nodes(&step(true, &[], &["gone"])));
         }
     }
 
@@ -683,7 +766,13 @@ mod tests {
         let quiet = warnings(ci.clone(), ci.clone(), json!(["gpu"]), shed());
         assert!(quiet.is_empty(), "{quiet:?}");
         for (baseline, more, keys, by) in [
-            (&every_value, &none, json!([]), "tolerated by the baseline."),
+            (
+                &every_value,
+                &none,
+                json!([]),
+                "on the nodes of the privileged-only placement profile `shed`, because every \
+                 taint it tolerates is also tolerated by the baseline.",
+            ),
             (&every_taint, &none, json!([]), "tolerated by the baseline."),
             (
                 &ci,
@@ -697,11 +786,33 @@ mod tests {
             assert!(got[0].contains("`shed`") && got[0].contains(by), "{got:?}");
         }
 
-        let mut untainted = shed();
-        untainted["k8s"]["spec"]["tolerations"] = json!([]);
-        let got = warnings(ci.clone(), none.clone(), json!([]), untainted);
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("`shed` names no taint"), "{got:?}");
+        // A toleration of `NoExecute` alone does not pass a `NoSchedule` taint.
+        let no_execute =
+            json!([{ "key": "dedicated", "operator": "Exists", "effect": "NoExecute" }]);
+        let quiet = warnings(no_execute, none.clone(), json!([]), shed());
+        assert!(quiet.is_empty(), "{quiet:?}");
+
+        // Nodes with two taints: one the baseline tolerates too, and then
+        // both, the second through a profile.
+        let mut two_taints = shed();
+        let own = two_taints["k8s"]["spec"]["tolerations"].as_array_mut();
+        own.unwrap().push(ci[0].clone());
+        for (more, says) in [
+            (&none, "`shed` that has no other taint, because a taint"),
+            (&every_value, "because every taint"),
+        ] {
+            let got = warnings(ci.clone(), more.clone(), json!([]), two_taints.clone());
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(got[0].contains(says), "{got:?}");
+        }
+
+        for no_key in [none.clone(), every_taint.clone()] {
+            let mut untainted = shed();
+            untainted["k8s"]["spec"]["tolerations"] = no_key;
+            let got = warnings(ci.clone(), none.clone(), json!([]), untainted);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(got[0].contains("`shed` names no taint"), "{got:?}");
+        }
 
         let mut own_vm = shed();
         own_vm["k8s"]["spec"]["runtimeClassName"] = json!("kata");
@@ -734,7 +845,7 @@ mod tests {
     /// A profile that makes a container privileged by itself gives any author
     /// what a grant is asked for. It is no news on a privileged-only one.
     #[test]
-    fn a_profile_that_is_itself_privileged_is_warned_about() {
+    fn a_layer_that_opens_the_node_by_itself_is_warned_about() {
         let mut dind = shed();
         dind["name"] = json!("dind");
         dind["k8s"]["spec"]["containers"] =
@@ -748,5 +859,41 @@ mod tests {
                 && got[0].contains("fork pull request's included"),
             "{got:?}"
         );
+
+        // The same in the baseline, and the other ways to those Secrets. A
+        // hostPath a cache uses is not one.
+        let baseline = |spec: Value| config(json!({ "baseline": { "spec": spec } })).warnings();
+        let host_path =
+            |path: &str| json!({ "volumes": [{ "name": "v", "hostPath": { "path": path } }] });
+        for (spec, says) in [
+            (
+                json!({ "initContainers": [{
+                    "name": "sysctl",
+                    "securityContext": { "capabilities": { "add": ["SYS_ADMIN"] } },
+                }] }),
+                "gives a container `SYS_ADMIN`",
+            ),
+            (json!({ "hostPID": true }), "sets `hostPID: true`"),
+            (host_path("/"), "a hostPath volume of `/`"),
+            (host_path("/var/lib/"), "a hostPath volume of `/var/lib/`"),
+            (
+                host_path("/var/lib/kubelet/pods"),
+                "a hostPath volume of `/var/lib/kubelet/pods`",
+            ),
+        ] {
+            let got = baseline(spec);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(
+                got[0].contains("the baseline") && got[0].contains(says),
+                "{got:?}"
+            );
+        }
+        for spec in [
+            host_path("/var/lib/kubelet-cache"),
+            host_path("/mnt/cache"),
+            json!({ "hostNetwork": true, "hostIPC": true }),
+        ] {
+            assert_eq!(baseline(spec), Vec::<String>::new());
+        }
     }
 }

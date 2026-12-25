@@ -758,9 +758,10 @@ pub(crate) fn admit_step_privileges(
 /// that sets a ServiceAccount on a Step with `identities:`, a
 /// `privileged_only` profile on a Step with no privileged grant, and a Step
 /// with one that has no such profile to run on (git-bug 625c337). Each
-/// message names the Step. All come from the Pipeline file, so the Run is
-/// refused when it is created instead of failing at every launch. `None`:
-/// this server runs no k8s executor, and nothing is checked.
+/// message names the Step. They come from the Pipeline file or, for a
+/// privileged grant, from an operator config that has no profile for it, so
+/// the Run is refused when it is created instead of failing at every launch.
+/// `None`: this server runs no k8s executor, and nothing is checked.
 pub(crate) fn placement_profile_refusals(
     placement: Option<&scarab_executor_k8s::PlacementConfig>,
     step: &str,

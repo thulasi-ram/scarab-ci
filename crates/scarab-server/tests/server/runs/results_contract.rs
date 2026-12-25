@@ -780,7 +780,8 @@ steps:
 /// The page of a Step with `privileged` names the privileged-only placement
 /// profile the server's config gives it now, and why (git-bug 625c337). A
 /// config that has none, or two the Step does not choose between, gives it
-/// nothing to name.
+/// nothing to name; one that has none and allows the Step on shared nodes says
+/// so.
 #[tokio::test]
 async fn a_privileged_step_names_the_profile_the_servers_config_gives_it() {
     let s = Stack::new(Store::InMemory, CI).await.unwrap();
@@ -800,13 +801,14 @@ async fn a_privileged_step_names_the_profile_the_servers_config_gives_it() {
     .await
     .unwrap();
 
-    for (names, want) in [
-        (
-            vec!["shed"],
-            serde_json::json!({ "profile": "shed", "added": true, "because": ["privileged"] }),
-        ),
-        (vec![], Value::Null),
-        (vec!["shed", "vault"], Value::Null),
+    let on_shed =
+        serde_json::json!({ "profile": "shed", "added": true, "because": ["privileged"] });
+    for (names, allow_shared, placement, shared) in [
+        (vec!["shed"], false, on_shed.clone(), Value::Null),
+        (vec!["shed"], true, on_shed, Value::Null),
+        (vec![], false, Value::Null, Value::Null),
+        (vec![], true, Value::Null, Value::Bool(true)),
+        (vec!["shed", "vault"], false, Value::Null, Value::Null),
     ] {
         let profiles: Vec<Value> = names
             .iter()
@@ -815,14 +817,16 @@ async fn a_privileged_step_names_the_profile_the_servers_config_gives_it() {
                     "k8s": { "spec": { "nodeSelector": { "pool": name } } } })
             })
             .collect();
-        let placement =
-            serde_json::from_value(serde_json::json!({ "profiles": profiles })).unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "profiles": profiles,
+            "allow_privileged_on_shared_nodes": allow_shared,
+        }))
+        .unwrap();
         let logs = Arc::new(LogService::new(
             Arc::new(InMemoryObjectStore::new()),
             s.db.clone(),
         ));
-        let app =
-            router(AppState::new(s.db.clone(), s.clock.clone(), logs).with_placement(placement));
+        let app = router(AppState::new(s.db.clone(), s.clock.clone(), logs).with_placement(config));
         let resp = app
             .oneshot(
                 Request::builder()
@@ -837,9 +841,14 @@ async fn a_privileged_step_names_the_profile_the_servers_config_gives_it() {
             .await
             .unwrap();
         let detail: Value = serde_json::from_slice(&bytes).unwrap();
+        let step = &detail["steps"][0];
         assert_eq!(
-            detail["steps"][0]["privileged_placement"], want,
-            "{names:?}: {detail:#}"
+            step["privileged_placement"], placement,
+            "{names:?}: {step:#}"
+        );
+        assert_eq!(
+            step["privileged_on_shared_nodes"], shared,
+            "{names:?}: {step:#}"
         );
     }
 }

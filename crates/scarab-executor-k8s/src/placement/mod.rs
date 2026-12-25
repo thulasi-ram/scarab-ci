@@ -192,10 +192,11 @@ impl PlacementConfig {
     /// `registry_auth`, and a profile that sets a ServiceAccount on a Step
     /// with `identities:`. With none of these, one message when the Step's
     /// privileged grants and its profiles do not go together
-    /// ([`Self::privileged_only_refusal`]). All come from the Pipeline file
-    /// and no retry of the launch changes them, so the author learns of them
-    /// when the Run is created. The launch checks them again
-    /// ([`apply_placement`]).
+    /// ([`Self::privileged_only_refusal`]). They come from the Pipeline file
+    /// or, for a privileged grant, from an operator config that has no profile
+    /// for it. The scheduler's retries of a launch change neither, so the
+    /// author learns of them when the Run is created. The launch checks them
+    /// again ([`apply_placement`]).
     ///
     /// [`apply_placement`]: crate::overlay::apply_placement
     pub fn profile_refusals(&self, step: &str, names: &[String], asks: StepAsks) -> Vec<String> {
@@ -403,7 +404,9 @@ pub struct TakenFromStep {
 /// Why [`PlacementConfig::step_layers`] gives a Step no layers.
 #[derive(Debug)]
 pub(crate) enum LayerRefusal {
-    /// The Step as the Pipeline file wrote it: no retry changes it.
+    /// The Step as the Pipeline file wrote it, or a privileged grant the
+    /// operator's config has no profile for. The Step fails once. In the
+    /// second case a person's Retry works after the operator adds one.
     Step(String),
     /// The operator's config. The operator removed the profile after the Run
     /// was created, or two replicas hold different config during a roll,
