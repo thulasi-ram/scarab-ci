@@ -59,17 +59,13 @@ impl RunCreationStore for PostgresDb {
         start: &scarab_engine::RunStartKey,
         at: Timestamp,
     ) -> Result<scarab_engine::KeyedRunWrite, DbError> {
-        let row = StartKeyRow {
-            key: &start.key,
-            request: &start.request,
-        };
         let mut conn = self.pool().acquire().await.map_err(db_err)?;
         let inserted = insert_creating_run(
             &mut conn,
             &run.0,
             ir_version,
             event_schema_version,
-            Some(row),
+            Some(start),
             at.0,
         )
         .await

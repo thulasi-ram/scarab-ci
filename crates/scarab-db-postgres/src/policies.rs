@@ -557,9 +557,10 @@ impl PolicyStore for PostgresDb {
         }
         insert_decision(&mut *tx, record).await?;
         let start = match &run.claim {
-            RunCreationClaim::StartKey { key, request } => {
-                Some(crate::StartKeyRow { key, request })
-            }
+            RunCreationClaim::StartKey { key, request } => Some(scarab_engine::RunStartKey {
+                key: key.clone(),
+                request: request.clone(),
+            }),
             RunCreationClaim::Nothing | RunCreationClaim::Delivery(_) => None,
         };
         let inserted = crate::insert_creating_run(
@@ -567,7 +568,7 @@ impl PolicyStore for PostgresDb {
             &run.run_id,
             run.ir_version,
             run.event_schema_version,
-            start,
+            start.as_ref(),
             run.created_at,
         )
         .await

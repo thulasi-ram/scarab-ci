@@ -23,8 +23,8 @@ use scarab_engine::ports::MintLaunch;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, AttemptStamp, ConcurrencyPolicy, DbError, EventKind,
     EventPayload, FailureKind, LogChunkMeta, OutboxId, OutboxMessage, ReplacedWhile, RunId,
-    RunService, RunStatus, RunSummary, ServiceStatus, StepId, StepRun, StepSpec, StepStatus,
-    Timestamp,
+    RunService, RunStartKey, RunStatus, RunSummary, ServiceStatus, StepId, StepRun, StepSpec,
+    StepStatus, Timestamp,
 };
 use scarab_forge::RegistryError;
 use scarab_project::ProjectError;
@@ -638,13 +638,13 @@ pub(crate) async fn insert_creating_run(
     run_id: &str,
     ir_version: u32,
     event_schema_version: u32,
-    start: Option<StartKeyRow<'_>>,
+    start: Option<&RunStartKey>,
     at: i64,
 ) -> Result<RunRowInsert, sqlx::Error> {
     let row = (run_id, ir_version, event_schema_version, at);
     let inserted = try_insert_creating_run(&mut *conn, row, start).await?;
     if let (RunRowInsert::KeyHeld, Some(held)) = (inserted, start) {
-        if release_ended_start_key(&mut *conn, held.key).await? {
+        if release_ended_start_key(&mut *conn, &held.key).await? {
             return try_insert_creating_run(conn, row, start).await;
         }
     }
@@ -677,7 +677,7 @@ where
 async fn try_insert_creating_run(
     conn: &mut sqlx::PgConnection,
     (run_id, ir_version, event_schema_version, at): (&str, u32, u32, i64),
-    start: Option<StartKeyRow<'_>>,
+    start: Option<&RunStartKey>,
 ) -> Result<RunRowInsert, sqlx::Error> {
     // Only a keyed row names the index: without it Postgres refuses the
     // statement, and a Run with no key starts as before.
@@ -697,8 +697,8 @@ async fn try_insert_creating_run(
         .bind(ir_version as i32)
         .bind(event_schema_version as i32)
         .bind(at)
-        .bind(start.map(|s| s.key))
-        .bind(start.map(|s| s.request))
+        .bind(start.map(|s| s.key.as_str()))
+        .bind(start.map(|s| s.request.as_str()))
         .execute(conn)
         .await;
     match inserted {
@@ -711,13 +711,6 @@ async fn try_insert_creating_run(
         }
         Err(e) => Err(e),
     }
-}
-
-/// `runs.start_key` and `runs.start_request` of a keyed Run.
-#[derive(Clone, Copy)]
-pub(crate) struct StartKeyRow<'a> {
-    pub(crate) key: &'a str,
-    pub(crate) request: &'a str,
 }
 
 /// What [`insert_creating_run`] did.
