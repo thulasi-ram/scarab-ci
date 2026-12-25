@@ -258,7 +258,7 @@ export const RUN_CHANGED = "run_changed";
  * same request, whose first answer was lost. */
 export const RUN_CHANGED_NOTE =
   "The run was changed since you opened this (a rerun, a retry, a cancel or another change). " +
-  "The page now shows it as it is; ask again if it still needs it.";
+  "Look at it as it is now, then ask again if it still needs it.";
 
 /** Whether a refused rerun request (`RunActionError`) was refused because the
  * run was changed since it was read. */
