@@ -6,7 +6,7 @@
 //! Covered: the redirect carries client_id/redirect_uri/state **and the PKCE
 //! S256 challenge**, planting the flow cookie; the callback verifies the state
 //! echo, replays the `code_verifier`, exchanges the code, and mints the session
-//! + CSRF cookies; a forged state is rejected; a **verified `id_token`** is the
+//! and CSRF cookies; a forged state is rejected; a **verified `id_token`** is the
 //! identity and beats userinfo; an invalid one (forged signature, wrong `aud`,
 //! wrong `iss`, expired, wrong/missing `nonce`) fails the login and NEVER falls
 //! back to userinfo; a provider that returns no `id_token` (the GitHub shape)

@@ -17,12 +17,20 @@ hooks:
     git config core.hooksPath .githooks
     @echo "core.hooksPath = .githooks (pre-commit: cargo check --tests on touched crates)"
 
-# What CI checks besides the test suites: `cargo check`, then the contract gate
+# The CI `clippy` job: every clippy warning is an error, tests included. The
+# clippy version is pinned by rust-toolchain.toml. `cargo clippy --fix` makes
+# the changes it is sure of. A lint that is wrong for one place gets
+# `#[allow(clippy::<lint>)]` there, with the reason beside it.
+[doc('cargo clippy on the workspace and its tests; a warning fails it')]
+clippy:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# What CI checks besides the test suites: `cargo check`, clippy, then the contract gate
 # (the CI `openapi-drift` job: rustfmt, then spec and client drift), the chart guard (a step of the CI `chart`
 # job) and the chart render check, in that order; the first failure stops it.
 # The chart recipes need helm + yq v4.
-[doc('cargo check, then the fmt, openapi-drift, chart-immutable and chart-render gates')]
-all: default _fmt _openapi-drift _chart-immutable _chart-render
+[doc('cargo check, then the clippy, fmt, openapi-drift, chart-immutable and chart-render gates')]
+all: default clippy _fmt _openapi-drift _chart-immutable _chart-render
 
 # Formatting gate (a step of the CI `openapi-drift` job). The rustfmt version is
 # pinned by rust-toolchain.toml and the style edition by rustfmt.toml.

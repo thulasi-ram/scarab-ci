@@ -130,6 +130,23 @@ struct ForgeOrg {
     login: String,
 }
 
+/// What the proof of a connection's account depends on, so a connection
+/// pointed at another org is tried at once.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ProofKey {
+    connection: String,
+    org: Option<String>,
+    account_login: Option<String>,
+}
+
+/// A person who signed in through a forge account.
+pub(crate) struct SignedIn<'a> {
+    pub(crate) account: &'a ProviderIdentity,
+    pub(crate) principal: &'a str,
+    /// The person's own access token, when the forge gave one.
+    pub(crate) token: Option<&'a str>,
+}
+
 /// Records, at each sign-in, the Scarab orgs a person belongs to through
 /// their forge account.
 pub(crate) struct ForgeOrgMemberships {
@@ -140,9 +157,8 @@ pub(crate) struct ForgeOrgMemberships {
     /// Asks Forgejo with the person's own token.
     http: reqwest::Client,
     /// Connections whose account was just tried and not proved, until when
-    /// (unix ms), with why. Keyed by what the proof depends on, so a
-    /// connection pointed at another org is tried at once.
-    unproven: std::sync::Mutex<BTreeMap<(String, Option<String>, Option<String>), (i64, String)>>,
+    /// (unix ms), with why.
+    unproven: std::sync::Mutex<BTreeMap<ProofKey, (i64, String)>>,
 }
 
 impl ForgeOrgMemberships {
@@ -163,8 +179,8 @@ impl ForgeOrgMemberships {
         }
     }
 
-    /// Check which orgs on the forge at `forge_url` `account` (signed in as
-    /// Principal `principal`, with the person's own `token`) belongs to, and
+    /// Check which orgs on the forge at `forge_url` the account of
+    /// `signed_in` belongs to, and
     /// replace what is recorded for that Principal and provider. An org the
     /// forge did not answer for keeps its row. Every failure is logged.
     pub(crate) async fn record(
@@ -172,11 +188,14 @@ impl ForgeOrgMemberships {
         identities: &dyn IdentityStore,
         left_org: Option<&LeftOrg>,
         forge_url: &str,
-        account: &ProviderIdentity,
-        principal: &str,
-        token: Option<&str>,
+        signed_in: SignedIn<'_>,
         now_ms: i64,
     ) {
+        let SignedIn {
+            account,
+            principal,
+            token,
+        } = signed_in;
         let served = match self.connections.list_connections().await {
             Ok(all) => serving(all, forge_url),
             Err(e) => {
@@ -429,7 +448,11 @@ impl ForgeOrgMemberships {
             if c.account_id.is_some() || c.org.is_none() {
                 return (c.clone(), None);
             }
-            let key = (c.id.clone(), c.org.clone(), c.account_login.clone());
+            let key = ProofKey {
+                connection: c.id.clone(),
+                org: c.org.clone(),
+                account_login: c.account_login.clone(),
+            };
             if let Some((_, why)) = self
                 .unproven
                 .lock()

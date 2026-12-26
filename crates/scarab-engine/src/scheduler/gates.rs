@@ -102,6 +102,17 @@ fn ensure_released_by(gate: &StepRun, wait: Option<&AttemptId>) -> Result<(), Re
     }
 }
 
+/// Who rejects a gate, and why, for [`reject_gate`].
+pub struct GateRejection<'a> {
+    pub by: &'a str,
+    pub reason: &'a str,
+    /// The token the request came with; `None` for a session, or for a
+    /// rejection no request made.
+    pub via: Option<DelegationTrail>,
+    /// The wait the rejection is for; `None` for whichever is open.
+    pub wait: Option<&'a AttemptId>,
+}
+
 /// Reject gate `step`: fail its wait **with a reason** (slice b, criterion 3;
 /// ADR-0070 §9 "a rejected approval asks again"). Returns whether this call
 /// resolved it (`false`: a racing resolver got there first).
@@ -123,11 +134,14 @@ pub async fn reject_gate(
     clock: &dyn Clock,
     run: &RunId,
     step: &StepId,
-    by: &str,
-    reason: &str,
-    via: Option<DelegationTrail>,
-    wait: Option<&AttemptId>,
+    rejection: GateRejection<'_>,
 ) -> Result<bool, RerunError> {
+    let GateRejection {
+        by,
+        reason,
+        via,
+        wait,
+    } = rejection;
     ensure_creation_finished(db, run).await?;
     let steps = db.steps_of_run(run).await?;
     let Some(gate) = steps.iter().find(|s| &s.step == step) else {

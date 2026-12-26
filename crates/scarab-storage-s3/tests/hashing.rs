@@ -257,7 +257,8 @@ async fn the_content_identity_moves_for_every_change_that_is_not_a_timestamp() {
 
     // Each mutation is applied to a fresh copy of the fixture, so the cases are
     // independent and the diagnostic names the one thing that changed.
-    let cases: [(&str, fn(&Path)); 4] = [
+    type Mutation = fn(&Path);
+    let cases: [(&str, Mutation); 4] = [
         ("a file's bytes", |root| {
             std::fs::write(root.join("a.txt"), "ALPHA\n").expect("write");
             set_mtime_at(&root.join("a.txt"), MTIME_MS);

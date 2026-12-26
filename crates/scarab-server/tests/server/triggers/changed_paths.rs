@@ -159,7 +159,7 @@ async fn a_push_runs_only_when_the_forge_says_it_touched_the_directory() {
 async fn a_push_delivery_asks_once_however_many_pipelines_read_the_paths() {
     let mut forge = FakeForge::new();
     for i in 0..20 {
-        forge = forge.with_file(&format!(".scarab/p{i:02}.yaml"), CI_TOOLS);
+        forge = forge.with_file(format!(".scarab/p{i:02}.yaml"), CI_TOOLS);
     }
     let db = Arc::new(InMemoryDb::new());
     // No answer scripted for the pair: the compare fails, the paths stay
@@ -406,7 +406,7 @@ async fn a_pipeline_that_does_not_read_the_paths_makes_no_files_request() {
 async fn many_pipelines_reading_the_paths_cost_one_files_request_per_delivery() {
     let mut forge = FakeForge::new();
     for i in 0..20 {
-        forge = forge.with_file(&format!(".scarab/p{i:02}.yaml"), CI_TOOLS);
+        forge = forge.with_file(format!(".scarab/p{i:02}.yaml"), CI_TOOLS);
     }
     let db = Arc::new(InMemoryDb::new());
 

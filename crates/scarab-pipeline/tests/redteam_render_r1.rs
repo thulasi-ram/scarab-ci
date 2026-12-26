@@ -141,9 +141,7 @@ fn survived_split_template_halves_assembled_across_two_levels_stay_text() {
         ("$$", "{{ inputs.secret }}"),
         ("${{", " inputs.secret }}"),
     ] {
-        let yaml = format!(
-            "interface: {{ inputs: [{{ name: pa, type: string }}, {{ name: pb, type: string }}, {{ name: secret, type: string }}] }}\nsteps:\n  - {{ id: c, invoke: file:l1.yaml, with: {{ a: \"${{{{ inputs.pa }}}}\", b: \"${{{{ inputs.pb }}}}\" }} }}\n"
-        );
+        let yaml = "interface: { inputs: [{ name: pa, type: string }, { name: pb, type: string }, { name: secret, type: string }] }\nsteps:\n  - { id: c, invoke: file:l1.yaml, with: { a: \"${{ inputs.pa }}\", b: \"${{ inputs.pb }}\" } }\n".to_string();
         let ir = ok(&yaml, &libs);
         let want = format!("{a}{b}");
         for id in ["c/n/s", "c/m/s"] {

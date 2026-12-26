@@ -443,7 +443,7 @@ enum Binding {
     /// No registry is wired (dev): nothing is bound, every event is taken.
     Unchecked,
     /// The repository's binding; `None` when it has no Project.
-    Read(Option<scarab_forge::ResolvedRepo>),
+    Read(Option<Box<scarab_forge::ResolvedRepo>>),
 }
 
 impl Binding {
@@ -454,7 +454,7 @@ impl Binding {
         connections
             .resolve(repo)
             .await
-            .map(Binding::Read)
+            .map(|bound| Binding::Read(bound.map(Box::new)))
             .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
     }
 }

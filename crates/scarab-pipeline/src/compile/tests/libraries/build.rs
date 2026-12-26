@@ -222,7 +222,7 @@ fn the_build_library_compiles_to_a_credential_free_build_and_a_push() {
     assert_eq!(push.needs.0, vec!["image/build[arch=native]".to_string()]);
     assert_eq!(build.needs.0, vec!["src".to_string()]);
     for s in [&build, &push] {
-        assert!(s.from_installed_library());
+        assert!(s.is_from_installed_library());
         assert!(s.image.contains("@sha256:"), "{}", s.image);
         assert!(
             s.command.iter().all(|c| !c.contains("${{")),

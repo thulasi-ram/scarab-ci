@@ -183,10 +183,11 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
     // session's token in `x-csrf-token` — a cross-site form can make the
     // browser send the cookie, but it can never read the token. Bearer
     // requests (API/CLI) carry the credential explicitly; no CSRF surface.
-    if action != Action::Read && via == AuthVia::Cookie {
-        if !session.csrf_matches(presented_csrf(headers)) {
-            return Err(ApiError::Forbidden);
-        }
+    if action != Action::Read
+        && via == AuthVia::Cookie
+        && !session.csrf_matches(presented_csrf(headers))
+    {
+        return Err(ApiError::Forbidden);
     }
     let facts = SessionFacts {
         id: SessionSecret(session.id.clone()),

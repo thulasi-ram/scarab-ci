@@ -228,7 +228,7 @@ pub(crate) async fn merge_recorded_approvers(
         .bind(&name)
         .fetch_all(&mut **tx)
         .await?;
-        let left = left_times(tx, &[org.clone()], &[from.to_string()]).await?;
+        let left = left_times(tx, std::slice::from_ref(&org), &[from.to_string()]).await?;
         let left_at = |id: &str| left.get(&(org.clone(), id.to_string())).copied();
         for a in &mut record.approvers {
             if a.id.as_deref() == Some(from) {

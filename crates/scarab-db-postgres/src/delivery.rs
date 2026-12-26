@@ -184,7 +184,7 @@ pub(crate) async fn begin_delivery_run_creation(
         return claimed(pool, &claim.key).await;
     }
     crate::insert_creating_run(
-        &mut *tx,
+        &mut tx,
         &run.0,
         ir_version,
         event_schema_version,

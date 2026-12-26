@@ -709,7 +709,6 @@ pub fn build_network_policy(
             }]),
             ..Default::default()
         }),
-        ..Default::default()
     }
 }
 

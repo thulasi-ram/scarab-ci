@@ -48,8 +48,8 @@ fn rt2_each_bound_holds_at_its_edge() {
         ("branch", 255, 'a'),
     ];
     for (field, max, c) in cases {
-        let at: String = std::iter::repeat(c).take(max).collect();
-        let over: String = std::iter::repeat(c).take(max + 1).collect();
+        let at: String = std::iter::repeat_n(c, max).collect();
+        let over: String = std::iter::repeat_n(c, max + 1).collect();
         assert!(
             check_value(field, &json!(at)).is_ok(),
             "{field} at {max} refused"

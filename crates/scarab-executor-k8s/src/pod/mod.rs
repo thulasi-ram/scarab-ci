@@ -24,8 +24,8 @@ use crate::pod::services::{
 };
 use crate::pod::workspace::{
     run_level_marks, snapshot_roots, workspace_fetch_container, workspace_token_volume,
-    ARTIFACTS_MOUNT_PATH, ARTIFACTS_VOLUME, CTL_MOUNT_PATH, CTL_VOLUME, DEFAULT_WSFETCH_IMAGE,
-    RESULTS_MOUNT_PATH, RESULTS_VOLUME, WORKSPACE_GID, WORKSPACE_MOUNT_PATH,
+    FetchInputs, ARTIFACTS_MOUNT_PATH, ARTIFACTS_VOLUME, CTL_MOUNT_PATH, CTL_VOLUME,
+    DEFAULT_WSFETCH_IMAGE, RESULTS_MOUNT_PATH, RESULTS_VOLUME, WORKSPACE_GID, WORKSPACE_MOUNT_PATH,
     WORKSPACE_TERMINATION_GRACE_SECS, WORKSPACE_TOKEN_VOLUME, WORKSPACE_VOLUME,
 };
 use crate::resources::{
@@ -539,10 +539,12 @@ pub fn build_pod(
                 init_containers.push(workspace_fetch_container(
                     name,
                     fetch,
-                    &roots,
-                    marks.as_deref(),
-                    cache_restore,
-                    fetch.cache_restore_home_url(spec).as_deref(),
+                    FetchInputs {
+                        roots: &roots,
+                        run_level_marks: marks.as_deref(),
+                        cache_restore,
+                        cache_home_url: fetch.cache_restore_home_url(spec).as_deref(),
+                    },
                     &ws,
                     // The same resolved number `activeDeadlineSeconds` gets
                     // below — the retry window is a fraction of THIS deadline.
@@ -759,8 +761,11 @@ pub fn build_pod(
             // fsGroup (git-bug b04697f). Costs no capability, changes no ownership.
             security_context: {
                 let fs_group = workspace.then_some(WORKSPACE_GID);
-                let mut supplemental_groups: Vec<i64> =
-                    workspace.then(|| vec![WORKSPACE_GID]).unwrap_or_default();
+                let mut supplemental_groups: Vec<i64> = if workspace {
+                    vec![WORKSPACE_GID]
+                } else {
+                    Default::default()
+                };
                 for gid in spec.services.iter().filter_map(service_pinned_gid) {
                     if !supplemental_groups.contains(&gid) {
                         supplemental_groups.push(gid);

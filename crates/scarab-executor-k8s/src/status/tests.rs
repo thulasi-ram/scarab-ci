@@ -344,7 +344,6 @@ fn pod_state_fails_fast_on_terminal_waiting_reason() {
                     waiting: Some(ContainerStateWaiting {
                         reason: Some(reason.into()),
                         message: message.map(Into::into),
-                        ..Default::default()
                     }),
                     ..Default::default()
                 }),
@@ -1017,37 +1016,43 @@ fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
     use k8s_openapi::api::core::v1::{PodCondition, PodStatus};
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
     let at = |secs: i64| Time(k8s_openapi::jiff::Timestamp::from_second(secs).unwrap());
-    let mut deleting = Pod::default();
-    deleting.status = Some(PodStatus {
-        phase: Some("Running".into()),
+    let mut deleting = Pod {
+        status: Some(PodStatus {
+            phase: Some("Running".into()),
+            ..Default::default()
+        }),
         ..Default::default()
-    });
+    };
     deleting.metadata.deletion_timestamp = Some(at(1_000));
     assert!(crate::status::pod_may_still_run(&deleting, 1_000));
     assert!(crate::status::pod_may_still_run(&deleting, 1_000 + 120));
     assert!(!crate::status::pod_may_still_run(&deleting, 1_000 + 121));
 
-    let mut lost = Pod::default();
-    lost.status = Some(PodStatus {
-        phase: Some("Unknown".into()),
-        conditions: Some(vec![PodCondition {
-            type_: "Ready".into(),
-            status: "Unknown".into(),
-            last_transition_time: Some(at(1_000)),
+    let lost = Pod {
+        status: Some(PodStatus {
+            phase: Some("Unknown".into()),
+            conditions: Some(vec![PodCondition {
+                type_: "Ready".into(),
+                status: "Unknown".into(),
+                last_transition_time: Some(at(1_000)),
+                ..Default::default()
+            }]),
             ..Default::default()
-        }]),
+        }),
         ..Default::default()
-    });
+    };
     assert!(crate::status::pod_may_still_run(&lost, 1_000 + 600));
     assert!(!crate::status::pod_may_still_run(&lost, 1_000 + 601));
 
     // Lost with no Ready condition: the bound runs from its start, or
     // from its creation.
-    let mut bare = Pod::default();
-    bare.status = Some(PodStatus {
-        phase: Some("Unknown".into()),
+    let mut bare = Pod {
+        status: Some(PodStatus {
+            phase: Some("Unknown".into()),
+            ..Default::default()
+        }),
         ..Default::default()
-    });
+    };
     bare.metadata.creation_timestamp = Some(at(2_000));
     assert!(crate::status::pod_may_still_run(&bare, 2_000 + 600));
     assert!(!crate::status::pod_may_still_run(&bare, 2_000 + 601));
@@ -1057,26 +1062,28 @@ fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
 
     // Started long ago and lost a moment ago, with no Ready condition: the
     // bound runs from its newest condition change, not from its start.
-    let mut late = Pod::default();
-    late.status = Some(PodStatus {
-        phase: Some("Unknown".into()),
-        start_time: Some(at(1_000)),
-        conditions: Some(vec![
-            PodCondition {
-                type_: "PodScheduled".into(),
-                status: "True".into(),
-                last_transition_time: Some(at(1_000)),
-                ..Default::default()
-            },
-            PodCondition {
-                type_: "ContainersReady".into(),
-                status: "Unknown".into(),
-                last_transition_time: Some(at(50_000)),
-                ..Default::default()
-            },
-        ]),
+    let late = Pod {
+        status: Some(PodStatus {
+            phase: Some("Unknown".into()),
+            start_time: Some(at(1_000)),
+            conditions: Some(vec![
+                PodCondition {
+                    type_: "PodScheduled".into(),
+                    status: "True".into(),
+                    last_transition_time: Some(at(1_000)),
+                    ..Default::default()
+                },
+                PodCondition {
+                    type_: "ContainersReady".into(),
+                    status: "Unknown".into(),
+                    last_transition_time: Some(at(50_000)),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        }),
         ..Default::default()
-    });
+    };
     assert!(crate::status::pod_may_still_run(&late, 50_000 + 600));
     assert!(!crate::status::pod_may_still_run(&late, 50_000 + 601));
 }
@@ -1479,7 +1486,6 @@ mod user_namespace_sandbox {
             last_observed_time: Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::MicroTime(
                 at(3600).0,
             )),
-            ..Default::default()
         });
         assert!(verdict(&series, EPOCH + 3600).is_some());
         assert_eq!(

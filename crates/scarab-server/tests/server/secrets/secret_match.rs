@@ -431,7 +431,7 @@ async fn set_limits(
 
 /// The match whose `key` (a secret) or `connection` kind (a connection) is
 /// `name`, with `scope` for a secret.
-fn find<'a>(body: &'a Value, f: impl Fn(&Value) -> bool) -> &'a Value {
+fn find(body: &Value, f: impl Fn(&Value) -> bool) -> &Value {
     body["matches"]
         .as_array()
         .unwrap()

@@ -1760,8 +1760,9 @@ async fn a_replay_that_does_not_finish_is_stopped_and_settled_by_its_handler() {
     assert_eq!(b["code"], "request_timed_out", "{b}");
     let waited = started.elapsed().as_millis() as i64;
     assert!(
-        waited >= scarab_server::step_up::REQUEST_REPLAY_TIMEOUT_MS
-            && waited < scarab_server::step_up::REQUEST_INTERRUPTED_AFTER_MS,
+        (scarab_server::step_up::REQUEST_REPLAY_TIMEOUT_MS
+            ..scarab_server::step_up::REQUEST_INTERRUPTED_AFTER_MS)
+            .contains(&waited),
         "stopped after {waited} ms"
     );
 

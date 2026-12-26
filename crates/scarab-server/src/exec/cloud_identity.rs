@@ -641,6 +641,14 @@ impl Occasion<'_> {
     }
 }
 
+/// The credential of [`CloudIdentityDecision::Admitted`], not made yet.
+#[derive(Clone)]
+pub(crate) struct CredentialToMake {
+    identity: CloudIdentity,
+    step: CredentialStep,
+    plugin: Option<ServingPlugin>,
+}
+
 /// One launch's decision for one identity a Step asks for.
 #[derive(Clone)]
 pub(crate) enum CloudIdentityDecision {
@@ -648,11 +656,7 @@ pub(crate) enum CloudIdentityDecision {
     /// names no Environment in a Run with none): a token, or for a
     /// `certificate` identity what `plugin`, the installation that serves
     /// it, returns.
-    Admitted {
-        identity: CloudIdentity,
-        step: CredentialStep,
-        plugin: Option<ServingPlugin>,
-    },
+    Admitted(Box<CredentialToMake>),
     /// The Step gets none, and its withheld list says why.
     Withheld(Withheld),
     /// This server cannot read the plugin that serves it, so it cannot tell:
@@ -888,11 +892,11 @@ pub(crate) async fn decide_cloud_identities(
             Some(identity) => {
                 let serving = launch.serving_plugin(&org, &identity).await?;
                 match serving {
-                    Ok(plugin) => CloudIdentityDecision::Admitted {
+                    Ok(plugin) => CloudIdentityDecision::Admitted(Box::new(CredentialToMake {
                         identity,
                         step: credential_step.clone(),
                         plugin,
-                    },
+                    })),
                     Err(NotServing::Unreadable(why)) => {
                         CloudIdentityDecision::Undecided(ExchangeGaveNone {
                             identity: name.to_string(),
@@ -1008,12 +1012,12 @@ pub(crate) async fn admit_credentials(
     let step_env = occasion.step_env_names();
     let mut planned: Vec<PlannedCredential> = Vec::with_capacity(decisions.len());
     for decision in decisions {
-        let (identity, step, plugin) = match decision {
-            CloudIdentityDecision::Admitted {
-                identity,
-                step,
-                plugin,
-            } => (identity, step, plugin),
+        let CredentialToMake {
+            identity,
+            step,
+            plugin,
+        } = match decision {
+            CloudIdentityDecision::Admitted(credential) => *credential,
             CloudIdentityDecision::Withheld(w) => {
                 withheld.push(w);
                 continue;

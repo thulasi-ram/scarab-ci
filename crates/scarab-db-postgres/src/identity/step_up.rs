@@ -205,7 +205,7 @@ impl PostgresDb {
         if !revoked {
             return Ok(false);
         }
-        insert_security_event(&mut *tx, &event)
+        insert_security_event(&mut *tx, event)
             .await
             .map_err(identity_err)?;
         tx.commit().await.map_err(identity_err)?;

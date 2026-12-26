@@ -487,10 +487,12 @@ async fn rejected_run(
         clock,
         &run,
         &scarab_engine::StepId("approve".into()),
-        by,
-        reason,
-        via,
-        None,
+        scarab_engine::GateRejection {
+            by,
+            reason,
+            via,
+            wait: None,
+        },
     )
     .await
     .unwrap();

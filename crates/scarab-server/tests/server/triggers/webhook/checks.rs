@@ -529,8 +529,7 @@ async fn a_refusal_after_a_later_success_on_the_same_commit_is_posted_again() {
         statuses_on_push(&forge, &db)
             .await
             .into_iter()
-            .filter(|s| s.context == "scarab/deploy")
-            .next_back()
+            .rfind(|s| s.context == "scarab/deploy")
             .expect("a deploy status")
     };
     let set = |eligibility: EnvironmentProjectEligibility| {

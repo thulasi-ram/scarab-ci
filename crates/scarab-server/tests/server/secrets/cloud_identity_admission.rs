@@ -680,7 +680,7 @@ async fn a_launch_signs_each_token_and_records_it_before_the_backend() {
     let run = s.trigger(&pipeline("", "[sccache]"), &push()).await[0].clone();
     let admitted = s.launch(&run).await;
     let token = &admitted[0];
-    let c = claims(&token.token().unwrap());
+    let c = claims(token.token().unwrap());
     assert_eq!(c["sub"], token.id.as_str());
     assert_eq!(c["aud"], "sts.example");
     assert_eq!(c["iss"], "https://scarab.example");
@@ -701,7 +701,7 @@ async fn a_launch_signs_each_token_and_records_it_before_the_backend() {
     // beside it.
     let run = s.trigger(&pipeline("prod", "[deploy-aws]"), &push()).await[0].clone();
     let admitted = s.launch(&run).await;
-    let c = claims(&admitted[0].token().unwrap());
+    let c = claims(admitted[0].token().unwrap());
     assert_eq!(
         c["scarab"]["environment"],
         environment_id_for("acme", "prod").as_str()
@@ -711,7 +711,7 @@ async fn a_launch_signs_each_token_and_records_it_before_the_backend() {
 
 /// The `scarab.repository_id` of `token`.
 fn repository_id(token: &AdmittedCloudIdentity) -> Option<String> {
-    let claims = claims(&token.token().unwrap());
+    let claims = claims(token.token().unwrap());
     let id = claims["scarab"].get("repository_id")?;
     Some(id.as_str().expect("a string").to_string())
 }

@@ -25,10 +25,13 @@ use scarab_secrets_postgres::PostgresSecrets;
 use scarab_server::{router, AppState, LogService, SecretInjectingExecutor};
 use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};
 
+/// Secrets as a Step gets them, `(name, value)`.
+type Secrets = Vec<(String, Vec<u8>)>;
+
 /// An inner executor that keeps the secrets of the last spec it launched.
 #[derive(Default)]
 struct CapturingExec {
-    last_secrets: Mutex<Option<Vec<(String, Vec<u8>)>>>,
+    last_secrets: Mutex<Option<Secrets>>,
 }
 
 #[async_trait]

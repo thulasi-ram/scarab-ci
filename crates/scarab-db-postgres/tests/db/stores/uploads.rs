@@ -473,7 +473,7 @@ async fn claim_contract(db: &dyn Db) {
     db.insert_run_file_roots(&r1, &[z.clone(), a.clone()], now)
         .await
         .unwrap();
-    db.insert_run_file_roots(&r1, &[b.clone()], now)
+    db.insert_run_file_roots(&r1, std::slice::from_ref(&b), now)
         .await
         .unwrap();
     db.insert_run_file_roots(&r1, &[], now).await.unwrap();

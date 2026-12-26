@@ -187,8 +187,8 @@ impl PluginManifest {
             return Err(TrustRefusal::NotPinned);
         }
         let repository = image_repository(image);
-        let trusted = trusted_publisher(repository)
-            .is_some_and(|r| trusted_publishers.iter().any(|t| *t == r));
+        let trusted =
+            trusted_publisher(repository).is_some_and(|r| trusted_publishers.contains(&r));
         if !trusted {
             return Err(TrustRefusal::PublisherNotListed {
                 repository: repository.to_string(),

@@ -12,9 +12,9 @@ use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
     reject_gate, release_gate, rerun_step, AttemptOutcome, Clock, Db, EventKind, EventPayload,
-    ExecError, Executor, FailureKind, InfraCondition, LaunchHold, OutboxId, OutboxMessage, RunId,
-    RunStatus, Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp, LAUNCH_STEP,
-    MAX_DELIVERY_ATTEMPTS, REFUSED_LAUNCH_TRIES,
+    ExecError, Executor, FailureKind, GateRejection, InfraCondition, LaunchHold, OutboxId,
+    OutboxMessage, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS, REFUSED_LAUNCH_TRIES,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -690,7 +690,7 @@ async fn seed_deploy_behind_two_gates(db: &InMemoryDb, ship: &[&str]) {
         .collect();
     ir_steps.push(serde_json::json!({ "id": "deploy", "image": "img", "needs": ["a", "b"] }));
     if !ship.is_empty() {
-        let needs: Vec<StepId> = ship.iter().map(|g| id(*g)).collect();
+        let needs: Vec<StepId> = ship.iter().map(|g| id(g)).collect();
         db.create_step_run(&run_id(), &id("ship"), Some(&spec()), &needs, at)
             .await
             .unwrap();
@@ -719,10 +719,12 @@ async fn reject_b_with_a_waiting(db: &InMemoryDb, clock: &FakeClock, exec: &Fake
         clock,
         &run_id(),
         &StepId("b".into()),
-        "carol",
-        "not this one",
-        None,
-        None,
+        GateRejection {
+            by: "carol",
+            reason: "not this one",
+            via: None,
+            wait: None,
+        },
     )
     .await
     .unwrap();

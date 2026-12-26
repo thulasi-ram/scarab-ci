@@ -47,6 +47,10 @@ impl HeldStatus {
     }
 }
 
+/// The paths a pull request changes (`None` past what the forge lists), or
+/// the error it answers.
+type PrFiles = Result<Option<Vec<String>>, String>;
+
 /// An in-memory [`ForgePort`]: serves seeded in-repo files (by path, e.g.
 /// `.scarab/ci.yaml`) and records the statuses/comments pushed back, so trigger
 /// and check-posting tests need no network (ADR-0017).
@@ -183,7 +187,7 @@ pub struct FakeForge {
     /// What [`pull_request_files`](ForgePort::pull_request_files) answers,
     /// per pull request number. A number with no entry answers
     /// `Unsupported`; `Err` answers that [`Api`](ForgeError::Api) error.
-    pr_files: Mutex<HashMap<u64, Result<Option<Vec<String>>, String>>>,
+    pr_files: Mutex<HashMap<u64, PrFiles>>,
     /// How many `pull_request_files` calls were made: a Pipeline that does not
     /// read `event.changed_paths` must cost none.
     pr_files_calls: Mutex<usize>,
@@ -211,13 +215,19 @@ pub struct FakeForge {
     teams: Mutex<FakeTeams>,
 }
 
+struct FakeTeam {
+    /// The id of the org account it belongs to.
+    account: u64,
+    path: String,
+    /// `(account id, login)` each.
+    members: Vec<(String, String)>,
+}
+
 /// The teams a [`FakeForge`] has, for [`list_teams`](ForgePort::list_teams)
 /// and [`team_members`](ForgePort::team_members).
 #[derive(Default)]
 struct FakeTeams {
-    /// By team id: the account it belongs to, its path, and its members as
-    /// `(account id, login)`.
-    by_id: std::collections::BTreeMap<u64, (u64, String, Vec<(String, String)>)>,
+    by_id: std::collections::BTreeMap<u64, FakeTeam>,
     answer: TeamAnswer,
     /// How many times `team_members` was asked.
     reads: usize,
@@ -595,11 +605,14 @@ impl FakeForge {
             .iter()
             .map(|(id, login)| (id.to_string(), login.to_string()))
             .collect();
-        self.teams
-            .lock()
-            .unwrap()
-            .by_id
-            .insert(id, (account_id, path.into(), members));
+        self.teams.lock().unwrap().by_id.insert(
+            id,
+            FakeTeam {
+                account: account_id,
+                path: path.into(),
+                members,
+            },
+        );
     }
 
     /// Delete team `id`.
@@ -1326,10 +1339,10 @@ impl ForgePort for FakeForge {
         Ok(teams
             .by_id
             .iter()
-            .filter(|(_, (account, _, _))| *account == account_id)
-            .map(|(id, (_, path, _))| scarab_forge::ForgeTeam {
+            .filter(|(_, team)| team.account == account_id)
+            .map(|(id, team)| scarab_forge::ForgeTeam {
                 id: *id,
-                path: path.clone(),
+                path: team.path.clone(),
             })
             .collect())
     }
@@ -1352,11 +1365,12 @@ impl ForgePort for FakeForge {
             return Err(e);
         }
         let teams = self.teams.lock().unwrap();
-        let (_, _, members) = teams
+        let team = teams
             .by_id
             .get(&team_id)
             .ok_or_else(|| ForgeError::NotFound("no such team".into()))?;
-        Ok(members
+        Ok(team
+            .members
             .iter()
             .map(|(id, login)| scarab_forge::TeamMember {
                 external_id: id.clone(),

@@ -314,19 +314,6 @@ async fn off_runtime<T: Send + 'static>(
     }
 }
 
-/// Resolve the target Environment's governance, refuse an unknown
-/// Environment, an ineligible Project or a disallowed ref, enforce
-/// `require_reason`, admit per-step privilege grants, and durably create the
-/// run for a single compiled pipeline — the admission primitive shared by the
-/// webhook trigger path and [`dispatch_run`]. A refusal is
-/// [`Admission::Refused`] (the caller decides whether it is a warned skip or
-/// a hard error); nothing is persisted for it.
-///
-/// A dispatch is a *trigger, never authority* (ADR-0043 §6): it rides the exact
-/// same Environment protection (approvers, wait timer, allowed-refs, concurrency)
-/// as a webhook deploy — there is no gate-bypass here. `params`, when supplied,
-/// are the already-resolved launch parameters frozen onto the run (ADR-0043 §5).
-#[allow(clippy::too_many_arguments)] // a cohesive admission routine; splitting hides the flow
 /// [`admit_unrecorded`], recording a refusal (other than a ref an
 /// Environment does not allow, which is the rule working) so the Runs list
 /// can show it (ADR-0076).
@@ -531,7 +518,19 @@ pub(crate) fn admission_refusal_status(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Resolve the target Environment's governance, refuse an unknown
+/// Environment, an ineligible Project or a disallowed ref, enforce
+/// `require_reason`, admit per-step privilege grants, and durably create the
+/// run for a single compiled pipeline — the admission primitive shared by the
+/// webhook trigger path and [`dispatch_run`]. A refusal is
+/// [`Admission::Refused`] (the caller decides whether it is a warned skip or
+/// a hard error); nothing is persisted for it.
+///
+/// A dispatch is a *trigger, never authority* (ADR-0043 §6): it rides the exact
+/// same Environment protection (approvers, wait timer, allowed-refs, concurrency)
+/// as a webhook deploy — there is no gate-bypass here. `params`, when supplied,
+/// are the already-resolved launch parameters frozen onto the run (ADR-0043 §5).
+#[allow(clippy::too_many_arguments)] // a cohesive admission routine; splitting hides the flow
 async fn admit_unrecorded(
     forge: &dyn scarab_forge::ForgePort,
     db: &dyn Db,

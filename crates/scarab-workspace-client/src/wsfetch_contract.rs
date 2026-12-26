@@ -100,8 +100,8 @@ pub const EXIT_FETCH_CONFIG: i32 = 4;
 pub const EXIT_FETCH_INPUT_CONFLICT: i32 = 5;
 /// See [`EXIT_FETCH_TRANSIENT`]. The retry window ran out on errors talking
 /// to the Depot (GH 298). A code of its own, not exit 1, so that only an
-/// unavailable Depot waits without using attempts: a local fault keeps exit
-/// 1. A server from before this code reads 6 in its default arm, as
+/// unavailable Depot waits without using attempts: a local fault keeps
+/// exit 1. A server from before this code reads 6 in its default arm, as
 /// never-started infra, and a fetcher from before it never exits 6.
 pub const EXIT_FETCH_DEPOT_UNAVAILABLE: i32 = 6;
 

@@ -1155,9 +1155,20 @@ async fn a_rejected_gate_re_armed_shows_it_asks_a_person_before_it_is_reached() 
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     s.tick(&run, 4).await;
     let qa = scarab_engine::StepId("qa".into());
-    scarab_engine::reject_gate(&*s.db, &*s.clock, &run, &qa, ME, "no", None, None)
-        .await
-        .unwrap();
+    scarab_engine::reject_gate(
+        &*s.db,
+        &*s.clock,
+        &run,
+        &qa,
+        scarab_engine::GateRejection {
+            by: ME,
+            reason: "no",
+            via: None,
+            wait: None,
+        },
+    )
+    .await
+    .unwrap();
     scarab_engine::rerun_step(&*s.db, &*s.clock, &run, &qa, None)
         .await
         .unwrap();

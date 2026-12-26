@@ -621,73 +621,6 @@ mod b64 {
 /// most, whatever its streams.
 pub const LEDGER_SETTLED_KEEP_MS: i64 = 3600 * 1000;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_sidecar_stream_belongs_to_its_steps_unit() {
-        let s = LogStreamId::new(
-            &RunId("r".into()),
-            &StepId("build::service-1".into()),
-            &AttemptId("a1".into()),
-        );
-        assert_eq!(s.unit().step, StepId("build".into()));
-        let svc = LogStreamId::new(
-            &RunId("r".into()),
-            &StepId("service:db".into()),
-            &AttemptId("t1".into()),
-        );
-        assert_eq!(svc.unit(), svc);
-    }
-
-    #[test]
-    fn a_writer_is_fenced_on_the_lease_of_the_stream_it_appends_to() {
-        let main = LogStreamId::new(
-            &RunId("r".into()),
-            &StepId("build".into()),
-            &AttemptId("a1".into()),
-        );
-        let side = LogStreamId::new(
-            &RunId("r".into()),
-            &StepId("build::service-1".into()),
-            &AttemptId("a1".into()),
-        );
-        let w = LogWriter::new(LogLease::Tail, "o", 3);
-        assert_eq!(w.fence(&main).resource(), "tail2:r:build:a1");
-        assert_eq!(w.fence(&side).resource(), "tail2:r:build:sidecar-1:a1");
-        assert_eq!(
-            LogLease::Append.resource(&main),
-            "append:r:build:a1".to_string()
-        );
-    }
-
-    #[test]
-    fn a_ledger_generation_round_trips_bytes() {
-        let v = MountedValue {
-            kind: MountedValueKind::Secret,
-            value: vec![0, 255, b'a'],
-            repo: None,
-            minted: None,
-            identity: None,
-        };
-        let json = serde_json::to_string(&vec![v.clone()]).unwrap();
-        let back: Vec<MountedValue> = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, vec![v]);
-    }
-
-    /// A generation 0.17 wrote with the per-step OIDC token still reads, and
-    /// its value is still one to redact.
-    #[test]
-    fn a_ledger_generation_with_an_oidc_token_still_reads() {
-        let back: Vec<MountedValue> =
-            serde_json::from_str(r#"[{"kind":"oidc_token","value":"ZXlKLnguc2ln"}]"#).unwrap();
-        assert_eq!(back[0].kind, MountedValueKind::Other);
-        assert_eq!(back[0].value, b"eyJ.x.sig");
-        assert_eq!(back[0].expires_at(), None);
-    }
-}
-
 /// The ledger sweep's wait after a unit's first failed revocation; it
 /// doubles with each failure up to [`LEDGER_REVOKE_BACKOFF_MAX_MS`].
 pub const LEDGER_REVOKE_BACKOFF_MS: i64 = 60 * 1000;
@@ -925,4 +858,71 @@ pub trait LogStore: Send + Sync {
 
     /// Forget a unit of `log_legacy_units` once its streams are closed.
     async fn forget_log_legacy_unit(&self, unit: &crate::LogStreamId) -> Result<(), DbError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sidecar_stream_belongs_to_its_steps_unit() {
+        let s = LogStreamId::new(
+            &RunId("r".into()),
+            &StepId("build::service-1".into()),
+            &AttemptId("a1".into()),
+        );
+        assert_eq!(s.unit().step, StepId("build".into()));
+        let svc = LogStreamId::new(
+            &RunId("r".into()),
+            &StepId("service:db".into()),
+            &AttemptId("t1".into()),
+        );
+        assert_eq!(svc.unit(), svc);
+    }
+
+    #[test]
+    fn a_writer_is_fenced_on_the_lease_of_the_stream_it_appends_to() {
+        let main = LogStreamId::new(
+            &RunId("r".into()),
+            &StepId("build".into()),
+            &AttemptId("a1".into()),
+        );
+        let side = LogStreamId::new(
+            &RunId("r".into()),
+            &StepId("build::service-1".into()),
+            &AttemptId("a1".into()),
+        );
+        let w = LogWriter::new(LogLease::Tail, "o", 3);
+        assert_eq!(w.fence(&main).resource(), "tail2:r:build:a1");
+        assert_eq!(w.fence(&side).resource(), "tail2:r:build:sidecar-1:a1");
+        assert_eq!(
+            LogLease::Append.resource(&main),
+            "append:r:build:a1".to_string()
+        );
+    }
+
+    #[test]
+    fn a_ledger_generation_round_trips_bytes() {
+        let v = MountedValue {
+            kind: MountedValueKind::Secret,
+            value: vec![0, 255, b'a'],
+            repo: None,
+            minted: None,
+            identity: None,
+        };
+        let json = serde_json::to_string(&vec![v.clone()]).unwrap();
+        let back: Vec<MountedValue> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, vec![v]);
+    }
+
+    /// A generation 0.17 wrote with the per-step OIDC token still reads, and
+    /// its value is still one to redact.
+    #[test]
+    fn a_ledger_generation_with_an_oidc_token_still_reads() {
+        let back: Vec<MountedValue> =
+            serde_json::from_str(r#"[{"kind":"oidc_token","value":"ZXlKLnguc2ln"}]"#).unwrap();
+        assert_eq!(back[0].kind, MountedValueKind::Other);
+        assert_eq!(back[0].value, b"eyJ.x.sig");
+        assert_eq!(back[0].expires_at(), None);
+    }
 }

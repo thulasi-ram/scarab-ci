@@ -258,7 +258,7 @@ pub(crate) fn validate_with(
             // is the repository's own code and would choose the command that
             // runs with seccomp off. Run creation then checks that the org
             // trusts the installed library's source for the sandbox.
-            if !step.from_installed_library() {
+            if !step.is_from_installed_library() {
                 diagnostics.push(format!(
                     "step `{}`: `security.sandbox` is only for a Step from an installed library \
                      (`invoke: lib:<name>`); a Step written in the Pipeline file or \

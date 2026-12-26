@@ -345,7 +345,7 @@ async fn a_refused_connections_block_writes_nothing() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(done.bound, [app.clone()]);
+    assert_eq!(done.bound, std::slice::from_ref(&app));
     db.record_repo_forge_id("cfg", &app, 7, ForgeIdRead::ByAdmin)
         .await
         .unwrap();

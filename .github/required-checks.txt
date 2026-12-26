@@ -64,6 +64,7 @@ required         security/scan          # opengrep, betterleaks, cargo-deny, tri
 # the merged job reports a strict superset. If you are here because a check
 # named `ci/test` went missing: it is `ci/test-and-coverage` now.
 required-if-run  ci/test-and-coverage   # workspace nextest under llvm-cov, real PG + MinIO, then the ratchet
+required-if-run  ci/clippy              # no clippy warning, tests included
 required-if-run  ci/openapi-drift       # committed spec + generated client + tsc
 required-if-run  ci/ui-tests            # UI no-DOM vitest suites
 

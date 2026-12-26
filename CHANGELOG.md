@@ -18,6 +18,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Misc
+
+- **CI fails on a clippy warning.** `just check clippy` runs the same check, and `just check all` includes it. The
+  149 warnings the workspace had are fixed.
+
 ## [0.31.0] - 2026-12-26
 
 ### Breaking changes

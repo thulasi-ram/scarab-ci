@@ -873,7 +873,7 @@ async fn sign_in_with_teams(
         .await
         .unwrap();
         auth = auth.with_credential(
-            &format!("{w}-code"),
+            format!("{w}-code"),
             scarab_identity::Principal {
                 subject: w.to_string(),
                 handle: w.to_string(),

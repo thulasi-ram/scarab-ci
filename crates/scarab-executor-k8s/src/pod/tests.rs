@@ -12,8 +12,8 @@ use crate::pod::secrets::{
 use crate::pod::services::build_service_pod;
 use crate::pod::workspace::{
     sandbox_is_launchable, step_token_claims, workspace_fetch_container, workspace_token_volume,
-    DEFAULT_STEP_TIMEOUT_SECS, RESULTS_MOUNT_PATH, RESULTS_VOLUME, WORKSPACE_MOUNT_PATH,
-    WORKSPACE_VOLUME,
+    FetchInputs, DEFAULT_STEP_TIMEOUT_SECS, RESULTS_MOUNT_PATH, RESULTS_VOLUME,
+    WORKSPACE_MOUNT_PATH, WORKSPACE_VOLUME,
 };
 use crate::resources::step_container_resources;
 use crate::test_support::{busybox, sample_fetch, sandbox_config, step_with_attempt};
@@ -650,10 +650,10 @@ fn every_container_scarab_adds_sets_requests_and_a_memory_limit() {
         vec![workspace_fetch_container(
             "scarab-debug-x",
             &fetch,
-            &["tree-a".to_string()],
-            None,
-            &[],
-            None,
+            FetchInputs {
+                roots: &["tree-a".to_string()],
+                ..Default::default()
+            },
             &ws_mount,
             DEFAULT_STEP_TIMEOUT_SECS,
         )],
@@ -1778,12 +1778,11 @@ fn a_file_input_alone_gets_a_fetch_container() {
         scarab_workspace_client::parse_run_level_roots(&marks, 1).unwrap()[0].index,
         0
     );
-    assert!(pod
+    assert!(!pod
         .metadata
         .annotations
         .unwrap()
-        .get(ANNOTATION_WS_INPUTS)
-        .is_none());
+        .contains_key(ANNOTATION_WS_INPUTS));
 }
 
 /// A Step that receives no file is as it was: no marks on either

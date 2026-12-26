@@ -858,7 +858,7 @@ fn document_strings(document: &[u8]) -> Vec<Vec<u8>> {
     for s in &decoded {
         add(s.clone().into_bytes());
         let encoded = serde_json::to_string(s).unwrap_or_default();
-        add(encoded[1..encoded.len() - 1].as_bytes().to_vec());
+        add(encoded.as_bytes()[1..encoded.len() - 1].to_vec());
     }
     for raw in raw_string_literals(document) {
         if serde_json::from_slice::<String>(&[b"\"", raw, b"\""].concat())

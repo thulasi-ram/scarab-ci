@@ -91,7 +91,6 @@ async fn fork_evidence(
                 by,
                 // ADR-0061 s5's widened set is irrelevant here (this run has no
                 // workspace snapshots at all); the alias contract is the subject.
-                widened: _,
                 ..
             } => Some((
                 target.0,

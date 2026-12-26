@@ -176,7 +176,7 @@ pub fn check_client_metadata(
         .map(|uris| uris.iter().filter_map(|u| u.as_str()).collect())
         .unwrap_or_default();
     let found = match redirect.scheme() {
-        "https" => listed.iter().any(|u| *u == redirect_uri),
+        "https" => listed.contains(&redirect_uri),
         "http" => {
             let host = redirect.host_str().unwrap_or_default();
             if !is_loopback_host(host) {

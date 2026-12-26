@@ -171,7 +171,7 @@ async fn a_cancelled_runs_service_address_outlives_its_running_steps() {
     w.create().await;
     w.sched().reconcile_services(&run_id()).await.unwrap();
     let take1 = FakeExecutor::service_handle("run-1", 1, "db").0;
-    assert_eq!(w.exec.launched_services(), [take1.clone()]);
+    assert_eq!(w.exec.launched_services(), std::slice::from_ref(&take1));
 
     w.exec.hold_service_consumer("run-1", "db");
     assert!(cancel_run_request(&*w.db, &*w.clock, &run_id(), None, None)
@@ -230,7 +230,7 @@ async fn a_launch_that_lands_after_the_run_ended_leaves_no_unit() {
     w.sched().reconcile_services(&run_id()).await.unwrap();
     assert!(!w.db.interleave_armed(), "the cancel ran inside the launch");
     let take1 = FakeExecutor::service_handle("run-1", 1, "db").0;
-    assert_eq!(w.exec.launched_services(), [take1.clone()]);
+    assert_eq!(w.exec.launched_services(), std::slice::from_ref(&take1));
     assert!(w.live_services().is_empty(), "{:?}", w.live_services());
     let rows = w.db.run_services(&run_id()).await.unwrap();
     assert_eq!(rows[0].handle.as_deref(), Some(take1.as_str()), "{rows:?}");
@@ -279,10 +279,10 @@ async fn a_unit_launched_after_the_run_ended_is_torn_down_by_the_drain() {
     w.sched().reconcile_services(&run_id()).await.unwrap();
     assert!(!w.db.interleave_armed(), "the cancel ran inside the pass");
     let take1 = FakeExecutor::service_handle("run-1", 1, "db").0;
-    assert_eq!(w.exec.launched_services(), [take1.clone()]);
+    assert_eq!(w.exec.launched_services(), std::slice::from_ref(&take1));
     assert_eq!(
         w.exec.torn_down_services(),
-        [take1.clone()],
+        std::slice::from_ref(&take1),
         "the failed try"
     );
     assert_eq!(

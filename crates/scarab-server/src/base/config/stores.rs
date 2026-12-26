@@ -98,8 +98,8 @@ pub struct WorkspaceServiceConfig {
     pub helper_cpu_millis: Option<u32>,
     /// Requests==limits memory (MiB) for both wsfetch helper containers.
     /// **Default unset** (e140121 review fix: a defaulted-on 512Mi limit was
-    /// a behavior change that could OOM-loop a workspace holding a single
-    /// >512Mi file). When set it also derives the helper's
+    /// a behavior change that could OOM-loop a workspace holding one
+    /// file over 512Mi). When set it also derives the helper's
     /// transfer byte budget (HALF the limit —
     /// `SCARAB_WORKSPACE_TRANSFER_BUDGET_BYTES`), so the k8s limit and the
     /// client's in-flight byte cap move on one knob. Unset, the client's own

@@ -13,7 +13,7 @@ use scarab_storage_s3::pack::PackMemberKind;
 use crate::base::config::BlobAuthzMode;
 use crate::depot::workspaced::blob_authz::{
     blob_authz_key, hex32, restore_check_in_chunks, singleflight_walk, BlobAllowVerdict,
-    BlobAllowlist, BLOB_WALK_GATE,
+    BlobAllowlist, WalkGate, BLOB_WALK_GATE,
 };
 use crate::depot::workspaced::hash_hex;
 use crate::depot::workspaced::*;
@@ -589,7 +589,11 @@ async fn concurrent_misses_on_one_token_share_one_walk() {
 
     let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
     let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel();
-    *BLOB_WALK_GATE.lock().unwrap() = Some((run.to_string(), arrived_tx, proceed_rx));
+    *BLOB_WALK_GATE.lock().unwrap() = Some(WalkGate {
+        run: run.to_string(),
+        arrived: arrived_tx,
+        proceed: proceed_rx,
+    });
 
     let mut f1 = Box::pin(singleflight_walk(&h.state, key, &claims));
     assert!(
@@ -882,7 +886,7 @@ async fn a_cache_restores_only_what_its_own_org_has() {
     for (i, (case, tree_held, blob_held, saver, hit)) in rows.into_iter().enumerate() {
         let bytes = format!("cached by row {i}").into_bytes();
         let blob = hash_hex(&bytes);
-        let dir = Tree::of_blobs(&[blob.clone()]);
+        let dir = Tree::of_blobs(std::slice::from_ref(&blob));
         let root = Tree::over(&dir);
         hold(
             &h,

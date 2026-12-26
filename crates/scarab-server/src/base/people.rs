@@ -338,6 +338,135 @@ pub async fn canonical_approver_set(
     ids
 }
 
+/// A response that names people by stored reference (ids after ADR-0080,
+/// handles before it): [`Self::refs`] lists them, [`Self::show`] swaps each
+/// for the handle people read.
+pub trait ShowsPeople {
+    fn refs(&self) -> Vec<&str>;
+    fn show(&mut self, people: &People);
+}
+
+impl<T: ShowsPeople> ShowsPeople for Vec<T> {
+    fn refs(&self) -> Vec<&str> {
+        self.iter().flat_map(ShowsPeople::refs).collect()
+    }
+    fn show(&mut self, people: &People) {
+        for t in self {
+            t.show(people);
+        }
+    }
+}
+
+impl<T: ShowsPeople> ShowsPeople for Option<T> {
+    fn refs(&self) -> Vec<&str> {
+        self.as_ref().map(ShowsPeople::refs).unwrap_or_default()
+    }
+    fn show(&mut self, people: &People) {
+        if let Some(t) = self {
+            t.show(people);
+        }
+    }
+}
+
+impl People {
+    /// Replace each reference in `list` with its handle.
+    pub fn show_all(&self, list: &mut [String]) {
+        for r in list {
+            *r = self.handle(r);
+        }
+    }
+
+    /// Replace `reference` with its handle.
+    pub fn show_one(&self, reference: &mut String) {
+        *reference = self.handle(reference);
+    }
+}
+
+/// The field of a journal record (an [`scarab_engine::EventPayload::Raw`]
+/// entry) that names a person: who asked for a gate anyway, or who rejected
+/// a gate that is asked again.
+fn raw_person_field(record: &serde_json::Value) -> Option<&'static str> {
+    match record.get("event")?.as_str()? {
+        scarab_engine::SKIP_WHEN_ASKED_ANYWAY => Some("by"),
+        scarab_engine::GATE_ASKED_AGAIN => Some("rejected_by"),
+        _ => None,
+    }
+}
+
+/// `value` with every person it names shown by handle: one lookup for all
+/// of them.
+pub async fn shown<T: ShowsPeople>(store: Option<&dyn IdentityStore>, mut value: T) -> T {
+    let people = People::lookup(store, value.refs()).await;
+    value.show(&people);
+    value
+}
+
+impl ShowsPeople for scarab_engine::EventKind {
+    fn refs(&self) -> Vec<&str> {
+        use scarab_engine::EventPayload as P;
+        match &self.kind {
+            P::GateApproved { by, .. } => vec![by.as_str()],
+            P::EnvironmentApprovalMet { approvers, .. } => {
+                approvers.iter().map(String::as_str).collect()
+            }
+            P::RunCancelRequested { by, .. }
+            | P::GateResolved { by, .. }
+            | P::RunRerunRequested { by, .. }
+            | P::StepRetryRequested { by, .. }
+            | P::AttemptSuperseded { by, .. }
+            | P::RunSnapshotsPinned { by, .. }
+            | P::RunSnapshotsUnpinned { by, .. } => by.as_deref().into_iter().collect(),
+            P::Raw(record) => raw_person_field(record)
+                .and_then(|f| record.get(f)?.as_str())
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The event as the activity log shows it: each person by handle. The
+    /// stored event is never changed (ADR-0080 §3).
+    fn show(&mut self, people: &People) {
+        use scarab_engine::EventPayload as P;
+        match &mut self.kind {
+            P::GateApproved { by, .. } => people.show_one(by),
+            P::EnvironmentApprovalMet { approvers, .. } => {
+                for a in approvers {
+                    *a = people.name(a);
+                }
+            }
+            P::RunCancelRequested { by, .. }
+            | P::GateResolved { by, .. }
+            | P::RunRerunRequested { by, .. }
+            | P::StepRetryRequested { by, .. }
+            | P::AttemptSuperseded { by, .. }
+            | P::RunSnapshotsPinned { by, .. }
+            | P::RunSnapshotsUnpinned { by, .. } => {
+                if let Some(by) = by {
+                    people.show_one(by);
+                }
+            }
+            // The trigger record keeps who started the Run, id and handle,
+            // for the `gate.resolve` Policies; a reader sees the handle.
+            P::Raw(record) => {
+                if let Some(field) = raw_person_field(record) {
+                    if let Some(r) = record.get(field).and_then(serde_json::Value::as_str) {
+                        let handle = people.handle(r);
+                        record[field] = handle.into();
+                    }
+                }
+                if let Some(started_by) = record
+                    .get_mut("started_by")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    started_by.remove("id");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,134 +639,5 @@ mod tests {
         let refused = check(met, &canonical_protection(Some(&store), &fewer).await)
             .expect("a changed set refuses");
         assert!(refused.contains("approvers changed"), "{refused}");
-    }
-}
-
-/// A response that names people by stored reference (ids after ADR-0080,
-/// handles before it): [`Self::refs`] lists them, [`Self::show`] swaps each
-/// for the handle people read.
-pub trait ShowsPeople {
-    fn refs(&self) -> Vec<&str>;
-    fn show(&mut self, people: &People);
-}
-
-impl<T: ShowsPeople> ShowsPeople for Vec<T> {
-    fn refs(&self) -> Vec<&str> {
-        self.iter().flat_map(ShowsPeople::refs).collect()
-    }
-    fn show(&mut self, people: &People) {
-        for t in self {
-            t.show(people);
-        }
-    }
-}
-
-impl<T: ShowsPeople> ShowsPeople for Option<T> {
-    fn refs(&self) -> Vec<&str> {
-        self.as_ref().map(ShowsPeople::refs).unwrap_or_default()
-    }
-    fn show(&mut self, people: &People) {
-        if let Some(t) = self {
-            t.show(people);
-        }
-    }
-}
-
-impl People {
-    /// Replace each reference in `list` with its handle.
-    pub fn show_all(&self, list: &mut [String]) {
-        for r in list {
-            *r = self.handle(r);
-        }
-    }
-
-    /// Replace `reference` with its handle.
-    pub fn show_one(&self, reference: &mut String) {
-        *reference = self.handle(reference);
-    }
-}
-
-/// The field of a journal record (an [`scarab_engine::EventPayload::Raw`]
-/// entry) that names a person: who asked for a gate anyway, or who rejected
-/// a gate that is asked again.
-fn raw_person_field(record: &serde_json::Value) -> Option<&'static str> {
-    match record.get("event")?.as_str()? {
-        scarab_engine::SKIP_WHEN_ASKED_ANYWAY => Some("by"),
-        scarab_engine::GATE_ASKED_AGAIN => Some("rejected_by"),
-        _ => None,
-    }
-}
-
-/// `value` with every person it names shown by handle: one lookup for all
-/// of them.
-pub async fn shown<T: ShowsPeople>(store: Option<&dyn IdentityStore>, mut value: T) -> T {
-    let people = People::lookup(store, value.refs()).await;
-    value.show(&people);
-    value
-}
-
-impl ShowsPeople for scarab_engine::EventKind {
-    fn refs(&self) -> Vec<&str> {
-        use scarab_engine::EventPayload as P;
-        match &self.kind {
-            P::GateApproved { by, .. } => vec![by.as_str()],
-            P::EnvironmentApprovalMet { approvers, .. } => {
-                approvers.iter().map(String::as_str).collect()
-            }
-            P::RunCancelRequested { by, .. }
-            | P::GateResolved { by, .. }
-            | P::RunRerunRequested { by, .. }
-            | P::StepRetryRequested { by, .. }
-            | P::AttemptSuperseded { by, .. }
-            | P::RunSnapshotsPinned { by, .. }
-            | P::RunSnapshotsUnpinned { by, .. } => by.as_deref().into_iter().collect(),
-            P::Raw(record) => raw_person_field(record)
-                .and_then(|f| record.get(f)?.as_str())
-                .into_iter()
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// The event as the activity log shows it: each person by handle. The
-    /// stored event is never changed (ADR-0080 §3).
-    fn show(&mut self, people: &People) {
-        use scarab_engine::EventPayload as P;
-        match &mut self.kind {
-            P::GateApproved { by, .. } => people.show_one(by),
-            P::EnvironmentApprovalMet { approvers, .. } => {
-                for a in approvers {
-                    *a = people.name(a);
-                }
-            }
-            P::RunCancelRequested { by, .. }
-            | P::GateResolved { by, .. }
-            | P::RunRerunRequested { by, .. }
-            | P::StepRetryRequested { by, .. }
-            | P::AttemptSuperseded { by, .. }
-            | P::RunSnapshotsPinned { by, .. }
-            | P::RunSnapshotsUnpinned { by, .. } => {
-                if let Some(by) = by {
-                    people.show_one(by);
-                }
-            }
-            // The trigger record keeps who started the Run, id and handle,
-            // for the `gate.resolve` Policies; a reader sees the handle.
-            P::Raw(record) => {
-                if let Some(field) = raw_person_field(record) {
-                    if let Some(r) = record.get(field).and_then(serde_json::Value::as_str) {
-                        let handle = people.handle(r);
-                        record[field] = handle.into();
-                    }
-                }
-                if let Some(started_by) = record
-                    .get_mut("started_by")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    started_by.remove("id");
-                }
-            }
-            _ => {}
-        }
     }
 }

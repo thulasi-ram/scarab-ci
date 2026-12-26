@@ -456,7 +456,7 @@ impl StepSpec {
     /// `origin`) is an installed library: `false` for a Step written in the
     /// Pipeline file or in a `file:` library, which are the repository's own
     /// code.
-    pub(crate) fn from_installed_library(&self) -> bool {
+    pub(crate) fn is_from_installed_library(&self) -> bool {
         self.origin
             .last()
             .is_some_and(|link| link.kind == OriginKind::Library)

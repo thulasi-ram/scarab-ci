@@ -580,9 +580,11 @@ impl OAuthAuthenticator {
                     store,
                     self.left_org.as_deref(),
                     forge_url,
-                    &proven.identity,
-                    principal,
-                    proven.access_token.as_deref(),
+                    forge_orgs::SignedIn {
+                        account: &proven.identity,
+                        principal,
+                        token: proven.access_token.as_deref(),
+                    },
                     now_ms(),
                 )
                 .await;
@@ -981,7 +983,7 @@ impl OAuthAuthenticator {
         // its trimmed twin, nothing else.
         let trimmed = issuer.trim_end_matches('/').to_string();
         validation.set_issuer(&[issuer.to_string(), trimmed]);
-        validation.set_audience(&[self.cfg.client_id.clone()]);
+        validation.set_audience(std::slice::from_ref(&self.cfg.client_id));
         // A token missing one of these, or with one that does not parse (a
         // numeric `aud`), is refused rather than passed unchecked.
         validation.set_required_spec_claims(&["exp", "iss", "aud"]);

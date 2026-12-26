@@ -61,6 +61,11 @@ pub(crate) const RESULTS_EGRESS_CONTAINER: &str = "scarab-results-egress";
 /// sidecar of a Step Pod whose cloud identity is read through it.
 pub(crate) const CREDENTIAL_SERVER_CONTAINER: &str = "scarab-credential-server";
 
+/// Deterministic Pod name for a step's fence `{run, step, attempt}`. Because it
+/// is a pure function of the fence, the same step always maps to the same Pod
+/// name across process restarts — which is what makes `launch` re-attach rather
+/// than relaunch. A short content hash keeps distinct fences from colliding
+/// after DNS-1123 sanitisation, and the whole thing stays within 63 chars.
 pub fn pod_name(step: &StepRun) -> String {
     let attempt = step
         .current_attempt()

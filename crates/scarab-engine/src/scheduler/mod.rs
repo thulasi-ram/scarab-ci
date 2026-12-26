@@ -42,7 +42,7 @@ pub use self::gate_wait::{
 pub use self::gates::{
     approvable_gate_wait, environment_approval_met, gate_approvers, gate_released_at,
     note_plugin_gate, record_gate_approval, record_gate_approval_again, reject_gate, release_gate,
-    releases_plugin_gate, resolve_plugin_gate, EnvironmentApproval, PluginGateError,
+    releases_plugin_gate, resolve_plugin_gate, EnvironmentApproval, GateRejection, PluginGateError,
     PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
 pub use self::reach_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};

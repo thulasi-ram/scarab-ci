@@ -765,10 +765,12 @@ async fn a_release_landing_after_a_person_s_reject_takes_nothing() {
         w.clock.as_ref(),
         &w.run,
         &StepId("live".into()),
-        "ada",
-        "rolled back",
-        None,
-        None,
+        scarab_engine::GateRejection {
+            by: "ada",
+            reason: "rolled back",
+            via: None,
+            wait: None,
+        },
     )
     .await
     .unwrap();
@@ -803,7 +805,7 @@ async fn a_release_landing_after_a_person_s_reject_takes_nothing() {
         w.pg.step_results(&w.run, &StepId("live".into()))
             .await
             .unwrap();
-    assert!(results.get("revision").is_none(), "{results:?}");
+    assert!(!results.contains_key("revision"), "{results:?}");
     // And over HTTP, the plugin's own answer is a 409.
     let (status, _) = release(&w.broker, &w.run, "live", &w.prod, pass(&attempt)).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -942,7 +944,7 @@ async fn outputs_of_the_wrong_shape_are_a_400_and_take_nothing() {
         format!(r#"{{"attempt":"{a}","passed":1,"outputs":{{"revision":"r"}}}}"#),
         format!(r#"{{"attempt":"{a}","passed":true,"outputs":{{"revision":"r"}},"by":"ada"}}"#),
         format!(r#"{{"attempt":"{a}","passed":false,"passed":true,"outputs":{{"revision":"r"}}}}"#),
-        format!(r#"{{"passed":true,"outputs":{{"revision":"r"}}}}"#),
+        r#"{"passed":true,"outputs":{"revision":"r"}}"#.to_string(),
         format!(r#"{{"attempt":["{a}"],"passed":true,"outputs":{{"revision":"r"}}}}"#),
         format!(r#"{{"attempt":"{a}","passed":true,"outputs":["r"]}}"#),
         String::new(),
@@ -1067,9 +1069,8 @@ steps:
         ..Default::default()
     };
     let out = trigger_runs_from_event(&forge, pg.as_ref(), clock.as_ref(), ports, &push()).await;
-    match out {
-        Ok(out) => assert!(out.runs.is_empty(), "a Run was created: {:?}", out.runs),
-        Err(_) => {}
+    if let Ok(out) = out {
+        assert!(out.runs.is_empty(), "a Run was created: {:?}", out.runs)
     }
     tdb.cleanup().await;
 }

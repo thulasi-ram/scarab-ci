@@ -105,7 +105,7 @@ impl RunStore for PostgresDb {
             tx.commit().await.map_err(db_err)?;
             return Ok(false);
         };
-        let service_live = ServiceStatus::from_str(&status).is_some_and(|s| !s.is_terminal());
+        let service_live = ServiceStatus::parse(&status).is_some_and(|s| !s.is_terminal());
         let run_live = match run_status {
             Some(s) => !run_status_from_str(s)?.is_terminal(),
             None => false,
@@ -134,7 +134,7 @@ impl RunStore for PostgresDb {
                     run: RunId(r.get::<String, _>("run_id")),
                     take: r.get::<i64, _>("take"),
                     name: r.get::<String, _>("name"),
-                    status: ServiceStatus::from_str(&status).ok_or_else(|| {
+                    status: ServiceStatus::parse(&status).ok_or_else(|| {
                         DbError::Other(format!("unknown run_service status `{status}`"))
                     })?,
                     handle: r.get::<Option<String>, _>("handle"),

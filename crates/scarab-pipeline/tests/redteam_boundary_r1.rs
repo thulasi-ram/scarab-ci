@@ -254,17 +254,14 @@ fn a_number_through_dispatch_coercion_is_decimal_or_refused() {
             continue;
         };
         let params = Value::Object(resolved.into_iter().collect());
-        match launch(
+        if let Ok(c) = launch(
             &[param("n", ParamType::Number, None)],
             &["tool", "--n=${{ inputs.n }}"],
             None,
             params,
         ) {
-            Ok(c) => {
-                let v = c[1].strip_prefix("--n=").unwrap();
-                assert!(is_decimal(v), "{raw} rendered `{v}` into a command");
-            }
-            Err(_) => {}
+            let v = c[1].strip_prefix("--n=").unwrap();
+            assert!(is_decimal(v), "{raw} rendered `{v}` into a command");
         }
     }
 }

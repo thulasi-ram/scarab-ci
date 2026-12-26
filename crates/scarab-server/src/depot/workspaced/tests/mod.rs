@@ -142,7 +142,7 @@ fn only_a_64_char_lowercase_hex_hash_is_accepted() {
         "abc",
         &"A".repeat(64),
         &"g".repeat(64),
-        &"../../etc/passwd".to_string(),
+        "../../etc/passwd",
         &"a".repeat(63),
         &"a".repeat(65),
     ] {

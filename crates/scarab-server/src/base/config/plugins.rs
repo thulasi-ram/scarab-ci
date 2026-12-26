@@ -219,11 +219,12 @@ impl PluginsConfig {
         let frame_origin = match set("SCARAB_PLUGIN_FRAME_ORIGIN") {
             None => None,
             Some(raw) => Some(bare_origin(&raw).ok_or_else(|| {
-                invalid(format!(
+                invalid(
                     "SCARAB_PLUGIN_FRAME_ORIGIN must be an origin, `http(s)://host[:port]` with \
                      no path, query or credentials; the value is not repeated here because it \
                      may hold credentials"
-                ))
+                        .to_string(),
+                )
             })?),
         };
         Ok(PluginsConfig {

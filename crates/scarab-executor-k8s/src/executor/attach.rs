@@ -8,17 +8,6 @@ use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, AttachParams};
 use scarab_engine::{ExecError, StepRun};
 
-// ---------------------------------------------------------------------------
-// Pure helpers (unit-testable without a cluster)
-// ---------------------------------------------------------------------------
-
-/// Deterministic Pod name for a step's fence `{run, step, attempt}`. Because it
-/// is a pure function of the fence, the same step always maps to the same Pod
-/// name across process restarts — which is what makes `launch` re-attach rather
-/// than relaunch. A short content hash keeps distinct fences from colliding
-/// after DNS-1123 sanitisation, and the whole thing stays within 63 chars.
-// ── Debug shell: interactive attach (the debug surface) ────────────────────
-
 /// A live interactive attach to a running step's container: an interactive
 /// `sh` with a TTY, for the operator to bridge to a client terminal. Only a
 /// *running* step has a live Pod to attach to — step Pods are

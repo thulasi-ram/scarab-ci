@@ -399,6 +399,28 @@ jobs:
             exit 1
           }
 
+  # Clippy on the workspace and its tests, a warning being an error. The clippy
+  # version is pinned by rust-toolchain.toml, so a new Rust release adds no
+  # lints until that file is bumped. `just check clippy` runs the same command.
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the repository
+    needs: changes
+    if: needs.changes.outputs.test_and_coverage == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fail on a clippy warning
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
   # The docs site build. docs.yml builds it only on a `v*` tag, so an MDX
   # error (a `<file>` in prose read as a tag, a broken repo link in an ADR)
   # used to show first in a release. This builds it on a PR that touches what
@@ -437,7 +459,7 @@ jobs:
   # is neither a failure nor a cancel, and a tree nothing tested must never be
   # recorded as validated.
   record-validated-tree:
-    needs: [changes, test-and-coverage, ui-tests, openapi-drift, docs-build]
+    needs: [changes, test-and-coverage, clippy, ui-tests, openapi-drift, docs-build]
     if: >-
       always() && github.event_name == 'pull_request' &&
       needs.changes.result == 'success' &&

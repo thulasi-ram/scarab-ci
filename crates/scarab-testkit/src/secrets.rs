@@ -6,6 +6,12 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 
+struct StoredSecret {
+    /// The scope as it was written.
+    scope: String,
+    value: Vec<u8>,
+}
+
 /// An in-memory [`SecretProvider`] for tests: values seeded per scope, resolved
 /// by exact scope (no crypto, no database). A scope's Project is matched
 /// ignoring case, as the Postgres store matches it
@@ -13,8 +19,8 @@ use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 /// first written under.
 #[derive(Default)]
 pub struct FakeSecrets {
-    /// `(folded scope, key)` → `(scope as written, value)`.
-    values: Mutex<HashMap<(String, String), (String, Vec<u8>)>>,
+    /// By `(folded scope, key)`.
+    values: Mutex<HashMap<(String, String), StoredSecret>>,
 }
 
 impl FakeSecrets {
@@ -32,8 +38,11 @@ impl FakeSecrets {
         let mut values = self.values.lock().unwrap();
         let slot = values
             .entry((matched(scope), key))
-            .or_insert_with(|| (scope_key(scope), Vec::new()));
-        slot.1 = value;
+            .or_insert_with(|| StoredSecret {
+                scope: scope_key(scope),
+                value: Vec::new(),
+            });
+        slot.value = value;
     }
 }
 
@@ -64,9 +73,9 @@ impl SecretProvider for FakeSecrets {
             .lock()
             .unwrap()
             .get(&(matched(scope), key.to_string()))
-            .map(|(_, v)| Secret {
+            .map(|stored| Secret {
                 key: key.to_string(),
-                value: v.clone(),
+                value: stored.value.clone(),
             })
             .ok_or(SecretError::NotFound)
     }
@@ -84,11 +93,14 @@ impl SecretProvider for FakeSecrets {
         let mut values = self.values.lock().unwrap();
         let slot = values
             .entry((matched(scope), secret.key))
-            .or_insert_with(|| (scope_key(scope), Vec::new()));
-        if !slot.1.is_empty() {
+            .or_insert_with(|| StoredSecret {
+                scope: scope_key(scope),
+                value: Vec::new(),
+            });
+        if !slot.value.is_empty() {
             return Ok(false);
         }
-        slot.1 = secret.value;
+        slot.value = secret.value;
         Ok(true)
     }
 
@@ -118,7 +130,7 @@ impl SecretProvider for FakeSecrets {
             .lock()
             .unwrap()
             .iter()
-            .map(|((_, key), (scope, _))| (scope.clone(), key.clone()))
+            .map(|((_, key), stored)| (stored.scope.clone(), key.clone()))
             .collect())
     }
 }

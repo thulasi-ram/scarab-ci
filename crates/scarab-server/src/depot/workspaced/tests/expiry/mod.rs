@@ -80,7 +80,7 @@ pub(super) async fn seed_run(
     .bind(id)
     .bind(status)
     .bind(updated_ms)
-    .bind(pinned.then(|| updated_ms))
+    .bind(pinned.then_some(updated_ms))
     .execute(db)
     .await
     .expect("seed run");
@@ -1132,10 +1132,10 @@ async fn a_borrower_arriving_inside_the_victim_txn_is_caught_and_counted() {
         "the in-txn borrower re-check must catch the late edge and refuse \
              the deletion"
     );
-    // The decline moved the counter. `>=` because the counter is
+    // The decline moved the counter. Not by how much: the counter is
     // process-global and the suite runs in parallel.
     assert!(
-        crate::base::metrics::depot_expiry_skipped_candidates() >= skipped_before + 1,
+        crate::base::metrics::depot_expiry_skipped_candidates() > skipped_before,
         "a nominated-then-borrowed victim must count as a skipped candidate"
     );
     let (packs, _, records, _) = expiry_rows_of(db, &f).await;
