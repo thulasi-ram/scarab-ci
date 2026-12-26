@@ -106,7 +106,8 @@ fn ensure_released_by(gate: &StepRun, wait: Option<&AttemptId>) -> Result<(), Re
 pub struct GateRejection<'a> {
     pub by: &'a str,
     pub reason: &'a str,
-    /// The token `by` acted through, when it was not a person's own request.
+    /// The token the request came with; `None` for a session, or for a
+    /// rejection no request made.
     pub via: Option<DelegationTrail>,
     /// The wait the rejection is for; `None` for whichever is open.
     pub wait: Option<&'a AttemptId>,

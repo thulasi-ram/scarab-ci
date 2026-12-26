@@ -383,9 +383,6 @@ pub(crate) enum Admission {
 /// Environment makes a run a deploy (opts out of newest-wins auto-cancel,
 /// ADR-0032, and records a deploy context). What governs the deploy is the
 /// nested [`GovernedRules`].
-// Built once per admitted pipeline and dropped with it, never held in bulk,
-// so the size gap between the variants costs nothing worth a Box.
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum RunGovernance {
     /// No `environment:` referenced: an ordinary CI run. Permissive on refs,
     /// fail-closed on governed grants, eligible for auto-cancel.
