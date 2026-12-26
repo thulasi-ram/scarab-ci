@@ -358,10 +358,13 @@ impl K8sExecutor {
                 // Retries are bounded by the engine's step-timeout backstop.
                 if let Some(store) = &self.artifact_store {
                     if artifact_harvest_owed(pod, true) {
-                        if let Err(e) = self
+                        let harvested = self
                             .harvest_artifacts(pods, pod, &name, store.as_ref())
-                            .await
-                        {
+                            .await;
+                        if let Err(DriveErr::LargeCaptureBusy) = harvested {
+                            return Err(DriveErr::LargeCaptureBusy);
+                        }
+                        if let Err(e) = harvested {
                             // A harvest error is EVIDENCE, never a verdict
                             // (a28a173). It is only ever `Transient` — never
                             // `OutputContract`/`InputMissing` — so it can never
@@ -582,7 +585,7 @@ impl K8sExecutor {
         pod: &Pod,
         name: &str,
         store: &dyn scarab_storage::ObjectStore,
-    ) -> Result<(), String> {
+    ) -> Result<(), DriveErr> {
         let run = pod
             .metadata
             .labels
@@ -606,16 +609,19 @@ impl K8sExecutor {
         // absent-directory case is now asked explicitly, so the failure of a tar
         // that DID run propagates (git-bug `a3e7845`); an `if` with no `else` exits
         // 0, so the sentinel still lands when there is nothing to harvest.
-        // The archive is in memory until its files are stored; a large one
-        // keeps `_large`, so the next large one waits.
-        let (out, _large) = self
+        // The archive is in memory until its files are stored, and `_large`
+        // is held as long for a large one.
+        let Some((out, _large)) = self
             .exec_capture_stdout(
                 pods,
                 name,
                 WORKSPACE_EGRESS_CONTAINER,
                 HARVEST_ARTIFACTS_CMD,
             )
-            .await?;
+            .await?
+        else {
+            return Err(DriveErr::LargeCaptureBusy);
+        };
         let exec_drain_ms = t_leg.elapsed().as_millis();
         let drain_tar_bytes = out.len() as u64;
         let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;

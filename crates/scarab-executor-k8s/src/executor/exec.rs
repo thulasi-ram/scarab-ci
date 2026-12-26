@@ -7,6 +7,7 @@ use crate::names::WORKSPACE_EGRESS_CONTAINER;
 use crate::pod::workspace::WORKSPACE_MOUNT_PATH;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, AttachParams};
+use std::collections::HashSet;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -110,7 +111,8 @@ impl K8sExecutor {
     ///    from an earlier exec.
     ///
     /// The capture is in memory. The second value is held by a large one
-    /// ([`read_capture`]); keep it for as long as the bytes.
+    /// ([`LargeCaptures`]); keep it for as long as the bytes. `None` when it
+    /// is large and another large one is held.
     ///
     /// It **fails closed**: no complete capture, no `Ok`. The callers turn that
     /// into `DriveErr::Transient`, which holds the egress barrier shut, withholds
@@ -122,7 +124,10 @@ impl K8sExecutor {
         pod: &str,
         container: &str,
         cmd: &'static str,
-    ) -> Result<(Vec<u8>, Option<MutexGuard<'_, ()>>), String> {
+    ) -> Result<Option<Captured<'_>>, String> {
+        let Ok(turn) = self.large_captures.turn_if_large(pod) else {
+            return Ok(None);
+        };
         // No read timeout: the command can run quietly for minutes.
         let pods = &self.stream_pods_or(pods);
         let sentinel = stream_sentinel();
@@ -139,9 +144,13 @@ impl K8sExecutor {
         // Before `join`, which takes the status receiver away.
         let status = proc.take_status();
         let (out, large) = match proc.stdout() {
-            Some(stdout) => read_capture(stdout, &self.large_capture)
-                .await
-                .map_err(|e| e.to_string())?,
+            Some(stdout) => {
+                let read = self.large_captures.read(pod, stdout, turn).await;
+                match read.map_err(|e| e.to_string())? {
+                    Some(captured) => captured,
+                    None => return Ok(None),
+                }
+            }
             None => (Vec::new(), None),
         };
         proc.join().await.map_err(|e| format!("exec join: {e}"))?;
@@ -170,7 +179,7 @@ impl K8sExecutor {
                 status.as_ref().map(|s| s.status.clone())
             )
         })?;
-        Ok((payload, large))
+        Ok(Some((payload, large)))
     }
 
     /// Exec `scarab-wsfetch drain` in the egress helper container (ADR-0061
@@ -268,29 +277,66 @@ impl K8sExecutor {
     }
 }
 
-/// The largest capture read without waiting for another one. Several Steps are
-/// saved at once, so this many times that many bytes is what small captures
-/// can take together.
-pub(super) const SMALL_CAPTURE_BYTES: u64 = 1024 * 1024;
+/// The largest capture that is read whatever else is in memory. Several Steps
+/// are saved at once, so this many times that many bytes is what small
+/// captures can take together.
+const SMALL_CAPTURE_BYTES: u64 = 1024 * 1024;
 
-/// Read `stdout` to its end into memory. Past [`SMALL_CAPTURE_BYTES`] it waits
-/// for `large`, and hands the guard back for the caller to keep while it holds
-/// the bytes: one large capture is in memory at a time.
-async fn read_capture<'a>(
-    mut stdout: impl AsyncRead + Unpin,
-    large: &'a Mutex<()>,
-) -> std::io::Result<(Vec<u8>, Option<MutexGuard<'a, ()>>)> {
-    let mut out = Vec::new();
-    let read = (&mut stdout)
-        .take(SMALL_CAPTURE_BYTES)
-        .read_to_end(&mut out)
-        .await?;
-    if (read as u64) < SMALL_CAPTURE_BYTES {
-        return Ok((out, None));
+/// A capture's bytes, and the turn a large one holds.
+type Captured<'a> = (Vec<u8>, Option<MutexGuard<'a, ()>>);
+
+/// Keeps one capture over [`SMALL_CAPTURE_BYTES`] in memory at a time. A
+/// second one does not wait: its Step would hold a save turn and use up its
+/// time limit meanwhile. It is refused, and its Pod is remembered, so the
+/// command is not run again before the turn is free.
+#[derive(Default)]
+pub(super) struct LargeCaptures {
+    turn: Mutex<()>,
+    /// Pods whose capture was refused. One whose Step was then cancelled
+    /// stays: a name each, for as long as the process lives.
+    refused: std::sync::Mutex<HashSet<String>>,
+}
+
+impl LargeCaptures {
+    /// The turn for `pod` if its capture is known to be large. `Err` when it
+    /// is and the turn is taken.
+    fn turn_if_large(&self, pod: &str) -> Result<Option<MutexGuard<'_, ()>>, ()> {
+        if !self.refused().contains(pod) {
+            return Ok(None);
+        }
+        self.turn.try_lock().map(Some).map_err(|_| ())
     }
-    let guard = large.lock().await;
-    stdout.read_to_end(&mut out).await?;
-    Ok((out, Some(guard)))
+
+    /// Read `stdout` of `pod` to its end, with `turn` if it holds one. `None`
+    /// when it is large and the turn is taken.
+    async fn read<'a>(
+        &'a self,
+        pod: &str,
+        mut stdout: impl AsyncRead + Unpin,
+        mut turn: Option<MutexGuard<'a, ()>>,
+    ) -> std::io::Result<Option<Captured<'a>>> {
+        let mut out = Vec::new();
+        let read = (&mut stdout)
+            .take(SMALL_CAPTURE_BYTES)
+            .read_to_end(&mut out)
+            .await?;
+        if read as u64 == SMALL_CAPTURE_BYTES {
+            if turn.is_none() {
+                turn = self.turn.try_lock().ok();
+            }
+            if turn.is_none() {
+                self.refused().insert(pod.to_string());
+                return Ok(None);
+            }
+            stdout.read_to_end(&mut out).await?;
+        }
+        self.refused().remove(pod);
+        Ok(Some((out, turn)))
+    }
+
+    fn refused(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.refused.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 /// The exit code inside a k8s exec `Status` frame, when it carries one: a
@@ -422,29 +468,36 @@ pub(crate) fn drain_argv(
 #[cfg(test)]
 mod tests {
     use super::{
-        drain_argv, framed_command, helper_last_line, read_capture, stream_sentinel,
-        strip_stream_sentinel, HELPER_LINE_MAX, SMALL_CAPTURE_BYTES,
+        drain_argv, framed_command, helper_last_line, stream_sentinel, strip_stream_sentinel,
+        LargeCaptures, HELPER_LINE_MAX, SMALL_CAPTURE_BYTES,
     };
     use crate::executor::workspace::unpack_dir;
 
-    /// While one large archive is held in memory, small ones are still read;
-    /// a second large one waits until the first is let go.
+    /// While one large archive is in memory, small ones are still read. A
+    /// second large one is refused at once, and not asked for again until the
+    /// first is let go.
     #[tokio::test]
-    async fn one_large_capture_is_held_at_a_time_and_small_ones_do_not_wait() {
+    async fn one_large_capture_is_in_memory_at_a_time_and_nothing_waits_for_it() {
         let bytes = vec![7u8; SMALL_CAPTURE_BYTES as usize + 10];
-        let large = tokio::sync::Mutex::new(());
-        let (first, held) = read_capture(&bytes[..], &large).await.unwrap();
+        let large = LargeCaptures::default();
+        let (first, held) = large.read("a", &bytes[..], None).await.unwrap().unwrap();
         assert_eq!(first, bytes);
         assert!(held.is_some());
 
-        let (small, none) = read_capture(&bytes[..10], &large).await.unwrap();
+        let (small, none) = large.read("b", &bytes[..10], None).await.unwrap().unwrap();
         assert_eq!(small.len(), 10);
         assert!(none.is_none());
 
-        let mut second = std::pin::pin!(read_capture(&bytes[..], &large));
-        assert!(futures::poll!(&mut second).is_pending());
+        assert!(large.turn_if_large("c").unwrap().is_none(), "not known yet");
+        assert!(large.read("c", &bytes[..], None).await.unwrap().is_none());
+        assert!(large.turn_if_large("c").is_err(), "the command would run");
+
         drop(held);
-        assert_eq!(second.await.unwrap().0, bytes);
+        let turn = large.turn_if_large("c").unwrap();
+        assert!(turn.is_some());
+        let (second, held) = large.read("c", &bytes[..], turn).await.unwrap().unwrap();
+        assert_eq!(second, bytes);
+        assert!(held.is_some());
     }
 
     /// The cause of a drain with no record keeps the helper's own reason

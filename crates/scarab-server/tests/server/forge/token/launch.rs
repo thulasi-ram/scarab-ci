@@ -294,6 +294,8 @@ async fn a_printed_forge_token_is_stored_redacted() {
 async fn a_minted_token_is_revoked_when_the_attempt_ends() {
     for end in [
         ExecState::Succeeded,
+        // The process exited, and its workspace waits to be saved.
+        ExecState::Settling { soon: true },
         ExecState::Failed {
             exit_code: Some(1),
             class: scarab_engine::ports::FailureClass::Step,

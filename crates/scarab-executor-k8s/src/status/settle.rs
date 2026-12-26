@@ -121,27 +121,37 @@ fn frozen_step_failure(pod: &Pod) -> Option<ExecState> {
     })
 }
 
-/// How long after the step container finished a withheld verdict is
-/// reported as [`ExecState::Settling`] rather than `Running` (GH 287).
-/// Settling makes the scheduler poll again within about a second, which is
-/// right while the sidecars stop after their drain (the egress helper checks
-/// its release marker every 200 ms, then the kubelet reports it). A Pod
-/// still withheld this long after the step exited is waiting on something
-/// slower (a long drain, a node that stopped reporting), and is polled at
-/// the claim window's pace again.
-const SETTLING_HINT_SECS: i64 = 120;
+/// How long after the step container finished a withheld verdict is worth
+/// polling again within about a second (GH 287). That is right while the
+/// sidecars stop after their drain (the egress helper checks its release
+/// marker every 200 ms, then the kubelet reports it). A Pod still withheld
+/// this long after the step exited is waiting on something slower (a long
+/// drain, a node that stopped reporting), and is polled at the claim
+/// window's pace again.
+const SETTLING_SOON_SECS: i64 = 120;
 
-/// `state` as the scheduler should read it: a `Running` whose step
-/// container has exited, within [`SETTLING_HINT_SECS`] of its exit, is
-/// [`ExecState::Settling`]. Every other state is passed through.
+/// `state` as the scheduler should read it: a `Running` whose step container
+/// has exited is [`ExecState::Settling`] until the sidecar reporting ceiling,
+/// so the step's `timeout:` does not count the time its save takes. Every
+/// other state is passed through, and so is a `Running` with no exit time or
+/// past the ceiling, which the step's timeout then bounds.
 pub(crate) fn settling_hint(state: ExecState, pod: &Pod, now_secs: i64) -> ExecState {
-    match state {
-        ExecState::Running
-            if step_terminated_finished_at(pod)
-                .is_some_and(|finished| now_secs < finished.saturating_add(SETTLING_HINT_SECS)) =>
-        {
-            ExecState::Settling
-        }
+    let Some(finished) = step_terminated_finished_at(pod) else {
+        return state;
+    };
+    if state != ExecState::Running || sidecar_reporting_ceiling_passed(pod, now_secs) {
+        return state;
+    }
+    ExecState::Settling {
+        soon: now_secs < finished.saturating_add(SETTLING_SOON_SECS),
+    }
+}
+
+/// What a poll of `pod` answers while its Step waits for a turn to be saved:
+/// turns come free at any time, so it is asked again soon.
+pub(crate) fn waiting_for_a_turn(pod: &Pod, now_secs: i64) -> ExecState {
+    match settling_hint(ExecState::Running, pod, now_secs) {
+        ExecState::Settling { .. } => ExecState::Settling { soon: true },
         other => other,
     }
 }
@@ -619,9 +629,10 @@ fn snapshot_lost_cause(pod: &Pod) -> String {
     if depot_full {
         format!("workspace snapshot lost: {DEPOT_WARM_FULL_CAUSE}")
     } else {
-        "workspace snapshot lost: the step exited 0 but its egress sidecar \
-         died before the drain recorded a root — the emptyDir is gone and \
-         the snapshot can never be produced (ADR-0061 part 4)"
+        "workspace snapshot lost: the step exited 0 but its workspace was not \
+         saved before the egress sidecar died (the node was lost, or the save \
+         waited or took longer than the Pod's grace period) — the emptyDir is \
+         gone and the snapshot can never be produced (ADR-0061 part 4)"
             .to_string()
     }
 }
@@ -652,9 +663,10 @@ pub(crate) fn artifact_harvest_owed(pod: &Pod, harvesting: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        artifact_harvest_owed, is_workspace_pod, pod_results_delivery_failure, results_draining,
-        results_settled_state, settled_state, settling_hint, workspace_leg,
-        workspace_snapshot_lost, WorkspaceLeg, RESULTS_DRAIN_SLACK_SECS, SETTLING_HINT_SECS,
+        artifact_harvest_owed, is_workspace_pod, pod_results_delivery_failure,
+        results_drain_bound_secs, results_draining, results_settled_state, settled_state,
+        settling_hint, waiting_for_a_turn, workspace_leg, workspace_snapshot_lost, WorkspaceLeg,
+        RESULTS_DRAIN_SLACK_SECS, SETTLING_SOON_SECS,
     };
     use crate::names::{
         ANNOTATION_ARTIFACTS, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_WS_DRAIN_DEPOT_FULL,
@@ -888,26 +900,42 @@ mod tests {
         }
     }
 
-    /// GH 287: a withheld verdict on an exited step is `Settling` (polled
-    /// again within a second) only near the exit; a step still running, a
-    /// verdict already given, and a Pod withheld past the bound pass through.
+    /// GH 287: a withheld verdict on an exited step is `Settling`, polled
+    /// again within a second only near the exit, or while it waits for a turn
+    /// to be saved. A step still running, a verdict already given, and a Pod
+    /// past the sidecar reporting ceiling pass through.
     #[test]
-    fn settling_is_reported_only_soon_after_the_step_exited() {
+    fn an_exited_step_is_settling_until_the_ceiling() {
         let exited = step_finished_at(plain_pod("Running", 0), NOW - 5);
         assert_eq!(
             settling_hint(ExecState::Running, &exited, NOW),
-            ExecState::Settling
+            ExecState::Settling { soon: true }
         );
         assert_eq!(
             settling_hint(ExecState::Succeeded, &exited, NOW),
             ExecState::Succeeded
         );
 
-        let long_ago = step_finished_at(plain_pod("Running", 0), NOW - SETTLING_HINT_SECS);
+        // A save that takes minutes is still not the step's own time.
+        let mut slow = step_finished_at(plain_pod("Running", 0), NOW - SETTLING_SOON_SECS);
+        slow.spec
+            .get_or_insert_default()
+            .termination_grace_period_seconds = Some(600);
         assert_eq!(
-            settling_hint(ExecState::Running, &long_ago, NOW),
+            settling_hint(ExecState::Running, &slow, NOW),
+            ExecState::Settling { soon: false }
+        );
+        assert_eq!(
+            waiting_for_a_turn(&slow, NOW),
+            ExecState::Settling { soon: true }
+        );
+
+        let past = NOW + results_drain_bound_secs(&slow);
+        assert_eq!(
+            settling_hint(ExecState::Running, &slow, past),
             ExecState::Running
         );
+        assert_eq!(waiting_for_a_turn(&slow, past), ExecState::Running);
 
         // No `finishedAt` recorded: the step has not visibly exited.
         let unstamped = plain_pod("Running", 0);

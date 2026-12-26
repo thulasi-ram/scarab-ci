@@ -99,7 +99,7 @@ async fn a_step_without_a_turn_to_be_saved_does_not_wait_for_one() {
     let ninth = tokio::time::timeout(Duration::from_secs(10), exec.poll(&unit(8)))
         .await
         .expect("the ninth poll waited for a turn");
-    assert_eq!(ninth.unwrap(), ExecState::Settling);
+    assert_eq!(ninth.unwrap(), ExecState::Settling { soon: true });
     assert_eq!(execs.load(Ordering::SeqCst), 8);
 
     let cut_off = saves.pop().unwrap();
