@@ -331,6 +331,20 @@ test("an environment is managed on one page, and its old addresses redirect ther
   expect(errors).toEqual([]);
 });
 
+test("a long environment description leaves the table's columns and row heights alone", async ({ page }) => {
+  await page.goto("/orgs/acme/settings/environments");
+  const table = page.getByRole("table", { name: "Environments" });
+  const heights = () => table.locator("tbody tr").evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().height));
+  await expect(table.locator("tbody tr").first()).toBeVisible();
+  await table
+    .locator(".envt-desc")
+    .first()
+    .evaluate((d) => (d.textContent = "customer-facing, eu-west-1 and us-east-1, deployed by the platform team ".repeat(6)));
+  expect(new Set(await heights()).size, "rows with and without a description differ in height").toBe(1);
+  const hidden = await table.evaluate((t) => t.parentElement!.scrollWidth - t.parentElement!.clientWidth);
+  expect(hidden, "columns are pushed out of view").toBe(0);
+});
+
 test("an environment's name and description change in a dialog, once its rules are saved", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments/production/manage");

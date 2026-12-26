@@ -2267,7 +2267,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .envt-open { color: var(--emerald); }
 .envt-open ~ .pill { margin-left: 8px; }
 .envt-beside { margin-left: 8px; color: var(--muted-sage); }
-.envt-desc { color: var(--muted-sage); overflow-wrap: anywhere; }
+/* The description takes two lines at most, so a long one neither pushes the
+   rule columns out of the table nor makes its row taller. Every row has room
+   for both lines, with a description or without. */
+.envt-org > tbody > tr > td { height: 82px; padding-block: 8px; box-sizing: border-box; }
+.envt-desc {
+  width: max-content; max-width: 280px; color: var(--muted-sage);
+  white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
 .envt-projects { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The This repo cell: plain Body text like the row's other cells, not a
    pill; a warning gets the warn ink and an icon. */
