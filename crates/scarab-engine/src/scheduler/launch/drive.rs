@@ -1,9 +1,10 @@
-//! Launch intents: draining the outbox, launching each claimed attempt through the
-//! executor, polling it, and recording what it reached.
+//! What one claimed launch intent does: launch its attempt through the executor,
+//! poll it, and record what it reached.
 
-use super::cancel::cancel_attempt_intent;
-use super::steps::AttemptFailure;
-use super::*;
+use super::claimed::launch_target;
+use crate::scheduler::cancel::cancel_attempt_intent;
+use crate::scheduler::steps::AttemptFailure;
+use crate::scheduler::*;
 
 /// When a launch intent's next poll is due, after
 /// [`process_launch_intent`](Scheduler::process_launch_intent).
@@ -34,171 +35,133 @@ fn shown_words(e: &SchedulerError) -> String {
     }
 }
 
-/// The Attempt a launch intent launches.
-fn launch_target(msg: &OutboxMessage) -> Result<(RunId, StepId, AttemptId), SchedulerError> {
-    let intent: LaunchIntent = serde_json::from_value(msg.payload.clone())
-        .map_err(|e| SchedulerError::BadPayload(e.to_string()))?;
-    Ok((
-        RunId(intent.run),
-        StepId(intent.step),
-        AttemptId(intent.attempt),
-    ))
-}
-
 impl<'a> Scheduler<'a> {
-    /// Drain launch intents: launch (or adopt), poll, and settle any step whose
-    /// execution reached a terminal state — retrying per ADR-0047 policy.
-    pub async fn reconcile(&self) -> Result<(), SchedulerError> {
-        // Attempt wakes (GH 287): the units an executor saw change since the
-        // last reconcile get this replica's own claims on their intents
-        // freed now, so the claim below polls them without waiting out the
-        // window. Only here, at the start: this task drives none of its
-        // claims at this point (see `AttemptWakes`). Best-effort; a failed
-        // expedite leaves the claims to lapse, as without wakes.
-        let woken = self
-            .wakes
-            .take(self.clock.now().await.0, self.cfg.outbox_visibility_ms);
-        if !woken.is_empty() {
-            let _ = self
-                .db
-                .expedite_outbox_claims(&self.owner, LAUNCH_STEP, &woken)
-                .await;
+    /// The body of [`drive_launch`](Self::drive_launch), without its limit.
+    pub(super) async fn drive_claimed(&self, msg: &OutboxMessage) -> Result<(), SchedulerError> {
+        // One driver per launch intent (git-bug 068cc0b): the work runs
+        // only while this replica holds the message's claim, and the claim
+        // is renewed while it runs. A lost claim means another replica
+        // drives the intent now; this one stops and counts nothing.
+        let Some(outcome) = self
+            .while_claimed(msg, self.process_launch_intent(msg))
+            .await?
+        else {
+            return Ok(());
+        };
+        // The unit's process exited and its verdict is seconds away (GH
+        // 287): shorten this replica's own claim, now that it is no longer
+        // driving the intent, so a later reconcile polls it again soon
+        // rather than after the whole window. Best-effort: a failed
+        // renewal leaves the window, which is only slower.
+        if outcome.is_ok() {
+            // A good delivery ends a failure streak (best-effort: a
+            // stale count only delays wakes and moves the poison bound).
+            let _ = self.db.clear_outbox_failures(msg.id).await;
         }
-        let msgs = self
-            .db
-            .claim_outbox(
-                &self.owner,
-                Some(LAUNCH_STEP),
-                self.cfg.outbox_batch,
-                self.cfg.outbox_visibility_ms,
-            )
-            .await?;
-        for msg in msgs {
-            // One driver per launch intent (git-bug 068cc0b): the work runs
-            // only while this replica holds the message's claim, and the claim
-            // is renewed while it runs. A lost claim means another replica
-            // drives the intent now; this one stops and counts nothing.
-            let Some(outcome) = self
-                .while_claimed(&msg, self.process_launch_intent(&msg))
-                .await?
-            else {
-                continue;
-            };
-            // The unit's process exited and its verdict is seconds away (GH
-            // 287): shorten this replica's own claim, now that it is no longer
-            // driving the intent, so a later reconcile polls it again soon
-            // rather than after the whole window. Best-effort: a failed
-            // renewal leaves the window, which is only slower.
-            if outcome.is_ok() {
-                // A good delivery ends a failure streak (best-effort: a
-                // stale count only delays wakes and moves the poison bound).
-                let _ = self.db.clear_outbox_failures(msg.id).await;
+        if let Ok(NextPoll::Soon) = outcome {
+            if self.cfg.outbox_visibility_ms > 0 {
+                let _ = self
+                    .db
+                    .renew_outbox_claim(msg.id, &self.owner, self.cfg.settling_repoll_ms)
+                    .await;
             }
-            if let Ok(NextPoll::Soon) = outcome {
-                if self.cfg.outbox_visibility_ms > 0 {
-                    let _ = self
-                        .db
-                        .renew_outbox_claim(msg.id, &self.owner, self.cfg.settling_repoll_ms)
-                        .await;
+        }
+        // Fault isolation + poison handling (ADR-0047): one failing
+        // message must neither stall the batch behind it nor redeliver
+        // forever. A processing error counts one failed delivery; at
+        // MAX_DELIVERY_ATTEMPTS the message is dead-lettered (never
+        // claimed again) and its run transitions to DeadLettered with
+        // diagnostics — the operator signal.
+        if let Err(e) = outcome {
+            let failures = self.db.record_outbox_failure(msg.id).await?;
+            let target = launch_target(msg).ok();
+            tracing::warn!(
+                run = %msg.run.0,
+                step = target.as_ref().map(|(_, step, _)| step.0.as_str()),
+                attempt = target.as_ref().map(|(_, _, attempt)| attempt.0.as_str()),
+                outbox_id = msg.id.0,
+                failures,
+                error = %e,
+                "launching or following a step failed"
+            );
+            if let SchedulerError::Launch(launch) = &e {
+                if let ExecError::Held(hold) = launch {
+                    self.settle_held_launch(msg, hold, failures).await?;
+                    return Ok(());
+                }
+                // Any other launch error shows on the Step while it is
+                // tried again too. Best-effort: it is a diagnosis.
+                let waiting = (failures < MAX_DELIVERY_ATTEMPTS).then(|| {
+                    let words = format!("{}. Scarab tries again", shown_words(&e));
+                    crate::InfraCondition::new("LaunchFailed", Some(words))
+                });
+                let shown = async {
+                    let (run, step, attempt) = launch_target(msg)?;
+                    self.show_launch_hold(&run, &step, &attempt, waiting.as_ref())
+                        .await
+                };
+                if let Err(show) = shown.await {
+                    tracing::warn!(run = %msg.run.0, error = %show,
+                        "why a launch failed could not be shown on its step");
                 }
             }
-            // Fault isolation + poison handling (ADR-0047): one failing
-            // message must neither stall the batch behind it nor redeliver
-            // forever. A processing error counts one failed delivery; at
-            // MAX_DELIVERY_ATTEMPTS the message is dead-lettered (never
-            // claimed again) and its run transitions to DeadLettered with
-            // diagnostics — the operator signal.
-            if let Err(e) = outcome {
-                let failures = self.db.record_outbox_failure(msg.id).await?;
-                let target = launch_target(&msg).ok();
-                tracing::warn!(
-                    run = %msg.run.0,
-                    step = target.as_ref().map(|(_, step, _)| step.0.as_str()),
-                    attempt = target.as_ref().map(|(_, _, attempt)| attempt.0.as_str()),
-                    outbox_id = msg.id.0,
-                    failures,
-                    error = %e,
-                    "launching or following a step failed"
+            if failures >= MAX_DELIVERY_ATTEMPTS {
+                let words = shown_words(&e);
+                let mut reason = format!(
+                    "outbox message `{}` (id {}) exceeded {MAX_DELIVERY_ATTEMPTS} \
+                     failed deliveries — poison: {words}. An operator finds the error in the \
+                     server's log",
+                    msg.kind, msg.id.0
                 );
-                if let SchedulerError::Launch(launch) = &e {
-                    if let ExecError::Held(hold) = launch {
-                        self.settle_held_launch(&msg, hold, failures).await?;
-                        continue;
-                    }
-                    // Any other launch error shows on the Step while it is
-                    // tried again too. Best-effort: it is a diagnosis.
-                    let waiting = (failures < MAX_DELIVERY_ATTEMPTS).then(|| {
-                        let words = format!("{}. Scarab tries again", shown_words(&e));
-                        crate::InfraCondition::new("LaunchFailed", Some(words))
-                    });
-                    let shown = async {
-                        let (run, step, attempt) = launch_target(&msg)?;
-                        self.show_launch_hold(&run, &step, &attempt, waiting.as_ref())
+                // Each failed delivery may have created the unit and then
+                // failed before its handle was recorded (git-bug d1b5f72).
+                // Once the intent is dead-lettered its `launch:` key is no
+                // longer pending, so the attempt teardown that
+                // `dead_letter_run` writes would find no handle, retire
+                // as "gone" and leave the unit running. Record the
+                // deterministic handle first, with a teardown of its
+                // own. Best-effort, like the rest
+                // of the dead-letter (ADR-0059): a failure is reported in
+                // the diagnostic, never a reason to skip the dead-letter.
+                match self.adopt_unit_of_poison_launch(msg).await {
+                    // The Step fails with the reason (git-bug 8faa9f4);
+                    // `dead_letter_run` then cancels the others. Not
+                    // when the unit could not be recorded: the cancel
+                    // that `dead_letter_run` writes for a Step still
+                    // running is then the only teardown.
+                    Ok(()) => {
+                        if let Err(fail) = self
+                            .fail_launch(
+                                msg,
+                                FailureKind::Infra {
+                                    never_started: false,
+                                },
+                                format!(
+                                    "{words}, and gave up after {failures} tries. An \
+                                     operator finds the reason in the server's log"
+                                ),
+                            )
                             .await
-                    };
-                    if let Err(show) = shown.await {
-                        tracing::warn!(run = %msg.run.0, error = %show,
-                            "why a launch failed could not be shown on its step");
+                        {
+                            tracing::warn!(run = %msg.run.0, error = %fail,
+                                "the step of a dead-lettered launch could not be failed; it \
+                                 is cancelled with its Run");
+                        }
+                    }
+                    Err(adopt) => {
+                        tracing::error!(run = %msg.run.0, outbox_id = msg.id.0, error = %adopt,
+                            "recording the unit of a dead-lettered launch failed; a step Pod \
+                             may be orphaned");
+                        reason.push_str(
+                            " (recording the launch's unit also failed, a step Pod may be \
+                             orphaned)",
+                        );
                     }
                 }
-                if failures >= MAX_DELIVERY_ATTEMPTS {
-                    let words = shown_words(&e);
-                    let mut reason = format!(
-                        "outbox message `{}` (id {}) exceeded {MAX_DELIVERY_ATTEMPTS} \
-                         failed deliveries — poison: {words}. An operator finds the error in the \
-                         server's log",
-                        msg.kind, msg.id.0
-                    );
-                    // Each failed delivery may have created the unit and then
-                    // failed before its handle was recorded (git-bug d1b5f72).
-                    // Once the intent is dead-lettered its `launch:` key is no
-                    // longer pending, so the attempt teardown that
-                    // `dead_letter_run` writes would find no handle, retire
-                    // as "gone" and leave the unit running. Record the
-                    // deterministic handle first, with a teardown of its
-                    // own. Best-effort, like the rest
-                    // of the dead-letter (ADR-0059): a failure is reported in
-                    // the diagnostic, never a reason to skip the dead-letter.
-                    match self.adopt_unit_of_poison_launch(&msg).await {
-                        // The Step fails with the reason (git-bug 8faa9f4);
-                        // `dead_letter_run` then cancels the others. Not
-                        // when the unit could not be recorded: the cancel
-                        // that `dead_letter_run` writes for a Step still
-                        // running is then the only teardown.
-                        Ok(()) => {
-                            if let Err(fail) = self
-                                .fail_launch(
-                                    &msg,
-                                    FailureKind::Infra {
-                                        never_started: false,
-                                    },
-                                    format!(
-                                        "{words}, and gave up after {failures} tries. An \
-                                         operator finds the reason in the server's log"
-                                    ),
-                                )
-                                .await
-                            {
-                                tracing::warn!(run = %msg.run.0, error = %fail,
-                                    "the step of a dead-lettered launch could not be failed; it \
-                                     is cancelled with its Run");
-                            }
-                        }
-                        Err(adopt) => {
-                            tracing::error!(run = %msg.run.0, outbox_id = msg.id.0, error = %adopt,
-                                "recording the unit of a dead-lettered launch failed; a step Pod \
-                                 may be orphaned");
-                            reason.push_str(
-                                " (recording the launch's unit also failed, a step Pod may be \
-                                 orphaned)",
-                            );
-                        }
-                    }
-                    let contained = self.failed_in_its_lane(&msg).await?;
-                    self.db.dead_letter_outbox(msg.id).await?;
-                    if !contained {
-                        self.dead_letter_run(&msg.run, reason).await?;
-                    }
+                let contained = self.failed_in_its_lane(msg).await?;
+                self.db.dead_letter_outbox(msg.id).await?;
+                if !contained {
+                    self.dead_letter_run(&msg.run, reason).await?;
                 }
             }
         }
@@ -266,7 +229,7 @@ impl<'a> Scheduler<'a> {
             First::Left(out) => Some(out),
             First::Right(()) => {
                 // `work` was dropped mid-poll; its claim lapses on its own.
-                self.wakes.work_dropped();
+                self.wakes.withhold(msg, self.clock, window).await;
                 None
             }
         })
@@ -1049,8 +1012,9 @@ impl<'a> Scheduler<'a> {
                 // never-started infra failure, not a `Timeout`. The run
                 // budget is left as it is: `enforce_run_budget` sums the
                 // Run's own Running intervals, which is a different question.
-                // `Settling` (GH 287) is `Running` whose verdict is seconds
-                // away: the same deadlines, and a sooner re-poll.
+                // `Settling` (GH 287) is polled again sooner, and its process
+                // has exited: however long the backend takes to report the
+                // verdict, the step did not run past its `timeout:`.
                 observed @ (ExecState::Pending | ExecState::Running | ExecState::Settling) => {
                     let now = self.clock.now().await;
                     let execution_started = if observed != ExecState::Pending {
@@ -1065,6 +1029,7 @@ impl<'a> Scheduler<'a> {
                             .await?
                     };
                     let verdict = match execution_started {
+                        Some(_) if observed == ExecState::Settling => None,
                         Some(began) => {
                             let timeout_ms = self.step_timeout_ms(&run, &step).await?;
                             (now.0 >= began.0 + timeout_ms + TIMEOUT_BACKSTOP_GRACE_MS)

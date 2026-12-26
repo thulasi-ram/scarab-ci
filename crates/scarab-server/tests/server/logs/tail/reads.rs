@@ -512,8 +512,9 @@ impl Executor for GoneSource {
 }
 
 /// I6: a cancel before any poll saw the unit run still records its start
-/// (the decorator polls once first), so its Gone end gets `incomplete`.
-/// Kills: a cancel without the poll.
+/// (the decorator asks once first), so its Gone end gets `incomplete`. It
+/// never polls: on k8s a poll of an ended unit saves its workspace, and the
+/// scheduler's cycle would wait for that (git-bug f234f79).
 #[tokio::test]
 async fn a_cancel_before_the_first_poll_still_records_the_start() {
     let w = World::new().await;
@@ -522,7 +523,7 @@ async fn a_cancel_before_the_first_poll_still_records_the_start() {
     let stack = w.stack(live.clone(), &logs);
     let h = stack.launch(&running(), &spec()).await.unwrap();
     stack.cancel(&h).await.unwrap();
-    assert!(live.polls.load(Ordering::SeqCst) >= 1);
+    assert_eq!(live.polls.load(Ordering::SeqCst), 0, "a cancel polled");
     let ledger = w.db.log_unit_ledger(&stream()).await.unwrap().unwrap();
     assert!(ledger.unit.started_at.is_some());
 }

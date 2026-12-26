@@ -400,6 +400,13 @@ impl K8sExecutor {
         Ok(())
     }
 
+    /// Whether [`drive_workspace`](Self::drive_workspace) has work on `pod`:
+    /// its step exited and the egress sidecar still holds the workspace.
+    pub(crate) fn save_owed(pod: &Pod) -> bool {
+        step_terminated_exit(pod).is_some()
+            && init_container_running(pod, WORKSPACE_EGRESS_CONTAINER)
+    }
+
     /// Release the workspace egress sidecar: touch the marker its wait-loop —
     /// which deliberately ignores SIGTERM — is blocked on, so the container
     /// (and with it the Pod) can terminate. This is the ONE spelling of the
@@ -599,7 +606,9 @@ impl K8sExecutor {
         // absent-directory case is now asked explicitly, so the failure of a tar
         // that DID run propagates (git-bug `a3e7845`); an `if` with no `else` exits
         // 0, so the sentinel still lands when there is nothing to harvest.
-        let out = self
+        // The archive is in memory until its files are stored; a large one
+        // keeps `_large`, so the next large one waits.
+        let (out, _large) = self
             .exec_capture_stdout(
                 pods,
                 name,

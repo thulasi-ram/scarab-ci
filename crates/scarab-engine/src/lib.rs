@@ -98,13 +98,14 @@ pub use scheduler::{
     plan_rerun, rearm, record_gate_approval, record_gate_approval_again, reject_gate, release_gate,
     releases_plugin_gate, rerun_step, rerun_step_widened, resolve_plugin_gate, retry_step,
     retry_step_widened, run_status_post_key, unpin_run_snapshots, wait_began_at, waiting_gates,
-    AttemptTeardown, AttemptWakes, ConditionDecided, CurrentGateWait, EnvironmentApproval,
-    ExpiredInput, GateRejection, GateWaitState, LeaderPulse, PlanReason, PlannedStep,
-    PluginGateError, PluginGateVerdict, RearmKind, RearmRequest, Rearmed, RerunError, RerunPlan,
-    Scheduler, SchedulerError, Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT,
-    CANCEL_RUN, CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
-    PROVISIONING_DEADLINE_SECS, REFUSED_LAUNCH_TRIES, RUN_FINISHED, RUN_STATUS_CHANGED,
-    SERVICE_HOLD_LIMIT_MS, STEP_TEARDOWNS, SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
+    AttemptTeardown, AttemptWakes, ClaimedLaunch, ConditionDecided, CurrentGateWait,
+    EnvironmentApproval, ExpiredInput, GateRejection, GateWaitState, LaunchSlots, LeaderPulse,
+    PlanReason, PlannedStep, PluginGateError, PluginGateVerdict, RearmKind, RearmRequest, Rearmed,
+    RerunError, RerunPlan, Scheduler, SchedulerError, Supervision, TeardownAttempt, TickHealth,
+    CANCEL_ATTEMPT, CANCEL_RUN, CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP,
+    MAX_DELIVERY_ATTEMPTS, PROVISIONING_DEADLINE_SECS, REFUSED_LAUNCH_TRIES, RUN_FINISHED,
+    RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS, STEP_TEARDOWNS, SUPERSEDE_TEARDOWN,
+    UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 pub use withheld::{

@@ -26,6 +26,13 @@ use std::sync::Arc;
 /// Default graceful-cancel window: SIGTERM, then SIGKILL after this many seconds.
 const CANCEL_GRACE_SECS: i64 = 30;
 
+/// How many ended Steps a server saves at once. A save runs inside `poll` and
+/// can take as long as the storage is slow, so this stays below the number of
+/// launches the server drives at once: launching and polling the other Steps
+/// always has room. A Step without a turn answers `Settling` and is polled
+/// again.
+const MAX_SAVES: usize = 8;
+
 /// A Kubernetes-backed executor. Holds an optional client so the composition
 /// root can construct it without contacting an API server.
 pub struct K8sExecutor {
@@ -115,6 +122,13 @@ pub struct K8sExecutor {
     /// both failures at once, which is what the annotation already is —
     /// everywhere except under the RBAC outage itself.
     ws_drain_fallback_anchors: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// One turn for each ended Step whose workspace and artifacts are being
+    /// saved ([`MAX_SAVES`]).
+    saves: tokio::sync::Semaphore,
+    /// Held while an archive of artifacts larger than
+    /// [`exec::SMALL_CAPTURE_BYTES`] is in this process's memory, so there is
+    /// one at a time.
+    large_capture: tokio::sync::Mutex<()>,
     /// The nodes steps' upstreams ran on (GH 287), read once per upstream.
     upstream_nodes: UpstreamNodes,
 }
@@ -137,6 +151,8 @@ impl K8sExecutor {
             artifact_store: None,
             placement: PlacementConfig::default(),
             ws_drain_fallback_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            saves: tokio::sync::Semaphore::new(MAX_SAVES),
+            large_capture: tokio::sync::Mutex::new(()),
             upstream_nodes: UpstreamNodes::default(),
         }
     }
@@ -158,6 +174,8 @@ impl K8sExecutor {
             artifact_store: None,
             placement: PlacementConfig::default(),
             ws_drain_fallback_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            saves: tokio::sync::Semaphore::new(MAX_SAVES),
+            large_capture: tokio::sync::Mutex::new(()),
             upstream_nodes: UpstreamNodes::default(),
         }
     }

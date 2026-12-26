@@ -18,6 +18,26 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Enhancement
+
+- **The web UI opens in the Mono palette.** A browser where someone picked Emerald keeps it; Settings › Appearance
+  changes it.
+
+### Bug Fixes
+
+- **Saving a Step's workspace no longer holds up the scheduler.** A server saved the workspaces and artifacts of
+  finished Steps one after another inside its scheduler loop. On slow storage it started no new Step meanwhile, and a
+  second server did not take over from a leader that had stopped until its own saves were done, which took more than a
+  minute instead of the 30 s lease. Several saves that together took longer than `scarab.driverStallCutoffSecs`
+  (60 s) were also stopped and started again. A server now does this beside the loop, for up to sixteen Steps at a
+  time, eight of them being saved, and each Step has the limit to itself. Two artifact archives over 1 MiB are still
+  not collected at once, because each is held in the server's memory.
+- **Cancelling a Run no longer waits for its Steps to be saved.** The server saved the workspace of a Step that had
+  just ended before it deleted the Pod.
+- **A Step that finished in time is not failed for its `timeout:`** while the server still saves its workspace.
+- **A long Environment description no longer pushes the other columns out of the table** on Organization settings ›
+  Environments. It is cut after two lines, and every row has the same height.
+
 ### Misc
 
 - **CI fails on a clippy warning.** `just check clippy` runs the same check, and `just check all` includes it. The

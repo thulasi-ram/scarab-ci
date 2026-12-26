@@ -168,7 +168,8 @@ pub const AUTOMATA_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 /// otherwise. Progress is the scheduler asking for its lease (it does for
 /// each Run's leader legs) or the cycle entering its next part, so a slow
 /// cycle over many Runs is never cut; one stuck on a call that never
-/// returns is.
+/// returns is. Launching or following one Step, which runs beside the cycle,
+/// is cut off after as long and tried again.
 pub const STALL_CUTOFF: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How long a replica's driver may go without progress before `/livez`

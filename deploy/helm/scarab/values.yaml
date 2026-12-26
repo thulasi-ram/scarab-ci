@@ -246,11 +246,14 @@ scarab:
     processSandbox: "on"
   # Scheduler loop limits. A pass of the loop that makes no progress for
   # driverStallCutoffSecs is stopped with a warning naming the part it was
-  # in, and the next pass starts. When the loop has made no progress for
-  # driverStalledAfterSecs, /livez answers 503 and Kubernetes restarts the
-  # Pod. Empty => server defaults (60 and 90). The cutoff is 30 to 3600; the
-  # second is at least the cutoff plus 30, at most 3600. Raise them when one
-  # call (a slow Kubernetes API, a large forge status batch) takes longer.
+  # in, and the next pass starts. Launching a step, or saving its workspace
+  # and artifacts when it ends, runs beside the loop, and is stopped and tried
+  # again when it takes longer than driverStallCutoffSecs. When the loop has
+  # made no progress for driverStalledAfterSecs, /livez answers 503 and
+  # Kubernetes restarts the Pod. Empty => server defaults (60 and 90). The
+  # cutoff is 30 to 3600; the second is at least the cutoff plus 30, at most
+  # 3600. Raise them when one call (a slow Kubernetes API, a large forge status
+  # batch) or saving one step's workspace takes longer.
   driverStallCutoffSecs: ""
   driverStalledAfterSecs: ""
   # Seconds a Step waits for the Data Depot when its inputs could not be
