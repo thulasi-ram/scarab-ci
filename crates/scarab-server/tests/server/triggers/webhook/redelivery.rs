@@ -1285,7 +1285,7 @@ steps:
             .unwrap();
     assert!(unfinished, "left open for a redelivery");
 
-    t.forge.set_commit("refs/tags/v9", &"c".repeat(40));
+    t.forge.set_commit("refs/tags/v9", "c".repeat(40));
     t.later();
     let (status, body) = send(&app, push_of("t1", "refs/tags/v9", "aaa111")).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");

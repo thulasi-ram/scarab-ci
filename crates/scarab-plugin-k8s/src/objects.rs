@@ -949,7 +949,7 @@ mod tests {
         assert_eq!(named("io-a"), "scarab-plugin-a987fb14ae");
         // A long name is cut, never to a trailing `-`, and the Pod
         // (`<deployment>-<hash>-<random>`) stays a valid hostname.
-        let long = named(&"bcd-".repeat(15).trim_end_matches('-').to_string());
+        let long = named("bcd-".repeat(15).trim_end_matches('-'));
         assert!(long.len() <= MAX_DEPLOYMENT_NAME, "{long}");
         assert!(
             long.ends_with("-a987fb14ae") && !long.contains("--"),

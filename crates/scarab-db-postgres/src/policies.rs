@@ -564,7 +564,7 @@ impl PolicyStore for PostgresDb {
             RunCreationClaim::Nothing | RunCreationClaim::Delivery(_) => None,
         };
         let inserted = crate::insert_creating_run(
-            &mut *tx,
+            &mut tx,
             &run.run_id,
             run.ir_version,
             run.event_schema_version,

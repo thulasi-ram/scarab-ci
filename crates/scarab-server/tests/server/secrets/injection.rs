@@ -1126,7 +1126,7 @@ async fn which_runs_get_a_cloud_identity() {
                     );
                 };
                 assert_eq!(
-                    scarab_claims(&identity.token().unwrap())["environment"],
+                    scarab_claims(identity.token().unwrap())["environment"],
                     "none",
                     "{run}"
                 );

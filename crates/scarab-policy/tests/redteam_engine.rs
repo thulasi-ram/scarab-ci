@@ -426,7 +426,7 @@ fn redteam_cost_bound_survives_literal_wrappers_and_zero_caps() {
 /// duration comparisons are kept.
 #[test]
 fn redteam_deep_list_equality_is_refused() {
-    let inner = vec!["steps == steps"; 10].join(" && ");
+    let inner = ["steps == steps"; 10].join(" && ");
     let refused = [
         format!("steps.exists(s, {inner} && s.id == \"none\")"),
         "steps == steps".to_string(),

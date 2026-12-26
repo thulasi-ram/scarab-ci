@@ -115,7 +115,6 @@ async fn resolutions(db: &InMemoryDb, gate: &str) -> Vec<(AttemptId, bool, Optio
                 passed,
                 reason,
                 deployment,
-                by: _,
                 ..
             } if step.0 == gate => {
                 assert_eq!(

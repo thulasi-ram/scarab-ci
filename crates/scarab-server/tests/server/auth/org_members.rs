@@ -1220,7 +1220,7 @@ async fn orgs_the_listing_cannot_serve_are_asked_at_every_sign_in() {
     let (_, id) = sign_in(&app).await;
     assert_eq!(member_ids(&app, &boss, "acme").await, vec![id]);
 
-    let pass = listing("replica-a").pass(|| wall_ms()).await;
+    let pass = listing("replica-a").pass(wall_ms).await;
     assert_eq!(
         (pass.listed, pass.failed, pass.skipped),
         (0, 0, 6),

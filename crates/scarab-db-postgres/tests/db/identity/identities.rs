@@ -204,8 +204,7 @@ async fn pin_mints_unclaimed_and_sign_in_claims_it() {
         8,
     )
     .await
-    .unwrap()
-    .id;
+    .unwrap();
     let held = db.identities_of(&carol).await.unwrap();
     assert_eq!(held[0].handle, "carol-renamed");
     assert_eq!(held[0].email.as_deref(), Some("carol@example.com"));

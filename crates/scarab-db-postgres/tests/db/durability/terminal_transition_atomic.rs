@@ -234,7 +234,7 @@ async fn skip_unchanged_and_its_events_are_one_commit() {
         &run_id(),
         &StepId("d".into()),
         Some(&spec()),
-        &[build.clone()],
+        std::slice::from_ref(&build),
         Timestamp(1_000),
     )
     .await

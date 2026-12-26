@@ -223,7 +223,7 @@ async fn an_identity_link_cannot_be_completed_without_a_step_up() {
         &h,
         Request::builder()
             .method("GET")
-            .uri(&format!("/v1/auth/callback?code=good-code&state={state}"))
+            .uri(format!("/v1/auth/callback?code=good-code&state={state}"))
             .header(
                 "cookie",
                 format!("scarab_session={}; scarab_oauth_state={forged}", session.id),

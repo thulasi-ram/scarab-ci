@@ -759,8 +759,11 @@ pub fn build_pod(
             // fsGroup (git-bug b04697f). Costs no capability, changes no ownership.
             security_context: {
                 let fs_group = workspace.then_some(WORKSPACE_GID);
-                let mut supplemental_groups: Vec<i64> =
-                    workspace.then(|| vec![WORKSPACE_GID]).unwrap_or_default();
+                let mut supplemental_groups: Vec<i64> = if workspace {
+                    vec![WORKSPACE_GID]
+                } else {
+                    Default::default()
+                };
                 for gid in spec.services.iter().filter_map(service_pinned_gid) {
                     if !supplemental_groups.contains(&gid) {
                         supplemental_groups.push(gid);

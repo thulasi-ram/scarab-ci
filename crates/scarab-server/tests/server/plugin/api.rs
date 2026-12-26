@@ -929,7 +929,7 @@ async fn a_refusal_after_the_handle_is_proven_is_journaled_and_spends_nothing_it
         ("run.cancel".to_string(), Some(429)),
         ("run.read".to_string(), Some(429)),
     ];
-    expected.extend(std::iter::repeat(("run.read".to_string(), Some(200))).take(16));
+    expected.extend(std::iter::repeat_n(("run.read".to_string(), Some(200)), 16));
     expected.push(("run.read".to_string(), Some(429)));
     expected.push(("run.read".to_string(), Some(200)));
     assert_eq!(statuses, expected);
@@ -1349,7 +1349,7 @@ async fn a_plugin_may_reuse_only_this_pipelines_file_for_the_same_input() {
                  path: notes/release.md }\nsteps: [{ id: read, image: busybox }]\n";
     let forge = FakeForge::new()
         .with_file(".scarab/notes.yaml", notes)
-        .with_commit("refs/heads/main", &"1".repeat(40));
+        .with_commit("refs/heads/main", "1".repeat(40));
     let broker = broker::router(
         w.st.clone()
             .with_forge(Arc::new(forge))

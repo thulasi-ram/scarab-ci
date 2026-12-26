@@ -1118,7 +1118,7 @@ async fn a_stream_waits_for_the_next_reader_after_a_reader_stopped() {
     db.lease(&resource, "killed", 45_000).await.unwrap();
     db.release_lease(&resource, "killed").await.unwrap();
     assert!(db
-        .live_leases(&[resource.clone()])
+        .live_leases(std::slice::from_ref(&resource))
         .await
         .unwrap()
         .is_empty());

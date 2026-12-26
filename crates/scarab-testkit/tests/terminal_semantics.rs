@@ -690,7 +690,7 @@ async fn seed_deploy_behind_two_gates(db: &InMemoryDb, ship: &[&str]) {
         .collect();
     ir_steps.push(serde_json::json!({ "id": "deploy", "image": "img", "needs": ["a", "b"] }));
     if !ship.is_empty() {
-        let needs: Vec<StepId> = ship.iter().map(|g| id(*g)).collect();
+        let needs: Vec<StepId> = ship.iter().map(|g| id(g)).collect();
         db.create_step_run(&run_id(), &id("ship"), Some(&spec()), &needs, at)
             .await
             .unwrap();

@@ -780,7 +780,7 @@ async fn a_claim_lost_after_the_first_row_fails_the_run_and_keeps_the_winners() 
         project: "Web".into(),
     };
     w.h.db
-        .claim_uploads(&[id.clone()], &winner, &owner, now)
+        .claim_uploads(std::slice::from_ref(&id), &winner, &owner, now)
         .await
         .unwrap();
     w.staging.gate.open.notify_one();

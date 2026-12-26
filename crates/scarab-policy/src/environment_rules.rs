@@ -603,10 +603,7 @@ fn refusal(f: LaunchFacts<'_>, needs: DeployNeeds) -> Option<String> {
                     let changed = gate.approvals.as_ref().and_then(|a| {
                         members_changed(f.protection, env, &gate.gate, a, &gate.uncounted)
                     });
-                    match changed {
-                        None => return None,
-                        Some(why) => why,
-                    }
+                    changed?
                 }
             }
         };

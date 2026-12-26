@@ -105,7 +105,10 @@ async fn an_installed_library_keeps_its_id_hash_and_yank_under_publisher_slash_n
     let version = db.version("acme", &clone_hash).await.unwrap().unwrap();
     assert_eq!(version.name, "thulasi-ram/clone");
 
-    let yanks = db.yanked("acme", &[clone_hash.clone()]).await.unwrap();
+    let yanks = db
+        .yanked("acme", std::slice::from_ref(&clone_hash))
+        .await
+        .unwrap();
     assert_eq!(yanks.len(), 1);
     assert_eq!(yanks[0].reason, "pins a vulnerable image");
 

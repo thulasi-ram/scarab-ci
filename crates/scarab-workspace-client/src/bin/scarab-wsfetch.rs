@@ -830,7 +830,7 @@ async fn flat_with_retry(
         match retry_verdict(&err) {
             RetryVerdict::Retry => {
                 let Some(sleep) = win.next_delay(std::time::Instant::now(), pause) else {
-                    return Err(window_spent(format!("flat manifest {root}"), &err, &win));
+                    return Err(window_spent(format!("flat manifest {root}"), &err, win));
                 };
                 eprintln!(
                     "scarab-wsfetch: flat manifest {root}: {err} — transient, retrying \
@@ -1576,17 +1576,17 @@ mod tests {
         // A read-only file and a locked-down directory — what a checkout of a
         // vendored dependency tree actually looks like.
         std::fs::set_permissions(
-            &root.join("dist/data.txt"),
+            root.join("dist/data.txt"),
             std::fs::Permissions::from_mode(0o400),
         )
         .expect("chmod");
         std::fs::set_permissions(
-            &root.join("dist/run.sh"),
+            root.join("dist/run.sh"),
             std::fs::Permissions::from_mode(0o500),
         )
         .expect("chmod");
         std::fs::set_permissions(
-            &root.join("dist/nested"),
+            root.join("dist/nested"),
             std::fs::Permissions::from_mode(0o500),
         )
         .expect("chmod");

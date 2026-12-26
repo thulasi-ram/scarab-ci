@@ -1076,7 +1076,7 @@ async fn transitions_are_guarded_by_frontier_and_generation(db: &dyn Db) {
         run_to(RunStatus::Running, RunStatus::Cancelled, 0).await,
         Err(DbError::Conflict)
     ));
-    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Running));
+    assert_eq!(db.run_status(run).await.unwrap(), Some(RunStatus::Running));
     run_to(RunStatus::Running, RunStatus::Cancelled, 1)
         .await
         .unwrap();

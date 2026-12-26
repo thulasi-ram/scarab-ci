@@ -279,7 +279,7 @@ pub(crate) async fn watch_source(
 /// Count one more failure, warning on the first of a streak and on every
 /// [`WARN_EVERY`]th after it.
 fn failed(failures: u32, what: &str) -> u32 {
-    if failures % WARN_EVERY == 0 {
+    if failures.is_multiple_of(WARN_EVERY) {
         tracing::warn!(
             error = %what,
             failures,

@@ -942,7 +942,7 @@ async fn outputs_of_the_wrong_shape_are_a_400_and_take_nothing() {
         format!(r#"{{"attempt":"{a}","passed":1,"outputs":{{"revision":"r"}}}}"#),
         format!(r#"{{"attempt":"{a}","passed":true,"outputs":{{"revision":"r"}},"by":"ada"}}"#),
         format!(r#"{{"attempt":"{a}","passed":false,"passed":true,"outputs":{{"revision":"r"}}}}"#),
-        format!(r#"{{"passed":true,"outputs":{{"revision":"r"}}}}"#),
+        r#"{"passed":true,"outputs":{"revision":"r"}}"#.to_string(),
         format!(r#"{{"attempt":["{a}"],"passed":true,"outputs":{{"revision":"r"}}}}"#),
         format!(r#"{{"attempt":"{a}","passed":true,"outputs":["r"]}}"#),
         String::new(),
@@ -1067,9 +1067,8 @@ steps:
         ..Default::default()
     };
     let out = trigger_runs_from_event(&forge, pg.as_ref(), clock.as_ref(), ports, &push()).await;
-    match out {
-        Ok(out) => assert!(out.runs.is_empty(), "a Run was created: {:?}", out.runs),
-        Err(_) => {}
+    if let Ok(out) = out {
+        assert!(out.runs.is_empty(), "a Run was created: {:?}", out.runs)
     }
     tdb.cleanup().await;
 }
