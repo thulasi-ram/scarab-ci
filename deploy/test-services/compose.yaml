@@ -14,6 +14,12 @@ services:
     # A container made before this keeps 64 MB, as env.sh reuses what listens:
     # `docker compose -f deploy/test-services/compose.yaml up -d postgres`.
     shm_size: 512m
+    # The suite creates and migrates about a thousand databases. Nothing in this
+    # server outlives a run, so it does not wait for the disk or write what only
+    # crash recovery reads. A crash of the Docker VM can leave it unable to
+    # start: remove its container and volume, and the next run makes new ones.
+    # An older container keeps its old settings, as with shm_size above.
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
     environment:
       POSTGRES_USER: scarab
       POSTGRES_PASSWORD: scarab
