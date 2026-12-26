@@ -690,7 +690,7 @@ machine, see <a href="/scarab-ci/get-started/local-development/">Local Developme
 </tr>
 <tr>
 <td><code dir="auto">SCARAB_DRIVER_STALL_CUTOFF_SECS</code></td>
-<td>Seconds a pass of the scheduler loop may go without progress before it is stopped, with a warning naming the part it was in, and the next pass starts (default 60; chart value <code dir="auto">scarab.driverStallCutoffSecs</code>). From 30 to 3600.</td>
+<td>Seconds a pass of the scheduler loop may go without progress before it is stopped, with a warning naming the part it was in, and the next pass starts (default 60; chart value <code dir="auto">scarab.driverStallCutoffSecs</code>). Launching a Step, or saving its workspace and artifacts when it ends, runs beside the loop; one that takes longer than this is stopped and tried again. From 30 to 3600.</td>
 </tr>
 <tr>
 <td><code dir="auto">SCARAB_DRIVER_STALLED_AFTER_SECS</code></td>

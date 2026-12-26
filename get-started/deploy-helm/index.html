@@ -1170,7 +1170,7 @@ organization…, and anyone else their profile. The old addresses (<code dir="au
 administration page) redirect to the new ones. The UI shows only the pages you may use; the
 server checks every request.</p>
 <div class="sl-heading-wrapper level-h3"><h3 id="appearance">Appearance</h3><a class="sl-anchor-link" href="#appearance"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Appearance”</span></a></div>
-<p>Settings › Appearance picks the palette, <strong>Emerald</strong> or <strong>Mono</strong> (greys), and light or dark mode.
+<p>Settings › Appearance picks the palette, <strong>Mono</strong> (greys, the default) or <strong>Emerald</strong>, and light or dark mode.
 Both choices are kept in your browser, so they apply to you on that browser only.</p>
 <div class="sl-heading-wrapper level-h3"><h3 id="about-scarab">About Scarab</h3><a class="sl-anchor-link" href="#about-scarab"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “About Scarab”</span></a></div>
 <p><strong>About Scarab</strong> in the user menu opens <code dir="auto">/about</code>: the server’s version, the git commit it was
@@ -2406,7 +2406,9 @@ with status 1.</p>
 <p>The two limits are settings, <code dir="auto">scarab.driverStallCutoffSecs</code> (default 60, from 30 to 3600) and
 <code dir="auto">scarab.driverStalledAfterSecs</code> (default 90, at least the cutoff plus 30). Raise them if one call
 on your install, such as a slow Kubernetes API or a large batch of forge statuses, takes longer
-than a minute: the warning names the part that was stopped.</p>
+than a minute: the warning names the part that was stopped. Launching a step, and saving its
+workspace and artifacts when it ends, run beside the loop. The first limit applies to each of them
+too: one that takes longer is stopped, with a warning naming the run and the step, and tried again.</p>
 <p>Calls to the Kubernetes API wait at most 30 seconds for a response before they fail, and calls to
 a forge (GitHub, Forgejo) at most 30 seconds in all. A followed log read fails after 5 minutes
 with no byte and is opened again (<a href="/scarab-ci/usage/run-logs/#when-a-read-ends">Run logs</a>);
