@@ -425,7 +425,7 @@ const PACK_RECLAIM_STALE_SECS: i64 = 2 * FENCE_RESIDUE_TTL_SECS;
 /// a pass would merely duplicate work (and S3 LISTs). `pg_try_advisory_lock`
 /// on a dedicated pooled connection; a replica that loses the race simply
 /// skips its pass.
-pub(crate) const PACK_RECLAIM_ADVISORY_LOCK: i64 = 0x5cab_ad79_c90;
+pub(crate) const PACK_RECLAIM_ADVISORY_LOCK: i64 = 0x05ca_bad7_9c90;
 
 /// How long an OPEN pack writer may sit idle before the linger ticker seals
 /// and stages it (git-bug afb13c2). The tail-pack visibility bound for a

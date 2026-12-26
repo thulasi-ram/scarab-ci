@@ -76,6 +76,9 @@ impl GateRelease {
     }
 }
 
+/// An Environment as a Project deploys to it: `(org, Project, Environment)`.
+type EnvironmentKey = (String, String, String);
+
 /// [`GateRelease::check`] for the many gates one list reads, with each
 /// Environment's rules read once per (org, Project, Environment), each
 /// org's yanks once and each member group once: the same two checks, made no
@@ -87,7 +90,7 @@ pub(crate) struct GateReleaseChecks<'a> {
     approvers: Approvers<'a>,
     /// The rules of each Environment asked about; `None` when they cannot
     /// be resolved (the gate is held).
-    environments: HashMap<(String, String, String), Option<Option<Arc<ApproverRules>>>>,
+    environments: HashMap<EnvironmentKey, Option<Option<Arc<ApproverRules>>>>,
     /// The people of each member group asked about, by org.
     groups: HashMap<String, BTreeMap<String, ApproverGroup>>,
     /// Whether each org asked about has a yank (or its store failed).
@@ -279,12 +282,12 @@ impl<'a> ApprovalRule<'a> {
     pub(crate) fn waiting_on(&self, given: &[String], person: &str) -> Option<Awaits> {
         match self {
             ApprovalRule::Held => None,
-            ApprovalRule::Plain => (!given.iter().any(|g| g == person)).then(|| {
-                Awaits::Approval(ApprovalProgress {
+            ApprovalRule::Plain => {
+                (!given.iter().any(|g| g == person)).then_some(Awaits::Approval(ApprovalProgress {
                     counted: given.len(),
                     needed: 1,
-                })
-            }),
+                }))
+            }
             ApprovalRule::Approvers(p) => p
                 .waiting_on(given, person)
                 .map(Awaits::Approval)

@@ -221,6 +221,12 @@ pub(crate) enum Verdict {
     Unregistered,
 }
 
+/// The App ids the store held secrets of when last listed, and when.
+struct ListedApps {
+    ids: std::collections::BTreeSet<u64>,
+    at: Instant,
+}
+
 /// The webhook secrets of registered Apps, and the App ids found
 /// unregistered, as this replica read them. The two are kept apart, so
 /// posts naming made-up ids never push a registered App out.
@@ -243,8 +249,7 @@ pub(crate) struct AppHookSecretCache {
     unregistered: TtlMap<u64, ()>,
     reads: Arc<Mutex<HashMap<u64, Arc<tokio::sync::Mutex<()>>>>>,
     unknown_reads: Arc<tokio::sync::Semaphore>,
-    /// The App ids the store held secrets of when last listed, and when.
-    listed: Arc<tokio::sync::Mutex<Option<(std::collections::BTreeSet<u64>, Instant)>>>,
+    listed: Arc<tokio::sync::Mutex<Option<ListedApps>>>,
     reread_after: Duration,
 }
 
@@ -277,8 +282,8 @@ impl AppHookSecretCache {
     /// ids.
     pub(crate) async fn registered_here(&self, app_id: u64) {
         self.forget(app_id);
-        if let Some((ids, _)) = self.listed.lock().await.as_mut() {
-            ids.insert(app_id);
+        if let Some(listed) = self.listed.lock().await.as_mut() {
+            listed.ids.insert(app_id);
         }
     }
 
@@ -291,12 +296,15 @@ impl AppHookSecretCache {
         LFut: std::future::Future<Output = Result<std::collections::BTreeSet<u64>, E>>,
     {
         let mut listed = self.listed.lock().await;
-        if let Some((ids, _)) = listed.as_ref().filter(|(_, at)| at.elapsed() < LISTED_TTL) {
-            return Ok(ids.contains(&app_id));
+        if let Some(last) = listed.as_ref().filter(|l| l.at.elapsed() < LISTED_TTL) {
+            return Ok(last.ids.contains(&app_id));
         }
         let ids = list().await?;
         let known = ids.contains(&app_id);
-        *listed = Some((ids, Instant::now()));
+        *listed = Some(ListedApps {
+            ids,
+            at: Instant::now(),
+        });
         Ok(known)
     }
 

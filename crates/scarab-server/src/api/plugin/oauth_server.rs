@@ -105,7 +105,7 @@ pub(crate) async fn authorization_server_metadata(
 /// Whether an endpoint can be used now.
 pub(crate) enum EndpointUse {
     /// Enabled, not held, `trusted_service`, publisher listed now.
-    Usable(PluginInstallation),
+    Usable(Box<PluginInstallation>),
     /// No such installation in the org, or it registers no such endpoint:
     /// its grants end.
     Gone,
@@ -162,7 +162,7 @@ pub(crate) async fn endpoint_use(
             ),
         }));
     }
-    Ok(EndpointUse::Usable(installation))
+    Ok(EndpointUse::Usable(Box::new(installation)))
 }
 
 /// The usable installation `id` of `org` and its endpoint `path`; 404 when
@@ -174,7 +174,7 @@ async fn usable_endpoint(
     path: &str,
 ) -> Result<PluginInstallation, ApiError> {
     match endpoint_use(st, org, id, path).await? {
-        EndpointUse::Usable(installation) => Ok(installation),
+        EndpointUse::Usable(installation) => Ok(*installation),
         EndpointUse::Gone => Err(ApiError::NotFound),
         EndpointUse::Unavailable(why) => Err(ApiError::Unavailable(why)),
     }

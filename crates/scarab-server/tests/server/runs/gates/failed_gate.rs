@@ -65,10 +65,12 @@ async fn the_runs_list_and_the_run_page_name_the_gate_that_stopped_a_run() {
         w.h.clock.as_ref() as &dyn Clock,
         &by_agent,
         &approve,
-        "amy",
-        "the change window is closed",
-        Some(trail),
-        None,
+        scarab_engine::GateRejection {
+            by: "amy",
+            reason: "the change window is closed",
+            via: Some(trail),
+            wait: None,
+        },
     )
     .await
     .unwrap();
@@ -78,10 +80,12 @@ async fn the_runs_list_and_the_run_page_name_the_gate_that_stopped_a_run() {
         w.h.clock.as_ref() as &dyn Clock,
         &by_plugin,
         &approve,
-        "plugin:inst-1",
-        "sync failed",
-        None,
-        None,
+        scarab_engine::GateRejection {
+            by: "plugin:inst-1",
+            reason: "sync failed",
+            via: None,
+            wait: None,
+        },
     )
     .await
     .unwrap();

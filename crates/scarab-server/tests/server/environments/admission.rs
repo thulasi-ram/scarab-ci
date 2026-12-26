@@ -759,11 +759,14 @@ async fn approve_gate_releases_while_the_project_stays_eligible() {
 
 // --- Secret launch ---------------------------------------------------------------
 
+/// Secrets as a Step gets them, `(name, value)`.
+type Secrets = Vec<(String, Vec<u8>)>;
+
 /// An inner executor that records whether it was launched, and the secrets
 /// resolved for it.
 #[derive(Default)]
 struct RecordingExec {
-    launched: Mutex<Option<Vec<(String, Vec<u8>)>>>,
+    launched: Mutex<Option<Secrets>>,
 }
 
 #[async_trait]

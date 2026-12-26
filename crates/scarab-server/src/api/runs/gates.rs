@@ -219,7 +219,12 @@ pub(crate) async fn approve_gate(
         Ok(_) => Ok(None),
         Err(e) => Err(e),
     };
-    let rule = ApprovalRule::of(approval_gate, governance.as_ref().ok().map(Option::as_ref));
+    // Why the gate is held, when its Environment's rules cannot be resolved.
+    let (governance, held) = match governance {
+        Ok(rules) => (rules, None),
+        Err(why) => (None, Some(why)),
+    };
+    let rule = ApprovalRule::of(approval_gate, held.is_none().then_some(governance.as_ref()));
     // An approval from someone whose approval cannot count is refused with
     // the reason, before a passkey is asked of them, and is not recorded. So
     // is one that could count only through a forge team nobody can check now.
@@ -284,7 +289,7 @@ pub(crate) async fn approve_gate(
     //    gate.
     // A held gate (its Environment's rules cannot be resolved) still takes
     // the approval, and answers with the reason after recording it.
-    let protection = governance.as_ref().ok().and_then(Option::as_ref);
+    let protection = governance.as_ref();
     let rules = match (&ctx, protection) {
         (Some(c), Some(p)) if approval_gate => Some((c, p)),
         _ => None,
@@ -443,8 +448,8 @@ pub(crate) async fn approve_gate(
         reasons: uncounted,
         ..
     } = counting.counted().await?;
-    if let Err(e) = governance {
-        return Err(e);
+    if let Some(why) = held {
+        return Err(why);
     }
     if approvers != decided.0 {
         decided = decide((approvers, uncounted)).await?;
@@ -635,10 +640,12 @@ pub(crate) async fn reject_gate(
             st.clock.as_ref(),
             &run,
             &StepId(step),
-            &caller.principal.subject,
-            reason,
-            caller.delegation_trail(),
-            Some(&AttemptId(req.attempt)),
+            scarab_engine::GateRejection {
+                by: &caller.principal.subject,
+                reason,
+                via: caller.delegation_trail(),
+                wait: Some(&AttemptId(req.attempt)),
+            },
         )
         .await,
     )?;
@@ -843,10 +850,12 @@ async fn decide_external_verdict(
                 st.clock.as_ref(),
                 run,
                 step,
-                &format!("external:{}", step.0),
-                reason,
-                None,
-                Some(&wait),
+                scarab_engine::GateRejection {
+                    by: &format!("external:{}", step.0),
+                    reason,
+                    via: None,
+                    wait: Some(&wait),
+                },
             )
             .await,
         )?;

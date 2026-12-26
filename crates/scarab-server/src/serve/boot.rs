@@ -54,17 +54,17 @@ pub async fn spawn_retention(
         ExecutorKind::Local => None,
     };
     let step_pod_sweep_on = step_pods.is_some();
-    crate::retention::spawn_sweeper(
-        db.clone(),
+    crate::retention::Sweeper {
+        db: db.clone(),
         // The strict handle: a Depot outage aborts a GC pass rather than
         // reading as "every root is missing".
-        widening_cas
+        cas: widening_cas
             .clone()
             .unwrap_or_else(|| workspace_cas.clone()),
-        Arc::clone(store),
-        clock.clone(),
-        replica_id.to_string(),
-        crate::retention::RetentionConfig {
+        store: Arc::clone(store),
+        clock: clock.clone(),
+        owner: replica_id.to_string(),
+        cfg: crate::retention::RetentionConfig {
             log_ttl_ms: (config.retention_log_days as i64) * 24 * 60 * 60 * 1000,
             artifact_ttl_ms: (config.retention_artifact_days as i64) * 24 * 60 * 60 * 1000,
             webhook_delivery_ttl_ms: (config.retention_webhook_delivery_days as i64)
@@ -73,41 +73,41 @@ pub async fn spawn_retention(
                 * 60
                 * 1000,
         },
-        crate::retention::GcConfig {
+        gc: crate::retention::GcConfig {
             workspace_ttl_ms: (config.retention_workspace_days as i64) * 24 * 60 * 60 * 1000,
             // Never sweep objects younger than a day: protects an
             // in-flight ingest whose root is not yet recorded.
             grace_ms: 24 * 60 * 60 * 1000,
         },
         // The Depot durable-index probe; main.rs says why it is there.
-        depot_index,
+        depot: depot_index,
         // The CredentialBroker journal (ADR-0072 §5): its retention window.
-        Some(pg.clone() as Arc<dyn scarab_plugin::PluginStore>),
+        plugins: pg.clone(),
         // PluginApi's expired handles and its journal (ADR-0086 §4).
-        Some(pg.clone() as Arc<dyn scarab_plugin::DelegatedCallStore>),
+        delegated_calls: pg.clone(),
         // Plugin frame sessions no longer live.
-        Some(pg.clone() as Arc<dyn scarab_plugin::PluginFrameSessionStore>),
+        frame_sessions: pg.clone(),
         // Orphaned PluginConnection credentials (git-bug 4711823).
-        Some(secrets.clone()),
+        connection_secrets: secrets.clone(),
         // Step-up rows (ADR-0073): expired challenges and confirmations,
         // settled requests after 30 days. Nothing is deleted from the
         // security event log; the sweep appends `request.failed` to it
         // for a request left executing.
-        Some((
-            pg.clone() as Arc<dyn scarab_identity::ChallengeStore>,
-            pg.clone() as Arc<dyn scarab_identity::StepUpStore>,
-            pg.clone() as Arc<dyn scarab_identity::OrgSecurityEventLog>,
-        )),
+        step_up: crate::retention::StepUpStores {
+            challenges: pg.clone(),
+            confirmations: pg.clone(),
+            events: pg.clone(),
+        },
         step_pods,
         // Expired OAuth authorization codes (ADR-0086 §7), when the
         // authorization server is on.
-        config
+        oauth: config
             .oauth_server
             .is_some()
             .then(|| pg.clone() as Arc<dyn scarab_identity::OAuthStore>),
-        Some(pg.clone() as Arc<dyn scarab_forge::GithubAppStore>),
-        Duration::from_secs(300),
-    );
+        github_apps: pg.clone(),
+    }
+    .spawn(Duration::from_secs(300));
     if step_pod_sweep_on {
         tracing::info!(
             namespace = %config.namespace,

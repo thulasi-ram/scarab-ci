@@ -529,15 +529,15 @@ mod tests {
         assert_eq!(backoff(40), BACKOFF_MAX);
     }
 
+    type ListAnswer = Result<ObjectList<Pod>, kube::Error>;
+    /// The events a watch sends, or why it does not open.
+    type WatchAnswer = Result<Vec<Result<WatchEvent<Pod>, kube::Error>>, kube::Error>;
+
     /// A scripted cluster: each list and watch answers from its queue, and
     /// an empty queue hangs, so a test ends by timing the loop out.
     struct Script {
-        lists: std::sync::Mutex<std::collections::VecDeque<Result<ObjectList<Pod>, kube::Error>>>,
-        watches: std::sync::Mutex<
-            std::collections::VecDeque<
-                Result<Vec<Result<WatchEvent<Pod>, kube::Error>>, kube::Error>,
-            >,
-        >,
+        lists: std::sync::Mutex<std::collections::VecDeque<ListAnswer>>,
+        watches: std::sync::Mutex<std::collections::VecDeque<WatchAnswer>>,
         /// `(kind, resourceVersion, paused-clock offset)` of each call.
         calls: std::sync::Mutex<Vec<(&'static str, String, Duration)>>,
         origin: tokio::time::Instant,

@@ -1423,6 +1423,21 @@ fn route_list(routes: Routes) -> Routes {
         )
 }
 
+// The strict bodies of crown jewels whose handlers refuse nothing more
+// before reading a store: an unknown field is their one shape refusal.
+// `PutSecretRequest` states its own rules beside its handler.
+impl BodyRules for crate::api::auth::tokens::MintOwnTokenRequest {}
+impl BodyRules for crate::api::auth::tokens::MintTokenRequest {}
+impl BodyRules for crate::api::auth::rbac::BindingRequest {}
+impl BodyRules for crate::api::auth::rbac::ImportBindingsRequest {}
+impl BodyRules for lib::TrustSourceRequest {}
+impl BodyRules for lib::ChooseLibraryIdentityRequest {}
+impl BodyRules for crate::api::plugin::admin::InstallPluginRequest {}
+impl BodyRules for crate::api::plugin::admin::PutPluginConnectionRequest {}
+impl BodyRules for crate::api::forge::connections::CreateConnectionRequest {}
+impl BodyRules for crate::api::forge::connections::AssignConnectionOrgRequest {}
+impl BodyRules for crate::api::forge::repos::BindRepoRequest {}
+
 #[cfg(test)]
 mod plugin_api_tests {
     use std::collections::BTreeSet;
@@ -1545,18 +1560,3 @@ mod plugin_api_tests {
         }
     }
 }
-
-// The strict bodies of crown jewels whose handlers refuse nothing more
-// before reading a store: an unknown field is their one shape refusal.
-// `PutSecretRequest` states its own rules beside its handler.
-impl BodyRules for crate::api::auth::tokens::MintOwnTokenRequest {}
-impl BodyRules for crate::api::auth::tokens::MintTokenRequest {}
-impl BodyRules for crate::api::auth::rbac::BindingRequest {}
-impl BodyRules for crate::api::auth::rbac::ImportBindingsRequest {}
-impl BodyRules for lib::TrustSourceRequest {}
-impl BodyRules for lib::ChooseLibraryIdentityRequest {}
-impl BodyRules for crate::api::plugin::admin::InstallPluginRequest {}
-impl BodyRules for crate::api::plugin::admin::PutPluginConnectionRequest {}
-impl BodyRules for crate::api::forge::connections::CreateConnectionRequest {}
-impl BodyRules for crate::api::forge::connections::AssignConnectionOrgRequest {}
-impl BodyRules for crate::api::forge::repos::BindRepoRequest {}

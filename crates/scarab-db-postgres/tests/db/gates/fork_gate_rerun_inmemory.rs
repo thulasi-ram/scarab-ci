@@ -931,9 +931,20 @@ async fn a_rerun_that_re_arms_the_gate_then_a_reject_stops_the_other_branch() {
             exec.script_outcome(ExecState::Succeeded);
             exec.script_outcome(ExecState::Succeeded);
         } else {
-            scarab_engine::reject_gate(&db, &clock, &run, &id("approve"), "bob", "no", None, None)
-                .await
-                .unwrap();
+            scarab_engine::reject_gate(
+                &db,
+                &clock,
+                &run,
+                &id("approve"),
+                scarab_engine::GateRejection {
+                    by: "bob",
+                    reason: "no",
+                    via: None,
+                    wait: None,
+                },
+            )
+            .await
+            .unwrap();
         }
         tick_to_end(&db, &clock, &exec, &run, 20).await;
 

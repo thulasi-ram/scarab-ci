@@ -23,8 +23,8 @@ use tower::ServiceExt;
 
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::{
-    reject_gate, AttemptOutcome, Clock, Db, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec,
-    StepStatus,
+    reject_gate, AttemptOutcome, Clock, Db, GateRejection, RunId, RunStatus, Scheduler, StepId,
+    StepRun, StepSpec, StepStatus,
 };
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb, InMemoryObjectStore};
@@ -224,10 +224,12 @@ async fn a_rejected_gate_shows_its_verdict_reason_and_who(w: World) {
         &*w.clock,
         &rid("ra"),
         &id("approve"),
-        "amy",
-        "wrong build",
-        None,
-        None
+        GateRejection {
+            by: "amy",
+            reason: "wrong build",
+            via: None,
+            wait: None
+        }
     )
     .await
     .unwrap());

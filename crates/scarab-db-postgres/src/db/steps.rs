@@ -534,10 +534,12 @@ impl StepStore for PostgresDb {
             run,
             step,
             attempt,
-            failure,
-            detail,
-            exit_code,
-            false,
+            AttemptFailure {
+                kind: failure,
+                detail,
+                exit_code,
+                allowed: false,
+            },
         )
         .await
     }

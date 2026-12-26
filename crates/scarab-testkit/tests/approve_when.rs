@@ -14,8 +14,8 @@ use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
     reject_gate, release_gate, rerun_step, waiting_gates, AttemptOutcome, Clock, Db, EventKind,
-    EventPayload, Executor, GateCondition, GateConditionNotApproved, GateReach, RunId, RunStatus,
-    Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    EventPayload, Executor, GateCondition, GateConditionNotApproved, GateReach, GateRejection,
+    RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -377,10 +377,12 @@ async fn a_condition_never_approves_a_gate_a_person_rejected_in_the_run() {
         &w.clock,
         &run_id(),
         &id("approve"),
-        "carol",
-        "coverage is low",
-        None,
-        None,
+        GateRejection {
+            by: "carol",
+            reason: "coverage is low",
+            via: None,
+            wait: None,
+        },
     )
     .await
     .unwrap();

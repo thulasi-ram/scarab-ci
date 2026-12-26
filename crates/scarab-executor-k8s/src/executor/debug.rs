@@ -6,8 +6,8 @@ use crate::executor::attach::AttachIo;
 use crate::names::{sanitize_label, STEP_CONTAINER};
 use crate::pod::pass_through_k8s_expansion;
 use crate::pod::workspace::{
-    workspace_fetch_container, workspace_token_volume, WORKSPACE_GID, WORKSPACE_MOUNT_PATH,
-    WORKSPACE_VOLUME,
+    workspace_fetch_container, workspace_token_volume, FetchInputs, WORKSPACE_GID,
+    WORKSPACE_MOUNT_PATH, WORKSPACE_VOLUME,
 };
 use crate::resources::step_container_resources;
 use async_trait::async_trait;
@@ -94,10 +94,10 @@ impl DebugLauncher for K8sExecutor {
             init_containers.push(workspace_fetch_container(
                 &name,
                 fetch,
-                &roots,
-                None,
-                &[],
-                None,
+                FetchInputs {
+                    roots: &roots,
+                    ..Default::default()
+                },
                 &ws_mount,
                 // A debug Pod has no per-step timeout; the operator default
                 // sizes its fetch retry window like a timeout-less step's.

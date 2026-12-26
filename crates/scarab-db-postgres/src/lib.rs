@@ -1100,7 +1100,7 @@ fn attempt_from_row(r: &sqlx::postgres::PgRow) -> Result<Attempt, DbError> {
     // row (NULL outcome) derives `Failed` when a failure was recorded, else
     // `Running`.
     let outcome = match r.get::<Option<String>, _>("outcome") {
-        Some(s) => AttemptOutcome::from_str(&s)
+        Some(s) => AttemptOutcome::parse(&s)
             .ok_or_else(|| DbError::Other(format!("unknown attempt outcome {s:?}")))?,
         None if failure.is_some() => AttemptOutcome::Failed,
         None => AttemptOutcome::Running,
@@ -1295,6 +1295,15 @@ async fn update_attempt_outcome<'e, E: sqlx::PgExecutor<'e>>(
     Ok(())
 }
 
+/// What [`update_attempt_failure`] records of a failed Attempt.
+struct AttemptFailure<'a> {
+    kind: FailureKind,
+    detail: Option<&'a str>,
+    exit_code: Option<i32>,
+    /// The Step's `allow_failure` covers it.
+    allowed: bool,
+}
+
 /// [`StepStore::set_attempt_failure`] on any executor (see it for the guard and
 /// why failure, cause and outcome move together).
 ///
@@ -1304,11 +1313,14 @@ async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
     run: &RunId,
     step: &StepId,
     attempt: &AttemptId,
-    failure: FailureKind,
-    detail: Option<&str>,
-    exit_code: Option<i32>,
-    allowed: bool,
+    failure: AttemptFailure<'_>,
 ) -> Result<(), DbError> {
+    let AttemptFailure {
+        kind,
+        detail,
+        exit_code,
+        allowed,
+    } = failure;
     // `allowed_failure` is only ever set here: a re-driven failure with
     // `allowed = false` leaves the mark the settle wrote.
     sqlx::query(
@@ -1322,7 +1334,7 @@ async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
     .bind(&run.0)
     .bind(&step.0)
     .bind(&attempt.0)
-    .bind(failure_str(failure))
+    .bind(failure_str(kind))
     .bind(detail)
     .bind(AttemptOutcome::Failed.as_str())
     .bind(exit_code)
@@ -1357,10 +1369,12 @@ async fn apply_attempt_stamp(
                 run,
                 step,
                 attempt,
-                *kind,
-                detail.as_deref(),
-                *exit_code,
-                *allowed,
+                AttemptFailure {
+                    kind: *kind,
+                    detail: detail.as_deref(),
+                    exit_code: *exit_code,
+                    allowed: *allowed,
+                },
             )
             .await
         }

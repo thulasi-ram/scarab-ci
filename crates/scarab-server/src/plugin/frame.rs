@@ -424,11 +424,15 @@ impl Frames {
             Ok(Some(s)) if s.installation_id == installation_id && s.is_live(now) => s,
             Ok(_) => return Err(refused(reservation)),
             Err(e) => {
-                reservation.map(EndpointAdmission::refund);
+                if let Some(r) = reservation {
+                    r.refund();
+                }
                 return Err(SessionRefusal::Store(e));
             }
         };
-        reservation.map(EndpointAdmission::refund);
+        if let Some(r) = reservation {
+            r.refund();
+        }
         let admission = self.admit_session(installation_id, &token_hash)?;
         let context = check(session.clone())
             .await

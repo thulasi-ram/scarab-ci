@@ -428,19 +428,21 @@ pub(super) fn hex32(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// The walk [`BLOB_WALK_GATE`] parks.
+#[cfg(test)]
+pub(super) struct WalkGate {
+    pub(super) run: String,
+    pub(super) arrived: tokio::sync::oneshot::Sender<()>,
+    pub(super) proceed: tokio::sync::oneshot::Receiver<()>,
+}
+
 /// A one-shot seam for the singleflight test ONLY (the repo's
 /// concurrency-test lesson: construct the interleaving, never schedule it).
 /// Keyed by the fence's run id so parallel tests cannot trip each other.
 /// The walk that matches sends on `arrived` (the test now KNOWS the inflight
 /// entry exists) and parks until `proceed` fires.
 #[cfg(test)]
-pub(super) static BLOB_WALK_GATE: Mutex<
-    Option<(
-        String,
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>,
-> = Mutex::new(None);
+pub(super) static BLOB_WALK_GATE: Mutex<Option<WalkGate>> = Mutex::new(None);
 
 /// The blob closure of `roots` — the fallback walk.
 ///
@@ -856,16 +858,16 @@ pub(super) async fn singleflight_walk(
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     match slot.take() {
-                        Some((k, arrived, proceed)) if k == fence.run => Some((arrived, proceed)),
+                        Some(gate) if gate.run == fence.run => Some(gate),
                         other => {
                             *slot = other;
                             None
                         }
                     }
                 };
-                if let Some((arrived, proceed)) = gate {
-                    let _ = arrived.send(());
-                    let _ = proceed.await;
+                if let Some(gate) = gate {
+                    let _ = gate.arrived.send(());
+                    let _ = gate.proceed.await;
                 }
             }
             owned_state.blob_allow.count_walk();
@@ -960,7 +962,7 @@ fn blob_authz_deny(
     mode: BlobAuthzMode,
 ) -> Result<(), WsError> {
     let n = state.blob_allow.count_would_deny(mode);
-    if n % BLOB_AUTHZ_WARN_SAMPLE == 0 {
+    if n.is_multiple_of(BLOB_AUTHZ_WARN_SAMPLE) {
         tracing::warn!(
             run = %claims.fence.run,
             step = %claims.fence.step,

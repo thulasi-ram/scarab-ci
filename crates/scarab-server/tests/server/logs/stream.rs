@@ -328,12 +328,12 @@ async fn raw_download_streams_the_whole_try_as_an_attachment() {
         .await
         .unwrap();
     let a1_len = 300 * KIB;
-    assert_eq!(&bytes[..], full[a1_len..].as_bytes());
+    assert_eq!(&bytes[..], &full.as_bytes()[a1_len..]);
 
     // No `attempt`: the latest one, a2.
     let (status, body) = get(&app, "/v1/runs/r1/steps/build/logs/raw", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_bytes(), full[a1_len..].as_bytes());
+    assert_eq!(body.as_bytes(), &full.as_bytes()[a1_len..]);
     // A number is not an attempt id: the 404 names the ids that are.
     let (status, body) = get(&app, "/v1/runs/r1/steps/build/logs/raw?attempt=1", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

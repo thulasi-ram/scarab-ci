@@ -285,6 +285,19 @@ pub fn sandbox_is_launchable(spec: &StepSpec) -> Result<(), String> {
     Ok(())
 }
 
+/// What [`workspace_fetch_container`] copies into the workspace.
+#[derive(Default)]
+pub(crate) struct FetchInputs<'a> {
+    /// The input snapshots' roots, in merge order.
+    pub(crate) roots: &'a [String],
+    /// Which of `roots` are Run-level file roots, as the fetcher reads it.
+    pub(crate) run_level_marks: Option<&'a str>,
+    /// The caches to restore after the roots, as `(directory, root)`.
+    pub(crate) cache_restore: &'a [(String, String)],
+    /// The Depot replica the caches are read from, when not the usual one.
+    pub(crate) cache_home_url: Option<&'a str>,
+}
+
 /// The fetcher init container (ADR-0061 s3-feed). Its token rides the shared
 /// [`workspace_token_volume`], which the caller adds to the Pod exactly once
 /// — the egress helper mounts the same volume for the drain (s3-drain).
@@ -301,13 +314,16 @@ pub fn sandbox_is_launchable(spec: &StepSpec) -> Result<(), String> {
 pub(crate) fn workspace_fetch_container(
     pod_name: &str,
     fetch: &WorkspaceFetch,
-    roots: &[String],
-    run_level_marks: Option<&str>,
-    cache_restore: &[(String, String)],
-    cache_home_url: Option<&str>,
+    inputs: FetchInputs<'_>,
     ws_mount: &VolumeMount,
     step_timeout_secs: u32,
 ) -> Container {
+    let FetchInputs {
+        roots,
+        run_level_marks,
+        cache_restore,
+        cache_home_url,
+    } = inputs;
     count_eager_fetch();
     // Every Pod with inputs is fetched this way, so it is normal operation:
     // debug, not a warning on each such Pod (git-bug 0f1ebb2). The counter

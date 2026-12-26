@@ -17,12 +17,15 @@ use scarab_secrets::{SecretProvider, SecretScope};
 use scarab_server::{LogService, SecretInjectingExecutor};
 use scarab_testkit::{FakeSecrets, InMemoryDb, InMemoryObjectStore};
 
+/// Secrets as a Step gets them, `(name, value)`.
+type Secrets = Vec<(String, Vec<u8>)>;
+
 /// An inner executor that records the env and the resolved secrets of the
 /// last spec it was launched with.
 #[derive(Default)]
 struct CapturingExec {
     last_env: Mutex<Option<Vec<(String, String)>>>,
-    last_secrets: Mutex<Option<Vec<(String, Vec<u8>)>>>,
+    last_secrets: Mutex<Option<Secrets>>,
 }
 #[async_trait]
 impl Executor for CapturingExec {

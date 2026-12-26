@@ -13,8 +13,8 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     gate_approvers, record_gate_approval, reject_gate, release_gate, rerun_step, retry_step,
     Attempt, AttemptId, AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor, FailureKind,
-    OutboxId, OutboxMessage, RerunError, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec,
-    StepStatus, Timestamp, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
+    GateRejection, OutboxId, OutboxMessage, RerunError, RunId, RunStatus, Scheduler, StepId,
+    StepRun, StepSpec, StepStatus, Timestamp, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -687,9 +687,20 @@ async fn a_gate_that_is_not_reached_refuses_approve_release_and_reject() {
         .await
         .unwrap_err();
     assert!(not_reached(err));
-    let err = reject_gate(&db, &clock, &run_id(), &g, "alice", "no", None, None)
-        .await
-        .unwrap_err();
+    let err = reject_gate(
+        &db,
+        &clock,
+        &run_id(),
+        &g,
+        GateRejection {
+            by: "alice",
+            reason: "no",
+            via: None,
+            wait: None,
+        },
+    )
+    .await
+    .unwrap_err();
     assert!(not_reached(err));
 
     assert_eq!(events(&db).await.len(), before, "nothing journalled");

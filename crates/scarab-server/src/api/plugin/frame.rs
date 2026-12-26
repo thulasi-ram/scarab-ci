@@ -370,23 +370,10 @@ fn frame_path(uri: &Uri) -> Option<(&str, &str)> {
     scarab_plugin::is_installation_id(id).then_some((id, path))
 }
 
-/// The request's query, if it is one core passes on: printable ASCII, no
-/// longer than the broker takes. `Err` refuses the request.
-fn passable_query(uri: &Uri) -> Result<Option<&str>, Response> {
-    match uri.query() {
-        None | Some("") => Ok(None),
-        Some(q)
-            if q.len() <= scarab_plugin::MAX_PROXY_QUERY_CHARS
-                && q.bytes().all(|b| b.is_ascii_graphic()) =>
-        {
-            Ok(Some(q))
-        }
-        Some(_) => Err(refused(
-            StatusCode::BAD_REQUEST,
-            "plugin_frame_query_refused",
-            "the query must be printable ASCII and short",
-        )),
-    }
+/// Whether core passes the query `q` on: printable ASCII, no longer than the
+/// broker takes.
+fn passable_query(q: &str) -> bool {
+    q.len() <= scarab_plugin::MAX_PROXY_QUERY_CHARS && q.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// The Plugin's answer as a frame answer, if a frame passes it on: a 2xx
@@ -790,10 +777,14 @@ async fn serve_frame(
             ))
         }
     };
-    let query = match passable_query(uri) {
-        Ok(q) => q,
-        Err(resp) => return refusal(resp),
-    };
+    let query = uri.query().filter(|q| !q.is_empty());
+    if query.is_some_and(|q| !passable_query(q)) {
+        return refusal(refused(
+            StatusCode::BAD_REQUEST,
+            "plugin_frame_query_refused",
+            "the query must be printable ASCII and short",
+        ));
+    }
     match path {
         UiPath::Data(path) => (
             data_call(st, address, installation_id, &path, query, headers).await,

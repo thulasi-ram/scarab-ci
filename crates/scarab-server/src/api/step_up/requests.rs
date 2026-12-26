@@ -155,7 +155,7 @@ async fn probe_refused(
     found: Option<&StepUpConfirmationRequest>,
 ) -> ApiError {
     let now = st.clock.now().await.0;
-    svc.record_ceremony_refusal(&Actor::of(&caller), "request_not_found", Some(id), now)
+    svc.record_ceremony_refusal(&Actor::of(caller), "request_not_found", Some(id), now)
         .await;
     if let Some(r) = found {
         let mut ev = event(

@@ -420,7 +420,8 @@ async fn the_order_of_the_refusals() {
     let w = World::new();
     let id = w.succeeded_run().await;
     let old = [("if-match", "\"4096\"")];
-    let cases: [(&str, &[(&str, &str)], StatusCode); 3] = [
+    type Headers<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Headers, StatusCode); 3] = [
         ("steps/work/retry", &old, StatusCode::PRECONDITION_FAILED),
         ("steps/work/retry", &[], StatusCode::CONFLICT),
         ("steps/none/rerun", &old, StatusCode::NOT_FOUND),

@@ -16,8 +16,8 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     ask_anyway, guarded_off_steps, reject_gate, release_gate, rerun_step, retry_step,
     skip_when_reach, skipped_by_condition, waiting_gates, AttemptOutcome, Clock, Db, Executor,
-    RerunError, RunId, RunStatus, Scheduler, SkipWhenReach, StepId, StepRun, StepSpec, StepStatus,
-    Timestamp,
+    GateRejection, RerunError, RunId, RunStatus, Scheduler, SkipWhenReach, StepId, StepRun,
+    StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -373,10 +373,12 @@ impl World {
             &self.clock,
             &run_id(),
             &id(gate),
-            by,
-            "not now",
-            None,
-            None,
+            GateRejection {
+                by,
+                reason: "not now",
+                via: None,
+                wait: None,
+            },
         )
         .await
         .unwrap();

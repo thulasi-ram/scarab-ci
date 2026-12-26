@@ -757,9 +757,11 @@ impl AttemptEnds {
                         .entry((step.0.clone(), attempt.0.clone()))
                         .or_insert(e.at.0);
                 }
-                EventPayload::StepTransitioned { step, to, .. }
-                    if matches!(to, StepStatus::Cancelled | StepStatus::Skipped) =>
-                {
+                EventPayload::StepTransitioned {
+                    step,
+                    to: StepStatus::Cancelled | StepStatus::Skipped,
+                    ..
+                } => {
                     ends.step_closes
                         .entry(step.0.clone())
                         .or_default()

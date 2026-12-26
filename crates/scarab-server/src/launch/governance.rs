@@ -412,12 +412,15 @@ pub(crate) enum GovernedRules {
     /// The Environment's baseline merged with this Project's overlay
     /// (ADR-0071 §3), and the Project's own privilege grant there (§8 —
     /// never merged with anything).
-    Resolved {
-        /// The Environment's id, which never changes (ADR-0090).
-        environment_id: scarab_project::EnvironmentId,
-        protection: scarab_project::EffectiveProtection,
-        privilege_grant: Option<scarab_project::EnvironmentProjectPrivilegeGrant>,
-    },
+    Resolved(Box<ResolvedRules>),
+}
+
+/// The rules of [`GovernedRules::Resolved`].
+pub(crate) struct ResolvedRules {
+    /// The Environment's id, which never changes (ADR-0090).
+    environment_id: scarab_project::EnvironmentId,
+    protection: scarab_project::EffectiveProtection,
+    privilege_grant: Option<scarab_project::EnvironmentProjectPrivilegeGrant>,
 }
 
 /// The privilege grant a step's request is decided against (ADR-0039,
@@ -434,9 +437,9 @@ impl RunGovernance {
     pub(crate) fn protection(&self) -> Option<&scarab_project::EffectiveProtection> {
         match self {
             RunGovernance::Governed {
-                rules: GovernedRules::Resolved { protection, .. },
+                rules: GovernedRules::Resolved(rules),
                 ..
-            } => Some(protection),
+            } => Some(&rules.protection),
             _ => None,
         }
     }
@@ -445,12 +448,9 @@ impl RunGovernance {
     fn privilege_grant_scope(&self) -> PrivilegeGrantScope<'_> {
         match self {
             RunGovernance::Governed {
-                rules:
-                    GovernedRules::Resolved {
-                        privilege_grant, ..
-                    },
+                rules: GovernedRules::Resolved(rules),
                 ..
-            } => Some(privilege_grant.as_ref()),
+            } => Some(rules.privilege_grant.as_ref()),
             _ => None,
         }
     }
@@ -460,9 +460,9 @@ impl RunGovernance {
     pub(crate) fn environment_id(&self) -> Option<&scarab_project::EnvironmentId> {
         match self {
             RunGovernance::Governed {
-                rules: GovernedRules::Resolved { environment_id, .. },
+                rules: GovernedRules::Resolved(rules),
                 ..
-            } => Some(environment_id),
+            } => Some(&rules.environment_id),
             _ => None,
         }
     }
@@ -532,11 +532,11 @@ pub(crate) async fn resolve_governance(
                     environment: env_name.clone(),
                 }));
             }
-            GovernedRules::Resolved {
+            GovernedRules::Resolved(Box::new(ResolvedRules {
                 environment_id: governance.environment.id.clone(),
                 protection: governance.effective_protection(),
                 privilege_grant: governance.privilege_grant,
-            }
+            }))
         }
     };
     Ok(Ok(RunGovernance::Governed {

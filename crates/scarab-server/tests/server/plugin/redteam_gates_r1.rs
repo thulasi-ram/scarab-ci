@@ -765,10 +765,12 @@ async fn a_release_landing_after_a_person_s_reject_takes_nothing() {
         w.clock.as_ref(),
         &w.run,
         &StepId("live".into()),
-        "ada",
-        "rolled back",
-        None,
-        None,
+        scarab_engine::GateRejection {
+            by: "ada",
+            reason: "rolled back",
+            via: None,
+            wait: None,
+        },
     )
     .await
     .unwrap();
@@ -803,7 +805,7 @@ async fn a_release_landing_after_a_person_s_reject_takes_nothing() {
         w.pg.step_results(&w.run, &StepId("live".into()))
             .await
             .unwrap();
-    assert!(results.get("revision").is_none(), "{results:?}");
+    assert!(!results.contains_key("revision"), "{results:?}");
     // And over HTTP, the plugin's own answer is a 409.
     let (status, _) = release(&w.broker, &w.run, "live", &w.prod, pass(&attempt)).await;
     assert_eq!(status, StatusCode::CONFLICT);

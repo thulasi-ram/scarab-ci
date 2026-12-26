@@ -45,6 +45,9 @@ pub(super) const GLOBEX: (u64, u64) = (600, 72);
 /// `GET /api/v1/orgs/{name}` answers.
 pub(super) const FORGEJO_TOKEN: &str = "forgejo-connection-token";
 
+/// One page of an org's members: account ids, or the status it fails with.
+type MembersPage = Result<Vec<u64>, StatusCode>;
+
 /// What the stub forge says right now.
 #[derive(Clone)]
 pub(super) struct Forge {
@@ -68,7 +71,7 @@ pub(super) struct Forge {
     installations: Arc<Mutex<HashMap<String, u64>>>,
     /// GitHub's pages of `/orgs/{org}/members`: each a list of account ids,
     /// or the status that page fails with. Unset: one empty page.
-    listings: Arc<Mutex<HashMap<String, Vec<Result<Vec<u64>, StatusCode>>>>>,
+    listings: Arc<Mutex<HashMap<String, Vec<MembersPage>>>>,
     /// Installations that have not approved Members: read.
     no_members_read: Arc<Mutex<Vec<u64>>>,
     /// Each installation's account, `(id, login)`, as

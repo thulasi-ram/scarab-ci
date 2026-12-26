@@ -241,6 +241,7 @@ impl InMemoryState {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)] // the arguments of the port it implements
     fn commit_step_transition(
         &mut self,
         run: &RunId,

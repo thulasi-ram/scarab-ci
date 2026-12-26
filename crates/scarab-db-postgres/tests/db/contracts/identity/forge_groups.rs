@@ -225,7 +225,10 @@ async fn contract(s: Stores<'_>) {
     let paths: Vec<_> = all.iter().map(|t| t.path.as_str()).collect();
     assert_eq!(paths, ["acme/platform-eng", "acme/qa", "acme/release"]);
     let people = |t: &ForgeGroup| t.people().map(str::to_string).collect::<Vec<_>>();
-    assert_eq!(people(&stored(&s, PLATFORM).await), [amy.clone()]);
+    assert_eq!(
+        people(&stored(&s, PLATFORM).await),
+        std::slice::from_ref(&amy)
+    );
     assert_eq!(people(&stored(&s, QA).await), [ann]);
     let ids = [PLATFORM.to_string(), "~t_none".into()];
     let unmatched = s.teams.forge_groups_by_id("acme", &ids, &[]).await.unwrap();

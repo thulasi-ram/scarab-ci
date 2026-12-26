@@ -661,7 +661,15 @@ async fn the_event_log_pages_by_cursor_and_filters(backend: Backend) {
     let amy = h.browser_session(scoped("amy")).await;
 
     // (id, org, at, kind, subject, target), appended oldest first.
-    let seeds: Vec<(&str, Option<&str>, i64, &str, &str, &str)> = vec![
+    type Seed = (
+        &'static str,
+        Option<&'static str>,
+        i64,
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    let seeds: Vec<Seed> = vec![
         (
             "a1",
             Some("acme"),
@@ -754,7 +762,7 @@ async fn the_event_log_pages_by_cursor_and_filters(backend: Backend) {
             .filter(|i| seeds.iter().any(|s| s.0 == i.as_str()))
             .collect()
     };
-    let expect = |keep: &dyn Fn(&(&str, Option<&str>, i64, &str, &str, &str)) -> bool| {
+    let expect = |keep: &dyn Fn(&Seed) -> bool| {
         seeds
             .iter()
             .rev()

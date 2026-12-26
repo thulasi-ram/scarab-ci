@@ -439,15 +439,17 @@ async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
         w.h.clock.as_ref() as &dyn Clock,
         &docs,
         &StepId("approve".into()),
-        "amy",
-        "the docs build is red",
-        Some(DelegationTrail {
-            token_id: "tok-oauth".into(),
-            token_kind: "oauth".into(),
-            oauth_client: Some("claude.ai".into()),
-            plugin_installation: Some("inst-removed".into()),
-        }),
-        None,
+        scarab_engine::GateRejection {
+            by: "amy",
+            reason: "the docs build is red",
+            via: Some(DelegationTrail {
+                token_id: "tok-oauth".into(),
+                token_kind: "oauth".into(),
+                oauth_client: Some("claude.ai".into()),
+                plugin_installation: Some("inst-removed".into()),
+            }),
+            wait: None,
+        },
     )
     .await
     .unwrap();
@@ -473,10 +475,12 @@ async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
         w.h.clock.as_ref() as &dyn Clock,
         &secret,
         &StepId("approve".into()),
-        "amy",
-        "no",
-        None,
-        None,
+        scarab_engine::GateRejection {
+            by: "amy",
+            reason: "no",
+            via: None,
+            wait: None,
+        },
     )
     .await
     .unwrap();
@@ -602,10 +606,12 @@ async fn the_failed_list_holds_expired_gates_but_not_a_system_s_fail() {
             w.h.clock.as_ref() as &dyn Clock,
             run,
             &StepId("approve".into()),
-            by,
-            "failed by a system",
-            None,
-            None,
+            scarab_engine::GateRejection {
+                by,
+                reason: "failed by a system",
+                via: None,
+                wait: None,
+            },
         )
         .await
         .unwrap();

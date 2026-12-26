@@ -311,7 +311,7 @@ impl InMemoryState {
             .filter(|r| r.org == org && r.project.eq_ignore_ascii_case(project))
             .cloned()
             .collect();
-        out.sort_by(|a, b| (b.created_at.0, b.id).cmp(&(a.created_at.0, a.id)));
+        out.sort_by_key(|r| std::cmp::Reverse((r.created_at.0, r.id)));
         out.truncate(limit as usize);
         Ok(out)
     }

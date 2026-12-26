@@ -272,7 +272,7 @@ async fn a_drain_stands_on_packs_of_its_own_org_only() {
     for (i, (case, owner, scope, then, asker, present)) in rows.into_iter().enumerate() {
         let bytes = format!("stored by the owner of row {i}").into_bytes();
         let blob = hash_hex(&bytes);
-        let tree = Tree::of_blobs(&[blob.clone()]);
+        let tree = Tree::of_blobs(std::slice::from_ref(&blob));
         let owner = Drain::of(&h, owner, &format!("own-{i}"));
         owner.blob(&bytes, DURABLE).await;
         owner.tree(&tree, DURABLE).await;
@@ -368,7 +368,7 @@ async fn another_orgs_content_answers_like_content_nobody_has() {
     for held in ["in a pack", "in the warm tier", "nowhere"] {
         let bytes = format!("held {held}").into_bytes();
         let blob = hash_hex(&bytes);
-        let tree = Tree::of_blobs(&[blob.clone()]);
+        let tree = Tree::of_blobs(std::slice::from_ref(&blob));
         let owner = Drain::of(&h, "acme-1", held);
         match held {
             "in a pack" => {
@@ -482,7 +482,7 @@ async fn have_puts_back_the_mark_of_a_blob_its_org_has_in_a_pack() {
     }
     let bytes = b"in the workspace and in the Cache";
     let blob = hash_hex(bytes);
-    let published = Tree::of_blobs(&[blob.clone()]);
+    let published = Tree::of_blobs(std::slice::from_ref(&blob));
     let cache = Tree::over(&published);
     let save = Drain::of(&h, "acme-1", "save");
     save.blob(bytes, DURABLE).await;
@@ -524,7 +524,7 @@ async fn have_answers_every_spelling_and_repeat_it_was_sent() {
     h.run_of("acme-1", Some("acme")).await;
     let bytes = b"here and durable";
     let blob = hash_hex(bytes);
-    let tree = Tree::of_blobs(&[blob.clone()]);
+    let tree = Tree::of_blobs(std::slice::from_ref(&blob));
     let drain = Drain::of(&h, "acme-1", "build");
     drain.blob(bytes, DURABLE).await;
     drain.tree(&tree, DURABLE).await;

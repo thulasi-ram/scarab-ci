@@ -85,19 +85,30 @@ fn capture(name: &str, contents: &str) {
     eprintln!("captured: {}", path.display());
 }
 
+/// A repository on the live Forgejo, and the token that writes to it.
+struct LiveRepo<'a> {
+    base: &'a str,
+    token: &'a str,
+    owner: &'a str,
+    name: &'a str,
+}
+
 /// Commit a new file through the contents API. Forgejo turns this into a real
 /// commit on `main` and fires a real `push` webhook — the same delivery a
 /// `git push` produces, without needing an SSH key or a clone in the test.
 async fn commit_file(
     client: &reqwest::Client,
-    base: &str,
-    token: &str,
-    owner: &str,
-    repo: &str,
+    repo: &LiveRepo<'_>,
     path: &str,
     contents: &str,
     message: &str,
 ) {
+    let LiveRepo {
+        base,
+        token,
+        owner,
+        name,
+    } = repo;
     use base64::Engine as _;
     let body = serde_json::json!({
         "content": base64::engine::general_purpose::STANDARD.encode(contents),
@@ -106,7 +117,7 @@ async fn commit_file(
     });
     let resp = client
         .post(format!(
-            "{base}/api/v1/repos/{owner}/{repo}/contents/{path}"
+            "{base}/api/v1/repos/{owner}/{name}/contents/{path}"
         ))
         .header("authorization", format!("token {token}"))
         .json(&body)
@@ -117,7 +128,7 @@ async fn commit_file(
     let text = resp.text().await.unwrap_or_default();
     assert!(
         status.is_success(),
-        "committing {path} to {owner}/{repo} failed ({status}): {text}"
+        "committing {path} to {owner}/{name} failed ({status}): {text}"
     );
 }
 
@@ -359,10 +370,12 @@ async fn a_registered_hook_delivers_a_signed_push_we_can_normalize() {
     let message = "feat: prove the forgejo delivery path";
     commit_file(
         &client,
-        &base,
-        &token,
-        &owner,
-        &name,
+        &LiveRepo {
+            base: &base,
+            token: &token,
+            owner: &owner,
+            name: &name,
+        },
         &format!("pushes/{stamp}.txt"),
         "scarab forgejo verification\n",
         message,
@@ -705,10 +718,12 @@ async fn commit_in_branch_reads_mains_history_from_the_compare() {
     for step in ["a", "b"] {
         commit_file(
             &client,
-            &base,
-            &token,
-            &owner,
-            &name,
+            &LiveRepo {
+                base: &base,
+                token: &token,
+                owner: &owner,
+                name: &name,
+            },
             &format!("history/{tag}-{step}.txt"),
             step,
             &format!("history {step}"),

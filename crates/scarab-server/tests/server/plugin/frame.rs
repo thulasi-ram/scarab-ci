@@ -1216,10 +1216,12 @@ async fn the_gate_state_follows_the_wait_to_failed_and_cancelled() {
         w.clock.as_ref(),
         &w.run,
         &StepId("live".into()),
-        "ada",
-        "rolled back",
-        None,
-        None,
+        scarab_engine::GateRejection {
+            by: "ada",
+            reason: "rolled back",
+            via: None,
+            wait: None,
+        },
     )
     .await
     .unwrap();

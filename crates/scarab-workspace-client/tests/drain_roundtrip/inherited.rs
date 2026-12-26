@@ -423,7 +423,10 @@ async fn the_drain_fails_closed_on_skew() {
     let past_end = format!(r#"[{{"index": 2, "path": "{PATH}"}}]"#);
     let other_path = r#"[{"index": 1, "path": "notes/other.md"}]"#;
 
-    let cases: [(&str, &[&str], Vec<(&str, &str)>, &str); 7] = [
+    // (attempt, arguments, environment, what stderr says)
+    type Args<'a> = &'a [&'a str];
+    type Env<'a> = Vec<(&'a str, &'a str)>;
+    let cases: [(&str, Args, Env, &str); 7] = [
         (
             "a1",
             &flag,

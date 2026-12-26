@@ -556,12 +556,12 @@ mod tests {
         let live = consumer("r", "db", true);
         assert_eq!(
             names(&select_leftovers(
-                &[live.clone()],
+                std::slice::from_ref(&live),
                 &runs,
                 NOW,
                 GRACE,
                 10,
-                Some(&service_consumers(&[live]))
+                Some(&service_consumers(std::slice::from_ref(&live)))
             )),
             ["step-r-db-true"]
         );

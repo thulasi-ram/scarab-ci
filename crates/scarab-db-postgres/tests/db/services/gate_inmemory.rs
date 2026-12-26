@@ -832,7 +832,8 @@ async fn shared_services_wait_only_for_a_fork_run_approval_gate() {
     use StepStatus::{Failed, Pending, Skipped, Succeeded};
     let test = |needs: &[&str]| json!({ "id": "test", "image": "busybox", "uses": ["db"], "needs": needs });
     // (case, the IR's Steps, each gate's status, the service starts)
-    let cases: Vec<(&str, serde_json::Value, Vec<(&str, StepStatus)>, bool)> = vec![
+    type Gates = Vec<(&'static str, StepStatus)>;
+    let cases: Vec<(&str, serde_json::Value, Gates, bool)> = vec![
         ("no gate", json!([test(&[])]), vec![], true),
         (
             "fork gate waiting",

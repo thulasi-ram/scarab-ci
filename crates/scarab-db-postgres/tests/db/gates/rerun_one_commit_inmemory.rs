@@ -11,8 +11,8 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     cancel_run_request, reject_gate, release_gate, rerun_step_widened, retry_step_widened, Attempt,
     AttemptId, AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor, FailureKind,
-    RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
-    EVENT_VERSION,
+    GateRejection, RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus,
+    Timestamp, EVENT_VERSION,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -771,10 +771,12 @@ async fn a_failed_rerun_writes_nothing_and_a_re_armed_fork_gate_leaves_no_old_ta
         &*w.clock,
         &run,
         &id("approve"),
-        "amy",
-        "no",
-        None,
-        None
+        GateRejection {
+            by: "amy",
+            reason: "no",
+            via: None,
+            wait: None
+        }
     )
     .await
     .unwrap());

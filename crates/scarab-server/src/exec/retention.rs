@@ -395,11 +395,11 @@ pub async fn sweep_step_up(
 
 /// The step-up stores the sweeper reaps (ADR-0073), and the event log it
 /// appends `request.failed` to for a request left executing.
-pub type StepUpStores = (
-    Arc<dyn scarab_identity::ChallengeStore>,
-    Arc<dyn scarab_identity::StepUpStore>,
-    Arc<dyn scarab_identity::OrgSecurityEventLog>,
-);
+pub struct StepUpStores {
+    pub challenges: Arc<dyn scarab_identity::ChallengeStore>,
+    pub confirmations: Arc<dyn scarab_identity::StepUpStore>,
+    pub events: Arc<dyn scarab_identity::OrgSecurityEventLog>,
+}
 
 /// Prune one run's logs: in one transaction the store tombstones every
 /// stream of the run (a late append is refused), purges its units' value
@@ -707,6 +707,7 @@ async fn probe_durable(
 ///   so the operator is not sent to recover from a tier that has nothing.
 ///   Detection only — the objects stay marked (so the sweep cannot delete
 ///   them) and re-upload-from-warm is a filed follow-up, not this slice.
+///
 /// `depot` is the durable-index probe (ADR-0067): `None` = no Depot
 /// configured (a drain-less / pre-0061 deployment, where nothing packs) —
 /// the residue detector runs on the loose listing alone, status quo. See
@@ -1000,78 +1001,120 @@ pub async fn sweep_cas(
     })
 }
 
-/// Spawn the background sweeper: one retention pass + one CAS GC pass every
-/// `interval`, forever. `step_pods` adds the step Pod sweep
-/// ([`crate::exec::step_pods`]) to each pass, and `github_apps` (with
-/// `connection_secrets`) the sweep of secrets no registered GitHub App has.
-pub fn spawn_sweeper(
-    db: Arc<dyn Db>,
-    cas: Arc<dyn scarab_storage::Cas>,
-    store: Arc<dyn ObjectStore>,
-    clock: Arc<dyn Clock>,
-    owner: String,
-    cfg: RetentionConfig,
-    gc: GcConfig,
-    depot: Option<Arc<dyn DepotDurableIndex>>,
-    plugins: Option<Arc<dyn scarab_plugin::PluginStore>>,
-    delegated_calls: Option<Arc<dyn scarab_plugin::DelegatedCallStore>>,
-    frame_sessions: Option<Arc<dyn scarab_plugin::PluginFrameSessionStore>>,
-    connection_secrets: Option<Arc<dyn scarab_secrets::SecretProvider>>,
-    step_up: Option<StepUpStores>,
-    step_pods: Option<crate::exec::step_pods::StepPodSweep>,
-    oauth: Option<Arc<dyn scarab_identity::OAuthStore>>,
-    github_apps: Option<Arc<dyn scarab_forge::GithubAppStore>>,
-    interval: std::time::Duration,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut orphans = OrphanedConnectionSecrets::default();
-        let mut app_orphans = OrphanedAppSecrets::default();
-        loop {
-            match sweep_retention(db.as_ref(), &store, &clock, &owner, cfg).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(runs = n, "retention sweep pass complete"),
-                Err(e) => tracing::warn!(error = %e, "retention sweep pass failed"),
-            }
-            match sweep_webhook_deliveries(db.as_ref(), &clock, &owner, cfg.webhook_delivery_ttl_ms)
+/// The background sweeper: what it prunes, and how long each thing is kept.
+pub struct Sweeper {
+    pub db: Arc<dyn Db>,
+    pub cas: Arc<dyn scarab_storage::Cas>,
+    pub store: Arc<dyn ObjectStore>,
+    pub clock: Arc<dyn Clock>,
+    /// This replica, as the holder of the sweep's lease.
+    pub owner: String,
+    pub cfg: RetentionConfig,
+    pub gc: GcConfig,
+    /// The Depot's durable-index probe; `None` without a Depot.
+    pub depot: Option<Arc<dyn DepotDurableIndex>>,
+    /// The CredentialBroker journal, and the connections whose credentials
+    /// are kept.
+    pub plugins: Arc<dyn scarab_plugin::PluginStore>,
+    /// PluginApi's expired handles and its journal.
+    pub delegated_calls: Arc<dyn scarab_plugin::DelegatedCallStore>,
+    /// Plugin frame sessions no longer live.
+    pub frame_sessions: Arc<dyn scarab_plugin::PluginFrameSessionStore>,
+    /// Where the credentials of plugin connections and the secrets of GitHub
+    /// Apps are, some of them orphaned.
+    pub connection_secrets: Arc<dyn scarab_secrets::SecretProvider>,
+    pub step_up: StepUpStores,
+    /// The leftover step Pods of finished Runs ([`crate::exec::step_pods`]);
+    /// `None` when the executor is not the k8s one.
+    pub step_pods: Option<crate::exec::step_pods::StepPodSweep>,
+    /// Expired authorization codes; `None` when the OAuth authorization
+    /// server is off.
+    pub oauth: Option<Arc<dyn scarab_identity::OAuthStore>>,
+    /// The registered GitHub Apps, whose secrets are kept.
+    pub github_apps: Arc<dyn scarab_forge::GithubAppStore>,
+}
+
+impl Sweeper {
+    /// One retention pass and one CAS GC pass every `interval`, forever.
+    pub fn spawn(self, interval: std::time::Duration) -> tokio::task::JoinHandle<()> {
+        let Self {
+            db,
+            cas,
+            store,
+            clock,
+            owner,
+            cfg,
+            gc,
+            depot,
+            plugins,
+            delegated_calls,
+            frame_sessions,
+            connection_secrets,
+            step_up,
+            step_pods,
+            oauth,
+            github_apps,
+        } = self;
+        tokio::spawn(async move {
+            let mut orphans = OrphanedConnectionSecrets::default();
+            let mut app_orphans = OrphanedAppSecrets::default();
+            loop {
+                match sweep_retention(db.as_ref(), &store, &clock, &owner, cfg).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(runs = n, "retention sweep pass complete"),
+                    Err(e) => tracing::warn!(error = %e, "retention sweep pass failed"),
+                }
+                match sweep_webhook_deliveries(
+                    db.as_ref(),
+                    &clock,
+                    &owner,
+                    cfg.webhook_delivery_ttl_ms,
+                )
                 .await
-            {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(deliveries = n, "retention: pruned webhook deliveries"),
-                Err(e) => tracing::warn!(error = %e, "webhook delivery prune failed"),
-            }
-            match sweep_uploads(db.as_ref(), &store, &clock, &owner).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(uploads = n, "retention: deleted expired uploads"),
-                Err(e) => tracing::warn!(error = %e, "upload sweep failed"),
-            }
-            if let Some(delegated) = &delegated_calls {
-                match sweep_delegated_calls(db.as_ref(), delegated.as_ref(), &clock, &owner).await {
+                {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(deliveries = n, "retention: pruned webhook deliveries"),
+                    Err(e) => tracing::warn!(error = %e, "webhook delivery prune failed"),
+                }
+                match sweep_uploads(db.as_ref(), &store, &clock, &owner).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(uploads = n, "retention: deleted expired uploads"),
+                    Err(e) => tracing::warn!(error = %e, "upload sweep failed"),
+                }
+                match sweep_delegated_calls(db.as_ref(), delegated_calls.as_ref(), &clock, &owner)
+                    .await
+                {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(rows = n, "retention: pruned delegated calls"),
                     Err(e) => tracing::warn!(error = %e, "delegated call prune failed"),
                 }
-            }
-            if let Some(frames) = &frame_sessions {
-                match sweep_frame_sessions(db.as_ref(), frames.as_ref(), &clock, &owner).await {
+                match sweep_frame_sessions(db.as_ref(), frame_sessions.as_ref(), &clock, &owner)
+                    .await
+                {
                     Ok(0) => {}
                     Ok(n) => {
                         tracing::info!(sessions = n, "retention: pruned plugin frame sessions")
                     }
                     Err(e) => tracing::warn!(error = %e, "plugin frame session prune failed"),
                 }
-            }
-            if let Some(oauth) = &oauth {
-                match sweep_oauth_authorization_codes(db.as_ref(), oauth.as_ref(), &clock, &owner)
+                if let Some(oauth) = &oauth {
+                    match sweep_oauth_authorization_codes(
+                        db.as_ref(),
+                        oauth.as_ref(),
+                        &clock,
+                        &owner,
+                    )
                     .await
-                {
-                    Ok(0) => {}
-                    Ok(n) => {
-                        tracing::info!(codes = n, "retention: pruned OAuth authorization codes")
+                    {
+                        Ok(0) => {}
+                        Ok(n) => {
+                            tracing::info!(codes = n, "retention: pruned OAuth authorization codes")
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "OAuth authorization code prune failed")
+                        }
                     }
-                    Err(e) => tracing::warn!(error = %e, "OAuth authorization code prune failed"),
                 }
-            }
-            if let Some(plugins) = &plugins {
                 match sweep_plugin_broker_journal(db.as_ref(), plugins.as_ref(), &clock, &owner)
                     .await
                 {
@@ -1079,33 +1122,29 @@ pub fn spawn_sweeper(
                     Ok(n) => tracing::info!(entries = n, "retention: pruned broker journal"),
                     Err(e) => tracing::warn!(error = %e, "broker journal prune failed"),
                 }
-                if let Some(secrets) = &connection_secrets {
-                    match sweep_orphaned_connection_secrets(
-                        db.as_ref(),
-                        plugins.as_ref(),
-                        secrets.as_ref(),
-                        &clock,
-                        &owner,
-                        &mut orphans,
-                    )
-                    .await
-                    {
-                        Ok(0) => {}
-                        Ok(n) => tracing::info!(
-                            credentials = n,
-                            "retention: deleted orphaned plugin connection credentials"
-                        ),
-                        Err(e) => {
-                            tracing::warn!(error = %e, "plugin connection credential sweep failed")
-                        }
+                match sweep_orphaned_connection_secrets(
+                    db.as_ref(),
+                    plugins.as_ref(),
+                    connection_secrets.as_ref(),
+                    &clock,
+                    &owner,
+                    &mut orphans,
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(
+                        credentials = n,
+                        "retention: deleted orphaned plugin connection credentials"
+                    ),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "plugin connection credential sweep failed")
                     }
                 }
-            }
-            if let (Some(apps), Some(secrets)) = (&github_apps, &connection_secrets) {
                 match sweep_orphaned_github_app_secrets(
                     db.as_ref(),
-                    apps.as_ref(),
-                    secrets.as_ref(),
+                    github_apps.as_ref(),
+                    connection_secrets.as_ref(),
                     &clock,
                     &owner,
                     &mut app_orphans,
@@ -1119,13 +1158,11 @@ pub fn spawn_sweeper(
                     ),
                     Err(e) => tracing::warn!(error = %e, "GitHub App secret sweep failed"),
                 }
-            }
-            if let Some((challenges, step_up, events)) = &step_up {
                 match sweep_step_up(
                     db.as_ref(),
-                    challenges.as_ref(),
-                    step_up.as_ref(),
-                    events.as_ref(),
+                    step_up.challenges.as_ref(),
+                    step_up.confirmations.as_ref(),
+                    step_up.events.as_ref(),
                     &clock,
                     &owner,
                 )
@@ -1135,41 +1172,42 @@ pub fn spawn_sweeper(
                     Ok(n) => tracing::info!(rows = n, "retention: reaped step-up rows"),
                     Err(e) => tracing::warn!(error = %e, "step-up reap failed"),
                 }
-            }
-            // Leftover step Pods of finished Runs (git-bug 986542a); `None`
-            // when the executor is not the k8s one.
-            if let Some(sweep) = &step_pods {
-                if let Err(e) = crate::exec::step_pods::sweep_step_pods(
-                    &db,
-                    sweep.cluster.as_ref(),
+
+                // Leftover step Pods of finished Runs (git-bug 986542a); `None`
+                // when the executor is not the k8s one.
+                if let Some(sweep) = &step_pods {
+                    if let Err(e) = crate::exec::step_pods::sweep_step_pods(
+                        &db,
+                        sweep.cluster.as_ref(),
+                        &clock,
+                        RETENTION_LEASE,
+                        RETENTION_LEASE_TTL_MS,
+                        &owner,
+                        sweep.grace_ms,
+                    )
+                    .await
+                    {
+                        tracing::warn!(error = %e, "step pod sweep failed");
+                    }
+                }
+                if let Err(e) = sweep_cas(
+                    db.as_ref(),
+                    &cas,
+                    &store,
                     &clock,
-                    RETENTION_LEASE,
-                    RETENTION_LEASE_TTL_MS,
                     &owner,
-                    sweep.grace_ms,
+                    gc,
+                    depot.as_deref(),
                 )
                 .await
                 {
-                    tracing::warn!(error = %e, "step pod sweep failed");
+                    tracing::warn!(error = %e, "cas gc pass failed");
                 }
+                // The pass freed its mark set: hand those pages back rather than
+                // keep them until the next pass.
+                crate::base::process::malloc::return_freed();
+                tokio::time::sleep(interval).await;
             }
-            if let Err(e) = sweep_cas(
-                db.as_ref(),
-                &cas,
-                &store,
-                &clock,
-                &owner,
-                gc,
-                depot.as_deref(),
-            )
-            .await
-            {
-                tracing::warn!(error = %e, "cas gc pass failed");
-            }
-            // The pass freed its mark set: hand those pages back rather than
-            // keep them until the next pass.
-            crate::base::process::malloc::return_freed();
-            tokio::time::sleep(interval).await;
-        }
-    })
+        })
+    }
 }

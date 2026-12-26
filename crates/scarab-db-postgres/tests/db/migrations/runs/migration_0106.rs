@@ -65,7 +65,8 @@ async fn a_0_7_2_run_reads_after_0106_to_0108_with_no_new_facts() {
     for c in ADDED {
         assert!(cols.iter().any(|x| x == c), "{c} missing: {cols:?}");
     }
-    let facts: Vec<(Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    type Fact = Option<String>;
+    let facts: Vec<(Fact, Fact, Fact, Fact)> = sqlx::query_as(
         "SELECT pipeline_path, pipeline_source, superseded_by, origin_pr_head FROM runs ORDER BY id",
     )
     .fetch_all(&pool)

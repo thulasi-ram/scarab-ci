@@ -750,7 +750,6 @@ mod tests {
                 init_container_statuses: Some(vec![egress]),
                 ..Default::default()
             }),
-            ..Default::default()
         }
     }
 
