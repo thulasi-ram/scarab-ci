@@ -68,7 +68,10 @@ pub use inputs::{
     cache_key, input_signature, invalidation_set, workspace_input_steps, workspace_inputs,
     FileInputRoot, PassThrough,
 };
-pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StatusClaim, StepChange};
+pub use intervention::{
+    InterventionWrite, ProjectCommit, RunGuard, RunIntervention, StatusClaim, StepChange,
+    REFUSAL_STATUS,
+};
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::{
     ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogChunkMeta, LogLease,

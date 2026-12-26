@@ -18,6 +18,22 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **The first start builds an index on the `outbox` table**, without blocking writes. It holds refused Runs only, so it
+  is small, but Postgres reads the whole table once to build it. To build it before the upgrade:
+  `CREATE INDEX CONCURRENTLY outbox_refusal_sha_idx ON outbox ((payload->>'sha')) WHERE kind = 'refusal_status';`
+- **To roll back to 0.31**, scale the servers to zero, back up the database and run `rollback/0175_revert.sql`.
+
+### Bug Fixes
+
+- **A refused Run stays visible on its commit.** When a pipeline had a Run on a commit and another event on the same
+  commit was refused, for example by a Policy, the Run's later `success` replaced the refusal's `failure`. The refusal
+  now stays until a Run of the pipeline is started, rerun or retried on that commit. A refused Run of a fork's code no
+  longer replaces the status of a Run of the repository's own code: it posts as `scarab/<pipeline> (fork)`. While an
+  upgrade is under way, a server of the old version can still post in the old order.
+  See [Commit statuses](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#commit-statuses).
+
 ## [0.31.1] - 2026-12-27
 
 ### Enhancement

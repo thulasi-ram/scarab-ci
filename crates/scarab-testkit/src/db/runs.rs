@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::RunStore;
 use scarab_engine::{
-    AttemptOutcome, DbError, EventKind, InterventionWrite, OutboxMessage, RunGuard, RunId,
-    RunIntervention, RunService, RunStatus, RunSummary, ServiceStatus, StatusClaim, StepId,
+    AttemptOutcome, DbError, EventKind, InterventionWrite, OutboxMessage, ProjectCommit, RunGuard,
+    RunId, RunIntervention, RunService, RunStatus, RunSummary, ServiceStatus, StatusClaim, StepId,
     StepStatus, Timestamp,
 };
 
@@ -235,7 +235,7 @@ impl InMemoryState {
     fn status_claims(
         &self,
         run: &RunId,
-        sha: &str,
+        commit: ProjectCommit<'_>,
         after: Option<&StatusClaim>,
         limit: u32,
     ) -> Vec<StatusClaim> {
@@ -243,9 +243,17 @@ impl InMemoryState {
             let same_commit = self
                 .run_origin
                 .get(r)
-                .is_some_and(|(_, _, _, s, _, _, _)| s.as_deref() == Some(sha));
-            let id = self.run_repository_id.get(run);
-            let same_repository = match (self.run_tenant.get(run), self.run_tenant.get(r)) {
+                .is_some_and(|(_, _, _, s, _, _, _)| s.as_deref() == Some(commit.sha));
+            let of_the_commit = (commit.org.to_string(), commit.project.to_string());
+            let tenant = match self.runs.contains_key(run) {
+                true => self.run_tenant.get(run),
+                false => Some(&of_the_commit),
+            };
+            let id = match self.runs.contains_key(run) {
+                true => self.run_repository_id.get(run),
+                false => self.forge_repo_ids.get(&of_the_commit).map(|(id, _)| id),
+            };
+            let same_repository = match (tenant, self.run_tenant.get(r)) {
                 (Some((org, project)), Some((its_org, its_project))) => {
                     org == its_org
                         && (project == its_project
@@ -594,11 +602,11 @@ impl RunStore for InMemoryDb {
     async fn status_claims(
         &self,
         run: &RunId,
-        sha: &str,
+        commit: ProjectCommit<'_>,
         after: Option<&StatusClaim>,
         limit: u32,
     ) -> Result<Vec<StatusClaim>, DbError> {
-        Ok(self.state().status_claims(run, sha, after, limit))
+        Ok(self.state().status_claims(run, commit, after, limit))
     }
 
     async fn commit_run_transition(

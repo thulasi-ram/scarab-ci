@@ -193,6 +193,20 @@ async fn migrate_builds_runs_start_key_idx_again_when_it_is_invalid() {
     .await;
 }
 
+/// 0175's `outbox_refusal_sha_idx`, the refused Runs of one commit.
+#[tokio::test]
+async fn migrate_builds_outbox_refusal_sha_idx_again_when_it_is_invalid() {
+    rebuilds_an_invalid_concurrent_index("outbox_refusal_sha_idx", "outbox", "kind", 175, |db| {
+        Box::pin(async move {
+            for key in ["r1", "r2"] {
+                let refusal = super::msg(&RunId(key.into()), scarab_engine::REFUSAL_STATUS, key);
+                db.enqueue_outbox(&refusal).await.unwrap();
+            }
+        })
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn migrate_builds_runs_replace_waiting_idx_again_when_it_is_invalid() {
     rebuilds_an_invalid_concurrent_index(

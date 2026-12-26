@@ -5,21 +5,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use scarab_engine::{
-    CheckLane, CheckLaneChanged, Clock, Db, DbError, LaneVerdict, OutboxMessage, RunGuard, RunId,
-    RunStatus, StatusClaim, StepRun, StepStatus, Timestamp, CHECK_LANE_CHANGED,
-    MAX_DELIVERY_ATTEMPTS, RUN_STATUS_CHANGED,
+    CheckLane, CheckLaneChanged, Clock, Db, DbError, LaneVerdict, OutboxMessage, ProjectCommit,
+    RunGuard, RunId, RunStatus, StatusClaim, StepRun, StepStatus, Timestamp, CHECK_LANE_CHANGED,
+    MAX_DELIVERY_ATTEMPTS, REFUSAL_STATUS, RUN_STATUS_CHANGED,
 };
 use scarab_forge::ForgeError;
 
 use crate::base::run_facts::{root_trigger_is_fork_code, run_trigger, trigger_chain_root};
 use crate::launch::origin::{origin_sha, run_id_for};
-
-/// Outbox kind of the commit status for a pipeline refused on a forge
-/// event: it did not compile, its `when:` could not be decided, a chain of
-/// follow-ups refused it, or admission refused it. [`drain_forge_statuses`]
-/// posts it beside the Runs' statuses, with the same retries and
-/// dead-lettering.
-pub const REFUSAL_STATUS: &str = "refusal_status";
 
 /// How long one `set_status` may take, token mint included, before the drain
 /// counts it as failed. Shorter than the shortest stall cutoff an operator may
@@ -53,7 +46,9 @@ const CLAIMS_PAGE: u32 = 32;
 /// redelivered webhook is stopped earlier, by the replay guard). Every other
 /// event gets a new id, so a refusal on a commit where a later Run of the
 /// pipeline has since posted its own status is posted again, and the check
-/// does not keep that Run's status (git-bug e5089fd). An event with no
+/// does not keep that Run's status (git-bug e5089fd). From this message's
+/// time on the refusal owns the status name, as a Run started then would
+/// ([`drain_forge_statuses`]). An event with no
 /// commit has nothing to post on. A failed enqueue is logged and the
 /// delivery goes on.
 pub(crate) async fn enqueue_refusal_status(
@@ -66,10 +61,11 @@ pub(crate) async fn enqueue_refusal_status(
     target_path: &str,
 ) {
     let now = clock.now().await;
-    let origin = status_origin(db, &event.context()["event"]).await;
+    // A chain that cannot be read is one with no known root.
+    let root = trigger_chain_root(db, &event.context()["event"]).await;
     let Some(msg) = refusal_status_message(
         event,
-        &origin,
+        root.ok().flatten().as_ref(),
         path,
         pipeline_name,
         description,
@@ -101,11 +97,12 @@ pub(crate) fn status_sha(event: &scarab_forge::Event) -> Option<String> {
 }
 
 /// The outbox row of [`enqueue_refusal_status`]: `None` for an event with no
-/// commit to post on. `origin` is the trigger kind its chain started from
-/// ([`status_origin`]), which picks the context ([`status_context`]).
+/// commit to post on. `root` is the trigger its chain started from
+/// ([`trigger_chain_root`]): it picks the context ([`status_context`]), and
+/// says whether the refusal is of a fork's code, as it does for a Run.
 pub(crate) fn refusal_status_message(
     event: &scarab_forge::Event,
-    origin: &str,
+    root: Option<&serde_json::Value>,
     path: &str,
     pipeline_name: &str,
     description: &str,
@@ -116,7 +113,8 @@ pub(crate) fn refusal_status_message(
     let repo = event.repo()?;
     let sha = status_sha(event)?;
     let (org, project) = (&repo.owner, &repo.name);
-    let context = status_context(Some(pipeline_name), origin);
+    let origin = origin_kind(&event.context()["event"], root);
+    let context = status_context(Some(pipeline_name), &origin);
     let description = scarab_forge::cap_status_description(description);
     let run = run_id_for(event, path);
     let digest = Sha256::digest(format!(
@@ -134,6 +132,7 @@ pub(crate) fn refusal_status_message(
             "context": context,
             "description": description,
             "target_path": target_path,
+            "fork": root.is_none_or(root_trigger_is_fork_code),
         }),
         idempotency_key: format!("{REFUSAL_STATUS}:{key}"),
         at: now,
@@ -188,7 +187,7 @@ pub(crate) fn refusal_status_message(
 ///
 /// Cost, beyond what a post needs to say: one update by primary key per
 /// message for the claim, and before and after each post one read of the
-/// commit's Runs by an index, of the trigger of each Run of the pipeline down
+/// commit's refusals and one of its Runs, each by an index, of the trigger of each Run of the pipeline down
 /// to the owner, and of the owner's row, for a Check lane also its Steps. Down
 /// to the owner is every Run of the pipeline when all are fork code.
 ///
@@ -200,12 +199,16 @@ pub(crate) fn refusal_status_message(
 ///
 /// It posts the [`REFUSAL_STATUS`] messages the same way: the `failure` on a
 /// commit whose pipeline the event did not start (it did not compile, or was
-/// refused). A refusal posts the default context only: no Run started, so
-/// a Check lane a branch protection rule requires stays absent, which keeps
-/// the merge blocked. A refusal owns no name and no Run owns one over it:
-/// beside a Run of its pipeline on the same commit, whichever posts last
-/// shows, as before Runs had an owner, a refused fork event's included
-/// (git-bug d993241).
+/// refused). **A refusal owns the name as a Run started at that moment
+/// would** (git-bug d993241): a Run that was on the commit before it and
+/// passes later does not hide it, and a Run started, rerun or retried after it
+/// takes the name over. Of a Run and a refusal at one time the refusal has it.
+/// The times are those of the replicas' clocks, as between two Runs: of two
+/// starts closer together than the clocks are apart, either can be the later.
+/// A refused fork event is to an own-code Run what a fork's Run is, and an
+/// own-code refusal keeps a fork's Run off the plain name. A refusal posts no
+/// lane's name: no Run started, so a Check lane a branch protection rule
+/// requires stays absent, which keeps the merge blocked.
 ///
 /// And the [`CHECK_LANE_CHANGED`] messages: the verdict of each Check lane
 /// under its own context. The scheduler writes them as lanes settle; each
@@ -397,17 +400,23 @@ fn newest_of_each(msgs: &[OutboxMessage]) -> HashMap<(&RunId, Subject), i64> {
     newest
 }
 
-/// A commit status name a message may change.
-enum StatusName {
-    /// A refusal's: an event of its own, which no Run owns.
-    Refusal,
-    /// The one of `kind` for the Runs named as `run` is, or for their Check
-    /// lane `lane`.
-    OfRun {
-        run: NamedRun,
-        lane: Option<String>,
-        kind: NameKind,
-    },
+/// A commit status name a message may change: the one of `kind` for the Runs
+/// and refusals named as `of` is, or for their Check lane `lane`.
+struct StatusName {
+    of: Named,
+    lane: Option<String>,
+    kind: NameKind,
+}
+
+/// The Run or the refusal a message is of, and the plain name it posts under.
+#[derive(Clone)]
+struct Named {
+    run: RunId,
+    repo: scarab_forge::RepoRef,
+    sha: String,
+    /// Its context of [`NameKind::Plain`], not that of a lane.
+    plain: String,
+    fork_code: bool,
 }
 
 /// The two names the Runs of one pipeline on one commit can post under.
@@ -419,6 +428,15 @@ enum NameKind {
     Plain,
     /// `scarab/<pipeline> (fork)`: of the fork Runs beside an own-code Run.
     Fork,
+}
+
+impl NameKind {
+    fn of_plain(self, plain: String) -> String {
+        match self {
+            Self::Plain => plain,
+            Self::Fork => format!("{plain} (fork)"),
+        }
+    }
 }
 
 /// A Run that posts commit statuses, with what decides the names it posts
@@ -481,34 +499,118 @@ impl NamedRun {
                 status_context(Some(&format!("{pipeline}/{lane}")), &self.origin)
             }
         };
-        Some(match kind {
-            NameKind::Plain => plain,
-            NameKind::Fork => format!("{plain} (fork)"),
-        })
+        Some(kind.of_plain(plain))
+    }
+}
+
+impl Named {
+    fn run(run: &NamedRun) -> Self {
+        let pipeline = run.pipeline.as_deref();
+        Self {
+            run: run.run.clone(),
+            repo: run.repo.clone(),
+            sha: run.sha.clone(),
+            plain: status_context(pipeline, &run.origin),
+            fork_code: run.fork_code,
+        }
+    }
+
+    fn refusal(refusal: &Refusal) -> Self {
+        Self {
+            run: refusal.run.clone(),
+            repo: refusal.repo.clone(),
+            sha: refusal.sha.clone(),
+            plain: refusal.context.clone(),
+            fork_code: refusal.fork_code,
+        }
+    }
+
+    fn commit(&self) -> ProjectCommit<'_> {
+        ProjectCommit {
+            org: &self.repo.owner,
+            project: &self.repo.name,
+            sha: &self.sha,
+        }
     }
 
     /// The Run of `claim`, when its names are those of this one, whoever's
     /// code either builds. The pipeline is compared first: it needs no read.
+    /// What the trigger adds to a name comes after the pipeline.
     async fn named_alike(
         &self,
         db: &dyn Db,
         claim: &StatusClaim,
     ) -> Result<Option<NamedRun>, DbError> {
-        let branch = |pipeline: &Option<String>| status_context(pipeline.as_deref(), "");
-        if branch(&claim.pipeline) != branch(&self.pipeline) {
+        if !self
+            .plain
+            .starts_with(&status_context(claim.pipeline.as_deref(), ""))
+        {
             return Ok(None);
         }
-        let other = Self::read(db, &claim.run, claim.pipeline.clone()).await?;
-        let plain = |run: &Self| run.context(None, NameKind::Plain);
-        Ok(other.filter(|other| plain(other) == plain(self)))
+        let other = NamedRun::read(db, &claim.run, claim.pipeline.clone()).await?;
+        Ok(other.filter(|other| Named::run(other).plain == self.plain))
+    }
+}
+
+/// What a [`REFUSAL_STATUS`] message says ([`refusal_status_message`]).
+#[derive(Clone)]
+struct Refusal {
+    /// The message, which is this refusal alone.
+    id: scarab_engine::OutboxId,
+    /// The id a Run of the event would have had.
+    run: RunId,
+    at: Timestamp,
+    repo: scarab_forge::RepoRef,
+    sha: String,
+    context: String,
+    description: Option<String>,
+    target_path: String,
+    fork_code: bool,
+}
+
+impl Refusal {
+    /// `None` for a malformed payload.
+    fn of(msg: &OutboxMessage) -> Option<Self> {
+        let p = &msg.payload;
+        let field = |v: &serde_json::Value| v.as_str().map(str::to_string);
+        Some(Self {
+            id: msg.id,
+            run: msg.run.clone(),
+            at: msg.at,
+            repo: scarab_forge::RepoRef {
+                owner: field(&p["repo"]["owner"])?,
+                name: field(&p["repo"]["name"])?,
+            },
+            sha: field(&p["sha"])?,
+            context: field(&p["context"])?,
+            description: field(&p["description"]),
+            target_path: field(&p["target_path"])?,
+            // A message of before 0.32 has none, and posts where it did.
+            fork_code: p["fork"].as_bool().unwrap_or(false),
+        })
+    }
+
+    /// The `failure` it posts under its name of `kind`.
+    fn post(&self, kind: NameKind, public_url: &str) -> Post {
+        let commit = scarab_forge::Commit {
+            sha: self.sha.clone(),
+            message: String::new(),
+        };
+        let status = scarab_forge::Status {
+            context: kind.of_plain(self.context.clone()),
+            state: scarab_forge::StatusState::Failure,
+            target_url: format!("{}{}", public_url.trim_end_matches('/'), self.target_path),
+            description: self.description.clone(),
+        };
+        (self.repo.clone(), commit, status)
     }
 }
 
 /// What a post says, and what is read again after it.
 enum Standing {
-    /// A refusal.
-    Refused,
-    /// The status of the name's owner.
+    /// A refusal owns the name of this kind.
+    Refused(Box<Refusal>, NameKind),
+    /// The status of the Run that owns the name.
     Owned(Box<OwnerStatus>),
 }
 
@@ -534,7 +636,7 @@ impl Standing {
     /// of the same Run, whose page it links, the same status.
     fn says_the_same_as(&self, now: &Standing) -> bool {
         match (self, now) {
-            (Self::Refused, Self::Refused) => true,
+            (Self::Refused(was, _), Self::Refused(now, _)) => was.id == now.id,
             (Self::Owned(was), Self::Owned(now)) => {
                 was.owner.run == now.owner.run && was.status.says_the_same_as(&now.status)
             }
@@ -568,6 +670,31 @@ impl OwnStatus {
                     || (round(was) == round(now) && old == new)
             }
             _ => false,
+        }
+    }
+}
+
+/// Those of one code, the repository's own or a fork's, that a status name may
+/// be of, as [`Drain::standing`] finds them.
+#[derive(Default)]
+struct Contenders {
+    /// Whether there is one at all: an own-code Run without the lane asked for,
+    /// or an own-code refusal, still keeps a fork's Run off the plain name.
+    any: bool,
+    /// The newest with a status under the name.
+    newest: Option<Standing>,
+    /// The newest refusal, until it is compared.
+    refusal: Option<Refusal>,
+}
+
+impl Contenders {
+    /// Make the refusal the newest, unless there is a newer one or it is older
+    /// than `claim`, the next Run's; `None` when no Run is left.
+    fn refusal_before(&mut self, claim: Option<Timestamp>, kind: NameKind) {
+        let due = |r: &mut Refusal| claim.is_none_or(|at| r.at >= at);
+        if let Some(refusal) = self.refusal.take_if(due) {
+            self.newest
+                .get_or_insert_with(|| Standing::Refused(Box::new(refusal), kind));
         }
     }
 }
@@ -609,7 +736,7 @@ impl Drain<'_> {
             posted: 0,
             end: End::Retired,
         };
-        for name in self.names_of(&msg.run, subject).await? {
+        for name in self.names_of(msg, subject).await? {
             delivery.end = self
                 .post_until_current(msg, &name, owner, &mut delivery.posted)
                 .await?;
@@ -634,7 +761,7 @@ impl Drain<'_> {
             let Some(at) = standing else {
                 return Ok(End::Retired);
             };
-            let Some((repo, commit, status)) = self.post(msg, &at).await? else {
+            let Some((repo, commit, status)) = self.post(&at).await? else {
                 return Ok(End::Retired);
             };
             if *posted > 0 {
@@ -672,63 +799,82 @@ impl Drain<'_> {
     /// The names whose status `subject` may change, the plain one first. None
     /// for a malformed message, and for a Run with no forge trigger (API,
     /// manual).
-    async fn names_of(&self, run: &RunId, subject: &Subject) -> Result<Vec<StatusName>, DbError> {
+    async fn names_of(
+        &self,
+        msg: &OutboxMessage,
+        subject: &Subject,
+    ) -> Result<Vec<StatusName>, DbError> {
         let lane = match subject {
-            Subject::Refusal(_) => return Ok(vec![StatusName::Refusal]),
-            Subject::Malformed => return Ok(Vec::new()),
-            Subject::Run => None,
             Subject::Lane(lane) => Some(lane),
+            Subject::Run | Subject::Refusal(_) => None,
+            Subject::Malformed => return Ok(Vec::new()),
         };
-        let pipeline = self.db.run_pipeline(run).await?;
-        let Some(run) = NamedRun::read(self.db, run, pipeline).await? else {
+        let of = if let Subject::Refusal(_) = subject {
+            Refusal::of(msg).as_ref().map(Named::refusal)
+        } else {
+            let pipeline = self.db.run_pipeline(&msg.run).await?;
+            let run = NamedRun::read(self.db, &msg.run, pipeline).await?;
+            run.as_ref().map(Named::run)
+        };
+        let Some(of) = of else {
             return Ok(Vec::new());
         };
-        let kinds: &[NameKind] = match run.fork_code {
+        let kinds: &[NameKind] = match of.fork_code {
             true => &[NameKind::Plain, NameKind::Fork],
             false => &[NameKind::Plain],
         };
         Ok(kinds
             .iter()
-            .map(|&kind| StatusName::OfRun {
-                run: run.clone(),
+            .map(|&kind| StatusName {
+                of: of.clone(),
                 lane: lane.cloned(),
                 kind,
             })
             .collect())
     }
 
-    /// What stands under `name`: the status of the Run that owns it, or `None`
-    /// when no Run does ([`NameKind`]). The owner is the newest claim among the
-    /// Runs of the name's code, for a Check lane among those that have the
-    /// lane. A Run a redelivery replaced has no claim (ADR-0083 §4): a message
-    /// it left posts what another Run of the name says, or nothing.
+    /// What stands under `name`: the refusal or the status of the Run that owns
+    /// it, or `None` when neither does ([`NameKind`]). The owner is the newest
+    /// claim among those of the name's code, for a Check lane among the Runs
+    /// that have the lane. A Run a redelivery replaced has no claim (ADR-0083
+    /// §4): a message it left posts what another Run of the name says, or
+    /// nothing.
     async fn standing(&self, name: &StatusName) -> Result<Option<Standing>, DbError> {
-        let (asked, lane, kind) = match name {
-            StatusName::Refusal => return Ok(Some(Standing::Refused)),
-            StatusName::OfRun { run, lane, kind } => (run, lane.as_deref(), *kind),
-        };
-        // The newest of each code with a status here, and whether there is an
-        // own-code Run at all: one without the lane still keeps a fork's Run
-        // off the plain name.
-        let (mut of_own_code, mut of_a_fork) = (None, None);
-        let mut own_code_run = false;
+        let StatusName { of, lane, kind } = name;
+        let (lane, kind) = (lane.as_deref(), *kind);
+        let mut own = Contenders::default();
+        let mut fork = Contenders::default();
+        // Before the Runs: a Run that takes the name from a refusal read here
+        // is then read too.
+        let refusals = self
+            .db
+            .newest_refusal_statuses(of.commit(), &of.plain)
+            .await?;
+        for refusal in refusals.iter().filter_map(Refusal::of) {
+            let of_its_code = if refusal.fork_code {
+                &mut fork
+            } else {
+                &mut own
+            };
+            of_its_code.any = true;
+            of_its_code.refusal = lane.is_none().then_some(refusal);
+        }
         let mut after: Option<StatusClaim> = None;
         loop {
             let page = self
                 .db
-                .status_claims(&asked.run, &asked.sha, after.as_ref(), CLAIMS_PAGE)
+                .status_claims(&of.run, of.commit(), after.as_ref(), CLAIMS_PAGE)
                 .await?;
             for claim in &page {
-                let Some(owner) = asked.named_alike(self.db, claim).await? else {
+                let Some(owner) = of.named_alike(self.db, claim).await? else {
                     continue;
                 };
-                own_code_run |= !owner.fork_code;
-                let newest = match owner.fork_code {
-                    true => &mut of_a_fork,
-                    false => &mut of_own_code,
-                };
-                if newest.is_none() {
-                    *newest = self.own_status(&owner.run, lane).await?.map(|status| {
+                let of_its_code = if owner.fork_code { &mut fork } else { &mut own };
+                of_its_code.any = true;
+                of_its_code.refusal_before(Some(claim.at), kind);
+                if of_its_code.newest.is_none() {
+                    let status = self.own_status(&owner.run, lane).await?;
+                    of_its_code.newest = status.map(|status| {
                         Standing::Owned(Box::new(OwnerStatus {
                             owner,
                             kind,
@@ -737,15 +883,18 @@ impl Drain<'_> {
                     });
                 }
                 match kind {
-                    NameKind::Plain if of_own_code.is_some() => return Ok(of_own_code),
-                    NameKind::Fork if own_code_run && of_a_fork.is_some() => return Ok(of_a_fork),
+                    NameKind::Plain if own.newest.is_some() => return Ok(own.newest),
+                    NameKind::Fork if own.any && fork.newest.is_some() => return Ok(fork.newest),
                     _ => {}
                 }
             }
             if page.len() < CLAIMS_PAGE as usize {
+                own.refusal_before(None, kind);
+                fork.refusal_before(None, kind);
                 return Ok(match kind {
-                    NameKind::Plain if !own_code_run => of_a_fork,
-                    _ => None,
+                    NameKind::Plain if own.any => own.newest,
+                    NameKind::Fork if !own.any => None,
+                    _ => fork.newest,
                 });
             }
             after = page.last().cloned();
@@ -773,15 +922,17 @@ impl Drain<'_> {
         Ok(lane.map(|lane| OwnStatus::Lane { guard, lane, steps }))
     }
 
-    /// The post that says `at`, or `None` when there is nothing to post: a
-    /// malformed refusal, or a lane of a Run stamped with no pipeline name.
-    async fn post(&self, msg: &OutboxMessage, at: &Standing) -> Result<Option<Post>, DbError> {
+    /// The post that says `at`, or `None` when there is nothing to post: a lane
+    /// of a Run stamped with no pipeline name.
+    async fn post(&self, at: &Standing) -> Result<Option<Post>, DbError> {
         let OwnerStatus {
             owner,
             kind,
             status,
         } = match at {
-            Standing::Refused => return Ok(refusal_status_post(msg, self.public_url)),
+            Standing::Refused(refusal, kind) => {
+                return Ok(Some(refusal.post(*kind, self.public_url)))
+            }
             Standing::Owned(owned) => &**owned,
         };
         let (db, run) = (self.db, &owner.run);
@@ -1013,32 +1164,6 @@ fn run_page_url(public_url: &str, repo: &scarab_forge::RepoRef, run: &RunId) -> 
     )
 }
 
-/// The `failure` status a [`REFUSAL_STATUS`] message posts
-/// ([`enqueue_refusal_status`]), or `None` for a malformed payload.
-fn refusal_status_post(msg: &OutboxMessage, public_url: &str) -> Option<Post> {
-    let p = &msg.payload;
-    let field = |v: &serde_json::Value| v.as_str().map(str::to_string);
-    let repo = scarab_forge::RepoRef {
-        owner: field(&p["repo"]["owner"])?,
-        name: field(&p["repo"]["name"])?,
-    };
-    let commit = scarab_forge::Commit {
-        sha: field(&p["sha"])?,
-        message: String::new(),
-    };
-    let status = scarab_forge::Status {
-        context: field(&p["context"])?,
-        state: scarab_forge::StatusState::Failure,
-        target_url: format!(
-            "{}{}",
-            public_url.trim_end_matches('/'),
-            field(&p["target_path"])?
-        ),
-        description: field(&p["description"]),
-    };
-    Some((repo, commit, status))
-}
-
 /// The commit-status context a Run posts under: `scarab/<pipeline>`, one per
 /// pipeline, so two pipelines on one commit do not overwrite each other's
 /// status. `<pipeline>` is the Run's pipeline name (its `name:`, else the
@@ -1047,7 +1172,7 @@ fn refusal_status_post(msg: &OutboxMessage, public_url: &str) -> Option<Post> {
 /// `<pipeline>/<lane>` as the name.
 ///
 /// A Run whose chain started from a tag or a release (`origin`,
-/// [`status_origin`]) posts under `scarab/<pipeline> (tag)` or
+/// [`origin_kind`]) posts under `scarab/<pipeline> (tag)` or
 /// `scarab/<pipeline> (release)`: anyone who can push a tag can point it at
 /// any commit, a pull request's head included, so its Run must never set
 /// or overwrite the status a branch protection rule requires of that
@@ -1095,13 +1220,6 @@ impl StatusOrigin {
             Self::Branch => None,
         }
     }
-}
-
-/// The trigger kind a refusal's event started from ([`origin_kind`]). A chain
-/// that cannot be read is one with no known root.
-async fn status_origin(db: &dyn Db, trigger: &serde_json::Value) -> String {
-    let root = trigger_chain_root(db, trigger).await.ok().flatten();
-    origin_kind(trigger, root.as_ref())
 }
 
 /// The trigger kind a recorded trigger's chain started from, for its

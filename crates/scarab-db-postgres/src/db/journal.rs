@@ -1,6 +1,7 @@
 //! `impl JournalStore for PostgresDb`: the event log and the outbox.
 
 use scarab_engine::stores::JournalStore;
+use scarab_engine::ProjectCommit;
 
 use crate::*;
 
@@ -83,20 +84,43 @@ impl JournalStore for PostgresDb {
         }
         let rows = claim.fetch_all(self.pool()).await.map_err(db_err)?;
 
-        let mut claimed: Vec<OutboxMessage> = rows
-            .into_iter()
-            .map(|r| OutboxMessage {
-                id: OutboxId(r.get::<i64, _>("id")),
-                run: RunId(r.get::<String, _>("run_id")),
-                kind: r.get::<String, _>("kind"),
-                payload: r.get::<Value, _>("payload"),
-                idempotency_key: r.get::<String, _>("idempotency_key"),
-                at: Timestamp(r.get::<i64, _>("created_at")),
-            })
-            .collect();
+        let mut claimed: Vec<OutboxMessage> = rows.iter().map(outbox_message).collect();
         // RETURNING has no order; hand the batch out oldest first.
         claimed.sort_by_key(|m| m.id.0);
         Ok(claimed)
+    }
+
+    async fn newest_refusal_statuses(
+        &self,
+        commit: ProjectCommit<'_>,
+        context: &str,
+    ) -> Result<Vec<OutboxMessage>, DbError> {
+        // Through `outbox_refusal_sha_idx` (0175): the kind is spelled out as
+        // in its predicate, and is `REFUSAL_STATUS`.
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (fork) id, run_id, kind, payload, idempotency_key, created_at
+             FROM (
+                 SELECT *, COALESCE(payload->>'fork', 'false') = 'true' AS fork
+                 FROM outbox
+                 WHERE kind = 'refusal_status' AND payload->>'sha' = $1
+                   AND payload->'repo'->>'owner' = $2
+                   AND (payload->'repo'->>'name' = $3
+                        OR payload->'repo'->>'name' IN (
+                            SELECT other.name FROM forge_repos me
+                            JOIN forge_repos other USING (owner, forge_repo_id)
+                            WHERE me.owner = $2 AND me.name = $3))
+                   AND payload->>'context' = $4
+             ) refusals
+             ORDER BY fork, created_at DESC, id DESC",
+        )
+        .bind(commit.sha)
+        .bind(commit.org)
+        .bind(commit.project)
+        .bind(context)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(outbox_message).collect())
     }
 
     async fn renew_outbox_claim(

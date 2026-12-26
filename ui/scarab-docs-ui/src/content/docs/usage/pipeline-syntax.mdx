@@ -331,8 +331,12 @@ One commit can have several Runs of a pipeline: a push and a pull request each s
 starts it again. The status is that of the Run started last, and it links that Run. A Rerun or a
 Retry counts as a start: the status goes back to `pending` at once and then shows that Run's result.
 An older Run that ends later changes nothing. A Check lane shows the last started Run that has
-the lane. A refused Run has no part in this order: its `failure` and the status of a Run on the same
-commit replace each other, and the one posted last shows.
+the lane.
+
+A refused Run takes the status as a started one does. Say a push starts a Run of `ci`, and the pull
+request event on the same commit is then refused by a [Policy](/scarab-ci/usage/policies/): the status is
+a `failure` that says why, and it stays when the push's Run passes. Once the cause is fixed, start,
+rerun or retry a Run of the pipeline on that commit, and the status is that Run's.
 
 A Run of a fork's code never replaces the status of a Run of the repository's own code. Anyone can open a
 pull request from a fork whose head is a commit of your repository, and a pass there must not hide a
@@ -344,6 +348,11 @@ fork with the same head commit passes it:
 |--------|-------|-------|
 | `scarab/ci` | `failure` | the push's Run |
 | `scarab/ci (fork)` | `success` | the fork's Run |
+
+A refused Run of fork code follows the same rule: beside a Run of your own code its `failure` is
+`scarab/ci (fork)`. And when the Run of your own code was refused, a fork's Run does not replace that
+`failure`, also when it is rerun. Start a Run of your own code on that commit to replace it, for example by hand
+on the branch.
 
 The fork's Run posts under the fork name also when the repository's own Run does not have the lane.
 When all Runs of a pipeline on a commit are of fork code, they post under `scarab/<pipeline>`, so a pull

@@ -4,11 +4,48 @@ use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use scarab_engine::stores::JournalStore;
-use scarab_engine::{DbError, EventKind, OutboxId, OutboxMessage, RunId};
+use scarab_engine::{
+    DbError, EventKind, OutboxId, OutboxMessage, ProjectCommit, RunId, REFUSAL_STATUS,
+};
 
 use super::{InMemoryDb, InMemoryState};
 
 impl InMemoryState {
+    fn newest_refusal_statuses(
+        &self,
+        commit: ProjectCommit<'_>,
+        context: &str,
+    ) -> Vec<OutboxMessage> {
+        let id_of = |project: &str| {
+            let repo = (commit.org.to_string(), project.to_string());
+            self.forge_repo_ids.get(&repo).map(|(id, _)| *id)
+        };
+        let of_the_repository = |project: &str| {
+            let id = id_of(commit.project);
+            project == commit.project || (id.is_some() && id == id_of(project))
+        };
+        let newest = |fork: bool| {
+            self.outbox
+                .iter()
+                .map(|e| &e.msg)
+                .filter(|m| m.kind == REFUSAL_STATUS)
+                .filter(|m| {
+                    let p = &m.payload;
+                    p["sha"] == commit.sha
+                        && p["repo"]["owner"] == commit.org
+                        && p["repo"]["name"].as_str().is_some_and(of_the_repository)
+                        && p["context"] == context
+                        && p["fork"].as_bool().unwrap_or(false) == fork
+                })
+                .max_by_key(|m| (m.at, m.id.0))
+                .cloned()
+        };
+        [newest(false), newest(true)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     fn events(&mut self, run: &RunId) -> Result<Vec<EventKind>, DbError> {
         Ok(self
             .events
@@ -218,6 +255,14 @@ impl JournalStore for InMemoryDb {
         visibility_ms: i64,
     ) -> Result<Vec<OutboxMessage>, DbError> {
         self.state().claim_outbox(owner, kind, limit, visibility_ms)
+    }
+
+    async fn newest_refusal_statuses(
+        &self,
+        commit: ProjectCommit<'_>,
+        context: &str,
+    ) -> Result<Vec<OutboxMessage>, DbError> {
+        Ok(self.state().newest_refusal_statuses(commit, context))
     }
 
     async fn renew_outbox_claim(

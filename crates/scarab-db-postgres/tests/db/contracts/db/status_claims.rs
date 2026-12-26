@@ -5,11 +5,18 @@
 use super::*;
 use scarab_engine::{
     fail_run_creation, DeliveryPipeline, DeliveryRunClaim, InterventionWrite, OutcomeWrite,
-    RunIntervention, StatusClaim,
+    ProjectCommit, RunIntervention, StatusClaim, REFUSAL_STATUS,
 };
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeIdRead, ForgeKind, RepoRef};
 
 const SHA: &str = "abc123";
+
+/// The commit a refused Run was for. A Run's own repository is that of its row.
+const WEB: ProjectCommit<'_> = ProjectCommit {
+    org: "acme",
+    project: "web",
+    sha: SHA,
+};
 
 fn rid(id: &str) -> RunId {
     RunId(id.into())
@@ -34,7 +41,7 @@ async fn seed(db: &dyn Db, run: &str, repo: &str, sha: &str, at: i64) {
 
 /// The claims on `SHA` as a status message of `run` finds them.
 async fn claims(db: &dyn Db, run: &str) -> Vec<(String, i64)> {
-    db.status_claims(&rid(run), SHA, None, 10)
+    db.status_claims(&rid(run), WEB, None, 10)
         .await
         .unwrap()
         .into_iter()
@@ -85,7 +92,7 @@ async fn a_run_claims_at_its_creation_and_at_each_claim_written(db: &dyn Db) {
     let mut found: Vec<StatusClaim> = Vec::new();
     loop {
         let page = db
-            .status_claims(&rid("r1"), SHA, found.last(), 1)
+            .status_claims(&rid("r1"), WEB, found.last(), 1)
             .await
             .unwrap();
         if page.is_empty() {
@@ -223,8 +230,107 @@ async fn only_runs_of_one_repository_compete<D: Db + ForgeConnectionStore>(db: &
     );
     assert_eq!(claims(db, "mirror").await, listed(&[("mirror", 40)]));
     assert_eq!(claims(db, "elsewhere").await, listed(&[("elsewhere", 50)]));
+    // A refused Run has no row: the Runs of the repository it was for.
+    assert_eq!(
+        claims(db, "refused").await,
+        listed(&[("renamed", 30), ("web", 20), ("no-id", 10)])
+    );
+    // And its message is found under each name of that repository.
+    let mut refusal = msg(&rid("refused"), REFUSAL_STATUS, "refused");
+    refusal.payload = serde_json::json!({
+        "repo": { "owner": "acme", "name": "site" }, "sha": SHA, "context": "scarab/ci",
+    });
+    db.enqueue_outbox(&refusal).await.unwrap();
+    for (org, project, found) in [
+        ("acme", "site", 1),
+        ("acme", "web", 1),
+        ("acme", "mirror", 0),
+        ("acme", "unbound", 0),
+        ("other", "web", 0),
+    ] {
+        let commit = ProjectCommit {
+            org,
+            project,
+            sha: SHA,
+        };
+        let refusals = db.newest_refusal_statuses(commit, "scarab/ci").await;
+        assert_eq!(refusals.unwrap().len(), found, "{org}/{project}");
+    }
 }
 contract_test!(
     only_the_runs_of_one_repository_compete,
     only_runs_of_one_repository_compete
+);
+
+/// A refusal is found by its commit and status name after it was posted too,
+/// the newest of the repository's own code and the newest of a fork's. One an
+/// older server wrote does not say whose code it is, and counts as own code.
+/// Kills: a refusal lost once its message is dispatched; an older one found; a
+/// fork's that hides the own-code one; one of another repository, commit, name
+/// or kind.
+async fn the_newest_refusal_of_each_code_is_found(db: &dyn Db) {
+    let refuse = |key: &'static str, at: i64, fork: Option<bool>, change: (&str, &str)| {
+        let mut payload = serde_json::json!({
+            "repo": { "owner": "acme", "name": "web" },
+            "sha": SHA,
+            "context": "scarab/ci",
+        });
+        if let Some(fork) = fork {
+            payload["fork"] = fork.into();
+        }
+        if !change.0.is_empty() {
+            *payload.pointer_mut(change.0).unwrap() = change.1.into();
+        }
+        OutboxMessage {
+            payload,
+            at: Timestamp(at),
+            ..msg(&rid(key), REFUSAL_STATUS, key)
+        }
+    };
+    let found = || async {
+        let mut found: Vec<String> = db
+            .newest_refusal_statuses(WEB, "scarab/ci")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.idempotency_key)
+            .collect();
+        found.sort();
+        found
+    };
+    for other in [
+        refuse("org", 90, Some(false), ("/repo/owner", "other")),
+        refuse("project", 90, Some(false), ("/repo/name", "site")),
+        refuse("commit", 90, Some(false), ("/sha", "def456")),
+        refuse("name", 90, Some(false), ("/context", "scarab/ci (tag)")),
+        OutboxMessage {
+            kind: "run_status_changed".into(),
+            ..refuse("kind", 90, Some(false), ("", ""))
+        },
+    ] {
+        db.enqueue_outbox(&other).await.unwrap();
+    }
+    assert!(found().await.is_empty());
+
+    for refusal in [
+        refuse("fork-new", 40, Some(true), ("", "")),
+        refuse("own-new", 30, None, ("", "")),
+        refuse("own-old", 20, Some(false), ("", "")),
+        refuse("fork-old", 10, Some(true), ("", "")),
+    ] {
+        db.enqueue_outbox(&refusal).await.unwrap();
+    }
+    assert_eq!(found().await, ["fork-new", "own-new"]);
+    let claimed = db
+        .claim_outbox("drainer", Some(REFUSAL_STATUS), 100, 60_000)
+        .await
+        .unwrap();
+    for m in &claimed {
+        db.mark_dispatched(m.id).await.unwrap();
+    }
+    assert_eq!(found().await, ["fork-new", "own-new"]);
+}
+contract_test!(
+    newest_refusal_of_each_code,
+    the_newest_refusal_of_each_code_is_found
 );

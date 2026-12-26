@@ -488,10 +488,10 @@ async fn record_pipeline_refusal(
         refused_run_row(event, r.path, r.reason_kind, message, &errors, now)
     });
     let status = r.status.as_ref().and_then(|(name, description, target)| {
-        // A webhook event is never a follow-up: its own kind is its chain's.
+        // A webhook event is never a follow-up: it is its chain's root.
         refusal_status_message(
             event,
-            event.trigger_kind().as_str(),
+            Some(&event.context()["event"]),
             r.path,
             name,
             description,
