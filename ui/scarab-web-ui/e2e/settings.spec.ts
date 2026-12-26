@@ -1177,21 +1177,21 @@ test("Appearance switches the palette and the mode, and the choice survives a re
   await page.goto("/settings/appearance");
   await expect(page.getByRole("heading", { level: 1, name: "Appearance", exact: true })).toBeVisible();
   const html = page.locator("html");
-  await expect(html).toHaveAttribute("data-palette", "emerald");
-
-  await page.getByRole("radio", { name: /Mono/ }).click();
   await expect(html).toHaveAttribute("data-palette", "mono");
-  await expect(page.getByRole("radio", { name: /Mono/ })).toBeChecked();
+
+  await page.getByRole("radio", { name: /Emerald/ }).click();
+  await expect(html).toHaveAttribute("data-palette", "emerald");
+  await expect(page.getByRole("radio", { name: /Emerald/ })).toBeChecked();
 
   await page.getByRole("radio", { name: /Dark/ }).click();
   await expect(html).toHaveAttribute("data-theme", "dark");
 
   await page.reload();
-  await expect(html).toHaveAttribute("data-palette", "mono");
+  await expect(html).toHaveAttribute("data-palette", "emerald");
   await expect(html).toHaveAttribute("data-theme", "dark");
 
-  await page.getByRole("radio", { name: /Emerald/ }).click();
-  await expect(html).toHaveAttribute("data-palette", "emerald");
+  await page.getByRole("radio", { name: /Mono/ }).click();
+  await expect(html).toHaveAttribute("data-palette", "mono");
   expect(errors).toEqual([]);
 });
 
