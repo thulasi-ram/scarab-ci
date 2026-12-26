@@ -32,24 +32,33 @@ export SCARAB_TEST_S3_ACCESS_KEY=scarab
 export SCARAB_TEST_S3_SECRET_KEY=scarabsecret
 
 # Drop test databases earlier runs left behind (a panicking test skips its
-# cleanup, and a fixture Drop that blocks stalls every DROP DATABASE for 60 s,
-# so the suite does not drop on Drop). Names are scarab_<kind>_test_<pid>_<n>,
-# <pid> being the test process on this host. Only a database whose <pid> no
-# longer exists is dropped, so a concurrent run in another worktree is safe, and
-# nothing without the scarab_*test_<digits>_<digits> shape is ever touched.
+# cleanup, some tests have none, and a fixture Drop that blocks stalls every
+# DROP DATABASE for 60 s, so the suite does not drop on Drop). Names end in
+# test_<pid>_<n>, <pid> being the test process on this host. Only a database
+# whose <pid> no longer exists is dropped, so a concurrent run in another
+# worktree is safe, and nothing without the scarab_*test_<digits>_<digits>
+# shape is ever touched.
 # The container that serves 55432 may belong to another checkout's compose
 # project (the reuse above), so find it by its published port instead of
 # `docker compose exec`, which would only reach this directory's project.
 pg_container=$(docker ps --filter publish=55432 --format '{{.Names}}' 2>/dev/null | head -n 1)
 pg_psql() { docker exec -i "$pg_container" psql -U scarab -d scarab "$@"; }
 if [ -n "$pg_container" ]; then
-  for db in $(pg_psql -Atc "select datname from pg_database where datname ~ '^scarab_([a-z]+_)?test_[0-9]+_[0-9]+\$'" 2>/dev/null); do
-    pid=${db#*test_}
+  leftovers=""
+  for db in $(pg_psql -Atc "select datname from pg_database where datname ~ '^scarab_[a-z_]*test_[0-9]+_[0-9]+\$'" </dev/null 2>/dev/null); do
+    pid=${db##*test_}
     pid=${pid%%_*}
     # Dead only when the kernel says so (ESRCH). A live pid of another user
-    # answers EPERM, and its database must stay.
-    if LC_ALL=C kill -0 "$pid" 2>&1 | LC_ALL=C grep -qi 'no such process'; then
-      pg_psql -qc "drop database if exists \"$db\" with (force)" >/dev/null 2>&1 || true
-    fi
+    # answers EPERM, and its database must stay. The answer is read from a
+    # variable, not a pipe: this file is sourced under `pipefail`, where a pipe
+    # from a failed `kill` is false whatever grep finds.
+    answer=$(LC_ALL=C kill -0 "$pid" 2>&1 || true)
+    case "$answer" in
+      *[Nn]"o such process"*) leftovers="${leftovers}drop database if exists \"$db\" with (force);"$'\n' ;;
+    esac
   done
+  if [ -n "$leftovers" ]; then
+    echo "==> dropping $(printf '%s' "$leftovers" | wc -l | tr -d ' ') test databases earlier runs left behind"
+    printf '%s' "$leftovers" | pg_psql -q >/dev/null 2>&1 || true
+  fi
 fi

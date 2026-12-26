@@ -73,7 +73,8 @@ async fn fresh_db(name: &str) -> Option<TestDb> {
         );
         return None;
     };
-    let dbname = format!("scarab_cli_export_{name}_{}", std::process::id());
+    // The shape `deploy/test-services/env.sh` drops leftovers by.
+    let dbname = format!("scarab_cli_export_{name}_test_{}_0", std::process::id());
     let admin = PgPool::connect(&admin_url).await.expect("connect admin db");
     for sql in [
         format!("DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"),
