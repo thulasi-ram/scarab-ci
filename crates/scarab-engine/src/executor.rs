@@ -184,10 +184,11 @@ pub enum ExecState {
     /// The step's process has started, or did start and its verdict is not
     /// readable yet.
     Running,
-    /// The step's process exited, and its verdict waits on work the backend
-    /// finishes within seconds (on k8s: the workspace and results sidecars
-    /// stopping after their drain). The engine treats it as [`Running`] and
-    /// polls again soon instead of after a full outbox claim window
+    /// The step's process exited, and its verdict waits on the backend (on
+    /// k8s: the workspace and results sidecars stopping after their drain,
+    /// or the Step's turn to have its workspace saved). The engine treats it
+    /// as [`Running`], except that the step's `timeout:` no longer applies,
+    /// and polls again soon instead of after a full outbox claim window
     /// (GH 287). An executor that cannot tell the two apart reports
     /// `Running`.
     ///
@@ -266,6 +267,22 @@ pub enum LogSourceState {
     Gone,
 }
 
+impl ExecState {
+    /// Whether a unit in this state ran its process.
+    pub fn process_ran(&self) -> bool {
+        matches!(
+            self,
+            ExecState::Running
+                | ExecState::Settling
+                | ExecState::Succeeded
+                | ExecState::Failed {
+                    exit_code: Some(_),
+                    ..
+                }
+        )
+    }
+}
+
 /// Launches and observes units of execution on some backend (k8s, local…).
 ///
 /// `launch` must be **idempotent on the step's fence**: called twice for the
@@ -277,6 +294,15 @@ pub trait Executor: Send + Sync {
     /// Launch (or re-attach to) the unit for `step`, running `spec`.
     async fn launch(&self, step: &StepRun, spec: &StepSpec) -> Result<ExecHandle, ExecError>;
     async fn poll(&self, handle: &ExecHandle) -> Result<ExecState, ExecError>;
+
+    /// Whether the unit's process has started, now or earlier; `false` for a
+    /// unit that is gone. Only a read, asked before a [`cancel`](Self::cancel).
+    /// The default polls: a backend whose [`poll`](Self::poll) also does work
+    /// for an ended unit (k8s saves its workspace) must answer it itself.
+    async fn has_started(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        Ok(self.poll(handle).await?.process_ran())
+    }
+
     async fn cancel(&self, handle: &ExecHandle) -> Result<(), ExecError>;
 
     /// The handle [`launch`](Self::launch) creates (or adopts) for `step`'s

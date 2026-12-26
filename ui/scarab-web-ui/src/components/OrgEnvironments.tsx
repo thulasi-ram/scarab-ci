@@ -121,7 +121,7 @@ function EnvironmentTable(props: { org: string; rows: OrgEnvironment[] }) {
       </Show>
       <div class="panel envt-panel">
         <div class="envt-scroll">
-          <table class="envt" aria-label="Environments">
+          <table class="envt envt-org" aria-label="Environments">
             <thead>
               <tr>
                 <th scope="col">Environment</th>
@@ -167,7 +167,9 @@ function EnvironmentRow(props: { org: string; env: OrgEnvironment }) {
         </Show>
         <Show when={env().managed_by_chart}>{(m) => <ManagedPill managed={m()} />}</Show>
         <Show when={env().description}>
-          <div class="envt-desc">{env().description}</div>
+          <div class="envt-desc" title={env().description}>
+            {env().description}
+          </div>
         </Show>
       </td>
       <td title={approvers().problem}>

@@ -139,6 +139,8 @@ pub struct FakeExecutor {
     /// Polls in flight right now, and the most ever in flight at once, for
     /// one handle (git-bug 068cc0b: two replicas driving one unit).
     polls: Mutex<PollCount>,
+    /// While true, every poll waits ([`hold_polls`](Self::hold_polls)).
+    polls_held: tokio::sync::watch::Sender<bool>,
     /// What `log_source_state` answers ([`Self::set_log_source_state`]).
     log_source_state: Mutex<scarab_engine::LogSourceState>,
     /// What `buildkit_process_sandbox` answers
@@ -165,6 +167,7 @@ impl FakeExecutor {
             launch_hook: Mutex::new(None),
             poll_hook: Mutex::new(None),
             polls: Mutex::new(PollCount::default()),
+            polls_held: tokio::sync::watch::Sender::new(false),
             log_source_state: Mutex::new(scarab_engine::LogSourceState::Gone),
             buildkit_process_sandbox: std::sync::atomic::AtomicBool::new(false),
         }
@@ -190,6 +193,22 @@ impl FakeExecutor {
     /// executor's poll — so a test can act while it is in flight.
     pub fn during_next_poll(&self, hook: LaunchHook) {
         *self.poll_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Make every poll wait, from now until [`release_polls`](Self::release_polls):
+    /// steps whose workspaces all take long to save.
+    pub fn hold_polls(&self) {
+        self.polls_held.send_replace(true);
+    }
+
+    /// Let the polls [`hold_polls`](Self::hold_polls) made wait go on.
+    pub fn release_polls(&self) {
+        self.polls_held.send_replace(false);
+    }
+
+    /// How many polls are in flight now, over every handle.
+    pub fn polls_in_flight(&self) -> u32 {
+        self.polls.lock().unwrap().in_flight.values().sum()
     }
 
     /// The most polls of ONE handle that were ever in flight at the same
@@ -686,6 +705,7 @@ impl Executor for FakeExecutor {
         if let Some(hook) = hook {
             hook().await;
         }
+        let _ = self.polls_held.subscribe().wait_for(|held| !held).await;
         let mut st = self.inner.lock().unwrap();
         if st.dead.contains(handle) {
             return Ok(ExecState::Lost);

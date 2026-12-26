@@ -8,7 +8,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <script>
-      // Pre-paint theme guard (docs/DESIGN.md §1): light and the emerald palette
+      // Pre-paint theme guard (docs/DESIGN.md §1): light and the mono palette
       // are the defaults; honor stored choices before first paint to avoid a
       // flash. The palette rule mirrors parsePalette in src/appearance.ts.
       (function () {
@@ -21,9 +21,9 @@
         }
         try {
           var p = localStorage.getItem("scarab-palette");
-          root.setAttribute("data-palette", p === "mono" ? "mono" : "emerald");
+          root.setAttribute("data-palette", p === "emerald" ? "emerald" : "mono");
         } catch (e) {
-          root.setAttribute("data-palette", "emerald");
+          root.setAttribute("data-palette", "mono");
         }
       })();
     </script>

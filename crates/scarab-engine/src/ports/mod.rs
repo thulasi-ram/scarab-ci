@@ -1619,9 +1619,8 @@ pub trait JournalStore: Send + Sync {
     /// whose idempotency keys are in `keys` claimable now, and return how
     /// many it changed (GH 287). Another drainer's claim is never changed:
     /// it may be driving that message at this moment. The caller must not
-    /// be driving any of these messages itself either; the scheduler calls
-    /// it only at the start of its sequential reconcile (see
-    /// [`AttemptWakes`](crate::AttemptWakes)).
+    /// be driving any of these messages itself either
+    /// ([`AttemptWakes`](crate::AttemptWakes) leaves those out).
     async fn expedite_outbox_claims(
         &self,
         owner: &str,
@@ -1840,9 +1839,10 @@ pub trait CacheStore: Send + Sync {
 pub trait Clock: Send + Sync {
     async fn now(&self) -> Timestamp;
 
-    /// Wait `ms` milliseconds of real time. The scheduler uses it only to pace
-    /// its outbox-claim renewal while a message is being worked on (git-bug
-    /// 068cc0b): the claim's expiry is the database's wall clock, so the pace
-    /// is real time even under a fake `now`.
+    /// Wait `ms` milliseconds of real time. The scheduler paces its
+    /// outbox-claim renewal with it while a message is being worked on
+    /// (git-bug 068cc0b): the claim's expiry is the database's wall clock, so
+    /// the pace is real time even under a fake `now`. It also bounds how long
+    /// one launch may be worked on.
     async fn sleep(&self, ms: u64);
 }

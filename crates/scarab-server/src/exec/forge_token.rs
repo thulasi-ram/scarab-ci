@@ -1531,6 +1531,10 @@ impl Executor for ForgeCredentialExecutor {
         result
     }
 
+    async fn has_started(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        self.inner.has_started(handle).await
+    }
+
     async fn poll(&self, handle: &ExecHandle) -> Result<ExecState, ExecError> {
         let state = self.inner.poll(handle).await?;
         // The Attempt ended: its forge tokens end with it.

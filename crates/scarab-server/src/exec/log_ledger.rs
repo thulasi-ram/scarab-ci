@@ -105,20 +105,6 @@ impl RedactionLedgerExecutor {
         };
         rebuild(self.logs.redact_text_for_unit(unit, &text).await)
     }
-
-    /// Whether `state` means the unit's process ran.
-    fn ran(state: &ExecState) -> bool {
-        matches!(
-            state,
-            ExecState::Running
-                | ExecState::Settling
-                | ExecState::Succeeded
-                | ExecState::Failed {
-                    exit_code: Some(_),
-                    ..
-                }
-        )
-    }
 }
 
 fn ledger_launch_error(e: LedgerError) -> ExecError {
@@ -169,7 +155,7 @@ impl Executor for RedactionLedgerExecutor {
 
     async fn poll(&self, handle: &ExecHandle) -> Result<ExecState, ExecError> {
         let state = self.inner.poll(handle).await?;
-        if Self::ran(&state) {
+        if state.process_ran() {
             self.mark_started(handle).await;
         }
         if matches!(
@@ -181,12 +167,18 @@ impl Executor for RedactionLedgerExecutor {
         Ok(state)
     }
 
+    async fn has_started(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        self.inner.has_started(handle).await
+    }
+
     async fn cancel(&self, handle: &ExecHandle) -> Result<(), ExecError> {
         // A unit cancelled before any poll saw it run still records its
-        // start: poll once first.
-        match self.inner.poll(handle).await {
-            Ok(state) if Self::ran(&state) => self.mark_started(handle).await,
-            Ok(_) => {}
+        // start: ask once first. Never with a poll, which on k8s saves the
+        // workspace of a unit that ended: the scheduler's cycle cancels, and
+        // would wait for that save (git-bug f234f79).
+        match self.inner.has_started(handle).await {
+            Ok(true) => self.mark_started(handle).await,
+            Ok(false) => {}
             Err(e) => tracing::warn!(unit = %handle.0, error = %e,
                 "a cancelled unit's state could not be read; its start may not be recorded"),
         }

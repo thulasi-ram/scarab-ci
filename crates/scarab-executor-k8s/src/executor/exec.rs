@@ -7,6 +7,8 @@ use crate::names::WORKSPACE_EGRESS_CONTAINER;
 use crate::pod::workspace::WORKSPACE_MOUNT_PATH;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, AttachParams};
+use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::sync::{Mutex, MutexGuard};
 
 impl K8sExecutor {
     /// Run `sh -c cmd` in `container`, streaming `stdin_bytes` to it.
@@ -107,6 +109,9 @@ impl K8sExecutor {
     ///    it unforgeable by the captured content and unmistakable for a leftover
     ///    from an earlier exec.
     ///
+    /// The capture is in memory. The second value is held by a large one
+    /// ([`read_capture`]); keep it for as long as the bytes.
+    ///
     /// It **fails closed**: no complete capture, no `Ok`. The callers turn that
     /// into `DriveErr::Transient`, which holds the egress barrier shut, withholds
     /// the verdict, and re-drains on the next poll — a delayed verdict instead of
@@ -117,10 +122,9 @@ impl K8sExecutor {
         pod: &str,
         container: &str,
         cmd: &'static str,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<(Vec<u8>, Option<MutexGuard<'_, ()>>), String> {
         // No read timeout: the command can run quietly for minutes.
         let pods = &self.stream_pods_or(pods);
-        use tokio::io::AsyncReadExt as _;
         let sentinel = stream_sentinel();
         let framed = framed_command(cmd, &sentinel);
         let params = AttachParams::default()
@@ -134,13 +138,12 @@ impl K8sExecutor {
             .map_err(|e| format!("exec in {container}: {e}"))?;
         // Before `join`, which takes the status receiver away.
         let status = proc.take_status();
-        let mut out = Vec::new();
-        if let Some(mut stdout) = proc.stdout() {
-            stdout
-                .read_to_end(&mut out)
+        let (out, large) = match proc.stdout() {
+            Some(stdout) => read_capture(stdout, &self.large_capture)
                 .await
-                .map_err(|e| e.to_string())?;
-        }
+                .map_err(|e| e.to_string())?,
+            None => (Vec::new(), None),
+        };
         proc.join().await.map_err(|e| format!("exec join: {e}"))?;
 
         // Guard 1. A `Failure` status is decisive; an ABSENT status is not, because
@@ -160,13 +163,14 @@ impl K8sExecutor {
             }
         }
         // Guard 2. The sentinel, which is the one that catches a stream cut short.
-        strip_stream_sentinel(out, &sentinel).map_err(|e| {
+        let payload = strip_stream_sentinel(out, &sentinel).map_err(|e| {
             format!(
                 "{e} (container {container}, remote status {:?}) — refusing to unpack a stream \
                  whose completeness cannot be established (git-bug a3e7845)",
                 status.as_ref().map(|s| s.status.clone())
             )
-        })
+        })?;
+        Ok((payload, large))
     }
 
     /// Exec `scarab-wsfetch drain` in the egress helper container (ADR-0061
@@ -197,7 +201,6 @@ impl K8sExecutor {
     ) -> (DrainExecOutcome, Option<String>) {
         // No read timeout: the command can run quietly for minutes.
         let pods = &self.stream_pods_or(pods);
-        use tokio::io::AsyncReadExt as _;
         let cmd = drain_argv(output_globs, cache_dirs, inherited_paths);
         let params = AttachParams::default()
             .container(WORKSPACE_EGRESS_CONTAINER)
@@ -263,6 +266,31 @@ impl K8sExecutor {
             line,
         )
     }
+}
+
+/// The largest capture read without waiting for another one. Several Steps are
+/// saved at once, so this many times that many bytes is what small captures
+/// can take together.
+pub(super) const SMALL_CAPTURE_BYTES: u64 = 1024 * 1024;
+
+/// Read `stdout` to its end into memory. Past [`SMALL_CAPTURE_BYTES`] it waits
+/// for `large`, and hands the guard back for the caller to keep while it holds
+/// the bytes: one large capture is in memory at a time.
+async fn read_capture<'a>(
+    mut stdout: impl AsyncRead + Unpin,
+    large: &'a Mutex<()>,
+) -> std::io::Result<(Vec<u8>, Option<MutexGuard<'a, ()>>)> {
+    let mut out = Vec::new();
+    let read = (&mut stdout)
+        .take(SMALL_CAPTURE_BYTES)
+        .read_to_end(&mut out)
+        .await?;
+    if (read as u64) < SMALL_CAPTURE_BYTES {
+        return Ok((out, None));
+    }
+    let guard = large.lock().await;
+    stdout.read_to_end(&mut out).await?;
+    Ok((out, Some(guard)))
 }
 
 /// The exit code inside a k8s exec `Status` frame, when it carries one: a
@@ -394,10 +422,30 @@ pub(crate) fn drain_argv(
 #[cfg(test)]
 mod tests {
     use super::{
-        drain_argv, framed_command, helper_last_line, stream_sentinel, strip_stream_sentinel,
-        HELPER_LINE_MAX,
+        drain_argv, framed_command, helper_last_line, read_capture, stream_sentinel,
+        strip_stream_sentinel, HELPER_LINE_MAX, SMALL_CAPTURE_BYTES,
     };
     use crate::executor::workspace::unpack_dir;
+
+    /// While one large archive is held in memory, small ones are still read;
+    /// a second large one waits until the first is let go.
+    #[tokio::test]
+    async fn one_large_capture_is_held_at_a_time_and_small_ones_do_not_wait() {
+        let bytes = vec![7u8; SMALL_CAPTURE_BYTES as usize + 10];
+        let large = tokio::sync::Mutex::new(());
+        let (first, held) = read_capture(&bytes[..], &large).await.unwrap();
+        assert_eq!(first, bytes);
+        assert!(held.is_some());
+
+        let (small, none) = read_capture(&bytes[..10], &large).await.unwrap();
+        assert_eq!(small.len(), 10);
+        assert!(none.is_none());
+
+        let mut second = std::pin::pin!(read_capture(&bytes[..], &large));
+        assert!(futures::poll!(&mut second).is_pending());
+        drop(held);
+        assert_eq!(second.await.unwrap().0, bytes);
+    }
 
     /// The cause of a drain with no record keeps the helper's own reason
     /// (git-bug 068cc0b follow-up: an exit 12 said nothing about which 422).

@@ -2,7 +2,7 @@
 // localStorage and applied to <html> as attributes:
 //
 // - mode: light (the default) or dark, as `data-theme`;
-// - palette: emerald (the default) or mono, as `data-palette`.
+// - palette: mono (the default) or emerald, as `data-palette`.
 //
 // The pre-paint guard in index.html sets both attributes before first paint to
 // avoid a flash; this module keeps reactive signals in sync so the controls

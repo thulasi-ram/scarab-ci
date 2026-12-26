@@ -41,10 +41,10 @@ impl Clock for FakeClock {
         Timestamp(self.millis.load(Ordering::SeqCst))
     }
 
-    /// Real time, not virtual: the only sleeper is the scheduler's outbox
-    /// claim renewal, and a claim expires on the store's wall clock (both the
-    /// postgres `claimed_until` and this crate's `Instant`), so advancing
-    /// virtual time could never make it due.
+    /// Real time, not virtual: the sleepers are the scheduler's outbox claim
+    /// renewal and its limit on one launch. A claim expires on the store's
+    /// wall clock (both the postgres `claimed_until` and this crate's
+    /// `Instant`), so advancing virtual time could never make it due.
     async fn sleep(&self, ms: u64) {
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }

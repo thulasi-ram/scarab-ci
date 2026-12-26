@@ -371,6 +371,9 @@ impl Executor for LiveLog {
         self.polls.fetch_add(1, Ordering::SeqCst);
         Ok(self.poll_state.lock().unwrap().clone())
     }
+    async fn has_started(&self, _h: &ExecHandle) -> Result<bool, ExecError> {
+        Ok(self.poll_state.lock().unwrap().process_ran())
+    }
     async fn cancel(&self, _h: &ExecHandle) -> Result<(), ExecError> {
         Ok(())
     }

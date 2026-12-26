@@ -45,6 +45,7 @@ pub use self::gates::{
     releases_plugin_gate, resolve_plugin_gate, EnvironmentApproval, GateRejection, PluginGateError,
     PluginGateVerdict, GATE_NO_LONGER_NEEDED,
 };
+pub use self::launch::{AttemptWakes, ClaimedLaunch, LaunchSlots};
 pub use self::reach_condition::{gate_condition_decided, ConditionDecided, APPROVED_BY_CONDITION};
 pub use self::rerun::{
     ask_anyway, guarded_off_need, pin_run_snapshots, plan_rerun, rearm, rerun_step,
@@ -449,83 +450,11 @@ struct Config {
     /// [`depot_wait`](crate::scheduler::depot_wait)). `0` turns the wait off. Default 30 min
     /// (`SCARAB_DEPOT_OUTAGE_WAIT_SECS`).
     depot_outage_wait_ms: i64,
-}
-
-/// The most launch keys an [`AttemptWakes`] holds between two reconciles.
-/// Past it a wake is dropped, and its attempt is polled when its claim
-/// lapses, as without wakes.
-const ATTEMPT_WAKES_CAP: usize = 4_096;
-
-/// The attempts whose unit changed since the last reconcile (GH 287), as
-/// reported by an executor's watch: on k8s, a step Pod whose step container
-/// exited, whose phase ended, or that was deleted. Per process, like
-/// [`Supervision`]; thread one set into every cycle with
-/// [`with_attempt_wakes`](Scheduler::with_attempt_wakes).
-///
-/// A wake only records the attempt. [`reconcile`](Scheduler::reconcile)
-/// reads the set **at its start** and makes this replica's own claims on
-/// those attempts' launch intents claimable now. Nothing else may shorten a
-/// claim: at the start of `reconcile`, the one sequential driver task of
-/// this process drives none of its claims, so no poll (or drain) of this
-/// replica is in flight on them. Shortening a claim from the watch itself
-/// would let another replica start a second drain of a Pod this one is
-/// draining (git-bug 068cc0b).
-///
-/// Losing every wake changes nothing but latency: each claim lapses after
-/// its window, as before.
-///
-/// Work dropped mid-poll (the converged driver cut a stalled cycle off, or a
-/// claim renewal failed) leaves its claim to lapse. [`work_dropped`] makes
-/// the next [`take`] withhold every wake for one claim window, so no wake
-/// frees that claim for another replica while the dropped poll's in-Pod
-/// helper may still be running. Wakes that arrive meanwhile are kept.
-///
-/// [`work_dropped`]: AttemptWakes::work_dropped
-/// [`take`]: AttemptWakes::take
-#[derive(Clone, Default)]
-pub struct AttemptWakes(std::sync::Arc<std::sync::Mutex<WakeState>>);
-
-#[derive(Default)]
-struct WakeState {
-    keys: std::collections::BTreeSet<String>,
-    /// Work was dropped since the last `take`; its window starts there.
-    dropped: bool,
-    /// No wake is handed out before this time (clock milliseconds).
-    withheld_until: i64,
-}
-
-impl AttemptWakes {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Record that `attempt` of `step` in `run` changed. Dropped when the
-    /// set already holds [`ATTEMPT_WAKES_CAP`] attempts.
-    pub fn wake(&self, run: &RunId, step: &StepId, attempt: &AttemptId) {
-        let mut state = self.0.lock().expect("attempt wakes poisoned");
-        if state.keys.len() < ATTEMPT_WAKES_CAP {
-            state.keys.insert(launch_key(run, step, attempt));
-        }
-    }
-
-    /// Record that a poll was dropped before it finished. The converged
-    /// driver calls it when it cuts off a stalled cycle.
-    pub fn work_dropped(&self) {
-        self.0.lock().expect("attempt wakes poisoned").dropped = true;
-    }
-
-    /// The launch keys woken since the last call, removed from the set;
-    /// none while a dropped poll's `window_ms` has not passed at `now_ms`.
-    fn take(&self, now_ms: i64, window_ms: i64) -> Vec<String> {
-        let mut state = self.0.lock().expect("attempt wakes poisoned");
-        if std::mem::take(&mut state.dropped) {
-            state.withheld_until = now_ms.saturating_add(window_ms.max(0));
-        }
-        if now_ms < state.withheld_until {
-            return Vec::new();
-        }
-        std::mem::take(&mut state.keys).into_iter().collect()
-    }
+    /// How long one [`drive_launch`](Scheduler::drive_launch) may take before
+    /// it is cut off. `None`, the default, is no limit; a driver that runs
+    /// launches in [`LaunchSlots`] sets one, so a call that never returns
+    /// cannot hold a slot, and the claim it renews, for good.
+    launch_limit_ms: Option<u64>,
 }
 
 /// The reason a run left mid-creation by a stopped server is failed with.
@@ -715,6 +644,9 @@ pub struct Scheduler<'a> {
     /// Updated each time the scheduler lease is asked for (git-bug
     /// afa9f07), when the driver passes one in. See [`LeaderPulse`].
     leader_pulse: Option<std::sync::Arc<LeaderPulse>>,
+    /// Where [`reconcile`](Self::reconcile) hands the launches it claims.
+    /// See [`LaunchSlots`].
+    launch_slots: Option<&'a dyn LaunchSlots>,
 }
 
 impl<'a> Scheduler<'a> {
@@ -735,6 +667,7 @@ impl<'a> Scheduler<'a> {
             wakes: AttemptWakes::new(),
             leader: None,
             leader_pulse: None,
+            launch_slots: None,
             cfg: Config {
                 lease_ttl_ms: 30_000,
                 outbox_batch: 16,
@@ -748,6 +681,7 @@ impl<'a> Scheduler<'a> {
                 tick_failure_deadline_ms: 300_000,
                 unfinished_creation_bound_ms: crate::UNFINISHED_CREATION_BOUND_MS,
                 depot_outage_wait_ms: crate::DEFAULT_DEPOT_OUTAGE_WAIT_MS,
+                launch_limit_ms: None,
             },
         }
     }
@@ -813,6 +747,19 @@ impl<'a> Scheduler<'a> {
     /// liveness check reads it.
     pub fn with_leader_pulse(mut self, pulse: std::sync::Arc<LeaderPulse>) -> Self {
         self.leader_pulse = Some(pulse);
+        self
+    }
+
+    /// Hand claimed launches to `slots` instead of driving them inside
+    /// [`reconcile`](Self::reconcile).
+    pub fn with_launch_slots(mut self, slots: Option<&'a dyn LaunchSlots>) -> Self {
+        self.launch_slots = slots;
+        self
+    }
+
+    /// Cut a [`drive_launch`](Self::drive_launch) off after `ms`.
+    pub fn with_launch_limit_ms(mut self, ms: u64) -> Self {
+        self.cfg.launch_limit_ms = Some(ms);
         self
     }
 
@@ -936,8 +883,8 @@ impl<'a> Scheduler<'a> {
         }
         self.reconcile().await?;
         // API-requested cancellations (ADR-0054): tear down the Pods of runs
-        // already durably Cancelled. After reconcile so a just-cancelled
-        // step's launch intent settles this same tick.
+        // already durably Cancelled. One whose launch is still being driven
+        // waits for it (`drain_attempt_teardowns`).
         self.reconcile_cancellations().await?;
         // Rerun-superseded in-flight Pods (ADR-0056 amendment): tear down the
         // orphans left when rerun_step re-armed a running descendant.
@@ -1069,6 +1016,7 @@ impl<'a> Scheduler<'a> {
             wakes: self.wakes.clone(),
             leader: Some(term),
             leader_pulse: self.leader_pulse.clone(),
+            launch_slots: self.launch_slots,
         }
     }
 

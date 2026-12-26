@@ -6,13 +6,15 @@
 //! The loop repeatedly ticks the pure [`Scheduler`] across every active run:
 //! admit ready work → reconcile launch intents on the executor → advance runs to
 //! terminal. Each tick reads durable state, so it is crash-safe and idempotent.
+//! Launching and following Steps runs in tasks beside the loop
+//! ([`LaunchTasks`]), so a slow one does not hold it up.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use scarab_engine::{
-    AttemptWakes, Clock, Db, Executor, Scheduler, SchedulerError, ServiceStatus, StepStatus,
+    AttemptWakes, Clock, Db, Executor, LaunchSlots, SchedulerError, ServiceStatus, StepStatus,
     Supervision, TickHealth, WorkspaceSnapshots,
 };
 use scarab_forge::ForgePort;
@@ -21,12 +23,14 @@ use scarab_identity::IdentityStore;
 use crate::exec::infra_observer::{live_fences, InfraObserver};
 use crate::exec::log_tail::LogTailer;
 use crate::logs::LogService;
+use crate::serve::launch_tasks::{LaunchTasks, SchedulerParts};
 use crate::state::health::DriverHealth;
 
 /// Run one converged cycle across all active runs: tick the scheduler, ensure a
 /// live log tail is running for every in-flight step (if a `tailer` is wired),
 /// then (if a `forge` is wired) post any pending commit statuses back, naming
-/// people in them by their handle in `identities`.
+/// people in them by their handle in `identities`. Launches are driven inside
+/// the cycle, one after another.
 // Wiring seam: all inputs are distinct composition-root dependencies (see
 // `spawn_driver`); a config struct would only add indirection.
 #[allow(clippy::too_many_arguments)]
@@ -47,84 +51,59 @@ pub async fn tick_once(
     supervision: &Supervision,
     health: &TickHealth,
 ) -> Result<(), SchedulerError> {
+    let parts = SchedulerParts {
+        db: db.clone(),
+        clock: clock.clone(),
+        executor: executor.clone(),
+        snapshots: snapshots.cloned(),
+        owner: owner.to_string(),
+        visibility_ms,
+        step_timeout_ms,
+        project_run_cap,
+        depot_outage_wait_ms: scarab_engine::DEFAULT_DEPOT_OUTAGE_WAIT_MS,
+        collects_results: true,
+        supervision: supervision.clone(),
+        health: health.clone(),
+        wakes: AttemptWakes::new(),
+    };
     tick_cycle(
         &DriverHealth::new(),
-        db,
-        clock,
-        executor,
-        snapshots,
+        &parts,
+        None,
         forge,
         identities,
         tailer,
         observer,
-        owner,
-        visibility_ms,
-        step_timeout_ms,
-        project_run_cap,
-        scarab_engine::DEFAULT_DEPOT_OUTAGE_WAIT_MS,
         public_url,
-        supervision,
-        health,
-        &AttemptWakes::new(),
-        true,
     )
     .await
 }
 
 /// [`tick_once`], recording in `driver` which part of the cycle runs (so a
 /// cycle cut off at its deadline can say where it stalled) and whether this
-/// replica holds the scheduler lease (git-bug afa9f07). `collects_results`
-/// is false on k8s with no results egress ([`Scheduler::with_results_collected`]).
+/// replica holds the scheduler lease (git-bug afa9f07). Launches go to
+/// `slots` when it is given.
 #[allow(clippy::too_many_arguments)]
 async fn tick_cycle(
     driver: &DriverHealth,
-    db: &Arc<dyn Db>,
-    clock: &Arc<dyn Clock>,
-    executor: &Arc<dyn Executor>,
-    snapshots: Option<&Arc<dyn WorkspaceSnapshots>>,
+    parts: &SchedulerParts,
+    slots: Option<&dyn LaunchSlots>,
     forge: Option<&Arc<dyn ForgePort>>,
     identities: &Arc<dyn IdentityStore>,
     tailer: Option<&LogTailer>,
     observer: Option<&InfraObserver>,
-    owner: &str,
-    visibility_ms: i64,
-    step_timeout_ms: i64,
-    project_run_cap: Option<u32>,
-    depot_outage_wait_ms: i64,
     public_url: &str,
-    supervision: &Supervision,
-    health: &TickHealth,
-    wakes: &AttemptWakes,
-    collects_results: bool,
 ) -> Result<(), SchedulerError> {
-    // The Scheduler is per-cycle; the Supervision memory is per-PROCESS
-    // (ADR-0056) — that is what lets a resumed control plane recognise the
-    // attempts it did NOT launch and emit `AttemptReadopted` exactly once.
-    // TickHealth is per-PROCESS for the same reason (ADR-0059): it dates each
-    // run's current failure streak, and a per-cycle map would never reach the
-    // dead-letter bound.
-    //
+    let db = &parts.db;
     // Per-run tick errors the engine isolated (ADR-0059; originally git-bug
     // 6825830 for reconcile_services alone) come back here — the pure engine
     // does not log; the driver, which owns tracing, surfaces them without
     // aborting the tick.
     driver.enter("scheduler tick");
-    let mut scheduler = Scheduler::new(&**db, &**clock, &**executor, owner)
+    let isolated = parts
+        .scheduler()
         .with_leader_pulse(driver.pulse())
-        .with_results_collected(collects_results);
-    if let Some(cap) = project_run_cap {
-        scheduler = scheduler.with_project_run_cap(cap);
-    }
-    let isolated = scheduler
-        // Cache-key resolution at launch (ADR-0065 s1) rides the same oracle
-        // the rerun-widening legs use; `None` = the cache is silently off.
-        .with_snapshots(snapshots.map(|s| &**s as &dyn WorkspaceSnapshots))
-        .with_outbox_visibility_ms(visibility_ms)
-        .with_default_step_timeout_ms(step_timeout_ms)
-        .with_depot_outage_wait_ms(depot_outage_wait_ms)
-        .with_supervision(supervision.clone())
-        .with_tick_health(health.clone())
-        .with_attempt_wakes(wakes.clone())
+        .with_launch_slots(slots)
         .tick_all()
         .await?;
     for (run, e) in &isolated {
@@ -174,7 +153,7 @@ async fn tick_cycle(
             &**forge,
             &**identities,
             &**db,
-            owner,
+            &parts.owner,
             32,
             30_000,
             public_url,
@@ -313,47 +292,39 @@ pub fn spawn_driver(
     // no object store, and the failures it exists to explain are exactly the ones
     // that produce no logs to store.
     let observer = InfraObserver::new(executor.clone(), db.clone(), clock.clone());
-    // One Supervision per driver process (ADR-0056) — see `tick_once`.
-    let supervision = Supervision::new();
-    // Likewise one TickHealth per driver process (ADR-0059).
-    let health = TickHealth::new();
-    let ctx = Arc::new(CycleInputs {
-        driver: driver.clone(),
+    let parts = Arc::new(SchedulerParts {
         db,
-        clock: clock.clone(),
+        clock,
         executor,
         snapshots,
-        forge,
-        identities,
-        tailer,
-        observer,
         owner,
         visibility_ms,
         step_timeout_ms,
         project_run_cap,
         depot_outage_wait_ms,
-        public_url,
-        supervision,
-        health,
-        wakes: wakes.clone(),
         collects_results,
+        supervision: Supervision::new(),
+        health: TickHealth::new(),
+        wakes,
+    });
+    let stall_cutoff = driver.stall_cutoff();
+    let ctx = Arc::new(CycleInputs {
+        driver: driver.clone(),
+        // A launch gets as long as a cycle may go without progress: it was
+        // part of one before it had a task of its own.
+        launches: LaunchTasks::new(parts.clone(), stall_cutoff),
+        parts,
+        forge,
+        identities,
+        tailer,
+        observer,
+        public_url,
     });
     let looping = tokio::spawn(async move {
-        let stall_cutoff = driver.stall_cutoff();
-        drive(
-            &driver,
-            interval,
-            stall_cutoff,
-            move || {
-                let ctx = ctx.clone();
-                async move { ctx.run().await }
-            },
-            // The cut-off cycle's poll was dropped mid-work, perhaps mid-drain
-            // with the in-Pod helper still running: its claim is left to lapse
-            // rather than freed for another replica. The next reconcile hands
-            // out no wake for one claim window.
-            || wakes.work_dropped(),
-        )
+        drive(&driver, interval, stall_cutoff, move || {
+            let ctx = ctx.clone();
+            async move { ctx.run().await }
+        })
         .await
     });
     // A driver that stops (a panic, or the loop returning) leaves runs
@@ -377,48 +348,26 @@ pub fn spawn_driver(
 /// Everything one driver cycle reads, shared by every cycle.
 struct CycleInputs {
     driver: Arc<DriverHealth>,
-    db: Arc<dyn Db>,
-    clock: Arc<dyn Clock>,
-    executor: Arc<dyn Executor>,
-    snapshots: Option<Arc<dyn WorkspaceSnapshots>>,
+    parts: Arc<SchedulerParts>,
+    launches: LaunchTasks,
     forge: Option<Arc<dyn ForgePort>>,
     identities: Arc<dyn IdentityStore>,
     tailer: Option<LogTailer>,
     observer: InfraObserver,
-    owner: String,
-    visibility_ms: i64,
-    step_timeout_ms: i64,
-    project_run_cap: Option<u32>,
-    depot_outage_wait_ms: i64,
     public_url: String,
-    supervision: Supervision,
-    health: TickHealth,
-    wakes: AttemptWakes,
-    collects_results: bool,
 }
 
 impl CycleInputs {
     async fn run(&self) -> Result<(), SchedulerError> {
         tick_cycle(
             &self.driver,
-            &self.db,
-            &self.clock,
-            &self.executor,
-            self.snapshots.as_ref(),
+            &self.parts,
+            Some(&self.launches),
             self.forge.as_ref(),
             &self.identities,
             self.tailer.as_ref(),
             Some(&self.observer),
-            &self.owner,
-            self.visibility_ms,
-            self.step_timeout_ms,
-            self.project_run_cap,
-            self.depot_outage_wait_ms,
             &self.public_url,
-            &self.supervision,
-            &self.health,
-            &self.wakes,
-            self.collects_results,
         )
         .await
     }
@@ -429,14 +378,13 @@ const PROGRESS_CHECK: Duration = Duration::from_secs(1);
 
 /// Run `cycle` every `interval` (git-bug afa9f07). A cycle that makes no
 /// progress for `stall_cutoff` is cut off with a WARN naming the part it
-/// was in, `on_cut_off` is called, and the next cycle starts; a cycle that
-/// keeps making progress runs as long as it takes. Never returns.
+/// was in, and the next cycle starts; a cycle that keeps making progress
+/// runs as long as it takes. Never returns.
 pub async fn drive<F>(
     driver: &DriverHealth,
     interval: Duration,
     stall_cutoff: Duration,
     mut cycle: impl FnMut() -> F,
-    on_cut_off: impl Fn(),
 ) where
     F: std::future::Future<Output = Result<(), SchedulerError>>,
 {
@@ -461,7 +409,6 @@ pub async fn drive<F>(
                             "a converged driver cycle made no progress within its limit; it was \
                              cut off and the next cycle starts"
                         );
-                        on_cut_off();
                         break;
                     }
                 }
@@ -541,41 +488,31 @@ mod driver_tests {
         let driver = DriverHealth::new();
         let runs = AtomicUsize::new(0);
         let finished = AtomicUsize::new(0);
-        let cut_offs = AtomicUsize::new(0);
-        let on_cut_off = || {
-            cut_offs.fetch_add(1, Ordering::SeqCst);
-        };
-        let looping = drive(
-            &driver,
-            Duration::from_millis(500),
-            STALL_CUTOFF,
-            || {
-                let n = runs.fetch_add(1, Ordering::SeqCst);
-                let (driver, finished) = (&driver, &finished);
-                async move {
-                    match n {
-                        // Stuck: never returns, makes no progress.
-                        0 => {
-                            driver.enter("forge status drain");
-                            std::future::pending::<()>().await;
-                        }
-                        // Slow but working: 5 minutes, asking for the lease
-                        // every 10 seconds as a leader leg does.
-                        1 => {
-                            for _ in 0..30 {
-                                tokio::time::sleep(Duration::from_secs(10)).await;
-                                driver.pulse().record(true);
-                            }
-                        }
-                        _ => return Ok(()),
+        let looping = drive(&driver, Duration::from_millis(500), STALL_CUTOFF, || {
+            let n = runs.fetch_add(1, Ordering::SeqCst);
+            let (driver, finished) = (&driver, &finished);
+            async move {
+                match n {
+                    // Stuck: never returns, makes no progress.
+                    0 => {
+                        driver.enter("forge status drain");
+                        std::future::pending::<()>().await;
                     }
-                    // Reached only by the slow cycle: the stuck one never returns.
-                    finished.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
+                    // Slow but working: 5 minutes, asking for the lease
+                    // every 10 seconds as a leader leg does.
+                    1 => {
+                        for _ in 0..30 {
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                            driver.pulse().record(true);
+                        }
+                    }
+                    _ => return Ok(()),
                 }
-            },
-            on_cut_off,
-        );
+                // Reached only by the slow cycle: the stuck one never returns.
+                finished.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        });
         tokio::select! {
             () = looping => unreachable!("drive never returns"),
             () = async {
@@ -588,13 +525,6 @@ mod driver_tests {
             finished.load(Ordering::SeqCst),
             1,
             "the slow cycle finished: it was not cut"
-        );
-        // The driver clears its attempt wakes on each cut-off (GH 287), so
-        // the stuck cycle's claim lapses instead of being freed at once.
-        assert_eq!(
-            cut_offs.load(Ordering::SeqCst),
-            1,
-            "only the stuck cycle was cut off"
         );
     }
 

@@ -618,6 +618,13 @@ impl Executor for K8sExecutor {
                             now,
                         ));
                     }
+                    // Without a turn, do not wait for one here: the caller
+                    // drives other Steps meanwhile and polls this one again.
+                    let _turn = match Self::save_owed(&pod).then(|| self.saves.try_acquire()) {
+                        Some(Err(_)) => return Ok(ExecState::Settling),
+                        Some(Ok(turn)) => Some(turn),
+                        None => None,
+                    };
                     match self.drive_workspace(&pods, &pod).await {
                         Ok(()) => {}
                         // Permanent and author-fixable (ADR-0007): the step ran and
@@ -1122,6 +1129,16 @@ impl Executor for K8sExecutor {
                     .and_then(|v| serde_json::from_str(v).ok())
             })
             .unwrap_or_default())
+    }
+
+    /// Read off the Pod: a [`poll`](Executor::poll) of an ended one saves its
+    /// workspace.
+    async fn has_started(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        self.pods()?
+            .get_opt(&handle.0)
+            .await
+            .map(|pod| pod.is_some_and(|pod| crate::status::step_container_started(&pod)))
+            .map_err(|e| ExecError::Other(e.to_string()))
     }
 
     async fn cancel(&self, handle: &ExecHandle) -> Result<(), ExecError> {

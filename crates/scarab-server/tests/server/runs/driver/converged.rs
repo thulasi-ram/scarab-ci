@@ -12,19 +12,27 @@ use tower::ServiceExt;
 
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
-use scarab_engine::{Clock, Db, Executor, RunId, RunStatus};
+use scarab_engine::{
+    ClaimedLaunch, Clock, Db, Executor, LaunchSlots, RunId, RunStatus, Scheduler, StepStatus,
+};
 use scarab_server::state::health::DriverHealth;
 use scarab_server::{converged, router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb, InMemoryObjectStore};
 
 async fn create_run(app: &axum::Router) -> String {
-    let body = serde_json::json!({
-        "pipeline": {
-            "ir_version": 1,
-            "steps": [{ "id": "build", "image": "busybox:latest", "command": ["echo", "hi"] }]
-        }
-    })
-    .to_string();
+    create_run_of(app, 1).await
+}
+
+/// Create a Run of `steps` Steps that do not need each other.
+async fn create_run_of(app: &axum::Router, steps: usize) -> String {
+    let steps: Vec<_> = (0..steps)
+        .map(|i| {
+            serde_json::json!({
+                "id": format!("build-{i}"), "image": "busybox:latest", "command": ["echo", "hi"]
+            })
+        })
+        .collect();
+    let body = serde_json::json!({ "pipeline": { "ir_version": 1, "steps": steps } }).to_string();
     let resp = app
         .clone()
         .oneshot(
@@ -119,6 +127,214 @@ async fn background_driver_runs_a_pipeline_end_to_end() {
         .unwrap();
     let status: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(status["status"], "succeeded");
+}
+
+/// A server over one in-memory store and one scripted backend.
+struct World {
+    db: Arc<InMemoryDb>,
+    clock: Arc<FakeClock>,
+    exec: Arc<FakeExecutor>,
+    app: axum::Router,
+}
+
+impl World {
+    fn new() -> Self {
+        let db = Arc::new(InMemoryDb::new());
+        let clock = Arc::new(FakeClock::new(1_000));
+        let logs = Arc::new(LogService::new(
+            Arc::new(InMemoryObjectStore::new()),
+            db.clone(),
+        ));
+        World {
+            app: router(AppState::new(db.clone(), clock.clone(), logs)),
+            db,
+            clock,
+            exec: Arc::new(FakeExecutor::new()),
+        }
+    }
+
+    fn spawn_driver(&self, owner: &str) -> tokio::task::JoinHandle<()> {
+        self.spawn_driver_with(owner, DriverHealth::new(), 30_000)
+    }
+
+    fn spawn_driver_with(
+        &self,
+        owner: &str,
+        health: DriverHealth,
+        visibility_ms: i64,
+    ) -> tokio::task::JoinHandle<()> {
+        converged::spawn_driver(
+            self.db.clone(),
+            self.clock.clone(),
+            self.exec.clone(),
+            None,
+            None,
+            Arc::new(scarab_testkit::InMemoryIdentities::new()),
+            None,
+            owner.to_string(),
+            Duration::from_millis(10),
+            visibility_ms,
+            3_600_000,
+            None,
+            scarab_engine::DEFAULT_DEPOT_OUTAGE_WAIT_MS,
+            "http://scarab.test".to_string(),
+            true,
+            Arc::new(health),
+            scarab_engine::AttemptWakes::new(),
+        )
+    }
+
+    async fn status(&self, run: &str) -> Option<RunStatus> {
+        self.db.run_status(&RunId(run.into())).await.unwrap()
+    }
+
+    async fn wait_succeeded(&self, run: &str, what: &str) {
+        let done = async {
+            while self.status(run).await != Some(RunStatus::Succeeded) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .unwrap_or_else(|_| panic!("{what}"));
+    }
+
+    async fn wait_polls_in_flight(&self, n: u32) {
+        let reached = async {
+            while self.exec.polls_in_flight() != n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), reached)
+            .await
+            .unwrap_or_else(|_| panic!("{} polls in flight, not {n}", self.exec.polls_in_flight()));
+    }
+}
+
+/// git-bug f234f79: server B is saving a finished Step's workspace (inside
+/// its poll) when the leader, server A, stops. B takes the scheduler lease
+/// over once it lapses and drives a new Run to its end, all while that save
+/// is still going on.
+#[tokio::test]
+async fn a_server_saving_a_step_takes_over_the_lease_and_schedules() {
+    /// Claims no launch, so A only admits.
+    struct NoSlots;
+    impl LaunchSlots for NoSlots {
+        fn free(&self) -> u32 {
+            0
+        }
+        fn start(&self, _: ClaimedLaunch) {
+            unreachable!("no slot is free");
+        }
+    }
+
+    let w = World::new();
+    let saved = create_run(&w.app).await;
+    Scheduler::new(&*w.db, &*w.clock, &*w.exec, "server-a")
+        .with_lease_ttl_ms(300)
+        .with_launch_slots(Some(&NoSlots))
+        .tick_all()
+        .await
+        .unwrap();
+
+    let (inside, saving) = tokio::sync::oneshot::channel::<()>();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    w.exec.during_next_poll(Box::new(move || {
+        Box::pin(async move {
+            let _ = inside.send(());
+            let _ = finished.await;
+        })
+    }));
+    let server_b = w.spawn_driver("server-b");
+    tokio::time::timeout(Duration::from_secs(5), saving)
+        .await
+        .expect("B polls the Step A admitted")
+        .unwrap();
+
+    w.exec.script_outcome(ExecState::Succeeded);
+    let new = create_run(&w.app).await;
+    w.wait_succeeded(&new, "B scheduled nothing while it was saving a Step")
+        .await;
+    assert_eq!(w.status(&saved).await, Some(RunStatus::Running));
+    let lease =
+        w.db.lease(scarab_engine::ports::SCHEDULER_LEASE, "nobody", 1)
+            .await
+            .unwrap();
+    assert_eq!(lease.owner, "server-b");
+
+    w.exec.script_outcome(ExecState::Succeeded);
+    finish.send(()).unwrap();
+    w.wait_succeeded(&saved, "the saved Step's Run did not end")
+        .await;
+    server_b.abort();
+    assert_eq!(w.exec.polls_started(), 2, "no poll was dropped or repeated");
+}
+
+/// Twenty launches that each take long: a server drives sixteen at a time,
+/// and the others once those are done.
+#[tokio::test]
+async fn a_server_drives_at_most_sixteen_launches_at_once() {
+    let w = World::new();
+    w.exec.hold_polls();
+    let run = create_run_of(&w.app, 20).await;
+    let server = w.spawn_driver("server");
+    w.wait_polls_in_flight(16).await;
+    // Many cycles of the driver, none of which starts another.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(w.exec.polls_started(), 16);
+
+    for _ in 0..20 {
+        w.exec.script_outcome(ExecState::Succeeded);
+    }
+    w.exec.release_polls();
+    w.wait_succeeded(&run, "the Run did not end").await;
+    server.abort();
+    assert_eq!(w.exec.polls_started(), 20);
+    let steps = w.db.steps_of_run(&RunId(run)).await.unwrap();
+    assert!(steps.iter().all(|s| s.status == StepStatus::Succeeded));
+}
+
+/// A launch that never returns is cut off at the driver's limit, and the Step
+/// is polled again: it does not hold its slot, and its claim, for good.
+#[tokio::test]
+async fn a_launch_that_never_returns_is_cut_off_and_tried_again() {
+    let w = World::new();
+    w.exec
+        .during_next_poll(Box::new(|| Box::pin(std::future::pending())));
+    w.exec.script_outcome(ExecState::Succeeded);
+    let run = create_run(&w.app).await;
+    let health = DriverHealth::with_limits(Duration::from_millis(500), Duration::from_secs(60));
+    let server = w.spawn_driver_with("server", health, 200);
+    w.wait_succeeded(&run, "the launch that hung was never tried again")
+        .await;
+    server.abort();
+    assert_eq!(w.exec.polls_started(), 2);
+}
+
+/// Stopping the driver at shutdown stops the launches beside it.
+#[tokio::test]
+async fn stopping_the_driver_stops_its_launches() {
+    let w = World::new();
+    w.exec.hold_polls();
+    create_run(&w.app).await;
+    let server = w.spawn_driver("server");
+    w.wait_polls_in_flight(1).await;
+    server.abort();
+    w.wait_polls_in_flight(0).await;
+}
+
+/// A launch that panics stops the driver, which ends the process, as a panic
+/// in the cycle does: it must not be lost in a task nobody looks at.
+#[tokio::test]
+async fn a_launch_that_panics_stops_the_driver() {
+    let w = World::new();
+    w.exec
+        .during_next_poll(Box::new(|| Box::pin(async { panic!("a launch panicked") })));
+    create_run(&w.app).await;
+    tokio::time::timeout(Duration::from_secs(5), w.spawn_driver("server"))
+        .await
+        .expect("the driver kept running after a launch panicked")
+        .unwrap();
 }
 
 /// git-bug afa9f07: `/livez` answers 503, with the reason, when this

@@ -37,6 +37,10 @@ corners are sharp-ish (5px cards / 3px controls) rather than soft.
   `<html data-theme="dark">` restores the carapace. A toggle lives in the top
   bar; the choice persists in `localStorage` and a pre-paint guard in
   `index.html` sets it before first paint (no flash).
+- **Mono is the default palette, Emerald is a choice** (Settings › Appearance,
+  `<html data-palette>`, stored the same way). Mono turns the emerald and gold
+  below to greys and keeps the status colours; the colours this file names are
+  Emerald's.
 - **Cool, clean light — never warm.** Light surfaces are a cool near-white
   ladder (base → card → chrome) with a faint green undertone, deliberately not
   a warm/beige paper. Cards are pure white; ink is a near-black pine.

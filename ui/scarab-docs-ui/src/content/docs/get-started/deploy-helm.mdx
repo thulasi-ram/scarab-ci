@@ -576,7 +576,7 @@ server checks every request.
 
 ### Appearance
 
-Settings › Appearance picks the palette, **Emerald** or **Mono** (greys), and light or dark mode.
+Settings › Appearance picks the palette, **Mono** (greys, the default) or **Emerald**, and light or dark mode.
 Both choices are kept in your browser, so they apply to you on that browser only.
 
 ### About Scarab
@@ -1858,7 +1858,9 @@ with status 1.
 The two limits are settings, `scarab.driverStallCutoffSecs` (default 60, from 30 to 3600) and
 `scarab.driverStalledAfterSecs` (default 90, at least the cutoff plus 30). Raise them if one call
 on your install, such as a slow Kubernetes API or a large batch of forge statuses, takes longer
-than a minute: the warning names the part that was stopped.
+than a minute: the warning names the part that was stopped. Launching a step, and saving its
+workspace and artifacts when it ends, run beside the loop. The first limit applies to each of them
+too: one that takes longer is stopped, with a warning naming the run and the step, and tried again.
 
 Calls to the Kubernetes API wait at most 30 seconds for a response before they fail, and calls to
 a forge (GitHub, Forgejo) at most 30 seconds in all. A followed log read fails after 5 minutes

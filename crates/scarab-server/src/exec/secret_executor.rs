@@ -1397,6 +1397,10 @@ impl Executor for SecretInjectingExecutor {
         self.inner.launch(step, &spec).await
     }
 
+    async fn has_started(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        self.inner.has_started(handle).await
+    }
+
     async fn poll(&self, handle: &ExecHandle) -> Result<ExecState, ExecError> {
         // Redact the failure cause on the way through. This decorator is the
         // only layer that holds BOTH the executor's diagnosis and the redactor:
