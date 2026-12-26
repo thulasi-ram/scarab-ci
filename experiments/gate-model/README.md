@@ -607,7 +607,8 @@ What the lane model leaves out:
 - The Run's own status. It goes through the same drain and the same re-read.
 - Several Runs that post under one name. The model has one Run, so it does not
   cover which Run owns the name, a Rerun that takes it, or the name of its own
-  that a fork's Run has beside one of the repository's own code. The server
+  that a fork's Run has beside one of the repository's own code. Nor does it
+  cover a refused Run, which owns the name as a started one does. The server
   tests in `crates/scarab-server/tests/server/forge/commit_status/owner.rs`
   cover them, each with the interleaving it names.
 - A request the server gave up on that the forge applies after the redelivery,

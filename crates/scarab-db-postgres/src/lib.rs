@@ -153,6 +153,11 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "CREATE UNIQUE INDEX CONCURRENTLY runs_start_key_idx ON runs (start_key) \
          WHERE start_key IS NOT NULL",
     ),
+    (
+        "outbox_refusal_sha_idx",
+        "CREATE INDEX CONCURRENTLY outbox_refusal_sha_idx ON outbox ((payload->>'sha')) \
+         WHERE kind = 'refusal_status'",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]
@@ -1198,6 +1203,18 @@ async fn retire_run_services<'e, E: sqlx::PgExecutor<'e>>(
     .await
     .map_err(db_err)?;
     Ok(())
+}
+
+/// An `outbox` row, its delivery columns left out.
+fn outbox_message(r: &sqlx::postgres::PgRow) -> OutboxMessage {
+    OutboxMessage {
+        id: OutboxId(r.get::<i64, _>("id")),
+        run: RunId(r.get::<String, _>("run_id")),
+        kind: r.get::<String, _>("kind"),
+        payload: r.get::<Value, _>("payload"),
+        idempotency_key: r.get::<String, _>("idempotency_key"),
+        at: Timestamp(r.get::<i64, _>("created_at")),
+    }
 }
 
 /// Enqueue one outbox message on any executor. Unique idempotency_key: a

@@ -5,7 +5,7 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::RunStore;
-use scarab_engine::RunId;
+use scarab_engine::{ProjectCommit, RunId};
 
 /// In the order a rollback runs them.
 const REVERTS: [&str; 2] = [
@@ -60,7 +60,12 @@ async fn runs_from_before_0171_claim_at_their_last_rerun_and_the_reverts_run_twi
     .unwrap();
     db.migrate().await.expect("0171 and 0172 run again");
     let run = RunId("plain".into());
-    let claims = db.status_claims(&run, "abc123", None, 10).await.unwrap();
+    let commit = ProjectCommit {
+        org: "acme",
+        project: "web",
+        sha: "abc123",
+    };
+    let claims = db.status_claims(&run, commit, None, 10).await.unwrap();
     let claims: Vec<(&str, i64)> = claims.iter().map(|c| (c.run.0.as_str(), c.at.0)).collect();
     assert_eq!(
         claims,

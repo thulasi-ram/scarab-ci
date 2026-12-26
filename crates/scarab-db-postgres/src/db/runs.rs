@@ -3,7 +3,8 @@
 
 use scarab_engine::stores::RunStore;
 use scarab_engine::{
-    ending_outbox_message, InterventionWrite, RunGuard, RunIntervention, StatusClaim, StepChange,
+    ending_outbox_message, InterventionWrite, ProjectCommit, RunGuard, RunIntervention,
+    StatusClaim, StepChange,
 };
 
 use crate::*;
@@ -314,7 +315,7 @@ impl RunStore for PostgresDb {
     async fn status_claims(
         &self,
         run: &RunId,
-        sha: &str,
+        commit: ProjectCommit<'_>,
         after: Option<&StatusClaim>,
         limit: u32,
     ) -> Result<Vec<StatusClaim>, DbError> {
@@ -326,6 +327,10 @@ impl RunStore for PostgresDb {
         let rows = sqlx::query(
             "WITH me AS (
                  SELECT id, tenant_org, tenant_project, forge_repo_id FROM runs WHERE id = $1
+                 UNION ALL
+                 SELECT NULL, $6, $7,
+                        (SELECT forge_repo_id FROM forge_repos WHERE owner = $6 AND name = $7)
+                 WHERE NOT EXISTS (SELECT 1 FROM runs WHERE id = $1)
              ), named AS (
                  SELECT me.id FROM me
                  UNION
@@ -356,10 +361,12 @@ impl RunStore for PostgresDb {
              LIMIT $5",
         )
         .bind(&run.0)
-        .bind(sha)
+        .bind(commit.sha)
         .bind(after.map(|a| a.at.0))
         .bind(after.map(|a| a.run.0.as_str()))
         .bind(i64::from(limit))
+        .bind(commit.org)
+        .bind(commit.project)
         .fetch_all(self.pool())
         .await
         .map_err(db_err)?;

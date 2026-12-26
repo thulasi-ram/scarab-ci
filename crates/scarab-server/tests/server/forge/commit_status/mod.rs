@@ -11,7 +11,7 @@ use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
     DbError, OutboxMessage, RunId, RunStatus, Scheduler, StepId, CHECK_LANE_CHANGED,
-    RUN_STATUS_CHANGED,
+    REFUSAL_STATUS, RUN_STATUS_CHANGED,
 };
 use scarab_forge::{Event, RepoRef, Status, StatusState};
 use scarab_server::{drain_forge_statuses, trigger_runs_from_event, AdmissionPorts};
@@ -77,6 +77,11 @@ impl World {
     /// The Runs `event` starts, one second after whatever came before it.
     async fn trigger(&self, event: &Event) -> Vec<RunId> {
         self.clock.advance(1_000);
+        self.trigger_now(event).await
+    }
+
+    /// The Runs `event` starts, at the time of what came before it.
+    async fn trigger_now(&self, event: &Event) -> Vec<RunId> {
         trigger_runs_from_event(
             &self.forge,
             self.db.as_ref(),
@@ -146,7 +151,7 @@ impl World {
     /// The status messages a replica could take now.
     async fn claimable(&self) -> Vec<OutboxMessage> {
         let mut msgs = Vec::new();
-        for kind in [RUN_STATUS_CHANGED, CHECK_LANE_CHANGED] {
+        for kind in [RUN_STATUS_CHANGED, CHECK_LANE_CHANGED, REFUSAL_STATUS] {
             msgs.extend(
                 self.db
                     .claim_outbox("probe", Some(kind), 100, 0)

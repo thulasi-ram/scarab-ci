@@ -52,6 +52,25 @@ pub struct StatusClaim {
     pub at: Timestamp,
 }
 
+/// A commit of a Project, as a commit status names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectCommit<'a> {
+    pub org: &'a str,
+    pub project: &'a str,
+    pub sha: &'a str,
+}
+
+/// Outbox kind of the `failure` commit status of a pipeline that a forge event
+/// did not start: the Run was refused. Its payload names the commit
+/// (`repo.owner`, `repo.name`, `sha`), the status name (`context`) and
+/// whether the event was of a fork's code (`fork`). The row stays after it is
+/// posted, and is found again by
+/// [`JournalStore::newest_refusal_statuses`]: a change that purges the outbox
+/// must keep it as long as Runs of the commit can post.
+///
+/// [`JournalStore::newest_refusal_statuses`]: crate::stores::JournalStore::newest_refusal_statuses
+pub const REFUSAL_STATUS: &str = "refusal_status";
+
 /// A Rerun, a Retry, a cancel, or a Run ended with its Steps (a budget
 /// failure, a dead-letter): every write of it, in journal order, committed
 /// by [`RunStore::commit_intervention`] as one transaction against `guard`.

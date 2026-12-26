@@ -332,15 +332,16 @@ pub trait RunStore: Send + Sync {
     /// ([`RunGuard`]). `None` for an unknown run.
     async fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError>;
 
-    /// The Runs whose commit status may stand on commit `sha` of `run`'s
+    /// The Runs whose commit status may stand on `commit`, a commit of `run`'s
     /// repository, the newest claim first (of two at one time, the larger
     /// Run id): at most `limit`, after `after`.
     ///
     /// They are the Runs of that commit in the same org, of the same Project
     /// or with the same recorded repository id
     /// ([`RunFactStore::run_repository_id`]: a renamed repository), and always
-    /// `run` itself. An id alone is not enough: two forges number their
-    /// repositories apart. Left out are a Run a redelivery replaced, `run`
+    /// `run` itself. A refused Run has no row: for it `commit`'s org and
+    /// Project count, and the id their repository binding has. An id alone is not enough: two forges number
+    /// their repositories apart. Left out are a Run a redelivery replaced, `run`
     /// included, and one still being created; a Run that failed while it was
     /// created is in. Which of them post under one status name is for the
     /// caller to tell.
@@ -354,7 +355,7 @@ pub trait RunStore: Send + Sync {
     async fn status_claims(
         &self,
         run: &RunId,
-        sha: &str,
+        commit: crate::ProjectCommit<'_>,
         after: Option<&crate::StatusClaim>,
         limit: u32,
     ) -> Result<Vec<crate::StatusClaim>, DbError>;
@@ -1583,6 +1584,20 @@ pub trait JournalStore: Send + Sync {
     /// Enqueue a message on the transactional outbox. Enqueuing the same
     /// `idempotency_key` twice is a no-op (the effect is enqueued exactly once).
     async fn enqueue_outbox(&self, msg: &OutboxMessage) -> Result<(), DbError>;
+
+    /// The newest [`REFUSAL_STATUS`](crate::REFUSAL_STATUS) message for the
+    /// status name `context` on `commit`, posted or not: that of the
+    /// repository's own code and that of a fork's, so at most two, in no order.
+    /// Those of another Project of the org whose binding has the same repository
+    /// id count too (a renamed repository), as in
+    /// [`RunStore::status_claims`].
+    /// One with no `fork` in its payload (written before 0.32) counts as own
+    /// code.
+    async fn newest_refusal_statuses(
+        &self,
+        commit: crate::ProjectCommit<'_>,
+        context: &str,
+    ) -> Result<Vec<OutboxMessage>, DbError>;
 
     /// Claim up to `limit` undispatched outbox messages for `owner`, hiding them
     /// from other drainers for `visibility_ms` (a claim lease). When `kind` is

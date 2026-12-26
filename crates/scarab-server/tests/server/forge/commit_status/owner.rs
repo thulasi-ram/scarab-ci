@@ -1,7 +1,7 @@
 //! Which Run's status a commit shows when several Runs of one pipeline are on
 //! it (git-bug 899d10e): the one started, rerun or retried last. A Run of a
 //! fork's code beside one of the repository's own code posts under a name of
-//! its own.
+//! its own. A refused Run takes its place in that order (git-bug d993241).
 
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
@@ -30,6 +30,17 @@ on:
 steps:
   - { id: build, image: busybox, command: ["true"] }
   - { id: scan, image: busybox, command: ["true"], check_lane: advisory }
+"#;
+
+/// [`CI`] with a step that says nothing of what it runs: it does not compile,
+/// so every event it names is refused.
+const BROKEN: &str = r#"
+name: ci
+on:
+  push: {}
+  pull_request: {}
+steps:
+  - { id: build, needs: [nowhere] }
 "#;
 
 const FILE: &str = ".scarab/ci.yaml";
@@ -71,6 +82,27 @@ impl World {
         self.ticks(run, 3).await;
         assert_eq!(self.status(run).await, RunStatus::Running);
         run.clone()
+    }
+
+    /// `event` is refused, and the Pipeline file `then` is back after it.
+    async fn refuse(&self, event: &Event, then: &str) {
+        self.clock.advance(1_000);
+        self.refuse_now(event, then).await;
+    }
+
+    async fn refuse_now(&self, event: &Event, then: &str) {
+        self.forge.put_file(FILE, BROKEN);
+        assert!(self.trigger_now(event).await.is_empty());
+        self.forge.put_file(FILE, then);
+    }
+
+    /// The last post under `context` is a refusal's `failure`, which links the
+    /// repository's page.
+    fn assert_shows_a_refusal(&self, context: &str) {
+        let posted = self.statuses(context);
+        let last = posted.last().expect("a post");
+        assert_eq!(last.state, Failure, "{context}: {posted:?}");
+        assert_eq!(last.target_url, "http://scarab.test/acme/app", "{context}");
     }
 
     /// End attempt `attempt` of `step` in `outcome` when it is next polled.
@@ -514,4 +546,127 @@ async fn a_check_lane_shows_the_newest_run_that_has_it() {
             w.assert_shows(LANE, Failure, &older);
         }
     }
+}
+
+/// The ticket's case (git-bug d993241): the push has a Run on the commit, the
+/// pull request is refused, and the Run then passes. What starts after the
+/// refusal takes the name: a new Run, and a Rerun of the Run from before it.
+/// Kills: a Run's `success` over a refusal that came later; a refusal nothing
+/// can clear.
+#[tokio::test]
+async fn a_refusal_stands_until_a_later_start() {
+    let w = World::new(&[(FILE, CI)]);
+    let before = w.start(&push()).await;
+    w.drain().await;
+    w.assert_shows(NAME, Pending, &before);
+    w.refuse(&pull_request(8, false), CI).await;
+    w.drain().await;
+    w.assert_shows_a_refusal(NAME);
+    w.end(&before, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_shows_a_refusal(NAME);
+
+    let after = w.start(&pull_request(8, false)).await;
+    w.end(&after, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_shows(NAME, Success, &after);
+
+    w.refuse(&pull_request(9, false), CI).await;
+    w.drain().await;
+    w.assert_shows_a_refusal(NAME);
+    w.rerun(&before, "build").await;
+    w.end(&before, 2, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_shows(NAME, Success, &before);
+    assert!(w.statuses(FORK_NAME).is_empty());
+}
+
+/// The refusal's message is still on the outbox when a Run starts after it.
+/// Kills: a refusal that posts itself whatever stands.
+#[tokio::test]
+async fn a_late_refusal_message_posts_the_run_that_came_after_it() {
+    let w = World::new(&[(FILE, CI)]);
+    w.refuse(&push(), CI).await;
+    let run = w.start(&pull_request(8, false)).await;
+    w.end(&run, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_only(NAME, Success, &run);
+}
+
+/// Kills: a `success` that wins a tie.
+#[tokio::test]
+async fn of_a_run_and_a_refusal_at_one_time_the_refusal_stands() {
+    let w = World::new(&[(FILE, CI)]);
+    let run = w.start(&push()).await;
+    w.refuse_now(&pull_request(8, false), CI).await;
+    w.end(&run, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_shows_a_refusal(NAME);
+}
+
+/// Anyone can open a pull request from a fork that is refused: beside a Run of
+/// the repository's own code it says so under the fork's name. Alone on the
+/// commit it has the plain name, until an own-code Run starts.
+/// Kills: a fork's refusal over the status of an own-code Run; one that is
+/// posted nowhere.
+#[tokio::test]
+async fn a_fork_refusal_leaves_an_own_code_runs_status() {
+    let w = World::new(&[(FILE, CI)]);
+    w.refuse(&pull_request(8, true), CI).await;
+    w.drain().await;
+    w.assert_shows_a_refusal(NAME);
+    assert!(w.statuses(FORK_NAME).is_empty());
+
+    let own = w.start(&push()).await;
+    w.end(&own, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_shows(NAME, Success, &own);
+    w.refuse(&pull_request(9, true), CI).await;
+    w.drain().await;
+    w.assert_shows(NAME, Success, &own);
+    w.assert_shows_a_refusal(FORK_NAME);
+}
+
+/// The repository's own push was refused, and a fork's Run passes on the same
+/// commit, with a Check lane.
+/// Kills: a fork's pass over the refusal of the repository's own code, on the
+/// Run's name or a lane's; a refusal shown under a lane's name.
+#[tokio::test]
+async fn a_fork_run_leaves_the_refusal_of_own_code() {
+    let w = World::new(&[(FILE, WITH_LANE)]);
+    w.refuse(&push(), WITH_LANE).await;
+    let fork = w.start(&pull_request(8, true)).await;
+    w.settle(&fork, "scan", 1, ExecState::Succeeded);
+    w.end(&fork, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_shows_a_refusal(NAME);
+    w.assert_shows(FORK_NAME, Success, &fork);
+    w.assert_shows(FORK_LANE, Success, &fork);
+    assert!(w.statuses(LANE).is_empty());
+
+    // Not even a Rerun clears it; a Run of the repository's own code does.
+    w.rerun(&fork, "build").await;
+    w.drain().await;
+    w.assert_shows_a_refusal(NAME);
+    w.assert_shows(FORK_NAME, Pending, &fork);
+    let own = w.start(&push()).await;
+    w.drain().await;
+    w.assert_shows(NAME, Pending, &own);
+}
+
+/// The own-code Run and the refusal after it are behind more fork Runs than the
+/// drain reads at a time.
+/// Kills: a refusal compared with the Runs of the first page only.
+#[tokio::test]
+async fn a_refusal_stands_behind_many_fork_runs() {
+    let w = World::new(&[(FILE, CI)]);
+    let own = w.start(&push()).await;
+    w.refuse(&pull_request(8, false), CI).await;
+    // A page is 32 Runs.
+    for number in 100..133 {
+        assert_eq!(w.trigger(&pull_request(number, true)).await.len(), 1);
+    }
+    w.end(&own, 1, ExecState::Succeeded).await;
+    w.drain().await;
+    w.assert_shows_a_refusal(NAME);
 }
