@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.31.0"
+    "version": "0.31.1"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {

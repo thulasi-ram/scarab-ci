@@ -35,7 +35,7 @@ use crate::pod::workspace::{
 };
 use crate::status::settle::{
     pod_results_delivery_failure, results_settled_state, settled_state, settling_hint,
-    workspace_leg, WorkspaceLeg,
+    waiting_for_a_turn, workspace_leg, WorkspaceLeg,
 };
 use crate::status::{
     latest_warning_message, may_have_user_namespace_sandbox_failure, pod_infra_condition,
@@ -621,7 +621,7 @@ impl Executor for K8sExecutor {
                     // Without a turn, do not wait for one here: the caller
                     // drives other Steps meanwhile and polls this one again.
                     let _turn = match Self::save_owed(&pod).then(|| self.saves.try_acquire()) {
-                        Some(Err(_)) => return Ok(ExecState::Settling),
+                        Some(Err(_)) => return Ok(waiting_for_a_turn(&pod, now)),
                         Some(Ok(turn)) => Some(turn),
                         None => None,
                     };
@@ -725,6 +725,9 @@ impl Executor for K8sExecutor {
                                 },
                                 cause: Some(cause),
                             });
+                        }
+                        Err(DriveErr::LargeCaptureBusy) => {
+                            return Ok(waiting_for_a_turn(&pod, unix_now_secs()));
                         }
                         Err(DriveErr::Transient(e)) => {
                             // Logged here because the scheduler re-drives a

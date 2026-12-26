@@ -19,6 +19,9 @@ use k8s_openapi::api::core::v1::Pod;
 /// variant produced, so nothing downstream of the executor changed.
 pub(crate) enum DriveErr {
     Transient(String),
+    /// The artifacts are a large archive and another one is in memory. Nothing
+    /// failed: the Step gives up its save turn and is asked again.
+    LargeCaptureBusy,
     /// A declared `outputs:` path was not produced (or is not a legal
     /// workspace-relative path) — permanent and author-fixable, so it fails the
     /// step with a developer verdict instead of retrying (ADR-0007 fail-closed).
@@ -42,6 +45,9 @@ impl std::fmt::Display for DriveErr {
             DriveErr::Transient(s)
             | DriveErr::OutputContract(s)
             | DriveErr::EvidenceLost { cause: s } => f.write_str(s),
+            DriveErr::LargeCaptureBusy => {
+                f.write_str("another large archive of artifacts is being stored")
+            }
         }
     }
 }

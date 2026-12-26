@@ -125,10 +125,8 @@ pub struct K8sExecutor {
     /// One turn for each ended Step whose workspace and artifacts are being
     /// saved ([`MAX_SAVES`]).
     saves: tokio::sync::Semaphore,
-    /// Held while an archive of artifacts larger than
-    /// [`exec::SMALL_CAPTURE_BYTES`] is in this process's memory, so there is
-    /// one at a time.
-    large_capture: tokio::sync::Mutex<()>,
+    /// The one large archive of artifacts in this process's memory.
+    large_captures: exec::LargeCaptures,
     /// The nodes steps' upstreams ran on (GH 287), read once per upstream.
     upstream_nodes: UpstreamNodes,
 }
@@ -152,7 +150,7 @@ impl K8sExecutor {
             placement: PlacementConfig::default(),
             ws_drain_fallback_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
             saves: tokio::sync::Semaphore::new(MAX_SAVES),
-            large_capture: tokio::sync::Mutex::new(()),
+            large_captures: exec::LargeCaptures::default(),
             upstream_nodes: UpstreamNodes::default(),
         }
     }
@@ -175,7 +173,7 @@ impl K8sExecutor {
             placement: PlacementConfig::default(),
             ws_drain_fallback_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
             saves: tokio::sync::Semaphore::new(MAX_SAVES),
-            large_capture: tokio::sync::Mutex::new(()),
+            large_captures: exec::LargeCaptures::default(),
             upstream_nodes: UpstreamNodes::default(),
         }
     }

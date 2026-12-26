@@ -808,7 +808,7 @@ impl<'a> Scheduler<'a> {
             };
 
             let state = self.executor.poll(&handle).await?;
-            let next = if state == ExecState::Settling {
+            let next = if state == (ExecState::Settling { soon: true }) {
                 NextPoll::Soon
             } else {
                 NextPoll::AfterWindow
@@ -1015,7 +1015,9 @@ impl<'a> Scheduler<'a> {
                 // `Settling` (GH 287) is polled again sooner, and its process
                 // has exited: however long the backend takes to report the
                 // verdict, the step did not run past its `timeout:`.
-                observed @ (ExecState::Pending | ExecState::Running | ExecState::Settling) => {
+                observed @ (ExecState::Pending
+                | ExecState::Running
+                | ExecState::Settling { .. }) => {
                     let now = self.clock.now().await;
                     let execution_started = if observed != ExecState::Pending {
                         Some(
@@ -1029,7 +1031,7 @@ impl<'a> Scheduler<'a> {
                             .await?
                     };
                     let verdict = match execution_started {
-                        Some(_) if observed == ExecState::Settling => None,
+                        Some(_) if matches!(observed, ExecState::Settling { .. }) => None,
                         Some(began) => {
                             let timeout_ms = self.step_timeout_ms(&run, &step).await?;
                             (now.0 >= began.0 + timeout_ms + TIMEOUT_BACKSTOP_GRACE_MS)

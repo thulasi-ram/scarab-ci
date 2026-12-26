@@ -149,7 +149,7 @@ async fn a_settling_poll_is_polled_again_without_a_wake(db: Arc<dyn Db>) {
         .with_outbox_visibility_ms(HOUR_MS)
         .with_settling_repoll_ms(0);
 
-    exec.script_outcome(ExecState::Settling);
+    exec.script_outcome(ExecState::Settling { soon: true });
     exec.script_outcome(ExecState::Succeeded);
     a.tick(&run_id()).await.unwrap();
     assert_eq!(exec.polls_started(), 1);
@@ -326,7 +326,7 @@ async fn a_settling_step_does_not_time_out(db: Arc<dyn Db>) {
         .with_default_step_timeout_ms(5_000);
     a.tick(&run_id()).await.unwrap();
     clock.advance(HOUR_MS);
-    exec.script_outcome(ExecState::Settling);
+    exec.script_outcome(ExecState::Settling { soon: false });
     a.reconcile().await.unwrap();
     assert_eq!(status(&*db).await, StepStatus::Running);
     a.reconcile().await.unwrap();

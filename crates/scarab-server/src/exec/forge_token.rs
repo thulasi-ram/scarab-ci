@@ -596,6 +596,14 @@ impl ForgeCredentialExecutor {
     /// when none is left, and delete the unit's Secrets by name (never
     /// reading them).
     async fn revoke(&self, handle: &ExecHandle) {
+        self.revoke_tokens(handle).await;
+        if let Err(e) = self.inner.delete_unit_secrets(handle).await {
+            tracing::warn!(unit = %handle.0, error = %e, "deleting a unit's Secrets failed; they are removed with its Pod");
+        }
+    }
+
+    /// The token half of [`revoke`](Self::revoke).
+    async fn revoke_tokens(&self, handle: &ExecHandle) {
         // A unit recorded revoked already, by this replica or another (a
         // later poll), is not revoked again.
         if let Some(unit) = self.logs.unit_to_revoke(&handle.0).await {
@@ -613,9 +621,6 @@ impl ForgeCredentialExecutor {
                     tracing::debug!(error = %e, "recording a unit's revocation failed; the sweep retries");
                 }
             }
-        }
-        if let Err(e) = self.inner.delete_unit_secrets(handle).await {
-            tracing::warn!(unit = %handle.0, error = %e, "deleting a unit's Secrets failed; they are removed with its Pod");
         }
     }
 
@@ -1543,6 +1548,11 @@ impl Executor for ForgeCredentialExecutor {
             ExecState::Succeeded | ExecState::Failed { .. } | ExecState::Lost
         ) {
             self.revoke(handle).await;
+        }
+        // Its process exited, and saving what it wrote can take minutes: the
+        // tokens were the process's.
+        if let ExecState::Settling { .. } = state {
+            self.revoke_tokens(handle).await;
         }
         Ok(state)
     }

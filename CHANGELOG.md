@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-27
+
 ### Enhancement
 
 - **The web UI opens in the Mono palette.** A browser where someone picked Emerald keeps it; Settings › Appearance
@@ -31,10 +33,13 @@ release.yml uses that version's section as the GitHub Release text. See
   minute instead of the 30 s lease. Several saves that together took longer than `scarab.driverStallCutoffSecs`
   (60 s) were also stopped and started again. A server now does this beside the loop, for up to sixteen Steps at a
   time, eight of them being saved, and each Step has the limit to itself. Two artifact archives over 1 MiB are still
-  not collected at once, because each is held in the server's memory.
+  not collected at once, because each is held in the server's memory; the second Step gives its place to others and is
+  tried again.
 - **Cancelling a Run no longer waits for its Steps to be saved.** The server saved the workspace of a Step that had
   just ended before it deleted the Pod.
-- **A Step that finished in time is not failed for its `timeout:`** while the server still saves its workspace.
+- **A Step that finished in time is not failed for its `timeout:`** while the server still saves its workspace,
+  or while it waits for its turn to be saved.
+- **A Step's forge token ends when its process exits**, not when its workspace is saved.
 - **A long Environment description no longer pushes the other columns out of the table** on Organization settings ›
   Environments. It is cut after two lines, and every row has the same height.
 
@@ -6252,7 +6257,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.1...HEAD
+[0.31.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.0...v0.29.1

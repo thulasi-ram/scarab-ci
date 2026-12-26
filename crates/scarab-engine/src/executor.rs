@@ -186,14 +186,17 @@ pub enum ExecState {
     Running,
     /// The step's process exited, and its verdict waits on the backend (on
     /// k8s: the workspace and results sidecars stopping after their drain,
-    /// or the Step's turn to have its workspace saved). The engine treats it
-    /// as [`Running`], except that the step's `timeout:` no longer applies,
-    /// and polls again soon instead of after a full outbox claim window
-    /// (GH 287). An executor that cannot tell the two apart reports
-    /// `Running`.
+    /// or the Step's turn to be saved). The engine treats it as [`Running`],
+    /// except that the step's `timeout:` no longer applies (GH 287). An
+    /// executor that reports it bounds how long it does. One that cannot
+    /// tell the two apart reports `Running`.
     ///
     /// [`Running`]: ExecState::Running
-    Settling,
+    Settling {
+        /// The verdict is likely seconds away: poll again soon, not after a
+        /// full outbox claim window.
+        soon: bool,
+    },
     Succeeded,
     /// Terminal failure, classified by the adapter (ADR-0047). `exit_code` is
     /// the step container's exit code when one exists (`Step` failures); infra
@@ -273,7 +276,7 @@ impl ExecState {
         matches!(
             self,
             ExecState::Running
-                | ExecState::Settling
+                | ExecState::Settling { .. }
                 | ExecState::Succeeded
                 | ExecState::Failed {
                     exit_code: Some(_),
