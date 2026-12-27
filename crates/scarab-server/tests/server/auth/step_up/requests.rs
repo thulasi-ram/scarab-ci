@@ -681,6 +681,43 @@ async fn a_bearer_session_s_request_runs_and_a_logged_out_one_does_not() {
     assert_eq!(secrets.value().await.as_deref(), Some("from-the-cli"));
 }
 
+/// A CLI session's mint with an Idempotency key, sent again after the answer to
+/// the confirmation was lost: each is confirmed, and there is one token.
+/// Kills: a key dropped where the request is kept or where it is run; a bad
+/// key found only once the human confirmed.
+#[tokio::test]
+async fn a_confirmed_request_runs_with_its_idempotency_key() {
+    let (h, _) = world(Backend::Memory).await;
+    let (amy, mut soft) = amy_in_browser(&h).await;
+    let cli = h.session(owner("amy"), LoginKind::Api).await;
+    let mint = |key: &str| {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/orgs/acme/tokens")
+            .header("authorization", format!("Bearer {}", cli.id))
+            .header("content-type", "application/json")
+            .header("idempotency-key", key)
+            .body(axum::body::Body::from(
+                json!({"name": "ci", "role": "member", "expires_in_days": 7}).to_string(),
+            ))
+            .unwrap()
+    };
+    let (st, b) = h.send(mint("has space")).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(h.mem_step_up().requests().is_empty());
+
+    for answer in [201, 200] {
+        let (st, b) = h.send(mint("k1")).await;
+        assert_step_up(st, &b, "action");
+        let id = b["request_id"].as_str().unwrap();
+        assert!(!stored(&h, id).await.summary.to_string().contains("k1"));
+        let (st, done) = confirm(&h, &amy, &mut soft, id).await;
+        assert_eq!(st, StatusCode::OK, "{done}");
+        assert_eq!(done["result_status"], answer, "{done}");
+    }
+    assert_eq!(h.tokens.list("acme").await.unwrap().len(), 1);
+}
+
 /// A PluginPrincipal has no human: it is refused, and no request exists.
 #[tokio::test]
 async fn a_plugin_subject_never_raises_a_request() {
