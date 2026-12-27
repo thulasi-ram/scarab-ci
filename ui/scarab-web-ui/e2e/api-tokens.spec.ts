@@ -14,7 +14,7 @@ test("a mint whose answer was lost is sent again with its key and leaves one tok
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("textbox", { name: "name" }).fill("lost laptop");
   await dialog.getByRole("button", { name: "Mint token" }).click();
-  await expect(dialog.getByText(/No answer from the server.*one token, not two\.$/)).toBeVisible();
+  await expect(dialog.getByText(/No answer from the server.*list has one token\.$/)).toBeVisible();
   await dialog.getByRole("button", { name: "Mint token" }).click();
   await expect(dialog.getByText(/^scarab_pat_/)).toBeVisible();
   await dialog.getByRole("button", { name: "I've copied it" }).click();

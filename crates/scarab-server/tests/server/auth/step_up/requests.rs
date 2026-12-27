@@ -684,27 +684,32 @@ async fn a_bearer_session_s_request_runs_and_a_logged_out_one_does_not() {
 /// A CLI session's mint with an Idempotency key, sent again after the answer to
 /// the confirmation was lost: each is confirmed, and there is one token.
 /// Kills: a key dropped where the request is kept or where it is run; a bad
-/// key found only once the human confirmed.
+/// key found only once the human confirmed, or refused where none is taken.
 #[tokio::test]
 async fn a_confirmed_request_runs_with_its_idempotency_key() {
     let (h, _) = world(Backend::Memory).await;
     let (amy, mut soft) = amy_in_browser(&h).await;
     let cli = h.session(owner("amy"), LoginKind::Api).await;
-    let mint = |key: &str| {
+    let send = |path: &str, body: Value, key: &str| {
         axum::http::Request::builder()
             .method("POST")
-            .uri("/v1/orgs/acme/tokens")
+            .uri(path)
             .header("authorization", format!("Bearer {}", cli.id))
             .header("content-type", "application/json")
             .header("idempotency-key", key)
-            .body(axum::body::Body::from(
-                json!({"name": "ci", "role": "member", "expires_in_days": 7}).to_string(),
-            ))
+            .body(axum::body::Body::from(body.to_string()))
             .unwrap()
+    };
+    let mint = |key: &str| {
+        let body = json!({"name": "ci", "role": "member", "expires_in_days": 7});
+        send("/v1/orgs/acme/tokens", body, key)
     };
     let (st, b) = h.send(mint("has space")).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
     assert!(h.mem_step_up().requests().is_empty());
+    // A route that takes no key ignores the header, whatever it holds.
+    let (st, b) = h.send(send("/v1/secrets", secret("v"), "has space")).await;
+    assert_step_up(st, &b, "window");
 
     for answer in [201, 200] {
         let (st, b) = h.send(mint("k1")).await;

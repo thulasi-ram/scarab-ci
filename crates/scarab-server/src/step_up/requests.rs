@@ -230,7 +230,11 @@ pub(crate) async fn raise<T>(
     let human = caller.principal.subject.clone();
     let now = p.clock.now().await.0;
     // Refused now, where the sender reads it, and not after a human confirmed.
-    let idempotency_key = sent_key(&p.idempotency_key)?.map(str::to_string);
+    let idempotency_key = if op.takes_idempotency_key {
+        sent_key(&p.idempotency_key)?.map(str::to_string)
+    } else {
+        None
+    };
 
     // The sealed body is parked until the request settles or is reaped:
     // bounded per operation, well under the guard's limit.

@@ -37,6 +37,7 @@ const fn op(
         target,
         describe: describe_generic,
         machine: StepUpMachineUse::Requestable,
+        takes_idempotency_key: false,
         max_request_body: DEFAULT_MAX_REQUEST_BODY,
         digest_without_redacted: false,
     }
@@ -1040,7 +1041,8 @@ pub static TOKEN_MINT: Op = op(
     &[],
     &["path:org", "body:/project", "body:/name"],
 )
-.not_by_token();
+.not_by_token()
+.with_idempotency_key();
 
 pub static TOKEN_MINT_OWN: Op = op(
     "token.mint_own",
@@ -1052,7 +1054,8 @@ pub static TOKEN_MINT_OWN: Op = op(
     &[],
     &["body:/org", "body:/project", "body:/name"],
 )
-.not_by_token();
+.not_by_token()
+.with_idempotency_key();
 
 // The endpoint extension point (ADR-0086 §1): a caller's own `oauth` token
 // for that endpoint authenticates it, never a session or an issued token.

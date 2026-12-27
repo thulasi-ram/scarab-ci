@@ -1016,6 +1016,30 @@ async fn a_tokens_calls_are_counted() {
     assert_eq!(stored(&h).await, 4);
 }
 
+/// Kills: a first use dropped by a failed write in its request or in the
+/// minute's flush, which leaves a used token replaceable.
+#[tokio::test]
+async fn a_first_use_the_store_did_not_take_is_written_later() {
+    let h = harness();
+    let root = root_owning(&h, "acme").await;
+    let body =
+        serde_json::json!({ "org": "acme", "name": "ci", "role": "viewer", "expires_in_days": 7 });
+    let (token, id) = mint_own(&h, &root, body).await;
+
+    h.tokens.fail_touches(true);
+    let (st, _) = call(&h, get("/v1/repos", &token)).await;
+    assert!(st.is_success(), "{st}");
+    let (st, _) = call(&h, get("/v1/orgs/acme/tokens", &root)).await;
+    assert_eq!(st, StatusCode::OK);
+    h.tokens.fail_touches(false);
+    let (st, _) = call(&h, get("/v1/orgs/acme/tokens", &root)).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let stored = h.tokens.by_id(&id).await.unwrap().unwrap();
+    assert!(stored.last_used_at.is_some());
+    assert_eq!(stored.use_count, 1);
+}
+
 /// The org's list holds every token issued in it, whoever owns it, and none
 /// from another org; it sorts by last use (the default), by calls, or by
 /// creation.
