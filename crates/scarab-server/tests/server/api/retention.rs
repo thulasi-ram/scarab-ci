@@ -381,6 +381,7 @@ async fn cas_gc_sweeps_only_unreachable_aged_objects() {
         GcConfig {
             workspace_ttl_ms: 30 * DAY_MS,
             grace_ms: i64::MAX,
+            depot_wait_ms: 0,
         },
         None,
     )
@@ -412,6 +413,7 @@ async fn cas_gc_sweeps_only_unreachable_aged_objects() {
         GcConfig {
             workspace_ttl_ms: 30 * DAY_MS,
             grace_ms: 0,
+            depot_wait_ms: 0,
         },
         None,
     )
@@ -531,6 +533,7 @@ async fn cas_gc_skips_a_dangling_root_instead_of_aborting() {
         GcConfig {
             workspace_ttl_ms: 30 * DAY_MS,
             grace_ms: 0,
+            depot_wait_ms: 0,
         },
         None,
     )
@@ -578,7 +581,7 @@ async fn cas_gc_skips_a_dangling_root_instead_of_aborting() {
 // ---------------------------------------------------------------------------
 
 use scarab_storage::tiered::{TieredCas, WarmReadErrors};
-use scarab_storage::{TreeHash, TreeTarget};
+use scarab_storage::{StorageError, TreeHash, TreeTarget};
 
 /// Seed a SUSPENDED (never-collectable, so always-marked) run whose workspace
 /// is the directory at `dir`, present in BOTH tiers. `TieredCas::ingest` is a
@@ -719,6 +722,7 @@ async fn cas_gc_detects_reachable_objects_missing_from_cold_only() {
         GcConfig {
             workspace_ttl_ms: 30 * DAY_MS,
             grace_ms: DAY_MS,
+            depot_wait_ms: 0,
         },
         None,
     )
@@ -853,6 +857,7 @@ async fn residue_under_a_fresh_root_is_suppressed_not_alarmed() {
         GcConfig {
             workspace_ttl_ms: 30 * DAY_MS,
             grace_ms: DAY_MS,
+            depot_wait_ms: 0,
         },
         None,
     )
@@ -943,6 +948,7 @@ async fn residue_gauges_are_zeroed_on_a_non_leader_pass() {
     let cfg = GcConfig {
         workspace_ttl_ms: 30 * DAY_MS,
         grace_ms: DAY_MS,
+        depot_wait_ms: 0,
     };
 
     // Leader pass: real residue, and the leader gauge says these numbers live.
@@ -1110,6 +1116,7 @@ async fn a_pinned_run_survives_a_sweep_that_would_otherwise_collect_it() {
         GcConfig {
             workspace_ttl_ms: 30 * DAY_MS,
             grace_ms: 0,
+            depot_wait_ms: 0,
         },
         None,
     )
@@ -1164,6 +1171,7 @@ async fn a_pinned_run_survives_a_sweep_that_would_otherwise_collect_it() {
         GcConfig {
             workspace_ttl_ms: 30 * DAY_MS,
             grace_ms: 0,
+            depot_wait_ms: 0,
         },
         None,
     )
@@ -1295,6 +1303,7 @@ async fn an_expired_input_widens_a_rerun_back_to_clone_instead_of_failing() {
         GcConfig {
             workspace_ttl_ms: 30 * DAY_MS,
             grace_ms: 0,
+            depot_wait_ms: 0,
         },
         None,
     )
@@ -1659,7 +1668,7 @@ impl DepotDurableIndex for AllDurable {
         &self,
         _blobs: Vec<String>,
         _trees: Vec<String>,
-    ) -> Result<(HashSet<String>, HashSet<String>), String> {
+    ) -> Result<(HashSet<String>, HashSet<String>), StorageError> {
         Ok((HashSet::new(), HashSet::new()))
     }
 }
@@ -1673,7 +1682,7 @@ impl DepotDurableIndex for NoneDurable {
         &self,
         blobs: Vec<String>,
         trees: Vec<String>,
-    ) -> Result<(HashSet<String>, HashSet<String>), String> {
+    ) -> Result<(HashSet<String>, HashSet<String>), StorageError> {
         Ok((blobs.into_iter().collect(), trees.into_iter().collect()))
     }
 }
@@ -1687,8 +1696,10 @@ impl DepotDurableIndex for BrokenIndex {
         &self,
         _blobs: Vec<String>,
         _trees: Vec<String>,
-    ) -> Result<(HashSet<String>, HashSet<String>), String> {
-        Err("POST /v1/cas/have: connection refused".into())
+    ) -> Result<(HashSet<String>, HashSet<String>), StorageError> {
+        Err(StorageError::Backend(
+            "workspace service unreachable: connection refused".into(),
+        ))
     }
 }
 
@@ -1773,6 +1784,7 @@ async fn a_pack_durable_object_is_not_torn_cold_residue() {
     let cfg = GcConfig {
         workspace_ttl_ms: 30 * DAY_MS,
         grace_ms: DAY_MS,
+        depot_wait_ms: 0,
     };
 
     // Control pass, no probe (the no-Depot sweeper shape): the fixture IS
@@ -1879,6 +1891,7 @@ async fn a_durable_index_probe_error_does_not_suppress_the_detector() {
     let cfg = GcConfig {
         workspace_ttl_ms: 30 * DAY_MS,
         grace_ms: DAY_MS,
+        depot_wait_ms: 0,
     };
 
     let report = sweep_cas(

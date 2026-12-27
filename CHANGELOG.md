@@ -18,6 +18,25 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Enhancement
+
+- **You can check the Data Depot while expiry is on.** Set `depotVerify.withExpiryOn` to true together with
+  `depotVerify.enabled`. Without it the chart still refuses the check with `retention.depotExpiry: on`.
+  See [Before you set `on`](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#before-you-set-on).
+- **The server logs `cas gc pass complete` at the end of every CAS GC pass**, with how long it took. It did so only
+  when the pass deleted something, so a finished pass looked like one that still ran.
+
+### Bug Fixes
+
+- **The CAS GC no longer reports data loss for a snapshot that expired while it ran.** With
+  `retention.depotExpiry: on`, a snapshot deleted during a long pass was logged as `reachable blob MISSING` or
+  `inner tree missing under a live parent`, and counted in `scarab_cas_gc_cold_residue`. A missing object that a
+  living snapshot holds too is then reported by the next pass.
+- **The CAS GC waits for a Data Depot that does not answer**, up to 5 minutes, before it gives up. An upgrade that
+  restarted both ended the first pass with `workspace service unreachable`.
+- **The CAS GC no longer clears a stored output that came back while it ran.** It read a root as missing and dropped
+  the reference at the end of the walk, also when a newer Run had stored the same content since then.
+
 ## [0.32.0] - 2026-12-27
 
 ### Breaking changes

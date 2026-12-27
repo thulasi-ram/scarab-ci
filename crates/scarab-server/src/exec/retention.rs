@@ -15,6 +15,8 @@ use scarab_engine::stores::{EvidenceStore, LeaseStore, RetentionStore};
 use scarab_engine::{Clock, Db, RunId, Timestamp};
 use scarab_storage::ObjectStore;
 
+mod depot_wait;
+use depot_wait::wait_for_depot;
 mod gc_key;
 use gc_key::GcKey;
 mod uploads;
@@ -562,6 +564,9 @@ pub struct GcConfig {
     /// Objects younger than this are never swept even when unmarked — the
     /// window protecting an in-flight ingest whose root is not yet recorded.
     pub grace_ms: i64,
+    /// How long one read waits for a Depot that does not answer, in ms, before
+    /// its error counts.
+    pub depot_wait_ms: u64,
 }
 
 const GC_LEASE: &str = "cas-gc";
@@ -594,7 +599,7 @@ pub trait DepotDurableIndex: Send + Sync {
             std::collections::HashSet<String>,
             std::collections::HashSet<String>,
         ),
-        String,
+        scarab_storage::StorageError,
     >;
 }
 
@@ -630,6 +635,14 @@ pub struct CasSweepReport {
     /// ADR-0064 cold flush may still be in flight, so it is counted and
     /// logged at debug level, never alarmed.
     pub suppressed_residue: Vec<ColdResidue>,
+    /// Trees absent from BOTH tiers under a parent that exists, alarmed at
+    /// error level.
+    pub torn_trees: Vec<ColdResidue>,
+    /// Missing objects, trees and blobs, whose first-marking root the Db no
+    /// longer lists: Depot expiry deleted that snapshot during the pass. Never
+    /// alarmed. Another root may reach such an object too; the next pass then
+    /// records it under that one.
+    pub expired_residue: Vec<ColdResidue>,
 }
 
 /// Bound on per-object residue error lines in one pass — the alarm must not
@@ -650,10 +663,12 @@ const DURABLE_PROBE_CHUNK: usize = 5_000;
 /// partial answer is no answer.
 async fn probe_durable(
     depot: &dyn DepotDurableIndex,
+    clock: &dyn Clock,
+    depot_wait_ms: u64,
     marked: &std::collections::HashMap<GcKey, usize>,
     in_cold: &std::collections::HashSet<GcKey>,
     walk_missing: &std::collections::HashSet<GcKey>,
-) -> Result<std::collections::HashSet<GcKey>, String> {
+) -> Result<std::collections::HashSet<GcKey>, scarab_storage::StorageError> {
     let mut missing = std::collections::HashSet::new();
     let mut blobs = Vec::new();
     let mut trees = Vec::new();
@@ -673,14 +688,40 @@ async fn probe_durable(
         let full = blobs.len() + trees.len() >= DURABLE_PROBE_CHUNK;
         let last = key.is_none() && !(blobs.is_empty() && trees.is_empty());
         if full || last {
-            let (missing_blobs, missing_trees) = depot
-                .durable_missing(std::mem::take(&mut blobs), std::mem::take(&mut trees))
-                .await?;
+            let (missing_blobs, missing_trees) = wait_for_depot(clock, depot_wait_ms, || {
+                depot.durable_missing(blobs.clone(), trees.clone())
+            })
+            .await?;
+            blobs.clear();
+            trees.clear();
             missing.extend(missing_blobs.iter().map(|h| GcKey::blob(h)));
             missing.extend(missing_trees.iter().map(|h| GcKey::tree(h)));
         }
         if key.is_none() {
             return Ok(missing);
+        }
+    }
+}
+
+/// The roots the Db lists now, for a pass that found something missing: an
+/// entry whose root is gone from the list belonged to a snapshot that Depot
+/// expiry deleted after the pass read its roots (git-bug 59b1ec1). `cutoff` is
+/// the one the pass read them with, so that only a deletion takes a root off
+/// the list. `None` when the Db does not answer: every entry then stays an
+/// alarm.
+async fn listed_roots(
+    db: &(impl RetentionStore + ?Sized),
+    cutoff: Timestamp,
+) -> Option<std::collections::HashSet<String>> {
+    match db.gc_workspace_roots(cutoff).await {
+        Ok(roots) => Some(roots.into_iter().map(|(root, _)| root).collect()),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "cas gc: could not read the workspace roots again — a missing object \
+                 reported below may belong to a snapshot that expired during this pass"
+            );
+            None
         }
     }
 }
@@ -707,6 +748,12 @@ async fn probe_durable(
 ///   so the operator is not sent to recover from a tier that has nothing.
 ///   Detection only — the objects stay marked (so the sweep cannot delete
 ///   them) and re-upload-from-warm is a filed follow-up, not this slice.
+/// - **Expiry during the pass**: a walk can take hours, and Depot expiry
+///   deletes snapshots meanwhile. What is missing is therefore alarmed only
+///   when its root is still listed at the end ([`listed_roots`]).
+///
+/// A Depot that does not answer is waited for, up to `cfg.depot_wait_ms` for
+/// each read.
 ///
 /// `depot` is the durable-index probe (ADR-0067): `None` = no Depot
 /// configured (a drain-less / pre-0061 deployment, where nothing packs) —
@@ -738,10 +785,19 @@ pub async fn sweep_cas(
     }
     crate::base::metrics::set_cas_gc_leader(true);
     let now = clock.now().await;
+    let started = std::time::Instant::now();
+    let read_tree = |hash: String| async move {
+        let tree = scarab_storage::TreeHash(hash);
+        wait_for_depot(clock.as_ref(), cfg.depot_wait_ms, || {
+            cas.tree_entries(&tree)
+        })
+        .await
+    };
 
     // --- Mark. ---------------------------------------------------------
+    let cutoff = Timestamp(now.0 - cfg.workspace_ttl_ms);
     let roots = db
-        .gc_workspace_roots(Timestamp(now.0 - cfg.workspace_ttl_ms))
+        .gc_workspace_roots(cutoff)
         .await
         .map_err(|e| e.to_string())?;
     // Which hashes came straight from the Db, as opposed to being discovered
@@ -759,7 +815,8 @@ pub async fn sweep_cas(
     // not", and these have neither.
     let mut walk_missing: std::collections::HashSet<GcKey> = std::collections::HashSet::new();
     let mut dangling_roots: Vec<String> = Vec::new();
-    for (root_idx, (root, _)) in roots.iter().enumerate() {
+    let mut torn_trees: Vec<ColdResidue> = Vec::new();
+    for (root_idx, (root, recorded_at)) in roots.iter().enumerate() {
         let mut frontier: Vec<String> = vec![root.clone()];
         while let Some(hash) = frontier.pop() {
             let key = GcKey::tree(&hash);
@@ -767,10 +824,7 @@ pub async fn sweep_cas(
                 continue; // shared subtree already walked (the dedup win)
             }
             marked.insert(key.clone(), root_idx);
-            let entries = match cas
-                .tree_entries(&scarab_storage::TreeHash(hash.clone()))
-                .await
-            {
+            let entries = match read_tree(hash.clone()).await {
                 Ok(entries) => entries,
                 // A MISSING tree is a dangling reference (e.g. a run recorded before
                 // the object store was switched, whose blobs were wiped): the
@@ -787,10 +841,6 @@ pub async fn sweep_cas(
                 // reads fine here, is never pushed to `dangling_roots`, and so is
                 // never forgotten — it surfaces as residue below instead.
                 Err(scarab_storage::StorageError::NotFound) if root_set.contains(&hash) => {
-                    tracing::warn!(
-                        tree = %hash,
-                        "cas gc: root tree missing (dangling reference) — forgetting"
-                    );
                     walk_missing.insert(key);
                     dangling_roots.push(hash);
                     continue;
@@ -800,11 +850,13 @@ pub async fn sweep_cas(
                     // subtree, so the CAS is partially torn rather than merely
                     // stale. There is nothing under it to mark (so the sweep stays
                     // safe) and no Db reference to forget — but unlike a stale root
-                    // this is real corruption, so say so at a louder level.
-                    tracing::error!(
-                        tree = %hash,
-                        "cas gc: inner tree missing under a live parent (torn CAS) — skipping"
-                    );
+                    // this is real corruption, reported below at a louder level
+                    // once the root is known to be listed still.
+                    torn_trees.push(ColdResidue {
+                        key: key.to_string(),
+                        root: root.clone(),
+                        root_recorded_at: *recorded_at,
+                    });
                     walk_missing.insert(key);
                     continue;
                 }
@@ -825,11 +877,31 @@ pub async fn sweep_cas(
     // Drop the references the walk PROVED dead, so each lost root is reported
     // once instead of re-walked and re-warned every pass forever. Deliberately
     // after the walk: an aborted walk must never mutate run history, and only
-    // a definitive NotFound over a root gets here.
+    // a definitive NotFound over a root gets here. Read each once more first:
+    // the walk may have seen it missing hours ago, and a Run that made the same
+    // content since then has recorded the same root, which is now good.
     for root in &dangling_roots {
+        match read_tree(root.clone()).await {
+            Err(scarab_storage::StorageError::NotFound) => {}
+            Ok(_) => continue,
+            Err(e) => {
+                tracing::warn!(
+                    tree = %root,
+                    error = %e,
+                    "cas gc: could not read a missing root again — keeping its reference"
+                );
+                continue;
+            }
+        }
         match db.forget_workspace_root(root).await {
+            // Nothing recorded it any more: its snapshot expired during the walk.
+            Ok(0) => {}
             Ok(cleared) => {
-                tracing::info!(tree = %root, cleared, "cas gc: forgot dangling workspace root")
+                tracing::warn!(
+                    tree = %root,
+                    cleared,
+                    "cas gc: root tree missing (dangling reference) — forgot it"
+                )
             }
             // Non-fatal: the sweep below is still correct (the root's subtree is
             // absent either way) and the next pass retries the forget.
@@ -882,7 +954,16 @@ pub async fn sweep_cas(
     // the keys go out in chunks: the pass holds one chunk's copies at a time,
     // never a second and third copy of the whole marked set.
     let probe = match depot {
-        Some(depot) => match probe_durable(depot, &marked, &in_cold, &walk_missing).await {
+        Some(depot) => match probe_durable(
+            depot,
+            clock.as_ref(),
+            cfg.depot_wait_ms,
+            &marked,
+            &in_cold,
+            &walk_missing,
+        )
+        .await
+        {
             Ok(missing) => Some(missing),
             Err(e) => {
                 crate::base::metrics::set_cas_gc_depot_probe_failed(true);
@@ -928,8 +1009,36 @@ pub async fn sweep_cas(
             residue.push(item);
         }
     }
+    // Read the roots again only after the probe: whatever expired before the
+    // probe answered is off the list by now, because expiry clears the root in
+    // the transaction that deletes the pack rows.
+    let listed = if residue.is_empty() && torn_trees.is_empty() {
+        None
+    } else {
+        listed_roots(db, cutoff).await
+    };
+    let is_listed = |m: &ColdResidue| listed.as_ref().is_none_or(|roots| roots.contains(&m.root));
+    let (mut residue, mut expired_residue): (Vec<_>, Vec<_>) =
+        residue.into_iter().partition(is_listed);
+    let (torn_trees, expired_trees): (Vec<_>, Vec<_>) = torn_trees.into_iter().partition(is_listed);
+    expired_residue.extend(expired_trees);
     residue.sort_by(|a, b| a.key.cmp(&b.key));
+    expired_residue.sort_by(|a, b| a.key.cmp(&b.key));
     suppressed_residue.sort_by(|a, b| a.key.cmp(&b.key));
+    for t in torn_trees.iter().take(RESIDUE_LOG_CAP) {
+        tracing::error!(
+            object = %t.key,
+            root = %t.root,
+            "cas gc: inner tree missing under a live parent (torn CAS)"
+        );
+    }
+    if torn_trees.len() > RESIDUE_LOG_CAP {
+        tracing::error!(
+            total = torn_trees.len(),
+            logged = RESIDUE_LOG_CAP,
+            "cas gc: more missing inner trees than the per-pass log cap"
+        );
+    }
     for r in residue.iter().take(RESIDUE_LOG_CAP) {
         // Say WHERE the object still is, not just where it is not. Trees are
         // warm-confirmed by construction — the mark walk read every tree
@@ -984,6 +1093,13 @@ pub async fn sweep_cas(
              an ADR-0064 flush still in flight; suppressed"
         );
     }
+    if !expired_residue.is_empty() {
+        tracing::info!(
+            objects = expired_residue.len(),
+            "cas gc: missing objects of snapshots that expired during this pass — not an \
+             alarm; the next pass checks those that another snapshot holds too"
+        );
+    }
     // Gauge-like, SET per pass rather than accumulated, so a repaired cold
     // tier is visible as the value returning to zero.
     crate::base::metrics::set_cas_gc_cold_residue(
@@ -991,13 +1107,20 @@ pub async fn sweep_cas(
         suppressed_residue.len() as u64,
     );
 
-    if swept > 0 {
-        tracing::info!(swept, marked = marked.len(), "cas gc pass complete");
-    }
+    // Always, not only when something was deleted: a pass can take hours, and
+    // without this line a finished one looks like one that still walks.
+    tracing::info!(
+        swept,
+        marked = marked.len(),
+        took_secs = started.elapsed().as_secs(),
+        "cas gc pass complete"
+    );
     Ok(CasSweepReport {
         swept,
         residue,
         suppressed_residue,
+        torn_trees,
+        expired_residue,
     })
 }
 
