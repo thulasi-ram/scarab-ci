@@ -120,11 +120,19 @@ pub struct InMemoryApiTokens {
     /// `tokens` where both are.
     mint_keys: Mutex<HashMap<String, (String, String)>>,
     after_key_lookup: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    /// While set, `touch` fails, as it does while the store is away.
+    touches_fail: std::sync::atomic::AtomicBool,
 }
 
 impl InMemoryApiTokens {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Make `touch` fail while `fail` holds.
+    pub fn fail_touches(&self, fail: bool) {
+        self.touches_fail
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Run `then` inside the next `by_mint_key`, once it has read its answer:
@@ -275,6 +283,9 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
     }
 
     async fn touch(&self, id: &str, now_ms: i64, uses: u64) -> Result<(), IdentityError> {
+        if self.touches_fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(IdentityError::Issuance("the store is away".into()));
+        }
         let mut rows = self.tokens.lock().unwrap();
         if let Some(t) = rows.values_mut().find(|t| t.id == id) {
             if t.last_used_at.is_none_or(|prev| prev < now_ms) {

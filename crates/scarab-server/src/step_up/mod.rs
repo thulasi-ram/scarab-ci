@@ -674,7 +674,7 @@ pub(crate) struct Prepared {
     pub(crate) query: String,
     pub(crate) body: Bytes,
     /// The request's `Idempotency-Key` header and no other, so that a request
-    /// run once it is confirmed is the start or the mint its sender named.
+    /// run once it is confirmed is the mint its sender named.
     pub(crate) idempotency_key: HeaderMap,
     /// The clock every decision about the request reads.
     pub(crate) clock: Arc<dyn Clock>,

@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-27
+
 ### Breaking changes
 
 - **The first start builds an index on the `outbox` table**, without blocking writes. It holds refused Runs only, so it
@@ -25,7 +27,8 @@ release.yml uses that version's section as the GitHub Release text. See
   `CREATE INDEX CONCURRENTLY outbox_refusal_sha_idx ON outbox ((payload->>'sha')) WHERE kind = 'refusal_status';`
 - **The first start adds a table for the idempotency keys of API tokens.** It locks `api_tokens` for a moment and waits
   at most 5 s for that; on a busy database the start fails and the Pod's restart tries again. While an upgrade is under
-  way, a server of the old version ignores the key of a token request.
+  way, a server of the old version ignores the key of a token request, also when it runs one that waited for a passkey
+  confirmation. A mint sent again can then leave a second token: look at your list.
 - **To roll back to 0.31**, scale the servers to zero, back up the database and run `rollback/0176_revert.sql`, then
   `rollback/0175_revert.sql`.
 
@@ -40,9 +43,6 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
-- **A request that waits for a passkey confirmation keeps its `Idempotency-Key`.** A Run or a token asked for from the
-  command line was started without its key once confirmed, so asking again could start a second one.
-  See [Starting a Run once](https://thulasi-ram.github.io/scarab-ci/usage/runs/#starting-a-run-once).
 - **A refused Run stays visible on its commit.** When a pipeline had a Run on a commit and another event on the same
   commit was refused, for example by a Policy, the Run's later `success` replaced the refusal's `failure`. The refusal
   now stays until a Run of the pipeline is started, rerun or retried on that commit. A refused Run of a fork's code no
@@ -6289,7 +6289,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.1...v0.32.0
 [0.31.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...v0.30.0

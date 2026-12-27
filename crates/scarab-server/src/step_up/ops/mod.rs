@@ -320,6 +320,9 @@ pub struct Op {
     pub describe: fn(&Op, &OpInput) -> OpSummary,
     /// Whether a machine caller may raise a request for it.
     pub machine: StepUpMachineUse,
+    /// Whether its route takes an `Idempotency-Key`, which a request for it
+    /// then keeps until it runs. Any other route ignores the header.
+    pub takes_idempotency_key: bool,
     /// The largest body a StepUpConfirmationRequest for it may seal (bytes);
     /// a bigger one raises none (413). Well under the guard's 2 MiB: a
     /// request parks its body, sealed, until it settles or is reaped.
@@ -412,6 +415,14 @@ impl Op {
     const fn not_by_token(self) -> Op {
         Op {
             machine: StepUpMachineUse::NotByToken,
+            ..self
+        }
+    }
+
+    /// Its route takes an `Idempotency-Key`.
+    const fn with_idempotency_key(self) -> Op {
+        Op {
+            takes_idempotency_key: true,
             ..self
         }
     }

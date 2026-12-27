@@ -56,15 +56,19 @@ impl ApiTokenUses {
             .collect()
     }
 
-    /// Write every call this process has counted and not yet stored. Best-effort:
-    /// a failed write drops that batch, which only makes the count lower than it
-    /// should be. The server binary calls this every minute and at shutdown.
+    /// Write every call this process has counted and not yet stored. What the
+    /// store does not take is counted again for the next flush: a token whose
+    /// first use is lost reads as never used, and a mint sent again replaces
+    /// the value of such a token. The server binary calls this every minute and at shutdown.
     pub async fn flush(&self, store: Option<&dyn ApiTokenStore>) {
         let Some(store) = store else {
             return;
         };
         for (id, uses, last) in self.drain() {
-            let _ = store.touch(&id, last, uses).await;
+            if let Err(e) = store.touch(&id, last, uses).await {
+                tracing::warn!(token = %id, error = %e, "a token's use was not recorded; trying again within a minute");
+                self.give_back(&id, uses, last);
+            }
         }
     }
 }
@@ -138,8 +142,6 @@ pub(crate) async fn authenticate_api_token(
         {
             if let Some((uses, last)) = st.api_token_uses.take(&token.id) {
                 if let Err(e) = store.touch(&token.id, last, uses).await {
-                    // Until it is written the token reads as never used, and a
-                    // mint sent again replaces the value of such a token.
                     tracing::warn!(token = %token.id, error = %e, "a token's use was not recorded; trying again within a minute");
                     st.api_token_uses.give_back(&token.id, uses, last);
                 }

@@ -96,7 +96,7 @@ const TOKEN_ALREADY_CREATED = "token_already_created";
  */
 export async function mintMyApiToken(body: MintOwnTokenRequest, key: string): Promise<MintedToken> {
   const lost =
-    "No answer from the server, so the token may or may not exist. Mint it again without changing the form: you get one token, not two.";
+    "No answer from the server, so the token may or may not exist. Mint it again without changing the form: that replaces the lost one. Then check that your list has one token.";
   let sent;
   try {
     sent = await api.POST("/v1/me/tokens", { body, headers: { "Idempotency-Key": key } });

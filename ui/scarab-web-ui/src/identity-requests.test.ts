@@ -112,7 +112,7 @@ describe("a mint with an idempotency key", () => {
   });
 
   it("says after a lost answer that the same form can be sent again", async () => {
-    const again = /Mint it again without changing the form: you get one token, not two\.$/;
+    const again = /Mint it again without changing the form: that replaces the lost one\. Then check that your list has one token\.$/;
     net.next = () => Promise.reject(new TypeError("Failed to fetch"));
     await expect(mint()).rejects.toThrow(again);
     net.next = async () => new Response("<html>504</html>", { status: 504, headers: { "content-type": "text/html" } });
