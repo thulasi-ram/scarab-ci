@@ -243,8 +243,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- fail (printf "retention.depotExpiry is %q: it takes on, report or off, or empty for the server's default" (toString $mode)) -}}
 {{- end -}}
 {{- if eq (toString $mode) "on" -}}
-{{- if (.Values.depotVerify | default dict).enabled -}}
-{{- fail "retention.depotExpiry is on together with depotVerify.enabled. Look at the result of the check first; then set on, and turn the check off, in another upgrade" -}}
+{{- $verify := .Values.depotVerify | default dict -}}
+{{- if and $verify.enabled (not $verify.withExpiryOn) -}}
+{{- fail "retention.depotExpiry is on together with depotVerify.enabled. Look at the result of the check first; then set on, and turn the check off, in another upgrade. To check an install whose expiry is on already, set depotVerify.withExpiryOn to true" -}}
 {{- end -}}
 {{- with include "scarab.depotRepairRecordsMode" . -}}
 {{- fail (printf "retention.depotExpiry is on together with depotRepairRecords.mode=%s. Look at its result first; then set on, and depotRepairRecords.mode to off, in another upgrade" .) -}}
