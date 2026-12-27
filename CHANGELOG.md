@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-27
+
 ### Breaking changes
 
 - **The first start builds an index on the `outbox` table**, without blocking writes. It holds refused Runs only, so it
@@ -6289,7 +6291,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.1...v0.32.0
 [0.31.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.29.1...v0.30.0
