@@ -6,7 +6,7 @@
 - **ADR:** `docs/adr/0097-a-plugin-connection-slot-may-hold-several-named-connections.md`, status **Proposed**. It holds all 11 decisions, the consequences and the rejected alternatives. Read it; this handoff doesn't repeat it.
 - Also in the PR: the PluginConnection row of `CONTEXT.md`, and a row in `docs/adr/README.md`.
 - **Nothing is built.** The owner has to accept the ADR before any build starts. An ambiguous reply is not approval.
-- Repo: `/Users/thulasiram/workspace/personal/scrarab-ci` (product `scarab`). Read `CLAUDE.md`, `CONTEXT.md`, `docs/WRITING.md`.
+- Repo: `thulasi-ram/scarab-ci` (product `scarab`). Read `CLAUDE.md`, `CONTEXT.md`, `docs/WRITING.md`.
 - Started from: `docs/handoffs/plugin-contract-multi-instance.md`. It's untracked on `main`, and this ADR supersedes its proposal (see "Principles" for what changed).
 
 ## What the owner wanted overall

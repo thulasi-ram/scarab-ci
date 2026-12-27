@@ -1,7 +1,7 @@
 # Handoff — ADR-0062 s4 wired; ADR-0063/0064/0065 decided and unbuilt
 
 **Written:** 2026-07-28
-**Repo:** `/Users/thulasiram/workspace/personal/scrarab-ci` (product/crates/CLI are all **`scarab`**; only the directory is `scrarab-ci`)
+**Repo:** `thulasi-ram/scarab-ci` (product/crates/CLI are all **`scarab`**)
 **Branch:** `docs/adr-0061-workspace-data-path` — **everything is pushed**, 0 unpushed commits, tree clean
 **PR:** https://github.com/thulasi-ram/scarab-ci/pull/93 (open, base `main`) — carries all of it
 **Tracker:** git-bug, **all 208 bugs pushed to origin**
