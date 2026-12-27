@@ -885,6 +885,9 @@ refuses "depotRepairRecords.mode=exact with the default expiry" "set retention.d
 refuses "depotRepairRecords.mode=exact for another version" "depotRepairRecords.forVersion" "${exact[@]}" --set retention.depotExpiry=off --set-string depotRepairRecords.forVersion=0.0.1
 refuses "depotRepairRecords.mode=exact without freeDiskMb" "depotRepairRecords.freeDiskMb" "${exact[@]}" --set retention.depotExpiry=off --set depotRepairRecords.freeDiskMb=
 refuses "retention.depotExpiry=on with depotVerify" "depotVerify.enabled" "${verify[@]}" --set retention.depotExpiry=on --set depotVerify.enabled=true
+out=$(helm template t "$chart" "${verify[@]}" --set retention.depotExpiry=on --set depotVerify.enabled=true --set depotVerify.withExpiryOn=true)
+[ "$(name "$out")" = "$(name "$on")" ] || fail "depotVerify.withExpiryOn does not render the check of the Depot with expiry on"
+refuses "depotVerify.withExpiryOn with depotRepairRecords" "depotRepairRecords.mode=trim-report" "${verify[@]}" --set retention.depotExpiry=on --set depotVerify.withExpiryOn=true --set depotRepairRecords.mode=trim-report
 refuses "retention.depotExpiry=on with depotRepairRecords" "depotRepairRecords.mode=trim-report" "${verify[@]}" --set retention.depotExpiry=on --set depotRepairRecords.mode=trim-report
 for wrong in '"on"' true '"report"' '"yes-please"'; do
   refuses "depotRepairRecords.mode=$wrong" "it takes off, trim-report, trim, exact-report or exact" "${verify[@]}" --set-json "depotRepairRecords.mode=$wrong"

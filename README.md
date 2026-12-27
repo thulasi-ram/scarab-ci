@@ -22,7 +22,7 @@ resumes instead of starting over. Written in Rust.
 [![Live demo](https://img.shields.io/badge/live%20demo-demo--scarab.ahiravan.dev-137a52?style=flat-square)](https://demo-scarab.ahiravan.dev/)
 [![Status: beta](https://img.shields.io/badge/status-beta-b8860b?style=flat-square)](#status)
 
-[Live demo](https://demo-scarab.ahiravan.dev/) · [Context](CONTEXT.md) · [ADRs](docs/adr/) · [Positioning](docs/positioning.md) · [Run it locally](#local-dev)
+[Docs](https://thulasi-ram.github.io/scarab-ci/) · [Live demo](https://demo-scarab.ahiravan.dev/) · [Context](CONTEXT.md) · [ADRs](docs/adr/) · [Positioning](docs/positioning.md) · [Run it locally](#local-dev)
 
 </div>
 
@@ -30,9 +30,9 @@ resumes instead of starting over. Written in Rust.
 
 <div align="center">
 
-<img alt="Scarab dashboard — an action inbox of runs suspended on a gate, recently-visited repos as pass/fail status cards, and the recency-sorted repo list" src="docs/assets/screenshots/dashboard.jpg" width="820">
+<img alt="The Scarab dashboard: the Runs waiting for your approval, your pinned and recently visited repositories with their latest results, and the list of repositories" src="docs/assets/screenshots/dashboard.jpg" width="820">
 
-<sub>The dashboard: an **action inbox** of runs suspended on a gate, **recently-visited repos** as pass/fail status cards, and the recency-sorted repo list. ⌘K to jump anywhere.</sub>
+<sub>The dashboard: the Runs **waiting for your approval**, your **pinned and recently visited** repositories with their latest results, and the list of repositories.</sub>
 
 </div>
 
@@ -66,46 +66,64 @@ many backends it has to support, and the pace a volunteer project can keep up. S
 only Kubernetes drops the extra backends on purpose, and a small team building AI-first
 can now move faster than a volunteer project can.
 
+## Install
+
+You need Kubernetes, Postgres and an S3-compatible object store. Every release publishes the chart:
+
+```sh
+helm upgrade --install scarab oci://ghcr.io/thulasi-ram/charts/scarab \
+  --namespace scarab --create-namespace -f values.yaml
+```
+
+[Installation](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/) says what goes into `values.yaml`. To try Scarab on
+your own machine, see [Full dev stack](#full-dev-stack-k8s).
+
 ## Status
 
-Scarab is in beta: every release before 1.0.0 is a beta release. The durable engine is tested against real Postgres in CI.
-The forge and Kubernetes integrations are implemented and tested, some in CI and some by hand,
-but none of them has carried production load.
+Scarab is in beta: every release before 1.0.0 is a beta release, so things can still change. The
+[release notes](https://github.com/thulasi-ram/scarab-ci/releases) list the breaking changes first.
+The durable engine is tested against real Postgres in CI. The forge and Kubernetes integrations are
+implemented and tested, some in CI and some by hand, but none of them has carried production load.
 
-- **Tested against real Postgres, in CI.** The durable engine: crash-mid-run → resume,
-  exactly-once step execution, restart-a-step, durable gates, content-addressed workspace,
-  `invoke` inlining, scheduler (concurrency/fairness/supersede), secrets + fork-PR lockout, and
-  cloud identity tokens. `.github/workflows/ci.yml` runs the workspace suite against real
-  Postgres and MinIO on every push to main and on every PR that touches Rust code. In CI a
-  Postgres-backed test that would skip fails instead.
-- **Tested against a *fake* forge.** The forge-native flow end-to-end: signed webhook →
+- **Tested against real Postgres, in CI.** The durable engine: crash mid-run and resume,
+  exactly-once step execution, restarting a step, durable gates, content-addressed workspace,
+  `invoke` inlining, the scheduler (concurrency, fairness, newest-wins), secrets and the fork-PR
+  lockout, and cloud identity tokens. `.github/workflows/ci.yml` runs the workspace suite, more
+  than 5,000 tests, against real Postgres and MinIO on every push to main and on every PR that
+  touches Rust code. In CI a Postgres-backed test that would skip fails instead.
+- **Tested against a *fake* forge.** The forge-native flow end to end: signed webhook →
   in-repo `.scarab` config → run → commit statuses posted back → OAuth-gated reads.
-- **Implemented, and run against real forges by hand.** Two forge adapters, GitHub
-  (`/webhooks/github`) and Forgejo (`/webhooks/forgejo/<connection id>`), each with HMAC webhook ingest and
-  commit-status posting over real HTTP. `just test e2e` drives a real Forgejo, running in the kind
-  cluster, through add-connection → bind → hook → signed push → Run. It doesn't check status
-  posting. CI runs it only on PRs labelled `ci:full` and weekly. The [live demo](#live-demo)
+- **Implemented, and run against real forges by hand.** Two forge adapters, GitHub and Forgejo,
+  each with HMAC webhook ingest and commit-status posting over real HTTP. One server can use both.
+  `just test e2e` drives a real Forgejo, running in the kind cluster, through add-connection →
+  bind → hook → signed push → Run. It doesn't check status posting. The [live demo](#live-demo)
   and this repo's own dogfood setup (`just stack up dogfood`, `deploy/kind/`) take their webhooks
   from a GitHub App. Each adapter also has a live contract test (`tests/contract_live.rs`)
   that you run by hand.
 - **Implemented, and tested on a kind cluster.** Pod-per-step execution on Kubernetes
   (`scarab-executor-k8s`): re-attach after an executor relaunch, step deadlines, cancel, the
-  clone and build libraries' steps, the workspace feed and drain, artifact harvest, and the results-egress
-  sidecar image (`docker/sidecar/`). `just test e2e` runs these live-cluster tests on the
-  `scarab-dev` kind cluster (created if missing), and `.github/workflows/e2e.yml` runs the
-  same recipe on PRs labelled `ci:full` and weekly, not on every PR.
+  clone and build libraries' steps, the workspace feed and drain, artifact harvest, and the
+  sidecar that captures a step's results. The plugin runtime (`scarab-plugin-k8s`), the Argo CD
+  plugin against a fake Argo CD, and a passkey confirmation in a browser. `just test e2e` runs all
+  of these on the `scarab-dev` kind cluster, and `.github/workflows/e2e.yml` runs the same recipe
+  on PRs labelled `ci:full` and weekly, not on every PR.
 - **Tested for one case.** Control-plane crash and resume with a real Pod in flight. The
   `crash_resume` test in `crates/scarab-e2e` SIGKILLs the server from the kind node while a
   step Pod runs; the kubelet restarts the container in the same Pod, and the new process
-  re-adopts the Attempt without running it again. It passes in `just test e2e`, on a local kind
-  cluster and in `.github/workflows/e2e.yml`. A server Pod moved to another node, or a lost
-  node, is not tested.
+  re-adopts the Attempt without running it again. It passes in `just test e2e`. A server Pod moved
+  to another node, or a lost node, is not tested.
+- **Fault tests, run by hand.** `just test chaos` runs three chained Runs on the kind cluster
+  under one of nine faults, such as a storage Pod deleted mid-transfer, a server killed while it
+  saves a step's output, or Postgres cut off for 45 s. A checker
+  ([`crates/scarab-chaos`](crates/scarab-chaos)) then looks for broken rules in the event log, the
+  Pods, the database and the bucket.
+- **Models, checked by hand.** [Two models](experiments/gate-model), one of approvals and reruns
+  and one of how a check's result reaches the forge, hold 14 invariants in every order of events
+  that [Stateright](https://github.com/stateright/stateright) can reach. This proves the models,
+  not the Rust code.
 - **Not proven yet.** Nothing has run at production scale.
-- **Missing.** The `on: upstream` trigger parses, but nothing produces that event yet, so
-  it never fires.
 
-We build in thin end-to-end (tracer-bullet) slices. See
-[docs/positioning.md](docs/positioning.md) for what we do and don't claim, and why.
+See [docs/positioning.md](docs/positioning.md) for what we do and don't claim, and why.
 
 ## Live demo
 
@@ -115,24 +133,28 @@ box under k3s, reached through a Cloudflare Tunnel, with Cloudflare R2 as the ob
 for $0/month. The deployment mode is [`deploy/demo-oracle/`](deploy/demo-oracle/), and its README
 is the operator guide.
 
-Sign in with GitHub and you land as **Viewer**. Viewer has no Write, so you can look around
-but you can't dispatch a run. The server has no anonymous read path. It's a demo box on
+Sign in with GitHub and you land as **Reader**. A Reader has no Write, so you can look around
+but you can't start a run. The server has no anonymous read path. It's a demo box on
 free-tier capacity that can be reclaimed, so there is no SLA.
 
 ## Documentation
 
-The full docs site, **[docs.scarab](https://thulasi-ram.github.io/scarab-ci/)**, is built
-with Astro Starlight and published to GitHub Pages on tag. It has the
-getting-started guides, the pipeline authoring/config reference, the generated OpenAPI, and
-all 70+ ADRs. In-repo, the same sources live under:
+The docs site is **[thulasi-ram.github.io/scarab-ci](https://thulasi-ram.github.io/scarab-ci/)**. Each release line, such as
+0.32, has its own version of it. Good places to start:
 
-- **[CONTEXT.md](CONTEXT.md)** — the core idea, the durability contract, non-goals, and the
-  **ubiquitous language** every crate/API/UI must use.
-- **[docs/adr/](docs/adr/)** — 70+ Architecture Decision Records (why each major
-  decision was made).
-- **[docs/positioning.md](docs/positioning.md)** — what we do and don't claim, and why.
-- **Issues** — tracked in [git-bug](https://github.com/git-bug/git-bug) (embedded in this
-  repo): `git-bug bug` to list, `git-bug termui` for the TUI.
+- [Run locally](https://thulasi-ram.github.io/scarab-ci/get-started/run-locally/) and [Installation](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/)
+- [Pipeline syntax](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/): everything a `.scarab/*.yaml` file can say
+- [Runs](https://thulasi-ram.github.io/scarab-ci/usage/runs/), [Environments](https://thulasi-ram.github.io/scarab-ci/usage/environments/) and [Secrets](https://thulasi-ram.github.io/scarab-ci/usage/secrets/)
+
+In this repo:
+
+- **[CONTEXT.md](CONTEXT.md)**: the core idea, the durability contract, non-goals, and the
+  words every crate, API and UI uses.
+- **[docs/adr/](docs/adr/)**: 100+ Architecture Decision Records, with the alternatives we
+  turned down.
+- **[CHANGELOG.md](CHANGELOG.md)**: what changed in each release.
+- **Issues** are tracked in [git-bug](https://github.com/git-bug/git-bug), inside this
+  repo: `git-bug bug` lists them, `git-bug termui` opens a terminal UI.
 
 ## The run view
 
@@ -152,8 +174,10 @@ Here a flaky step was retried automatically, then the run paused on a manual
 |---|---|
 | **Forge CI and engine together** | A forge-native CI (DSL, secrets, approvals, identity, UI) on a durable engine. You don't have to build a CI on top of a workflow engine, or accept a job runner with nothing durable underneath. |
 | **Runs are state, not processes** | A DBOS-pattern durable state machine on Postgres. When the control plane restarts, the run resumes from its last completed step, and each step runs exactly once. |
-| **Keyless identity** | Forge-agnostic OIDC login, and cloud identities: a step asks for one by name and gets a short-lived token, signed with keys only your install holds, that your cloud exchanges for its own credentials. No public URL. *(GitHub + Forgejo adapters implemented; the live-forge loop is not yet hardened; see Status.)* |
+| **People decide what deploys** | An [Environment](https://thulasi-ram.github.io/scarab-ci/usage/environments/) such as `prod` names its approvers, and the step that deploys there waits for them. [Policies](https://thulasi-ram.github.io/scarab-ci/usage/policies/) are org rules in CEL, such as "no deploys from a fork". |
+| **No long-lived cloud keys** | A step asks for a [cloud identity](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/) by name and gets a short-lived token, which your cloud exchanges for its own credentials. You give the cloud Scarab's public keys once, so the server needs no public URL. |
 | **A real DSL** | You write YAML with CEL expressions. Scarab compiles it to a typed IR, and the IR (not the YAML) defines what a valid pipeline is. Every pipeline is a flat recursive DAG: `invoke` handles reuse and matrix is a modifier. |
+| **Libraries and plugins** | An org installs [libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/) of steps from a git commit, and plugins such as [Argo CD](https://thulasi-ram.github.io/scarab-ci/usage/deploying-with-argo-cd/) and [MCP](https://thulasi-ram.github.io/scarab-ci/usage/mcp-plugin/). With the MCP plugin, Claude can read your Runs and logs, start a pipeline or retry a step as you. It can't approve a gate. |
 
 Every other design decision gets checked against the durable core. The reason to use
 Scarab, though, is that the CI and the engine come as one piece. See
@@ -170,27 +194,39 @@ claim yet.
 | DSL | Typed **IR** (the real DSL) + YAML frontend + **CEL** expressions |
 | API | **REST/OpenAPI + SSE** (dogfooded by UI & CLI); roles coordinate through the Postgres outbox, and the Data Depot speaks HTTP |
 | Code | **Hexagonal**, compiler-pure domain crates + per-vendor adapter crates; one converged binary |
-| Security | Forge-agnostic OIDC identity; **cloud identities** a step asks for by name, trusted through keys uploaded to the cloud once |
+| Security | Login through the forge or an OIDC provider; secrets encrypted at rest; passkey confirmation for sensitive actions; **cloud identities** a step asks for by name |
 | UI | SolidJS + generated OpenAPI client |
 
 ## Workspace layout
 
 ```
-CONTEXT.md            ubiquitous language + system overview
-docs/adr/             architecture decision records
+CONTEXT.md              the words we use + system overview
+docs/adr/               architecture decision records
 crates/
-  scarab-engine       durable core (pure): DAG state machine, scheduler, ports
-  scarab-pipeline     IR, YAML→IR, CEL, validation (pure)
-  scarab-forge        ForgePort + canonical Event/Status (pure)
-  scarab-identity     Authenticator, RBAC (pure)
-  scarab-secrets      SecretProvider (pure)
-  scarab-storage      ObjectStore + Cas (pure)
-  scarab-project      Org/Repo/Project/Environment (pure)
+  scarab-engine         durable core (pure): DAG state machine, scheduler, ports
+  scarab-pipeline       IR, YAML→IR, CEL, validation (pure)
+  scarab-policy         the policy engine: org rules in CEL (pure)
+  scarab-forge          ForgePort + canonical Event/Status (pure)
+  scarab-identity       Authenticator, RBAC (pure)
+  scarab-cloud-identity cloud identities a step asks for by name
+  scarab-webauthn       passkey verifier for step-up confirmation
+  scarab-secrets        SecretProvider (pure)
+  scarab-storage        ObjectStore + Cas (pure)
+  scarab-project        Org/Project/Environment (pure)
+  scarab-plugin         plugins: manifest and what an org grants (pure)
+  scarab-org-settings   org settings that the Helm chart owns
+  scarab-yaml           the one YAML reader every crate uses
   scarab-db-postgres · scarab-secrets-postgres · scarab-storage-s3   state/blob adapters
   scarab-executor-{k8s,local} · scarab-forge-{github,forgejo}        exec/forge adapters
-  scarab-testkit      fakes: FakeClock / InMemoryDb / FakeExecutor
-  scarab-server       composition root: axum + OpenAPI + SSE; role runner
-  scarab-cli          CLI over the same REST API as the UI
+  scarab-plugin-k8s · scarab-k8s-expansion                           plugin runtime, shared Pod code
+  scarab-workspace-client · scarab-credential-server                 helpers inside a step Pod
+  scarab-server         composition root: axum + OpenAPI + SSE; every role, the Data Depot included
+  scarab-cli            CLI over the same REST API as the UI
+  scarab-testkit · scarab-e2e · scarab-chaos                         fakes, live suites, fault tests
+ui/scarab-web-ui        the web UI, served by scarab-server
+ui/scarab-docs-ui       the docs site
+deploy/                 the Helm chart, the kind stack, the public demo
+experiments/gate-model  the Stateright models
 ```
 
 ## Building
@@ -210,6 +246,7 @@ where `just ui` proxies. Real secrets for the dogfood stack live in
 
 ```sh
 just ui            # Vite dev server on http://localhost:5173, proxies /v1 → the stack
+just ui mock       # the same UI on built-in fixtures, with no server
 just stack reload  # rebuild scarab-server and roll the stack's Pods onto it
 ```
 
@@ -229,7 +266,8 @@ just stack reload  # rebuild and roll the server onto the new binary (no image b
 just stack down    # delete the cluster (`just stack down keep` keeps its data)
 ```
 
-Requires `docker`, `kind`, `kubectl`, `helm`, `cargo`, and `python3`, plus
+Requires [`just`](https://github.com/casey/just) 1.43 or later, `docker`, `kind`, `kubectl`,
+Helm 4, `cargo` and `python3`, plus
 `zig` and `cargo-zigbuild` on macOS (the binary is cross-built for Linux). The
 API and UI answer on `SCARAB_ADDR` from `deploy/kind/.env`. The cluster's
 kubeconfig is `deploy/kind/.kubeconfig`, checked against the cluster before
@@ -243,9 +281,10 @@ front of the in-cluster Forgejo. `just stack up` switches it back. `just test` r
 compose Postgres and MinIO (`deploy/test-services/`), then the UI no-DOM
 suite. `just` with no arguments lists every recipe.
 
-Without Docker/kind, the server still runs API-only against a local Postgres and
-a filesystem object store (`--object-dir`); the background driver is skipped
-until a cluster is reachable.
+Without a cluster the server still runs, API-only: it needs a Postgres
+(`SCARAB_DATABASE_URL`), a directory in place of the object store
+(`--object-dir`) and `SCARAB_DEV_INSECURE=1`, which turns login off. Never set
+that in production.
 
 > **Running or testing Scarab locally: use the `just` recipes as the canonical
 > entrypoints** (`just stack up`/`demo`/`down`, `just stack up dogfood`,
@@ -271,7 +310,7 @@ or a spec operation with no route, fails the suite.
 
 ## CI labels on pull requests
 
-Actions minutes are limited, so two PR labels control what CI runs on a PR.
+Two PR labels control what CI runs on a PR.
 Pushes to `main` and `v*` tags ignore both.
 
 | Label | Effect |
@@ -320,4 +359,6 @@ modified Scarab as a network service obliges you to offer users its source.
 - [ADR-0005 — Tenancy & deployment; Kubernetes as the only backend](docs/adr/0005-tenancy-and-k8s-only.md)
 - [ADR-0040 — Documentation site: Astro Starlight, in-repo, DESIGN.md-branded](docs/adr/0040-documentation-site.md)
 - [ADR-0046 — Forge auth is adapter-internal; GitHub + Forgejo adapters in v1](docs/adr/0046-forge-auth-and-multi-adapter.md)
+- [ADR-0072 — Plugins: a second, governed extension point beside Steps](docs/adr/0072-plugins-a-governed-extension-point.md)
+- [ADR-0074 — Deployments leave core](docs/adr/0074-deployments-leave-core.md)
 - [ADR-0054 — Product surface: embedded UI, run cancellation, API/CLI truthfulness](docs/adr/0054-product-surface-serving.md)

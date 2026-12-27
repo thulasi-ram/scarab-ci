@@ -78,6 +78,10 @@ pub async fn spawn_retention(
             // Never sweep objects younger than a day: protects an
             // in-flight ingest whose root is not yet recorded.
             grace_ms: 24 * 60 * 60 * 1000,
+            // As long as the pause between two passes: an upgrade restarts
+            // the Depot together with this server, and a walk of hours should
+            // outlast a Depot restart.
+            depot_wait_ms: 5 * 60 * 1000,
         },
         // The Depot durable-index probe; main.rs says why it is there.
         depot: depot_index,

@@ -70,6 +70,11 @@ configCheck:
 # node at a time can use keeps it waiting while a server uses it.
 depotVerify:
   enabled: false
+  # The render fails with retention.depotExpiry `on`, so that you look at the
+  # result before the first deletion. Set this to true to check an install whose
+  # expiry is on already: the check then runs while old outputs are deleted, and
+  # counts those that go meanwhile.
+  withExpiryOn: false
   # The most megabytes a second to read from the bucket.
   maxMbps: 50
   # Look at no more than this many records. 0 only says how much there is to
@@ -1374,7 +1379,7 @@ retention:
   # word fails the render. With `report` and `off` the database and the bucket
   # keep growing. A server older than 0.28.1 ignores this and deletes. The render
   # fails with `on` while depotVerify or depotRepairRecords is on: look at what
-  # they say first.
+  # they say first. depotVerify.withExpiryOn lets depotVerify run with `on`.
   depotExpiry: ""
   # The most stored outputs that one pass deletes, 1 to 1000
   # (SCARAB_DEPOT_EXPIRY_BATCH), and as many old packs without a record; there is

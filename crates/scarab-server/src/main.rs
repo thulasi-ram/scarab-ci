@@ -47,18 +47,14 @@ impl scarab_server::retention::DepotDurableIndex for DepotDurableProbe {
             std::collections::HashSet<String>,
             std::collections::HashSet<String>,
         ),
-        String,
+        scarab_storage::StorageError,
     > {
         use scarab_storage::content::ContentSource;
         let blob_ids: Vec<scarab_storage::BlobHash> =
             blobs.into_iter().map(scarab_storage::BlobHash).collect();
         let tree_ids: Vec<scarab_storage::TreeHash> =
             trees.into_iter().map(scarab_storage::TreeHash).collect();
-        let (mb, mt) = self
-            .0
-            .missing(&blob_ids, &tree_ids)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (mb, mt) = self.0.missing(&blob_ids, &tree_ids).await?;
         Ok((
             mb.into_iter().map(|b| b.0).collect(),
             mt.into_iter().map(|t| t.0).collect(),

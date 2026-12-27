@@ -712,7 +712,9 @@ has a good copy that stays. It writes nothing to the database or the bucket.
 
 It needs a server of 0.28.2 or later. In the upgrade that brings that version, the check waits up to 10
 minutes for the new server to migrate the database. Run it while `retention.depotExpiry` is
-`report` or `off`. The chart runs it as a Job. Ask first how much there is to read:
+`report` or `off`. If expiry is `on` already, add `--set depotVerify.withExpiryOn=true`: the check then
+runs while old outputs are deleted, and its last lines say how many went meanwhile. The chart runs the
+check as a Job. Ask first how much there is to read:
 
 ```sh
 helm upgrade scarab <chart> --version <installed version> --reuse-values -n scarab \
@@ -741,6 +743,7 @@ runs, and as degraded when the check ends with 1, 2 or 3. `limit: 0` ends with 3
 
 | Value | What it does |
 |---|---|
+| `depotVerify.withExpiryOn` | runs the check while `retention.depotExpiry` is `on` (default false: the chart refuses it) |
 | `depotVerify.maxMbps` | reads at most so many MB a second (default 50) |
 | `depotVerify.limit` | looks at so many records only: the first ones in the order of an internal key, so the same ones each time. `0` only says how much there is to read |
 | `depotVerify.after` | goes on after a record. The progress lines and the last lines name the key, which never lies past a record that could not be checked |
@@ -1009,7 +1012,7 @@ step can reach, that step keeps the rows it had, and so does every output it lea
    million rows on a fast disk. It does not lock the table: steps go on. While the command runs, the Depot
    expires nothing. A run that is stopped has written nothing, and starts from the beginning.
 4. Look at the exit code. The chart refuses `retention.depotExpiry: on` while the values turn this Job or
-   `depotVerify` on. It does not know of a Job that the function `repair` made: do not set `on` while one
+   `depotVerify` on (the latter unless `depotVerify.withExpiryOn` is true). It does not know of a Job that the function `repair` made: do not set `on` while one
    runs, nor before you have read how it ended.
 
    | Exit code | What it means | What to do |
