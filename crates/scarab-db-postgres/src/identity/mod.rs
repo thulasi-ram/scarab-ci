@@ -1666,6 +1666,43 @@ const API_TOKEN_COLS: &str = "id, name, owner_subject, scope_org, scope_project,
                               expires_at, created_by, created_at, last_used_at, use_count, \
                               revoked_at, kind, operations, audience, oauth_client";
 
+/// Insert `token` under `hash`. No upsert: a token id is minted fresh and a
+/// hash is unique by construction, so a conflict here means a CSPRNG collision
+/// or a bug — either way the right answer is to fail, not to overwrite a live
+/// credential's row with a different one.
+async fn insert_api_token(
+    db: impl sqlx::PgExecutor<'_>,
+    token: &scarab_identity::ApiToken,
+    hash: &str,
+) -> Result<(), scarab_identity::IdentityError> {
+    let (org, project) = scope_cols(&token.scope);
+    sqlx::query(
+        "INSERT INTO api_tokens
+             (id, token_hash, name, owner_subject, scope_org, scope_project,
+              role, expires_at, created_by, created_at,
+              kind, operations, audience, oauth_client)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+    )
+    .bind(&token.id)
+    .bind(hash)
+    .bind(&token.name)
+    .bind(&token.owner_subject)
+    .bind(org)
+    .bind(project)
+    .bind(role_str(token.role))
+    .bind(token.expires_at)
+    .bind(&token.created_by)
+    .bind(token.created_at)
+    .bind(token.kind.as_str())
+    .bind(&token.operations)
+    .bind(&token.audience)
+    .bind(&token.oauth_client)
+    .execute(db)
+    .await
+    .map_err(identity_err)?;
+    Ok(())
+}
+
 #[async_trait]
 impl scarab_identity::ApiTokenStore for PostgresDb {
     async fn put(
@@ -1673,36 +1710,89 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         token: &scarab_identity::ApiToken,
         hash: &str,
     ) -> Result<(), scarab_identity::IdentityError> {
-        let (org, project) = scope_cols(&token.scope);
-        // No upsert: a token id is minted fresh and a hash is unique by
-        // construction, so a conflict here means a CSPRNG collision or a bug —
-        // either way the right answer is to fail, not to overwrite a live
-        // credential's row with a different one.
-        sqlx::query(
-            "INSERT INTO api_tokens
-                 (id, token_hash, name, owner_subject, scope_org, scope_project,
-                  role, expires_at, created_by, created_at,
-                  kind, operations, audience, oauth_client)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        insert_api_token(self.pool(), token, hash).await
+    }
+
+    async fn put_keyed(
+        &self,
+        token: &scarab_identity::ApiToken,
+        hash: &str,
+        key: &scarab_identity::MintKey,
+    ) -> Result<bool, scarab_identity::IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        // The token first: the key's row references it. A second request with
+        // the key waits at the key's row for this transaction to end.
+        insert_api_token(&mut *tx, token, hash).await?;
+        let claimed = sqlx::query(
+            "INSERT INTO api_token_mint_keys (mint_key, mint_request, token_id)
+             VALUES ($1, $2, $3) ON CONFLICT (mint_key) DO NOTHING",
         )
+        .bind(&key.key)
+        .bind(&key.request)
         .bind(&token.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?
+        .rows_affected()
+            > 0;
+        if claimed {
+            tx.commit().await.map_err(identity_err)?;
+        } else {
+            tx.rollback().await.map_err(identity_err)?;
+        }
+        Ok(claimed)
+    }
+
+    async fn by_mint_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<scarab_identity::KeyedToken>, scarab_identity::IdentityError> {
+        let row = sqlx::query(&format!(
+            "SELECT {API_TOKEN_COLS}, token_hash, mint_request
+               FROM api_token_mint_keys JOIN api_tokens ON id = token_id
+              WHERE mint_key = $1"
+        ))
+        .bind(key)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(identity_err)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        // The key is taken, so a token this binary cannot read is an error
+        // here, where a lookup by its hash finds nothing.
+        let token = api_token_from_row(&row).ok_or_else(|| {
+            scarab_identity::IdentityError::Issuance(
+                "the token of this Idempotency key has a role or a kind this server does not know"
+                    .into(),
+            )
+        })?;
+        Ok(Some(scarab_identity::KeyedToken {
+            token,
+            request: row.get("mint_request"),
+            stored_hash: row.get("token_hash"),
+        }))
+    }
+
+    async fn replace_unused_value(
+        &self,
+        id: &str,
+        seen: &str,
+        hash: &str,
+    ) -> Result<bool, scarab_identity::IdentityError> {
+        // One statement: a first use recorded before it keeps the value.
+        let done = sqlx::query(
+            "UPDATE api_tokens SET token_hash = $3
+              WHERE id = $1 AND token_hash = $2
+                AND last_used_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(id)
+        .bind(seen)
         .bind(hash)
-        .bind(&token.name)
-        .bind(&token.owner_subject)
-        .bind(org)
-        .bind(project)
-        .bind(role_str(token.role))
-        .bind(token.expires_at)
-        .bind(&token.created_by)
-        .bind(token.created_at)
-        .bind(token.kind.as_str())
-        .bind(&token.operations)
-        .bind(&token.audience)
-        .bind(&token.oauth_client)
         .execute(self.pool())
         .await
         .map_err(identity_err)?;
-        Ok(())
+        Ok(done.rows_affected() > 0)
     }
 
     async fn by_hash(

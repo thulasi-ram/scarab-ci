@@ -7,10 +7,10 @@ import {
   matchRefs,
   pickedRef,
   relaunchAt,
-  requestKeys,
   startsAtCommit,
   type FormRef,
 } from "./dispatch-request";
+import { requestKeys } from "./request-keys";
 
 // The server suite posts these same bodies (dispatch_contract.rs): a change
 // to what the dialog sends fails one side or the other.

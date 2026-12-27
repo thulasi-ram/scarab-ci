@@ -397,11 +397,11 @@ pub(crate) async fn confirm_request(
                 ))
             }
         };
-        Ok((opened.body, requester))
+        Ok((opened.body, opened.idempotency_key, requester))
     });
     let mut timed_out = false;
     let (status, result_body, failure) = match opened {
-        Ok((body, requester)) => {
+        Ok((body, idempotency_key, requester)) => {
             let authority = ReplayAuthority {
                 request_id: id.clone(),
                 confirmation_id: confirmation_id.clone(),
@@ -420,7 +420,14 @@ pub(crate) async fn confirm_request(
             // The replay is stopped before the sweep would take the request
             // as interrupted, so this handler settles its own request.
             let limit = std::time::Duration::from_millis(REQUEST_REPLAY_TIMEOUT_MS as u64);
-            let run = replay(replay_router, authority, credential, &r, body);
+            let run = replay(
+                replay_router,
+                authority,
+                credential,
+                &r,
+                body,
+                idempotency_key,
+            );
             match tokio::time::timeout(limit, run).await {
                 Ok((status, bytes)) => {
                     let text = String::from_utf8_lossy(&bytes).into_owned();

@@ -23,8 +23,8 @@
 //! (compare-and-swap; 409 if it already ran, 410 once expired), and
 //! **replays** it.
 //!
-//! **Replay.** The stored method, path, query and body run through the real
-//! router — so the real handler's validation and authorization decide —
+//! **Replay.** The stored method, path, query, body and Idempotency key run
+//! through the real router — so the real handler's validation and authorization decide —
 //! inside the [`REPLAY`] task-local and auth's replayed credential
 //! ([`replaying`]), which nothing on the network can set. Under them,
 //! `authenticate` ignores headers and rebuilds the requester as it
@@ -50,6 +50,7 @@ use super::{random_id, Op, OpSummary, OrgOf, Prepared, StepUpMachineUse, StepUpR
 use crate::auth::preset::{replaying, ReplayCredential};
 use crate::auth::{AuthVia, Caller};
 use crate::base::error::ApiError;
+use crate::base::write_headers::idempotency::{sent_key, HEADER_NAME};
 
 /// The most of a replayed response handed back to the human.
 const MAX_RESULT_BODY: usize = 1024 * 1024;
@@ -228,6 +229,8 @@ pub(crate) async fn raise<T>(
     let caller = &p.caller;
     let human = caller.principal.subject.clone();
     let now = p.clock.now().await.0;
+    // Refused now, where the sender reads it, and not after a human confirmed.
+    let idempotency_key = sent_key(&p.idempotency_key)?.map(str::to_string);
 
     // The sealed body is parked until the request settles or is reaped:
     // bounded per operation, well under the guard's limit.
@@ -299,7 +302,10 @@ pub(crate) async fn raise<T>(
     };
     // The caps are counted atomically with the insert: per credential, and
     // per human across every credential acting for them.
-    let full = match svc.raise_request(row, &p.body, session_id, now).await? {
+    let full = match svc
+        .raise_request(row, &p.body, session_id, idempotency_key, now)
+        .await?
+    {
         StepUpConfirmationRequestRaiseOutcome::Raised => None,
         StepUpConfirmationRequestRaiseOutcome::RequesterFull { pending } => Some((
             pending,
@@ -367,6 +373,7 @@ pub(crate) async fn replay(
     credential: ReplayCredential,
     r: &StepUpConfirmationRequest,
     body: Vec<u8>,
+    idempotency_key: Option<String>,
 ) -> (StatusCode, Bytes) {
     use tower::ServiceExt;
     let uri = if r.query.is_empty() {
@@ -377,6 +384,9 @@ pub(crate) async fn replay(
     let mut builder = Request::builder().method(r.method.as_str()).uri(uri);
     if !body.is_empty() {
         builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(key) = idempotency_key {
+        builder = builder.header(HEADER_NAME, key);
     }
     let req = match builder.body(Body::from(body)) {
         Ok(req) => req,

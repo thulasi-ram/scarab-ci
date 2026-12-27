@@ -2,6 +2,8 @@
 //! RBAC grants and OAuth state.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -114,11 +116,43 @@ pub struct InMemoryApiTokens {
     /// hash → record. The hash is the key here for the same reason it is the
     /// unique index there: lookup by digest is the whole verification step.
     tokens: Mutex<HashMap<String, scarab_identity::ApiToken>>,
+    /// Idempotency key digest → (request digest, token id). Taken before
+    /// `tokens` where both are.
+    mint_keys: Mutex<HashMap<String, (String, String)>>,
+    after_key_lookup: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
 }
 
 impl InMemoryApiTokens {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Run `then` inside the next `by_mint_key`, once it has read its answer:
+    /// what another request does between this request's lookup and its write.
+    pub fn after_next_key_lookup(&self, then: impl Future<Output = ()> + Send + 'static) {
+        *self.after_key_lookup.lock().unwrap() = Some(Box::pin(then));
+    }
+
+    /// Revoke every token not yet revoked whose id is one `which` picks, and
+    /// return how many. One revoked before keeps its time.
+    fn revoke_live(&self, now_ms: i64, which: impl Fn(&str) -> bool) -> usize {
+        let mut tokens = self.tokens.lock().unwrap();
+        let live = tokens
+            .values_mut()
+            .filter(|t| t.revoked_at.is_none() && which(&t.id));
+        live.map(|t| t.revoked_at = Some(now_ms)).count()
+    }
+
+    fn held_by(&self, key: &str) -> Option<scarab_identity::KeyedToken> {
+        let keys = self.mint_keys.lock().unwrap();
+        let (request, id) = keys.get(key)?;
+        let tokens = self.tokens.lock().unwrap();
+        let (hash, token) = tokens.iter().find(|(_, t)| t.id == *id)?;
+        Some(scarab_identity::KeyedToken {
+            token: token.clone(),
+            request: request.clone(),
+            stored_hash: hash.clone(),
+        })
     }
 }
 
@@ -134,6 +168,54 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
             .unwrap()
             .insert(hash.to_string(), token.clone());
         Ok(())
+    }
+
+    async fn put_keyed(
+        &self,
+        token: &scarab_identity::ApiToken,
+        hash: &str,
+        key: &scarab_identity::MintKey,
+    ) -> Result<bool, IdentityError> {
+        let mut keys = self.mint_keys.lock().unwrap();
+        if keys.contains_key(&key.key) {
+            return Ok(false);
+        }
+        keys.insert(key.key.clone(), (key.request.clone(), token.id.clone()));
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(hash.to_string(), token.clone());
+        Ok(true)
+    }
+
+    async fn by_mint_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<scarab_identity::KeyedToken>, IdentityError> {
+        let held = self.held_by(key);
+        let then = self.after_key_lookup.lock().unwrap().take();
+        if let Some(then) = then {
+            then.await;
+        }
+        Ok(held)
+    }
+
+    async fn replace_unused_value(
+        &self,
+        id: &str,
+        seen: &str,
+        hash: &str,
+    ) -> Result<bool, IdentityError> {
+        let mut tokens = self.tokens.lock().unwrap();
+        let unused = tokens
+            .get(seen)
+            .is_some_and(|t| t.id == id && t.last_used_at.is_none() && t.revoked_at.is_none());
+        if unused {
+            if let Some(token) = tokens.remove(seen) {
+                tokens.insert(hash.to_string(), token);
+            }
+        }
+        Ok(unused)
     }
 
     async fn by_hash(
@@ -189,15 +271,7 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
     }
 
     async fn revoke(&self, id: &str, now_ms: i64) -> Result<bool, IdentityError> {
-        let mut rows = self.tokens.lock().unwrap();
-        let Some(t) = rows.values_mut().find(|t| t.id == id) else {
-            return Ok(false);
-        };
-        if t.revoked_at.is_some() {
-            return Ok(false);
-        }
-        t.revoked_at = Some(now_ms);
-        Ok(true)
+        Ok(self.revoke_live(now_ms, |t| t == id) > 0)
     }
 
     async fn touch(&self, id: &str, now_ms: i64, uses: u64) -> Result<(), IdentityError> {
@@ -1301,16 +1375,11 @@ impl InMemoryOAuth {
 
     /// Revoke every live access token minted for one of `grant_ids`.
     fn revoke_grant_tokens(&self, st: &InMemoryOAuthState, grant_ids: &[String], now_ms: i64) {
-        let mut tokens = self.tokens.tokens.lock().unwrap();
-        for t in tokens.values_mut() {
-            let of_grant = st
-                .token_grants
-                .get(&t.id)
-                .is_some_and(|g| grant_ids.contains(g));
-            if of_grant && t.revoked_at.is_none() {
-                t.revoked_at = Some(now_ms);
-            }
-        }
+        self.tokens.revoke_live(now_ms, |id| {
+            st.token_grants
+                .get(id)
+                .is_some_and(|g| grant_ids.contains(g))
+        });
     }
 }
 

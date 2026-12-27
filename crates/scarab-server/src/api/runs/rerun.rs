@@ -13,9 +13,9 @@ use utoipa::ToSchema;
 use crate::api::runs::read::{rerun_etag, snapshot_retention_dto, SnapshotRetentionDto};
 use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::ApiError;
-use crate::base::etag::write_precondition;
 use crate::base::people;
 use crate::base::run_facts::run_scope;
+use crate::base::write_headers::etag::write_precondition;
 use crate::exec::retention;
 use crate::state::AppState;
 

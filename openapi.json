@@ -2019,6 +2019,20 @@
         ],
         "summary": "Mint a personal API token - the plaintext is returned ONCE",
         "operationId": "mint_own_api_token",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 visible ASCII characters that name this mint. The same request sent again with the same key leaves one token: if it was never used it gets a new value, and the one before it stops working. The key is yours, does not expire, and is shared by both mint routes",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2030,6 +2044,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "a request sent earlier with this `Idempotency-Key` minted the token, and it was never used: `token` is its new value and `replaced` is true",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MintedTokenDto"
+                }
+              }
+            }
+          },
           "201": {
             "description": "",
             "content": {
@@ -2041,7 +2065,7 @@
             }
           },
           "400": {
-            "description": "bad role, name, or lifetime, or the role exceeds the minter's"
+            "description": "bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"
           },
           "403": {
             "description": "the caller holds no role in the target scope, or is itself a token — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2055,6 +2079,9 @@
           },
           "404": {
             "description": "API tokens not configured"
+          },
+          "409": {
+            "description": "with an `Idempotency-Key`: JSON `{code, message}`. `idempotency_key_reused`: another request minted a token with this key. `token_already_created`: this request did, and the token was used, revoked or has expired since. `idempotency_key_in_progress`: the same request is being handled now; send it again after `Retry-After`. Nothing is minted"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -11065,6 +11092,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 visible ASCII characters that name this mint. The same request sent again with the same key leaves one token: if it was never used it gets a new value, and the one before it stops working. The key is yours, does not expire, and is shared by both mint routes",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -11078,6 +11117,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "a request sent earlier with this `Idempotency-Key` minted the token, and it was never used: `token` is its new value and `replaced` is true",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MintedTokenDto"
+                }
+              }
+            }
+          },
           "201": {
             "description": "",
             "content": {
@@ -11089,7 +11138,7 @@
             }
           },
           "400": {
-            "description": "bad role, name, or lifetime, or the role exceeds the minter's"
+            "description": "bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"
           },
           "403": {
             "description": "the caller holds no role in the target scope, or is itself a token — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -11103,6 +11152,9 @@
           },
           "404": {
             "description": "API tokens not configured"
+          },
+          "409": {
+            "description": "with an `Idempotency-Key`: JSON `{code, message}`. `idempotency_key_reused`: another request minted a token with this key. `token_already_created`: this request did, and the token was used, revoked or has expired since. `idempotency_key_in_progress`: the same request is being handled now; send it again after `Retry-After`. Nothing is minted"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -20775,6 +20827,13 @@
           "record": {
             "$ref": "#/components/schemas/ApiTokenDto",
             "description": "The token's record, for immediate display in the list it just joined."
+          },
+          "replaced": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` when an earlier request with the same Idempotency key minted this\ntoken and it was never used: it has a new value, and the one before it\nno longer works. Absent otherwise."
           },
           "token": {
             "type": "string",

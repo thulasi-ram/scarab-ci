@@ -41,6 +41,7 @@ use crate::auth::tokens::count_token_use_once;
 use crate::auth::{authenticate, Caller};
 use crate::base::orgs::{canonical_org_of, KnownOrg};
 use crate::base::run_facts::run_scope;
+use crate::base::write_headers::idempotency;
 use crate::state::AppState;
 use crate::step_up::guard::{
     op_canonical_form, path_params, route_entry, sorted_query, RouteEntry, GUARD_BODY_LIMIT,
@@ -317,6 +318,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         path,
         query: raw_query,
         body: bytes.clone(),
+        idempotency_key: idempotency::key_header(&parts.headers),
         clock: st.clock.clone(),
         ui_url: st.ui_url().to_string(),
     });

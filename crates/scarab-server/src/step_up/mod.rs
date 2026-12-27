@@ -23,7 +23,7 @@ pub(crate) mod state;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::RngCore;
@@ -673,6 +673,9 @@ pub(crate) struct Prepared {
     pub(crate) path: String,
     pub(crate) query: String,
     pub(crate) body: Bytes,
+    /// The request's `Idempotency-Key` header and no other, so that a request
+    /// run once it is confirmed is the start or the mint its sender named.
+    pub(crate) idempotency_key: HeaderMap,
     /// The clock every decision about the request reads.
     pub(crate) clock: Arc<dyn Clock>,
     /// The UI's base URL, which a raised request's confirmation link is

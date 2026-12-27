@@ -1385,3 +1385,171 @@ async fn a_token_grants_no_role_above_its_ceiling() {
         assert_eq!(h.rbac.role_of("eve", &acme).await.unwrap(), held);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A mint sent again with its `Idempotency-Key` (git-bug 5a02e90).
+
+fn laptop() -> serde_json::Value {
+    serde_json::json!({ "org": "acme", "name": "laptop", "role": "viewer", "expires_in_days": 30 })
+}
+
+fn keyed(bearer: &str, key: &str, body: serde_json::Value) -> Request<Body> {
+    let mut req = send("POST", "/v1/me/tokens", bearer, Some(body));
+    req.headers_mut()
+        .insert("idempotency-key", key.parse().unwrap());
+    req
+}
+
+/// The status a request with the token `value` gets.
+async fn status_with(h: &Harness, value: &str) -> StatusCode {
+    call(h, get("/v1/me", value)).await.0
+}
+
+/// Kills: a second live token after a lost answer; the lost value left
+/// working; a key that counts for one of the two mint routes only.
+#[tokio::test]
+async fn a_mint_sent_again_replaces_the_value_nobody_used() {
+    let h = harness();
+    let root = root_owning(&h, "acme").await;
+    let (st, first) = call(&h, keyed(&root, "k1", laptop())).await;
+    assert_eq!(st, StatusCode::CREATED, "{first}");
+    assert!(first.get("replaced").is_none(), "{first}");
+    h.clock.advance(60_000);
+
+    // The older route, whose path names the org. It is the same request.
+    let mut body = laptop();
+    body.as_object_mut().unwrap().remove("org");
+    let mut again = mint_req(&root, "acme", body);
+    again
+        .headers_mut()
+        .insert("idempotency-key", "k1".parse().unwrap());
+    let (st, second) = call(&h, again).await;
+    assert_eq!(st, StatusCode::OK, "{second}");
+    assert_eq!(second["replaced"], true);
+    assert_eq!(second["record"], first["record"], "one token, as it was");
+    assert_eq!(h.tokens.list("acme").await.unwrap().len(), 1);
+
+    let value = |v: &serde_json::Value| v["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        status_with(&h, &value(&first)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(status_with(&h, &value(&second)).await, StatusCode::OK);
+}
+
+/// Kills: a token in use whose value a late retry takes away; a token somebody
+/// revoked, or one that expired, brought back.
+#[tokio::test]
+async fn a_mint_sent_again_leaves_a_used_a_revoked_and_an_expired_token_alone() {
+    let h = harness();
+    let root = root_owning(&h, "acme").await;
+    let mut values = Vec::new();
+    for key in ["used", "revoked", "expired"] {
+        let (st, v) = call(&h, keyed(&root, key, laptop())).await;
+        assert_eq!(st, StatusCode::CREATED, "{key}: {v}");
+        values.push((
+            v["token"].as_str().unwrap().to_string(),
+            v["record"]["id"].as_str().unwrap().to_string(),
+        ));
+    }
+    assert_eq!(status_with(&h, &values[0].0).await, StatusCode::OK);
+    assert!(h.tokens.revoke(&values[1].1, 2_000).await.unwrap());
+
+    let refused = |session: &str, key: &'static str, why: &'static str| {
+        let req = keyed(session, key, laptop());
+        let h = &h;
+        async move {
+            let (st, v) = call(h, req).await;
+            assert_eq!(st, StatusCode::CONFLICT, "{key}: {v}");
+            assert_eq!(v["code"], "token_already_created", "{key}");
+            let message = v["message"].as_str().unwrap();
+            assert!(message.contains("`laptop`"), "{message}");
+            assert!(message.contains(why), "{key}: {message}");
+        }
+    };
+    refused(&root, "used", "has been used").await;
+    refused(&root, "revoked", "was revoked").await;
+    assert_eq!(status_with(&h, &values[0].0).await, StatusCode::OK);
+    h.clock.advance(30 * DAY_MS);
+    // The session has ended by then as well.
+    let root = login(&h.app, "root-code").await;
+    refused(&root, "expired", "has expired").await;
+    assert_eq!(h.tokens.list("acme").await.unwrap().len(), 3);
+}
+
+/// Kills: a key that answers another request with this one's token, or another
+/// person's request with mine; a retry that skips the check of the role.
+#[tokio::test]
+async fn a_mint_key_counts_for_one_request_of_one_person_who_may_still_mint() {
+    let h = harness();
+    let root = root_owning(&h, "acme").await;
+    grant(&h, "amy", Scope::Org("acme".into()), Role::Admin).await;
+    let amy = login(&h.app, "amy-code").await;
+    let (st, mine) = call(&h, keyed(&amy, "k1", laptop())).await;
+    assert_eq!(st, StatusCode::CREATED, "{mine}");
+
+    for (field, value) in [
+        ("name", serde_json::json!("other")),
+        ("role", serde_json::json!("member")),
+        ("expires_in_days", serde_json::json!(31)),
+        ("project", serde_json::json!("web")),
+        ("operations", serde_json::json!(["run.read"])),
+    ] {
+        let mut body = laptop();
+        body[field] = value;
+        let (st, v) = call(&h, keyed(&amy, "k1", body)).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{field}: {v}");
+        assert_eq!(v["code"], "idempotency_key_reused", "{field}");
+    }
+    // The order of the operations is not part of what is asked for.
+    for (ops, answer) in [
+        (["run.read", "step.logs.read"], StatusCode::CREATED),
+        (["step.logs.read", "run.read"], StatusCode::OK),
+    ] {
+        let mut body = laptop();
+        body["operations"] = serde_json::json!(ops);
+        let (st, v) = call(&h, keyed(&amy, "k2", body)).await;
+        assert_eq!(st, answer, "{v}");
+    }
+    let (st, theirs) = call(&h, keyed(&root, "k1", laptop())).await;
+    assert_eq!(st, StatusCode::CREATED, "{theirs}");
+    let (st, bad) = call(&h, keyed(&amy, "has space", laptop())).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+
+    h.rbac
+        .revoke("amy", &Scope::Org("acme".into()))
+        .await
+        .unwrap();
+    let (st, v) = call(&h, keyed(&amy, "k1", laptop())).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(h.tokens.list("acme").await.unwrap().len(), 3);
+}
+
+/// Two requests with one key at once: the other one is answered between this
+/// one's lookup and its write, first when no token holds the key and then when
+/// one does.
+/// Kills: a slow request that takes away the value the other was just given.
+#[tokio::test]
+async fn of_two_mints_at_once_the_first_answered_keeps_its_value() {
+    let h = harness();
+    let root = root_owning(&h, "acme").await;
+    for expected in [StatusCode::CREATED, StatusCode::OK] {
+        let (send, got) = tokio::sync::oneshot::channel();
+        let (app, other) = (h.app.clone(), keyed(&root, "k1", laptop()));
+        h.tokens.after_next_key_lookup(async move {
+            send.send(app.oneshot(other).await.unwrap()).unwrap();
+        });
+        let slow = h.app.clone().oneshot(keyed(&root, "k1", laptop())).await;
+        let slow = slow.unwrap();
+        assert_eq!(slow.status(), StatusCode::CONFLICT);
+        assert!(slow.headers().contains_key("retry-after"));
+        assert_eq!(body_json(slow).await["code"], "idempotency_key_in_progress");
+
+        let other = got.await.unwrap();
+        assert_eq!(other.status(), expected);
+        let other = body_json(other).await;
+        let hash = scarab_identity::api_token_hash(other["token"].as_str().unwrap());
+        assert!(h.tokens.by_hash(&hash, "").await.unwrap().is_some());
+        assert_eq!(h.tokens.list("acme").await.unwrap().len(), 1);
+    }
+}

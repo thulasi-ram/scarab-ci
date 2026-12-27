@@ -1095,6 +1095,10 @@ struct SealedRequest {
     /// A Bearer session requester's session id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
+    /// The request's Idempotency key. Kept nowhere else and only while the
+    /// request waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idempotency_key: Option<String>,
 }
 
 /// The additional data a request's seal is bound to: its id, so a sealed
@@ -1130,6 +1134,7 @@ pub(crate) struct OpenedRequest {
     pub(crate) body: Vec<u8>,
     /// A Bearer session requester's session id.
     pub(crate) session_id: Option<String>,
+    pub(crate) idempotency_key: Option<String>,
 }
 
 /// What the events of a confirmed request say about it, read by the
@@ -1142,18 +1147,20 @@ pub(crate) struct RequestEvidence {
 
 // StepUpConfirmationRequests: raise, read, begin (confirm) and finish.
 impl StepUpService {
-    /// Seal `body` (and a Bearer session's id) into `request` and store it,
+    /// Seal `body` (with a Bearer session's id and an Idempotency key) into `request` and store it,
     /// counted against the pending caps atomically with the insert.
     pub(crate) async fn raise_request(
         &self,
         mut request: StepUpConfirmationRequest,
         body: &[u8],
         session_id: Option<String>,
+        idempotency_key: Option<String>,
         now: i64,
     ) -> Result<StepUpConfirmationRequestRaiseOutcome, ApiError> {
         let plaintext = serde_json::to_vec(&SealedRequest {
             body: STANDARD.encode(body),
             session_id,
+            idempotency_key,
         })
         .expect("a sealed request serializes");
         let sealed = self
@@ -1289,6 +1296,7 @@ impl StepUpService {
                 Ok(OpenedRequest {
                     body,
                     session_id: s.session_id,
+                    idempotency_key: s.idempotency_key,
                 })
             });
         Ok(RequestBegin::Begun(Box::new(BegunRequest {

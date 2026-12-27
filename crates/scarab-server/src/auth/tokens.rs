@@ -33,6 +33,15 @@ impl ApiTokenUses {
         entry.1 = entry.1.max(now_ms);
     }
 
+    /// Count again what [`Self::take`] gave and the store did not take: the
+    /// next flush writes it.
+    fn give_back(&self, id: &str, uses: u64, last_ms: i64) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = pending.entry(id.to_string()).or_insert((0, last_ms));
+        entry.0 = entry.0.saturating_add(uses);
+        entry.1 = entry.1.max(last_ms);
+    }
+
     fn take(&self, id: &str) -> Option<(u64, i64)> {
         self.pending
             .lock()
@@ -128,7 +137,12 @@ pub(crate) async fn authenticate_api_token(
             .is_none_or(|prev| now - prev >= API_TOKEN_TOUCH_INTERVAL_MS)
         {
             if let Some((uses, last)) = st.api_token_uses.take(&token.id) {
-                let _ = store.touch(&token.id, last, uses).await;
+                if let Err(e) = store.touch(&token.id, last, uses).await {
+                    // Until it is written the token reads as never used, and a
+                    // mint sent again replaces the value of such a token.
+                    tracing::warn!(token = %token.id, error = %e, "a token's use was not recorded; trying again within a minute");
+                    st.api_token_uses.give_back(&token.id, uses, last);
+                }
             }
         }
     }

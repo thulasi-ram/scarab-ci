@@ -7239,6 +7239,12 @@ export interface components {
             /** @description The token's record, for immediate display in the list it just joined. */
             record: components["schemas"]["ApiTokenDto"];
             /**
+             * @description `true` when an earlier request with the same Idempotency key minted this
+             *     token and it was never used: it has a new value, and the one before it
+             *     no longer works. Absent otherwise.
+             */
+            replaced?: boolean | null;
+            /**
              * @description The credential. Returned once, here. Scarab keeps only its SHA-256, so
              *     this exact string cannot be recovered from the database, from a backup,
              *     or by any later API call: a lost token is re-minted, never re-read.
@@ -12503,7 +12509,10 @@ export interface operations {
     mint_own_api_token: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 128 visible ASCII characters that name this mint. The same request sent again with the same key leaves one token: if it was never used it gets a new value, and the one before it stops working. The key is yours, does not expire, and is shared by both mint routes */
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12513,6 +12522,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description a request sent earlier with this `Idempotency-Key` minted the token, and it was never used: `token` is its new value and `replaced` is true */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MintedTokenDto"];
+                };
+            };
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -12521,7 +12539,7 @@ export interface operations {
                     "application/json": components["schemas"]["MintedTokenDto"];
                 };
             };
-            /** @description bad role, name, or lifetime, or the role exceeds the minter's */
+            /** @description bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12539,6 +12557,13 @@ export interface operations {
             };
             /** @description API tokens not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description with an `Idempotency-Key`: JSON `{code, message}`. `idempotency_key_reused`: another request minted a token with this key. `token_already_created`: this request did, and the token was used, revoked or has expired since. `idempotency_key_in_progress`: the same request is being handled now; send it again after `Retry-After`. Nothing is minted */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19390,7 +19415,10 @@ export interface operations {
     mint_api_token: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 1 to 128 visible ASCII characters that name this mint. The same request sent again with the same key leaves one token: if it was never used it gets a new value, and the one before it stops working. The key is yours, does not expire, and is shared by both mint routes */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 /** @description org the token is scoped to */
                 org: string;
@@ -19403,6 +19431,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description a request sent earlier with this `Idempotency-Key` minted the token, and it was never used: `token` is its new value and `replaced` is true */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MintedTokenDto"];
+                };
+            };
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -19411,7 +19448,7 @@ export interface operations {
                     "application/json": components["schemas"]["MintedTokenDto"];
                 };
             };
-            /** @description bad role, name, or lifetime, or the role exceeds the minter's */
+            /** @description bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19429,6 +19466,13 @@ export interface operations {
             };
             /** @description API tokens not configured */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description with an `Idempotency-Key`: JSON `{code, message}`. `idempotency_key_reused`: another request minted a token with this key. `token_already_created`: this request did, and the token was used, revoked or has expired since. `idempotency_key_in_progress`: the same request is being handled now; send it again after `Retry-After`. Nothing is minted */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

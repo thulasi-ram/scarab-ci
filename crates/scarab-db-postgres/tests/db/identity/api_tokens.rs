@@ -8,7 +8,7 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_identity::{api_token_hash, ApiToken, ApiTokenStore, Role, Scope};
+use scarab_identity::{api_token_hash, ApiToken, ApiTokenStore, KeyedToken, MintKey, Role, Scope};
 
 fn token(id: &str, scope: Scope, created_at: i64) -> ApiToken {
     ApiToken {
@@ -336,5 +336,83 @@ async fn a_listed_token_is_invisible_to_a_plain_hash_lookup() {
     let (p, r) = both("scarab_pat_misfiled");
     assert_eq!(db.by_hash(&p, &r).await.unwrap(), None);
 
+    tdb.cleanup().await;
+}
+
+/// git-bug 5a02e90: one token holds an Idempotency key, and its value is
+/// replaced only while it is the one the caller read and nobody used it.
+/// Kills: a second token written by the request that lost the key; a value
+/// replaced after its first use, after a revoke, or by a request whose read is
+/// out of date, which takes away the value another answer just gave; a
+/// replaced value that still authenticates.
+#[tokio::test]
+async fn one_token_holds_a_mint_key_and_only_an_unused_value_is_replaced() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let key = |key: &str| MintKey {
+        key: key.into(),
+        request: format!("asked with {key}"),
+    };
+    let acme = || Scope::Org("acme".into());
+
+    assert_eq!(db.by_mint_key("k1").await.unwrap(), None);
+    let first = token("t-1", acme(), 1_000);
+    assert!(db.put_keyed(&first, "h1", &key("k1")).await.unwrap());
+    let late = token("t-late", acme(), 1_001);
+    assert!(!db.put_keyed(&late, "h-late", &key("k1")).await.unwrap());
+    assert_eq!(db.list("acme").await.unwrap(), vec![first.clone()]);
+    assert_eq!(
+        db.by_mint_key("k1").await.unwrap(),
+        Some(KeyedToken {
+            token: first.clone(),
+            request: "asked with k1".into(),
+            stored_hash: "h1".into(),
+        })
+    );
+
+    assert!(db.replace_unused_value("t-1", "h1", "h2").await.unwrap());
+    assert!(
+        !db.replace_unused_value("t-1", "h1", "h3").await.unwrap(),
+        "`h1` is out of date"
+    );
+    assert_eq!(db.by_hash("h1", "").await.unwrap(), None);
+    assert_eq!(db.by_hash("h2", "").await.unwrap(), Some(first));
+
+    db.touch("t-1", 2_000, 1).await.unwrap();
+    assert!(!db.replace_unused_value("t-1", "h2", "h3").await.unwrap());
+    let revoked = token("t-2", acme(), 1_000);
+    assert!(db.put_keyed(&revoked, "r1", &key("k2")).await.unwrap());
+    assert!(db.revoke("t-2", 2_000).await.unwrap());
+    assert!(!db.replace_unused_value("t-2", "r1", "r2").await.unwrap());
+
+    tdb.cleanup().await;
+}
+
+/// The same key from several requests at once: the unique key decides, not the
+/// lookup before it.
+#[tokio::test]
+async fn requests_at_once_with_one_mint_key_write_one_token() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let db = &db;
+    let write = |n: u8| async move {
+        let token = token(&format!("t-{n}"), Scope::Org("acme".into()), 1_000);
+        let key = MintKey {
+            key: "k".into(),
+            request: "q".into(),
+        };
+        db.put_keyed(&token, &format!("h-{n}"), &key).await.unwrap()
+    };
+    let (a, b, c) = tokio::join!(write(1), write(2), write(3));
+    assert_eq!([a, b, c].iter().filter(|w| **w).count(), 1);
+    assert_eq!(db.list("acme").await.unwrap().len(), 1);
     tdb.cleanup().await;
 }
