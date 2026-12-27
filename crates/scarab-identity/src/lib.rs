@@ -808,6 +808,26 @@ impl PrincipalToken {
     }
 }
 
+/// The Idempotency key of a request that mints a token, as the store keeps it:
+/// two digests, never the key itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MintKey {
+    /// The digest of the key with the person who sent it.
+    pub key: String,
+    /// The digest of what the request asked for.
+    pub request: String,
+}
+
+/// The token a [`MintKey`] minted, and what a repeated request is compared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedToken {
+    pub token: PrincipalToken,
+    /// [`MintKey::request`] of the request that minted it.
+    pub request: String,
+    /// The hash of its value now, for [`ApiTokenStore::replace_unused_value`].
+    pub stored_hash: String,
+}
+
 /// Durable store of issued API tokens (ADR-0049 amendment). Keyed on the
 /// [`api_token_hash`] of the plaintext, so the store never holds a usable
 /// credential either.
@@ -816,6 +836,27 @@ pub trait ApiTokenStore: Send + Sync {
     /// Record a freshly minted token. `hash` is [`api_token_hash`] of the
     /// plaintext the caller is about to return once and forget.
     async fn put(&self, token: &PrincipalToken, hash: &str) -> Result<(), IdentityError>;
+    /// [`Self::put`], and `key` as the token's Idempotency key, both or neither.
+    /// `false`, with nothing written, when a token already holds the key.
+    async fn put_keyed(
+        &self,
+        token: &PrincipalToken,
+        hash: &str,
+        key: &MintKey,
+    ) -> Result<bool, IdentityError>;
+    /// The token that holds the Idempotency key with digest `key`
+    /// ([`MintKey::key`]), live or not.
+    async fn by_mint_key(&self, key: &str) -> Result<Option<KeyedToken>, IdentityError>;
+    /// Give token `id` the value `hash` stands for, so that its value until now
+    /// authenticates nothing. `false`, with nothing written, when the token was
+    /// used or revoked, or its hash is no longer `seen`: another request
+    /// replaced the value since the caller read it.
+    async fn replace_unused_value(
+        &self,
+        id: &str,
+        seen: &str,
+        hash: &str,
+    ) -> Result<bool, IdentityError>;
     /// The token a presented plaintext hashes to, live or not — expiry and
     /// revocation are the caller's decision ([`PrincipalToken::is_live`]) so that
     /// "this token is revoked" stays distinguishable from "no such token" in

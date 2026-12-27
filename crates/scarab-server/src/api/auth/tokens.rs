@@ -13,15 +13,17 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use scarab_identity::{Action, Principal};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::auth::roles::live_role_in;
 use crate::auth::tokens::token_owner_roles;
 use crate::auth::{authenticate, authorize_scoped, Caller};
-use crate::base::error::{ApiError, StrictJson};
+use crate::base::error::{ApiError, StrictJson, IDEMPOTENCY_KEY_REUSED};
 use crate::base::orgs::note_org;
 use crate::base::people;
+use crate::base::write_headers::idempotency::{digest, sent_key};
 use crate::state::flush_api_token_uses;
 use crate::state::AppState;
 use crate::step_up;
@@ -86,6 +88,11 @@ pub struct MintedTokenDto {
     pub token: String,
     /// The token's record, for immediate display in the list it just joined.
     pub record: ApiTokenDto,
+    /// `true` when an earlier request with the same Idempotency key minted this
+    /// token and it was never used: it has a new value, and the one before it
+    /// no longer works. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<bool>,
 }
 
 /// One issued token, as the API describes it — record only, never the secret.
@@ -175,6 +182,9 @@ impl people::ShowsPeople for MintedTokenDto {
     }
 }
 
+/// The code of a repeated mint whose token was used, revoked or has expired.
+const TOKEN_ALREADY_CREATED: &str = "token_already_created";
+
 const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// Mint a personal API token: owned by the caller, scoped to `org` (or one of
@@ -183,14 +193,19 @@ const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/tokens",
-    params(("org" = String, Path, description = "org the token is scoped to")),
+    params(
+        ("org" = String, Path, description = "org the token is scoped to"),
+        ("Idempotency-Key" = Option<String>, Header, description = "1 to 128 visible ASCII characters that name this mint. The same request sent again with the same key leaves one token: if it was never used it gets a new value, and the one before it stops working. The key is yours, does not expire, and is shared by both mint routes")
+    ),
     request_body = MintTokenRequest,
     summary = "Mint a personal API token in an org - the plaintext is returned ONCE",
     responses(
+        (status = 200, body = MintedTokenDto, description = "a request sent earlier with this `Idempotency-Key` minted the token, and it was never used: `token` is its new value and `replaced` is true"),
         (status = 201, body = MintedTokenDto),
-        (status = 400, description = "bad role, name, or lifetime, or the role exceeds the minter's"),
+        (status = 400, description = "bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"),
         (status = 403, description = "the caller holds no role in the target scope, or is itself a token"),
-        (status = 404, description = "API tokens not configured")
+        (status = 404, description = "API tokens not configured"),
+        (status = 409, description = "with an `Idempotency-Key`: JSON `{code, message}`. `idempotency_key_reused`: another request minted a token with this key. `token_already_created`: this request did, and the token was used, revoked or has expired since. `idempotency_key_in_progress`: the same request is being handled now; send it again after `Retry-After`. Nothing is minted")
     )
 )]
 pub(crate) async fn mint_api_token(
@@ -208,13 +223,18 @@ pub(crate) async fn mint_api_token(
 #[utoipa::path(
     post,
     path = "/v1/me/tokens",
+    params(
+        ("Idempotency-Key" = Option<String>, Header, description = "1 to 128 visible ASCII characters that name this mint. The same request sent again with the same key leaves one token: if it was never used it gets a new value, and the one before it stops working. The key is yours, does not expire, and is shared by both mint routes")
+    ),
     request_body = MintOwnTokenRequest,
     summary = "Mint a personal API token - the plaintext is returned ONCE",
     responses(
+        (status = 200, body = MintedTokenDto, description = "a request sent earlier with this `Idempotency-Key` minted the token, and it was never used: `token` is its new value and `replaced` is true"),
         (status = 201, body = MintedTokenDto),
-        (status = 400, description = "bad role, name, or lifetime, or the role exceeds the minter's"),
+        (status = 400, description = "bad role, name, or lifetime, or the role exceeds the minter's; or `Idempotency-Key` is not 1 to 128 visible ASCII characters or is sent twice"),
         (status = 403, description = "the caller holds no role in the target scope, or is itself a token"),
-        (status = 404, description = "API tokens not configured")
+        (status = 404, description = "API tokens not configured"),
+        (status = 409, description = "with an `Idempotency-Key`: JSON `{code, message}`. `idempotency_key_reused`: another request minted a token with this key. `token_already_created`: this request did, and the token was used, revoked or has expired since. `idempotency_key_in_progress`: the same request is being handled now; send it again after `Retry-After`. Nothing is minted")
     )
 )]
 pub(crate) async fn mint_own_api_token(
@@ -329,15 +349,25 @@ async fn mint_personal_token(
         None => return Err(ApiError::Forbidden),
     }
 
+    let key = mint_key(
+        headers,
+        &caller,
+        &TokenRequest {
+            scope: &scope,
+            name,
+            role,
+            expires_in_days: req.expires_in_days,
+            operations: operations.as_deref(),
+        },
+    )?;
     let now = st.clock.now().await.0;
-    // The random half of minting lives HERE, at the composition root: a CSPRNG
-    // is I/O, so `scarab-identity` — which owns the hash and the authority math
-    // — cannot mint a token it is able to verify (ADR-0031).
-    let plaintext = format!(
-        "{}{}",
-        scarab_identity::API_TOKEN_PREFIX,
-        random_token_secret()
-    );
+    if let Some(key) = &key {
+        if let Some(held) = store.by_mint_key(&key.key).await? {
+            return mint_again(st, store.as_ref(), &caller, key, held, now).await;
+        }
+    }
+
+    let plaintext = new_token_value();
     let token = scarab_identity::ApiToken {
         id: Uuid::new_v4().to_string(),
         name: name.to_string(),
@@ -356,25 +386,151 @@ async fn mint_personal_token(
         oauth_client: None,
     };
     note_org(st.connections.as_deref(), token.scope.org()).await?;
-    store
-        .put(&token, &token.stored_hash(&plaintext))
-        .await
-        .map_err(ApiError::from)?;
+    let hash = token.stored_hash(&plaintext);
+    match &key {
+        None => store.put(&token, &hash).await?,
+        // Another request with the key was first. Its client may be reading
+        // the value now, so this one does not replace it.
+        Some(key) if !store.put_keyed(&token, &hash, key).await? => {
+            return Err(ApiError::IdempotencyKeyInProgress)
+        }
+        Some(_) => {}
+    }
+    Ok(minted(st, StatusCode::CREATED, plaintext, token, None).await)
+}
 
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            people::shown(
-                st.identities.as_deref(),
-                MintedTokenDto {
-                    token: plaintext,
-                    record: ApiTokenDto::from(token),
-                },
-            )
-            .await,
-        ),
+/// What a mint asked for, once checked.
+struct TokenRequest<'a> {
+    scope: &'a scarab_identity::Scope,
+    name: &'a str,
+    role: scarab_identity::Role,
+    expires_in_days: u32,
+    operations: Option<&'a [String]>,
+}
+
+/// The Idempotency key of `headers` as the store keeps it, or `None` when the
+/// request has none. It belongs to the person, and both mint routes share it.
+/// The request's digest covers the key too, so it does not show that two
+/// people asked for the same token.
+fn mint_key(
+    headers: &HeaderMap,
+    caller: &Caller,
+    request: &TokenRequest<'_>,
+) -> Result<Option<scarab_identity::MintKey>, ApiError> {
+    let Some(key) = sent_key(headers)? else {
+        return Ok(None);
+    };
+    let key = json!({ "principal": caller.principal.subject, "key": key });
+    let project = match request.scope {
+        scarab_identity::Scope::Org(_) => None,
+        scarab_identity::Scope::Project { name, .. } => Some(scarab_forge::project_name_key(name)),
+    };
+    // What the request leaves out is left out here, so a field a later server
+    // adds changes no digest of a request that does not send it.
+    let mut asked = json!({
+        "org": request.scope.org(),
+        "name": request.name,
+        "role": request.role.as_str(),
+        "expires_in_days": request.expires_in_days,
+    });
+    if let Some(project) = project {
+        asked["project"] = project.into();
+    }
+    if let Some(operations) = request.operations {
+        asked["operations"] = operations.into();
+    }
+    Ok(Some(scarab_identity::MintKey {
+        key: digest(&json!(["scarab token mint key v1", key])),
+        request: digest(&json!(["scarab token mint request v1", key, asked])),
+    }))
+}
+
+/// Answer a request whose Idempotency key minted `held`. Its value was in one
+/// answer and is stored nowhere, so it cannot be given again: a token never
+/// used gets a new value, and any other is refused, because its value reached
+/// someone or somebody ended it.
+///
+/// Two requests at once cannot both replace the value: the second one's
+/// `held.stored_hash` is out of date by then. So a slow request never takes
+/// away a value a later one has already been given.
+async fn mint_again(
+    st: &AppState,
+    store: &dyn scarab_identity::ApiTokenStore,
+    caller: &Caller,
+    key: &scarab_identity::MintKey,
+    held: scarab_identity::KeyedToken,
+    now: i64,
+) -> Result<Response, ApiError> {
+    let name = &held.token.name;
+    // The key's digest names the person already; a token is handed to nobody
+    // else, whatever that digest becomes.
+    if held.request != key.request || held.token.owner_subject != caller.principal.subject {
+        return Err(ApiError::Coded {
+            status: StatusCode::CONFLICT,
+            code: IDEMPOTENCY_KEY_REUSED,
+            message: format!(
+                "this Idempotency key created token `{name}` with another request, so nothing \
+                 was created; use a new key to create another token"
+            ),
+        });
+    }
+    let ended = if held.token.revoked_at.is_some() {
+        Some("was revoked since. To create another token, use a new key".to_string())
+    } else if !held.token.is_live(now) {
+        Some("has expired since. To create another token, use a new key".to_string())
+    } else if held.token.last_used_at.is_some() {
+        Some(format!(
+            "has been used since, so it was not replaced. Scarab keeps no copy of a token's \
+             value: if you do not have it, revoke `{name}` and create another token with a new key"
+        ))
+    } else {
+        None
+    };
+    if let Some(ended) = ended {
+        return Err(ApiError::Coded {
+            status: StatusCode::CONFLICT,
+            code: TOKEN_ALREADY_CREATED,
+            message: format!("this Idempotency key already created token `{name}`, which {ended}"),
+        });
+    }
+    let plaintext = new_token_value();
+    let hash = held.token.stored_hash(&plaintext);
+    if !store
+        .replace_unused_value(&held.token.id, &held.stored_hash, &hash)
+        .await?
+    {
+        return Err(ApiError::IdempotencyKeyInProgress);
+    }
+    Ok(minted(st, StatusCode::OK, plaintext, held.token, Some(true)).await)
+}
+
+/// The answer that carries a token's value, the one place it is shown.
+async fn minted(
+    st: &AppState,
+    status: StatusCode,
+    plaintext: String,
+    token: scarab_identity::ApiToken,
+    replaced: Option<bool>,
+) -> Response {
+    let answer = MintedTokenDto {
+        token: plaintext,
+        record: ApiTokenDto::from(token),
+        replaced,
+    };
+    let shown = people::shown(st.identities.as_deref(), answer).await;
+    (status, Json(shown)).into_response()
+}
+
+/// A new token's value. The random half of minting lives HERE, at the
+/// composition root: a CSPRNG is I/O, so `scarab-identity` — which owns the
+/// hash and the authority math — cannot mint a token it is able to verify
+/// (ADR-0031).
+fn new_token_value() -> String {
+    format!(
+        "{}{}",
+        scarab_identity::API_TOKEN_PREFIX,
+        random_token_secret()
     )
-        .into_response())
 }
 
 /// The operation list a mint asked for, checked (ADR-0086 §6): `None` stays
@@ -618,5 +774,67 @@ pub(crate) async fn revoke_api_token(
         // Already revoked. Reported rather than smoothed over, so the stamp of
         // when the credential actually died is never quietly rewritten.
         false => Err(ApiError::NotFound),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scarab_identity::{Role, Scope};
+
+    /// The digests a server stored must be the ones a later server computes, or
+    /// a mint sent again after an upgrade leaves a second token or is refused
+    /// as another request. The values were computed outside this code: if this
+    /// fails, fix what changed the form, not the values.
+    #[test]
+    fn a_mint_keeps_its_v1_digests() {
+        let caller = Caller {
+            principal: Principal {
+                subject: "wes".into(),
+                handle: "wes".into(),
+                display_name: None,
+                roles: vec![],
+            },
+            grant: None,
+            via: None,
+            session: None,
+            plugin_installation: None,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("idempotency-key", "deploy-bot-1".parse().unwrap());
+        let operations = ["repo.dispatch".to_string(), "run.read".to_string()];
+        let project = Scope::Project {
+            org: "Acme".into(),
+            name: "Web".into(),
+        };
+        for (scope, operations, request) in [
+            (
+                Scope::Org("Acme".into()),
+                None,
+                "da51a67ceac2382e3dde296c06596f535fb1c769edb901558d0a2c411ffcd092",
+            ),
+            (
+                project,
+                Some(&operations[..]),
+                "97926d30f28e394c709eb27d037d2c258ec16c134bded321800cd2f172e90571",
+            ),
+        ] {
+            let asked = TokenRequest {
+                scope: &scope,
+                name: "ci",
+                role: Role::Viewer,
+                expires_in_days: 30,
+                operations,
+            };
+            let held = mint_key(&headers, &caller, &asked).ok().flatten();
+            let held = held.expect("the request has a key");
+            assert_eq!(
+                [held.key.as_str(), held.request.as_str()],
+                [
+                    "11810b5d7c6a579bec1fc643fda17a3185602ad2f758bbeb1a10a4c87f044b50",
+                    request,
+                ]
+            );
+        }
     }
 }

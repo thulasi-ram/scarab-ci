@@ -78,16 +78,39 @@ export async function listMyApiTokens(): Promise<ApiToken[] | null> {
   return data;
 }
 
+/** The `code` of a mint whose token an earlier request with the same key
+ * created, and which was used, revoked or has expired since. */
+const TOKEN_ALREADY_CREATED = "token_already_created";
+
 /**
- * Mint a token for yourself (`POST /v1/me/tokens`). The 201 body carries the
+ * Mint a token for yourself (`POST /v1/me/tokens`). The answer carries the
  * plaintext — the only time it exists outside the caller's hands.
+ *
+ * `key` is the request's `Idempotency-Key`, the same for the same request
+ * (`requestKeys` in request-keys.ts): when the answer to the first one was
+ * lost, the second gives that token a new value, and there is one token.
  *
  * The 400s are worth surfacing verbatim rather than flattening to "invalid":
  * the server explains *which* ceiling was exceeded and what the minter actually
  * holds, which is the whole answer to "why can I not mint this".
  */
-export async function mintMyApiToken(body: MintOwnTokenRequest): Promise<MintedToken> {
-  const { data, error, response } = await api.POST("/v1/me/tokens", { body });
+export async function mintMyApiToken(body: MintOwnTokenRequest, key: string): Promise<MintedToken> {
+  const lost =
+    "No answer from the server, so the token may or may not exist. Mint it again without changing the form: you get one token, not two.";
+  let sent;
+  try {
+    sent = await api.POST("/v1/me/tokens", { body, headers: { "Idempotency-Key": key } });
+  } catch {
+    throw new Error(lost);
+  }
+  const { data, error, response } = sent;
+  // A gateway's answer: the server may have minted the token.
+  if (!data && [502, 503, 504].includes(response.status)) throw new Error(lost);
+  if ((error as { code?: unknown } | undefined)?.code === TOKEN_ALREADY_CREATED) {
+    throw new Error(
+      `“${body.name}” was already created from this form, and has been used, revoked or expired since. Close this dialog to see it in your list. If it still works and you do not have its value, revoke it. Then create another token.`,
+    );
+  }
   if (error || !data) {
     throw new Error(errorText(error) || `could not mint the token (${response.status})`);
   }

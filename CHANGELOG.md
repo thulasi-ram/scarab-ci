@@ -23,10 +23,26 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The first start builds an index on the `outbox` table**, without blocking writes. It holds refused Runs only, so it
   is small, but Postgres reads the whole table once to build it. To build it before the upgrade:
   `CREATE INDEX CONCURRENTLY outbox_refusal_sha_idx ON outbox ((payload->>'sha')) WHERE kind = 'refusal_status';`
-- **To roll back to 0.31**, scale the servers to zero, back up the database and run `rollback/0175_revert.sql`.
+- **The first start adds a table for the idempotency keys of API tokens.** It locks `api_tokens` for a moment and waits
+  at most 5 s for that; on a busy database the start fails and the Pod's restart tries again. While an upgrade is under
+  way, a server of the old version ignores the key of a token request.
+- **To roll back to 0.31**, scale the servers to zero, back up the database and run `rollback/0176_revert.sql`, then
+  `rollback/0175_revert.sql`.
+
+### Enhancement
+
+- **Minting an API token twice by accident leaves one token.** Send an `Idempotency-Key` with the request. When the
+  answer is lost, the same request with the same key gives the token a new value, and the lost one stops working. A
+  token that was used, revoked or has expired since is left as it is, and the answer says so. The web UI sends a key.
+  See [When the answer to a mint is lost](https://thulasi-ram.github.io/scarab-ci/usage/api-tokens/#when-the-answer-to-a-mint-is-lost).
+- **Claude can start a Run again after a lost answer without starting it twice**, with a current commit of the MCP
+  plugin. See [MCP plugin](https://thulasi-ram.github.io/scarab-ci/usage/mcp-plugin/).
 
 ### Bug Fixes
 
+- **A request that waits for a passkey confirmation keeps its `Idempotency-Key`.** A Run or a token asked for from the
+  command line was started without its key once confirmed, so asking again could start a second one.
+  See [Starting a Run once](https://thulasi-ram.github.io/scarab-ci/usage/runs/#starting-a-run-once).
 - **A refused Run stays visible on its commit.** When a pipeline had a Run on a commit and another event on the same
   commit was refused, for example by a Policy, the Run's later `success` replaced the refusal's `failure`. The refusal
   now stays until a Run of the pipeline is started, rerun or retried on that commit. A refused Run of a fork's code no

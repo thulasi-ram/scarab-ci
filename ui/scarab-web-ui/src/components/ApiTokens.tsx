@@ -43,6 +43,7 @@ import {
   revokeMyApiToken,
   type ApiToken,
   type MintedToken,
+  type MintOwnTokenRequest,
   type TokenSort,
 } from "../api/client";
 import {
@@ -62,6 +63,7 @@ import {
   type TokenRole,
 } from "../api-tokens";
 import { roleName } from "../identities";
+import { requestKeys } from "../request-keys";
 import { accountHref } from "../settings-nav";
 import { relTime, absTime } from "../fmt";
 import Chips from "./Chips";
@@ -428,6 +430,8 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
   const [error, setError] = createSignal<string | null>(null);
   const [minted, setMinted] = createSignal<MintedToken | null>(null);
   const [copied, setCopied] = createSignal(false);
+  // The same form sent again after a lost answer leaves one token.
+  const keyOf = requestKeys<MintOwnTokenRequest>();
 
   // Escape and the scrim dismiss the form and nothing else: once the
   // plaintext is on screen, the reflex that closes a modal is the reflex that
@@ -464,22 +468,24 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
 
   const minting = useAction(async () => {
     setError(null);
+    const request: MintOwnTokenRequest = {
+      org: org().trim(),
+      name: name().trim(),
+      role: role(),
+      expires_in_days: days(),
+      ...(project() ? { project: project() } : {}),
+      // Sorted: unticking and ticking one again asks for the same token.
+      ...(limited() ? { operations: [...ops()].sort() } : {}),
+    };
     try {
-      setMinted(
-        await mintMyApiToken({
-          org: org().trim(),
-          name: name().trim(),
-          role: role(),
-          expires_in_days: days(),
-          ...(project() ? { project: project() } : {}),
-          ...(limited() ? { operations: ops() } : {}),
-        }),
-      );
+      setMinted(await mintMyApiToken(request, keyOf(request)));
       // Refresh the list underneath now, so closing the reveal lands on a list
       // that already holds the new row.
       props.onMinted();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not mint the token.");
+      // A lost answer may have left a token in the list.
+      props.onMinted();
     }
   });
   const saving = minting.busy;

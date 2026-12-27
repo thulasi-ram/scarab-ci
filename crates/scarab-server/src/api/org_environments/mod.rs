@@ -63,9 +63,9 @@ use utoipa::ToSchema;
 use crate::auth::caller::Caller;
 use crate::auth::{authorize_caller, authorize_scoped};
 use crate::base::error::ApiError;
-use crate::base::etag::{etag_header_of, write_precondition};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::{ApproverDto, ShowsPeople};
+use crate::base::write_headers::etag::{etag_header_of, write_precondition};
 use crate::govern::state::GovernState;
 
 use crate::api::org_environments::chart_items::{ChartItems, ManagedByChartDto, OrgChartItems};

@@ -360,8 +360,20 @@ export const apiTokens: components["schemas"]["ApiTokenDto"][] = [
 type MockToken = components["schemas"]["ApiTokenDto"];
 let mintedTokens = 0;
 
+// The `Idempotency-Key` of each mint is in `window.__scarabMockMintKeys`, and
+// `window.__scarabMockMintLost` is how many answers are lost: the token is
+// minted, and the page gets a network error.
+type MintKnobs = { __scarabMockMintKeys?: string[]; __scarabMockMintLost?: number };
+/** The token each key minted. The mock has none that was used since. */
+const tokenOfKey = new Map<string, MockToken>();
+
 /** A mint by a.kim: the record joins `apiTokens`, the plaintext is fake. */
-export function mintMockToken(body: string, pathOrg?: string): Response {
+export function mintMockToken(body: string, key: string, pathOrg?: string): Response {
+  const knobs = globalThis as unknown as MintKnobs;
+  (knobs.__scarabMockMintKeys ??= []).push(key);
+  const token = "scarab_pat_EXAMPLE0NOTAREALTOKEN0000000000000000000000";
+  const held = key ? tokenOfKey.get(key) : undefined;
+  if (held) return json({ token, record: held, replaced: true });
   const req = JSON.parse(body || "{}") as {
     org?: string;
     name?: string;
@@ -389,10 +401,12 @@ export function mintMockToken(body: string, pathOrg?: string): Response {
     operations: req.operations ?? null,
   };
   apiTokens.unshift(record);
-  return json(
-    { token: "scarab_pat_EXAMPLE0NOTAREALTOKEN0000000000000000000000", record },
-    { status: 201 },
-  );
+  if (key) tokenOfKey.set(key, record);
+  if (knobs.__scarabMockMintLost) {
+    knobs.__scarabMockMintLost -= 1;
+    throw new TypeError("Failed to fetch");
+  }
+  return json({ token, record }, { status: 201 });
 }
 
 /** The server's org-list order: descending by `sort`, then newest first. */

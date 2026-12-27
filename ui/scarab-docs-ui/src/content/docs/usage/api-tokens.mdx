@@ -37,6 +37,33 @@ Minting needs a passkey confirmation each time, and a token cannot mint tokens. 
 shown once, in the mint response. Scarab stores only its SHA-256, so a lost token is replaced,
 not recovered.
 
+### When the answer to a mint is lost
+
+If the connection drops while you mint a token, the token may exist and nobody has its value. **New token**
+in the web UI handles this: when it says that no answer came, mint again without changing the form, and
+there is one token at the end.
+
+A client of your own does the same with an **idempotency key**, a name it chooses for this token and sends
+as the `Idempotency-Key` header, on `POST /v1/me/tokens` or `POST /v1/orgs/{org}/tokens`. After a lost answer
+it sends the same request again with the same key:
+
+| Answer | Meaning |
+|---|---|
+| 201 | The token is minted. |
+| 200, `replaced: true` | An earlier request minted it and it was never used. It has a new value, in `token`; the one before it no longer works. Its id, creation time and expiry stay as they were. |
+| 409, `token_already_created` | An earlier request minted it, and it was used, revoked or has expired since. Nothing is changed. If it was used and you do not have its value, revoke it. To mint another, use a new key. |
+| 409, `idempotency_key_reused` | Another request minted a token with this key: another name, scope, role, lifetime or operation list. Nothing is minted. |
+| 409, `idempotency_key_in_progress` | The same request is being handled now. If neither gave you a value, send it again after the seconds in `Retry-After`. |
+| 400 | The key is not 1 to 128 visible ASCII characters, or the header is there twice. |
+
+The key is yours alone, counts in every org and on both mint routes, and does not expire. Your role and the passkey
+confirmation are checked each time. A value you received but have not used yet is replaced too, so
+do not send the request again once you have the value. Without the header, each request mints a token.
+
+During an upgrade with `strategy.type: RollingUpdate` the key works once every server Pod is new. A
+server older than 0.32 ignores it, and a mint sent again, from the web UI too, can leave a second token:
+look at your list and revoke the one you do not have.
+
 `POST /v1/orgs/{org}/tokens` still works for clients written before `/v1/me/tokens`. It mints
 the same personal token, with the org taken from the path.
 

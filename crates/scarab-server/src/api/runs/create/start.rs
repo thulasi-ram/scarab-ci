@@ -13,17 +13,13 @@ use axum::Json;
 use scarab_engine::{Db, DbError, RunId, RunStartKey, RunStatus};
 use serde::Serialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 use crate::auth::Caller;
 use crate::base::error::{ApiError, IDEMPOTENCY_UNAVAILABLE};
 use crate::base::run_facts::run_status_name;
+use crate::base::write_headers::idempotency::{digest, sent_key};
 use crate::state::AppState;
-
-const HEADER: &str = "Idempotency-Key";
-/// The most characters of a key.
-const KEY_MAX: usize = 128;
 
 /// The answer to a request that starts a Run: the Run it started, or the one
 /// an earlier request with the same Idempotency key started.
@@ -76,22 +72,9 @@ pub(crate) fn start_key(
     scope: KeyScope<'_>,
     request: impl FnOnce() -> Value,
 ) -> Result<Option<RunStartKey>, ApiError> {
-    let mut sent = headers.get_all(HEADER).iter();
-    let Some(key) = sent.next() else {
+    let Some(key) = sent_key(headers)? else {
         return Ok(None);
     };
-    if sent.next().is_some() {
-        return Err(ApiError::BadRequest(format!("`{HEADER}` is sent twice")));
-    }
-    let key = key
-        .to_str()
-        .ok()
-        .filter(|k| (1..=KEY_MAX).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or_else(|| {
-            ApiError::BadRequest(format!(
-                "`{HEADER}` must be 1 to {KEY_MAX} visible ASCII characters, with no space"
-            ))
-        })?;
     // The Project's name is compared as a role on it is: ASCII case folded.
     // It is not the repository's id on the forge, which a renamed repository
     // keeps: a binding has none until the forge was read
@@ -120,44 +103,6 @@ fn digests(key: Value, request: &Value) -> RunStartKey {
     RunStartKey {
         key: digest(&json!(["scarab run start key v1", key])),
         request: digest(&json!(["scarab run start request v1", key, request])),
-    }
-}
-
-/// SHA-256 in hex of `value` as JSON with every object's keys sorted. Two
-/// values have one text only when they are equal.
-fn digest(value: &Value) -> String {
-    let mut text = String::new();
-    write_sorted(value, &mut text);
-    format!("{:x}", Sha256::digest(text.as_bytes()))
-}
-
-fn write_sorted(value: &Value, out: &mut String) {
-    match value {
-        Value::Object(fields) => {
-            let mut fields: Vec<_> = fields.iter().collect();
-            fields.sort_by_key(|(name, _)| *name);
-            out.push('{');
-            for (i, (name, field)) in fields.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&Value::from(name.as_str()).to_string());
-                out.push(':');
-                write_sorted(field, out);
-            }
-            out.push('}');
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_sorted(item, out);
-            }
-            out.push(']');
-        }
-        plain => out.push_str(&plain.to_string()),
     }
 }
 

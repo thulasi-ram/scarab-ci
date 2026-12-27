@@ -56,7 +56,8 @@ import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
 import BusyButton from "./BusyButton";
 import FileParamField from "./FileParamField";
-import { dispatchRequest, requestKeys, startsAtCommit, type FormRef } from "../dispatch-request";
+import { dispatchRequest, startsAtCommit, type FormRef } from "../dispatch-request";
+import { requestKeys } from "../request-keys";
 
 /** A choice shows as one row of buttons when its options are few and short
  * (this many characters in all); otherwise as a dropdown. */

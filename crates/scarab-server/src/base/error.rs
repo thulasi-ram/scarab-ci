@@ -19,13 +19,16 @@ use serde::Serialize;
 pub const SLOT_RETRY_AFTER_SECS: u64 = 2;
 
 /// The seconds a client waits before it sends a start again while another
-/// request with its Idempotency key is creating the Run
+/// request with its Idempotency key is creating the Run or the token
 /// ([`ApiError::IdempotencyKeyInProgress`]): a creation is a few writes.
 const START_RETRY_AFTER_SECS: u64 = 2;
 
 /// The code of a keyed start refused because nothing keeps its key to one
 /// Run now ([`DbError::StartKeysUnenforced`]).
 pub(crate) const IDEMPOTENCY_UNAVAILABLE: &str = "idempotency_unavailable";
+
+/// The code of a request whose Idempotency key belongs to another request.
+pub(crate) const IDEMPOTENCY_KEY_REUSED: &str = "idempotency_key_reused";
 
 /// What a reader is told when a log cannot be read. The store's own error
 /// can name its address and bucket, so it is in the server's log only.
@@ -82,9 +85,10 @@ pub enum ApiError {
         code: &'static str,
         message: String,
     },
-    /// Another request with this Idempotency key is creating its Run (409).
-    /// The creation may still fail and give the key back, so the answer names
-    /// no Run and says when to ask again. JSON body `{code, message}` and
+    /// Another request with this Idempotency key is being handled now: it is
+    /// creating its Run, which may still fail and give the key back, or it
+    /// minted or replaced its API token at the same moment (409). The answer
+    /// names neither and says when to ask again. JSON body `{code, message}` and
     /// `Retry-After`.
     IdempotencyKeyInProgress,
     /// This Run holds the Idempotency key, and another request started it
@@ -274,15 +278,16 @@ impl IntoResponse for ApiError {
                 )],
                 Json(serde_json::json!({
                     "code": "idempotency_key_in_progress",
-                    "message": "another request with this Idempotency key is starting a run now; \
-                                send the same request again in a moment",
+                    "message": "another request with this Idempotency key is being handled now; \
+                                if none of them has given you an answer, send the same request \
+                                again in a moment",
                 })),
             )
                 .into_response(),
             ApiError::IdempotencyKeyReused(run) => (
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({
-                    "code": "idempotency_key_reused",
+                    "code": IDEMPOTENCY_KEY_REUSED,
                     "message": format!(
                         "this Idempotency key started run `{}` with another request, so nothing \
                          was started; use a new key to start another run",

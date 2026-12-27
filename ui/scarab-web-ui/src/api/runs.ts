@@ -307,7 +307,7 @@ export type DispatchResult =
 /** How a dispatch is sent, so that it can be sent again after a lost answer. */
 export type DispatchStart = {
   /** The request's `Idempotency-Key`: the same for the same request
-   * (`requestKeys` in dispatch-request.ts). */
+   * (`requestKeys` in request-keys.ts). */
   key: string;
   /** `GET /v1/about` said that the server starts one run for a key. A server
    * from before the keys ignores it, and starts a second run. */

@@ -376,12 +376,12 @@ export function route(pathname: string, search: string, method: string, body = "
   // joins the list for the rest of the page's life, so a token minted under
   // Account settings shows in the org's list.
   if (p === "/v1/me/tokens") {
-    if (method === "POST") return mintMockToken(body);
+    if (method === "POST") return mintMockToken(body, key);
     return json(apiTokens.filter((t) => t.owner_subject === me.subject));
   }
   if ((m = p.match(/^\/v1\/orgs\/([^/]+)\/tokens$/))) {
     const org = decodeURIComponent(m[1]!);
-    if (method === "POST") return mintMockToken(body, org);
+    if (method === "POST") return mintMockToken(body, key, org);
     const sort = new URLSearchParams(search).get("sort") ?? "last_used";
     return json(sortMockTokens(apiTokens.filter((t) => t.org === org), sort));
   }

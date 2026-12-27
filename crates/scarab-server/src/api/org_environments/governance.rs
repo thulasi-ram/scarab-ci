@@ -16,9 +16,9 @@ use utoipa::ToSchema;
 
 use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::ApiError;
-use crate::base::etag::{etag_header_of, write_precondition};
 use crate::base::orgs::rbac_scope;
 use crate::base::people::ApproverDto;
+use crate::base::write_headers::etag::{etag_header_of, write_precondition};
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
