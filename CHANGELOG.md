@@ -21,7 +21,8 @@ release.yml uses that version's section as the GitHub Release text. See
 ### Enhancement
 
 - **You can check the Data Depot while expiry is on.** Set `depotVerify.withExpiryOn` to true together with
-  `depotVerify.enabled`. Without it the chart still refuses the check with `retention.depotExpiry: on`.
+  `depotVerify.enabled`. Without it the chart still refuses the check with `retention.depotExpiry: on`. The last lines
+  of `depot verify` then no longer tell you to set `on`, and after damage they tell you to set `report`.
   See [Before you set `on`](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#before-you-set-on).
 - **The server logs `cas gc pass complete` at the end of every CAS GC pass**, with how long it took. It did so only
   when the pass deleted something, so a finished pass looked like one that still ran.

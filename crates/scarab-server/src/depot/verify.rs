@@ -65,7 +65,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use tokio::time::Instant;
 
-use crate::base::config::{Cli, Config};
+use crate::base::config::{Cli, Config, DepotExpiry};
 use crate::depot::bucket::open_bucket;
 use crate::depot::depot_expiry::{ready_among, RetentionRegistry};
 use crate::depot::edges::{
@@ -125,6 +125,9 @@ pub(crate) struct Options {
     pub migration: MigrationWait,
     /// Memory for what directories name, when it is not that of [`trees`].
     pub tree_bytes: Option<usize>,
+    /// Expiry is `on` in the configuration: the last lines then do not tell the
+    /// operator to set it.
+    pub expiring: bool,
 }
 
 /// What a check saw.
@@ -167,6 +170,8 @@ pub(crate) struct Verified {
     pub end: End,
     /// It started after a record, not at the first one.
     pub resumed: bool,
+    /// [`Options::expiring`].
+    pub expiring: bool,
     /// The last record up to which all are done, to go on after. It stays before
     /// the first one that could not be checked.
     pub last: Option<String>,
@@ -218,6 +223,13 @@ impl Verified {
                  keeps it.",
                 t.lost, t.at_risk
             ));
+            if self.expiring {
+                lines.push(
+                    "Expiry is `on` and can delete such a last good copy: set it to `report` \
+                     until this is repaired."
+                        .to_string(),
+                );
+            }
         }
         if t.unchecked > 0 {
             lines.push(format!(
@@ -253,13 +265,20 @@ impl Verified {
                  records that existed during the check."
                     .to_string(),
             );
-            lines.push(if t.bad_packs > 0 {
-                "Look at the bucket before you set `on`: a new Step can still share a file from \
-                 a bad pack."
-                    .to_string()
-            } else {
-                "Set `on` now, or check again before you do.".to_string()
-            });
+            lines.push(
+                match (t.bad_packs > 0, self.expiring) {
+                    (true, false) => {
+                        "Look at the bucket before you set `on`: a new Step can still share a \
+                         file from a bad pack."
+                    }
+                    (true, true) => {
+                        "Look at the bucket: a new Step can still share a file from a bad pack."
+                    }
+                    (false, false) => "Set `on` now, or check again before you do.",
+                    (false, true) => "Expiry is `on` already: there is nothing to change.",
+                }
+                .to_string(),
+            );
         }
         lines
     }
@@ -268,12 +287,6 @@ impl Verified {
 /// Run the check with the server's own configuration, print it, and return the
 /// exit code.
 pub async fn run(cli: &Cli, after: Option<String>, limit: Option<u64>, max_mbps: u32) -> i32 {
-    let options = Options {
-        after,
-        limit,
-        max_mbps,
-        ..Options::default()
-    };
     let stores = match Stores::open(cli).await {
         Ok(stores) => stores,
         Err(why) => {
@@ -286,7 +299,15 @@ pub async fn run(cli: &Cli, after: Option<String>, limit: Option<u64>, max_mbps:
         db,
         bucket,
         registry,
+        expiring,
     } = &stores;
+    let options = Options {
+        after,
+        limit,
+        max_mbps,
+        expiring: *expiring,
+        ..Options::default()
+    };
     verify(db, bucket, registry, &options, out)
         .await
         .exit_code()
@@ -298,6 +319,8 @@ pub(crate) struct Stores {
     pub db: PgPool,
     pub bucket: S3Storage,
     pub registry: RetentionRegistry,
+    /// Expiry is `on`.
+    pub expiring: bool,
 }
 
 impl Stores {
@@ -305,6 +328,7 @@ impl Stores {
         let config = Config::resolve(cli).map_err(|e| e.to_string())?;
         Ok(Self {
             registry: RetentionRegistry::from_config(&config)?,
+            expiring: matches!(config.depot_expiry, DepotExpiry::On),
             bucket: open_bucket(&config).map_err(|e| format!("the bucket: {e}"))?,
             db: read_only_pool(&config.database_url)
                 .await
@@ -345,6 +369,7 @@ pub(crate) async fn verify(
         totals: Totals::default(),
         end: End::Done,
         resumed: options.after.is_some(),
+        expiring: options.expiring,
         last: options.after.clone(),
     };
     match check_records(db, bucket, registry, options, &mut verified, out).await {

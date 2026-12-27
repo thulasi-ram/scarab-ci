@@ -189,6 +189,14 @@ async fn a_member_without_a_copy_that_stays_is_named() {
     ] {
         assert!(text.contains(&line), "{line}\n{text}");
     }
+    let stop = "set it to `report` until this is repaired";
+    assert!(!text.contains(stop), "{text}");
+    let expiring = Options {
+        expiring: true,
+        ..Options::default()
+    };
+    let (_, text) = check(&h, &h.cold, expiring).await;
+    assert!(text.contains(stop), "{text}");
 }
 
 /// A record's own copy of a large file is corrupt near its end. With no other
@@ -359,6 +367,15 @@ async fn a_check_of_a_part_does_not_end_with_0() {
     let (all, text) = check(&h, &h.cold, part(None, Some(3))).await;
     assert_eq!((all.exit_code(), all.totals.checked), (0, 3), "{text}");
     assert!(text.contains("Set `on` now"), "{text}");
+
+    let expiring = Options {
+        expiring: true,
+        ..Options::default()
+    };
+    let (all, text) = check(&h, &h.cold, expiring).await;
+    assert_eq!(all.exit_code(), 0, "{text}");
+    assert!(!text.contains("Set `on` now"), "{text}");
+    assert!(text.contains("Expiry is `on` already"), "{text}");
 }
 
 /// Without room for what the directories name, each is read again. That takes no
