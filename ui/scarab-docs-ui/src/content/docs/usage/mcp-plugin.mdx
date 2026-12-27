@@ -39,8 +39,8 @@ cannot reuse a file: upgrade it to a commit whose manifest gives `trigger_run` `
 `trigger_run` starts a Run once: each call sends an
 [idempotency key](/scarab-ci/usage/runs/#starting-a-run-once), the `idempotency_key` Claude names or a random
 one. When the answer is lost, the tool tells Claude to send the same call again with that key, and Claude
-gets the Run if it was started. This needs Scarab 0.31 or later, which takes the key, and a plugin commit
-whose `trigger_run` has the `idempotency_key` argument.
+gets the Run if it was started. This needs Scarab 0.31 or later, which takes the key, and plugin commit
+[04f6475](https://github.com/scarab-ci/plugin-mcp/commit/04f6475762840cf7ada122e3f944dedad26664f9) or later.
 
 ## What Claude cannot do
 
