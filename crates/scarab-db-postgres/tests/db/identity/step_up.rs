@@ -140,13 +140,13 @@ async fn passkeys_round_trip_and_a_credential_registers_once() {
     ));
 
     // Remove is per principal: bob cannot remove amy's.
-    assert!(!db.remove("bob", "pk1").await.unwrap());
+    assert!(!db.remove("bob", "pk1", None).await.unwrap());
     PasskeyStore::insert(&db, &passkey("pk3", "amy", b"cred-3", 0))
         .await
         .unwrap();
-    assert!(db.remove("amy", "pk1").await.unwrap());
-    assert!(!db.remove("amy", "pk1").await.unwrap());
-    assert_eq!(db.remove_all("amy").await.unwrap(), 1);
+    assert!(db.remove("amy", "pk1", None).await.unwrap());
+    assert!(!db.remove("amy", "pk1", None).await.unwrap());
+    assert_eq!(db.remove_all("amy", None).await.unwrap(), 1);
     assert!(PasskeyStore::list(&db, "amy").await.unwrap().is_empty());
 
     tdb.cleanup().await;

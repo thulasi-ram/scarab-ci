@@ -13,7 +13,7 @@
 //! drops `multiple` checks the slot's names under the same lock. A remove
 //! takes the installation row too, and clears the link bindings made for
 //! the connection. Migration 0150 adds a connection's suspension, written
-//! by one row update. Uninstall takes the installation row before deleting
+//! under the connection row's lock. Uninstall takes the installation row before deleting
 //! the connections (returning their credential keys, which live in the
 //! SecretProvider). The broker's journal is append-only and keyed by
 //! nothing it locks.
@@ -35,6 +35,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use sqlx::Row;
 
+use scarab_identity::ChangeRecord;
 use scarab_plugin::{
     connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, link_bindings_of_connections,
     validate_connection_name, BoundCredential, BrokerJournalEntry, BrokerJournalFilter,
@@ -48,6 +49,7 @@ use scarab_plugin::{
     FRAME_SESSION_IDLE_MS, MAX_CONNECTIONS_PER_SLOT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
+use crate::identity::step_up::record_change;
 use crate::PostgresDb;
 
 /// SQLSTATE `lock_not_available`: a lock wait passed `lock_timeout`.
@@ -928,7 +930,20 @@ impl PluginStore for PostgresDb {
         state: InstallationState,
         by: &str,
         at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<StoredInstallation>, PluginStoreError> {
+        let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
+        let before: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM plugin_installations WHERE org = $1 AND name = $2 FOR UPDATE",
+        )
+        .bind(org)
+        .bind(name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
+        let Some(before) = before else {
+            return Ok(None);
+        };
         // A repeat kill keeps the first `killed_by`/`killed_at`: who stopped
         // it is the fact worth keeping. Enabling clears both.
         //
@@ -957,10 +972,16 @@ impl PluginStore for PostgresDb {
             .bind(state.as_str())
             .bind(by)
             .bind(at)
-            .fetch_optional(self.pool())
+            .fetch_one(&mut *tx)
             .await
             .map_err(plugin_store_err)?;
-        Ok(row.as_ref().map(stored_from_row))
+        if before != state.as_str() {
+            record_change(&mut tx, record)
+                .await
+                .map_err(plugin_store_err)?;
+        }
+        tx.commit().await.map_err(plugin_store_err)?;
+        Ok(Some(stored_from_row(&row)))
     }
 
     async fn uninstall(
@@ -969,6 +990,7 @@ impl PluginStore for PostgresDb {
         name: &str,
         by: &str,
         at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<PluginUninstall>, PluginStoreError> {
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
         // The installation row's lock FIRST, so a connection bind (which
@@ -1015,6 +1037,9 @@ impl PluginStore for PostgresDb {
         .execute(&mut *tx)
         .await
         .map_err(plugin_store_err)?;
+        record_change(&mut tx, record)
+            .await
+            .map_err(plugin_store_err)?;
         tx.commit().await.map_err(plugin_store_err)?;
         Ok(Some(PluginUninstall {
             connection_credential_refs,
@@ -1232,7 +1257,22 @@ impl PluginStore for PostgresDb {
         slot: &str,
         name: &str,
         suspended: Option<&ConnectionSuspension>,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<PluginConnection>, PluginStoreError> {
+        let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
+        let before: Option<bool> = sqlx::query_scalar(
+            "SELECT suspended_at IS NOT NULL FROM plugin_slot_connections
+              WHERE installation_id = $1 AND slot = $2 AND name = $3 FOR UPDATE",
+        )
+        .bind(installation_id)
+        .bind(slot)
+        .bind(name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
+        let Some(before) = before else {
+            return Ok(None);
+        };
         // A second suspend keeps the first who and when; a resume clears
         // both. Nothing else on the row changes, so a re-bind racing it
         // keeps whichever lands last of the two writes' own columns.
@@ -1245,18 +1285,22 @@ impl PluginStore for PostgresDb {
               WHERE installation_id = $1 AND slot = $2 AND name = $3
              RETURNING {CONNECTION_COLUMNS}"
         );
-        sqlx::query(&sql)
+        let row = sqlx::query(&sql)
             .bind(installation_id)
             .bind(slot)
             .bind(name)
             .bind(suspended.map(|s| s.at))
             .bind(suspended.map(|s| s.by.as_str()))
-            .fetch_optional(self.pool())
+            .fetch_one(&mut *tx)
             .await
-            .map_err(plugin_store_err)?
-            .as_ref()
-            .map(connection_from_row)
-            .transpose()
+            .map_err(plugin_store_err)?;
+        if before != suspended.is_some() {
+            record_change(&mut tx, record)
+                .await
+                .map_err(plugin_store_err)?;
+        }
+        tx.commit().await.map_err(plugin_store_err)?;
+        connection_from_row(&row).map(Some)
     }
 
     async fn connection_last_calls(

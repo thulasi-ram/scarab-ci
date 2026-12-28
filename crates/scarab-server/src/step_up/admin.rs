@@ -158,7 +158,7 @@ pub async fn reset_passkeys(
              removed: {e}"
         )
     })?;
-    let removed = PasskeyStore::remove_all(db, &subject)
+    let removed = PasskeyStore::remove_all(db, &subject, None)
         .await
         .map_err(|e| format!("could not remove the passkeys of `{subject}`: {e}"))?;
     let windows_revoked = StepUpStore::delete_standing_confirmations_for(db, &subject)

@@ -11,15 +11,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use scarab_identity::{Action, Principal};
+use scarab_identity::{Action, ApiToken, ChangeRecord, Principal};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::auth::roles::live_role_in;
+use crate::auth::roles::{holds_role_in, live_role_in};
 use crate::auth::tokens::token_owner_roles;
-use crate::auth::{authenticate, authorize_scoped, Caller};
+use crate::auth::{authenticate, authorize_scoped, authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson, IDEMPOTENCY_KEY_REUSED};
 use crate::base::orgs::note_org;
 use crate::base::people;
@@ -27,6 +27,7 @@ use crate::base::write_headers::idempotency::{digest, sent_key};
 use crate::state::flush_api_token_uses;
 use crate::state::AppState;
 use crate::step_up;
+use crate::step_up::ops::{self, Op};
 
 /// `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
 /// credential with no verb and no expiry is the shape this repo already learned
@@ -732,10 +733,42 @@ pub(crate) async fn revoke_own_api_token(
         .filter(|t| caller_sees_own_token(&caller, t))
         .ok_or(ApiError::NotFound)?;
     let now = st.clock.now().await.0;
-    match store.revoke(&token.id, now).await.map_err(ApiError::from)? {
+    // In the caller's own log, and in the org's while they hold a role there.
+    let org = token.scope.org();
+    let org = holds_role_in(&st, &caller.principal, org)
+        .await
+        .then(|| org.to_string());
+    let record = revoke_record(
+        &caller,
+        &ops::TOKEN_REVOKE_OWN,
+        org,
+        &[&token.id],
+        &token,
+        now,
+    );
+    match store
+        .revoke(&token.id, now, Some(&record))
+        .await
+        .map_err(ApiError::from)?
+    {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(ApiError::NotFound),
     }
+}
+
+/// The record of `caller`'s revoke of `token`, under operation `op`. The
+/// revoke works when the log cannot take it.
+fn revoke_record(
+    caller: &Caller,
+    op: &Op,
+    org: Option<String>,
+    target: &[&str],
+    token: &ApiToken,
+    now: i64,
+) -> ChangeRecord {
+    let mut event = step_up::change_event(caller, op, org, target, None, now);
+    event.detail = serde_json::json!({ "name": token.name });
+    ChangeRecord::best_effort(event)
 }
 
 /// Revoke an issued token — permanent, and effective on the very next request
@@ -761,15 +794,28 @@ pub(crate) async fn revoke_api_token(
 ) -> Result<StatusCode, ApiError> {
     let store = st.api_tokens.as_ref().ok_or(ApiError::NotFound)?;
     let scope = scarab_identity::Scope::Org(org.clone());
-    authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, Some(&scope)).await?;
     // Scoped by org BEFORE revoking: `id` alone is a global handle, and an
     // admin of one org must not be able to reach into another's by guessing.
     let tokens = store.list(&org).await.map_err(ApiError::from)?;
-    if !tokens.iter().any(|t| t.id == id) {
-        return Err(ApiError::NotFound);
-    }
+    let token = tokens
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or(ApiError::NotFound)?;
     let now = st.clock.now().await.0;
-    match store.revoke(&id, now).await.map_err(ApiError::from)? {
+    let record = revoke_record(
+        &caller,
+        &ops::TOKEN_REVOKE,
+        Some(org.clone()),
+        &[&org, &id],
+        token,
+        now,
+    );
+    match store
+        .revoke(&id, now, Some(&record))
+        .await
+        .map_err(ApiError::from)?
+    {
         true => Ok(StatusCode::NO_CONTENT),
         // Already revoked. Reported rather than smoothed over, so the stamp of
         // when the credential actually died is never quietly rewritten.

@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use scarab_engine::stores::RetentionStore;
-use scarab_engine::{AttemptId, DbError, RunId, StepId, Timestamp};
+use scarab_engine::{AttemptId, DbError, EventKind, RunId, StepId, Timestamp};
 
 use super::{InMemoryDb, InMemoryState};
 
@@ -196,19 +196,22 @@ impl InMemoryState {
         run: &RunId,
         by: Option<&str>,
         at: Timestamp,
+        event: &EventKind,
     ) -> Result<bool, DbError> {
         if !self.runs.contains_key(run) {
             return Ok(false);
         }
+        self.append_event(event)?;
         self.snapshot_pins
             .insert(run.clone(), (by.map(str::to_string), at));
         Ok(true)
     }
 
-    fn unpin_run_snapshots(&mut self, run: &RunId) -> Result<bool, DbError> {
+    fn unpin_run_snapshots(&mut self, run: &RunId, event: &EventKind) -> Result<bool, DbError> {
         if !self.runs.contains_key(run) {
             return Ok(false);
         }
+        self.append_event(event)?;
         self.snapshot_pins.remove(run);
         Ok(true)
     }
@@ -316,12 +319,13 @@ impl RetentionStore for InMemoryDb {
         run: &RunId,
         by: Option<&str>,
         at: Timestamp,
+        event: &EventKind,
     ) -> Result<bool, DbError> {
-        self.state().pin_run_snapshots(run, by, at)
+        self.state().pin_run_snapshots(run, by, at, event)
     }
 
-    async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError> {
-        self.state().unpin_run_snapshots(run)
+    async fn unpin_run_snapshots(&self, run: &RunId, event: &EventKind) -> Result<bool, DbError> {
+        self.state().unpin_run_snapshots(run, event)
     }
 
     async fn run_snapshot_retention(

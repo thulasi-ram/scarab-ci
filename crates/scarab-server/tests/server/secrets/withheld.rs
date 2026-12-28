@@ -735,7 +735,8 @@ async fn a_push_step_says_why_it_gets_no_registry_credential() {
         .untrust_source(
             "acme",
             trust_key(BUILD_SOURCE),
-            TrustGrant::RegistryCredential,
+            &[TrustGrant::RegistryCredential],
+            None,
         )
         .await
         .unwrap();
@@ -1092,6 +1093,7 @@ async fn a_stored_fork_run_does_not_launch_with_a_profile_forks_may_not_have() {
             ForkRunApproval::All,
             "seed",
             0,
+            None,
         )
         .await
         .unwrap();

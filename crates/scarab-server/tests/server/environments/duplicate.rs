@@ -205,6 +205,7 @@ async fn fixture(
         },
         "seed",
         2,
+        None,
     )
     .await
     .unwrap();
@@ -220,6 +221,7 @@ async fn fixture(
         },
         "seed",
         3,
+        None,
     )
     .await
     .unwrap();
@@ -238,6 +240,7 @@ async fn fixture(
         },
         "seed",
         4,
+        None,
     )
     .await
     .unwrap();
@@ -258,6 +261,7 @@ async fn fixture(
         },
         "seed",
         5,
+        None,
     )
     .await
     .unwrap();

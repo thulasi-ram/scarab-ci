@@ -64,10 +64,15 @@ export const EVENT_KINDS: readonly string[] = [
   "passkey.reset",
   "passkey.break_glass_reset",
   "passkey.clone_suspected",
+  "passkey.counter_regressed",
   "passkey.removed_on_merge",
   "passkey.moved_on_merge",
   "guard.not_consulted",
   "binding.operator_grant",
+  "secret.match_checked",
+  "secret.match_limits_changed",
+  "fork_run_approval.changed",
+  "oauth.loopback_redirects.changed",
   "left_org.binding_removed",
   "left_org.approver_removed",
   "left_org.approver_kept",
@@ -110,10 +115,15 @@ const KIND_LABELS: Record<string, string> = {
   "passkey.reset": "Passkeys reset",
   "passkey.break_glass_reset": "Passkeys reset (break-glass)",
   "passkey.clone_suspected": "Passkey clone suspected",
+  "passkey.counter_regressed": "Passkey counter went back",
   "passkey.removed_on_merge": "Passkey deleted by an account merge",
   "passkey.moved_on_merge": "Passkey moved by an account merge",
   "guard.not_consulted": "Guard not consulted",
   "binding.operator_grant": "Role granted by an operator",
+  "secret.match_checked": "Leaked value checked against secrets",
+  "secret.match_limits_changed": "Leak check limits changed",
+  "fork_run_approval.changed": "Fork Run approval setting changed",
+  "oauth.loopback_redirects.changed": "Apps on a person's computer allowed or refused",
   "left_org.binding_removed": "Left the org: imported role removed",
   "left_org.approver_removed": "Left the org: removed as approver",
   "left_org.approver_kept": "Left the org: kept as approver",
@@ -217,6 +227,15 @@ function whatOf(e: EventLike): string {
   return op || target || "—";
 }
 
+/** The HTTP status of an operation that was confirmed and then failed: its
+ *  `op.completed` event records the answer. `null` for every other event;
+ *  101 is a debug shell that opened. */
+function failedStatus(e: EventLike): number | null {
+  const status = (e.detail as Record<string, unknown> | null | undefined)?.status;
+  if (e.kind !== "op.completed" || typeof status !== "number") return null;
+  return status === 101 || (status >= 200 && status < 300) ? null : status;
+}
+
 /** The "note" cell: the refusal mode and reason the server recorded, which is
  * the whole answer to "why was I asked". */
 function noteOf(e: EventLike): string {
@@ -226,16 +245,19 @@ function noteOf(e: EventLike): string {
   if (typeof d.mode === "string") parts.push(`mode ${d.mode}`);
   if (typeof d.reason === "string") parts.push(d.reason);
   if (typeof d.kind === "string") parts.push(d.kind);
+  const failed = failedStatus(e);
+  if (failed !== null) parts.push(`answered ${failed}`);
   return parts.join(" · ");
 }
 
 export function eventRow(e: EventLike): EventRow {
+  const failed = failedStatus(e) !== null;
   return {
     key: e.seq,
     at: e.at,
     kind: e.kind,
-    label: eventKindLabel(e.kind),
-    tone: eventTone(e.kind),
+    label: failed ? "Failed" : eventKindLabel(e.kind),
+    tone: failed ? "warn" : eventTone(e.kind),
     who: actorName(e.subject),
     via: callerLabel(e.caller),
     what: whatOf(e),

@@ -316,7 +316,7 @@ async fn bind_link(
     if same && matches!(state, LinkSlotState::Set(_)) {
         // Nothing changes, so nothing is written: who set it, and when,
         // stay as they are.
-        guard.exempt("unchanged");
+        guard.unchanged("unchanged");
         return Ok((def, state));
     }
     match &state {

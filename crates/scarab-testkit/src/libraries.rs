@@ -4,16 +4,19 @@
 //! adapter's semantics.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use scarab_identity::ChangeRecord;
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
-    pinned_at, repository_given_to, repository_match_key, trust_key, trust_match_key, InstallGives,
-    LibraryIdentityChoice, LibraryInstallation, LibraryStore, LibraryStoreError, LibraryVersion,
-    LibraryYank, NewInstallation, Replaces, RepositoryRead, StoredRepository, StoredVersion,
-    TrustGrant, TrustedSource, VersionHolds,
+    pinned_at, repository_given_to, repository_match_key, trust_key, trust_match_key,
+    untrust_record, InstallGives, LibraryIdentityChoice, LibraryInstallation, LibraryStore,
+    LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces, RepositoryRead,
+    StoredRepository, StoredVersion, TrustGrant, TrustedSource, VersionHolds,
 };
+
+use crate::step_up::{ChangeLog, InMemorySecurityEvents};
 
 #[derive(Default)]
 struct State {
@@ -450,11 +453,23 @@ impl State {
 #[derive(Default)]
 pub struct InMemoryLibraries {
     state: Mutex<State>,
+    changes: ChangeLog,
 }
 
 impl InMemoryLibraries {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Write the events of removes, yanks and untrusts to `log`.
+    pub fn record_changes_in(&self, log: Arc<InMemorySecurityEvents>) {
+        self.changes.wire(log);
+    }
+
+    fn write(&self, record: Option<&ChangeRecord>) -> Result<(), LibraryStoreError> {
+        self.changes
+            .write(record)
+            .map_err(|e| LibraryStoreError::Store(e.to_string()))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -583,8 +598,15 @@ impl LibraryStore for InMemoryLibraries {
         &self,
         org: &str,
         id: &str,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<LibraryInstallation>, LibraryStoreError> {
-        Ok(self.state().remove(org, id))
+        let mut state = self.state();
+        let removed = state.remove(org, id);
+        if let Some(i) = &removed {
+            let record = record.map(|r| r.noting("library", i.name.as_str().into()));
+            self.write(record.as_ref())?;
+        }
+        Ok(removed)
     }
 
     async fn prune_never_installed(
@@ -596,8 +618,20 @@ impl LibraryStore for InMemoryLibraries {
         Ok(self.state().prune_never_installed(org, keep, except))
     }
 
-    async fn yank(&self, yank: &LibraryYank) -> Result<LibraryYank, LibraryStoreError> {
-        self.state().yank(yank)
+    async fn yank(
+        &self,
+        yank: &LibraryYank,
+        record: Option<&ChangeRecord>,
+    ) -> Result<LibraryYank, LibraryStoreError> {
+        let mut state = self.state();
+        let first = state
+            .yanked(&yank.org, std::slice::from_ref(&yank.content_hash))
+            .is_empty();
+        let yanked = state.yank(yank)?;
+        if first {
+            self.write(record)?;
+        }
+        Ok(yanked)
     }
 
     async fn unyank(
@@ -637,8 +671,18 @@ impl LibraryStore for InMemoryLibraries {
         &self,
         org: &str,
         source: &str,
-        grant: TrustGrant,
-    ) -> Result<Option<TrustedSource>, LibraryStoreError> {
-        Ok(self.state().untrust_source(org, source, grant))
+        grants: &[TrustGrant],
+        record: Option<&ChangeRecord>,
+    ) -> Result<Vec<TrustedSource>, LibraryStoreError> {
+        let mut state = self.state();
+        let removed: Vec<TrustedSource> = grants
+            .iter()
+            .filter_map(|g| state.untrust_source(org, source, *g))
+            .collect();
+        if !removed.is_empty() {
+            let record = record.map(|r| untrust_record(r, &removed));
+            self.write(record.as_ref())?;
+        }
+        Ok(removed)
     }
 }

@@ -82,6 +82,7 @@ async fn set_prod(pg: &PostgresDb, replace: ReplaceWaitingRuns, at: i64) {
         },
         "seed",
         at,
+        None,
     )
     .await
     .unwrap();
@@ -135,6 +136,7 @@ async fn a_governed_deploy_run_is_replaceable_until_its_environment_refuses() {
         },
         "seed",
         2,
+        None,
     )
     .await
     .unwrap();

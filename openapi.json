@@ -6863,9 +6863,6 @@
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
-          },
-          "500": {
-            "description": "the switch changed, and its security event could not be recorded after three tries"
           }
         },
         "security": [
@@ -25805,7 +25802,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`step_up.confirmed`, `step_up.refused`, `op.authorised`,\n`op.completed`, `request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,\n`member_group.created|renamed|deleted|member_removed`,\n`environment_maintainer.granted|moved|revoked|rules_changed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`."
+            "description": "`op.completed` (a change was made, or a confirmed one failed with\n`detail.status`: `op` says which, `target` to what),\n`op.authorised` (it was confirmed, before it was made),\n`step_up.confirmed`, `step_up.refused`,\n`request.raised|confirmed|executed|failed`,\n`passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|removed_on_merge`,\n`guard.not_consulted`, `binding.operator_grant`,\n`secret.match_checked`, `secret.match_limits_changed`,\n`fork_run_approval.changed`, `oauth.loopback_redirects.changed`,\n`left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,\n`member_group.created|renamed|deleted|member_added|member_removed`,\n`environment_maintainer.granted|moved|revoked|rules_changed`,\n`forge_group.added|members_changed`,\n`chart_item.applied|taken_over|released|approver_confirmed`,\n`plugin_address.set|stopped`,\n`diagnosis.move_requested`, `repair.applied|refused`."
           },
           "op": {
             "type": [

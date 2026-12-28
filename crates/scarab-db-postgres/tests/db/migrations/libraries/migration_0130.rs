@@ -157,11 +157,12 @@ async fn migration_0130_keeps_the_latest_trust_of_each_grant_and_sets_the_others
         .untrust_source(
             "acme",
             "github.com/Acme/Libs//b.yaml",
-            TrustGrant::RegistryCredential,
+            &[TrustGrant::RegistryCredential],
+            None,
         )
         .await
         .unwrap();
-    assert!(gone.is_some());
+    assert_eq!(gone.len(), 1);
     assert_eq!(rows(&pool).await.len(), 3);
     tdb.cleanup().await;
 }
@@ -255,11 +256,12 @@ async fn the_0130_revert_leaves_out_the_twin_of_a_trust_removed_since() {
         .untrust_source(
             "acme",
             "github.com/acme/libs//b.yaml",
-            TrustGrant::ForgeCredentials,
+            &[TrustGrant::ForgeCredentials],
+            None,
         )
         .await
         .unwrap();
-    assert!(gone.is_some());
+    assert_eq!(gone.len(), 1);
 
     revert_later(&pool).await;
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();

@@ -1477,7 +1477,7 @@ async fn a_mint_sent_again_leaves_a_used_a_revoked_and_an_expired_token_alone() 
         ));
     }
     assert_eq!(status_with(&h, &values[0].0).await, StatusCode::OK);
-    assert!(h.tokens.revoke(&values[1].1, 2_000).await.unwrap());
+    assert!(h.tokens.revoke(&values[1].1, 2_000, None).await.unwrap());
 
     let refused = |session: &str, key: &'static str, why: &'static str| {
         let req = keyed(session, key, laptop());

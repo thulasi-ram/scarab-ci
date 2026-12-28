@@ -230,10 +230,22 @@ pub trait PasskeyStore: Send + Sync {
     async fn mark_clone(&self, id: &str, now_ms: i64) -> Result<bool, IdentityError>;
 
     /// Remove one of `principal`'s passkeys. `false` if it holds no such one.
-    async fn remove(&self, principal: &str, id: &str) -> Result<bool, IdentityError>;
+    /// `record` is written with the removal.
+    async fn remove(
+        &self,
+        principal: &str,
+        id: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<bool, IdentityError>;
 
-    /// Remove every passkey of `principal`. Returns how many.
-    async fn remove_all(&self, principal: &str) -> Result<u64, IdentityError>;
+    /// Remove every passkey of `principal`. Returns how many. `record` is
+    /// written with the removal, also when there was none to remove, with the
+    /// number as `removed` in its detail.
+    async fn remove_all(
+        &self,
+        principal: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<u64, IdentityError>;
 
     /// Which of `subjects` hold at least one **usable** (unflagged) passkey.
     async fn principals_with_passkeys(
@@ -689,6 +701,11 @@ pub mod security_event_kind {
     pub const STEP_UP_CONFIRMED: &str = "step_up.confirmed";
     pub const STEP_UP_REFUSED: &str = "step_up.refused";
     pub const OP_AUTHORISED: &str = "op.authorised";
+    /// An operation of the route catalog was done: `op` says which, and the
+    /// target what it was done to. Written by the guard once the handler has
+    /// answered, or by the operation's store with the change itself
+    /// ([`ChangeRecord`](super::ChangeRecord)). The detail holds the answer's
+    /// `status` only when the guard wrote it.
     pub const OP_COMPLETED: &str = "op.completed";
     pub const REQUEST_RAISED: &str = "request.raised";
     pub const REQUEST_CONFIRMED: &str = "request.confirmed";
@@ -875,6 +892,57 @@ pub struct SecurityEvent {
     pub passkey_id: Option<String>,
     pub session_hash: Option<String>,
     pub detail: serde_json::Value,
+}
+
+/// The event a store appends with a change, in the change's own transaction:
+/// a change that did not happen (a second revoke, a name that is not there)
+/// leaves no event. The store fills in what only it knows
+/// ([`noting`](Self::noting)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeRecord {
+    pub event: SecurityEvent,
+    /// Whether the change stands when the log does not take the event.
+    pub when_unrecorded: WhenUnrecorded,
+}
+
+/// What a store does with a change whose event the log does not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenUnrecorded {
+    /// The change stands, and the failure is logged. For what stops something
+    /// (a kill, a suspend, a revoke): it must work when the log does not.
+    KeepChange,
+    /// Nothing is written, and the store's call fails.
+    RefuseChange,
+}
+
+impl ChangeRecord {
+    /// A change that takes effect with or without its event.
+    pub fn best_effort(event: SecurityEvent) -> Self {
+        Self {
+            event,
+            when_unrecorded: WhenUnrecorded::KeepChange,
+        }
+    }
+
+    /// A change that is not made unless its event is.
+    pub fn required(event: SecurityEvent) -> Self {
+        Self {
+            event,
+            when_unrecorded: WhenUnrecorded::RefuseChange,
+        }
+    }
+
+    /// This record with `value` under `key` in the event's detail.
+    pub fn noting(&self, key: &str, value: serde_json::Value) -> Self {
+        let mut noted = self.clone();
+        match noted.event.detail.as_object_mut() {
+            Some(detail) => {
+                detail.insert(key.to_string(), value);
+            }
+            None => noted.event.detail = serde_json::json!({ key: value }),
+        }
+        noted
+    }
 }
 
 /// Which events [`OrgSecurityEventLog::list`] returns, newest first.

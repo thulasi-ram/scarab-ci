@@ -1762,8 +1762,9 @@ pub trait RetentionStore: Send + Sync {
     /// **Pin** a Run's Workspace Snapshots (ADR-0061 s5): hold them out of the
     /// cold-tier sweep past their TTL, for an investigation. Durable and
     /// auditable — `by` and `at` are recorded, so "who kept this and when" is
-    /// answerable later. Idempotent: re-pinning an already-pinned Run
-    /// re-stamps it. Returns `false` when there is no such Run.
+    /// answerable later, and `event` joins the Run's log in the same
+    /// transaction. Idempotent: re-pinning an already-pinned Run re-stamps
+    /// it. Returns `false`, with nothing written, when there is no such Run.
     ///
     /// The pin acts on the **cold** tier's *time* bound only. It cannot promise
     /// anything about the warm workspace service, which is bounded by space and
@@ -1773,11 +1774,13 @@ pub trait RetentionStore: Send + Sync {
         run: &RunId,
         by: Option<&str>,
         at: Timestamp,
+        event: &EventKind,
     ) -> Result<bool, DbError>;
 
     /// Release a [pin](Self::pin_run_snapshots), returning the Run's snapshots to
-    /// the ordinary TTL. Idempotent; `false` when there is no such Run.
-    async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError>;
+    /// the ordinary TTL, with `event` in the Run's log in the same
+    /// transaction. Idempotent; `false` when there is no such Run.
+    async fn unpin_run_snapshots(&self, run: &RunId, event: &EventKind) -> Result<bool, DbError>;
 
     /// One Run's cold-tier retention facts (ADR-0061 s5) — the TTL clock plus
     /// any pin. `None` when there is no such Run.

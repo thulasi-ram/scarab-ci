@@ -123,13 +123,16 @@ fn new_install(org: &str, name: &str, content: &str) -> NewInstallation {
 }
 
 async fn yank(libs: &dyn LibraryStore, content: &str) {
-    libs.yank(&LibraryYank {
-        org: "acme".into(),
-        content_hash: content_hash(content),
-        reason: REASON.into(),
-        yanked_by: "amy".into(),
-        yanked_at: 2,
-    })
+    libs.yank(
+        &LibraryYank {
+            org: "acme".into(),
+            content_hash: content_hash(content),
+            reason: REASON.into(),
+            yanked_by: "amy".into(),
+            yanked_at: 2,
+        },
+        None,
+    )
     .await
     .unwrap();
 }
@@ -317,11 +320,16 @@ impl LibraryStore for YankedDown {
         &self,
         o: &str,
         n: &str,
+        record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<Option<LibraryInstallation>, LibraryStoreError> {
-        self.0.remove(o, n).await
+        self.0.remove(o, n, record).await
     }
-    async fn yank(&self, y: &LibraryYank) -> Result<LibraryYank, LibraryStoreError> {
-        self.0.yank(y).await
+    async fn yank(
+        &self,
+        y: &LibraryYank,
+        record: Option<&scarab_identity::ChangeRecord>,
+    ) -> Result<LibraryYank, LibraryStoreError> {
+        self.0.yank(y, record).await
     }
     async fn unyank(&self, o: &str, h: &str) -> Result<Option<LibraryYank>, LibraryStoreError> {
         self.0.unyank(o, h).await
@@ -800,7 +808,7 @@ async fn prune_contract(store: &dyn LibraryStore) {
         .install(&new_install("acme", "x", &v(1)), &Replaces::Nothing)
         .await
         .unwrap();
-    store.remove("acme", "acme/x").await.unwrap();
+    store.remove("acme", "acme/x", None).await.unwrap();
     // v2 yanked, never installed.
     yank(store, &v(2)).await;
     // keep 1 → among never-installed, unyanked, not-except {v3, v4}: keep v4.
@@ -906,13 +914,16 @@ async fn prune_keeps_a_replaced_version_and_the_column_ships_with_the_table() {
         .unwrap()
         .is_some();
     let yanked = pg
-        .yank(&LibraryYank {
-            org: "acme".into(),
-            content_hash: content_hash(V),
-            reason: REASON.into(),
-            yanked_by: "amy".into(),
-            yanked_at: 3,
-        })
+        .yank(
+            &LibraryYank {
+                org: "acme".into(),
+                content_hash: content_hash(V),
+                reason: REASON.into(),
+                yanked_by: "amy".into(),
+                yanked_at: 3,
+            },
+            None,
+        )
         .await;
     tdb.cleanup().await;
     assert!(kept, "the prune deleted a version an installation used");

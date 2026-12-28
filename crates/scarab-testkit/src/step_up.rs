@@ -13,12 +13,40 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use scarab_identity::{
-    ChallengeStore, ConfirmationKind, IdentityError, OrgSecurityEventLog, Passkey, PasskeyStore,
-    PasskeyUse, RbacStore, SecurityEvent, SecurityEventFilter, StepUpConfirmation,
+    ChallengeStore, ChangeRecord, ConfirmationKind, IdentityError, OrgSecurityEventLog, Passkey,
+    PasskeyStore, PasskeyUse, RbacStore, SecurityEvent, SecurityEventFilter, StepUpConfirmation,
     StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
     StepUpConfirmationRequestPendingCaps, StepUpConfirmationRequestRaiseOutcome,
     StepUpConfirmationRequestState, StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
+    WhenUnrecorded,
 };
+
+/// Where an in-memory store writes the event of a change it makes, as the
+/// Postgres store does in the change's transaction. A store no test wired
+/// drops the event.
+#[derive(Default)]
+pub(crate) struct ChangeLog {
+    log: Mutex<Option<Arc<InMemorySecurityEvents>>>,
+}
+
+impl ChangeLog {
+    pub(crate) fn wire(&self, log: Arc<InMemorySecurityEvents>) {
+        *self.log.lock().unwrap() = Some(log);
+    }
+
+    /// Write `record`'s event. The store calls it under the lock that guards
+    /// the change, before a change it must refuse when this fails.
+    pub(crate) fn write(&self, record: Option<&ChangeRecord>) -> Result<(), IdentityError> {
+        let log = self.log.lock().unwrap();
+        let (Some(record), Some(log)) = (record, log.as_ref()) else {
+            return Ok(());
+        };
+        match (log.append_now(&record.event), record.when_unrecorded) {
+            (Err(e), WhenUnrecorded::RefuseChange) => Err(e),
+            (Err(_), WhenUnrecorded::KeepChange) | (Ok(_), _) => Ok(()),
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Passkeys
@@ -36,11 +64,17 @@ struct PasskeysState {
 #[derive(Default)]
 pub struct InMemoryPasskeys {
     state: Mutex<PasskeysState>,
+    changes: ChangeLog,
 }
 
 impl InMemoryPasskeys {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Write the event of each removal to `log`.
+    pub fn record_changes_in(&self, log: Arc<InMemorySecurityEvents>) {
+        self.changes.wire(log);
     }
 }
 
@@ -138,13 +172,19 @@ impl PasskeyStore for InMemoryPasskeys {
         })
     }
 
-    async fn remove(&self, principal: &str, id: &str) -> Result<bool, IdentityError> {
+    async fn remove(
+        &self,
+        principal: &str,
+        id: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<bool, IdentityError> {
         let mut state = self.state.lock().unwrap();
         if state
             .passkeys
             .get(id)
             .is_some_and(|p| p.principal == principal)
         {
+            self.changes.write(record)?;
             state.passkeys.remove(id);
             Ok(true)
         } else {
@@ -152,11 +192,18 @@ impl PasskeyStore for InMemoryPasskeys {
         }
     }
 
-    async fn remove_all(&self, principal: &str) -> Result<u64, IdentityError> {
+    async fn remove_all(
+        &self,
+        principal: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<u64, IdentityError> {
         let mut state = self.state.lock().unwrap();
-        let before = state.passkeys.len();
+        let held = state.passkeys.values();
+        let removed = held.filter(|p| p.principal == principal).count() as u64;
+        let record = record.map(|r| r.noting("removed", removed.into()));
+        self.changes.write(record.as_ref())?;
         state.passkeys.retain(|_, p| p.principal != principal);
-        Ok((before - state.passkeys.len()) as u64)
+        Ok(removed)
     }
 
     async fn principals_with_passkeys(
@@ -694,15 +741,9 @@ impl InMemorySecurityEvents {
         self.failing.store(on, Ordering::SeqCst);
     }
 
-    /// Every event, oldest first (a test's view).
-    pub fn all(&self) -> Vec<SecurityEvent> {
-        self.events.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl OrgSecurityEventLog for InMemorySecurityEvents {
-    async fn append(&self, event: &SecurityEvent) -> Result<i64, IdentityError> {
+    /// [`append`](OrgSecurityEventLog::append), for a store that holds its
+    /// own lock.
+    fn append_now(&self, event: &SecurityEvent) -> Result<i64, IdentityError> {
         if self.failing.load(Ordering::SeqCst) {
             return Err(IdentityError::Conflict(
                 "the security event log is unreachable (injected)".into(),
@@ -721,6 +762,18 @@ impl OrgSecurityEventLog for InMemorySecurityEvents {
             ..event.clone()
         });
         Ok(seq)
+    }
+
+    /// Every event, oldest first (a test's view).
+    pub fn all(&self) -> Vec<SecurityEvent> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl OrgSecurityEventLog for InMemorySecurityEvents {
+    async fn append(&self, event: &SecurityEvent) -> Result<i64, IdentityError> {
+        self.append_now(event)
     }
 
     async fn list(&self, f: &SecurityEventFilter) -> Result<Vec<SecurityEvent>, IdentityError> {

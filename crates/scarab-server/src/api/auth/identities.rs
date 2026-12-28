@@ -4,7 +4,7 @@
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use scarab_identity::{Action, Principal};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -15,7 +15,7 @@ use crate::auth::{authenticate, AuthVia};
 use crate::base::error::ApiError;
 use crate::base::oauth;
 use crate::state::AppState;
-use crate::step_up;
+use crate::step_up::{self, GuardCtx};
 
 /// The signed-in, cookie-borne session a link acts for, or a refusal. Linking
 /// is a browser act on a person's own account: an API token cannot do it (it
@@ -450,6 +450,7 @@ pub struct IdentityMergedDto {
 )]
 pub(crate) async fn confirm_identity_merge(
     State(st): State<AppState>,
+    guard: Option<Extension<GuardCtx>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(req): Json<ConfirmIdentityMergeRequest>,
@@ -509,6 +510,9 @@ pub(crate) async fn confirm_identity_merge(
                 now,
             )
             .await;
+            if let Some(Extension(guard)) = &guard {
+                guard.name_target(&from);
+            }
             Ok(Json(IdentityMergedDto {
                 merged: Some(from_handle),
                 removed_passkeys: removed_passkeys.len(),
@@ -518,11 +522,19 @@ pub(crate) async fn confirm_identity_merge(
         // link attached it (committed), or it already was the caller's.
         // Either way the sign-in is the caller's now (git-bug 1a81c63).
         Ok(
-            scarab_identity::LinkOutcome::Attached | scarab_identity::LinkOutcome::AlreadyLinked,
-        ) => Ok(Json(IdentityMergedDto {
-            merged: None,
-            removed_passkeys: 0,
-        })),
+            outcome @ (scarab_identity::LinkOutcome::Attached
+            | scarab_identity::LinkOutcome::AlreadyLinked),
+        ) => {
+            if let (scarab_identity::LinkOutcome::AlreadyLinked, Some(Extension(guard))) =
+                (outcome, &guard)
+            {
+                guard.unchanged("the sign-in is the caller's already");
+            }
+            Ok(Json(IdentityMergedDto {
+                merged: None,
+                removed_passkeys: 0,
+            }))
+        }
         Ok(scarab_identity::LinkOutcome::NeedsFoldedPasskey { from_handle, .. }) => {
             Err(ApiError::Conflict(format!(
                 "that passkey no longer belongs to `{from_handle}`; start the link again"

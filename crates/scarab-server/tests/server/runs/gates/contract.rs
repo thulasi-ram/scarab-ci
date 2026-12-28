@@ -172,6 +172,7 @@ async fn world() -> (World, Sess, Sess, scarab_webauthn::soft::SoftPasskey) {
             },
             "seed",
             0,
+            None,
         )
         .await
         .unwrap();
@@ -182,6 +183,7 @@ async fn world() -> (World, Sess, Sess, scarab_webauthn::soft::SoftPasskey) {
         ForkRunApproval::All,
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();

@@ -14,6 +14,7 @@
 //! [`OrgEnvironment`]: crate::OrgEnvironment
 
 use async_trait::async_trait;
+use scarab_identity::ChangeRecord;
 
 use crate::{
     admit_grants_against_whitelist, glob_match, AdmittedGrants, ApprovalGateRules, EnvironmentId,
@@ -476,6 +477,50 @@ pub enum EnvironmentGovernanceChange<'a> {
     },
 }
 
+impl<'a> EnvironmentGovernanceChange<'a> {
+    /// What it changes: the Org, the Environment, and the Project for an
+    /// overlay or a privilege grant.
+    pub fn target(&self) -> (&'a str, &'a str, Option<&'a str>) {
+        match *self {
+            Self::Baseline {
+                org, environment, ..
+            }
+            | Self::Eligibility {
+                org, environment, ..
+            } => (org, environment, None),
+            Self::ProjectOverlay { overlay, .. } => {
+                (&overlay.org, &overlay.environment, Some(&overlay.project))
+            }
+            Self::ProjectPrivilegeGrant { grant, .. } => {
+                (&grant.org, &grant.environment, Some(&grant.project))
+            }
+        }
+    }
+
+    /// Does it write what it expects to replace? One that expects nothing
+    /// does not know, and answers no.
+    pub fn changes_nothing(&self) -> bool {
+        match *self {
+            Self::Baseline {
+                rules, expected, ..
+            } => expected == Some(rules),
+            Self::Eligibility {
+                eligibility,
+                expected,
+                ..
+            } => expected == Some(&**eligibility),
+            Self::ProjectOverlay { overlay, expected } => {
+                matches!(expected, Some(Some(old)) if old.rules == overlay.rules)
+            }
+            Self::ProjectPrivilegeGrant { grant, expected } => {
+                matches!(expected, Some(Some(old))
+                    if old.privileged_images == grant.privileged_images
+                        && old.permit_k8s_overlay == grant.permit_k8s_overlay)
+            }
+        }
+    }
+}
+
 /// Durable store for the governance half of org-level Environments (ADR-0071
 /// §2, §3, §8): baseline protection, eligibility, per-Project overlays and
 /// privilege grants. The Environment itself (name, description) is the [`OrgEnvironmentStore`](crate::OrgEnvironmentStore)'s.
@@ -540,11 +585,14 @@ pub trait EnvironmentGovernanceStore: Send + Sync {
     /// Returns the Environment as stored for a baseline or eligibility
     /// change, and `None` for a Project's overlay or privilege grant, which
     /// does not read the Environment.
+    ///
+    /// `record` is written with the change.
     async fn change_environment_governance(
         &self,
         change: EnvironmentGovernanceChange<'_>,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError>;
 
     /// Remove one Project's overlay. `false` if there was none.
@@ -556,11 +604,13 @@ pub trait EnvironmentGovernanceStore: Send + Sync {
     ) -> Result<bool, OrgEnvironmentError>;
 
     /// Remove one Project's privilege grant. `false` if there was none.
+    /// `record` is written with the removal.
     async fn delete_environment_project_privilege_grant(
         &self,
         org: &str,
         environment: &str,
         project: &str,
+        record: Option<&ChangeRecord>,
     ) -> Result<bool, OrgEnvironmentError>;
 
     /// Claim Environment name `name` in `org` for one Duplicate, which writes

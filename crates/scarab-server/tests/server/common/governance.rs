@@ -55,6 +55,7 @@ pub async fn seed_project_overlay(
                 },
                 "test",
                 0,
+                None,
             )
             .await
             .unwrap();
@@ -73,6 +74,7 @@ pub async fn seed_project_overlay(
         },
         "test",
         0,
+        None,
     )
     .await
     .unwrap();

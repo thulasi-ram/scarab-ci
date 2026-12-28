@@ -78,6 +78,7 @@ async fn fixture() -> Option<Fixture> {
         },
         "seed",
         2,
+        None,
     )
     .await
     .unwrap();
@@ -96,6 +97,7 @@ async fn fixture() -> Option<Fixture> {
         },
         "seed",
         3,
+        None,
     )
     .await
     .unwrap();
@@ -116,6 +118,7 @@ async fn fixture() -> Option<Fixture> {
         },
         "seed",
         4,
+        None,
     )
     .await
     .unwrap();

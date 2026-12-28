@@ -31,6 +31,29 @@ pub(crate) async fn live_role_in<S: AuthState + ?Sized>(
     Ok(global.into_iter().chain(bound).max())
 }
 
+/// Does `principal` hold a live role in Org `org` — a binding there (Org- or
+/// Project-scoped), or an install-wide role above the blanket `Viewer` every
+/// login carries? What a security event asks before it names an Org, so a
+/// stranger's request never lands in another Org's log. A store error
+/// answers "no": the event is then Org-less, never planted.
+pub(crate) async fn holds_role_in<S: AuthState + ?Sized>(
+    st: &S,
+    principal: &Principal,
+    org: &str,
+) -> bool {
+    use scarab_identity::Role;
+    if principal.roles.iter().any(|r| *r > Role::Viewer) {
+        return true;
+    }
+    match st.auth_ports().rbac {
+        Some(rbac) => rbac
+            .orgs_of(&principal.subject)
+            .await
+            .is_ok_and(|orgs| orgs.iter().any(|o| o == org)),
+        None => false,
+    }
+}
+
 /// Every role `principal` holds **right now**, from the same two sources as
 /// [`live_role_in`]: its global roles and its bindings, read once, so one
 /// request can ask which tenants allow several actions.

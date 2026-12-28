@@ -80,16 +80,7 @@ pub(super) fn environment_event(
     now: i64,
     detail: serde_json::Value,
 ) -> SecurityEvent {
-    let mut event = crate::step_up::event(
-        kind,
-        &caller.principal.subject,
-        caller.event_label(),
-        Some(org.to_string()),
-        now,
-    );
-    event.op = Some(op.id.to_string());
-    event.target = Some(env.to_string());
-    event.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
+    let mut event = crate::step_up::caller_event(caller, kind, op, Some(org.to_string()), env, now);
     event.detail = detail;
     event
 }
@@ -115,7 +106,7 @@ impl MaintainerChange<'_> {
     ) -> Result<OrgEnvironment, ApiError> {
         let (current, rules) = (self.current, self.rules);
         if *rules == current.protection {
-            guard.exempt("nothing changes");
+            guard.unchanged("nothing changes");
             return Ok(current.clone());
         }
         self.added_groups_were_read()?;

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use scarab_engine::Clock;
-use scarab_identity::{IdentityStore, RbacStore};
+use scarab_identity::{IdentityStore, OrgSecurityEventLog, RbacStore};
 
 use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::step_up::StepUpPolicy;
@@ -18,6 +18,8 @@ pub(crate) struct StepUpState {
     pub(crate) clock: Arc<dyn Clock>,
     /// Off, or enforced by its service.
     pub(crate) step_up: StepUpPolicy,
+    /// The log the events pages read; kept with step-up off too.
+    pub(crate) security_events: Option<Arc<dyn OrgSecurityEventLog>>,
     pub(crate) identities: Option<Arc<dyn IdentityStore>>,
     pub(crate) rbac: Option<Arc<dyn RbacStore>>,
     /// What the Org summary tells admins about BuildKit's process sandbox.

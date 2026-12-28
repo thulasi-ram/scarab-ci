@@ -605,7 +605,7 @@ async fn a_token_revoked_before_the_confirm_fails_it() {
     let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Admin).await;
     let id = raise(&h, &token, "v").await;
     let now = h.now().await;
-    assert!(h.tokens.revoke("t1", now).await.unwrap());
+    assert!(h.tokens.revoke("t1", now, None).await.unwrap());
     let (st, done) = confirm(&h, &amy, &mut soft, &id).await;
     assert_eq!(st, StatusCode::OK, "{done}");
     assert_eq!(done["state"], "failed");
@@ -1142,6 +1142,7 @@ async fn governed() -> (Harness, Arc<scarab_testkit::InMemoryEnvironmentGovernan
         },
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -1176,6 +1177,7 @@ async fn concurrently(
         },
         "bob",
         1,
+        None,
     )
     .await
     .unwrap();

@@ -7,7 +7,7 @@ pub mod secret_match;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -17,6 +17,7 @@ use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
 use crate::state::AppState;
+use crate::step_up::GuardCtx;
 
 /// `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
 /// `value` is **write-only** — no endpoint ever returns it. Another key is
@@ -783,6 +784,7 @@ pub(crate) async fn org_secret_matrix(
 )]
 pub(crate) async fn silence_secret_cell(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
     StrictJson(req): StrictJson<SilenceCellRequest>,
@@ -801,6 +803,7 @@ pub(crate) async fn silence_secret_cell(
         .silence(&org, &repo, coverage_column(&req.environment), &req.key)
         .await
         .map_err(ApiError::from)?;
+    guard.name_target(&cell_name(&req));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -820,6 +823,7 @@ pub(crate) async fn silence_secret_cell(
 )]
 pub(crate) async fn unsilence_secret_cell(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
     Query(q): Query<SilenceCellRequest>,
@@ -838,7 +842,17 @@ pub(crate) async fn unsilence_secret_cell(
         .unsilence(&org, &repo, coverage_column(&q.environment), &q.key)
         .await
         .map_err(ApiError::from)?;
+    guard.name_target(&cell_name(&q));
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The cell in the guard's record: `<environment>/<key>`, or the key alone
+/// for the repo-default column.
+fn cell_name(cell: &SilenceCellRequest) -> String {
+    match coverage_column(&cell.environment) {
+        Some(environment) => format!("{environment}/{}", cell.key),
+        None => cell.key.clone(),
+    }
 }
 
 /// An optional environment name as a coverage column: `None` (or an empty

@@ -270,7 +270,7 @@ async fn a_flagged_passkey_needs_an_owner_reset_before_a_new_first_one() {
     assert!(b.get("enroll_url").is_none_or(|u| u.is_null()), "{b}");
 
     // An Owner reset removes the flagged passkey; then a first one enrolls.
-    h.mem_passkeys().remove_all("amy").await.unwrap();
+    h.mem_passkeys().remove_all("amy", None).await.unwrap();
     let mut fresh = passkey();
     h.enroll(&s, &mut fresh, "New").await;
 }
@@ -466,7 +466,7 @@ async fn a_passkey_removed_mid_assertion_opens_no_window() {
     let (s, mut k1, _k2, k1_id) = amy_with_two_passkeys(&h).await;
     let passkeys = h.mem_passkeys().clone();
     h.mem_step_up().before_next_put_confirmation(move || {
-        let removed = futures::executor::block_on(passkeys.remove("amy", &k1_id)).unwrap();
+        let removed = futures::executor::block_on(passkeys.remove("amy", &k1_id, None)).unwrap();
         assert!(removed);
     });
     let (_, ch) = h.cookie("POST", "/v1/me/step-up/options", None, &s).await;
@@ -548,7 +548,7 @@ async fn a_removed_passkeys_window_is_refused_while_its_revoke_keeps_failing() {
     assert_eq!(st, StatusCode::NO_CONTENT, "the window is open");
 
     h.mem_step_up().fail_passkey_revokes(true);
-    assert!(h.mem_passkeys().remove("amy", &k1_id).await.unwrap());
+    assert!(h.mem_passkeys().remove("amy", &k1_id, None).await.unwrap());
     assert_eq!(standing_windows(&h), 1, "the window's row is still stored");
 
     let (st, b) = h.cookie("POST", "/v1/secrets", Some(secret(2)), &s).await;

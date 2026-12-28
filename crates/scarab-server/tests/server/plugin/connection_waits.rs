@@ -270,7 +270,7 @@ async fn set_suspended(w: &MultiWorld, name: &str, suspend: bool) {
         at: 1,
     };
     let now =
-        w.pg.set_connection_suspended(&w.id, "argocd", name, suspend.then_some(&suspension))
+        w.pg.set_connection_suspended(&w.id, "argocd", name, suspend.then_some(&suspension), None)
             .await
             .unwrap();
     assert!(now.is_some(), "argocd/{name} is bound");

@@ -67,14 +67,14 @@ pub use dto::{
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
-use scarab_identity::Action;
+use scarab_identity::{Action, ChangeRecord};
 use scarab_plugin::{
     validate_installation_name, AdmittedManifest, BrokerJournalFilter, ImageToRun,
     InstallationState, ManifestDiff, PluginInstallation, PluginManifest, PluginStorage,
     PluginStorageState, PluginStoreError, PluginUpgrade, RuntimeStatus, UpgradeBase,
 };
 
-use crate::auth::authorize_scoped;
+use crate::auth::{authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
@@ -82,7 +82,7 @@ use crate::plugin::admin::manifest_sha256;
 use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
 use crate::plugin::state::PluginState;
 use crate::plugin::store::plugin_store_api_error;
-use crate::step_up::GuardCtx;
+use crate::step_up::{change_event, ops, GuardCtx};
 
 use crate::api::plugin::admin::connections::{
     delete_connection_credential, upgrade_connection_changes,
@@ -126,12 +126,17 @@ fn mint_installation_id() -> String {
 // ---------------------------------------------------------------------------
 
 async fn org_admin(st: &PluginState, headers: &HeaderMap, org: &str) -> Result<String, ApiError> {
+    Ok(org_admin_caller(st, headers, org).await?.principal.subject)
+}
+
+/// [`org_admin`], for a handler that hands the store the change's record.
+async fn org_admin_caller(
+    st: &PluginState,
+    headers: &HeaderMap,
+    org: &str,
+) -> Result<Caller, ApiError> {
     let scope = rbac_scope(org, None);
-    Ok(
-        authorize_scoped(st, headers, Action::Administer, Some(&scope))
-            .await?
-            .subject,
-    )
+    authorize_scoped_caller(st, headers, Action::Administer, Some(&scope)).await
 }
 
 fn store(st: &PluginState) -> Result<&dyn scarab_plugin::PluginStore, ApiError> {
@@ -467,8 +472,16 @@ pub(crate) async fn uninstall_plugin(
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<UninstalledPluginDto>, ApiError> {
-    let by = org_admin(&st, &headers, &org).await?;
+    let caller = org_admin_caller(&st, &headers, &org).await?;
     let now = st.clock.now().await.0;
+    let record = ChangeRecord::best_effort(change_event(
+        &caller,
+        &ops::PLUGIN_UNINSTALL,
+        Some(org.clone()),
+        &[&org, &name],
+        None,
+        now,
+    ));
     // Its id, for the delegated caller handles that go with it.
     let installation_id = store(&st)?
         .stored_installation(&org, &name)
@@ -476,7 +489,7 @@ pub(crate) async fn uninstall_plugin(
         .map_err(plugin_store_api_error)?
         .map(|i| i.id().to_string());
     let removed = store(&st)?
-        .uninstall(&org, &name, &by, now)
+        .uninstall(&org, &name, &caller.principal.subject, now, Some(&record))
         .await
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
@@ -491,17 +504,29 @@ pub(crate) async fn uninstall_plugin(
     Ok(Json(UninstalledPluginDto { name }))
 }
 
+/// Kill (`confirmation` is `None`) or re-enable an installation. A kill
+/// works when the log cannot take its record; a re-enable does not.
 async fn set_state(
     st: &PluginState,
     headers: &HeaderMap,
     org: &str,
     name: &str,
     state: InstallationState,
+    confirmation: Option<String>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
-    let by = org_admin(st, headers, org).await?;
+    let caller = org_admin_caller(st, headers, org).await?;
+    let by = &caller.principal.subject;
     let now = st.clock.now().await.0;
+    let recorded_as = |op| {
+        let org_log = Some(org.to_string());
+        change_event(&caller, op, org_log, &[org, name], confirmation, now)
+    };
+    let record = match state {
+        InstallationState::Killed => ChangeRecord::best_effort(recorded_as(&ops::PLUGIN_KILL)),
+        InstallationState::Enabled => ChangeRecord::required(recorded_as(&ops::PLUGIN_ENABLE)),
+    };
     let installation = store(st)?
-        .set_installation_state(org, name, state, &by, now)
+        .set_installation_state(org, name, state, by, now, Some(&record))
         .await
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
@@ -538,7 +563,7 @@ pub(crate) async fn kill_plugin(
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
-    set_state(&st, &headers, &org, &name, InstallationState::Killed).await
+    set_state(&st, &headers, &org, &name, InstallationState::Killed, None).await
 }
 
 /// Undo a kill. Administer on the Org.
@@ -559,6 +584,7 @@ pub(crate) async fn kill_plugin(
 )]
 pub(crate) async fn enable_plugin(
     State(st): State<PluginState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
@@ -573,7 +599,16 @@ pub(crate) async fn enable_plugin(
     {
         check_trusted_service(&st.plugin_policy, &current.manifest, &current.image)?;
     }
-    set_state(&st, &headers, &org, &name, InstallationState::Enabled).await
+    let confirmation = guard.confirmation_id();
+    set_state(
+        &st,
+        &headers,
+        &org,
+        &name,
+        InstallationState::Enabled,
+        confirmation,
+    )
+    .await
 }
 
 /// Delete every DelegatedCallerHandle of installation `id` (ADR-0086 §11):
@@ -862,7 +897,7 @@ pub(crate) async fn upgrade_plugin(
     if !reasons.is_empty() {
         guard.require(reasons).await?;
     } else if body.image == current.image && sha == current.manifest_sha256 {
-        guard.exempt("the version installed, from its recorded file: nothing is replaced");
+        guard.unchanged("the version installed, from its recorded file: nothing is replaced");
     } else {
         guard.exempt("a same-or-narrower manifest on the installed image, from its recorded file");
     }
@@ -1056,7 +1091,7 @@ pub(crate) async fn put_plugin_storage(
     let was = match &state {
         PluginStorageState::Set(was) if *was == storage => {
             // Nothing changes, so nothing is written.
-            guard.exempt("unchanged");
+            guard.unchanged("unchanged");
             let current = store(&st)?
                 .installation(&org, &name)
                 .await
@@ -1133,12 +1168,14 @@ pub(crate) async fn put_plugin_storage(
 )]
 pub(crate) async fn delete_plugin_storage(
     State(st): State<PluginState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let state = storage_state(&st, &org, &name).await?;
     let PluginStorageState::Set(was) = &state else {
+        guard.unchanged("no storage is set");
         let current = store(&st)?
             .installation(&org, &name)
             .await

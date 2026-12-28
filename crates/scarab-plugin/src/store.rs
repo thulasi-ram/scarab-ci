@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use scarab_identity::ChangeRecord;
 
 use crate::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, ConnectionSuspension,
@@ -243,6 +244,8 @@ pub trait PluginStore: Send + Sync {
     /// again before it starts the workload (ADR-0072 §9: "at every start").
     /// Works on one this server cannot read too: the kill switch does not
     /// depend on the manifest. `None` if there is no such installation.
+    /// `record` is written with the change, when the state changes: a second
+    /// kill writes none.
     async fn set_installation_state(
         &self,
         org: &str,
@@ -250,6 +253,7 @@ pub trait PluginStore: Send + Sync {
         state: InstallationState,
         by: &str,
         at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<StoredInstallation>, PluginStoreError>;
 
     /// Set (`Some`) or remove (`None`) the installation's storage claim
@@ -341,12 +345,14 @@ pub trait PluginStore: Send + Sync {
     /// access tokens, and retire its name in the Org for good — atomically.
     /// Works on one this server cannot read too.
     /// Returns what it removed; `None` if there was no such installation.
+    /// `record` is written with the removal.
     async fn uninstall(
         &self,
         org: &str,
         name: &str,
         by: &str,
         at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<PluginUninstall>, PluginStoreError>;
 
     /// Bind (or re-bind) the connection `(slot, name)` of a
@@ -410,14 +416,16 @@ pub trait PluginStore: Send + Sync {
     /// Suspend (`Some`) or resume (`None`) the connection `(slot, name)`
     /// (ADR 0097 §7). Suspending one already suspended keeps who suspended
     /// it first, and when. Returns the connection as it now stands; `None`
-    /// if it is not bound. One row in one statement: a bind, a remove or
-    /// another suspend of it waits for the row's lock.
+    /// if it is not bound. The row is locked first: a bind, a remove or
+    /// another suspend of it waits. `record` is written with the change, when
+    /// there is one: suspending one already suspended writes none.
     async fn set_connection_suspended(
         &self,
         installation_id: &str,
         slot: &str,
         name: &str,
         suspended: Option<&ConnectionSuspension>,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
 
     /// When each of the installation's bound connections was last called

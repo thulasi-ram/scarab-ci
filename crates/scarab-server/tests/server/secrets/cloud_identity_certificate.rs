@@ -282,7 +282,7 @@ async fn suspend(stack: &Stack) {
     };
     stack
         .pg
-        .set_connection_suspended(PLUGIN_ID, "sessions", "default", Some(&by_amy))
+        .set_connection_suspended(PLUGIN_ID, "sessions", "default", Some(&by_amy), None)
         .await
         .unwrap()
         .expect("bound");

@@ -216,6 +216,7 @@ async fn seed_prod(pg: &PostgresDb, baseline: &[&str], overlay: &[&str]) {
         },
         "test",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -482,6 +483,7 @@ async fn require_approvals(pg: &PostgresDb, n: u32) {
         },
         "test",
         0,
+        None,
     )
     .await
     .unwrap();

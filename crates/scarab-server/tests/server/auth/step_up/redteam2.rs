@@ -805,6 +805,7 @@ async fn a_replay_cannot_swap_which_approver_it_removes() {
         },
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -839,6 +840,7 @@ async fn a_replay_cannot_swap_which_approver_it_removes() {
         },
         "bob",
         1,
+        None,
     )
     .await
     .unwrap();

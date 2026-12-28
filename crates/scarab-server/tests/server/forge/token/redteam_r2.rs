@@ -305,13 +305,16 @@ async fn rt2_a_yanked_clone_version_mints_nothing_on_rerun() {
     .unwrap();
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
     let run = out.runs[0].clone();
-    libs.yank(&LibraryYank {
-        org: "acme".into(),
-        content_hash: content_hash(CLONE),
-        reason: "CVE in the clone image".into(),
-        yanked_by: "amy".into(),
-        yanked_at: 5,
-    })
+    libs.yank(
+        &LibraryYank {
+            org: "acme".into(),
+            content_hash: content_hash(CLONE),
+            reason: "CVE in the clone image".into(),
+            yanked_by: "amy".into(),
+            yanked_at: 5,
+        },
+        None,
+    )
     .await
     .unwrap();
     let inner = Arc::new(FakeExecutor::new());

@@ -3221,6 +3221,7 @@ version = "0.32.1"
 dependencies = [
  "async-trait",
  "regex",
+ "scarab-identity",
  "scarab-pipeline",
  "scarab-project",
  "serde",
@@ -3257,6 +3258,7 @@ dependencies = [
  "chrono",
  "regex",
  "scarab-forge",
+ "scarab-identity",
  "scarab-pipeline",
  "scarab-project",
  "serde",

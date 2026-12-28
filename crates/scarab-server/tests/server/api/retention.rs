@@ -15,7 +15,9 @@ use std::sync::Arc;
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
-use scarab_engine::{AttemptId, Clock, Db, RunId, RunStatus, StepId, StepStatus, Timestamp};
+use scarab_engine::{
+    AttemptId, Clock, Db, EventKind, RunId, RunStatus, StepId, StepStatus, Timestamp,
+};
 use scarab_server::retention::{sweep_retention, RetentionConfig};
 use scarab_storage::ObjectStore;
 use scarab_testkit::{FakeClock, InMemoryObjectStore};
@@ -1554,13 +1556,20 @@ async fn the_retention_promise_is_keyed_on_updated_at_not_created_at() {
     }
     // Pinned AFTER the settle, and deliberately not at the settle instant: a pin
     // must not re-date the run.
-    pg.pin_run_snapshots(
-        &RunId("promise-pinned".into()),
-        Some("alice"),
-        Timestamp(SETTLED + DAY_MS),
-    )
-    .await
-    .unwrap();
+    let pinned = RunId("promise-pinned".into());
+    let at = Timestamp(SETTLED + DAY_MS);
+    let event = EventKind {
+        version: scarab_engine::EVENT_VERSION,
+        run: pinned.clone(),
+        kind: scarab_engine::EventPayload::RunSnapshotsPinned {
+            by: Some("alice".into()),
+            via: None,
+        },
+        at,
+    };
+    pg.pin_run_snapshots(&pinned, Some("alice"), at, &event)
+        .await
+        .unwrap();
 
     // The fixture's whole point, asserted rather than assumed: if these two ever
     // coincide, every assertion below stops distinguishing the two columns and

@@ -40,7 +40,8 @@ use std::sync::Arc;
 use scarab_db_postgres::{ApproverList, PostgresDb};
 use scarab_identity::security_event_kind as kind;
 use scarab_identity::{
-    names_a_group, ApiTokenStore, IdentityStore, OrgSecurityEventLog, Scope, SecurityEvent,
+    names_a_group, ApiTokenStore, ChangeRecord, IdentityStore, OrgSecurityEventLog, Scope,
+    SecurityEvent,
 };
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectOverlay, OrgEnvironmentError, OrgEnvironmentStore,
@@ -508,11 +509,10 @@ impl LeftOrg {
                 serde_json::json!({ "name": t.name }),
             );
             // `false`: revoked meanwhile by someone else, nothing recorded.
-            if let Err(e) = self
-                .db
-                .revoke_token_recorded(&t.id, who.now_ms, &event)
-                .await
-            {
+            let record = ChangeRecord::required(event);
+            let revoked =
+                ApiTokenStore::revoke(self.db.as_ref(), &t.id, who.now_ms, Some(&record)).await;
+            if let Err(e) = revoked {
                 tracing::warn!(org = who.org, token = %t.id, error = %e, "left org: could not revoke an API token with its event");
                 ok = false;
             }

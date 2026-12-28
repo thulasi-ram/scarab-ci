@@ -1018,6 +1018,7 @@ async fn prod_permitting_overlays() -> Arc<scarab_testkit::InMemoryEnvironmentGo
             },
             "amy",
             1,
+            None,
         )
         .await
         .unwrap();
@@ -1161,13 +1162,16 @@ async fn policy_test_denies_a_run_that_run_creation_refuses_for_a_yanked_version
     )
     .await
     .unwrap();
-    libs.yank(&LibraryYank {
-        org: "acme".into(),
-        content_hash: content_hash(LIB),
-        reason: "writes the token to the log".into(),
-        yanked_by: "amy".into(),
-        yanked_at: 2,
-    })
+    libs.yank(
+        &LibraryYank {
+            org: "acme".into(),
+            content_hash: content_hash(LIB),
+            reason: "writes the token to the log".into(),
+            yanked_by: "amy".into(),
+            yanked_at: 2,
+        },
+        None,
+    )
     .await
     .unwrap();
     let l = libs.clone();
@@ -1375,6 +1379,7 @@ async fn policy_test_renders_a_manual_runs_image_with_its_input_defaults() {
             },
             "amy",
             1,
+            None,
         )
         .await
         .unwrap();

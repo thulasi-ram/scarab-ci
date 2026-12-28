@@ -21,6 +21,9 @@ thiserror = { workspace = true }
 # A report's (installation, vendor grouping) IS an EnvironmentDeploymentSource
 # (ADR-0071 §5): one shape rule, owned there.
 scarab-project = { workspace = true }
+# The security event a kill, a suspend or an uninstall is stored with
+# (`PluginStore`), in one transaction. Pure domain, like this crate.
+scarab-identity = { workspace = true }
 # A gate definition's interface is a Pipeline Interface: the compiler checks
 # a caller's `with:` against it, and a release's outputs against its types
 # (ADR-0076 §7). Pure, like this crate.

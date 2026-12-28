@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use scarab_identity::{
-    security_event_kind as kind, Action, LeakCheckLimits, OrgSecurityEventLog, Role,
+    security_event_kind as kind, Action, ChangeRecord, LeakCheckLimits, OrgSecurityEventLog, Role,
     SecurityEventFilter, MAX_LEAK_CHECKS_PER_DAY, MAX_LEAK_CHECKS_PER_HOUR,
 };
 use scarab_secrets::{SecretError, SecretProvider, SecretScope};
@@ -766,7 +766,7 @@ pub(crate) async fn put_leak_check_limits(
         .map_err(crate::step_up::store_err)?
         .unwrap_or_default();
     if new == old {
-        guard.exempt("the limits do not change");
+        guard.unchanged("the limits do not change");
         return Ok(Json(LeakCheckLimitsDto::new(old, LeakCheckCallerRole::Owner)).into_response());
     }
     let mut changes = Vec::new();
@@ -782,36 +782,31 @@ pub(crate) async fn put_leak_check_limits(
 
     let subject = caller.principal.subject.clone();
     let now = st.clock.now().await.0;
-    // The limits this write replaced, read with it: what the confirmation
-    // showed is read before, and another Owner may have changed them since.
-    let old = store
-        .put_leak_check_limits(&org, new, &subject, now)
-        .await
-        .map_err(crate::step_up::store_err)?
-        .unwrap_or_default();
-    if let Some(log) = st.security_events.as_deref() {
-        let mut ev = crate::step_up::event(
-            kind::SECRET_MATCH_LIMITS_CHANGED,
+    let mut event = crate::step_up::caller_event(
+        &caller,
+        kind::SECRET_MATCH_LIMITS_CHANGED,
+        &crate::step_up::ops::LEAK_CHECK_LIMITS_PUT,
+        Some(org.clone()),
+        &org,
+        now,
+    );
+    event.confirmation_id = guard.confirmation_id();
+    // The store adds `old`, the limits this write replaces, read with it:
+    // what the confirmation showed is read before, and another Owner may
+    // have changed them since.
+    event.detail = serde_json::json!({
+        "new": { "per_hour": new.per_hour, "per_day": new.per_day },
+    });
+    store
+        .put_leak_check_limits(
+            &org,
+            new,
             &subject,
-            caller.event_label(),
-            Some(org.clone()),
             now,
-        );
-        ev.op = Some(crate::step_up::ops::LEAK_CHECK_LIMITS_PUT.id.to_string());
-        ev.target = Some(org.clone());
-        ev.confirmation_id = guard.confirmation_id();
-        ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
-        ev.detail = serde_json::json!({
-            "old": { "per_hour": old.per_hour, "per_day": old.per_day },
-            "new": { "per_hour": new.per_hour, "per_day": new.per_day },
-        });
-        // The change is stored; `op.authorised`, written before it, already
-        // records it with the old and new values. This record is
-        // best-effort.
-        if let Err(e) = log.append(&ev).await {
-            tracing::error!(error = %e, org, "secret.match_limits_changed could not be recorded");
-        }
-    }
+            Some(&ChangeRecord::required(event)),
+        )
+        .await
+        .map_err(crate::step_up::store_err)?;
     Ok(Json(LeakCheckLimitsDto::new(new, LeakCheckCallerRole::Owner)).into_response())
 }
 

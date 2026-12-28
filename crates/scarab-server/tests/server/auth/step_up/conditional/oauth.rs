@@ -128,6 +128,7 @@ async fn the_switch_is_the_listed_org_s_and_each_change_is_recorded() {
                 .with_forge_connections(registry)
         }
     });
+    oauth.record_changes_in(h.mem_events().clone());
     let (s, _soft) = signed_in_admin(&h).await;
     assert!(oauth
         .put_oauth_grant(&loopback_grant("g1", "acme"))

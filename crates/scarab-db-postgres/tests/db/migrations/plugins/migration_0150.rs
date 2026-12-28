@@ -108,6 +108,7 @@ async fn the_0150_revert_refuses_while_a_connection_is_suspended() {
             by: "amy".into(),
             at: 2,
         }),
+        None,
     )
     .await
     .unwrap()
@@ -129,7 +130,7 @@ async fn the_0150_revert_refuses_while_a_connection_is_suspended() {
     }
     assert!(has_column(&pool, "suspended_at").await, "nothing changed");
 
-    db.set_connection_suspended("0000000001", "argocd", DEFAULT_CONNECTION, None)
+    db.set_connection_suspended("0000000001", "argocd", DEFAULT_CONNECTION, None, None)
         .await
         .unwrap()
         .unwrap();

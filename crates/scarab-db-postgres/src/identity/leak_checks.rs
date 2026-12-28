@@ -4,8 +4,9 @@
 use async_trait::async_trait;
 use sqlx::Row;
 
-use scarab_identity::{IdentityError, LeakCheckLimits, LeakCheckLimitsStore};
+use scarab_identity::{ChangeRecord, IdentityError, LeakCheckLimits, LeakCheckLimitsStore};
 
+use super::step_up::record_change;
 use crate::{identity_err, PostgresDb};
 
 /// A stored limit as a `u32`. The table's CHECKs keep it in 0..=1000, so a
@@ -41,6 +42,7 @@ impl LeakCheckLimitsStore for PostgresDb {
         limits: LeakCheckLimits,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<LeakCheckLimits>, IdentityError> {
         let per_hour = i32::try_from(limits.per_hour)
             .map_err(|_| IdentityError::Conflict("the hourly limit is out of range".into()))?;
@@ -64,7 +66,11 @@ impl LeakCheckLimitsStore for PostgresDb {
         .await
         .map_err(identity_err)?
         .rows_affected();
+        let with_old = |old: LeakCheckLimits| record.map(|r| r.noting("old", old.as_detail()));
         if inserted == 1 {
+            record_change(&mut tx, with_old(LeakCheckLimits::default()).as_ref())
+                .await
+                .map_err(identity_err)?;
             tx.commit().await.map_err(identity_err)?;
             return Ok(None);
         }
@@ -94,6 +100,9 @@ impl LeakCheckLimitsStore for PostgresDb {
         .execute(&mut *tx)
         .await
         .map_err(identity_err)?;
+        record_change(&mut tx, with_old(old).as_ref())
+            .await
+            .map_err(identity_err)?;
         tx.commit().await.map_err(identity_err)?;
         Ok(Some(old))
     }

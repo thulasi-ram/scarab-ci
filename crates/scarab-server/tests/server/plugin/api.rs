@@ -639,7 +639,7 @@ async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_
         .execute(&w.tdb.pool)
         .await
         .unwrap();
-    ApiTokenStore::revoke(&*w.pg, "t-revoked", CLOCK_START_MS)
+    ApiTokenStore::revoke(&*w.pg, "t-revoked", CLOCK_START_MS, None)
         .await
         .unwrap();
 

@@ -91,6 +91,7 @@ async fn governed_with(
         },
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -132,6 +133,7 @@ async fn seed_protection(pg: &PostgresDb, r: EnvironmentProtectionRules) {
         },
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -563,6 +565,7 @@ async fn seed_grant(pg: &PostgresDb, images: Vec<ImageGrant>) {
         },
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -654,6 +657,7 @@ async fn overlay_loosening_and_delete_need_a_step_up() {
         },
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -736,6 +740,7 @@ impl RacingGovernance {
                     },
                     "carol",
                     1,
+                    None,
                 )
                 .await?;
         }
@@ -812,9 +817,10 @@ impl EnvironmentGovernanceStore for RacingGovernance {
         change: EnvironmentGovernanceChange<'_>,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError> {
         self.inner
-            .change_environment_governance(change, updated_by, updated_at)
+            .change_environment_governance(change, updated_by, updated_at, record)
             .await
     }
     async fn delete_environment_project_overlay(
@@ -832,9 +838,10 @@ impl EnvironmentGovernanceStore for RacingGovernance {
         org: &str,
         environment: &str,
         project: &str,
+        record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<bool, OrgEnvironmentError> {
         self.inner
-            .delete_environment_project_privilege_grant(org, environment, project)
+            .delete_environment_project_privilege_grant(org, environment, project, record)
             .await
     }
     async fn environment_projects(
@@ -933,6 +940,7 @@ async fn governance_writes_read_the_environment_without_a_project_lens() {
         },
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();

@@ -1395,6 +1395,7 @@ impl FromRef<AppState> for StepUpState {
             auth: st.auth_stores(),
             clock: st.clock.clone(),
             step_up: st.step_up.clone(),
+            security_events: st.security_events.clone(),
             identities: st.identities.clone(),
             rbac: st.rbac.clone(),
             build_sandbox_warning: st.build_sandbox_warning.clone(),
@@ -1431,7 +1432,6 @@ impl FromRef<AppState> for PluginState {
             library_fetcher: st.library_fetcher.clone(),
             environment_governance: st.environment_governance.clone(),
             libraries: st.libraries.clone(),
-            security_events: st.security_events.clone(),
             public_url: st.public_url.clone(),
             ui_url: st.ui_url().to_string(),
         }

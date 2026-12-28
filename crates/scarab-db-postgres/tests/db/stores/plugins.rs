@@ -150,9 +150,16 @@ async fn a_kill_records_who_and_when_and_an_enable_clears_it() {
         .await
         .unwrap();
     let killed = readable(
-        db.set_installation_state("acme", "argocd", InstallationState::Killed, "amy", 2_000)
-            .await
-            .unwrap(),
+        db.set_installation_state(
+            "acme",
+            "argocd",
+            InstallationState::Killed,
+            "amy",
+            2_000,
+            None,
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(killed.state, InstallationState::Killed);
     assert_eq!(
@@ -169,15 +176,29 @@ async fn a_kill_records_who_and_when_and_an_enable_clears_it() {
         "the broker's per-request read sees the kill"
     );
     let enabled = readable(
-        db.set_installation_state("acme", "argocd", InstallationState::Enabled, "bob", 4_000)
-            .await
-            .unwrap(),
+        db.set_installation_state(
+            "acme",
+            "argocd",
+            InstallationState::Enabled,
+            "bob",
+            4_000,
+            None,
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!((enabled.killed_by, enabled.killed_at), (None, None));
     assert_eq!(
-        db.set_installation_state("acme", "nope", InstallationState::Killed, "amy", 5_000)
-            .await
-            .unwrap(),
+        db.set_installation_state(
+            "acme",
+            "nope",
+            InstallationState::Killed,
+            "amy",
+            5_000,
+            None
+        )
+        .await
+        .unwrap(),
         None
     );
     tdb.cleanup().await;
@@ -219,9 +240,16 @@ async fn runtime_status_is_written_only_in_the_state_it_was_decided_in() {
         )
         .await
         .unwrap());
-    db.set_installation_state("acme", "argocd", InstallationState::Killed, "amy", 3_000)
-        .await
-        .unwrap();
+    db.set_installation_state(
+        "acme",
+        "argocd",
+        InstallationState::Killed,
+        "amy",
+        3_000,
+        None,
+    )
+    .await
+    .unwrap();
     // A pass that read `enabled` before the kill must not write `running`
     // over it.
     assert!(!db
@@ -254,9 +282,16 @@ async fn runtime_status_is_written_only_in_the_state_it_was_decided_in() {
         .unwrap());
 
     let enabled = readable(
-        db.set_installation_state("acme", "argocd", InstallationState::Enabled, "bob", 4_000)
-            .await
-            .unwrap(),
+        db.set_installation_state(
+            "acme",
+            "argocd",
+            InstallationState::Enabled,
+            "bob",
+            4_000,
+            None,
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(
         (
@@ -299,9 +334,16 @@ async fn runtime_status_is_written_only_in_the_state_it_was_decided_in() {
     .await
     .unwrap();
     let again = readable(
-        db.set_installation_state("globex", "argocd", InstallationState::Enabled, "bob", 6_000)
-            .await
-            .unwrap(),
+        db.set_installation_state(
+            "globex",
+            "argocd",
+            InstallationState::Enabled,
+            "bob",
+            6_000,
+            None,
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(
         (again.runtime_status, again.probe_passed_at),
@@ -321,7 +363,7 @@ async fn uninstall_retires_its_name() {
         .await
         .unwrap();
     let removed = db
-        .uninstall("acme", "argocd", "amy", 2_000)
+        .uninstall("acme", "argocd", "amy", 2_000, None)
         .await
         .unwrap()
         .expect("it existed");
@@ -334,7 +376,9 @@ async fn uninstall_retires_its_name() {
         Err(PluginStoreError::NameRetired(_))
     ));
     assert_eq!(
-        db.uninstall("acme", "argocd", "amy", 4_000).await.unwrap(),
+        db.uninstall("acme", "argocd", "amy", 4_000, None)
+            .await
+            .unwrap(),
         None
     );
     // The retired name is per Org.
@@ -371,7 +415,9 @@ async fn uninstall_drops_the_codes_of_its_installation() {
         };
         db.put_authorization_code(&code, id).await.unwrap();
     }
-    db.uninstall("acme", "argocd", "amy", 2_000).await.unwrap();
+    db.uninstall("acme", "argocd", "amy", 2_000, None)
+        .await
+        .unwrap();
     let left: Vec<String> =
         sqlx::query_scalar("SELECT installation_id FROM oauth_authorization_codes")
             .fetch_all(&tdb.pool)
@@ -407,7 +453,9 @@ async fn an_address_of_an_uninstalled_installation_has_no_target() {
         db.address_target("acme", "mcp").await.unwrap(),
         Some(target)
     );
-    db.uninstall("acme", "argocd", "amy", 2_000).await.unwrap();
+    db.uninstall("acme", "argocd", "amy", 2_000, None)
+        .await
+        .unwrap();
     assert_eq!(db.address_target("acme", "mcp").await.unwrap(), None);
     tdb.cleanup().await;
 }
@@ -505,7 +553,7 @@ async fn storage_writes_only_over_the_storage_the_caller_read() {
     .await;
     assert!(half.is_err(), "the CHECK keeps storage whole");
     // The last storage goes with the installation.
-    db.uninstall("acme", "argocd", "amy", 2_000)
+    db.uninstall("acme", "argocd", "amy", 2_000, None)
         .await
         .unwrap()
         .unwrap();
@@ -760,7 +808,9 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
     assert_eq!((was.replaced_by.as_str(), was.replaced_at), ("bob", 9_000));
 
     // The history goes with the installation.
-    db.uninstall("acme", "argocd", "amy", 10_000).await.unwrap();
+    db.uninstall("acme", "argocd", "amy", 10_000, None)
+        .await
+        .unwrap();
     assert_eq!(db.installation_versions(&argo.id).await.unwrap(), vec![]);
     tdb.cleanup().await;
 }
@@ -1470,7 +1520,7 @@ async fn a_link_binding_is_written_only_over_the_slot_the_caller_read() {
         .await
         .unwrap();
     assert!(db
-        .uninstall("acme", "rollouts", "ada", 2)
+        .uninstall("acme", "rollouts", "ada", 2, None)
         .await
         .unwrap()
         .is_some());

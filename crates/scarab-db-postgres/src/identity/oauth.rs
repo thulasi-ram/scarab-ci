@@ -6,10 +6,11 @@ use async_trait::async_trait;
 use sqlx::Row;
 
 use scarab_identity::{
-    IdentityError, LoopbackRedirectsSet, OAuthAuthorizationCode, OAuthClientMetadataHost,
-    OAuthGrant, OAuthStore, PrincipalToken,
+    ChangeRecord, IdentityError, LoopbackRedirectsSet, OAuthAuthorizationCode,
+    OAuthClientMetadataHost, OAuthGrant, OAuthStore, PrincipalToken,
 };
 
+use super::step_up::record_change;
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 
 const CODE_COLUMNS: &str = "org, installation_id, resource, client_id, client_host, \
@@ -269,6 +270,7 @@ impl OAuthStore for PostgresDb {
         expected_old: bool,
         by: &str,
         now_ms: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<LoopbackRedirectsSet, IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         if lock_loopback_redirects(&mut tx, org).await? != expected_old {
@@ -306,6 +308,10 @@ impl OAuthStore for PostgresDb {
                 .await
                 .map_err(identity_err)?;
         }
+        let record = record.map(|r| r.noting("grants_revoked", revoked.len().into()));
+        record_change(&mut tx, record.as_ref())
+            .await
+            .map_err(identity_err)?;
         tx.commit().await.map_err(identity_err)?;
         Ok(LoopbackRedirectsSet {
             changed: true,
@@ -593,6 +599,7 @@ impl OAuthStore for PostgresDb {
         id: &str,
         reason: &str,
         now_ms: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<OAuthGrant>, IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         let row = sqlx::query(&format!(
@@ -611,6 +618,7 @@ impl OAuthStore for PostgresDb {
             revoke_grant_tokens(&mut tx, &[id.to_string()], now_ms)
                 .await
                 .map_err(identity_err)?;
+            record_change(&mut tx, record).await.map_err(identity_err)?;
         }
         tx.commit().await.map_err(identity_err)?;
         Ok(grant)

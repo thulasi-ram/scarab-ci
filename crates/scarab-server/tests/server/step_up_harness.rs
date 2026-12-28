@@ -153,6 +153,8 @@ pub fn harness_on_wrapping(
     ) = match backend {
         Backend::Memory => {
             let m = MemStores::new();
+            m.passkeys.record_changes_in(m.events.clone());
+            tokens.record_changes_in(m.events.clone());
             (
                 Some(m.clone()),
                 m.rbac,

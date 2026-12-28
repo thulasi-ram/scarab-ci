@@ -14,13 +14,14 @@ use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 use scarab_identity::{
-    Action, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,
+    Action, ChangeRecord, OAuthAuthorizationCode, OAuthClientMetadataHost, OAuthGrant, OAuthStore,
     PluginEndpointTarget, PrincipalToken, PrincipalTokenKind, Role, Scope,
     OAUTH_ACCESS_TOKEN_LIFETIME_MS, OAUTH_AUTHORIZATION_CODE_LIFETIME_MS,
     OAUTH_GRANT_IDLE_LIFETIME_MS, OAUTH_GRANT_MAX_LIFETIME_MS, OAUTH_REFRESH_RETRY_WINDOW_MS,
 };
 use scarab_plugin::{InstallationState, PluginInstallation, StoredInstallation};
 
+use crate::auth::roles::holds_role_in;
 use crate::base::error::ApiError;
 use crate::plugin::endpoint_address::{
     canonical_endpoint_url, endpoint_registration, target_of, EndpointResource,
@@ -716,7 +717,7 @@ async fn mint_access_token(
 /// Revoke access token `id`, best-effort: it dies within the hour anyway.
 async fn revoke_access_token(st: &PluginState, id: Option<&str>, now: i64) {
     if let (Some(id), Some(tokens)) = (id, st.api_tokens.as_ref()) {
-        if let Err(e) = tokens.revoke(id, now).await {
+        if let Err(e) = tokens.revoke(id, now, None).await {
             tracing::warn!(token = id, error = %e, "oauth: an access token was not revoked");
         }
     }
@@ -724,16 +725,18 @@ async fn revoke_access_token(st: &PluginState, id: Option<&str>, now: i64) {
 
 /// Revoke grant `id` and every access token minted for it (the store does
 /// both in one transaction); a revoked token stops every delegated caller
-/// handle minted for it on their next call.
+/// handle minted for it on their next call. `record` is written with the
+/// revoke: a person's own, and none for one the server makes by its rules.
 pub(crate) async fn revoke_grant(
     st: &PluginState,
     id: &str,
     reason: &str,
+    record: Option<&ChangeRecord>,
 ) -> Result<bool, ApiError> {
     let (store, _) = enabled(st)?;
     let now = st.clock.now().await.0;
     let revoked = store
-        .revoke_oauth_grant(id, reason, now)
+        .revoke_oauth_grant(id, reason, now, record)
         .await
         .map_err(crate::step_up::store_err)?;
     Ok(revoked.is_some())
@@ -829,7 +832,7 @@ async fn authorization_code_grant(
             .await
         {
             Ok(Some(grant_id)) => {
-                if revoke_grant(st, &grant_id, "authorization code replayed")
+                if revoke_grant(st, &grant_id, "authorization code replayed", None)
                     .await
                     .is_err()
                 {
@@ -968,7 +971,7 @@ async fn refresh_token_grant(
         );
     }
     if !grant.is_live(now) {
-        let _ = revoke_grant(st, &grant.id, "expired").await;
+        let _ = revoke_grant(st, &grant.id, "expired", None).await;
         return invalid_grant("the grant has ended; connect the app again");
     }
     // The host the client's document came from must still be one the org
@@ -976,7 +979,7 @@ async fn refresh_token_grant(
     match store.client_metadata_hosts(&grant.org).await {
         Ok(hosts) if hosts.iter().any(|h| h.host == grant.client_host) => {}
         Ok(_) => {
-            let _ = revoke_grant(st, &grant.id, "client metadata host removed").await;
+            let _ = revoke_grant(st, &grant.id, "client metadata host removed", None).await;
             return invalid_grant("the org no longer allows this app's host; connect it again");
         }
         Err(e) => return store_failure("reading the metadata hosts", &e),
@@ -987,7 +990,7 @@ async fn refresh_token_grant(
         match store.loopback_redirects_allowed(&grant.org).await {
             Ok(true) => {}
             Ok(false) => {
-                let _ = revoke_grant(st, &grant.id, "loopback redirects turned off").await;
+                let _ = revoke_grant(st, &grant.id, "loopback redirects turned off", None).await;
                 return invalid_grant(LOOPBACK_REDIRECTS_OFF);
             }
             Err(e) => return store_failure("reading the loopback-redirect switch", &e),
@@ -1000,7 +1003,7 @@ async fn refresh_token_grant(
     match token_endpoint_use(st, &grant.resource, granted).await {
         Ok(()) => {}
         Err((answer, true)) => {
-            let _ = revoke_grant(st, &grant.id, "plugin endpoint gone").await;
+            let _ = revoke_grant(st, &grant.id, "plugin endpoint gone", None).await;
             return answer;
         }
         // Killed, held or delisted: the grant stays for when it runs again.
@@ -1014,7 +1017,7 @@ async fn refresh_token_grant(
     if !current && !retry_of_last_rotation {
         // A refresh secret used again outside the window: whoever holds it
         // is not the client that rotated it. Revoke the grant.
-        let _ = revoke_grant(st, &grant.id, "refresh secret reused").await;
+        let _ = revoke_grant(st, &grant.id, "refresh secret reused", None).await;
         return invalid_grant("the refresh secret was already used; the grant is revoked");
     }
     if retry_of_last_rotation && grant.retried {
@@ -1040,7 +1043,13 @@ async fn refresh_token_grant(
             _ => false,
         };
         if used {
-            let _ = revoke_grant(st, &grant.id, "refresh retried after its token was used").await;
+            let _ = revoke_grant(
+                st,
+                &grant.id,
+                "refresh retried after its token was used",
+                None,
+            )
+            .await;
             return invalid_grant(
                 "the access token of the last refresh was already used; the grant is revoked",
             );
@@ -1194,7 +1203,23 @@ pub(crate) async fn revoke_connected_app(
         .map_err(crate::step_up::store_err)?
         .filter(|g| g.principal_subject == caller.principal.subject)
         .ok_or(ApiError::NotFound)?;
-    if revoke_grant(&st, &grant.id, "disconnected by its owner").await? {
+    let org = holds_role_in(&st, &caller.principal, &grant.org)
+        .await
+        .then(|| grant.org.clone());
+    let mut event = crate::step_up::change_event(
+        &caller,
+        &ops::OAUTH_GRANT_REVOKE_OWN,
+        org,
+        &[&grant.id],
+        None,
+        st.clock.now().await.0,
+    );
+    event.detail = serde_json::json!({
+        "client_host": grant.client_host,
+        "installation": grant.installation_id,
+    });
+    let record = ChangeRecord::best_effort(event);
+    if revoke_grant(&st, &grant.id, "disconnected by its owner", Some(&record)).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound)
@@ -1405,10 +1430,6 @@ async fn switch_org(
     Ok((org, caller))
 }
 
-/// How many times a loopback switch change tries to record its security
-/// event before answering 500.
-const LOOPBACK_EVENT_TRIES: usize = 3;
-
 /// Whether this org lets apps on a person's computer connect to its plugin
 /// endpoints. Administer on the org.
 #[utoipa::path(
@@ -1457,8 +1478,7 @@ pub(crate) async fn get_loopback_redirects(
         (status = 400, description = "a body that is not `{\"allowed\": true}` or `{\"allowed\": false}`"),
         (status = 403, description = "not an org admin, or `step_up_required` to turn it on"),
         (status = 404, description = "no such org, or the OAuth authorization server is off"),
-        (status = 409, description = "another admin changed it since this request read it"),
-        (status = 500, description = "the switch changed, and its security event could not be recorded after three tries")
+        (status = 409, description = "another admin changed it since this request read it")
     )
 )]
 pub(crate) async fn put_loopback_redirects(
@@ -1476,7 +1496,7 @@ pub(crate) async fn put_loopback_redirects(
         .await
         .map_err(crate::step_up::store_err)?;
     if old == update.allowed {
-        guard.exempt("the switch does not change");
+        guard.unchanged("the switch does not change");
         return Ok(Json(LoopbackRedirectsDto { allowed: old }));
     }
     if update.allowed {
@@ -1490,8 +1510,24 @@ pub(crate) async fn put_loopback_redirects(
         guard.exempt("turning loopback redirects off refuses more apps");
     }
     let now = st.clock.now().await.0;
+    let mut event = crate::step_up::caller_event(
+        &caller,
+        scarab_identity::security_event_kind::OAUTH_LOOPBACK_REDIRECTS_CHANGED,
+        &ops::OAUTH_LOOPBACK_REDIRECTS_PUT,
+        Some(org.clone()),
+        &org,
+        now,
+    );
+    event.confirmation_id = guard.confirmation_id();
+    event.detail = serde_json::json!({ "old": old, "new": update.allowed });
+    // Turning it off must work when the log cannot take the event; turning
+    // it on is not done unrecorded.
+    let record = match update.allowed {
+        true => ChangeRecord::required(event),
+        false => ChangeRecord::best_effort(event),
+    };
     let set = store
-        .set_loopback_redirects(&org, update.allowed, old, &by, now)
+        .set_loopback_redirects(&org, update.allowed, old, &by, now, Some(&record))
         .await
         .map_err(crate::step_up::store_err)?;
     if !set.changed {
@@ -1499,51 +1535,6 @@ pub(crate) async fn put_loopback_redirects(
             "the loopback-redirect switch changed since it was read; reload and choose again"
                 .into(),
         ));
-    }
-    if let Some(log) = st.security_events.as_deref() {
-        let mut ev = crate::step_up::event(
-            scarab_identity::security_event_kind::OAUTH_LOOPBACK_REDIRECTS_CHANGED,
-            &by,
-            caller.event_label(),
-            Some(org.clone()),
-            now,
-        );
-        ev.op = Some(ops::OAUTH_LOOPBACK_REDIRECTS_PUT.id.to_string());
-        ev.target = Some(org.clone());
-        ev.confirmation_id = guard.confirmation_id();
-        ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
-        ev.detail = serde_json::json!({
-            "old": old,
-            "new": update.allowed,
-            "grants_revoked": set.revoked_grants,
-        });
-        // The change is stored, and turning the switch off revoked grants,
-        // so the record must not be lost quietly. The switch and the event
-        // log are separate stores, so the two cannot share a transaction:
-        // the append is tried up to three times, and if it still fails the
-        // caller gets a 500 saying the switch was changed but not recorded.
-        // (`op.authorised`, written before the change when a confirmation
-        // was asked for, already records turning it on.)
-        let mut recorded = log.append(&ev).await;
-        for _ in 1..LOOPBACK_EVENT_TRIES {
-            if recorded.is_ok() {
-                break;
-            }
-            recorded = log.append(&ev).await;
-        }
-        if let Err(e) = recorded {
-            tracing::error!(
-                error = %e,
-                org,
-                grants_revoked = set.revoked_grants,
-                "oauth.loopback_redirects.changed could not be recorded; the switch is changed"
-            );
-            return Err(ApiError::Internal(format!(
-                "the loopback-redirect switch is now {}, and the change could not be recorded \
-                 in the org's security events. An operator finds the error in the server's log",
-                if update.allowed { "on" } else { "off" }
-            )));
-        }
     }
     Ok(Json(LoopbackRedirectsDto {
         allowed: update.allowed,

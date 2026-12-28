@@ -27,7 +27,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use scarab_engine::DbError;
-use scarab_identity::Action;
+use scarab_identity::{Action, ChangeRecord};
 use scarab_policy::library::{
     content_hash, fetched_as, library_name_error, needs_repository_id, repository_given_to,
     trust_match_key, LibraryIdentityChoice, LibraryInstallation, LibraryStore, LibraryStoreError,
@@ -41,13 +41,13 @@ use crate::api::libraries::permissions::{
     check_identity_name, check_install, describe, is_requested, ComparedWith, InstallNames,
     LibraryPermissionsDto,
 };
-use crate::auth::authorize_scoped;
+use crate::auth::{authorize_scoped, authorize_scoped_caller, Caller};
 use crate::base::error::{ApiError, StrictJson};
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
 use crate::govern::libraries::{yank_impact, YankImpactDto};
 use crate::govern::state::GovernState;
-use crate::step_up::GuardCtx;
+use crate::step_up::{change_event, ops, GuardCtx};
 
 /// The longest yank reason kept.
 const MAX_REASON_BYTES: usize = 2_000;
@@ -428,6 +428,17 @@ async fn org_caller(
     Ok(authorize_scoped(st, headers, action, Some(&scope))
         .await?
         .subject)
+}
+
+/// The caller, who holds Administer on `org`, for a handler that hands the
+/// store the change's record.
+async fn org_admin_caller(
+    st: &GovernState,
+    headers: &HeaderMap,
+    org: &str,
+) -> Result<Caller, ApiError> {
+    let scope = rbac_scope(org, None);
+    authorize_scoped_caller(st, headers, Action::Administer, Some(&scope)).await
 }
 
 fn check_hash(h: &str) -> Result<(), ApiError> {
@@ -838,7 +849,7 @@ pub(crate) async fn untrust_library_source(
     Path(org): Path<String>,
     axum::extract::Query(q): axum::extract::Query<UntrustSourceQuery>,
 ) -> Result<StatusCode, ApiError> {
-    org_caller(&st, &headers, &org, Action::Administer).await?;
+    let caller = org_admin_caller(&st, &headers, &org).await?;
     let source = q
         .source
         .as_deref()
@@ -853,11 +864,18 @@ pub(crate) async fn untrust_library_source(
             TrustGrant::RegistryCredential,
         ],
     };
-    let mut removed = false;
-    for grant in grants {
-        removed |= store.untrust_source(&org, &source, grant).await?.is_some();
-    }
-    if !removed {
+    let record = ChangeRecord::best_effort(change_event(
+        &caller,
+        &ops::LIBRARY_UNTRUST,
+        Some(org.clone()),
+        &[&org, &source],
+        None,
+        st.clock.now().await.0,
+    ));
+    let removed = store
+        .untrust_source(&org, &source, &grants, Some(&record))
+        .await?;
+    if removed.is_empty() {
         return Err(ApiError::NotFound);
     }
     Ok(StatusCode::NO_CONTENT)
@@ -1051,6 +1069,7 @@ pub const MAX_NEVER_INSTALLED_VERSIONS: usize = 50;
 )]
 pub(crate) async fn fetch_library(
     State(st): State<GovernState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Json(body): Json<FetchLibraryRequest>,
@@ -1111,6 +1130,9 @@ pub(crate) async fn fetch_library(
             repository_id,
         })
         .await?;
+    // The guard's record names what was fetched, as the catalog cannot read
+    // it from this body.
+    guard.name_target(&src.to_string());
     // Bound what fetches store: an org keeps its most recent fetched
     // versions that were never installed, and the older ones go. A failed
     // prune does not fail the fetch; the next fetch prunes again.
@@ -1538,9 +1560,20 @@ pub(crate) async fn remove_library(
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    org_caller(&st, &headers, &org, Action::Administer).await?;
+    let caller = org_admin_caller(&st, &headers, &org).await?;
     let store = store(&st)?;
-    store.remove(&org, &id).await?.ok_or(ApiError::NotFound)?;
+    let record = ChangeRecord::best_effort(change_event(
+        &caller,
+        &ops::LIBRARY_REMOVE,
+        Some(org.clone()),
+        &[&org, &id],
+        None,
+        st.clock.now().await.0,
+    ));
+    store
+        .remove(&org, &id, Some(&record))
+        .await?
+        .ok_or(ApiError::NotFound)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1567,16 +1600,10 @@ pub(crate) async fn yank_library(
     Path(org): Path<String>,
     StrictJson(body): StrictJson<YankLibraryRequest>,
 ) -> Result<Json<LibraryYankDto>, ApiError> {
-    let caller = crate::auth::authorize_scoped_caller(
-        &st,
-        &headers,
-        Action::Administer,
-        Some(&rbac_scope(&org, None)),
-    )
-    .await?;
+    let caller = org_admin_caller(&st, &headers, &org).await?;
     // The Runs the yank cancels record how the request arrived (ADR-0086 §6).
     let via = caller.delegation_trail();
-    let by = caller.principal.subject;
+    let by = caller.principal.subject.clone();
     check_hash(&body.content_hash)?;
     let reason = body.reason.trim();
     if reason.is_empty() || reason.len() > MAX_REASON_BYTES {
@@ -1586,14 +1613,24 @@ pub(crate) async fn yank_library(
     }
     let now = st.clock.now().await.0;
     let store = store(&st)?;
+    let mut event = change_event(
+        &caller,
+        &ops::LIBRARY_YANK,
+        Some(org.clone()),
+        &[&org, &body.content_hash],
+        None,
+        now,
+    );
+    event.detail = serde_json::json!({ "reason": reason });
+    let yank = LibraryYank {
+        org,
+        content_hash: body.content_hash,
+        reason: reason.to_string(),
+        yanked_by: by.clone(),
+        yanked_at: now,
+    };
     let y = store
-        .yank(&LibraryYank {
-            org,
-            content_hash: body.content_hash,
-            reason: reason.to_string(),
-            yanked_by: by.clone(),
-            yanked_at: now,
-        })
+        .yank(&yank, Some(&ChangeRecord::best_effort(event)))
         .await?;
     tracing::warn!(org = %y.org, version = %y.content_hash, by = %by, "library version yanked");
     let mut dto = described_yank(store, &y).await?;

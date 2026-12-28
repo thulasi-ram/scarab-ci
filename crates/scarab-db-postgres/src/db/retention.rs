@@ -241,7 +241,9 @@ impl RetentionStore for PostgresDb {
         run: &RunId,
         by: Option<&str>,
         at: Timestamp,
+        event: &EventKind,
     ) -> Result<bool, DbError> {
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
         // Deliberately NOT touching `updated_at`: that column is the run's
         // lifecycle clock and the TTL cutoff `gc_workspace_roots` compares
         // against. A pin must not silently re-date the run, or "pinned" and
@@ -252,23 +254,34 @@ impl RetentionStore for PostgresDb {
         .bind(&run.0)
         .bind(at.0)
         .bind(by)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?
         .rows_affected();
-        Ok(n > 0)
+        if n == 0 {
+            return Ok(false);
+        }
+        insert_event(&mut *tx, event).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
     }
 
-    async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError> {
+    async fn unpin_run_snapshots(&self, run: &RunId, event: &EventKind) -> Result<bool, DbError> {
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
         let n = sqlx::query(
             "UPDATE runs SET snapshots_pinned_at = NULL, snapshots_pinned_by = NULL WHERE id = $1",
         )
         .bind(&run.0)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?
         .rows_affected();
-        Ok(n > 0)
+        if n == 0 {
+            return Ok(false);
+        }
+        insert_event(&mut *tx, event).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
     }
 
     async fn run_snapshot_retention(

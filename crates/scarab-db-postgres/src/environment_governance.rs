@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use async_trait::async_trait;
 use sqlx::Row;
 
+use scarab_identity::ChangeRecord;
 use scarab_project::{
     DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
     EnvironmentGovernanceStore, EnvironmentId, EnvironmentNameClaim, EnvironmentProjectEligibility,
@@ -18,6 +19,7 @@ use scarab_project::{
     NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
+use crate::identity::step_up::record_change;
 use crate::org_environments::{
     baseline_rules_from_row, eligible_project_patterns_of, org_environment_from_row,
     org_environment_store_err, protection_rules_from_row, refuse_chart_environment,
@@ -511,6 +513,14 @@ pub(crate) async fn write_eligibility(
     Ok(row)
 }
 
+/// Who makes a governance change and when, and the event written with it.
+#[derive(Clone, Copy)]
+struct Stamp<'a> {
+    updated_by: &'a str,
+    updated_at: i64,
+    record: Option<&'a ChangeRecord>,
+}
+
 /// The four writes behind
 /// [`EnvironmentGovernanceStore::change_environment_governance`], one per
 /// kind of change. `expected` is the change's.
@@ -521,9 +531,13 @@ impl PostgresDb {
         environment: &str,
         protection: &EnvironmentProtectionRules,
         expected: Option<&EnvironmentProtectionRules>,
-        updated_by: &str,
-        updated_at: i64,
+        stamp: Stamp<'_>,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        let Stamp {
+            updated_by,
+            updated_at,
+            record,
+        } = stamp;
         let mut tx = self
             .pool()
             .begin()
@@ -549,6 +563,9 @@ impl PostgresDb {
         )
         .await?;
         let stored = stored_environment(&mut tx, &row, org, environment).await?;
+        record_change(&mut tx, record)
+            .await
+            .map_err(org_environment_store_err)?;
         tx.commit().await.map_err(org_environment_store_err)?;
         Ok(stored)
     }
@@ -559,9 +576,13 @@ impl PostgresDb {
         environment: &str,
         eligibility: &NewEnvironmentProjectEligibility,
         expected: Option<&EnvironmentProjectEligibility>,
-        updated_by: &str,
-        updated_at: i64,
+        stamp: Stamp<'_>,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        let Stamp {
+            updated_by,
+            updated_at,
+            record,
+        } = stamp;
         let mut tx = self
             .pool()
             .begin()
@@ -588,6 +609,9 @@ impl PostgresDb {
         )
         .await?;
         let stored = stored_environment(&mut tx, &row, org, environment).await?;
+        record_change(&mut tx, record)
+            .await
+            .map_err(org_environment_store_err)?;
         tx.commit().await.map_err(org_environment_store_err)?;
         Ok(stored)
     }
@@ -596,9 +620,13 @@ impl PostgresDb {
         &self,
         overlay: &EnvironmentProjectOverlay,
         expected: Option<Option<&EnvironmentProjectOverlay>>,
-        updated_by: &str,
-        updated_at: i64,
+        stamp: Stamp<'_>,
     ) -> Result<(), OrgEnvironmentError> {
+        let Stamp {
+            updated_by,
+            updated_at,
+            record,
+        } = stamp;
         let wait_timer_s = wait_timer_column(&overlay.rules)?;
         match expected {
             None => {}
@@ -642,11 +670,19 @@ impl PostgresDb {
                 if inserted != 1 {
                     return Err(OrgEnvironmentError::changed_concurrently());
                 }
+                record_change(&mut tx, record)
+                    .await
+                    .map_err(org_environment_store_err)?;
                 tx.commit().await.map_err(org_environment_store_err)?;
                 return Ok(());
             }
             Some(Some(old)) => {
                 let old_wait_timer_s = wait_timer_column(&old.rules)?;
+                let mut tx = self
+                    .pool()
+                    .begin()
+                    .await
+                    .map_err(org_environment_store_err)?;
                 let updated = bind_overlay_rules(
                     overlay_write(
                         &OVERLAYS.update_if_unchanged,
@@ -658,17 +694,25 @@ impl PostgresDb {
                     &old.rules,
                     old_wait_timer_s,
                 )
-                .execute(self.pool())
+                .execute(&mut *tx)
                 .await
                 .map_err(org_environment_store_err)?
                 .rows_affected();
-                return if updated == 1 {
-                    Ok(())
-                } else {
-                    Err(missed(self.pool(), &overlay.org, &overlay.environment).await)
-                };
+                if updated != 1 {
+                    // Read on this transaction: it holds a connection.
+                    return Err(missed(&mut *tx, &overlay.org, &overlay.environment).await);
+                }
+                record_change(&mut tx, record)
+                    .await
+                    .map_err(org_environment_store_err)?;
+                return tx.commit().await.map_err(org_environment_store_err);
             }
         }
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(org_environment_store_err)?;
         overlay_write(
             &OVERLAYS.upsert,
             overlay,
@@ -676,19 +720,26 @@ impl PostgresDb {
             updated_by,
             updated_at,
         )
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(|e| write_err(e, &overlay.org, &overlay.environment))?;
-        Ok(())
+        record_change(&mut tx, record)
+            .await
+            .map_err(org_environment_store_err)?;
+        tx.commit().await.map_err(org_environment_store_err)
     }
 
     async fn put_project_privilege_grant(
         &self,
         grant: &EnvironmentProjectPrivilegeGrant,
         expected: Option<Option<&EnvironmentProjectPrivilegeGrant>>,
-        updated_by: &str,
-        updated_at: i64,
+        stamp: Stamp<'_>,
     ) -> Result<(), OrgEnvironmentError> {
+        let Stamp {
+            updated_by,
+            updated_at,
+            record,
+        } = stamp;
         let images = serde_json::to_value(&grant.privileged_images)
             .map_err(|e| OrgEnvironmentError::Store(e.to_string()))?;
         let mut tx = self
@@ -747,6 +798,9 @@ impl PostgresDb {
                 }
             }
         }
+        record_change(&mut tx, record)
+            .await
+            .map_err(org_environment_store_err)?;
         tx.commit().await.map_err(org_environment_store_err)
     }
 }
@@ -758,7 +812,13 @@ impl EnvironmentGovernanceStore for PostgresDb {
         change: EnvironmentGovernanceChange<'_>,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError> {
+        let stamp = Stamp {
+            updated_by,
+            updated_at,
+            record,
+        };
         match change {
             EnvironmentGovernanceChange::Baseline {
                 org,
@@ -766,7 +826,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
                 rules,
                 expected,
             } => self
-                .put_baseline(org, environment, rules, expected, updated_by, updated_at)
+                .put_baseline(org, environment, rules, expected, stamp)
                 .await
                 .map(Some),
             EnvironmentGovernanceChange::Eligibility {
@@ -775,22 +835,15 @@ impl EnvironmentGovernanceStore for PostgresDb {
                 eligibility,
                 expected,
             } => self
-                .put_eligibility(
-                    org,
-                    environment,
-                    eligibility,
-                    expected,
-                    updated_by,
-                    updated_at,
-                )
+                .put_eligibility(org, environment, eligibility, expected, stamp)
                 .await
                 .map(Some),
             EnvironmentGovernanceChange::ProjectOverlay { overlay, expected } => self
-                .put_project_overlay(overlay, expected, updated_by, updated_at)
+                .put_project_overlay(overlay, expected, stamp)
                 .await
                 .map(|()| None),
             EnvironmentGovernanceChange::ProjectPrivilegeGrant { grant, expected } => self
-                .put_project_privilege_grant(grant, expected, updated_by, updated_at)
+                .put_project_privilege_grant(grant, expected, stamp)
                 .await
                 .map(|()| None),
         }
@@ -964,6 +1017,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         org: &str,
         environment: &str,
         project: &str,
+        record: Option<&ChangeRecord>,
     ) -> Result<bool, OrgEnvironmentError> {
         let mut tx = self
             .pool()
@@ -984,9 +1038,16 @@ impl EnvironmentGovernanceStore for PostgresDb {
         .await
         .map_err(org_environment_store_err)?
         .rows_affected();
+        if deleted == 0 {
+            return Ok(false);
+        }
+        record_change(&mut tx, record)
+            .await
+            .map_err(org_environment_store_err)?;
         tx.commit().await.map_err(org_environment_store_err)?;
-        Ok(deleted > 0)
+        Ok(true)
     }
+
     async fn claim_environment_name(
         &self,
         org: &str,

@@ -289,6 +289,7 @@ impl World {
                 },
                 "seed",
                 0,
+                None,
             )
             .await
             .unwrap();
@@ -558,7 +559,10 @@ async fn run_creation_refuses_a_missing_required_entry_and_runs_without_an_optio
                 _ => None,
             };
             if let Some(grant) = grant {
-                w.libs.untrust_source("acme", FILE, grant).await.unwrap();
+                w.libs
+                    .untrust_source("acme", FILE, &[grant], None)
+                    .await
+                    .unwrap();
             }
             let out = w.trigger(&yaml, &push()).await;
             if required && missing != "nothing" {

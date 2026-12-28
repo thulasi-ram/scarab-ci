@@ -3,7 +3,7 @@
 
 use super::{op, A, ADMIN};
 use crate::step_up::ops::describe::describe_moves_repair;
-use crate::step_up::ops::{Class, Op, OrgOf};
+use crate::step_up::ops::{Class, Op, OrgOf, Recorded};
 
 // A Repair (git-bug 38f1443): a repository created again on the forge
 // takes over a Project, with its secrets, grants and role bindings, or a
@@ -15,6 +15,7 @@ pub static DIAGNOSIS_REPAIR: Op = op(
     "diagnosis.repair",
     "Repair a Diagnosis (a new repository takes over a Project, or a Project moves to another connection)",
     Class::CrownJewel(A),
+    Recorded::InTransaction,
     "§3 ForgeConnection edits (which repository a Project is)",
     ADMIN,
     OrgOf::Path("org"),
@@ -41,6 +42,7 @@ pub static DIAGNOSIS_MOVE_CHECK: Op = op(
     "diagnosis.move.check",
     "Check a Project's move to another connection",
     Class::NotGoverned("reads the forge and records a Diagnosis for review; moves nothing"),
+    Recorded::ByHandler,
     "§3 ForgeConnection edits: the move itself is diagnosis.repair",
     ADMIN,
     OrgOf::Path("org"),
@@ -61,6 +63,7 @@ pub static DIAGNOSIS_MOVES_REPAIR: Op = op(
     "diagnosis.moves.repair",
     "Move Projects to another connection",
     Class::CrownJewel(A),
+    Recorded::InTransaction,
     "§3 ForgeConnection edits (which connection a Project is bound through)",
     ADMIN,
     OrgOf::Path("org"),
@@ -75,6 +78,7 @@ pub static DIAGNOSIS_MOVES_CHECK: Op = op(
     "diagnosis.moves.check",
     "Check the moves of a connection's Projects to another connection",
     Class::NotGoverned("reads the forge and records Diagnoses for review; moves nothing"),
+    Recorded::ByHandler,
     "§3 ForgeConnection edits: the moves themselves are diagnosis.moves.repair",
     ADMIN,
     OrgOf::Path("org"),

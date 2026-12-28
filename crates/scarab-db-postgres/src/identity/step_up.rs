@@ -12,14 +12,15 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use sqlx::Row;
+use sqlx::{Acquire, Row};
 
 use scarab_identity::{
-    ChallengePurpose, ChallengeStore, ConfirmationKind, IdentityError, OrgSecurityEventLog,
-    Passkey, PasskeyStore, PasskeyUse, SecurityEvent, SecurityEventFilter, StepUpConfirmation,
-    StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
+    ChallengePurpose, ChallengeStore, ChangeRecord, ConfirmationKind, IdentityError,
+    OrgSecurityEventLog, Passkey, PasskeyStore, PasskeyUse, SecurityEvent, SecurityEventFilter,
+    StepUpConfirmation, StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
     StepUpConfirmationRequestPendingCaps, StepUpConfirmationRequestRaiseOutcome,
     StepUpConfirmationRequestState, StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
+    WhenUnrecorded,
 };
 
 use crate::{identity_err, role_from_str, role_str, PostgresDb};
@@ -183,35 +184,6 @@ impl PostgresDb {
         Ok(dropped)
     }
 
-    /// Revoke API token `id` at `now_ms` and append `event`. `false`, with
-    /// no event, when it was already revoked or does not exist.
-    pub async fn revoke_token_recorded(
-        &self,
-        id: &str,
-        now_ms: i64,
-        event: &SecurityEvent,
-    ) -> Result<bool, IdentityError> {
-        let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        let revoked = sqlx::query(
-            "UPDATE api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL",
-        )
-        .bind(id)
-        .bind(now_ms)
-        .execute(&mut *tx)
-        .await
-        .map_err(identity_err)?
-        .rows_affected()
-            > 0;
-        if !revoked {
-            return Ok(false);
-        }
-        insert_security_event(&mut *tx, event)
-            .await
-            .map_err(identity_err)?;
-        tx.commit().await.map_err(identity_err)?;
-        Ok(true)
-    }
-
     /// Replace `list`'s approvers `from` (as read) with `to` and append
     /// `event`. `false`, with nothing written, when the list is no longer
     /// `from` (or, for a baseline, its required count changed; for an
@@ -324,6 +296,53 @@ pub(crate) async fn insert_security_event<'e, E: sqlx::PgExecutor<'e>>(
     .bind(&e.detail)
     .fetch_one(ex)
     .await
+}
+
+/// How long the event of a change that stands without it may wait for a lock
+/// on the log.
+const BEST_EFFORT_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '2s'";
+
+/// Append `record`'s event inside `tx`: the last statement before the commit,
+/// once the change is made. A change that must work without its event (a kill,
+/// a revoke) appends it under a savepoint, so an append that fails, or that
+/// waits on a lock for longer than two seconds, undoes only itself: it is
+/// logged, and the change commits.
+pub(crate) async fn record_change(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    record: Option<&ChangeRecord>,
+) -> Result<(), sqlx::Error> {
+    let Some(ChangeRecord {
+        event,
+        when_unrecorded,
+    }) = record
+    else {
+        return Ok(());
+    };
+    if *when_unrecorded == WhenUnrecorded::RefuseChange {
+        return insert_security_event(&mut **tx, event).await.map(|_| ());
+    }
+    let mut savepoint = tx.begin().await?;
+    let appended = match sqlx::query(BEST_EFFORT_LOCK_TIMEOUT)
+        .execute(&mut *savepoint)
+        .await
+    {
+        Ok(_) => insert_security_event(&mut *savepoint, event).await,
+        Err(e) => Err(e),
+    };
+    match appended {
+        Ok(_) => savepoint.commit().await,
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                kind = %event.kind,
+                op = event.op.as_deref().unwrap_or_default(),
+                acted_on = event.target.as_deref().unwrap_or_default(),
+                subject = %event.subject,
+                "a change is made and the security event log did not take its event"
+            );
+            savepoint.rollback().await
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -507,26 +526,46 @@ impl PasskeyStore for PostgresDb {
             > 0)
     }
 
-    async fn remove(&self, principal: &str, id: &str) -> Result<bool, IdentityError> {
-        Ok(
-            sqlx::query("DELETE FROM passkeys WHERE principal_id = $1 AND id = $2")
-                .bind(principal)
-                .bind(id)
-                .execute(self.pool())
-                .await
-                .map_err(identity_err)?
-                .rows_affected()
-                > 0,
-        )
-    }
-
-    async fn remove_all(&self, principal: &str) -> Result<u64, IdentityError> {
-        Ok(sqlx::query("DELETE FROM passkeys WHERE principal_id = $1")
+    async fn remove(
+        &self,
+        principal: &str,
+        id: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<bool, IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        let removed = sqlx::query("DELETE FROM passkeys WHERE principal_id = $1 AND id = $2")
             .bind(principal)
-            .execute(self.pool())
+            .bind(id)
+            .execute(&mut *tx)
             .await
             .map_err(identity_err)?
-            .rows_affected())
+            .rows_affected();
+        if removed == 0 {
+            return Ok(false);
+        }
+        record_change(&mut tx, record).await.map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)?;
+        Ok(true)
+    }
+
+    async fn remove_all(
+        &self,
+        principal: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<u64, IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        let removed = sqlx::query("DELETE FROM passkeys WHERE principal_id = $1")
+            .bind(principal)
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?
+            .rows_affected();
+        let record = record.map(|r| r.noting("removed", removed.into()));
+        record_change(&mut tx, record.as_ref())
+            .await
+            .map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)?;
+        Ok(removed)
     }
 
     async fn principals_with_passkeys(

@@ -2,24 +2,32 @@
 //! [`ForkRunApprovalStore`] and a [`LeakCheckLimitsStore`].
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
 use scarab_identity::{
-    fork_run_approval_org_key, ForkRunApproval, ForkRunApprovalStore, IdentityError,
+    fork_run_approval_org_key, ChangeRecord, ForkRunApproval, ForkRunApprovalStore, IdentityError,
     LeakCheckLimits, LeakCheckLimitsStore,
 };
+
+use crate::step_up::{ChangeLog, InMemorySecurityEvents};
 
 /// Each org's Fork Run approval setting, in memory.
 #[derive(Default)]
 pub struct InMemoryForkRunApproval {
     settings: Mutex<BTreeMap<String, ForkRunApproval>>,
+    changes: ChangeLog,
 }
 
 impl InMemoryForkRunApproval {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Write the event of each change to `log`.
+    pub fn record_changes_in(&self, log: Arc<InMemorySecurityEvents>) {
+        self.changes.wire(log);
     }
 }
 
@@ -41,12 +49,14 @@ impl ForkRunApprovalStore for InMemoryForkRunApproval {
         new: ForkRunApproval,
         _updated_by: &str,
         _updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<bool, IdentityError> {
         let mut settings = self.settings.lock().unwrap();
         let key = fork_run_approval_org_key(org);
         if settings.get(&key).copied().unwrap_or_default() != expected {
             return Ok(false);
         }
+        self.changes.write(record)?;
         settings.insert(key, new);
         Ok(true)
     }
@@ -56,11 +66,17 @@ impl ForkRunApprovalStore for InMemoryForkRunApproval {
 #[derive(Default)]
 pub struct InMemoryLeakCheckLimits {
     limits: Mutex<BTreeMap<String, LeakCheckLimits>>,
+    changes: ChangeLog,
 }
 
 impl InMemoryLeakCheckLimits {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Write the event of each change to `log`.
+    pub fn record_changes_in(&self, log: Arc<InMemorySecurityEvents>) {
+        self.changes.wire(log);
     }
 }
 
@@ -76,7 +92,14 @@ impl LeakCheckLimitsStore for InMemoryLeakCheckLimits {
         limits: LeakCheckLimits,
         _updated_by: &str,
         _updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<LeakCheckLimits>, IdentityError> {
-        Ok(self.limits.lock().unwrap().insert(org.to_string(), limits))
+        let mut stored = self.limits.lock().unwrap();
+        let old = stored.get(org).copied();
+        let replaced = old.unwrap_or_default();
+        let record = record.map(|r| r.noting("old", replaced.as_detail()));
+        self.changes.write(record.as_ref())?;
+        stored.insert(org.to_string(), limits);
+        Ok(old)
     }
 }

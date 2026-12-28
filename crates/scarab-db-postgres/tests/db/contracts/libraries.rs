@@ -238,7 +238,7 @@ async fn id_of_a_removed_version(store: &dyn LibraryStore) {
     assert_eq!(id(fetched(DEPLOY_FILE, 200)).await, None);
     assert_eq!(holds(store, &old).await, (true, false));
 
-    store.remove("acme", &installed.id).await.unwrap();
+    store.remove("acme", &installed.id, None).await.unwrap();
     assert_eq!(
         id(fetched("github.com/acme/fork//deploy.yaml", 300)).await,
         None
@@ -596,7 +596,7 @@ async fn ids(store: &dyn LibraryStore) {
     );
 
     // Removed, the id names nothing; installed again, it gets a new one.
-    store.remove("acme", &acme.id).await.unwrap();
+    store.remove("acme", &acme.id, None).await.unwrap();
     assert_eq!(
         store.installation_by_id("acme", &acme.id).await.unwrap(),
         None
@@ -660,17 +660,17 @@ async fn trust(store: &dyn LibraryStore) {
     // Removing one grant keeps the other.
     assert_eq!(
         store
-            .untrust_source("acme", SRC, TrustGrant::ForgeCredentials)
+            .untrust_source("acme", SRC, &[TrustGrant::ForgeCredentials], None)
             .await
             .unwrap(),
-        Some(forge("amy", 1))
+        vec![forge("amy", 1)]
     );
     assert_eq!(
         store
-            .untrust_source("acme", SRC, TrustGrant::ForgeCredentials)
+            .untrust_source("acme", SRC, &[TrustGrant::ForgeCredentials], None)
             .await
             .unwrap(),
-        None
+        vec![]
     );
     assert_eq!(
         store.trusted_sources("acme").await.unwrap(),
@@ -678,17 +678,17 @@ async fn trust(store: &dyn LibraryStore) {
     );
     assert_eq!(
         store
-            .untrust_source("acme", SRC, TrustGrant::BuildSandbox)
+            .untrust_source("acme", SRC, &[TrustGrant::BuildSandbox], None)
             .await
             .unwrap(),
-        Some(sandbox("bob", 3))
+        vec![sandbox("bob", 3)]
     );
     assert_eq!(
         store
-            .untrust_source("acme", SRC, TrustGrant::RegistryCredential)
+            .untrust_source("acme", SRC, &[TrustGrant::RegistryCredential], None)
             .await
             .unwrap(),
-        Some(registry("cat", 4))
+        vec![registry("cat", 4)]
     );
     assert!(store.trusted_sources("acme").await.unwrap().is_empty());
 }
@@ -860,10 +860,10 @@ async fn installs(store: &dyn LibraryStore) {
 
     assert_eq!(store.installations("acme").await.unwrap(), vec![up.clone()]);
     assert_eq!(
-        store.remove("acme", &up.id).await.unwrap(),
+        store.remove("acme", &up.id, None).await.unwrap(),
         Some(up.clone())
     );
-    assert_eq!(store.remove("acme", &up.id).await.unwrap(), None);
+    assert_eq!(store.remove("acme", &up.id, None).await.unwrap(), None);
     assert!(store.installations("acme").await.unwrap().is_empty());
     // The version stays, so Runs that used it still show what they ran.
     assert!(store
@@ -886,20 +886,23 @@ async fn yanks(store: &dyn LibraryStore) {
         yanked_by: "user:amy".into(),
         yanked_at: 5,
     };
-    assert_eq!(store.yank(&y).await.unwrap(), y);
+    assert_eq!(store.yank(&y, None).await.unwrap(), y);
     // A second yank keeps the first.
     let later = LibraryYank {
         reason: "other".into(),
         yanked_at: 6,
         ..y.clone()
     };
-    assert_eq!(store.yank(&later).await.unwrap(), y);
+    assert_eq!(store.yank(&later, None).await.unwrap(), y);
     // A version this org never fetched cannot be yanked.
     let err = store
-        .yank(&LibraryYank {
-            content_hash: "e".repeat(64),
-            ..y.clone()
-        })
+        .yank(
+            &LibraryYank {
+                content_hash: "e".repeat(64),
+                ..y.clone()
+            },
+            None,
+        )
         .await
         .unwrap_err();
     assert!(
@@ -950,15 +953,18 @@ async fn prune_never_installed(store: &dyn LibraryStore) {
         .install(&install("acme", &hashes[0], 10), &Replaces::Nothing)
         .await
         .unwrap();
-    store.remove("acme", &first.id).await.unwrap();
+    store.remove("acme", &first.id, None).await.unwrap();
     store
-        .yank(&LibraryYank {
-            org: "acme".into(),
-            content_hash: hashes[1].clone(),
-            reason: "r".into(),
-            yanked_by: "amy".into(),
-            yanked_at: 11,
-        })
+        .yank(
+            &LibraryYank {
+                org: "acme".into(),
+                content_hash: hashes[1].clone(),
+                reason: "r".into(),
+                yanked_by: "amy".into(),
+                yanked_at: 11,
+            },
+            None,
+        )
         .await
         .unwrap();
 
@@ -1395,7 +1401,7 @@ async fn an_install_and_an_untrust_wait_for_the_sources_trust_lock() {
     let untruster = {
         let db = PostgresDb::with_pool(tdb.pool.clone());
         tokio::spawn(async move {
-            db.untrust_source("acme", key, TrustGrant::BuildSandbox)
+            db.untrust_source("acme", key, &[TrustGrant::BuildSandbox], None)
                 .await
         })
     };
@@ -1406,7 +1412,7 @@ async fn an_install_and_an_untrust_wait_for_the_sources_trust_lock() {
     );
     assert_eq!(db.trusted_sources("acme").await.unwrap().len(), 1);
     held.commit().await.unwrap();
-    assert!(untruster.await.unwrap().unwrap().is_some());
+    assert_eq!(untruster.await.unwrap().unwrap().len(), 1);
     assert!(db.trusted_sources("acme").await.unwrap().is_empty());
     tdb.cleanup().await;
 }

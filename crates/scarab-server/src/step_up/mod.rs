@@ -41,7 +41,7 @@ pub use service::{
     StepUpService, REQUEST_INTERRUPTED_AFTER_MS, REQUEST_REPLAY_TIMEOUT_MS, RETENTION_CALLER,
 };
 
-pub use ops::{Class, Mode, Op, OpInput, OpSummary, OrgOf, ProjectOf, StepUpMachineUse};
+pub use ops::{Class, Mode, Op, OpInput, OpSummary, OrgOf, ProjectOf, Recorded, StepUpMachineUse};
 
 use crate::auth::Caller;
 use crate::base::error::{ApiError, JsonBody};
@@ -512,6 +512,47 @@ pub(crate) fn event(
     }
 }
 
+/// An event `kind` of `caller`'s operation `op` on `target`: [`event`] with
+/// the caller's session. `org` is the Org whose log it lands in, one the
+/// caller holds a role in ([`holds_role_in`](crate::auth::roles::holds_role_in)).
+pub(crate) fn caller_event(
+    caller: &Caller,
+    kind: &str,
+    op: &Op,
+    org: Option<String>,
+    target: &str,
+    now: i64,
+) -> SecurityEvent {
+    let mut ev = event(
+        kind,
+        &caller.principal.subject,
+        caller.event_label(),
+        org,
+        now,
+    );
+    ev.op = Some(op.id.to_string());
+    ev.target = Some(target.to_string()).filter(|t| !t.is_empty());
+    ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
+    ev
+}
+
+/// The `op.completed` event of an operation whose store records it
+/// ([`Recorded::InTransaction`]), for the store to append with the change.
+/// `target` is what the operation's own [`Op::target`] names, part by part.
+pub(crate) fn change_event(
+    caller: &Caller,
+    op: &Op,
+    org: Option<String>,
+    target: &[&str],
+    confirmation: Option<String>,
+    now: i64,
+) -> SecurityEvent {
+    let target = ops::escape_invisible(&target.join("/"));
+    let mut ev = caller_event(caller, kind::OP_COMPLETED, op, org, &target, now);
+    ev.confirmation_id = confirmation;
+    ev
+}
+
 /// What a window or action challenge minted by [`require`] keeps as its
 /// `summary`: the operation, the Org the guard resolved for it, and what the
 /// human is asked to confirm. The confirm endpoint reads it back, so the
@@ -648,6 +689,9 @@ pub(crate) enum Ticket {
     Unresolved,
     /// Not needed (a tightening, or step-up is off).
     Exempt(&'static str),
+    /// Not needed, and the request changes nothing: there is nothing to
+    /// record.
+    Unchanged(&'static str),
     /// Satisfied, by this confirmation (`None`: step-up is off).
     Authorised(Option<String>),
 }
@@ -687,17 +731,7 @@ impl Prepared {
     /// A fresh event about this request: its caller, Org and session, the
     /// operation `op` and what it acts on (`target`).
     pub(crate) fn event(&self, kind: &str, op: &Op, target: &str, now: i64) -> SecurityEvent {
-        let mut ev = event(
-            kind,
-            &self.caller.principal.subject,
-            self.caller.event_label(),
-            self.org.clone(),
-            now,
-        );
-        ev.op = Some(op.id.to_string());
-        ev.target = Some(target.to_string());
-        ev.session_hash = self.caller.session.as_ref().map(|s| s.id_hash.clone());
-        ev
+        caller_event(&self.caller, kind, op, self.org.clone(), target, now)
     }
 
     /// [`event`](Self::event) for a `step_up.refused`, its detail naming the
@@ -716,11 +750,12 @@ impl Prepared {
     }
 }
 
-/// Inserted into a Conditional route's request by the guard; the handler
-/// answers it with [`require`](GuardCtx::require) or
-/// [`exempt`](GuardCtx::exempt) before it writes. A 2xx answer with the
-/// question unanswered is a bug: a debug build panics, a release build logs
-/// `guard.not_consulted`.
+/// Inserted into a request by the guard. A Conditional route's handler
+/// answers it with [`require`](GuardCtx::require),
+/// [`exempt`](GuardCtx::exempt) or [`unchanged`](GuardCtx::unchanged) before
+/// it writes. A 2xx answer with the question unanswered is a bug: a debug
+/// build panics, a release build logs `guard.not_consulted`. Any other
+/// handler may name what it did, for the record the guard writes.
 #[derive(Clone)]
 pub struct GuardCtx {
     pub(crate) op: &'static Op,
@@ -760,14 +795,16 @@ impl GuardCtx {
     /// handler named after it.
     pub(crate) fn target(&self, base: &str) -> String {
         match &*self.named.lock().unwrap() {
+            Some(last) if base.is_empty() => last.clone(),
             Some(last) => format!("{base}/{last}"),
             None => base.to_string(),
         }
     }
 
     /// Record `value` under `key` in this operation's `op.completed` event
-    /// (written by the guard once the handler answers; none while step-up
-    /// is off).
+    /// (written by the guard once the handler answers). An operation its
+    /// store records ([`Recorded::InTransaction`]) gets one for it too, to
+    /// say what the store's events do not.
     pub(crate) fn note_completed(&self, key: &str, value: serde_json::Value) {
         self.completed_detail
             .lock()
@@ -857,6 +894,16 @@ impl GuardCtx {
     /// The change does not loosen anything: no step-up.
     pub(crate) fn exempt(&self, why: &'static str) {
         *self.ticket.lock().unwrap() = Ticket::Exempt(why);
+    }
+
+    /// The request changes nothing: no step-up, and the guard records
+    /// nothing. One that was confirmed keeps its confirmation, and its
+    /// record.
+    pub(crate) fn unchanged(&self, why: &'static str) {
+        let mut ticket = self.ticket.lock().unwrap();
+        if !matches!(*ticket, Ticket::Authorised(_)) {
+            *ticket = Ticket::Unchanged(why);
+        }
     }
 }
 

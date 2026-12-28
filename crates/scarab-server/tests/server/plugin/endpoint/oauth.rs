@@ -553,7 +553,7 @@ async fn the_endpoint_refuses_before_the_plugin_is_reached() {
     let other = put_oauth_token(&w.pg, "t-other", "acme", &resource("0000000009")).await;
     let globex = put_oauth_token(&w.pg, "t-globex", "globex", &resource(ID)).await;
     let revoked = put_oauth_token(&w.pg, "t-revoked", "acme", &resource(ID)).await;
-    ApiTokenStore::revoke(&*w.pg, "t-revoked", CLOCK_START_MS)
+    ApiTokenStore::revoke(&*w.pg, "t-revoked", CLOCK_START_MS, None)
         .await
         .unwrap();
     let missing = put_oauth_token(&w.pg, "t-missing", "acme", &resource("0000000009")).await;
@@ -766,6 +766,7 @@ async fn an_installation_that_cannot_run_answers_503_and_names_nothing_to_a_stra
         InstallationState::Killed,
         "ada",
         CLOCK_START_MS,
+        None,
     )
     .await
     .unwrap();
@@ -803,6 +804,7 @@ async fn an_installation_that_cannot_run_answers_503_and_names_nothing_to_a_stra
         InstallationState::Enabled,
         "ada",
         CLOCK_START_MS,
+        None,
     )
     .await
     .unwrap();
@@ -1484,7 +1486,15 @@ async fn a_code_is_checked_before_it_is_spent() {
         return;
     };
     let set = |state| {
-        PluginStore::set_installation_state(&*w.pg, "acme", NAME, state, "ada", CLOCK_START_MS)
+        PluginStore::set_installation_state(
+            &*w.pg,
+            "acme",
+            NAME,
+            state,
+            "ada",
+            CLOCK_START_MS,
+            None,
+        )
     };
     for (seed, with_resource) in [('p', false), ('q', true)] {
         let v = verifier(seed);
@@ -1555,9 +1565,17 @@ async fn kill_keeps_a_grant_and_a_removed_host_disconnect_age_or_uninstall_ends_
     // Kill: 503, the grant stays.
     let (_, secret) = connect(&w, 'k').await;
     for state in [InstallationState::Killed, InstallationState::Enabled] {
-        PluginStore::set_installation_state(&*w.pg, "acme", NAME, state, "ada", CLOCK_START_MS)
-            .await
-            .unwrap();
+        PluginStore::set_installation_state(
+            &*w.pg,
+            "acme",
+            NAME,
+            state,
+            "ada",
+            CLOCK_START_MS,
+            None,
+        )
+        .await
+        .unwrap();
         if state == InstallationState::Killed {
             let (status, answer) = refresh(&w.app, &secret).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");

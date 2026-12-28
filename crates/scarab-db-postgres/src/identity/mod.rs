@@ -1864,7 +1864,13 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         Ok(rows.iter().filter_map(api_token_from_row).collect())
     }
 
-    async fn revoke(&self, id: &str, now_ms: i64) -> Result<bool, scarab_identity::IdentityError> {
+    async fn revoke(
+        &self,
+        id: &str,
+        now_ms: i64,
+        record: Option<&scarab_identity::ChangeRecord>,
+    ) -> Result<bool, scarab_identity::IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
         // `revoked_at IS NULL` makes this idempotent AND honest: a second
         // revoke reports false rather than moving the stamp, so the record of
         // when the credential actually died is never rewritten.
@@ -1873,10 +1879,17 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         )
         .bind(id)
         .bind(now_ms)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(identity_err)?;
-        Ok(done.rows_affected() > 0)
+        if done.rows_affected() == 0 {
+            return Ok(false);
+        }
+        step_up::record_change(&mut tx, record)
+            .await
+            .map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)?;
+        Ok(true)
     }
 
     async fn touch(

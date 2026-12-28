@@ -123,6 +123,7 @@ async fn every_overlay_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
             },
             "amy",
             1,
+            None,
         )
         .await
         .unwrap();
@@ -134,6 +135,7 @@ async fn every_overlay_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
             },
             "bob",
             2,
+            None,
         )
         .await
         .unwrap();
@@ -145,6 +147,7 @@ async fn every_overlay_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
                 },
                 "amy",
                 3,
+                None,
             )
             .await,
             field,
@@ -163,6 +166,7 @@ async fn every_overlay_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
             },
             "amy",
             4,
+            None,
         )
         .await
         .unwrap();
@@ -270,6 +274,7 @@ async fn every_grant_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
             },
             "amy",
             1,
+            None,
         )
         .await
         .unwrap();
@@ -280,6 +285,7 @@ async fn every_grant_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
             },
             "bob",
             2,
+            None,
         )
         .await
         .unwrap();
@@ -291,6 +297,7 @@ async fn every_grant_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
                 },
                 "amy",
                 3,
+                None,
             )
             .await,
             field,
@@ -307,6 +314,7 @@ async fn every_grant_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
             },
             "amy",
             4,
+            None,
         )
         .await
         .unwrap();
@@ -330,6 +338,7 @@ async fn overlay_insert_requires_eligibility(s: &dyn EnvironmentGovernanceStore)
         },
         "amy",
         1,
+        None,
     )
     .await
     .unwrap();
@@ -345,6 +354,7 @@ async fn overlay_insert_requires_eligibility(s: &dyn EnvironmentGovernanceStore)
             },
             "amy",
             2,
+            None,
         )
         .await;
     assert!(
@@ -359,6 +369,7 @@ async fn overlay_insert_requires_eligibility(s: &dyn EnvironmentGovernanceStore)
         },
         "amy",
         3,
+        None,
     )
     .await
     .unwrap();
@@ -401,6 +412,7 @@ macro_rules! contract_test {
                     },
                     "seed",
                     1,
+                    None,
                 )
                 .await
                 .unwrap();

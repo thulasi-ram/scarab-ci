@@ -146,6 +146,7 @@ async fn server(store: Store) -> Option<Server> {
                 },
                 "amy",
                 1,
+                None,
             )
             .await
             .unwrap();

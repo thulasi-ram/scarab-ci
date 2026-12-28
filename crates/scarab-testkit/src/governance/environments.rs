@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use scarab_forge::project_name_key;
-use scarab_identity::GroupUse;
+use scarab_identity::{ChangeRecord, GroupUse};
 use scarab_project::{
     DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
     EnvironmentGovernanceStore, EnvironmentId, EnvironmentNameClaim, EnvironmentProjectEligibility,
@@ -21,6 +21,8 @@ use scarab_project::{
     NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
     ENVIRONMENT_ID_RANDOM_CHARS,
 };
+
+use crate::step_up::{ChangeLog, InMemorySecurityEvents};
 
 type EnvironmentKey = (String, String);
 /// `(org, environment, project_name_key(project))`: a Project is matched
@@ -43,6 +45,7 @@ pub struct InMemoryEnvironmentGovernance {
     /// The names a Duplicate holds a claim on, as the Postgres store's
     /// advisory locks.
     claims: Arc<Mutex<BTreeSet<EnvironmentKey>>>,
+    changes: ChangeLog,
 }
 
 /// One held name claim: removed from the set when dropped.
@@ -146,6 +149,16 @@ fn new_environment(
 impl InMemoryEnvironmentGovernance {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Write the event of each change that carries one to `log`.
+    pub fn record_changes_in(&self, log: Arc<InMemorySecurityEvents>) {
+        self.changes.wire(log);
+    }
+
+    fn write_record(&self, record: Option<&ChangeRecord>) -> Result<(), OrgEnvironmentError> {
+        let written = self.changes.write(record);
+        written.map_err(|e| OrgEnvironmentError::Store(e.to_string()))
     }
 
     /// Seed an Environment with the permissive baseline and `eligibility`,
@@ -275,6 +288,14 @@ impl InMemoryEnvironmentGovernance {
     }
 }
 
+/// Who makes a governance change and when, and the event written with it.
+#[derive(Clone, Copy)]
+struct Stamp<'a> {
+    updated_by: &'a str,
+    updated_at: i64,
+    record: Option<&'a ChangeRecord>,
+}
+
 /// The four writes behind
 /// [`EnvironmentGovernanceStore::change_environment_governance`], one per
 /// kind of change. `expected` is the change's.
@@ -285,9 +306,13 @@ impl InMemoryEnvironmentGovernance {
         environment: &str,
         protection: &EnvironmentProtectionRules,
         expected: Option<&EnvironmentProtectionRules>,
-        updated_by: &str,
-        updated_at: i64,
+        stamp: Stamp<'_>,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        let Stamp {
+            updated_by,
+            updated_at,
+            record,
+        } = stamp;
         let mut state = self.state.lock().unwrap();
         let env = state
             .environments
@@ -296,6 +321,7 @@ impl InMemoryEnvironmentGovernance {
         if expected.is_some_and(|e| e != &env.protection) {
             return Err(OrgEnvironmentError::changed_concurrently());
         }
+        self.write_record(record)?;
         env.protection = protection.clone();
         env.updated_by = updated_by.to_string();
         env.updated_at = updated_at;
@@ -308,9 +334,13 @@ impl InMemoryEnvironmentGovernance {
         environment: &str,
         eligibility: &NewEnvironmentProjectEligibility,
         expected: Option<&EnvironmentProjectEligibility>,
-        updated_by: &str,
-        updated_at: i64,
+        stamp: Stamp<'_>,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        let Stamp {
+            updated_by,
+            updated_at,
+            record,
+        } = stamp;
         // Already trimmed and checked by the write rules, as Postgres takes it.
         let mut state = self.state.lock().unwrap();
         let env = state
@@ -320,6 +350,7 @@ impl InMemoryEnvironmentGovernance {
         if expected.is_some_and(|e| sorted_eligibility(e) != sorted_eligibility(&env.eligibility)) {
             return Err(OrgEnvironmentError::changed_concurrently());
         }
+        self.write_record(record)?;
         env.eligibility = sorted_eligibility(eligibility);
         env.updated_by = updated_by.to_string();
         env.updated_at = updated_at;
@@ -330,9 +361,9 @@ impl InMemoryEnvironmentGovernance {
         &self,
         overlay: &EnvironmentProjectOverlay,
         expected: Option<Option<&EnvironmentProjectOverlay>>,
-        _updated_by: &str,
-        _updated_at: i64,
+        stamp: Stamp<'_>,
     ) -> Result<(), OrgEnvironmentError> {
+        let record = stamp.record;
         let mut state = self.state.lock().unwrap();
         let Some(environment) = state
             .environments
@@ -362,6 +393,7 @@ impl InMemoryEnvironmentGovernance {
         // stores none for it and reads back the default, so this does too.
         let mut overlay = overlay.clone();
         overlay.rules.approval_gate = Default::default();
+        self.write_record(record)?;
         state.overlays.insert(key, overlay);
         Ok(())
     }
@@ -370,9 +402,9 @@ impl InMemoryEnvironmentGovernance {
         &self,
         grant: &EnvironmentProjectPrivilegeGrant,
         expected: Option<Option<&EnvironmentProjectPrivilegeGrant>>,
-        _updated_by: &str,
-        _updated_at: i64,
+        stamp: Stamp<'_>,
     ) -> Result<(), OrgEnvironmentError> {
+        let record = stamp.record;
         let mut state = self.state.lock().unwrap();
         if !state
             .environments
@@ -390,6 +422,7 @@ impl InMemoryEnvironmentGovernance {
                 return Err(OrgEnvironmentError::changed_concurrently());
             }
         }
+        self.write_record(record)?;
         state.grants.insert(key, grant.clone());
         Ok(())
     }
@@ -402,7 +435,13 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
         change: EnvironmentGovernanceChange<'_>,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError> {
+        let stamp = Stamp {
+            updated_by,
+            updated_at,
+            record,
+        };
         match change {
             EnvironmentGovernanceChange::Baseline {
                 org,
@@ -410,7 +449,7 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
                 rules,
                 expected,
             } => self
-                .put_baseline(org, environment, rules, expected, updated_by, updated_at)
+                .put_baseline(org, environment, rules, expected, stamp)
                 .await
                 .map(Some),
             EnvironmentGovernanceChange::Eligibility {
@@ -419,22 +458,15 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
                 eligibility,
                 expected,
             } => self
-                .put_eligibility(
-                    org,
-                    environment,
-                    eligibility,
-                    expected,
-                    updated_by,
-                    updated_at,
-                )
+                .put_eligibility(org, environment, eligibility, expected, stamp)
                 .await
                 .map(Some),
             EnvironmentGovernanceChange::ProjectOverlay { overlay, expected } => self
-                .put_project_overlay(overlay, expected, updated_by, updated_at)
+                .put_project_overlay(overlay, expected, stamp)
                 .await
                 .map(|()| None),
             EnvironmentGovernanceChange::ProjectPrivilegeGrant { grant, expected } => self
-                .put_project_privilege_grant(grant, expected, updated_by, updated_at)
+                .put_project_privilege_grant(grant, expected, stamp)
                 .await
                 .map(|()| None),
         }
@@ -504,18 +536,20 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
         org: &str,
         environment: &str,
         project: &str,
+        record: Option<&ChangeRecord>,
     ) -> Result<bool, OrgEnvironmentError> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .grants
-            .remove(&(
-                org.to_string(),
-                environment.to_string(),
-                project_name_key(project),
-            ))
-            .is_some())
+        let key = (
+            org.to_string(),
+            environment.to_string(),
+            project_name_key(project),
+        );
+        let mut state = self.state.lock().unwrap();
+        if !state.grants.contains_key(&key) {
+            return Ok(false);
+        }
+        self.write_record(record)?;
+        state.grants.remove(&key);
+        Ok(true)
     }
 
     async fn claim_environment_name(
