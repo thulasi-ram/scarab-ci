@@ -111,9 +111,10 @@ impl Class {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
     /// The guard: `op.completed` in the OrgSecurityEventLog once the handler
-    /// answers, best-effort. A handler that finds nothing to change says so
-    /// ([`GuardCtx::unchanged`](super::GuardCtx::unchanged)), and there is no
-    /// row.
+    /// answers, best-effort. A handler that finds nothing to change must say
+    /// so ([`GuardCtx::unchanged`](super::GuardCtx::unchanged)), and there is
+    /// no row: rows are never deleted, so a request that can be sent again
+    /// and again to no effect must not add one each time.
     ByGuard,
     /// The store that makes the change: an OrgSecurityEventLog event in the
     /// change's own transaction.

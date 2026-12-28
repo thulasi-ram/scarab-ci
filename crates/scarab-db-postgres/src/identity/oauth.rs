@@ -10,7 +10,7 @@ use scarab_identity::{
     OAuthClientMetadataHost, OAuthGrant, OAuthStore, PrincipalToken,
 };
 
-use super::step_up::record_change;
+use crate::security_events::record_change;
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 
 const CODE_COLUMNS: &str = "org, installation_id, resource, client_id, client_host, \

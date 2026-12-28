@@ -68,7 +68,8 @@ pub trait EnvironmentMaintainerStore: Send + Sync {
         event: &SecurityEvent,
     ) -> Result<MaintainerGrant, OrgEnvironmentError>;
 
-    /// `false`, and no event, when `principal` had no grant.
+    /// `false`, and no event, when `principal` had no grant. The revoke
+    /// stands when the log does not take `event`.
     async fn revoke_maintainer(
         &self,
         org: &str,

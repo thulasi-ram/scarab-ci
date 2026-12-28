@@ -1133,8 +1133,9 @@ pub(crate) async fn put_plugin_storage(
         .await
         .map_err(|e| storage_write_error(&name, e))?
         .ok_or(ApiError::NotFound)?;
-    // WARN: the rows keep only the current and the last storage, so this
-    // line is the only record of earlier ones.
+    // WARN: the rows keep only the current and the last storage, and the
+    // security event log only who set one, so this line is the only record
+    // of earlier ones.
     tracing::warn!(
         org,
         installation = name,

@@ -157,7 +157,9 @@ pub(crate) async fn put_environment_eligibility(
         store,
     };
     let loosenings = change.loosenings();
-    let stored = write.make_to_environment(&st, change, loosenings).await?;
+    let stored = write
+        .make_to_environment(&st, change, loosenings, &current)
+        .await?;
     Ok((etag_header(&stored), Json((&stored.eligibility).into())))
 }
 
@@ -175,15 +177,7 @@ fn unchanged_since_read(
     current: Option<&str>,
     what: &str,
 ) -> Result<(), ApiError> {
-    let holds = match (precondition, current) {
-        (WritePrecondition::Any, _) => true,
-        (WritePrecondition::Absent, current) => current.is_none(),
-        (WritePrecondition::Matches(tags), Some(current)) => {
-            tags.iter().any(|t| t == "*" || t == current)
-        }
-        (WritePrecondition::Matches(_), None) => false,
-    };
-    if holds {
+    if precondition.holds(current) {
         Ok(())
     } else if matches!(precondition, WritePrecondition::Absent) {
         Err(ApiError::PreconditionFailed(format!(
@@ -305,7 +299,8 @@ impl GovernanceWrite<'_> {
     /// loosens nothing is exempt, and is made even when its record cannot
     /// be. One that loosens needs a step-up, where the human confirms
     /// exactly what loosens, and is not made without its record. One that
-    /// changes nothing leaves no record.
+    /// changes nothing is not written, so the Environment keeps the name of
+    /// whoever changed it last, and leaves no record: the answer is `None`.
     async fn make(
         self,
         st: &GovernState,
@@ -317,11 +312,12 @@ impl GovernanceWrite<'_> {
             caller,
             store,
         } = self;
-        let nothing = change.changes_nothing();
-        let loosens = !loosenings.is_empty();
-        if nothing {
+        if change.changes_nothing() {
             guard.unchanged("nothing changes");
-        } else if loosens {
+            return Ok(None);
+        }
+        let loosens = !loosenings.is_empty();
+        if loosens {
             guard
                 .require(loosenings.into_iter().map(|l| l.what).collect())
                 .await?;
@@ -339,34 +335,98 @@ impl GovernanceWrite<'_> {
             guard.confirmation_id(),
             now,
         );
+        event.detail = serde_json::json!({ "changed": changed_fields(&change) });
         let record = if loosens {
             // Said with ids: the prompt's names are not kept in a record.
             let ways: Vec<String> = change.loosenings().into_iter().map(|l| l.what).collect();
-            event.detail = serde_json::json!({ "loosens": ways });
-            ChangeRecord::required(event)
+            ChangeRecord::required(event).noting("loosens", ways.into())
         } else {
             ChangeRecord::best_effort(event)
         };
-        let record = (!nothing).then_some(&record);
         Ok(store
-            .change_environment_governance(change, &caller.principal.subject, now, record)
+            .change_environment_governance(change, &caller.principal.subject, now, Some(&record))
             .await?)
     }
 
-    /// [`make`](Self::make) a baseline or eligibility `change`.
+    /// [`make`](Self::make) a baseline or eligibility `change` of `current`.
     async fn make_to_environment(
         self,
         st: &GovernState,
         change: EnvironmentGovernanceChange<'_>,
         loosenings: Vec<Loosening>,
+        current: &OrgEnvironment,
     ) -> Result<OrgEnvironment, ApiError> {
-        self.make(st, change, loosenings).await?.ok_or_else(|| {
-            ApiError::Db(DbError::Other(
+        match self.make(st, change, loosenings).await? {
+            Some(stored) => Ok(stored),
+            None if change.changes_nothing() => Ok(current.clone()),
+            None => Err(ApiError::Db(DbError::Other(
                 "the governance store answered an Environment change without the Environment"
                     .into(),
-            ))
-        })
+            ))),
+        }
     }
+}
+
+/// The most bytes of old and new settings one record holds.
+const MAX_RECORDED_CHANGE: usize = 16 * 1024;
+
+/// What `change` changes, for its record: each field that differs with its
+/// `old` and `new` value, approvers as they are stored. Only the names of
+/// the fields when the values are longer than [`MAX_RECORDED_CHANGE`]: a
+/// record is never deleted, and a list of refs has no other limit.
+fn changed_fields(change: &EnvironmentGovernanceChange<'_>) -> serde_json::Value {
+    use serde_json::{json, Value};
+    use EnvironmentGovernanceChange::{
+        Baseline, Eligibility, ProjectOverlay, ProjectPrivilegeGrant,
+    };
+    fn fields(dto: impl Serialize) -> serde_json::Map<String, Value> {
+        match serde_json::to_value(dto) {
+            Ok(Value::Object(fields)) => fields,
+            _ => Default::default(),
+        }
+    }
+    let (old, new) = match *change {
+        Baseline {
+            rules, expected, ..
+        } => (
+            expected.map(|r| fields(EnvironmentProtectionRulesDto::from(r))),
+            fields(EnvironmentProtectionRulesDto::from(rules)),
+        ),
+        Eligibility {
+            eligibility,
+            expected,
+            ..
+        } => (
+            expected.map(|e| fields(EnvironmentEligibilityDto::from(e))),
+            fields(EnvironmentEligibilityDto::from(&**eligibility)),
+        ),
+        ProjectOverlay { overlay, expected } => (
+            expected
+                .flatten()
+                .map(|o| fields(EnvironmentProjectOverlayDto::from(o))),
+            fields(EnvironmentProjectOverlayDto::from(overlay)),
+        ),
+        ProjectPrivilegeGrant { grant, expected } => (
+            expected
+                .flatten()
+                .map(|g| fields(EnvironmentProjectPrivilegeGrantDto::from(g))),
+            fields(EnvironmentProjectPrivilegeGrantDto::from(grant)),
+        ),
+    };
+    let old = old.unwrap_or_default();
+    let changed: serde_json::Map<String, Value> = new
+        .into_iter()
+        .filter_map(|(field, new)| {
+            let old = old.get(&field).cloned().unwrap_or(Value::Null);
+            (old != new).then(|| (field, json!({ "old": old, "new": new })))
+        })
+        .collect();
+    let names: Vec<String> = changed.keys().cloned().collect();
+    let changed = Value::Object(changed);
+    if changed.to_string().len() > MAX_RECORDED_CHANGE {
+        return names.into();
+    }
+    changed
 }
 
 /// A baseline (`…/protection`) body: the four rules and the approval gate
@@ -649,7 +709,9 @@ pub(crate) async fn put_environment_protection(
                 caller: &caller,
                 store,
             };
-            write.make_to_environment(&st, change, loosenings).await?
+            write
+                .make_to_environment(&st, change, loosenings, &current)
+                .await?
         }
         BaselineAuthority::Maintainer(maintainers) => {
             MaintainerChange {

@@ -121,27 +121,6 @@ impl AuthState for AuthStores {
     }
 }
 
-tokio::task_local! {
-    /// The caller [`authenticate`] last answered on this request, for
-    /// [`with_caller_seen`].
-    static CALLER_SEEN: std::cell::RefCell<Option<Caller>>;
-}
-
-/// Run `request` and answer the caller its handler authenticated, if any:
-/// what the step-up guard records an operation it does not authenticate
-/// itself by. Nothing is authenticated for it, so it refuses nothing.
-pub(crate) async fn with_caller_seen<F: std::future::Future>(
-    request: F,
-) -> (F::Output, Option<Caller>) {
-    CALLER_SEEN
-        .scope(std::cell::RefCell::new(None), async {
-            let out = request.await;
-            let caller = CALLER_SEEN.with(|seen| seen.borrow_mut().take());
-            (out, caller)
-        })
-        .await
-}
-
 /// Authenticate the request: resolve the credential (Bearer or cookie), enforce
 /// expiry + the CSRF double-submit on cookie mutations, and return the
 /// [`Caller`] — **no role decision** (that's [`authorize_scoped`]; `None` scope
@@ -153,18 +132,7 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
     headers: &HeaderMap,
     action: Action,
 ) -> Result<Caller, ApiError> {
-    let caller = caller_of(&st.auth_ports(), headers, action).await?;
-    // Outside `with_caller_seen` nobody asks.
-    let _ = CALLER_SEEN.try_with(|seen| *seen.borrow_mut() = Some(caller.clone()));
-    Ok(caller)
-}
-
-/// The caller [`authenticate`] answers.
-async fn caller_of(
-    st: &AuthPorts<'_>,
-    headers: &HeaderMap,
-    action: Action,
-) -> Result<Caller, ApiError> {
+    let st = &st.auth_ports();
     // A StepUpConfirmationRequest being replayed (ADR-0073 §6): the request
     // carries no credential at all. The caller is rebuilt from what raised
     // it — the token by id, or the Bearer session — re-checked as live NOW

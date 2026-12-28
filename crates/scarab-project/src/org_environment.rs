@@ -274,6 +274,19 @@ pub enum WritePrecondition {
     Matches(Vec<String>),
 }
 
+impl WritePrecondition {
+    /// Does it hold for a stored value whose entity tag is `current`
+    /// (`None`: nothing is stored)?
+    pub fn holds(&self, current: Option<&str>) -> bool {
+        match (self, current) {
+            (Self::Any, _) => true,
+            (Self::Absent, current) => current.is_none(),
+            (Self::Matches(tags), Some(current)) => tags.iter().any(|t| t == "*" || t == current),
+            (Self::Matches(_), None) => false,
+        }
+    }
+}
+
 /// The OrgEnvironment name rule: non-empty, no control characters, and not
 /// `.` or `..`. Nothing else — no length cap, and `/` and whitespace are
 /// allowed — because a pipeline's `environment:` and a per-Project

@@ -87,6 +87,15 @@ pub(crate) async fn count_token_use_once<F: std::future::Future>(request: F) -> 
         .await
 }
 
+/// `work`, a part of this request that runs in a task of its own, counting
+/// the request's API token as the request does: not again when it has been.
+pub(crate) fn counting_with_this_request<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let counted = TOKEN_USE_COUNTED.try_with(|c| c.get()).unwrap_or(false);
+    TOKEN_USE_COUNTED.scope(std::cell::Cell::new(counted), work)
+}
+
 /// Is this the first time the current request's token is counted? Outside
 /// [`count_token_use_once`] every authentication counts.
 pub(crate) fn first_token_use_of_request() -> bool {

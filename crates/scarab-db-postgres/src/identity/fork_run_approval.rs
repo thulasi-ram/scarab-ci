@@ -8,7 +8,7 @@ use scarab_identity::{
     fork_run_approval_org_key, ChangeRecord, ForkRunApproval, ForkRunApprovalStore, IdentityError,
 };
 
-use super::step_up::record_change;
+use crate::security_events::record_change;
 use crate::{identity_err, PostgresDb};
 
 /// A stored setting. The table's CHECK keeps it to the three names, so one

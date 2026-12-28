@@ -23,7 +23,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Every change to an org's settings is in its security event log**, also one that asks for no passkey: revoking
   an API token, killing, uninstalling or suspending a plugin, removing or yanking a library, stopping trust in a
   library source, and making protection rules stricter. Before, only changes confirmed with a passkey were. A
-  development server with login on and no passkeys (`SCARAB_DEV_INSECURE=1`) keeps the log too.
+  change that changes nothing, such as saving an Environment as it is, leaves no event and no longer counts as an
+  update. A development server with login on and no passkeys (`SCARAB_DEV_INSECURE=1`) keeps the log too.
   See [The security event log](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-security-event-log).
 - **A confirmed change that then failed reads Failed in the event log**, with its HTTP status, not Completed.
 - **Turning loopback redirects off no longer answers 500 when its event cannot be recorded.** Turning them on is

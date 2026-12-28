@@ -456,10 +456,9 @@ async fn bind_connection(
     if let Some(stored) = stored {
         connection.suspended = stored.suspended;
     }
-    // The destination is part of the authority: who aimed it where is the
-    // audit line worth keeping. WARN, not INFO: the row keeps only the
-    // current binding's `updated_by`, so this line is the only record of an
-    // earlier binding, and must survive `RUST_LOG=warn`.
+    // The destination is part of the authority. WARN, not INFO: the security
+    // event log says who bound the slot, and only this line says where an
+    // earlier binding pointed, so it must survive `RUST_LOG=warn`.
     tracing::warn!(
         org,
         installation = %installation.name,
@@ -617,8 +616,7 @@ async fn unbind_connection(
         );
     };
     delete_connection_credential(st, &removed.credential_ref).await;
-    // WARN: the row is gone, so this line is the only record of who unbound
-    // it, and must survive `RUST_LOG=warn`.
+    // WARN, as binding is: the two are read together.
     tracing::warn!(
         org,
         installation = %installation.name,

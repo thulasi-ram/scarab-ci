@@ -321,11 +321,21 @@ impl StepUpService {
         self.events.append(event).await.map(|_| ())
     }
 
-    /// Append an event, best-effort: a failure is logged, never fatal.
+    /// Append an event, best-effort ([`append_best_effort`]).
     pub(crate) async fn record(&self, event: SecurityEvent) {
-        if let Err(e) = self.events.append(&event).await {
-            tracing::error!(error = %e, kind = %event.kind, "OrgSecurityEventLog append failed");
-        }
+        append_best_effort(self.events.as_ref(), &event).await;
+    }
+}
+
+/// Append `event` to `log`, best-effort: what it records is done already, so
+/// a failure is logged, with who did what, and refuses nothing.
+pub(crate) async fn append_best_effort(log: &dyn OrgSecurityEventLog, event: &SecurityEvent) {
+    if let Err(e) = log.append(event).await {
+        tracing::error!(
+            error = %e,
+            event = %event.for_server_log(),
+            "the security event log did not take an event"
+        );
     }
 }
 

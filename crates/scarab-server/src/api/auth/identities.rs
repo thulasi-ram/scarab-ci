@@ -525,10 +525,11 @@ pub(crate) async fn confirm_identity_merge(
             outcome @ (scarab_identity::LinkOutcome::Attached
             | scarab_identity::LinkOutcome::AlreadyLinked),
         ) => {
-            if let (scarab_identity::LinkOutcome::AlreadyLinked, Some(Extension(guard))) =
-                (outcome, &guard)
-            {
-                guard.unchanged("the sign-in is the caller's already");
+            if let Some(Extension(guard)) = &guard {
+                if outcome == scarab_identity::LinkOutcome::AlreadyLinked {
+                    guard.unchanged("the sign-in is the caller's already");
+                }
+                guard.name_target(&pending.identity.provider);
             }
             Ok(Json(IdentityMergedDto {
                 merged: None,

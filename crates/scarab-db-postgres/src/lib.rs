@@ -27,6 +27,7 @@ use scarab_engine::{
     StepStatus, Timestamp,
 };
 use scarab_forge::RegistryError;
+use scarab_plugin::PluginStoreError;
 use scarab_project::ProjectError;
 
 /// The `ORDER BY` terms that sort `attempts l` by number, latest first. An
@@ -47,7 +48,8 @@ macro_rules! attempts_latest_first {
 mod chart_apply;
 /// Which items the Helm chart owns, read by every store that writes them.
 mod chart_items;
-/// `CloudIdentityStore` (ADR-0090): cloud identities by scope.
+/// The stores of cloud identities (ADR-0090) and of the step credential
+/// exchanges made with them.
 mod cloud_identities;
 /// The `Db` port over the pool: one module per sub-trait of `Db`.
 mod db;
@@ -59,7 +61,8 @@ mod environment_governance;
 mod forge;
 /// The `scarab_identity` ports: sessions, role bindings, Principals, API
 /// tokens, the OAuth server's records, step-up, and each org's leak check
-/// limits and Fork Run approval setting.
+/// limits and Fork Run approval setting. Also what a Plugin acts for a person
+/// with: its frame sessions and its handles for delegated calls.
 mod identity;
 /// `LibraryStore` (ADR-0076): installed libraries, their versions, yanks
 /// and the sources each org trusts with forge credentials.
@@ -67,15 +70,14 @@ mod libraries;
 /// `OrgEnvironmentStore` (ADR-0071): the org-level Environment.
 mod org_environments;
 /// `PluginStore` (ADR-0072): PluginInstallations, the kill switch, their
-/// PluginConnections and the broker journal; and `PluginFrameSessionStore`,
-/// the sessions a browser shows a Plugin's UI page in a frame with.
+/// PluginConnections and the broker journal.
 mod plugins;
 /// `PolicyStore` (ADR-0075): Policies, their versions, and PolicyDecisions.
 mod policies;
 mod schedules;
-/// `StepCredentialExchangeStore` (ADR-0090): open step credential
-/// exchanges, by the SHA-256 of their token.
-mod step_credential_exchanges;
+/// `OrgSecurityEventLog` (ADR-0073 §7), and the append every store makes in
+/// the transaction of what it changes.
+mod security_events;
 pub use chart_apply::{ChartApplied, ChartApply, ChartApplyError};
 pub use db::outbox_sql;
 pub use identity::step_up::{step_up_request_lock_key, ApproverList, BindingRow};
@@ -553,8 +555,8 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
         project: &str,
         column: scarab_project::CoverageColumn<'_>,
         key: &str,
-    ) -> Result<(), ProjectError> {
-        sqlx::query(
+    ) -> Result<bool, ProjectError> {
+        let changed = sqlx::query(
             "INSERT INTO secret_unset_markers (org, project, environment, key)
              VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
         )
@@ -564,8 +566,9 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
         .bind(key)
         .execute(self.pool())
         .await
-        .map_err(|e| ProjectError::Store(e.to_string()))?;
-        Ok(())
+        .map_err(|e| ProjectError::Store(e.to_string()))?
+        .rows_affected();
+        Ok(changed > 0)
     }
 
     async fn unsilence(
@@ -574,10 +577,10 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
         project: &str,
         column: scarab_project::CoverageColumn<'_>,
         key: &str,
-    ) -> Result<(), ProjectError> {
+    ) -> Result<bool, ProjectError> {
         // Every spelling of the Project's name, as `silenced` reads them
         // (pre-release review 0.14.0 A2).
-        sqlx::query(
+        let changed = sqlx::query(
             "DELETE FROM secret_unset_markers
              WHERE org = $1 AND lower(project COLLATE \"C\") = lower($2 COLLATE \"C\")
                AND environment = $3 AND key = $4",
@@ -588,8 +591,9 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
         .bind(key)
         .execute(self.pool())
         .await
-        .map_err(|e| ProjectError::Store(e.to_string()))?;
-        Ok(())
+        .map_err(|e| ProjectError::Store(e.to_string()))?
+        .rows_affected();
+        Ok(changed > 0)
     }
 
     /// A marker kept under another spelling of the Project's name counts,
@@ -1692,6 +1696,22 @@ pub(crate) fn role_from_str(s: &str) -> Option<scarab_identity::Role> {
 
 pub(crate) fn identity_err(e: sqlx::Error) -> scarab_identity::IdentityError {
     scarab_identity::IdentityError::Issuance(e.to_string())
+}
+
+/// A sqlx error as the plugin store reports it. No connection free in time
+/// and a lock wait past `lock_timeout` are [`PluginStoreError::Busy`] —
+/// transient, nothing recorded — so the broker can answer 503 + Retry-After
+/// instead of a 500 that reads like a bug.
+pub(crate) fn plugin_store_err(e: sqlx::Error) -> PluginStoreError {
+    match &e {
+        sqlx::Error::PoolTimedOut => {
+            PluginStoreError::Busy("no database connection was free in time".into())
+        }
+        sqlx::Error::Database(d) if d.code().as_deref() == Some(LOCK_NOT_AVAILABLE) => {
+            PluginStoreError::Busy("a lock wait passed its timeout".into())
+        }
+        _ => PluginStoreError::Store(e.to_string()),
+    }
 }
 
 /// One `log_chunks` index row.

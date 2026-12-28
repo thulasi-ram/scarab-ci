@@ -291,7 +291,8 @@ pub trait MemberGroupStore: Send + Sync {
     /// Delete the group and its members. [`MemberGroupError::InUse`] while an
     /// Environment's baseline or a Project's overlay names it. A governance
     /// write that names it at the same moment leaves an entry of a group that
-    /// does not exist, which nobody's approval meets.
+    /// does not exist, which nobody's approval meets. The delete stands when
+    /// the log does not take `event`.
     async fn delete_group(
         &self,
         org: &str,
@@ -313,7 +314,8 @@ pub trait MemberGroupStore: Send + Sync {
     ) -> Result<(), MemberGroupError>;
 
     /// Remove `principal`; `Ok(false)` when they were not in it, which
-    /// records nothing.
+    /// records nothing. The removal stands when the log does not take
+    /// `event`.
     async fn remove_group_member(
         &self,
         org: &str,

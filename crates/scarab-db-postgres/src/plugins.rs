@@ -18,9 +18,6 @@
 //! SecretProvider). The broker's journal is append-only and keyed by
 //! nothing it locks.
 //!
-//! [`PluginFrameSessionStore`] (migration 0121): one row per frame session,
-//! keyed by the SHA-256 of its token.
-//!
 //! **Link bindings** (migration 0122; keyed by connection since 0152, ADR
 //! 0097 §11): one base URL per (installation, link slot, connection). A bind
 //! takes the installation row `FOR UPDATE` first, as a connection bind does,
@@ -39,37 +36,16 @@ use scarab_identity::ChangeRecord;
 use scarab_plugin::{
     connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, link_bindings_of_connections,
     validate_connection_name, BoundCredential, BrokerJournalEntry, BrokerJournalFilter,
-    BrokerJournalPhase, BrokerJournalRecord, ConnectionSuspension, DelegatedCallJournalEntry,
-    DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle, InstallationState,
+    BrokerJournalPhase, BrokerJournalRecord, ConnectionSuspension, InstallationState,
     Installations, LinkKey, LinkSlotState, PluginConnection, PluginConnectionAuthScheme,
-    PluginFrameSession, PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion,
-    PluginLinkBinding, PluginManifest, PluginStorage, PluginStorageState, PluginStore,
-    PluginStoreError, PluginUninstall, PluginUpgrade, PluginUpgraded, RuntimeStatus,
-    StoredInstallation, UiExtensionPoint, UnreadableInstallation, UpgradeBase, DEFAULT_CONNECTION,
-    FRAME_SESSION_IDLE_MS, MAX_CONNECTIONS_PER_SLOT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
+    PluginInstallation, PluginInstallationVersion, PluginLinkBinding, PluginManifest,
+    PluginStorage, PluginStorageState, PluginStore, PluginStoreError, PluginUninstall,
+    PluginUpgrade, PluginUpgraded, RuntimeStatus, StoredInstallation, UnreadableInstallation,
+    UpgradeBase, DEFAULT_CONNECTION, MAX_CONNECTIONS_PER_SLOT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
-use crate::identity::step_up::record_change;
-use crate::PostgresDb;
-
-/// SQLSTATE `lock_not_available`: a lock wait passed `lock_timeout`.
-const LOCK_NOT_AVAILABLE: &str = "55P03";
-
-/// A sqlx error as the plugin store reports it. No connection free in time
-/// and a lock wait past `lock_timeout` are [`PluginStoreError::Busy`] —
-/// transient, nothing recorded — so the broker can answer 503 + Retry-After
-/// instead of a 500 that reads like a bug.
-fn plugin_store_err(e: sqlx::Error) -> PluginStoreError {
-    match &e {
-        sqlx::Error::PoolTimedOut => {
-            PluginStoreError::Busy("no database connection was free in time".into())
-        }
-        sqlx::Error::Database(d) if d.code().as_deref() == Some(LOCK_NOT_AVAILABLE) => {
-            PluginStoreError::Busy("a lock wait passed its timeout".into())
-        }
-        _ => PluginStoreError::Store(e.to_string()),
-    }
-}
+use crate::security_events::record_change;
+use crate::{plugin_store_err, PostgresDb};
 
 /// A page size as the store applies it: 0 = the default, never more than
 /// the maximum.
@@ -934,7 +910,7 @@ impl PluginStore for PostgresDb {
     ) -> Result<Option<StoredInstallation>, PluginStoreError> {
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
         let before: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM plugin_installations WHERE org = $1 AND name = $2 FOR UPDATE",
+            "SELECT state FROM plugin_installations WHERE org = $1 AND name = $2 FOR NO KEY UPDATE",
         )
         .bind(org)
         .bind(name)
@@ -1262,7 +1238,7 @@ impl PluginStore for PostgresDb {
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
         let before: Option<bool> = sqlx::query_scalar(
             "SELECT suspended_at IS NOT NULL FROM plugin_slot_connections
-              WHERE installation_id = $1 AND slot = $2 AND name = $3 FOR UPDATE",
+              WHERE installation_id = $1 AND slot = $2 AND name = $3 FOR NO KEY UPDATE",
         )
         .bind(installation_id)
         .bind(slot)
@@ -1660,382 +1636,5 @@ impl PluginStore for PostgresDb {
                 .map_err(plugin_store_err)?
                 .rows_affected(),
         )
-    }
-}
-
-// ---------------------------------------------------------------------------
-// DelegatedCallStore (ADR-0086 §3, §4; migration 0112): PluginApi's handles
-// and its journal of delegated calls.
-// ---------------------------------------------------------------------------
-
-const HANDLE_COLUMNS: &str = "id, installation_id, org, token_id, operations, writes_left, \
-     calls_left, created_at, heartbeat_at, expires_at";
-
-fn handle_from_row(r: &sqlx::postgres::PgRow) -> DelegatedCallerHandle {
-    // Both counters have a CHECK (>= 0), so the conversion cannot fail on a
-    // row the migration admitted; a negative one reads as nothing left.
-    let counter = |c: &str| u32::try_from(r.get::<i32, _>(c)).unwrap_or(0);
-    DelegatedCallerHandle {
-        id: r.get("id"),
-        installation_id: r.get("installation_id"),
-        org: r.get("org"),
-        token_id: r.get("token_id"),
-        operations: r.get::<Vec<String>, _>("operations"),
-        writes_left: counter("writes_left"),
-        calls_left: counter("calls_left"),
-        created_at: r.get("created_at"),
-        heartbeat_at: r.get("heartbeat_at"),
-        expires_at: r.get("expires_at"),
-    }
-}
-
-fn counter_i32(n: u32) -> i32 {
-    i32::try_from(n).unwrap_or(i32::MAX)
-}
-
-#[async_trait]
-impl DelegatedCallStore for PostgresDb {
-    async fn put_delegated_caller_handle(
-        &self,
-        handle: &DelegatedCallerHandle,
-        hash: &str,
-    ) -> Result<(), PluginStoreError> {
-        // No upsert: an id and a hash are minted fresh, so a conflict is a
-        // CSPRNG collision or a bug, and overwriting a live handle is never
-        // the answer.
-        sqlx::query(
-            "INSERT INTO delegated_caller_handles
-                 (id, handle_hash, installation_id, org, token_id, operations, writes_left,
-                  calls_left, created_at, heartbeat_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-        )
-        .bind(&handle.id)
-        .bind(hash)
-        .bind(&handle.installation_id)
-        .bind(&handle.org)
-        .bind(&handle.token_id)
-        .bind(&handle.operations)
-        .bind(counter_i32(handle.writes_left))
-        .bind(counter_i32(handle.calls_left))
-        .bind(handle.created_at)
-        .bind(handle.heartbeat_at)
-        .bind(handle.expires_at)
-        .execute(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        Ok(())
-    }
-
-    async fn delegated_caller_handle_by_hash(
-        &self,
-        hash: &str,
-    ) -> Result<Option<DelegatedCallerHandle>, PluginStoreError> {
-        let row = sqlx::query(&format!(
-            "SELECT {HANDLE_COLUMNS} FROM delegated_caller_handles WHERE handle_hash = $1"
-        ))
-        .bind(hash)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        Ok(row.as_ref().map(handle_from_row))
-    }
-
-    async fn spend_delegated_caller_handle(
-        &self,
-        id: &str,
-        write: bool,
-        now_ms: i64,
-    ) -> Result<DelegatedCallSpend, PluginStoreError> {
-        // One statement: two replicas spending the same handle at once can
-        // never both take its last call or its last write.
-        let spent = sqlx::query(
-            "UPDATE delegated_caller_handles
-                SET calls_left = calls_left - 1,
-                    writes_left = writes_left - CASE WHEN $2 THEN 1 ELSE 0 END
-              WHERE id = $1
-                AND expires_at > $3
-                AND calls_left > 0
-                AND (NOT $2 OR writes_left > 0)",
-        )
-        .bind(id)
-        .bind(write)
-        .bind(now_ms)
-        .execute(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        if spent.rows_affected() > 0 {
-            return Ok(DelegatedCallSpend::Spent);
-        }
-        // Nothing taken: tell a spent handle from one that is gone.
-        let live: Option<i64> = sqlx::query_scalar(
-            "SELECT expires_at FROM delegated_caller_handles WHERE id = $1 AND expires_at > $2",
-        )
-        .bind(id)
-        .bind(now_ms)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        Ok(match live {
-            Some(_) => DelegatedCallSpend::Exhausted,
-            None => DelegatedCallSpend::Gone,
-        })
-    }
-
-    async fn heartbeat_delegated_caller_handle(
-        &self,
-        id: &str,
-        now_ms: i64,
-    ) -> Result<bool, PluginStoreError> {
-        let done = sqlx::query(
-            "UPDATE delegated_caller_handles
-                SET heartbeat_at = GREATEST(heartbeat_at, $2)
-              WHERE id = $1 AND expires_at > $2",
-        )
-        .bind(id)
-        .bind(now_ms)
-        .execute(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        Ok(done.rows_affected() > 0)
-    }
-
-    async fn delete_delegated_caller_handle(&self, id: &str) -> Result<(), PluginStoreError> {
-        sqlx::query("DELETE FROM delegated_caller_handles WHERE id = $1")
-            .bind(id)
-            .execute(self.pool())
-            .await
-            .map_err(plugin_store_err)?;
-        Ok(())
-    }
-
-    async fn delete_installation_delegated_caller_handles(
-        &self,
-        installation_id: &str,
-    ) -> Result<u64, PluginStoreError> {
-        let done = sqlx::query("DELETE FROM delegated_caller_handles WHERE installation_id = $1")
-            .bind(installation_id)
-            .execute(self.pool())
-            .await
-            .map_err(plugin_store_err)?;
-        Ok(done.rows_affected())
-    }
-
-    async fn delete_expired_delegated_caller_handles(
-        &self,
-        now_ms: i64,
-    ) -> Result<u64, PluginStoreError> {
-        let done = sqlx::query("DELETE FROM delegated_caller_handles WHERE expires_at <= $1")
-            .bind(now_ms)
-            .execute(self.pool())
-            .await
-            .map_err(plugin_store_err)?;
-        Ok(done.rows_affected())
-    }
-
-    async fn journal_delegated_call(
-        &self,
-        entry: &DelegatedCallJournalEntry,
-    ) -> Result<i64, PluginStoreError> {
-        sqlx::query_scalar(
-            "INSERT INTO delegated_call_journal
-                 (installation_id, org, handle_id, caller_subject, token_id, token_kind,
-                  oauth_client, operation, method, path, request_id, plugin_request_id,
-                  started_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-             RETURNING id",
-        )
-        .bind(&entry.installation_id)
-        .bind(&entry.org)
-        .bind(&entry.handle_id)
-        .bind(&entry.caller_subject)
-        .bind(&entry.token_id)
-        .bind(&entry.token_kind)
-        .bind(&entry.oauth_client)
-        .bind(&entry.operation)
-        .bind(&entry.method)
-        .bind(&entry.path)
-        .bind(&entry.request_id)
-        .bind(&entry.plugin_request_id)
-        .bind(entry.started_at)
-        .fetch_one(self.pool())
-        .await
-        .map_err(plugin_store_err)
-    }
-
-    async fn finish_delegated_call(
-        &self,
-        journal_id: i64,
-        status: u16,
-        now_ms: i64,
-    ) -> Result<(), PluginStoreError> {
-        sqlx::query(
-            "UPDATE delegated_call_journal SET status = $2, finished_at = $3
-              WHERE id = $1 AND status IS NULL",
-        )
-        .bind(journal_id)
-        .bind(i32::from(status))
-        .bind(now_ms)
-        .execute(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        Ok(())
-    }
-
-    async fn prune_delegated_call_journal(
-        &self,
-        started_before: i64,
-    ) -> Result<u64, PluginStoreError> {
-        let done = sqlx::query("DELETE FROM delegated_call_journal WHERE started_at < $1")
-            .bind(started_before)
-            .execute(self.pool())
-            .await
-            .map_err(plugin_store_err)?;
-        Ok(done.rows_affected())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Frame sessions
-// ---------------------------------------------------------------------------
-
-const FRAME_SESSION_COLUMNS: &str = "installation_id, org, run_id, step, point, principal, \
-                                     browser_session, created_at, last_used_at, expires_at";
-
-fn session_from_row(r: &sqlx::postgres::PgRow) -> Result<PluginFrameSession, PluginStoreError> {
-    let point: String = r.get("point");
-    let point = UiExtensionPoint::parse(&point).ok_or_else(|| {
-        PluginStoreError::Store(format!(
-            "plugin_frame_sessions.point `{point}` is not a point"
-        ))
-    })?;
-    Ok(PluginFrameSession {
-        installation_id: r.get("installation_id"),
-        org: r.get("org"),
-        run_id: r.get("run_id"),
-        step: r.get("step"),
-        point,
-        principal: r.get("principal"),
-        browser_session: r.get("browser_session"),
-        created_at: r.get("created_at"),
-        last_used_at: r.get("last_used_at"),
-        expires_at: r.get("expires_at"),
-    })
-}
-
-#[async_trait]
-impl PluginFrameSessionStore for PostgresDb {
-    async fn put_frame_session(
-        &self,
-        session: &PluginFrameSession,
-        token_hash: &str,
-        max_live: u32,
-    ) -> Result<bool, PluginStoreError> {
-        let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
-        // Mints of one login session and installation run one after the
-        // other, so the count below holds until the insert.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!(
-                "scarab:frame-sessions:{}:{}",
-                session.browser_session, session.installation_id
-            ))
-            .execute(&mut *tx)
-            .await
-            .map_err(plugin_store_err)?;
-        let live: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM plugin_frame_sessions
-              WHERE browser_session = $1 AND installation_id = $2
-                AND expires_at > $3 AND last_used_at > $3 - $4",
-        )
-        .bind(&session.browser_session)
-        .bind(&session.installation_id)
-        .bind(session.created_at)
-        .bind(FRAME_SESSION_IDLE_MS)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(plugin_store_err)?;
-        if live >= i64::from(max_live) {
-            return Ok(false);
-        }
-        // No upsert: a token is minted fresh, so a conflict is a CSPRNG
-        // collision or a bug, and overwriting a live session is never the
-        // answer.
-        sqlx::query(&format!(
-            "INSERT INTO plugin_frame_sessions (token_hash, {FRAME_SESSION_COLUMNS})
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
-        ))
-        .bind(token_hash)
-        .bind(&session.installation_id)
-        .bind(&session.org)
-        .bind(&session.run_id)
-        .bind(&session.step)
-        .bind(session.point.as_str())
-        .bind(&session.principal)
-        .bind(&session.browser_session)
-        .bind(session.created_at)
-        .bind(session.last_used_at)
-        .bind(session.expires_at)
-        .execute(&mut *tx)
-        .await
-        .map_err(plugin_store_err)?;
-        tx.commit().await.map_err(plugin_store_err)?;
-        Ok(true)
-    }
-
-    async fn frame_session(
-        &self,
-        token_hash: &str,
-    ) -> Result<Option<PluginFrameSession>, PluginStoreError> {
-        let row = sqlx::query(&format!(
-            "SELECT {FRAME_SESSION_COLUMNS} FROM plugin_frame_sessions WHERE token_hash = $1"
-        ))
-        .bind(token_hash)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        row.as_ref().map(session_from_row).transpose()
-    }
-
-    async fn touch_frame_session(
-        &self,
-        token_hash: &str,
-        now_ms: i64,
-    ) -> Result<bool, PluginStoreError> {
-        let done = sqlx::query(
-            "UPDATE plugin_frame_sessions
-                SET last_used_at = GREATEST(last_used_at, $2)
-              WHERE token_hash = $1 AND expires_at > $2 AND last_used_at > $2 - $3",
-        )
-        .bind(token_hash)
-        .bind(now_ms)
-        .bind(FRAME_SESSION_IDLE_MS)
-        .execute(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        Ok(done.rows_affected() > 0)
-    }
-
-    async fn delete_installation_frame_sessions(
-        &self,
-        installation_id: &str,
-    ) -> Result<u64, PluginStoreError> {
-        let done = sqlx::query("DELETE FROM plugin_frame_sessions WHERE installation_id = $1")
-            .bind(installation_id)
-            .execute(self.pool())
-            .await
-            .map_err(plugin_store_err)?;
-        Ok(done.rows_affected())
-    }
-
-    async fn delete_expired_frame_sessions(&self, now_ms: i64) -> Result<u64, PluginStoreError> {
-        let done = sqlx::query(
-            "DELETE FROM plugin_frame_sessions
-              WHERE expires_at <= $1 OR last_used_at <= $1 - $2",
-        )
-        .bind(now_ms)
-        .bind(FRAME_SESSION_IDLE_MS)
-        .execute(self.pool())
-        .await
-        .map_err(plugin_store_err)?;
-        Ok(done.rows_affected())
     }
 }

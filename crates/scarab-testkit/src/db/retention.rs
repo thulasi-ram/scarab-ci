@@ -211,8 +211,10 @@ impl InMemoryState {
         if !self.runs.contains_key(run) {
             return Ok(false);
         }
-        self.append_event(event)?;
-        self.snapshot_pins.remove(run);
+        if self.snapshot_pins.contains_key(run) {
+            self.append_event(event)?;
+            self.snapshot_pins.remove(run);
+        }
         Ok(true)
     }
 

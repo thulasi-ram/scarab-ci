@@ -45,7 +45,7 @@ use scarab_policy::library::{
     CREATED_AFTER_SLACK_MS,
 };
 
-use crate::identity::step_up::record_change;
+use crate::security_events::record_change;
 use crate::PostgresDb;
 
 /// SQLSTATE `unique_violation`.

@@ -894,6 +894,39 @@ pub struct SecurityEvent {
     pub detail: serde_json::Value,
 }
 
+impl SecurityEvent {
+    /// What the server's own log says of an event the OrgSecurityEventLog did
+    /// not take, as JSON: who, what, on what, in which Org and the HTTP
+    /// status. The detail is left out, as it may hold what a person typed,
+    /// and so is an email address in the target (a role binding names one).
+    pub fn for_server_log(&self) -> String {
+        let target = self.target.as_deref().map(|target| {
+            let parts: Vec<&str> = target
+                .split('/')
+                .map(|part| if has_address(part) { "<address>" } else { part })
+                .collect();
+            parts.join("/")
+        });
+        serde_json::json!({
+            "kind": self.kind,
+            "op": self.op,
+            "target": target,
+            "org": self.org,
+            "subject": self.subject,
+            "caller": self.caller,
+            "status": self.detail.get("status"),
+        })
+        .to_string()
+    }
+}
+
+/// Does `part` of a target hold an email address: an `@` with a domain after
+/// it? A library source pinned to a commit has an `@` and no domain.
+fn has_address(part: &str) -> bool {
+    part.rsplit_once('@')
+        .is_some_and(|(_, domain)| domain.contains('.'))
+}
+
 /// The event a store appends with a change, in the change's own transaction:
 /// a change that did not happen (a second revoke, a name that is not there)
 /// leaves no event. The store fills in what only it knows
@@ -980,7 +1013,8 @@ pub struct SecurityEventFilter {
 /// The append-only OrgSecurityEventLog. There is no update and no delete.
 #[async_trait]
 pub trait OrgSecurityEventLog: Send + Sync {
-    /// Append `event`; returns its assigned `seq`.
+    /// Append `event`; returns its assigned `seq`. A log that is locked
+    /// fails it within seconds: the caller holds a connection meanwhile.
     async fn append(&self, event: &SecurityEvent) -> Result<i64, IdentityError>;
 
     async fn list(&self, filter: &SecurityEventFilter)
@@ -1001,6 +1035,38 @@ pub trait OrgSecurityEventLog: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kills: the server's log holding an email address, or a detail; a
+    /// pinned library source hidden as if it were one.
+    #[test]
+    fn a_lost_event_is_logged_without_an_address_or_its_detail() {
+        let event = |target: &str| SecurityEvent {
+            seq: 0,
+            id: "e1".into(),
+            org: Some("acme".into()),
+            at: 1,
+            kind: security_event_kind::OP_COMPLETED.into(),
+            subject: "p-1".into(),
+            caller: "session:cookie".into(),
+            op: Some("binding.put".into()),
+            target: Some(target.into()),
+            confirmation_id: None,
+            request_id: None,
+            passkey_id: None,
+            session_hash: None,
+            detail: serde_json::json!({ "status": 204, "note": "typed text" }),
+        };
+        let line = event("acme/oidc:amy@example.com").for_server_log();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({
+                "kind": "op.completed", "op": "binding.put", "target": "acme/<address>",
+                "org": "acme", "subject": "p-1", "caller": "session:cookie", "status": 204,
+            })
+        );
+        let source = "acme/github.com/acme/lib/build.yaml@0a1b2c";
+        assert!(event(source).for_server_log().contains(source));
+    }
 
     #[test]
     fn enum_wire_names_round_trip() {

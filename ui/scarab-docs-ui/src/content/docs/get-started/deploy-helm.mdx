@@ -576,11 +576,11 @@ server checks every request.
 
 ### The security event log
 
-Each change someone makes to an org's settings through the API or the UI leaves one event in the
+Each change someone makes to an org's settings through the API or the UI leaves one record in the
 org's security event log: who made it, the operation and what it changed. This includes changes
 that ask for no passkey, such as revoking an API token, killing or suspending a plugin, removing or
-yanking a library, and making protection rules stricter. The event never holds a secret's value or a
-token.
+yanking a library, and making protection rules stricter. A change confirmed with a passkey also has
+its confirmation in the log. No event holds a secret's value or a token.
 
 Most changes are shown as **Completed** (`op.completed`), with the operation in `op` and its target
 in `target`. Some have a kind of their own, such as `fork_run_approval.changed`. A change that was
@@ -594,9 +594,13 @@ passkey confirmation (`step_up.refused`).
 - What someone does to a Run, such as cancelling it, approving a gate or pinning its workspace
   snapshots, is in the Run's own log.
 - The log is kept whenever login is on.
-- If the log cannot be written, a change that takes something away still goes through, such as a
-  revoke, a kill, a suspend or a yank, and the server's log has the error. A change that loosens
-  protection rules, re-enables a plugin or resumes a connection is refused instead.
+- If the log cannot be written, a change that asks for no passkey still goes through, such as a
+  revoke, a kill, a suspend or a yank. The server's log then has the error, with who made the change
+  and to what.
+- A change that asks for a passkey is refused instead, such as deleting a secret, changing a role
+  binding, loosening protection rules, re-enabling a plugin or resetting someone's passkeys.
+- A development server with login on and no passkeys (`SCARAB_DEV_INSECURE=1`) asks for none. There
+  most records are written after the change, so one can be missing if the server stops in between.
 
 ### Appearance
 

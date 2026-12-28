@@ -1,6 +1,6 @@
 //! Step-up confirmation stores on Postgres (ADR-0073, migrations 0060-0062):
-//! passkeys, WebAuthn challenges, StepUpConfirmations,
-//! StepUpConfirmationRequests and the append-only OrgSecurityEventLog.
+//! passkeys, WebAuthn challenges, StepUpConfirmations and
+//! StepUpConfirmationRequests.
 //!
 //! Every "at most once" here is **one statement**, never a read followed by a
 //! write: consuming a challenge, consuming an action confirmation, accepting a
@@ -12,17 +12,17 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use sqlx::{Acquire, Row};
+use sqlx::Row;
 
 use scarab_identity::{
-    ChallengePurpose, ChallengeStore, ChangeRecord, ConfirmationKind, IdentityError,
-    OrgSecurityEventLog, Passkey, PasskeyStore, PasskeyUse, SecurityEvent, SecurityEventFilter,
-    StepUpConfirmation, StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
-    StepUpConfirmationRequestPendingCaps, StepUpConfirmationRequestRaiseOutcome,
-    StepUpConfirmationRequestState, StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
-    WhenUnrecorded,
+    ChallengePurpose, ChallengeStore, ChangeRecord, ConfirmationKind, IdentityError, Passkey,
+    PasskeyStore, PasskeyUse, SecurityEvent, StepUpConfirmation, StepUpConfirmationRequest,
+    StepUpConfirmationRequestBeginOutcome, StepUpConfirmationRequestPendingCaps,
+    StepUpConfirmationRequestRaiseOutcome, StepUpConfirmationRequestState,
+    StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
 };
 
+use crate::security_events::{insert_security_event, record_change};
 use crate::{identity_err, role_from_str, role_str, PostgresDb};
 
 /// Postgres' `unique_violation`.
@@ -267,82 +267,6 @@ pub struct BindingRow {
     pub role: Option<String>,
     /// `native` or `import`.
     pub origin: String,
-}
-
-/// Append one OrgSecurityEventLog row, on a pool or inside a transaction.
-pub(crate) async fn insert_security_event<'e, E: sqlx::PgExecutor<'e>>(
-    ex: E,
-    e: &SecurityEvent,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "INSERT INTO org_security_events
-             (id, org, at, kind, subject, caller, op, target, confirmation_id, request_id,
-              passkey_id, session_hash, detail)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         RETURNING seq",
-    )
-    .bind(&e.id)
-    .bind(&e.org)
-    .bind(e.at)
-    .bind(&e.kind)
-    .bind(&e.subject)
-    .bind(&e.caller)
-    .bind(&e.op)
-    .bind(&e.target)
-    .bind(&e.confirmation_id)
-    .bind(&e.request_id)
-    .bind(&e.passkey_id)
-    .bind(&e.session_hash)
-    .bind(&e.detail)
-    .fetch_one(ex)
-    .await
-}
-
-/// How long the event of a change that stands without it may wait for a lock
-/// on the log.
-const BEST_EFFORT_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '2s'";
-
-/// Append `record`'s event inside `tx`: the last statement before the commit,
-/// once the change is made. A change that must work without its event (a kill,
-/// a revoke) appends it under a savepoint, so an append that fails, or that
-/// waits on a lock for longer than two seconds, undoes only itself: it is
-/// logged, and the change commits.
-pub(crate) async fn record_change(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    record: Option<&ChangeRecord>,
-) -> Result<(), sqlx::Error> {
-    let Some(ChangeRecord {
-        event,
-        when_unrecorded,
-    }) = record
-    else {
-        return Ok(());
-    };
-    if *when_unrecorded == WhenUnrecorded::RefuseChange {
-        return insert_security_event(&mut **tx, event).await.map(|_| ());
-    }
-    let mut savepoint = tx.begin().await?;
-    let appended = match sqlx::query(BEST_EFFORT_LOCK_TIMEOUT)
-        .execute(&mut *savepoint)
-        .await
-    {
-        Ok(_) => insert_security_event(&mut *savepoint, event).await,
-        Err(e) => Err(e),
-    };
-    match appended {
-        Ok(_) => savepoint.commit().await,
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                kind = %event.kind,
-                op = event.op.as_deref().unwrap_or_default(),
-                acted_on = event.target.as_deref().unwrap_or_default(),
-                subject = %event.subject,
-                "a change is made and the security event log did not take its event"
-            );
-            savepoint.rollback().await
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,113 +1162,5 @@ impl StepUpStore for PostgresDb {
         .rows_affected();
         tx.commit().await.map_err(identity_err)?;
         Ok(confirmations + requests)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// OrgSecurityEventLog
-// ---------------------------------------------------------------------------
-
-const EVENT_COLUMNS: &str = "seq, id, org, at, kind, subject, caller, op, target, \
-     confirmation_id, request_id, passkey_id, session_hash, detail";
-
-fn event_from_row(r: &sqlx::postgres::PgRow) -> SecurityEvent {
-    SecurityEvent {
-        seq: r.get("seq"),
-        id: r.get("id"),
-        org: r.get("org"),
-        at: r.get("at"),
-        kind: r.get("kind"),
-        subject: r.get("subject"),
-        caller: r.get("caller"),
-        op: r.get("op"),
-        target: r.get("target"),
-        confirmation_id: r.get("confirmation_id"),
-        request_id: r.get("request_id"),
-        passkey_id: r.get("passkey_id"),
-        session_hash: r.get("session_hash"),
-        detail: r.get("detail"),
-    }
-}
-
-#[async_trait]
-impl OrgSecurityEventLog for PostgresDb {
-    async fn append(&self, e: &SecurityEvent) -> Result<i64, IdentityError> {
-        insert_security_event(self.pool(), e)
-            .await
-            .map_err(identity_err)
-    }
-
-    async fn list(&self, f: &SecurityEventFilter) -> Result<Vec<SecurityEvent>, IdentityError> {
-        // The Org log (ADR-0073 §7): the Org's own events, plus Org-less
-        // events of the allowed kinds (confirmations, passkeys) about anyone
-        // holding a live binding anywhere in the Org — membership read now,
-        // not at append. Newest first by `seq`, which is unique, so a keyset
-        // page (`seq < before_seq`) never repeats or skips a row.
-        let orgless: Vec<String> = scarab_identity::security_event_kind::ORG_VISIBLE_ORGLESS
-            .iter()
-            .map(|k| k.to_string())
-            .collect();
-        let rows = sqlx::query(&format!(
-            "SELECT {EVENT_COLUMNS} FROM org_security_events e
-             WHERE ($1::text IS NULL
-                    OR e.org = $1
-                    OR (e.org IS NULL AND e.kind = ANY($6) AND e.subject IN (
-                        SELECT subject FROM rbac_bindings WHERE org = $1 AND role IS NOT NULL
-                        UNION
-                        SELECT p.handle FROM principals p
-                        JOIN rbac_bindings b ON b.subject = p.id
-                        WHERE b.org = $1 AND b.role IS NOT NULL)))
-               AND ($2::text IS NULL OR e.subject = $2 OR e.subject = ANY($10))
-               AND (cardinality($3::text[]) = 0 OR e.kind = ANY($3))
-               AND ($4::bigint IS NULL OR e.seq < $4)
-               AND ($7::bigint IS NULL OR e.at >= $7)
-               AND ($8::bigint IS NULL OR e.at < $8)
-               AND ($9::text IS NULL
-                    OR (strpos(lower(coalesce(e.target, '')), lower($9)) > 0
-                        AND ($1::text IS NULL OR e.org IS NOT NULL)))
-             ORDER BY e.seq DESC
-             LIMIT $5"
-        ))
-        .bind(&f.org)
-        .bind(&f.subject)
-        .bind(&f.kinds)
-        .bind(f.before_seq)
-        .bind(i64::from(f.limit.max(1)))
-        .bind(&orgless)
-        .bind(f.from_at)
-        .bind(f.to_at)
-        .bind(&f.target_contains)
-        .bind(&f.subject_aliases)
-        .fetch_all(self.pool())
-        .await
-        .map_err(identity_err)?;
-        Ok(rows.iter().map(event_from_row).collect())
-    }
-
-    async fn last_left(
-        &self,
-        org: &str,
-        principals: &[String],
-    ) -> Result<std::collections::HashMap<String, i64>, IdentityError> {
-        if principals.is_empty() {
-            return Ok(Default::default());
-        }
-        // Few rows per person, found by `org_security_events_subject_idx`.
-        let rows = sqlx::query(
-            "SELECT subject, max(at) AS at FROM org_security_events
-             WHERE subject = ANY($1) AND org = $2 AND starts_with(kind, $3)
-             GROUP BY subject",
-        )
-        .bind(principals)
-        .bind(org)
-        .bind(scarab_identity::security_event_kind::LEFT_ORG_PREFIX)
-        .fetch_all(self.pool())
-        .await
-        .map_err(identity_err)?;
-        Ok(rows
-            .iter()
-            .map(|r| (r.get("subject"), r.get("at")))
-            .collect())
     }
 }

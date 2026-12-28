@@ -3,7 +3,7 @@
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -21,6 +21,7 @@ use crate::base::orgs::refuse_reserved_org;
 use crate::launch::repo_identity::pin_repo_identity;
 use crate::launch::schedules::index_enabled_repo;
 use crate::state::AppState;
+use crate::step_up::GuardCtx;
 
 /// One registered project (governed repo) in the repos list.
 #[derive(Debug, Serialize, ToSchema)]
@@ -853,6 +854,7 @@ async fn index_schedules(
 )]
 pub(crate) async fn register_repo_webhook(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((id, owner, name)): Path<(String, String, String)>,
 ) -> Result<Json<BindRepoResultDto>, ApiError> {
@@ -875,6 +877,12 @@ pub(crate) async fn register_repo_webhook(
     let hook = try_register_webhook(&st, &conn, &repo, Vec::new()).await;
     if let Some(e) = hook.failure() {
         return Err(ApiError::BadRequest(e.to_string()));
+    }
+    // On GitHub nothing is registered: the answer says whether the App's one
+    // webhook delivers. A Forgejo hook is made again each time, with the
+    // current secret, so each time is a change.
+    if !matches!(hook, HookOutcome::Registered) {
+        guard.unchanged("nothing is registered per repository on GitHub");
     }
     Ok(Json(BindRepoResultDto::new(
         resolved.org,

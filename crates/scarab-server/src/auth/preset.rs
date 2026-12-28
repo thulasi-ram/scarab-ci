@@ -11,7 +11,8 @@
 //!   PluginApi middleware (`api::plugin::api::authenticate_delegated_call`)
 //!   once it has checked the handle (ADR-0086 §4).
 //!
-//! `authenticate` reads them: a delegated call first, then a replay, and
+//! [`authenticated_as_this_request`] carries all three into a task the
+//! request starts. `authenticate` reads them: a delegated call first, then a replay, and
 //! only then the request's headers. The callers are built here, from the
 //! stores, re-checked live on every call.
 
@@ -256,6 +257,23 @@ pub(crate) async fn delegating<F: Future>(call: DelegatedCall, request: F) -> F:
 /// The PluginApi call this task serves, if any.
 pub(super) fn delegated_call() -> Option<Arc<DelegatedCall>> {
     DELEGATED_CALL.try_with(Arc::clone).ok()
+}
+
+/// `work`, a part of this request that runs in a task of its own, with all
+/// that `authenticate` reads of the request beside its headers: the route's
+/// operation, and the PluginApi call or the replay it is part of.
+pub(crate) fn authenticated_as_this_request<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    let operation = route_operation();
+    let replayed = replayed_credential();
+    let delegated = delegated_call();
+    async move {
+        let work = ROUTE_OPERATION.scope(operation, work);
+        match (replayed, delegated) {
+            (Some(replayed), _) => REPLAYED.scope(replayed, work).await,
+            (None, Some(call)) => DELEGATED_CALL.scope(call, work).await,
+            (None, None) => work.await,
+        }
+    }
 }
 
 /// The caller a PluginApi call runs as: the handle's PrincipalToken, its

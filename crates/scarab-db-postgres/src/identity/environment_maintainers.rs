@@ -18,11 +18,11 @@ use scarab_project::{
     OrgEnvironment, OrgEnvironmentError,
 };
 
-use super::step_up::insert_security_event;
 use crate::environment_governance::{lock_environment, stored_environment, write_baseline};
 use crate::org_environments::{
     baseline_rules_from_row, org_environment_store_err as store_err, refuse_chart_environment,
 };
+use crate::security_events::{insert_security_event, record_removal};
 use crate::{identity_err, PostgresDb};
 
 type Tx<'t> = sqlx::Transaction<'t, sqlx::Postgres>;
@@ -451,9 +451,7 @@ impl EnvironmentMaintainerStore for PostgresDb {
         if ended == 0 {
             return Ok(false);
         }
-        insert_security_event(&mut *tx, event)
-            .await
-            .map_err(store_err)?;
+        record_removal(&mut tx, event).await.map_err(store_err)?;
         tx.commit().await.map_err(store_err)?;
         Ok(true)
     }

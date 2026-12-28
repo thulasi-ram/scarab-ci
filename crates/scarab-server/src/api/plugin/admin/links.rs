@@ -359,9 +359,9 @@ async fn bind_link(
             }
             e => plugin_store_api_error(e),
         })?;
-    // WARN: the rows keep only the current and the last base URL, so this
-    // line is the only record of earlier ones, and must survive
-    // `RUST_LOG=warn`.
+    // WARN: the rows keep only the current and the last base URL, and the
+    // security event log only who set one, so this line is the only record
+    // of earlier URLs, and must survive `RUST_LOG=warn`.
     tracing::warn!(
         org,
         installation = %installation.name,
@@ -502,8 +502,7 @@ async fn clear_link(
                 installation.name
             ),
         })?;
-    // WARN: the binding is gone, so this line is the only record of who
-    // cleared it.
+    // WARN, as binding is: the two are read together.
     tracing::warn!(
         org,
         installation = %installation.name,

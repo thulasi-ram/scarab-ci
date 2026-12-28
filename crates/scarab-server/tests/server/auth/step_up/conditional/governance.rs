@@ -147,9 +147,24 @@ async fn stored_protection(pg: &PostgresDb) -> EnvironmentProtectionRules {
         .protection
 }
 
+/// The records of baseline writes that Postgres took with them, oldest first.
+async fn recorded_baselines(pg: &PostgresDb) -> Vec<scarab_identity::SecurityEvent> {
+    let completed = scarab_identity::SecurityEventFilter {
+        kinds: vec!["op.completed".into()],
+        limit: 100,
+        ..Default::default()
+    };
+    let mut events = scarab_identity::OrgSecurityEventLog::list(pg, &completed)
+        .await
+        .unwrap();
+    events.reverse();
+    events
+}
+
 /// E1 on the baseline: dropping an approver, widening the refs (to a glob
 /// the old list does not cover, or to "any ref") needs a step-up; adding an
-/// approver or narrowing the refs does not.
+/// approver or narrowing the refs does not. Each write leaves one record of
+/// what it changed, a refused one and one that changes nothing none.
 #[tokio::test]
 async fn protection_loosening_needs_a_step_up_and_tightening_does_not() {
     let Some(g) = governed().await else { return };
@@ -179,6 +194,16 @@ async fn protection_loosening_needs_a_step_up_and_tightening_does_not() {
         stored_protection(pg).await.approvers,
         strings(&["amy", "bob", "carol"])
     );
+    let recorded = recorded_baselines(pg).await;
+    assert_eq!(recorded.len(), 1, "the refused write left none");
+    assert_eq!(
+        recorded[0].op.as_deref(),
+        Some("environment.protection.put")
+    );
+    assert_eq!(recorded[0].org.as_deref(), Some("acme"));
+    assert_eq!(recorded[0].confirmation_id, None, "nobody confirmed it");
+    let changed = recorded[0].detail["changed"].as_object().unwrap();
+    assert_eq!(changed.keys().collect::<Vec<_>>(), ["approvers"]);
 
     // `main` → `refs/heads/*` widens → 403.
     seed_protection(pg, rules(&[], &["main"])).await;
@@ -198,8 +223,14 @@ async fn protection_loosening_needs_a_step_up_and_tightening_does_not() {
 
     // Writing exactly what is stored loosens nothing: exempt, 200 (and the
     // guard's "conditional handler never decided" tripwire stays quiet).
+    // Nothing is written, so the page does not name someone the log does not.
+    let before = pg.get_org_environment("acme", "prod").await.unwrap();
+    h.clock.advance(60_000);
     let (st, b) = put(json!({ "allowed_refs": ["main"] })).await;
     assert_ok(st, &b);
+    let after = pg.get_org_environment("acme", "prod").await.unwrap();
+    assert_eq!(after, before);
+    assert_eq!(recorded_baselines(pg).await.len(), 2, "`*` → `main` only");
 
     // With a window open, the loosening goes through.
     seed_protection(pg, rules(&["amy", "bob"], &["main"])).await;
@@ -217,6 +248,11 @@ async fn protection_loosening_needs_a_step_up_and_tightening_does_not() {
         "{}",
         last.detail
     );
+    // The change's own record links the same confirmation.
+    let recorded = recorded_baselines(pg).await;
+    assert_eq!(recorded.len(), 3);
+    assert!(recorded[2].confirmation_id.is_some());
+    assert_eq!(recorded[2].confirmation_id, last.confirmation_id);
 
     g.tdb.cleanup().await;
 }
@@ -518,7 +554,8 @@ async fn eligibility_widening_needs_a_step_up() {
 
 /// The whole-Environment PUT writes a name and a description: no longer
 /// governed (its E3 rule went with deployment sources, ADR-0074), and a body
-/// naming a field ADR-0074 removed is a 400, not a silent no-op.
+/// naming a field ADR-0074 removed is a 400, not a silent no-op. Saving it
+/// again as it is writes and records nothing.
 #[tokio::test]
 async fn an_environment_put_needs_no_step_up_and_refuses_removed_fields() {
     let Some(g) = governed().await else { return };
@@ -541,6 +578,13 @@ async fn an_environment_put_needs_no_step_up_and_refuses_removed_fields() {
             .description,
         "production"
     );
+    let saved = pg.get_org_environment("acme", "prod").await.unwrap();
+    h.clock.advance(60_000);
+    let same = json!({ "description": "production", "display_name": " " });
+    let (st, b) = h.cookie("PUT", PROD, Some(same), &s).await;
+    assert_ok(st, &b);
+    let after = pg.get_org_environment("acme", "prod").await.unwrap();
+    assert_eq!(after, saved);
     for removed in [
         json!({ "deployment_sources": [] }),
         json!({ "deployment_deadline_ms": 60_000 }),
@@ -548,6 +592,10 @@ async fn an_environment_put_needs_no_step_up_and_refuses_removed_fields() {
         let (st, b) = h.cookie("PUT", PROD, Some(removed.clone()), &s).await;
         assert!(st.is_client_error(), "{removed}: {st} {b}");
     }
+    let completed = h.events_of("op.completed");
+    assert_eq!(completed.len(), 1, "{completed:?}");
+    assert_eq!(completed[0].op.as_deref(), Some("environment.put"));
+    assert_eq!(completed[0].target.as_deref(), Some("acme/prod"));
     g.tdb.cleanup().await;
 }
 

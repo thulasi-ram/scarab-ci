@@ -1116,6 +1116,7 @@ pub(crate) async fn fetch_library(
     let repository = fetched_repository(&st, store, &org, &src, body.connection.as_deref()).await?;
     let repository_id = repository.dto.as_ref().ok().map(|r| r.id);
     let now = st.clock.now().await.0;
+    let before = store.version(&org, &hash).await?;
     let stored = store
         .put_version(&LibraryVersion {
             org: org.clone(),
@@ -1133,6 +1134,9 @@ pub(crate) async fn fetch_library(
     // The guard's record names what was fetched, as the catalog cannot read
     // it from this body.
     guard.name_target(&src.to_string());
+    if before.as_ref() == Some(&stored) {
+        guard.unchanged("the version is stored already");
+    }
     // Bound what fetches store: an org keeps its most recent fetched
     // versions that were never installed, and the older ones go. A failed
     // prune does not fail the fetch; the next fetch prunes again.

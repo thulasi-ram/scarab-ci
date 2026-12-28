@@ -1779,7 +1779,8 @@ pub trait RetentionStore: Send + Sync {
 
     /// Release a [pin](Self::pin_run_snapshots), returning the Run's snapshots to
     /// the ordinary TTL, with `event` in the Run's log in the same
-    /// transaction. Idempotent; `false` when there is no such Run.
+    /// transaction. A Run that is not pinned gets no event; `false` when
+    /// there is no such Run.
     async fn unpin_run_snapshots(&self, run: &RunId, event: &EventKind) -> Result<bool, DbError>;
 
     /// One Run's cold-tier retention facts (ADR-0061 s5) — the TTL clock plus

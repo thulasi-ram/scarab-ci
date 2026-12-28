@@ -36,7 +36,9 @@ use scarab_identity::{
 };
 use scarab_webauthn::{CredentialDescriptor, WebauthnError};
 
-pub(crate) use service::{Actor, PasskeyStanding, RequestBegin, RequestEvidence};
+pub(crate) use service::{
+    append_best_effort, Actor, PasskeyStanding, RequestBegin, RequestEvidence,
+};
 pub use service::{
     StepUpService, REQUEST_INTERRUPTED_AFTER_MS, REQUEST_REPLAY_TIMEOUT_MS, RETENTION_CALLER,
 };
@@ -922,7 +924,11 @@ pub(crate) async fn authorise(
     ev.confirmation_id = confirmation.clone();
     ev.detail = serde_json::json!({ "summary": summary });
     if let Err(e) = p.svc.record_or_fail(&ev).await {
-        tracing::error!(error = %e, op = op.id, "op.authorised could not be recorded; refusing");
+        tracing::error!(
+            error = %e,
+            event = %ev.for_server_log(),
+            "op.authorised could not be recorded; refusing"
+        );
         return Err(ApiError::Unavailable(
             "the security event log is unavailable, so this operation was not performed".into(),
         ));

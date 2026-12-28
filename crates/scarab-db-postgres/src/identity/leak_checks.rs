@@ -6,7 +6,7 @@ use sqlx::Row;
 
 use scarab_identity::{ChangeRecord, IdentityError, LeakCheckLimits, LeakCheckLimitsStore};
 
-use super::step_up::record_change;
+use crate::security_events::record_change;
 use crate::{identity_err, PostgresDb};
 
 /// A stored limit as a `u32`. The table's CHECKs keep it in 0..=1000, so a

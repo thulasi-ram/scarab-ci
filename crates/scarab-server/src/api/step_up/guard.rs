@@ -11,9 +11,10 @@
 //! 2. Reads, ceremonies, tightenings and ungoverned routes reach their
 //!    handler as they came: no body is read, nothing is authenticated and
 //!    nothing can refuse them here ([`run_unconfirmed`]). One the guard
-//!    records ([`Recorded::ByGuard`]) gets its `op.completed` after a 2xx,
-//!    best-effort, by the caller the handler authenticated. A GET registered
-//!    as a crown jewel (the debug shell) is not a read.
+//!    records ([`Recorded::ByGuard`]) has its caller authenticated first, as
+//!    the handler will, and gets its `op.completed` after a 2xx, best-effort,
+//!    also when the client has hung up. A GET registered as a crown jewel
+//!    (the debug shell) is not a read.
 //! 3. With step-up off (dev-insecure, hand-built test states) everything
 //!    passes the same way, and is recorded the same way when the server
 //!    keeps a security event log; a handler's [`GuardCtx`] answers "off".
@@ -44,10 +45,10 @@ use serde_json::Value;
 
 use scarab_identity::{security_event_kind as kind, Action, Scope, SecurityEvent};
 
-use crate::auth::preset::{with_route_operation, RouteOperation};
+use crate::auth::preset::{authenticated_as_this_request, with_route_operation, RouteOperation};
 use crate::auth::roles::holds_role_in;
-use crate::auth::tokens::count_token_use_once;
-use crate::auth::{authenticate, with_caller_seen, Caller};
+use crate::auth::tokens::{count_token_use_once, counting_with_this_request};
+use crate::auth::{authenticate, Caller};
 use crate::base::orgs::{canonical_org_of, KnownOrg};
 use crate::base::run_facts::run_scope;
 use crate::base::write_headers::idempotency;
@@ -56,7 +57,8 @@ use crate::step_up::guard::{
     op_canonical_form, path_params, route_entry, sorted_query, RouteEntry, GUARD_BODY_LIMIT,
 };
 use crate::step_up::ops::{self, Class, Op, OpInput, OrgOf, ProjectOf, Recorded};
-use crate::step_up::{authorise, caller_event, GuardCtx, Prepared, Ticket};
+use crate::step_up::requests::replay_authority;
+use crate::step_up::{append_best_effort, authorise, caller_event, GuardCtx, Prepared, Ticket};
 
 /// The middleware, over `table` (the router's route table, handed in where
 /// the router is assembled).
@@ -82,7 +84,10 @@ pub async fn guard_with(table: &[RouteEntry], st: AppState, req: Request, next: 
         id: e.op.id,
         label: e.op.label,
     });
-    with_route_operation(operation, guard_route(table, st, req, next)).await
+    // Boxed: a confirmed request runs the router, and so this guard, again
+    // inside the first request's, and each level's futures would sit on one
+    // stack.
+    with_route_operation(operation, Box::pin(guard_route(table, st, req, next))).await
 }
 
 /// [`guard_with`] once the route's operation is set.
@@ -125,7 +130,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
     let conditional = matches!(op.class, Class::Conditional { .. });
     let governed = op.class.mode().is_some();
     let Some(svc) = st.step_up.service().filter(|_| governed).cloned() else {
-        return run_unconfirmed(&st, op, &pattern, req, next).await;
+        return Box::pin(run_unconfirmed(&st, op, &pattern, req, next)).await;
     };
 
     let (parts, body) = req.into_parts();
@@ -143,9 +148,13 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
     // A crown jewel asks before its handler authorizes, so a caller the
     // handler will refuse for its role is passed straight through: a Viewer
     // sees "insufficient role", not "step-up required". (A conditional
-    // handler authorizes before it asks, so it needs no such skip.)
+    // handler authorizes before it asks, so it needs no such skip.) It gets
+    // a GuardCtx, as every handler of a classified route does: one that
+    // reads it must answer its own refusal, not 500.
     if !conditional && !reaches_min_role(&st, &caller, op).await {
-        return next.run(rebuild(parts, bytes)).await;
+        let mut req = rebuild(parts, bytes);
+        req.extensions_mut().insert(GuardCtx::off(op));
+        return next.run(req).await;
     }
 
     let path = parts.uri.path().to_string();
@@ -208,18 +217,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         scope: requested_scope,
         known_org,
     } = requested_scope(&st, op, &input).await;
-    let org = requested_scope
-        .as_ref()
-        .map(|s| s.org().to_string())
-        .filter(|o| !o.is_empty());
-    // An Org is recorded only for a caller who holds a role in it: the Org is
-    // resolved from client input before any handler authorization, so a
-    // non-member's confirmation (with her own summary text) must not land
-    // in another Org's log. Hers is Org-less, so redacted there.
-    let org = match org {
-        Some(o) if holds_role_in(&st, &caller.principal, &o).await => Some(o),
-        _ => None,
-    };
+    let org = event_org(&st, &caller, requested_scope.as_ref()).await;
     input.body = ops::redact(&input.body, op.redact);
     let summary = op.summary(&input);
     let prepared = Arc::new(Prepared {
@@ -251,10 +249,21 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
 
     if conditional {
         req.extensions_mut().insert(ctx.clone());
-        let resp = next.run(req).await;
-        tripwire(&st, &ctx, Some(&prepared), resp.status()).await;
-        completed(&st, &ctx, &prepared, resp.status()).await;
-        return resp;
+        let state = st.clone();
+        let work = async move {
+            let resp = next.run(req).await;
+            tripwire(&state, &ctx, Some(&prepared), resp.status()).await;
+            completed(&state, &ctx, &prepared, resp.status()).await;
+            resp
+        };
+        // What the handler finds exempt has no `op.authorised`: its one
+        // record is written after it. A replay is confirmed, and reads this
+        // request's task-locals.
+        return if op.recorded == Recorded::ByGuard && replay_authority().is_none() {
+            finish(&st, op, work).await
+        } else {
+            work.await
+        };
     }
 
     // A crown jewel: confirmed before the handler runs. The handler may
@@ -365,8 +374,10 @@ async fn requested_scope(st: &AppState, op: &Op, input: &OpInput) -> RequestedSc
 /// tightening, or any operation while step-up is off. Its handler
 /// authenticates and refuses it as if the guard were not there: a kill or a
 /// revoke has no body limit, no parsing and no second lookup in its way.
-/// What the guard records is written after it, by the caller the handler
-/// authenticated.
+///
+/// One the guard records runs in a task of its own ([`run_recorded`]): a
+/// client that hangs up stops neither the change nor its record, and the
+/// server's shutdown waits for both.
 async fn run_unconfirmed(
     st: &AppState,
     op: &'static Op,
@@ -376,53 +387,110 @@ async fn run_unconfirmed(
 ) -> Response {
     let ctx = GuardCtx::off(op);
     req.extensions_mut().insert(ctx.clone());
-    if op.recorded != Recorded::ByGuard || st.security_events.is_none() {
+    if op.recorded == Recorded::ByGuard && st.security_events.is_some() {
+        finish(
+            st,
+            op,
+            Box::pin(run_recorded(
+                st.clone(),
+                pattern.to_string(),
+                ctx,
+                req,
+                next,
+            )),
+        )
+        .await
+    } else {
         let resp = next.run(req).await;
         tripwire(st, &ctx, None, resp.status()).await;
-        return resp;
+        resp
     }
-    let (req, body) = if op.class.mode().is_some() {
+}
+
+/// Run `work`, a handler and the record of what it did, to its end in a task
+/// of its own, whether the client waits or not. The task authenticates as
+/// this request does and counts its token as this request does. It does not
+/// have the step-up request a replay is for: a replay is not run through this.
+async fn finish(
+    st: &AppState,
+    op: &'static Op,
+    work: impl std::future::Future<Output = Response> + Send + 'static,
+) -> Response {
+    let work = authenticated_as_this_request(counting_with_this_request(work));
+    match st.request_tasks.finish(op.id, work).await {
+        Ok(resp) => resp,
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Run a request nobody confirms and append what it did, best-effort.
+///
+/// The caller is authenticated first, exactly as the handler will: a
+/// request without one is refused before its body is read or anything it
+/// names is looked up.
+async fn run_recorded(
+    st: AppState,
+    pattern: String,
+    ctx: GuardCtx,
+    req: Request,
+    next: Next,
+) -> Response {
+    let op = ctx.op;
+    let (parts, body) = req.into_parts();
+    let caller = match authenticate(&st, &parts.headers, Action::Write).await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let (body, json) = if op.class.mode().is_some() {
         // Step-up is off. What the operation names may be in its body, which
         // the handler's extractor holds to the same limit.
-        let (parts, body) = req.into_parts();
-        let bytes = match axum::body::to_bytes(body, GUARD_BODY_LIMIT).await {
-            Ok(b) => b,
-            Err(_) => {
-                return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response()
-            }
+        let Ok(bytes) = axum::body::to_bytes(body, GUARD_BODY_LIMIT).await else {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response();
         };
         let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (Request::from_parts(parts, Body::from(bytes)), json)
+        (Body::from(bytes), json)
     } else {
-        (req, Value::Null)
+        (body, Value::Null)
     };
-    let path = req.uri().path().to_string();
-    let mut params = path_params(pattern, &path);
-    resolve_step_param(st, &mut params).await;
+    let path = parts.uri.path().to_string();
+    let mut params = path_params(&pattern, &path);
+    resolve_step_param(&st, &mut params).await;
     let mut input = OpInput {
-        method: req.method().as_str().to_string(),
+        method: parts.method.as_str().to_string(),
         path,
         params,
-        query: sorted_query(req.uri().query().unwrap_or_default()),
-        body,
+        query: sorted_query(parts.uri.query().unwrap_or_default()),
+        body: json,
     };
-    // Read before the handler runs: what names the Org may be gone after.
-    let scope = requested_scope(st, op, &input).await.scope;
-    let (resp, caller) = with_caller_seen(next.run(req)).await;
-    tripwire(st, &ctx, None, resp.status()).await;
-    let Some(caller) = caller.filter(|_| recorded_here(&ctx, resp.status())) else {
+    // Read before the handler runs: what names the Org, and the caller's own
+    // role in it, may be gone after.
+    let scope = requested_scope(&st, op, &input).await.scope;
+    let org = event_org(&st, &caller, scope.as_ref()).await;
+    let resp = next.run(Request::from_parts(parts, body)).await;
+    tripwire(&st, &ctx, None, resp.status()).await;
+    let Some(log) = st
+        .security_events
+        .as_deref()
+        .filter(|_| recorded_here(&ctx, resp.status()))
+    else {
         return resp;
-    };
-    let org = match scope {
-        Some(s) if holds_role_in(st, &caller.principal, s.org()).await => Some(s.org().to_string()),
-        _ => None,
     };
     input.body = ops::redact(&input.body, op.redact);
     let target = ctx.target(&op.summary(&input).target);
     let now = st.clock.now().await.0;
     let ev = caller_event(&caller, kind::OP_COMPLETED, op, org, &target, now);
-    record(st, with_status(&ctx, ev, resp.status())).await;
+    append_best_effort(log, &with_status(&ctx, ev, resp.status())).await;
     resp
+}
+
+/// The Org whose log an event about `scope` lands in: only one the caller
+/// holds a role in. The Org is read from client input before any handler
+/// authorization, so a non-member's request (with her own summary text) must
+/// not land in another Org's log. Hers is Org-less, so redacted there.
+async fn event_org(st: &AppState, caller: &Caller, scope: Option<&Scope>) -> Option<String> {
+    let org = scope?.org();
+    let member = !org.is_empty() && holds_role_in(st, &caller.principal, org).await;
+    member.then(|| org.to_string())
 }
 
 /// Did the handler do what was asked: a 2xx, or the debug shell's upgrade.
@@ -453,15 +521,6 @@ fn with_status(ctx: &GuardCtx, mut ev: SecurityEvent, status: StatusCode) -> Sec
     detail.insert("status".to_string(), status.as_u16().into());
     ev.detail = Value::Object(detail);
     ev
-}
-
-/// Append `ev` to this server's security event log, best-effort.
-async fn record(st: &AppState, ev: SecurityEvent) {
-    if let Some(log) = st.security_events.as_deref() {
-        if let Err(e) = log.append(&ev).await {
-            tracing::error!(error = %e, op = ev.op.as_deref().unwrap_or_default(), "op.completed could not be recorded");
-        }
-    }
 }
 
 /// `op.completed` for a request the guard prepared ([`recorded_here`]),

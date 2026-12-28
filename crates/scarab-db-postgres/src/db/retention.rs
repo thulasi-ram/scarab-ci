@@ -268,16 +268,22 @@ impl RetentionStore for PostgresDb {
 
     async fn unpin_run_snapshots(&self, run: &RunId, event: &EventKind) -> Result<bool, DbError> {
         let mut tx = self.pool().begin().await.map_err(db_err)?;
-        let n = sqlx::query(
-            "UPDATE runs SET snapshots_pinned_at = NULL, snapshots_pinned_by = NULL WHERE id = $1",
+        let unpinned = sqlx::query(
+            "UPDATE runs SET snapshots_pinned_at = NULL, snapshots_pinned_by = NULL
+              WHERE id = $1 AND snapshots_pinned_at IS NOT NULL",
         )
         .bind(&run.0)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?
         .rows_affected();
-        if n == 0 {
-            return Ok(false);
+        if unpinned == 0 {
+            // Not pinned, which is what was asked for, or no such Run.
+            return sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM runs WHERE id = $1)")
+                .bind(&run.0)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err);
         }
         insert_event(&mut *tx, event).await?;
         tx.commit().await.map_err(db_err)?;

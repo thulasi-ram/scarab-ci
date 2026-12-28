@@ -90,7 +90,7 @@ pub struct SecurityEventDto {
     /// `op.authorised` (it was confirmed, before it was made),
     /// `step_up.confirmed`, `step_up.refused`,
     /// `request.raised|confirmed|executed|failed`,
-    /// `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|removed_on_merge`,
+    /// `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|moved_on_merge|removed_on_merge`,
     /// `guard.not_consulted`, `binding.operator_grant`,
     /// `secret.match_checked`, `secret.match_limits_changed`,
     /// `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
