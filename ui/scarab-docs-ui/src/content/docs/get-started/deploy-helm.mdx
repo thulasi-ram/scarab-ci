@@ -602,6 +602,41 @@ passkey confirmation (`step_up.refused`).
 - A development server with login on and no passkeys (`SCARAB_DEV_INSECURE=1`) asks for none. There
   most records are written after the change, so one can be missing if the server stops in between.
 
+### Sign-in records
+
+Scarab keeps a record of each sign-in, each sign-out and each refused sign-in: when it was, who it was,
+the login provider, and whether it was a browser or an API login. A global administrator, someone in
+`scarab.oauth.owners`, reads them. There is no page for them yet. Open
+`https://<your-scarab>/v1/sign-ins` in the browser you are signed in with, for example
+`/v1/sign-ins?person=github:alice&limit=20`. They cannot be read with the CLI: an API token gets 403,
+whoever owns it, since a sign-in belongs to no org.
+
+`person` takes a handle or an id and also finds the accounts linked into that person's. `kind` is
+`signed_in`, `signed_out` or `refused`. The answer is newest first, 50 records at a time and up to 200
+with `limit`; pass `next_before` as `before` for the next page.
+
+- `session_hash` ties a sign-out to its sign-in and to what that session did in the security event log.
+  It cannot be used to sign in.
+- A refused sign-in names no person, since Scarab knows nobody at that point. `reason` says why:
+  `provider_denied` (the provider sent the person back without letting them in, or they pressed Cancel),
+  `no_login_started` (the browser had no login under way, for example after the 10 minutes it may take),
+  `state_mismatch`, `link_only_provider`, `code_refused`, or `provider_failed` (the server's log has the
+  error).
+- Each replica writes at most 10 refusals an hour one by one for each reason, provider and kind of login. The rest
+  become one record with their number in `count` once the hour is over. Sign-ins and sign-outs have no
+  such limit, so where anyone can have an account at your login provider, anyone can add records.
+- No client address is kept. Behind an OIDC provider a person's handle can be their email address: a
+  record holds only their id, and the handle is looked up when you read it.
+- A session that ends after its 24 hours leaves no record, nor does one that ends because two accounts
+  were linked; the link itself is in the security event log.
+- During an upgrade from a version without these records, a replica that still runs the old version
+  writes none, so a sign-in or a sign-out from that time can be missing.
+- You cannot end someone else's session. It ends when they sign out, or after its 24 hours.
+- If a record cannot be written, the sign-in or the sign-out still happens, and the server's log has an
+  error.
+
+Records are deleted after `retention.signInDays` (`SCARAB_RETENTION_SIGN_IN_DAYS`, default 400).
+
 ### Appearance
 
 Settings › Appearance picks the palette, **Mono** (greys, the default) or **Emerald**, and light or dark mode.

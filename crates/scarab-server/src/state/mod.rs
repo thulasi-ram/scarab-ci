@@ -94,6 +94,11 @@ pub struct AppState {
     /// every request is allowed); when `Some`, run endpoints require a valid
     /// session with a sufficient role.
     pub sessions: Option<Arc<dyn scarab_identity::SessionStore>>,
+    /// The sign-in log and this process's counts of refused sign-ins, shared
+    /// by every clone of this state; written by [`flush_sign_ins`]. `None` (a
+    /// hand-built state): a refused sign-in is only in the server's own log,
+    /// and `GET /v1/sign-ins` is empty.
+    pub(crate) sign_ins: Option<Arc<auth::sign_ins::SignIns>>,
     /// Issued API tokens (ADR-0049 amendment) — the credential a machine can
     /// hold. `None` leaves `/v1/orgs/{org}/tokens` disabled and makes any
     /// `scarab_pat_…` bearer a 401: an unwired store must refuse tokens, never
@@ -433,6 +438,7 @@ impl AppState {
             schedules: None,
             auth: None,
             sessions: None,
+            sign_ins: None,
             api_tokens: None,
             api_token_uses: Arc::default(),
             environment_governance: None,
@@ -1121,6 +1127,14 @@ impl AppState {
         self
     }
 
+    /// Record refused sign-ins in `log` and read it at `GET /v1/sign-ins`. The
+    /// session store of [`with_auth`](AppState::with_auth) writes the sign-ins
+    /// and sign-outs there.
+    pub fn with_sign_ins(mut self, log: Arc<dyn scarab_identity::SignInLog>) -> Self {
+        self.sign_ins = Some(Arc::new(auth::sign_ins::SignIns::new(log)));
+        self
+    }
+
     /// Enable issued API tokens (ADR-0049 amendment): the mint/list/revoke
     /// endpoints, and `scarab_pat_…` as a bearer credential. Separate from
     /// [`with_auth`](AppState::with_auth) because a deployment may want browser
@@ -1443,6 +1457,15 @@ impl FromRef<AppState> for PluginState {
 /// at shutdown.
 pub async fn flush_api_token_uses(st: &AppState) {
     st.api_token_uses.flush(st.api_tokens.as_deref()).await;
+}
+
+/// Write the refused sign-ins this process has only counted: those whose hour
+/// is over, or all of them when the server is `stopping`. The server binary
+/// calls this beside [`flush_api_token_uses`].
+pub async fn flush_sign_ins(st: &AppState, stopping: bool) {
+    if let Some(sign_ins) = &st.sign_ins {
+        sign_ins.flush(st.clock.now().await.0, stopping).await;
+    }
 }
 
 /// What `GET /v1/about` reports about this process besides its version. The

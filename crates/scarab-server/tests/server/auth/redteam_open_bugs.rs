@@ -842,6 +842,7 @@ async fn rt_the_stored_session_columns_ride_nothing() {
             created_at: now,
             login_kind: LoginKind::Browser,
         },
+        None,
     )
     .await
     .unwrap();
@@ -902,7 +903,7 @@ async fn rt_csrf_edge_inputs_are_refused() {
         created_at: now,
         login_kind: LoginKind::Browser,
     };
-    h.sessions.put(&tokenless).await.unwrap();
+    h.sessions.put(&tokenless, None).await.unwrap();
     let real = h.browser_session(owner("amy")).await;
     let cases = [
         Sess {

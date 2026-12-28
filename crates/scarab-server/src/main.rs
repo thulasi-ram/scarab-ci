@@ -1474,14 +1474,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     // API token call counts (git-bug a4cb94f) are counted in memory and
     // written every minute, once more when the shutdown signal arrives, and a
-    // last time after the drain. The flusher is told to stop rather than
-    // aborted, so a batch it has taken from memory is always written. What
-    // arrives during the drain is written only if the drain ends inside the
-    // Pod's termination grace period: past it the process is killed, and
-    // those calls are lost (the count is approximate by contract).
-    let token_uses_state = state.clone();
-    let (token_uses_stop, token_uses_flusher) =
-        scarab_server::serve::boot::spawn_token_uses_flusher(&state);
+    // last time after the drain. So are the refused sign-ins past the first
+    // few of an hour, each hour's when it is over and the rest after the
+    // drain. The flusher is told to stop rather than aborted, so a batch it
+    // has taken from memory is always written. What arrives during the drain
+    // is written only if the drain ends inside the Pod's termination grace
+    // period: past it the process is killed, and those counts are lost (they
+    // are approximate by contract).
+    let counts_state = state.clone();
+    let (counts_stop, counts_flusher) = scarab_server::serve::boot::spawn_counts_flusher(&state);
     // Forgejo hooks still on the shared `/webhooks/forgejo` move to their
     // connection's own endpoint and secret (flow audit A1): under a lease,
     // each replica in turn, and each warns of what is left (flow audit L23).
@@ -1582,11 +1583,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Whatever serve returned: stop the flusher between flushes, then write
     // what is left.
-    let _ = token_uses_stop.send(());
-    if let Some(handle) = token_uses_flusher {
+    let _ = counts_stop.send(());
+    if let Some(handle) = counts_flusher {
         let _ = handle.await;
     }
-    scarab_server::flush_api_token_uses(&token_uses_state).await;
+    scarab_server::flush_api_token_uses(&counts_state).await;
+    scarab_server::flush_sign_ins(&counts_state, true).await;
     served?;
     if let Some(handle) = broker_handle {
         // It got the same signal and runs its own bounded drain, then writes

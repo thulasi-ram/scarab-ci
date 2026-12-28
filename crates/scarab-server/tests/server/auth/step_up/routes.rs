@@ -26,19 +26,19 @@ use crate::step_up_harness::*;
 /// (the ceremony endpoints), EX (tightening), NG (not governed). Recorded,
 /// who writes the record of the change: GUARD (`op.completed`, after the
 /// handler), TX (the store, in the change's transaction), OWN (the handler,
-/// beside the operation), RUN (the Run's own log), NO (nothing, for the
-/// reason its operation gives).
+/// beside the operation), RUN (the Run's own log), SIGN (the sign-in log, by
+/// the session store), NO (nothing, for the reason its operation gives).
 const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
     ("GET", "/healthz", "server.read", "READ", "NO"),
     ("GET", "/livez", "server.read", "READ", "NO"),
     ("GET", "/readyz", "server.read", "READ", "NO"),
     ("GET", "/metrics", "server.read", "READ", "NO"),
     ("GET", "/openapi.json", "server.read", "READ", "NO"),
-    ("POST", "/v1/auth/login", "auth.login", "NG", "NO"),
+    ("POST", "/v1/auth/login", "auth.login", "NG", "SIGN"),
     ("GET", "/v1/auth/login", "server.read", "READ", "NO"),
     ("GET", "/v1/auth/callback", "server.read", "READ", "NO"),
     ("GET", "/v1/auth/providers", "server.read", "READ", "NO"),
-    ("POST", "/v1/auth/logout", "auth.logout", "NG", "NO"),
+    ("POST", "/v1/auth/logout", "auth.logout", "NG", "SIGN"),
     ("GET", "/v1/me", "account.read", "READ", "NO"),
     ("GET", "/v1/about", "server.read", "READ", "NO"),
     ("POST", "/v1/me/identities/link", "identity.link", "CJ-W", "GUARD"),
@@ -80,6 +80,7 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
     ("GET", "/v1/me/tokens", "account.read", "READ", "NO"),
     ("POST", "/v1/me/tokens", "token.mint_own", "CJ-A", "GUARD"),
     ("DELETE", "/v1/me/tokens/{id}", "token.revoke_own", "EX", "TX"),
+    ("GET", "/v1/sign-ins", "security.read", "READ", "NO"),
     ("GET", "/v1/security/events", "security.read", "READ", "NO"),
     (
         "GET",

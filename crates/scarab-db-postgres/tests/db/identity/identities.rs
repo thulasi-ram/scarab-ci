@@ -294,6 +294,7 @@ async fn link_merges_a_claimed_single_identity_principal_with_its_tokens() {
             created_at: 0,
             login_kind: scarab_identity::LoginKind::Unrecorded,
         },
+        None,
     )
     .await
     .unwrap();

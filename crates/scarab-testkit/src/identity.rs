@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use scarab_identity::{
-    Authenticator, ChangeRecord, IdentityError, Principal, Session, SessionStore,
+    Authenticator, ChangeRecord, IdentityError, Principal, Session, SessionStore, SignInFilter,
+    SignInLog, SignInRecord,
 };
 
 use crate::step_up::{ChangeLog, InMemorySecurityEvents};
@@ -49,21 +50,73 @@ impl Authenticator for FakeAuthenticator {
 
 /// An in-memory [`SessionStore`] with the Postgres adapter's semantics:
 /// keyed by `session_id_hash(id)`, the id itself never held (git-bug
-/// 51d6bcb); `get` hands back the id it was asked for.
+/// 51d6bcb); `get` hands back the id it was asked for. It is the
+/// [`SignInLog`] of its sessions too.
 #[derive(Default)]
 pub struct InMemorySessions {
     sessions: Mutex<HashMap<String, Session>>,
+    /// The [`SignInLog`]: each row's `seq` is its place here, from 1.
+    sign_ins: Mutex<Vec<SignInRecord>>,
 }
 
 impl InMemorySessions {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Every sign-in row, oldest first.
+    pub fn sign_ins(&self) -> Vec<SignInRecord> {
+        self.sign_ins.lock().unwrap().clone()
+    }
+
+    fn append(&self, row: SignInRecord) {
+        let mut log = self.sign_ins.lock().unwrap();
+        let seq = log.last().map_or(1, |r| r.seq + 1);
+        log.push(SignInRecord { seq, ..row });
+    }
+}
+
+#[async_trait]
+impl SignInLog for InMemorySessions {
+    async fn append_refused(&self, row: &SignInRecord) -> Result<(), IdentityError> {
+        self.append(row.clone());
+        Ok(())
+    }
+
+    async fn list_sign_ins(&self, f: &SignInFilter) -> Result<Vec<SignInRecord>, IdentityError> {
+        let log = self.sign_ins.lock().unwrap();
+        let about = |r: &SignInRecord| {
+            f.principals.is_empty()
+                || (r.principal_id.as_ref()).is_some_and(|p| f.principals.contains(p))
+        };
+        Ok(log
+            .iter()
+            .rev()
+            .filter(|r| about(r))
+            .filter(|r| f.kind.is_none_or(|k| k.as_str() == r.kind))
+            .filter(|r| f.before_seq.is_none_or(|b| r.seq < b))
+            .take(f.limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_sign_ins_before(
+        &self,
+        cutoff_ms: i64,
+        limit: u32,
+    ) -> Result<u64, IdentityError> {
+        let mut log = self.sign_ins.lock().unwrap();
+        let had = log.len();
+        let oldest: Vec<i64> = log.iter().take(limit as usize).map(|r| r.seq).collect();
+        log.retain(|r| r.at >= cutoff_ms || !oldest.contains(&r.seq));
+        Ok((had - log.len()) as u64)
+    }
 }
 
 #[async_trait]
 impl SessionStore for InMemorySessions {
-    async fn put(&self, session: &Session) -> Result<(), IdentityError> {
+    async fn put(&self, session: &Session, provider: Option<&str>) -> Result<(), IdentityError> {
+        self.append(SignInRecord::signed_in(session, provider));
         let stored = Session {
             id: String::new(),
             ..session.clone()
@@ -102,11 +155,16 @@ impl SessionStore for InMemorySessions {
             }))
     }
 
-    async fn delete(&self, id: &str) -> Result<(), IdentityError> {
-        self.sessions
+    async fn delete(&self, id: &str, now_ms: i64) -> Result<(), IdentityError> {
+        let ended = self
+            .sessions
             .lock()
             .unwrap()
             .remove(&scarab_identity::session_id_hash(id));
+        if let Some(s) = ended.filter(|s| s.is_valid(now_ms)) {
+            let who = Some(s.principal.subject);
+            self.append(SignInRecord::signed_out(id, who, s.login_kind, now_ms));
+        }
         Ok(())
     }
 }

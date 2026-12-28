@@ -38,7 +38,7 @@ async fn session_lifecycle_put_get_refresh_delete() {
 
     // put → get round-trips the whole session (principal, csrf, expiry).
     let s = session("sid-1", "alice", 10_000);
-    db.put(&s).await.unwrap();
+    db.put(&s, None).await.unwrap();
     let got = db.get("sid-1").await.unwrap().expect("stored");
     assert_eq!(got, s);
     assert!(got.is_valid(9_999));
@@ -50,7 +50,7 @@ async fn session_lifecycle_put_get_refresh_delete() {
         csrf_hash: csrf_hash("rotated"),
         ..s.clone()
     };
-    db.put(&refreshed).await.unwrap();
+    db.put(&refreshed, None).await.unwrap();
     assert_eq!(db.get("sid-1").await.unwrap().unwrap(), refreshed);
 
     // ADR-0073: the login stamp round-trips, and a refresh keeps whatever
@@ -63,9 +63,9 @@ async fn session_lifecycle_put_get_refresh_delete() {
     );
 
     // delete revokes; deleting an unknown id is a no-op.
-    db.delete("sid-1").await.unwrap();
+    db.delete("sid-1", 2_000).await.unwrap();
     assert_eq!(db.get("sid-1").await.unwrap(), None);
-    db.delete("sid-1").await.unwrap();
+    db.delete("sid-1", 2_000).await.unwrap();
 
     tdb.cleanup().await;
 }
@@ -123,7 +123,7 @@ async fn the_session_table_holds_no_id_or_csrf_token_in_clear() {
     db.migrate().await.unwrap();
 
     let s = session("sid-secret", "alice", 10_000);
-    db.put(&s).await.unwrap();
+    db.put(&s, None).await.unwrap();
     let rows = raw_rows(&tdb.pool).await;
     assert_eq!(
         rows,

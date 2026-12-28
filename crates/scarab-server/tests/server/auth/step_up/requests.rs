@@ -673,7 +673,7 @@ async fn a_bearer_session_s_request_runs_and_a_logged_out_one_does_not() {
     assert_eq!(ops[0].caller, "session:bearer");
 
     let id = raise(&h, &cli.id, "after-logout").await;
-    h.sessions.delete(&cli.id).await.unwrap();
+    h.sessions.delete(&cli.id, 1).await.unwrap();
     let (st, done) = confirm(&h, &amy, &mut soft, &id).await;
     assert_eq!(st, StatusCode::OK, "{done}");
     assert_eq!(done["state"], "failed");

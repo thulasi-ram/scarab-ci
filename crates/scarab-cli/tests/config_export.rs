@@ -503,19 +503,22 @@ async fn a_snapshot_holds_the_orgs_settings_and_says_what_it_lacks() {
         .await
         .unwrap();
         sessions
-            .put(&Session {
-                id: format!("sess-{subject}"),
-                principal: Principal {
-                    subject: subject.into(),
-                    handle: String::new(),
-                    display_name: None,
-                    roles: vec![],
+            .put(
+                &Session {
+                    id: format!("sess-{subject}"),
+                    principal: Principal {
+                        subject: subject.into(),
+                        handle: String::new(),
+                        display_name: None,
+                        roles: vec![],
+                    },
+                    expires_at: T0 + 86_400_000,
+                    csrf_hash: scarab_identity::csrf_hash("csrf"),
+                    created_at: T0,
+                    login_kind: LoginKind::Api,
                 },
-                expires_at: T0 + 86_400_000,
-                csrf_hash: scarab_identity::csrf_hash("csrf"),
-                created_at: T0,
-                login_kind: LoginKind::Api,
-            })
+                None,
+            )
             .await
             .unwrap();
     }

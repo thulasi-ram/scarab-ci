@@ -14,6 +14,20 @@ use crate::base::config::stores::{cache_home_from_env, BlobAuthzMode, DepotExpir
 
 use crate::base::config::tests::keys::key_env;
 
+/// Sign-in records are kept 400 days by default; under a day refuses to
+/// start.
+#[test]
+fn sign_in_retention_defaults_to_400_and_refuses_0() {
+    const DAYS: &str = "SCARAB_RETENTION_SIGN_IN_DAYS";
+    let url = Some("postgres://localhost/scarab");
+    let c = Config::resolve_from(&cli(url), dev_env(&[])).unwrap();
+    assert_eq!(c.retention_sign_in_days, 400);
+    let c = Config::resolve_from(&cli(url), dev_env(&[(DAYS, "1")])).unwrap();
+    assert_eq!(c.retention_sign_in_days, 1);
+    let err = Config::resolve_from(&cli(url), dev_env(&[(DAYS, "0")])).unwrap_err();
+    assert!(matches!(err, ConfigError::InvalidSignInRetention), "{err}");
+}
+
 /// ADR-0083 §8: webhook deliveries are kept 30 days by default; 7 is the
 /// floor and is accepted; 6 refuses to start, naming the floor.
 #[test]

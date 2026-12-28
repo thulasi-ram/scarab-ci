@@ -31,6 +31,10 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The Run page shows which credentials each step was given**, by name: secrets, cloud identities with their id and target, the forge
   token and the registry credential. The Run's event log keeps the record for each attempt.
   See [What a step was given](https://thulasi-ram.github.io/scarab-ci/usage/runs/#what-a-step-was-given).
+- **Scarab keeps a record of each sign-in, sign-out and refused sign-in**: who, when, through which login provider, and
+  why it was refused. A global administrator reads them at `GET /v1/sign-ins`. They are deleted after 400 days
+  (`retention.signInDays`), and hold no client address. A record that cannot be written stops nobody from signing in or out.
+  See [Sign-in records](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#sign-in-records).
 
 ### Enhancement
 

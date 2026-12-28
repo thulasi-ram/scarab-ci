@@ -8,6 +8,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use scarab_identity::{IdentityError, LoginKind, SignInRefusal};
+
 use crate::api::auth::identities::link_callback;
 use crate::api::auth::session::{
     loopback_login_detour, mint_session, oauth_callback_url, set_session_cookies,
@@ -50,6 +52,49 @@ pub struct LoginResponse {
     pub csrf: String,
 }
 
+/// Record a sign-in refused for `reason`. `provider` is kept only when it
+/// names a configured one: the callback reads it from a cookie the caller can
+/// write.
+async fn record_refused(
+    st: &AppState,
+    reason: SignInRefusal,
+    provider: Option<&str>,
+    login_kind: LoginKind,
+) {
+    let Some(sign_ins) = &st.sign_ins else { return };
+    let configured = provider
+        .and_then(|id| st.oauth_provider(id).ok())
+        .map(|p| p.provider_id());
+    let now = st.clock.now().await.0;
+    sign_ins.refused(reason, configured, login_kind, now).await;
+}
+
+/// The answer to a sign-in whose code did not get a person, once recorded.
+async fn refused_exchange(
+    st: &AppState,
+    error: &IdentityError,
+    provider: Option<&str>,
+    login_kind: LoginKind,
+) -> ApiError {
+    record_refused(st, SignInRefusal::of(error), provider, login_kind).await;
+    ApiError::Unauthorized
+}
+
+/// The provider `named` signs people in through ([`AppState::sign_in_provider`]).
+/// Naming a link-only one is a refused sign-in.
+async fn provider_to_sign_in_with<'s>(
+    st: &'s AppState,
+    named: Option<&str>,
+    login_kind: LoginKind,
+) -> Result<Option<&'s std::sync::Arc<oauth::OAuthAuthenticator>>, ApiError> {
+    let found = st.sign_in_provider(named);
+    let link_only = |id: &str| st.oauth_provider(id).is_ok_and(|p| !p.login());
+    if found.is_err() && named.is_some_and(link_only) {
+        record_refused(st, SignInRefusal::LinkOnlyProvider, named, login_kind).await;
+    }
+    found
+}
+
 /// Exchange an OAuth/OIDC credential for a Scarab session (ADR-0010, 0032):
 /// authenticate to a forge-agnostic [`Principal`], mint a server-side
 /// [`Session`], and return its id (also set as an httpOnly cookie).
@@ -72,32 +117,30 @@ pub(crate) async fn login(
     // composition root wires to the default sign-in provider (and whose
     // `exchange` refuses a link-only provider in any case).
     let named = req.provider.as_deref().filter(|p| !p.is_empty());
-    let principal = match named {
-        Some(id) => {
-            let oauth = st.sign_in_provider(Some(id))?.ok_or(ApiError::NotFound)?;
+    let oauth = provider_to_sign_in_with(&st, named, LoginKind::Api).await?;
+    let exchanged = match oauth {
+        None if named.is_some() => return Err(ApiError::NotFound),
+        Some(oauth) if named.is_some() || verifier.is_some() || redirect_uri.is_some() => {
             oauth
                 .exchange(&req.credential, redirect_uri, verifier, None)
                 .await
         }
-        None => match st.sign_in_provider(None)? {
-            Some(oauth) if verifier.is_some() || redirect_uri.is_some() => {
-                oauth
-                    .exchange(&req.credential, redirect_uri, verifier, None)
-                    .await
-            }
-            _ => auth.authenticate(&req.credential).await,
-        },
-    }
-    .map_err(|e| {
-        tracing::warn!(error = %e, "API login: credential exchange failed");
-        ApiError::Unauthorized
-    })?;
+        _ => auth.authenticate(&req.credential).await,
+    };
+    let provider = oauth.map(|p| p.provider_id());
+    let principal = match exchanged {
+        Ok(principal) => principal,
+        Err(e) => {
+            tracing::warn!(error = %e, "API login: credential exchange failed");
+            return Err(refused_exchange(&st, &e, provider, LoginKind::Api).await);
+        }
+    };
     let now = st.clock.now().await.0;
     // An API/CLI exchange: never a fresh browser login (ADR-0073 §2), even
     // though it also sets the browser cookies.
-    let (session, csrf) = mint_session(principal.clone(), now, scarab_identity::LoginKind::Api);
+    let (session, csrf) = mint_session(principal.clone(), now, LoginKind::Api);
     sessions
-        .put(&session)
+        .put(&session, provider)
         .await
         .map_err(|_| ApiError::Unauthorized)?;
 
@@ -179,30 +222,47 @@ pub(crate) async fn oauth_callback(
     let (Some(auth), Some(sessions)) = (st.auth.as_ref(), st.sessions.as_ref()) else {
         return Err(ApiError::NotFound);
     };
-    let (Some(code), Some(state)) = (q.get("code"), q.get("state")) else {
-        return Err(ApiError::BadRequest("missing code/state".into()));
-    };
     // The state cookie proves THIS browser started the flow (login-CSRF guard)
     // and carries the flow's PKCE verifier + expected nonce.
     let flow = cookie_value(&headers, "scarab_oauth_state")
         .as_deref()
         .and_then(oauth::LoginFlow::from_cookie);
-    let Some(flow) = flow else {
+    // Someone who links an account is signed in already: what is refused then
+    // is no sign-in.
+    let linking = flow.as_ref().is_some_and(|f| !f.link.is_empty());
+    let provider = flow.as_ref().map(|f| f.provider.as_str());
+    let server = &st;
+    let refused = move |reason: SignInRefusal| async move {
+        if !linking {
+            record_refused(server, reason, provider, LoginKind::Browser).await;
+        }
+        ApiError::Unauthorized
+    };
+    let (Some(code), Some(state)) = (q.get("code"), q.get("state")) else {
+        if q.contains_key("error") {
+            refused(SignInRefusal::ProviderDenied).await;
+        }
+        return Err(ApiError::BadRequest("missing code/state".into()));
+    };
+    let Some(flow) = &flow else {
         tracing::warn!("OAuth callback: no valid scarab_oauth_state cookie (expired, blocked, or a different browser)");
-        return Err(ApiError::Unauthorized);
+        return Err(refused(SignInRefusal::NoLoginStarted).await);
     };
     if flow.state != *state {
         tracing::warn!(provider = %flow.provider, "OAuth callback: state does not match the login cookie");
-        return Err(ApiError::Unauthorized);
+        return Err(refused(SignInRefusal::StateMismatch).await);
     }
     if !flow.link.is_empty() {
-        return link_callback(&st, &headers, &flow, code).await;
+        return link_callback(&st, &headers, flow, code).await;
     }
     // The OAuth provider is the one that can honour PKCE/nonce; a non-OAuth
     // authenticator (dev fakes) still goes through the port unchanged. A
     // flow naming a link-only provider with no link is refused here, before
     // the code is sent anywhere.
-    let principal = match st.sign_in_provider(Some(flow.provider.as_str()))? {
+    let oauth =
+        provider_to_sign_in_with(&st, Some(flow.provider.as_str()), LoginKind::Browser).await?;
+    let provider = oauth.map(|p| p.provider_id());
+    let exchanged = match oauth {
         Some(oauth) => {
             let redirect_uri = oauth_callback_url(&st);
             oauth
@@ -210,14 +270,17 @@ pub(crate) async fn oauth_callback(
                 .await
         }
         None => auth.authenticate(code).await,
-    }
-    .map_err(|e| {
-        tracing::warn!(provider = %flow.provider, error = %e, "OAuth callback: code exchange failed");
-        ApiError::Unauthorized
-    })?;
+    };
+    let principal = match exchanged {
+        Ok(principal) => principal,
+        Err(e) => {
+            tracing::warn!(provider = %flow.provider, error = %e, "OAuth callback: code exchange failed");
+            return Err(refused_exchange(&st, &e, provider, LoginKind::Browser).await);
+        }
+    };
     let now = st.clock.now().await.0;
-    let (session, csrf) = mint_session(principal, now, scarab_identity::LoginKind::Browser);
-    sessions.put(&session).await.map_err(|e| {
+    let (session, csrf) = mint_session(principal, now, LoginKind::Browser);
+    sessions.put(&session, provider).await.map_err(|e| {
         tracing::warn!(error = %e, "OAuth callback: could not store the new session");
         ApiError::Unauthorized
     })?;
@@ -295,8 +358,9 @@ pub(crate) async fn logout(
         return Err(ApiError::NotFound);
     };
     if let Some((sid, _)) = session_id(&headers) {
+        let now = st.clock.now().await.0;
         sessions
-            .delete(&sid)
+            .delete(&sid, now)
             .await
             .map_err(|_| ApiError::Unauthorized)?;
     }

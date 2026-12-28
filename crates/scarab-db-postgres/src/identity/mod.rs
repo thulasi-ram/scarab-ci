@@ -25,6 +25,9 @@ mod plugin_endpoint_addresses;
 /// `PluginFrameSessionStore`: the sessions a browser shows a Plugin's UI
 /// page in a frame with.
 mod plugin_frame_sessions;
+/// `SignInLog`, and the two statements that start and end a session with its
+/// row in it.
+mod sign_ins;
 /// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore` and
 /// `StepUpStore`.
 pub(crate) mod step_up;
@@ -56,29 +59,9 @@ impl scarab_identity::SessionStore for PostgresDb {
     async fn put(
         &self,
         session: &scarab_identity::Session,
+        provider: Option<&str>,
     ) -> Result<(), scarab_identity::IdentityError> {
-        let principal = serde_json::to_value(&session.principal)
-            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
-        sqlx::query(
-            "INSERT INTO sessions (id, principal, csrf, expires_at, created_at, login_kind)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (id) DO UPDATE SET
-                 principal = EXCLUDED.principal,
-                 csrf = EXCLUDED.csrf,
-                 expires_at = EXCLUDED.expires_at,
-                 created_at = EXCLUDED.created_at,
-                 login_kind = EXCLUDED.login_kind",
-        )
-        .bind(scarab_identity::session_id_hash(&session.id))
-        .bind(&principal)
-        .bind(&session.csrf_hash)
-        .bind(session.expires_at)
-        .bind(session.created_at)
-        .bind(session.login_kind.as_str())
-        .execute(self.pool())
-        .await
-        .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
-        Ok(())
+        sign_ins::start_session(self.pool(), session, provider).await
     }
 
     async fn get(
@@ -121,13 +104,8 @@ impl scarab_identity::SessionStore for PostgresDb {
         }))
     }
 
-    async fn delete(&self, id: &str) -> Result<(), scarab_identity::IdentityError> {
-        sqlx::query("DELETE FROM sessions WHERE id = $1")
-            .bind(scarab_identity::session_id_hash(id))
-            .execute(self.pool())
-            .await
-            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
-        Ok(())
+    async fn delete(&self, id: &str, now_ms: i64) -> Result<(), scarab_identity::IdentityError> {
+        sign_ins::end_session(self.pool(), id, now_ms).await
     }
 }
 
