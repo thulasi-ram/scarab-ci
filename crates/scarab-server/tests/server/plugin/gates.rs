@@ -780,13 +780,16 @@ async fn a_gate_from_a_yanked_library_version_does_not_release() {
     };
     let (_, page) = pending(&w.broker, "acme", &w.prod, "").await;
     let attempt = attempt_of(&page, "ship/live");
-    libs.yank(&LibraryYank {
-        org: "acme".into(),
-        content_hash: content_hash(GATED_LIB),
-        reason: "pins a broken wait".into(),
-        yanked_by: "amy".into(),
-        yanked_at: 2,
-    })
+    libs.yank(
+        &LibraryYank {
+            org: "acme".into(),
+            content_hash: content_hash(GATED_LIB),
+            reason: "pins a broken wait".into(),
+            yanked_by: "amy".into(),
+            yanked_at: 2,
+        },
+        None,
+    )
     .await
     .unwrap();
     let (status, body) = release(

@@ -27,7 +27,7 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use scarab_identity::{security_event_kind as kind, Action, ForkRunApproval};
+use scarab_identity::{security_event_kind as kind, Action, ChangeRecord, ForkRunApproval};
 
 use crate::auth::authenticate;
 use crate::base::error::ApiError;
@@ -210,14 +210,15 @@ pub(crate) async fn put_fork_run_approval(
         .map_err(crate::step_up::store_err)?
         .unwrap_or_default();
     if new == old {
-        guard.exempt("the setting does not change");
+        guard.unchanged("the setting does not change");
         return Ok(Json(ForkRunApprovalDto {
             setting: old.into(),
             can_change: true,
         })
         .into_response());
     }
-    if old.loosened_by(new) {
+    let loosens = old.loosened_by(new);
+    if loosens {
         guard
             .require(vec![
                 format!("setting = {} → {}", old.as_str(), new.as_str()),
@@ -230,11 +231,28 @@ pub(crate) async fn put_fork_run_approval(
 
     let subject = caller.principal.subject.clone();
     let now = st.clock.now().await.0;
+    let mut event = crate::step_up::caller_event(
+        &caller,
+        kind::FORK_RUN_APPROVAL_CHANGED,
+        &crate::step_up::ops::FORK_RUN_APPROVAL_PUT,
+        Some(org.clone()),
+        &org,
+        now,
+    );
+    event.confirmation_id = guard.confirmation_id();
+    event.detail = serde_json::json!({ "old": old.as_str(), "new": new.as_str() });
+    // A change that gates more Runs works when the log cannot take the
+    // event; one that gates fewer is not made unrecorded.
+    let record = if loosens {
+        ChangeRecord::required(event)
+    } else {
+        ChangeRecord::best_effort(event)
+    };
     // A compare-and-set on the value the step-up was decided (and
     // confirmed) against: when another admin changed it since, nothing is
     // written and the caller reloads.
     let written = store
-        .put_fork_run_approval(&org, old, new, &subject, now)
+        .put_fork_run_approval(&org, old, new, &subject, now, Some(&record))
         .await
         .map_err(crate::step_up::store_err)?;
     if !written {
@@ -243,29 +261,6 @@ pub(crate) async fn put_fork_run_approval(
              choose again",
             old.as_str()
         )));
-    }
-    if let Some(log) = st.security_events.as_deref() {
-        let mut ev = crate::step_up::event(
-            kind::FORK_RUN_APPROVAL_CHANGED,
-            &subject,
-            caller.event_label(),
-            Some(org.clone()),
-            now,
-        );
-        ev.op = Some(crate::step_up::ops::FORK_RUN_APPROVAL_PUT.id.to_string());
-        ev.target = Some(org.clone());
-        ev.confirmation_id = guard.confirmation_id();
-        ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
-        ev.detail = serde_json::json!({
-            "old": old.as_str(),
-            "new": new.as_str(),
-        });
-        // The change is stored; `op.authorised`, written before it when a
-        // confirmation was asked for, already records it. This record is
-        // best-effort.
-        if let Err(e) = log.append(&ev).await {
-            tracing::error!(error = %e, org, "fork_run_approval.changed could not be recorded");
-        }
     }
     Ok(Json(ForkRunApprovalDto {
         setting: new.into(),

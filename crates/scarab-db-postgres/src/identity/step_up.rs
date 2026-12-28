@@ -1,6 +1,6 @@
 //! Step-up confirmation stores on Postgres (ADR-0073, migrations 0060-0062):
-//! passkeys, WebAuthn challenges, StepUpConfirmations,
-//! StepUpConfirmationRequests and the append-only OrgSecurityEventLog.
+//! passkeys, WebAuthn challenges, StepUpConfirmations and
+//! StepUpConfirmationRequests.
 //!
 //! Every "at most once" here is **one statement**, never a read followed by a
 //! write: consuming a challenge, consuming an action confirmation, accepting a
@@ -15,13 +15,14 @@ use async_trait::async_trait;
 use sqlx::Row;
 
 use scarab_identity::{
-    ChallengePurpose, ChallengeStore, ConfirmationKind, IdentityError, OrgSecurityEventLog,
-    Passkey, PasskeyStore, PasskeyUse, SecurityEvent, SecurityEventFilter, StepUpConfirmation,
-    StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
-    StepUpConfirmationRequestPendingCaps, StepUpConfirmationRequestRaiseOutcome,
-    StepUpConfirmationRequestState, StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
+    ChallengePurpose, ChallengeStore, ChangeRecord, ConfirmationKind, IdentityError, Passkey,
+    PasskeyStore, PasskeyUse, SecurityEvent, StepUpConfirmation, StepUpConfirmationRequest,
+    StepUpConfirmationRequestBeginOutcome, StepUpConfirmationRequestPendingCaps,
+    StepUpConfirmationRequestRaiseOutcome, StepUpConfirmationRequestState,
+    StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
 };
 
+use crate::security_events::{insert_security_event, record_change};
 use crate::{identity_err, role_from_str, role_str, PostgresDb};
 
 /// Postgres' `unique_violation`.
@@ -183,35 +184,6 @@ impl PostgresDb {
         Ok(dropped)
     }
 
-    /// Revoke API token `id` at `now_ms` and append `event`. `false`, with
-    /// no event, when it was already revoked or does not exist.
-    pub async fn revoke_token_recorded(
-        &self,
-        id: &str,
-        now_ms: i64,
-        event: &SecurityEvent,
-    ) -> Result<bool, IdentityError> {
-        let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        let revoked = sqlx::query(
-            "UPDATE api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL",
-        )
-        .bind(id)
-        .bind(now_ms)
-        .execute(&mut *tx)
-        .await
-        .map_err(identity_err)?
-        .rows_affected()
-            > 0;
-        if !revoked {
-            return Ok(false);
-        }
-        insert_security_event(&mut *tx, event)
-            .await
-            .map_err(identity_err)?;
-        tx.commit().await.map_err(identity_err)?;
-        Ok(true)
-    }
-
     /// Replace `list`'s approvers `from` (as read) with `to` and append
     /// `event`. `false`, with nothing written, when the list is no longer
     /// `from` (or, for a baseline, its required count changed; for an
@@ -295,35 +267,6 @@ pub struct BindingRow {
     pub role: Option<String>,
     /// `native` or `import`.
     pub origin: String,
-}
-
-/// Append one OrgSecurityEventLog row, on a pool or inside a transaction.
-pub(crate) async fn insert_security_event<'e, E: sqlx::PgExecutor<'e>>(
-    ex: E,
-    e: &SecurityEvent,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "INSERT INTO org_security_events
-             (id, org, at, kind, subject, caller, op, target, confirmation_id, request_id,
-              passkey_id, session_hash, detail)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         RETURNING seq",
-    )
-    .bind(&e.id)
-    .bind(&e.org)
-    .bind(e.at)
-    .bind(&e.kind)
-    .bind(&e.subject)
-    .bind(&e.caller)
-    .bind(&e.op)
-    .bind(&e.target)
-    .bind(&e.confirmation_id)
-    .bind(&e.request_id)
-    .bind(&e.passkey_id)
-    .bind(&e.session_hash)
-    .bind(&e.detail)
-    .fetch_one(ex)
-    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -507,26 +450,46 @@ impl PasskeyStore for PostgresDb {
             > 0)
     }
 
-    async fn remove(&self, principal: &str, id: &str) -> Result<bool, IdentityError> {
-        Ok(
-            sqlx::query("DELETE FROM passkeys WHERE principal_id = $1 AND id = $2")
-                .bind(principal)
-                .bind(id)
-                .execute(self.pool())
-                .await
-                .map_err(identity_err)?
-                .rows_affected()
-                > 0,
-        )
-    }
-
-    async fn remove_all(&self, principal: &str) -> Result<u64, IdentityError> {
-        Ok(sqlx::query("DELETE FROM passkeys WHERE principal_id = $1")
+    async fn remove(
+        &self,
+        principal: &str,
+        id: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<bool, IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        let removed = sqlx::query("DELETE FROM passkeys WHERE principal_id = $1 AND id = $2")
             .bind(principal)
-            .execute(self.pool())
+            .bind(id)
+            .execute(&mut *tx)
             .await
             .map_err(identity_err)?
-            .rows_affected())
+            .rows_affected();
+        if removed == 0 {
+            return Ok(false);
+        }
+        record_change(&mut tx, record).await.map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)?;
+        Ok(true)
+    }
+
+    async fn remove_all(
+        &self,
+        principal: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<u64, IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        let removed = sqlx::query("DELETE FROM passkeys WHERE principal_id = $1")
+            .bind(principal)
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?
+            .rows_affected();
+        let record = record.map(|r| r.noting("removed", removed.into()));
+        record_change(&mut tx, record.as_ref())
+            .await
+            .map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)?;
+        Ok(removed)
     }
 
     async fn principals_with_passkeys(
@@ -1199,113 +1162,5 @@ impl StepUpStore for PostgresDb {
         .rows_affected();
         tx.commit().await.map_err(identity_err)?;
         Ok(confirmations + requests)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// OrgSecurityEventLog
-// ---------------------------------------------------------------------------
-
-const EVENT_COLUMNS: &str = "seq, id, org, at, kind, subject, caller, op, target, \
-     confirmation_id, request_id, passkey_id, session_hash, detail";
-
-fn event_from_row(r: &sqlx::postgres::PgRow) -> SecurityEvent {
-    SecurityEvent {
-        seq: r.get("seq"),
-        id: r.get("id"),
-        org: r.get("org"),
-        at: r.get("at"),
-        kind: r.get("kind"),
-        subject: r.get("subject"),
-        caller: r.get("caller"),
-        op: r.get("op"),
-        target: r.get("target"),
-        confirmation_id: r.get("confirmation_id"),
-        request_id: r.get("request_id"),
-        passkey_id: r.get("passkey_id"),
-        session_hash: r.get("session_hash"),
-        detail: r.get("detail"),
-    }
-}
-
-#[async_trait]
-impl OrgSecurityEventLog for PostgresDb {
-    async fn append(&self, e: &SecurityEvent) -> Result<i64, IdentityError> {
-        insert_security_event(self.pool(), e)
-            .await
-            .map_err(identity_err)
-    }
-
-    async fn list(&self, f: &SecurityEventFilter) -> Result<Vec<SecurityEvent>, IdentityError> {
-        // The Org log (ADR-0073 §7): the Org's own events, plus Org-less
-        // events of the allowed kinds (confirmations, passkeys) about anyone
-        // holding a live binding anywhere in the Org — membership read now,
-        // not at append. Newest first by `seq`, which is unique, so a keyset
-        // page (`seq < before_seq`) never repeats or skips a row.
-        let orgless: Vec<String> = scarab_identity::security_event_kind::ORG_VISIBLE_ORGLESS
-            .iter()
-            .map(|k| k.to_string())
-            .collect();
-        let rows = sqlx::query(&format!(
-            "SELECT {EVENT_COLUMNS} FROM org_security_events e
-             WHERE ($1::text IS NULL
-                    OR e.org = $1
-                    OR (e.org IS NULL AND e.kind = ANY($6) AND e.subject IN (
-                        SELECT subject FROM rbac_bindings WHERE org = $1 AND role IS NOT NULL
-                        UNION
-                        SELECT p.handle FROM principals p
-                        JOIN rbac_bindings b ON b.subject = p.id
-                        WHERE b.org = $1 AND b.role IS NOT NULL)))
-               AND ($2::text IS NULL OR e.subject = $2 OR e.subject = ANY($10))
-               AND (cardinality($3::text[]) = 0 OR e.kind = ANY($3))
-               AND ($4::bigint IS NULL OR e.seq < $4)
-               AND ($7::bigint IS NULL OR e.at >= $7)
-               AND ($8::bigint IS NULL OR e.at < $8)
-               AND ($9::text IS NULL
-                    OR (strpos(lower(coalesce(e.target, '')), lower($9)) > 0
-                        AND ($1::text IS NULL OR e.org IS NOT NULL)))
-             ORDER BY e.seq DESC
-             LIMIT $5"
-        ))
-        .bind(&f.org)
-        .bind(&f.subject)
-        .bind(&f.kinds)
-        .bind(f.before_seq)
-        .bind(i64::from(f.limit.max(1)))
-        .bind(&orgless)
-        .bind(f.from_at)
-        .bind(f.to_at)
-        .bind(&f.target_contains)
-        .bind(&f.subject_aliases)
-        .fetch_all(self.pool())
-        .await
-        .map_err(identity_err)?;
-        Ok(rows.iter().map(event_from_row).collect())
-    }
-
-    async fn last_left(
-        &self,
-        org: &str,
-        principals: &[String],
-    ) -> Result<std::collections::HashMap<String, i64>, IdentityError> {
-        if principals.is_empty() {
-            return Ok(Default::default());
-        }
-        // Few rows per person, found by `org_security_events_subject_idx`.
-        let rows = sqlx::query(
-            "SELECT subject, max(at) AS at FROM org_security_events
-             WHERE subject = ANY($1) AND org = $2 AND starts_with(kind, $3)
-             GROUP BY subject",
-        )
-        .bind(principals)
-        .bind(org)
-        .bind(scarab_identity::security_event_kind::LEFT_ORG_PREFIX)
-        .fetch_all(self.pool())
-        .await
-        .map_err(identity_err)?;
-        Ok(rows
-            .iter()
-            .map(|r| (r.get("subject"), r.get("at")))
-            .collect())
     }
 }

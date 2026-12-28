@@ -360,13 +360,16 @@ async fn a_revocation_happens_once_and_takes_every_token_of_the_grant(
     put_token(oauth, "t-other", "g2").await;
 
     let gone = oauth
-        .revoke_oauth_grant("g1", "disconnected", 500)
+        .revoke_oauth_grant("g1", "disconnected", 500, None)
         .await
         .unwrap()
         .expect("the first revocation returns the grant");
     assert_eq!(gone.id, "g1");
     assert_eq!(
-        oauth.revoke_oauth_grant("g1", "again", 600).await.unwrap(),
+        oauth
+            .revoke_oauth_grant("g1", "again", 600, None)
+            .await
+            .unwrap(),
         None
     );
     let stored = oauth.oauth_grant("g1").await.unwrap().unwrap();
@@ -504,7 +507,7 @@ async fn turning_loopback_redirects_off_revokes_loopback_and_unrecorded_grants(
     };
     assert_eq!(
         oauth
-            .set_loopback_redirects("acme", false, false, "ada", 500)
+            .set_loopback_redirects("acme", false, false, "ada", 500, None)
             .await
             .unwrap(),
         unchanged
@@ -513,7 +516,7 @@ async fn turning_loopback_redirects_off_revokes_loopback_and_unrecorded_grants(
 
     assert_eq!(
         oauth
-            .set_loopback_redirects("acme", false, true, "ada", 500)
+            .set_loopback_redirects("acme", false, true, "ada", 500, None)
             .await
             .unwrap(),
         LoopbackRedirectsSet {
@@ -536,7 +539,7 @@ async fn turning_loopback_redirects_off_revokes_loopback_and_unrecorded_grants(
     // Off again from on: the switch is off, so nothing is written.
     assert_eq!(
         oauth
-            .set_loopback_redirects("acme", false, true, "ada", 600)
+            .set_loopback_redirects("acme", false, true, "ada", 600, None)
             .await
             .unwrap(),
         unchanged
@@ -559,7 +562,7 @@ async fn turning_loopback_redirects_off_revokes_loopback_and_unrecorded_grants(
     // Turned on again: nothing is revoked, and a loopback grant is stored.
     assert_eq!(
         oauth
-            .set_loopback_redirects("acme", true, false, "ada", 700)
+            .set_loopback_redirects("acme", true, false, "ada", 700, None)
             .await
             .unwrap(),
         LoopbackRedirectsSet {

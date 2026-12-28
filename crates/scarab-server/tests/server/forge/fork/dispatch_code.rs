@@ -329,7 +329,7 @@ async fn a_profile_forks_may_not_have_is_refused_to_a_dispatch_of_fork_code() {
     for setting in [ForkRunApproval::Off, ForkRunApproval::All] {
         let store = InMemoryForkRunApproval::new();
         store
-            .put_fork_run_approval("acme", ForkRunApproval::default(), setting, "seed", 0)
+            .put_fork_run_approval("acme", ForkRunApproval::default(), setting, "seed", 0, None)
             .await
             .unwrap();
         let ports = AdmissionPorts {

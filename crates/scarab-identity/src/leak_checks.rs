@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::IdentityError;
+use crate::{ChangeRecord, IdentityError};
 
 /// Checks per person per rolling hour, for an org with no stored limits.
 pub const DEFAULT_LEAK_CHECKS_PER_HOUR: u32 = 20;
@@ -41,6 +41,11 @@ impl LeakCheckLimits {
         self.per_hour == 0 || self.per_day == 0
     }
 
+    /// The limits as a security event's detail holds them.
+    pub fn as_detail(&self) -> serde_json::Value {
+        serde_json::json!({ "per_hour": self.per_hour, "per_day": self.per_day })
+    }
+
     /// Both limits are within [`MAX_LEAK_CHECKS_PER_HOUR`] and
     /// [`MAX_LEAK_CHECKS_PER_DAY`].
     pub fn within_bounds(&self) -> bool {
@@ -59,13 +64,15 @@ pub trait LeakCheckLimitsStore: Send + Sync {
     /// `updated_by` at `updated_at` (unix ms). Returns the limits it
     /// replaced (`None`: the org had none), read in the same transaction as
     /// the write, so of two concurrent changes the second returns the
-    /// first's limits.
+    /// first's limits. `record` is written with the change, the limits it
+    /// replaced as `old` in its detail (the defaults when it had none).
     async fn put_leak_check_limits(
         &self,
         org: &str,
         limits: LeakCheckLimits,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<LeakCheckLimits>, IdentityError>;
 }
 

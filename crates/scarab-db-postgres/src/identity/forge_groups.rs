@@ -15,7 +15,7 @@ use scarab_identity::{
 };
 
 use super::member_groups::bound_group_event;
-use super::step_up::insert_security_event;
+use crate::security_events::insert_security_event;
 use crate::PostgresDb;
 
 /// `$1`'s teams, `$2` and `$3` naming each login provider and its forge:

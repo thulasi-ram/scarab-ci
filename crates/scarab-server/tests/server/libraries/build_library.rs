@@ -608,9 +608,14 @@ async fn a_launch_is_refused_once_the_sandbox_trust_is_revoked() {
         .await
         .expect("trusted for the sandbox: launches");
 
-    libs.untrust_source("acme", trust_key(BUILD_SOURCE), TrustGrant::BuildSandbox)
-        .await
-        .unwrap();
+    libs.untrust_source(
+        "acme",
+        trust_key(BUILD_SOURCE),
+        &[TrustGrant::BuildSandbox],
+        None,
+    )
+    .await
+    .unwrap();
     // Trust with forge credentials does not stand in for it.
     trust(&libs, TrustGrant::ForgeCredentials).await;
     let inner = Arc::new(FakeExecutor::new());
@@ -778,7 +783,8 @@ async fn a_launch_after_the_registry_credential_trust_is_revoked_gets_no_credent
     libs.untrust_source(
         "acme",
         trust_key(BUILD_SOURCE),
-        TrustGrant::RegistryCredential,
+        &[TrustGrant::RegistryCredential],
+        None,
     )
     .await
     .unwrap();

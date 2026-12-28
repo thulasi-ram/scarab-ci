@@ -1,11 +1,13 @@
 //! The tasks on this replica that finish what a request began when its client
-//! goes away. Two requests need it:
+//! goes away. Three kinds of request need it:
 //!
 //! - a start of a Run with an Idempotency key: dropped halfway, its Run would
 //!   hold the key without ever being created, and every resend would be told
 //!   to wait until the leader's sweep ends that Run;
 //! - a move of several Projects: dropped halfway, it could stop between a
-//!   repository's webhook and its binding.
+//!   repository's webhook and its binding;
+//! - a change the step-up guard records after its handler: dropped halfway,
+//!   the change could stand with no event of it.
 
 use std::future::Future;
 use std::time::Duration;

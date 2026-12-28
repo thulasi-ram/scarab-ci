@@ -29,8 +29,8 @@ use crate::auth::{authenticate, AuthState, Caller, SessionFacts};
 use crate::base::error::ApiError;
 use crate::step_up::state::StepUpState;
 use crate::step_up::{
-    ceremony_error, event, Actor, GuardCtx, PasskeyStanding, StepUpPolicy, StepUpService,
-    WebauthnChallengeDto, MSG_FLAGGED_RESET,
+    caller_event, ceremony_error, event, ops, Actor, GuardCtx, PasskeyStanding, StepUpPolicy,
+    StepUpService, WebauthnChallengeDto, MSG_FLAGGED_RESET,
 };
 
 /// The longest passkey label.
@@ -392,14 +392,14 @@ pub(crate) async fn remove_passkey(
     let caller = authenticate(&st, &headers, Action::Write).await?;
     let subject = caller.principal.subject.clone();
     let now = st.clock.now().await.0;
-    let mut ev = event(
+    let mut ev = caller_event(
+        &caller,
         kind::PASSKEY_REMOVED,
-        &subject,
-        caller.event_label(),
+        &ops::PASSKEY_REMOVE,
         None,
+        &id,
         now,
     );
-    ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
     // Linked to the always-ask confirmation (or, replayed, the request)
     // that authorised it.
     ev.confirmation_id = ctx.and_then(|Extension(c)| c.confirmation_id());

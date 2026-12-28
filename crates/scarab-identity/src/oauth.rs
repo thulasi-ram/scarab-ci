@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 
-use crate::{IdentityError, PrincipalToken, Role};
+use crate::{ChangeRecord, IdentityError, PrincipalToken, Role};
 
 /// How long an access token lives (ADR-0086 §6).
 pub const OAUTH_ACCESS_TOKEN_LIFETIME_MS: i64 = 60 * 60 * 1000;
@@ -155,7 +155,9 @@ pub trait OAuthStore: Send + Sync {
     /// `expected_old` (an org with no stored value holds `true`). When it
     /// goes from on to off, in the same transaction, revoke every live grant
     /// of `org` whose `loopback_redirect` is not `false` (grants made before
-    /// it was recorded included) and those grants' access tokens.
+    /// it was recorded included) and those grants' access tokens. `record` is
+    /// written with the change, the number of grants as `grants_revoked` in
+    /// its detail.
     async fn set_loopback_redirects(
         &self,
         org: &str,
@@ -163,6 +165,7 @@ pub trait OAuthStore: Send + Sync {
         expected_old: bool,
         by: &str,
         now_ms: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<LoopbackRedirectsSet, IdentityError>;
 
     /// Store a fresh code under `code_hash` (SHA-256 hex of the code).
@@ -271,10 +274,12 @@ pub trait OAuthStore: Send + Sync {
     /// Revoke grant `id` at `now_ms` for `reason`, and in the same
     /// transaction every access token minted for it; returns it as it was
     /// when this call revoked it, `None` when unknown or already revoked.
+    /// `record` is written with the revocation.
     async fn revoke_oauth_grant(
         &self,
         id: &str,
         reason: &str,
         now_ms: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<OAuthGrant>, IdentityError>;
 }

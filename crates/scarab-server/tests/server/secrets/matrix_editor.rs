@@ -61,7 +61,8 @@ async fn harness(pg: Arc<PostgresDb>, environments: &[&str]) -> Harness {
         AppState::new(db, Arc::new(FakeClock::new(1_000)), logs)
             .with_environment_governance(pg.clone())
             .with_secrets(secrets.clone())
-            .with_secret_coverage(coverage),
+            .with_secret_coverage(coverage)
+            .with_security_events(pg.clone()),
     );
     Harness { app, secrets }
 }
@@ -548,6 +549,7 @@ async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidde
         },
         "test",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -563,6 +565,7 @@ async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidde
         },
         "test",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -597,6 +600,61 @@ async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidde
         serde_json::json!({ "": "unset", "prod": "inherited", "qa": "unset" })
     );
 
+    tdb.cleanup().await;
+}
+
+/// Marking a cell and clearing it each leave one event, and a repeat, which
+/// changes nothing, none: the log is never deleted from, so a Project's admin
+/// could otherwise fill the Org's. A key too long to keep is refused. Kills:
+/// a store that answers "changed" for a marker that is there; the key put in
+/// the log at any length.
+#[tokio::test]
+async fn a_marker_that_changes_nothing_leaves_no_event() {
+    use scarab_identity::{OrgSecurityEventLog, SecurityEventFilter};
+    let Some(tdb) = fresh_db().await else { return };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    let h = harness(pg.clone(), &["prod"]).await;
+    let uri = format!("/v1/repos/{ORG}/{REPO}/secrets/matrix/silenced");
+    let silence = |key: &str| {
+        let body = serde_json::json!({ "key": key, "environment": "prod" });
+        Request::builder()
+            .method("PUT")
+            .uri(&uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let unsilence = |key: &str| {
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("{uri}?key={key}&environment=prod"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    for _ in 0..2 {
+        send(&h.app, silence("TOKEN"), StatusCode::NO_CONTENT).await;
+    }
+    for _ in 0..2 {
+        send(&h.app, unsilence("TOKEN"), StatusCode::NO_CONTENT).await;
+    }
+    let long = "K".repeat(257);
+    send(&h.app, silence(&long), StatusCode::BAD_REQUEST).await;
+    // A marker from before the cap can still go.
+    send(&h.app, unsilence(&long), StatusCode::NO_CONTENT).await;
+
+    let all = SecurityEventFilter {
+        limit: 100,
+        ..Default::default()
+    };
+    let events = OrgSecurityEventLog::list(&*pg, &all).await.unwrap();
+    let ops: Vec<_> = events.iter().rev().map(|e| e.op.as_deref()).collect();
+    assert_eq!(
+        ops,
+        [
+            Some("secret_matrix.silence"),
+            Some("secret_matrix.unsilence")
+        ]
+    );
     tdb.cleanup().await;
 }
 

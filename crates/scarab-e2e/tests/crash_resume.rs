@@ -523,6 +523,7 @@ async fn seed_log_repo() -> LogRepo {
         },
         "e2e",
         at,
+        None,
     )
     .await
     .expect("admit every Project to `crash`");

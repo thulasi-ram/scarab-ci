@@ -674,7 +674,8 @@ async fn a_launch_after_the_trust_is_removed_mints_nothing() {
     libs.untrust_source(
         "acme",
         TRUSTED,
-        scarab_policy::library::TrustGrant::ForgeCredentials,
+        &[scarab_policy::library::TrustGrant::ForgeCredentials],
+        None,
     )
     .await
     .unwrap();

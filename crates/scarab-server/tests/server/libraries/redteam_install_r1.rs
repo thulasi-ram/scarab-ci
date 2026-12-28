@@ -471,13 +471,16 @@ async fn rbac_an_admin_of_one_org_cannot_read_or_change_anothers_libraries() {
     let h = &lh.h;
     let id = seed(&lh.libs, "globex", "deploy", DEPLOY).await;
     lh.libs
-        .yank(&LibraryYank {
-            org: "globex".into(),
-            content_hash: content_hash(DEPLOY),
-            reason: REASON.into(),
-            yanked_by: "seed".into(),
-            yanked_at: 1,
-        })
+        .yank(
+            &LibraryYank {
+                org: "globex".into(),
+                content_hash: content_hash(DEPLOY),
+                reason: REASON.into(),
+                yanked_by: "seed".into(),
+                yanked_at: 1,
+            },
+            None,
+        )
         .await
         .unwrap();
     let globex_trust = scarab_policy::library::TrustedSource {
@@ -731,13 +734,16 @@ fn forge(ci: &str) -> FakeForge {
 }
 
 async fn yank(libs: &dyn LibraryStore, content: &str) {
-    libs.yank(&LibraryYank {
-        org: "acme".into(),
-        content_hash: content_hash(content),
-        reason: REASON.into(),
-        yanked_by: "amy".into(),
-        yanked_at: 2,
-    })
+    libs.yank(
+        &LibraryYank {
+            org: "acme".into(),
+            content_hash: content_hash(content),
+            reason: REASON.into(),
+            yanked_by: "amy".into(),
+            yanked_at: 2,
+        },
+        None,
+    )
     .await
     .unwrap();
 }

@@ -85,14 +85,17 @@ pub struct SecurityEventDto {
     pub org: Option<String>,
     /// Unix ms.
     pub at: i64,
-    /// `step_up.confirmed`, `step_up.refused`, `op.authorised`,
-    /// `op.completed`, `request.raised|confirmed|executed|failed`,
-    /// `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,
+    /// `op.completed` (a change was made, or a confirmed one failed with
+    /// `detail.status`: `op` says which, `target` to what),
+    /// `op.authorised` (it was confirmed, before it was made),
+    /// `step_up.confirmed`, `step_up.refused`,
+    /// `request.raised|confirmed|executed|failed`,
+    /// `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|moved_on_merge|removed_on_merge`,
     /// `guard.not_consulted`, `binding.operator_grant`,
     /// `secret.match_checked`, `secret.match_limits_changed`,
     /// `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
     /// `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,
-    /// `member_group.created|renamed|deleted|member_removed`,
+    /// `member_group.created|renamed|deleted|member_added|member_removed`,
     /// `environment_maintainer.granted|moved|revoked|rules_changed`,
     /// `forge_group.added|members_changed`,
     /// `chart_item.applied|taken_over|released|approver_confirmed`,
@@ -244,8 +247,9 @@ async fn page(
     st: &StepUpState,
     filter: SecurityEventFilter,
 ) -> Result<SecurityEventsResponse, ApiError> {
-    // Step-up off: there is no log to read (nothing is recorded).
-    let Some(svc) = st.step_up.service() else {
+    // The log is kept whether or not step-up is enforced; a server with
+    // neither has none.
+    let Some(log) = st.security_events.as_deref() else {
         return Ok(SecurityEventsResponse {
             events: vec![],
             next_cursor: None,
@@ -273,12 +277,13 @@ async fn page(
             }
         }
     }
-    let mut events = svc
-        .events(&SecurityEventFilter {
+    let mut events = log
+        .list(&SecurityEventFilter {
             limit: limit + 1,
             ..filter
         })
-        .await?;
+        .await
+        .map_err(store_err)?;
     let more = events.len() > limit as usize;
     events.truncate(limit as usize);
     let next_before = more.then(|| events.last().map(|e| e.seq)).flatten();

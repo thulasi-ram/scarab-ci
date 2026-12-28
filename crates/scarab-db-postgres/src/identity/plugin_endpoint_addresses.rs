@@ -13,7 +13,7 @@ use scarab_identity::{
 use scarab_plugin::PluginManifest;
 
 use super::oauth::end_grants_at_path;
-use super::step_up::insert_security_event;
+use crate::security_events::insert_security_event;
 use crate::PostgresDb;
 
 type Tx = sqlx::Transaction<'static, sqlx::Postgres>;

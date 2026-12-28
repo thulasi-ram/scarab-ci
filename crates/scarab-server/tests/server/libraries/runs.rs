@@ -175,13 +175,16 @@ async fn a_lib_target_not_installed_in_this_org_does_not_compile() {
 const REASON: &str = "pins scarab-clone with CVE-2026-1234";
 
 async fn yank(libs: &dyn LibraryStore, content: &str) {
-    libs.yank(&LibraryYank {
-        org: "acme".into(),
-        content_hash: content_hash(content),
-        reason: REASON.into(),
-        yanked_by: "amy".into(),
-        yanked_at: 2,
-    })
+    libs.yank(
+        &LibraryYank {
+            org: "acme".into(),
+            content_hash: content_hash(content),
+            reason: REASON.into(),
+            yanked_by: "amy".into(),
+            yanked_at: 2,
+        },
+        None,
+    )
     .await
     .unwrap();
 }

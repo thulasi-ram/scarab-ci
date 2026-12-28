@@ -1,0 +1,77 @@
+//! The reads: one [`Op`] for each kind of data a GET shows.
+
+use super::{op, ANYONE};
+use crate::step_up::ops::{Class, Op, OrgOf, Recorded};
+
+// ADR-0086 §5: every GET names the ApiOperation of the data it exposes. The
+// ids are a public contract: a token's operation list, and later OAuth
+// consent and a Plugin endpoint's `may`, name them. Renaming one breaks
+// every token that lists it.
+
+/// A read operation: never governed by step-up.
+const fn read(id: &'static str, label: &'static str) -> Op {
+    op(
+        id,
+        label,
+        Class::Read,
+        Recorded::No("a read changes nothing"),
+        "reads are never governed; ADR-0086 §5 names each by the data it exposes",
+        ANYONE,
+        OrgOf::None,
+        &[],
+        &[],
+    )
+}
+
+/// Health, version, metrics, the OpenAPI document and sign-in settings:
+/// the routes that need no Principal.
+pub static SERVER_READ: Op = read(
+    "server.read",
+    "Read the server's health, version and sign-in settings",
+);
+
+/// The caller's own account: profile, identities, passkeys, own tokens, own
+/// security events and the StepUpConfirmationRequests it raised.
+pub static ACCOUNT_READ: Op = read("account.read", "Read your own account");
+
+/// Repositories, their refs, Pipelines with their typed inputs, and
+/// schedules.
+pub static REPO_READ: Op = read(
+    "repo.read",
+    "Read repositories, refs, Pipelines and schedules",
+);
+
+/// Runs and Steps: status, events, the step graph, results, what an Attempt
+/// consumed, refused deliveries, pending gate waits and a Run's Policy
+/// decisions.
+pub static RUN_READ: Op = read("run.read", "Read Runs and Steps");
+
+/// The logs of Steps and of their service containers.
+pub static STEP_LOGS_READ: Op = read("step.logs.read", "Read Step logs");
+
+/// A Step's workspace files.
+pub static STEP_WORKSPACE_READ: Op = read("step.workspace.read", "Read a Step's workspace files");
+
+/// A Run's artifacts: the list and the files.
+pub static RUN_ARTIFACTS_READ: Op = read("run.artifacts.read", "Read a Run's artifacts");
+
+/// The file a Run took for a `type: file` input, downloaded. Seeing that a
+/// Run has a file (its name, size and SHA-256) is `run.read`.
+pub static RUN_FILES_READ: Op = read("run.files.read", "Download a Run's file inputs");
+
+/// Role bindings, members, Principal search and the org's API tokens.
+pub static ACCESS_READ: Op = read("access.read", "Read role bindings, members and API tokens");
+
+/// Security events, their summary, leak check limits and a plugin's broker
+/// journal.
+pub static SECURITY_READ: Op = read("security.read", "Read security events");
+
+/// Secret names and where each is set. Never a value: no route returns one.
+pub static SECRET_NAMES_READ: Op = read("secret.names.read", "Read secret names");
+
+/// Environments, Policies and their decisions, libraries, plugins, forge
+/// connections and the org's Fork Run approval setting.
+pub static SETTINGS_READ: Op = read(
+    "settings.read",
+    "Read Environments, Policies, libraries, plugins and connections",
+);

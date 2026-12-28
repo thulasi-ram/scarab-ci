@@ -7,7 +7,7 @@ pub mod secret_match;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -17,6 +17,7 @@ use crate::auth::{authorize_scoped, authorize_scoped_caller};
 use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
 use crate::state::AppState;
+use crate::step_up::GuardCtx;
 
 /// `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
 /// `value` is **write-only** — no endpoint ever returns it. Another key is
@@ -783,6 +784,7 @@ pub(crate) async fn org_secret_matrix(
 )]
 pub(crate) async fn silence_secret_cell(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
     StrictJson(req): StrictJson<SilenceCellRequest>,
@@ -794,13 +796,15 @@ pub(crate) async fn silence_secret_cell(
     // as `/v1/secrets`, so it is held to the same rule (redteam auth-4).
     refuse_reserved_secret_org(&org)?;
     let store = st.secret_coverage.as_ref().ok_or(ApiError::NotFound)?;
-    if req.key.is_empty() {
-        return Err(ApiError::BadRequest("key is required".into()));
-    }
-    store
+    check_cell(&req)?;
+    let marked = store
         .silence(&org, &repo, coverage_column(&req.environment), &req.key)
         .await
         .map_err(ApiError::from)?;
+    guard.name_target(&cell_name(&req));
+    if !marked {
+        guard.unchanged("the cell is marked already");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -820,6 +824,7 @@ pub(crate) async fn silence_secret_cell(
 )]
 pub(crate) async fn unsilence_secret_cell(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
     Query(q): Query<SilenceCellRequest>,
@@ -831,14 +836,47 @@ pub(crate) async fn unsilence_secret_cell(
     // as `/v1/secrets`, so it is held to the same rule (redteam auth-4).
     refuse_reserved_secret_org(&org)?;
     let store = st.secret_coverage.as_ref().ok_or(ApiError::NotFound)?;
+    // No cap on the names here: a marker from before the cap can go.
     if q.key.is_empty() {
         return Err(ApiError::BadRequest("key is required".into()));
     }
-    store
+    let cleared = store
         .unsilence(&org, &repo, coverage_column(&q.environment), &q.key)
         .await
         .map_err(ApiError::from)?;
+    guard.name_target(&cell_name(&q));
+    if !cleared {
+        guard.unchanged("the cell has no marker");
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The most bytes of a coverage cell's key, and of its environment: the
+/// marker and the security event that names it keep both.
+const MAX_CELL_NAME_BYTES: usize = 256;
+
+/// Refuse to silence a cell that names no key, or whose names are too long
+/// to keep.
+fn check_cell(cell: &SilenceCellRequest) -> Result<(), ApiError> {
+    if cell.key.is_empty() {
+        return Err(ApiError::BadRequest("key is required".into()));
+    }
+    let environment = cell.environment.as_deref().unwrap_or_default();
+    if cell.key.len() > MAX_CELL_NAME_BYTES || environment.len() > MAX_CELL_NAME_BYTES {
+        return Err(ApiError::BadRequest(format!(
+            "a key and an environment have at most {MAX_CELL_NAME_BYTES} bytes each"
+        )));
+    }
+    Ok(())
+}
+
+/// The cell in the guard's record: `<environment>/<key>`, or the key alone
+/// for the repo-default column.
+fn cell_name(cell: &SilenceCellRequest) -> String {
+    match coverage_column(&cell.environment) {
+        Some(environment) => format!("{environment}/{}", cell.key),
+        None => cell.key.clone(),
+    }
 }
 
 /// An optional environment name as a coverage column: `None` (or an empty

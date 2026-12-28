@@ -247,23 +247,24 @@ pub type CoverageColumn<'a> = Option<&'a str>;
 /// cells.
 #[async_trait]
 pub trait SecretCoverageStore: Send + Sync {
-    /// Mark `key` as intentionally unset in `column`. Idempotent.
+    /// Mark `key` as intentionally unset in `column`. `false` when it was
+    /// marked already.
     async fn silence(
         &self,
         org: &str,
         project: &str,
         column: CoverageColumn<'_>,
         key: &str,
-    ) -> Result<(), ProjectError>;
+    ) -> Result<bool, ProjectError>;
 
-    /// Drop the marker for `key` in `column`. Idempotent.
+    /// Drop the marker for `key` in `column`. `false` when there was none.
     async fn unsilence(
         &self,
         org: &str,
         project: &str,
         column: CoverageColumn<'_>,
         key: &str,
-    ) -> Result<(), ProjectError>;
+    ) -> Result<bool, ProjectError>;
 
     /// Every marker in a Project, as `(column, key)` — `None` column is the
     /// repo-scope default.

@@ -53,6 +53,7 @@ async fn put(h: &Harness, s: &Sess, uri: &str, setting: &str) -> (StatusCode, Va
 async fn an_admin_changes_the_setting_from_a_browser() {
     let store = Arc::new(InMemoryForkRunApproval::new());
     let h = world(store.clone());
+    store.record_changes_in(h.mem_events().clone());
     let (dan, mut dan_key) = member(&h, "dan", Role::Admin).await;
     let (bob, _) = member(&h, "bob", Role::Member).await;
 
@@ -161,6 +162,7 @@ async fn pat(h: &Harness) -> String {
 async fn a_token_or_a_bearer_session_may_not_change_it() {
     let store = Arc::new(InMemoryForkRunApproval::new());
     let h = world(store.clone());
+    store.record_changes_in(h.mem_events().clone());
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
     let token = pat(&h).await;
     let cli = h.session(scoped("amy"), LoginKind::Api).await;
@@ -191,7 +193,7 @@ impl ForkRunApprovalStore for AnotherAdminWins {
             let current = read.unwrap_or_default();
             assert!(
                 self.inner
-                    .put_fork_run_approval(org, current, ForkRunApproval::Off, "carol", 0)
+                    .put_fork_run_approval(org, current, ForkRunApproval::Off, "carol", 0, None)
                     .await?
             );
         }
@@ -205,9 +207,10 @@ impl ForkRunApprovalStore for AnotherAdminWins {
         new: ForkRunApproval,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<bool, IdentityError> {
         self.inner
-            .put_fork_run_approval(org, expected, new, updated_by, updated_at)
+            .put_fork_run_approval(org, expected, new, updated_by, updated_at, record)
             .await
     }
 }
@@ -224,6 +227,7 @@ async fn a_change_that_lost_a_race_writes_nothing() {
         raced: AtomicBool::new(false),
     });
     let h = world(store.clone());
+    store.inner.record_changes_in(h.mem_events().clone());
     let (dan, _) = member(&h, "dan", Role::Admin).await;
 
     let (st, body) = put(&h, &dan, URI, "all").await;

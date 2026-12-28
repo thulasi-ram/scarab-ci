@@ -101,6 +101,17 @@ describe("event rows", () => {
     expect(row.tone).toBe("plain");
   });
 
+  it("an operation that answered an error reads Failed with its status, any other Completed", () => {
+    const completed = (detail?: unknown) => eventRow({ ...base, kind: "op.completed", detail });
+    const failed = completed({ status: 409 });
+    expect([failed.label, failed.tone, failed.note]).toEqual(["Failed", "warn", "answered 409"]);
+    // 101 is a debug shell that opened; a change its store records has no status.
+    for (const detail of [{ status: 101 }, { status: 200 }, {}, undefined]) {
+      const row = completed(detail);
+      expect([row.label, row.tone, row.note]).toEqual(["Completed", "ok", ""]);
+    }
+  });
+
   it("a clone-suspected passkey is the loud one", () => {
     expect(eventRow({ ...base, kind: "passkey.clone_suspected" }).tone).toBe("danger");
     expect(eventRow({ ...base, kind: "step_up.confirmed" }).tone).toBe("ok");

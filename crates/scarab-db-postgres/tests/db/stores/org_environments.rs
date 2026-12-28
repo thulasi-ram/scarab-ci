@@ -221,6 +221,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
         "amy",
         4,
+        None,
     )
     .await
     .unwrap();
@@ -239,6 +240,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             },
             "amy",
             5,
+            None,
         )
         .await,
     );
@@ -252,6 +254,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             },
             "amy",
             5,
+            None,
         )
         .await,
     );
@@ -273,7 +276,8 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
                 expected: Some(&strict)
             },
             "amy",
-            5
+            5,
+            None
         )
         .await,
         Err(OrgEnvironmentError::NotFound { .. })
@@ -290,6 +294,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
         "amy",
         6,
+        None,
     )
     .await
     .unwrap();
@@ -306,6 +311,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             },
             "amy",
             7,
+            None,
         )
         .await,
     );
@@ -324,6 +330,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
         "amy",
         8,
+        None,
     )
     .await
     .unwrap();
@@ -343,6 +350,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
         "amy",
         9,
+        None,
     )
     .await
     .unwrap();
@@ -354,6 +362,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             },
             "amy",
             10,
+            None,
         )
         .await,
     );
@@ -369,6 +378,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             },
             "amy",
             11,
+            None,
         )
         .await,
     );
@@ -379,6 +389,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
         "amy",
         12,
+        None,
     )
     .await
     .unwrap();
@@ -408,6 +419,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
         "amy",
         13,
+        None,
     )
     .await
     .unwrap();
@@ -419,6 +431,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             },
             "amy",
             14,
+            None,
         )
         .await,
     );
@@ -434,6 +447,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             },
             "amy",
             15,
+            None,
         )
         .await,
     );
@@ -444,6 +458,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
         "amy",
         16,
+        None,
     )
     .await
     .unwrap();
@@ -457,7 +472,8 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
                 expected: Some(Some(&wider))
             },
             "amy",
-            17
+            17,
+            None
         )
         .await,
         Err(OrgEnvironmentError::NotFound { .. })
@@ -473,6 +489,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
         "amy",
         18,
+        None,
     )
     .await
     .unwrap();
@@ -568,6 +585,7 @@ async fn an_overlay_insert_waits_for_an_eligibility_withdrawal_and_is_refused() 
         },
         "amy",
         1_000,
+        None,
     )
     .await
     .unwrap();
@@ -604,6 +622,7 @@ async fn an_overlay_insert_waits_for_an_eligibility_withdrawal_and_is_refused() 
                 },
                 "bob",
                 2_000,
+                None,
             )
             .await
         }

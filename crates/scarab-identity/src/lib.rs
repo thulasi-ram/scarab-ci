@@ -55,13 +55,14 @@ pub use oauth::{
 };
 mod step_up;
 pub use step_up::{
-    security_event_kind, ChallengePurpose, ChallengeStore, ConfirmationKind, LoginKind,
-    OrgSecurityEventLog, Passkey, PasskeyStore, PasskeyUse, SecurityEvent, SecurityEventFilter,
-    StepUpConfirmation, StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
-    StepUpConfirmationRequestPendingCaps, StepUpConfirmationRequestRaiseOutcome,
-    StepUpConfirmationRequestState, StepUpConfirmationRequester, StepUpStore, WebauthnChallenge,
-    FRESH_LOGIN_MS, MAX_PENDING_STEP_UP_REQUESTS, MAX_PENDING_STEP_UP_REQUESTS_PER_HUMAN,
-    STEP_UP_REQUEST_TTL_MS, STEP_UP_WINDOW_MS, WEBAUTHN_CHALLENGE_TTL_MS,
+    security_event_kind, ChallengePurpose, ChallengeStore, ChangeRecord, ConfirmationKind,
+    LoginKind, OrgSecurityEventLog, Passkey, PasskeyStore, PasskeyUse, SecurityEvent,
+    SecurityEventFilter, StepUpConfirmation, StepUpConfirmationRequest,
+    StepUpConfirmationRequestBeginOutcome, StepUpConfirmationRequestPendingCaps,
+    StepUpConfirmationRequestRaiseOutcome, StepUpConfirmationRequestState,
+    StepUpConfirmationRequester, StepUpStore, WebauthnChallenge, WhenUnrecorded, FRESH_LOGIN_MS,
+    MAX_PENDING_STEP_UP_REQUESTS, MAX_PENDING_STEP_UP_REQUESTS_PER_HUMAN, STEP_UP_REQUEST_TTL_MS,
+    STEP_UP_WINDOW_MS, WEBAUTHN_CHALLENGE_TTL_MS,
 };
 
 /// An authenticated principal (a human user or a machine identity).
@@ -884,8 +885,14 @@ pub trait ApiTokenStore: Send + Sync {
     /// sees under their own account.
     async fn list_owned(&self, owner: &str) -> Result<Vec<PrincipalToken>, IdentityError>;
     /// Revoke `id` at `now_ms`. `false` if no such token, or it was already
-    /// revoked — revocation is idempotent but not silent.
-    async fn revoke(&self, id: &str, now_ms: i64) -> Result<bool, IdentityError>;
+    /// revoked — revocation is idempotent but not silent. `record` is written
+    /// with the revocation.
+    async fn revoke(
+        &self,
+        id: &str,
+        now_ms: i64,
+        record: Option<&ChangeRecord>,
+    ) -> Result<bool, IdentityError>;
     /// Record `uses` calls, the last of them at `now_ms`: add `uses` to the
     /// stored count and move `last_used_at` forward (never back). Called
     /// coarsely, and best-effort: a failed write here must never fail the

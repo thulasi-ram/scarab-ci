@@ -388,7 +388,7 @@ pub(crate) async fn rename_group(
     let name = group_name(&body.name).map_err(ApiError::BadRequest)?;
     let old = stored_group(&st, &org, &id).await?.name;
     if name == old {
-        guard.exempt("the group has that name");
+        guard.unchanged("the group has that name");
     } else {
         let confirmed =
             confirm_approver_name(&st, &guard, &org, ApproverKind::Group, &name).await?;

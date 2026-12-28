@@ -15,12 +15,17 @@ mod build_sandbox;
 mod resets;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
+use tokio::sync::Notify;
+use tower::ServiceExt;
 
 use crate::common::fresh_pg;
 use scarab_identity::{api_token_hash, ApiToken, ApiTokenStore, Role, Scope};
+use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
+use scarab_testkit::{FakeSecrets, InMemoryPolicies};
 use scarab_webauthn::soft::SoftPasskey;
 
 use crate::step_up_harness::*;
@@ -430,6 +435,214 @@ async fn the_org_summary_counts_admins_without_a_passkey() {
 }
 
 // ---------------------------------------------------------------------------
+// What the guard records of a change nobody confirms.
+// ---------------------------------------------------------------------------
+
+/// A Policy that only denies: adding it needs no passkey.
+fn deny_all() -> Value {
+    json!({
+        "policy": {
+            "name": "deny-all",
+            "checkpoint": "run.create",
+            "mode": "enforce",
+            "rules": [{ "when": "true", "effect": "deny", "message": "Nothing runs." }]
+        },
+        "reason": "freeze"
+    })
+}
+
+/// The one record of each change, by the person who made it, in the Org's
+/// log: of a tightening while step-up is on, and of that and a crown jewel
+/// while it is off. A refused request leaves none, and nothing in the log
+/// holds the secret's value or the person's email. Kills: a record of what
+/// was refused; one written twice, or by nobody; a body put in the target as
+/// it was sent.
+#[tokio::test]
+async fn the_guard_records_who_changed_what_once_and_no_secret() {
+    let policies =
+        |st: scarab_server::AppState| st.with_policies(Arc::new(InMemoryPolicies::new()));
+    let on = harness_with(policies);
+    let (off, _) = harness_off(policies);
+    let policy = ("/v1/orgs/acme/policies", deny_all());
+    let password = ("/v1/secrets", secret("acme", "hunter2"));
+    for (h, changes) in [
+        (&on, vec![("policy.create", "acme/deny-all", &policy)]),
+        (
+            &off,
+            vec![
+                ("policy.create", "acme/deny-all", &policy),
+                ("secret.put", "acme/DB_PASSWORD", &password),
+            ],
+        ),
+    ] {
+        h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+        let amy = h
+            .browser_session(scarab_identity::Principal {
+                handle: "amy@example.com".into(),
+                display_name: Some("amy@example.com".into()),
+                ..scoped("amy")
+            })
+            .await;
+        let mallory = h.browser_session(scoped("mallory")).await;
+        for (n, (op, target, (uri, body))) in changes.into_iter().enumerate() {
+            let (st, b) = h.cookie("POST", uri, Some(body.clone()), &mallory).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{op}: {b}");
+            assert_eq!(h.events_of("op.completed").len(), n, "{op}, refused");
+
+            let (st, b) = h.cookie("POST", uri, Some(body.clone()), &amy).await;
+            assert!(st.is_success(), "{op}: {st} {b}");
+            let completed = h.events_of("op.completed");
+            assert_eq!(completed.len(), n + 1, "{op}");
+            let event = &completed[n];
+            assert_eq!(event.op.as_deref(), Some(op));
+            assert_eq!(event.target.as_deref(), Some(target), "{op}");
+            assert_eq!(event.org.as_deref(), Some("acme"), "{op}");
+            assert_eq!(event.subject, "amy", "{op}");
+            assert_eq!(event.caller, "session:cookie", "{op}");
+            assert_eq!(event.confirmation_id, None, "{op}");
+        }
+        let log = format!("{:?}", h.mem_events().all());
+        assert!(!log.contains("hunter2"), "{log}");
+        assert!(!log.contains("amy@example.com"), "{log}");
+    }
+}
+
+/// A secret store whose delete waits until the test lets it go.
+struct HeldDelete {
+    inner: FakeSecrets,
+    reached: Notify,
+    go: Notify,
+}
+
+#[async_trait::async_trait]
+impl SecretProvider for HeldDelete {
+    async fn get(&self, scope: &SecretScope, key: &str) -> Result<Secret, SecretError> {
+        self.inner.get(scope, key).await
+    }
+
+    async fn put(&self, scope: &SecretScope, secret: Secret) -> Result<(), SecretError> {
+        self.inner.put(scope, secret).await
+    }
+
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, SecretError> {
+        self.inner.put_if_absent(scope, secret).await
+    }
+
+    async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError> {
+        self.inner.list_scoped(scope).await
+    }
+
+    async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError> {
+        self.reached.notify_one();
+        self.go.notified().await;
+        self.inner.delete(scope, key).await
+    }
+}
+
+/// A client that hangs up while its change is being made: the change is made
+/// and recorded all the same, and the server's shutdown waits for both.
+/// Kills: the handler and its record run in the request's own future, which
+/// is dropped with the connection.
+#[tokio::test]
+async fn a_client_that_hangs_up_leaves_the_change_and_its_record() {
+    let held = Arc::new(HeldDelete {
+        inner: FakeSecrets::new(),
+        reached: Notify::new(),
+        go: Notify::new(),
+    });
+    let wired = held.clone();
+    let (h, st) = harness_off(move |st| st.with_secrets(wired));
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let amy = h.browser_session(scoped("amy")).await;
+    let acme = SecretScope::Org { org: "acme".into() };
+    let password = Secret {
+        key: "DB_PASSWORD".into(),
+        value: b"v".to_vec(),
+    };
+    held.put(&acme, password).await.unwrap();
+
+    let uri = "/v1/secrets?org=acme&name=DB_PASSWORD";
+    let client = tokio::spawn(h.app.clone().oneshot(cookie_req("DELETE", uri, None, &amy)));
+    let wait = Duration::from_secs(10);
+    tokio::time::timeout(wait, held.reached.notified())
+        .await
+        .expect("the handler reaches the store");
+    client.abort();
+    assert!(client.await.unwrap_err().is_cancelled());
+    assert!(h.events_of("op.completed").is_empty(), "not made yet");
+
+    held.go.notify_one();
+    assert_eq!(scarab_server::drain_request_tasks(&st, wait).await, 0);
+    assert!(held.get(&acme, "DB_PASSWORD").await.is_err(), "deleted");
+    let completed = h.events_of("op.completed");
+    assert_eq!(completed.len(), 1, "{completed:?}");
+    assert_eq!(completed[0].op.as_deref(), Some("secret.delete"));
+    assert_eq!(completed[0].subject, "amy");
+}
+
+/// An event is an Org's when the person held a role there as they asked.
+/// Someone with none who revokes a token of their own is in no Org's log;
+/// an admin who removes their own role is in the Org's.
+#[tokio::test]
+async fn a_record_is_an_orgs_when_its_maker_held_a_role_there() {
+    let h = harness();
+    let (amy, _) = member(&h, "amy", "acme", Role::Owner).await;
+    let eve = h.browser_session(scoped("eve")).await;
+    let now = h.now().await;
+    let token = ApiToken {
+        id: "t-eve".into(),
+        name: "ci".into(),
+        owner_subject: "eve".into(),
+        scope: Scope::Org("acme".into()),
+        role: Role::Member,
+        expires_at: now + 24 * HOUR,
+        created_by: "eve".into(),
+        created_at: now,
+        last_used_at: None,
+        use_count: 0,
+        revoked_at: None,
+        kind: scarab_identity::PrincipalTokenKind::Issued,
+        operations: None,
+        audience: None,
+        oauth_client: None,
+    };
+    h.tokens
+        .put(&token, &api_token_hash("scarab_pat_eve"))
+        .await
+        .unwrap();
+    let (st, b) = h.cookie("DELETE", "/v1/me/tokens/t-eve", None, &eve).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    let completed = h.events_of("op.completed");
+    assert_eq!(completed.len(), 1, "{completed:?}");
+    assert_eq!(completed[0].op.as_deref(), Some("token.revoke_own"));
+    assert_eq!(completed[0].org, None);
+    let page = "/v1/orgs/acme/security/events?limit=200";
+    let (st, acme) = h.cookie("GET", page, None, &amy).await;
+    assert_eq!(st, StatusCode::OK, "{acme}");
+    assert!(events_about(&acme, "eve").is_empty(), "{acme}");
+
+    let (h, _) = harness_off(|st| st);
+    for person in ["amy", "bob"] {
+        h.grant(person, Scope::Org("acme".into()), Role::Owner)
+            .await;
+    }
+    let amy = h.browser_session(scoped("amy")).await;
+    let bob = h.browser_session(scoped("bob")).await;
+    let own = "/v1/orgs/acme/bindings?subject=amy";
+    let (st, b) = h.cookie("DELETE", own, None, &amy).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    let (st, acme) = h.cookie("GET", page, None, &bob).await;
+    assert_eq!(st, StatusCode::OK, "{acme}");
+    let about_amy = events_about(&acme, "amy");
+    assert_eq!(about_amy.len(), 1, "{acme}");
+    assert_eq!(about_amy[0]["op"], "binding.delete");
+}
+
+// ---------------------------------------------------------------------------
 // Logged, or not done (ADR-0073 §7: every confirmation and enrollment is
 // recorded) — with the log made unreachable by the fake's fault toggle.
 // ---------------------------------------------------------------------------
@@ -441,7 +654,6 @@ fn with_secrets() -> (Harness, Arc<scarab_testkit::FakeSecrets>) {
 }
 
 async fn acme_secret(secrets: &scarab_testkit::FakeSecrets) -> Option<Vec<u8>> {
-    use scarab_secrets::{SecretProvider, SecretScope};
     secrets
         .get(&SecretScope::Org { org: "acme".into() }, "DB_PASSWORD")
         .await

@@ -35,15 +35,17 @@ use async_trait::async_trait;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 
+use scarab_identity::ChangeRecord;
 use scarab_pipeline::InstalledLibrary;
 use scarab_policy::library::{
     pinned_at, pinned_commit, repository_given_to, repository_match_key, trust_key,
-    trust_match_key, InstallGives, LibraryIdentityChoice, LibraryInstallation, LibraryStore,
-    LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces, RepositoryRead,
-    StoredRepository, StoredVersion, TrustGrant, TrustedSource, VersionHolds,
+    trust_match_key, untrust_record, InstallGives, LibraryIdentityChoice, LibraryInstallation,
+    LibraryStore, LibraryStoreError, LibraryVersion, LibraryYank, NewInstallation, Replaces,
+    RepositoryRead, StoredRepository, StoredVersion, TrustGrant, TrustedSource, VersionHolds,
     CREATED_AFTER_SLACK_MS,
 };
 
+use crate::security_events::record_change;
 use crate::PostgresDb;
 
 /// SQLSTATE `unique_violation`.
@@ -478,6 +480,7 @@ impl LibraryStore for PostgresDb {
         &self,
         org: &str,
         id: &str,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<LibraryInstallation>, LibraryStoreError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
         let row = sqlx::query(&format!(
@@ -497,8 +500,13 @@ impl LibraryStore for PostgresDb {
             .execute(&mut *tx)
             .await
             .map_err(store_err)?;
+        let removed = installation_from_row(&row);
+        let record = record.map(|r| r.noting("library", removed.name.as_str().into()));
+        record_change(&mut tx, record.as_ref())
+            .await
+            .map_err(store_err)?;
         tx.commit().await.map_err(store_err)?;
-        Ok(Some(installation_from_row(&row)))
+        Ok(Some(removed))
     }
 
     async fn prune_never_installed(
@@ -542,8 +550,13 @@ impl LibraryStore for PostgresDb {
         Ok(deleted.rows_affected())
     }
 
-    async fn yank(&self, yank: &LibraryYank) -> Result<LibraryYank, LibraryStoreError> {
-        sqlx::query(&format!(
+    async fn yank(
+        &self,
+        yank: &LibraryYank,
+        record: Option<&ChangeRecord>,
+    ) -> Result<LibraryYank, LibraryStoreError> {
+        let mut tx = self.pool().begin().await.map_err(store_err)?;
+        let yanked = sqlx::query(&format!(
             "INSERT INTO library_yanks ({YANK_COLUMNS}) VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (org, content_hash) DO NOTHING"
         ))
@@ -552,22 +565,27 @@ impl LibraryStore for PostgresDb {
         .bind(&yank.reason)
         .bind(&yank.yanked_by)
         .bind(yank.yanked_at)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(|e| match sqlstate(&e).as_deref() {
             Some(FOREIGN_KEY_VIOLATION) => {
                 LibraryStoreError::UnknownVersion(yank.content_hash.clone())
             }
             _ => store_err(e),
-        })?;
+        })?
+        .rows_affected();
+        if yanked == 1 {
+            record_change(&mut tx, record).await.map_err(store_err)?;
+        }
         let row = sqlx::query(&format!(
             "SELECT {YANK_COLUMNS} FROM library_yanks WHERE org = $1 AND content_hash = $2"
         ))
         .bind(&yank.org)
         .bind(&yank.content_hash)
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await
         .map_err(store_err)?;
+        tx.commit().await.map_err(store_err)?;
         Ok(yank_from_row(&row))
     }
 
@@ -644,38 +662,61 @@ impl LibraryStore for PostgresDb {
         &self,
         org: &str,
         source: &str,
-        grant: TrustGrant,
-    ) -> Result<Option<TrustedSource>, LibraryStoreError> {
+        grants: &[TrustGrant],
+        record: Option<&ChangeRecord>,
+    ) -> Result<Vec<TrustedSource>, LibraryStoreError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
         lock_trust(&mut tx, org, source).await?;
-        let row = match grant {
-            TrustGrant::ForgeCredentials => sqlx::query(
-                "DELETE FROM library_trusted_sources \
-                 WHERE org = $1 \
-                   AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
-                 RETURNING org, source, 'forge_credentials' AS trust_grant, trusted_by, \
-                           trusted_at, step_up_ref, repository_id",
-            )
-            .bind(org)
-            .bind(source),
-            grant => sqlx::query(
-                "DELETE FROM library_source_grants \
-                 WHERE org = $1 \
-                   AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
-                   AND trust_grant = $3 \
-                 RETURNING org, source, trust_grant, trusted_by, trusted_at, step_up_ref, \
-                           repository_id",
-            )
-            .bind(org)
-            .bind(source)
-            .bind(grant.as_str()),
+        let mut removed = Vec::new();
+        for grant in grants {
+            removed.extend(delete_trust(&mut tx, org, source, *grant).await?);
         }
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(store_err)?;
+        if removed.is_empty() {
+            return Ok(removed);
+        }
+        let record = record.map(|r| untrust_record(r, &removed));
+        record_change(&mut tx, record.as_ref())
+            .await
+            .map_err(store_err)?;
         tx.commit().await.map_err(store_err)?;
-        row.as_ref().map(trusted_from_row).transpose()
+        Ok(removed)
     }
+}
+
+/// Deletes `org`'s trust in `source` with `grant`; the one deleted, or
+/// `None`. The caller holds the source's [`lock_trust`].
+async fn delete_trust(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    source: &str,
+    grant: TrustGrant,
+) -> Result<Option<TrustedSource>, LibraryStoreError> {
+    let row = match grant {
+        TrustGrant::ForgeCredentials => sqlx::query(
+            "DELETE FROM library_trusted_sources \
+             WHERE org = $1 \
+               AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
+             RETURNING org, source, 'forge_credentials' AS trust_grant, trusted_by, \
+                       trusted_at, step_up_ref, repository_id",
+        )
+        .bind(org)
+        .bind(source),
+        grant => sqlx::query(
+            "DELETE FROM library_source_grants \
+             WHERE org = $1 \
+               AND scarab_library_trust_key(source) = scarab_library_trust_key($2) \
+               AND trust_grant = $3 \
+             RETURNING org, source, trust_grant, trusted_by, trusted_at, step_up_ref, \
+                       repository_id",
+        )
+        .bind(org)
+        .bind(source)
+        .bind(grant.as_str()),
+    }
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(store_err)?;
+    row.as_ref().map(trusted_from_row).transpose()
 }
 
 /// Stores the grant `t` unless the source has it for the same repository, and

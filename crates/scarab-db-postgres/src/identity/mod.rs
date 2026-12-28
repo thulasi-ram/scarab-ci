@@ -16,13 +16,20 @@ mod leak_checks;
 mod member_groups;
 /// `OAuthStore` (ADR-0086 §7): the OAuth authorization server's records.
 pub(crate) mod oauth;
+/// `DelegatedCallStore` (ADR-0086 §3, §4): PluginApi's handles and its
+/// journal of delegated calls.
+mod plugin_delegated_calls;
 /// `PluginEndpointAddressStore` (ADR-0102): the readable addresses of Plugin
 /// endpoints.
 mod plugin_endpoint_addresses;
-/// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore`,
-/// `StepUpStore` and the append-only `OrgSecurityEventLog`.
+/// `PluginFrameSessionStore`: the sessions a browser shows a Plugin's UI
+/// page in a frame with.
+mod plugin_frame_sessions;
+/// Step-up confirmation (ADR-0073): `PasskeyStore`, `ChallengeStore` and
+/// `StepUpStore`.
 pub(crate) mod step_up;
 
+use crate::security_events::{insert_security_event, record_change};
 use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
 use async_trait::async_trait;
 use environment_maintainers::{EndedBy, MaintainerEnd};
@@ -269,7 +276,7 @@ impl PostgresDb {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
         // It takes turns with the changes people make to the Org's roles.
         lock_org_roles(&mut tx, org).await?;
-        step_up::insert_security_event(&mut *tx, event)
+        insert_security_event(&mut *tx, event)
             .await
             .map_err(identity_err)?;
         // A grant an older server left behind when it ended the last role
@@ -1864,7 +1871,13 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         Ok(rows.iter().filter_map(api_token_from_row).collect())
     }
 
-    async fn revoke(&self, id: &str, now_ms: i64) -> Result<bool, scarab_identity::IdentityError> {
+    async fn revoke(
+        &self,
+        id: &str,
+        now_ms: i64,
+        record: Option<&scarab_identity::ChangeRecord>,
+    ) -> Result<bool, scarab_identity::IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
         // `revoked_at IS NULL` makes this idempotent AND honest: a second
         // revoke reports false rather than moving the stamp, so the record of
         // when the credential actually died is never rewritten.
@@ -1873,10 +1886,15 @@ impl scarab_identity::ApiTokenStore for PostgresDb {
         )
         .bind(id)
         .bind(now_ms)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(identity_err)?;
-        Ok(done.rows_affected() > 0)
+        if done.rows_affected() == 0 {
+            return Ok(false);
+        }
+        record_change(&mut tx, record).await.map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)?;
+        Ok(true)
     }
 
     async fn touch(

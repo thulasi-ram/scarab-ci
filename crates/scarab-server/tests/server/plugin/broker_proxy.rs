@@ -1230,9 +1230,10 @@ impl scarab_plugin::PluginStore for HeldJournal {
         state: scarab_plugin::InstallationState,
         by: &str,
         at: i64,
+        record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<Option<scarab_plugin::StoredInstallation>, scarab_plugin::PluginStoreError> {
         self.inner
-            .set_installation_state(org, name, state, by, at)
+            .set_installation_state(org, name, state, by, at, record)
             .await
     }
     async fn set_installation_storage(
@@ -1297,8 +1298,9 @@ impl scarab_plugin::PluginStore for HeldJournal {
         name: &str,
         by: &str,
         at: i64,
+        record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<Option<scarab_plugin::PluginUninstall>, scarab_plugin::PluginStoreError> {
-        self.inner.uninstall(org, name, by, at).await
+        self.inner.uninstall(org, name, by, at, record).await
     }
     async fn put_connection(
         &self,
@@ -1342,9 +1344,10 @@ impl scarab_plugin::PluginStore for HeldJournal {
         slot: &str,
         name: &str,
         suspended: Option<&scarab_plugin::ConnectionSuspension>,
+        record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<Option<scarab_plugin::PluginConnection>, scarab_plugin::PluginStoreError> {
         self.inner
-            .set_connection_suspended(installation_id, slot, name, suspended)
+            .set_connection_suspended(installation_id, slot, name, suspended, record)
             .await
     }
     async fn connection_last_calls(

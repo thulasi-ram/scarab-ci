@@ -5,9 +5,10 @@ use async_trait::async_trait;
 use sqlx::Row;
 
 use scarab_identity::{
-    fork_run_approval_org_key, ForkRunApproval, ForkRunApprovalStore, IdentityError,
+    fork_run_approval_org_key, ChangeRecord, ForkRunApproval, ForkRunApprovalStore, IdentityError,
 };
 
+use crate::security_events::record_change;
 use crate::{identity_err, PostgresDb};
 
 /// A stored setting. The table's CHECK keeps it to the three names, so one
@@ -39,6 +40,7 @@ impl ForkRunApprovalStore for PostgresDb {
         new: ForkRunApproval,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<bool, IdentityError> {
         let org = fork_run_approval_org_key(org);
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
@@ -93,6 +95,7 @@ impl ForkRunApprovalStore for PostgresDb {
                 }
             }
         }
+        record_change(&mut tx, record).await.map_err(identity_err)?;
         tx.commit().await.map_err(identity_err)?;
         Ok(true)
     }

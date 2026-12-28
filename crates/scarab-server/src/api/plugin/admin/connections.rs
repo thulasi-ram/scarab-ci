@@ -21,7 +21,8 @@ use std::collections::BTreeSet;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
+use scarab_identity::ChangeRecord;
 use scarab_plugin::{
     connections_an_upgrade_deletes, link_bindings_an_upgrade_blocks, validate_connection_name,
     ConnectionSlot, ConnectionSuspension, ExchangeDeclaration, PluginConnection,
@@ -32,10 +33,12 @@ use scarab_plugin::{
 use crate::base::error::{ApiError, StrictJson};
 use crate::plugin::state::PluginState;
 use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
+use crate::step_up::{change_event, ops, GuardCtx};
 
 use super::dto::{connection_dto, slot_connection_dto};
 use super::{
-    org_admin, store, PluginConnectionDto, PluginSlotConnectionDto, PutPluginConnectionRequest,
+    org_admin, org_admin_caller, store, PluginConnectionDto, PluginSlotConnectionDto,
+    PutPluginConnectionRequest,
 };
 
 /// The bound form of an admin's base URL: an absolute `http(s)` URL with a
@@ -453,10 +456,9 @@ async fn bind_connection(
     if let Some(stored) = stored {
         connection.suspended = stored.suspended;
     }
-    // The destination is part of the authority: who aimed it where is the
-    // audit line worth keeping. WARN, not INFO: the row keeps only the
-    // current binding's `updated_by`, so this line is the only record of an
-    // earlier binding, and must survive `RUST_LOG=warn`.
+    // The destination is part of the authority. WARN, not INFO: the security
+    // event log says who bound the slot, and only this line says where an
+    // earlier binding pointed, so it must survive `RUST_LOG=warn`.
     tracing::warn!(
         org,
         installation = %installation.name,
@@ -614,8 +616,7 @@ async fn unbind_connection(
         );
     };
     delete_connection_credential(st, &removed.credential_ref).await;
-    // WARN: the row is gone, so this line is the only record of who unbound
-    // it, and must survive `RUST_LOG=warn`.
+    // WARN, as binding is: the two are read together.
     tracing::warn!(
         org,
         installation = %installation.name,
@@ -687,15 +688,18 @@ pub(crate) async fn delete_plugin_slot_connection(
     unbind_connection(&st, &headers, (&org, &name, &slot), &connection).await
 }
 
-/// Suspend (`Some`) or resume (`None`) the connection `connection` of
-/// `slot`, and answer it as it now stands.
+/// Suspend or resume the connection `connection` of `slot`, and answer it
+/// as it now stands. A suspend works when the log cannot take its record; a
+/// resume, which `guard` says was confirmed, does not.
 async fn set_suspended(
     st: &PluginState,
+    guard: &GuardCtx,
     headers: &HeaderMap,
     (org, name, slot, connection): (&str, &str, &str, &str),
     suspend: bool,
 ) -> Result<Json<PluginSlotConnectionDto>, ApiError> {
-    let by = org_admin(st, headers, org).await?;
+    let caller = org_admin_caller(st, headers, org).await?;
+    let by = caller.principal.subject.clone();
     let store = store(st)?;
     let installation = store
         .installation(org, name)
@@ -706,12 +710,28 @@ async fn set_suspended(
         by: by.clone(),
         at: st.clock.now().await.0,
     };
+    let recorded_as = |op| {
+        change_event(
+            &caller,
+            op,
+            Some(org.to_string()),
+            &[org, name, slot, connection],
+            guard.confirmation_id(),
+            suspension.at,
+        )
+    };
+    let record = if suspend {
+        ChangeRecord::best_effort(recorded_as(&ops::PLUGIN_CONNECTION_SUSPEND))
+    } else {
+        ChangeRecord::required(recorded_as(&ops::PLUGIN_CONNECTION_RESUME))
+    };
     let now = store
         .set_connection_suspended(
             &installation.id,
             slot,
             connection,
             suspend.then_some(&suspension),
+            Some(&record),
         )
         .await
         .map_err(plugin_store_api_error)?
@@ -720,8 +740,6 @@ async fn set_suspended(
                 "plugin installation `{name}` has no connection `{connection}` in slot `{slot}`"
             ))
         })?;
-    // WARN: the row keeps only the current suspension, so this line is the
-    // record of every suspend and resume.
     tracing::warn!(
         org,
         installation = %installation.name,
@@ -770,10 +788,18 @@ async fn set_suspended(
 )]
 pub(crate) async fn suspend_plugin_connection(
     State(st): State<PluginState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name, slot, connection)): Path<(String, String, String, String)>,
 ) -> Result<Json<PluginSlotConnectionDto>, ApiError> {
-    set_suspended(&st, &headers, (&org, &name, &slot, &connection), true).await
+    set_suspended(
+        &st,
+        &guard,
+        &headers,
+        (&org, &name, &slot, &connection),
+        true,
+    )
+    .await
 }
 
 /// Resume a suspended connection: the broker serves the
@@ -798,10 +824,18 @@ pub(crate) async fn suspend_plugin_connection(
 )]
 pub(crate) async fn resume_plugin_connection(
     State(st): State<PluginState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name, slot, connection)): Path<(String, String, String, String)>,
 ) -> Result<Json<PluginSlotConnectionDto>, ApiError> {
-    set_suspended(&st, &headers, (&org, &name, &slot, &connection), false).await
+    set_suspended(
+        &st,
+        &guard,
+        &headers,
+        (&org, &name, &slot, &connection),
+        false,
+    )
+    .await
 }
 
 #[cfg(test)]

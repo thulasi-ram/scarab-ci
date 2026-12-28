@@ -74,7 +74,7 @@ impl InMemoryState {
             }))
     }
 
-    fn append_event(&mut self, event: &EventKind) -> Result<(), DbError> {
+    pub(super) fn append_event(&mut self, event: &EventKind) -> Result<(), DbError> {
         self.take_event_append_failure(std::slice::from_ref(event))?;
         self.events.push(event.clone());
         Ok(())

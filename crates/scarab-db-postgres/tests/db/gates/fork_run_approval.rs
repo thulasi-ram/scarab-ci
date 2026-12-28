@@ -26,7 +26,7 @@ async fn contract(store: &dyn ForkRunApprovalStore, which: &str) {
     // No row is the default, so a write expecting anything else loses.
     assert!(
         !store
-            .put_fork_run_approval("acme", All, Off, "dan", 1)
+            .put_fork_run_approval("acme", All, Off, "dan", 1, None)
             .await
             .unwrap(),
         "{which}"
@@ -39,7 +39,7 @@ async fn contract(store: &dyn ForkRunApprovalStore, which: &str) {
 
     assert!(
         store
-            .put_fork_run_approval("Acme", AgentStarted, All, "dan", 2)
+            .put_fork_run_approval("Acme", AgentStarted, All, "dan", 2, None)
             .await
             .unwrap(),
         "{which}"
@@ -58,7 +58,7 @@ async fn contract(store: &dyn ForkRunApprovalStore, which: &str) {
     // Stale: decided against `agent_started`, which is no longer stored.
     assert!(
         !store
-            .put_fork_run_approval("acme", AgentStarted, Off, "erin", 3)
+            .put_fork_run_approval("acme", AgentStarted, Off, "erin", 3, None)
             .await
             .unwrap(),
         "{which}"
@@ -71,7 +71,7 @@ async fn contract(store: &dyn ForkRunApprovalStore, which: &str) {
 
     assert!(
         store
-            .put_fork_run_approval("acme", All, Off, "dan", 4)
+            .put_fork_run_approval("acme", All, Off, "dan", 4, None)
             .await
             .unwrap(),
         "{which}"
@@ -120,7 +120,8 @@ async fn the_0114_revert_runs_twice_and_the_migrator_upgrades_again() {
             ForkRunApproval::default(),
             ForkRunApproval::All,
             "dan",
-            1
+            1,
+            None
         )
         .await
         .unwrap());

@@ -12,8 +12,8 @@ use scarab_identity::{
     MemberGroupStore, NamedApproverEntry, SecurityEvent, MAX_GROUP_MEMBERS,
 };
 
-use super::step_up::insert_security_event;
 use crate::chart_items::{bind_waiting_group, keep_chart_out};
+use crate::security_events::{insert_security_event, record_removal};
 use crate::{identity_err, PostgresDb};
 
 type Tx = sqlx::Transaction<'static, sqlx::Postgres>;
@@ -300,9 +300,7 @@ impl MemberGroupStore for PostgresDb {
             .execute(&mut *tx)
             .await
             .map_err(store_err)?;
-        insert_security_event(&mut *tx, event)
-            .await
-            .map_err(store_err)?;
+        record_removal(&mut tx, event).await.map_err(store_err)?;
         tx.commit().await.map_err(store_err)
     }
 
@@ -366,9 +364,7 @@ impl MemberGroupStore for PostgresDb {
         if removed == 0 {
             return Ok(false);
         }
-        insert_security_event(&mut *tx, event)
-            .await
-            .map_err(store_err)?;
+        record_removal(&mut tx, event).await.map_err(store_err)?;
         tx.commit().await.map_err(store_err)?;
         Ok(true)
     }

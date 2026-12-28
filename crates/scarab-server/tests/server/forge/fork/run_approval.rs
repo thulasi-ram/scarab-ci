@@ -261,7 +261,7 @@ async fn the_setting_decides_which_runs_of_fork_code_get_the_gate() {
         let store = InMemoryForkRunApproval::new();
         if let Some((org, setting)) = stored {
             assert!(store
-                .put_fork_run_approval(org, ForkRunApproval::default(), setting, "seed", 0)
+                .put_fork_run_approval(org, ForkRunApproval::default(), setting, "seed", 0, None)
                 .await
                 .unwrap());
         }
@@ -335,6 +335,7 @@ impl ForkRunApprovalStore for Unreadable {
         _new: ForkRunApproval,
         _updated_by: &str,
         _updated_at: i64,
+        _record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<bool, IdentityError> {
         Err(IdentityError::Issuance("database unreachable".into()))
     }
@@ -386,7 +387,7 @@ async fn an_excluded_steps_shared_service_waits_for_the_release() {
         let db = InMemoryDb::new();
         let store = InMemoryForkRunApproval::new();
         store
-            .put_fork_run_approval("acme", ForkRunApproval::default(), setting, "seed", 0)
+            .put_fork_run_approval("acme", ForkRunApproval::default(), setting, "seed", 0, None)
             .await
             .unwrap();
         let clock = FakeClock::new(1_000);
@@ -448,6 +449,7 @@ async fn world() -> (
             ForkRunApproval::All,
             "seed",
             0,
+            None,
         )
         .await
         .unwrap();

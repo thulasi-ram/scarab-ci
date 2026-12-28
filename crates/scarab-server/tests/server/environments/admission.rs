@@ -645,6 +645,7 @@ async fn approve_gate_refuses_to_release_once_the_project_is_ineligible() {
             },
             "amy",
             2_000,
+            None,
         )
         .await
         .unwrap();
@@ -993,6 +994,7 @@ async fn a_revoked_projects_privileged_step_without_secrets_fails_config() {
                 },
                 "amy",
                 1,
+                None,
             )
             .await
             .unwrap();
@@ -1252,6 +1254,7 @@ async fn a_privileged_step_is_refused_at_launch_once_its_grant_is_withdrawn() {
             },
             "amy",
             1,
+            None,
         )
         .await
         .unwrap();
@@ -1272,6 +1275,7 @@ async fn a_privileged_step_is_refused_at_launch_once_its_grant_is_withdrawn() {
             },
             "amy",
             2,
+            None,
         )
         .await
         .unwrap();
@@ -1308,6 +1312,7 @@ async fn a_k8s_overlay_step_is_refused_at_launch_once_overlays_are_no_longer_per
                 },
                 "amy",
                 1,
+                None,
             )
             .await
             .unwrap();
@@ -1391,6 +1396,7 @@ async fn a_fork_pull_requests_k8s_overlay_is_refused_at_run_creation() {
             },
             "amy",
             1,
+            None,
         )
         .await
         .unwrap();

@@ -135,9 +135,9 @@ async fn api_token_lifecycle_put_lookup_list_touch_revoke() {
 
     // Revocation: once, honestly. The second call reports false rather than
     // moving the stamp, so when the credential actually died is never rewritten.
-    assert!(db.revoke("t-org", 6_000).await.unwrap());
-    assert!(!db.revoke("t-org", 7_000).await.unwrap());
-    assert!(!db.revoke("no-such-token", 6_000).await.unwrap());
+    assert!(db.revoke("t-org", 6_000, None).await.unwrap());
+    assert!(!db.revoke("t-org", 7_000, None).await.unwrap());
+    assert!(!db.revoke("no-such-token", 6_000, None).await.unwrap());
     let revoked = db
         .by_hash(
             &api_token_hash("scarab_pat_org"),
@@ -180,7 +180,7 @@ async fn a_token_is_found_by_its_row_id_revoked_or_not() {
         None
     );
 
-    assert!(db.revoke("t-1", 2_000).await.unwrap());
+    assert!(db.revoke("t-1", 2_000, None).await.unwrap());
     let revoked = db.by_id("t-1").await.unwrap().expect("still found");
     assert_eq!(revoked.revoked_at, Some(2_000));
     assert!(!revoked.is_live(1_500));
@@ -386,7 +386,7 @@ async fn one_token_holds_a_mint_key_and_only_an_unused_value_is_replaced() {
     assert!(!db.replace_unused_value("t-1", "h2", "h3").await.unwrap());
     let revoked = token("t-2", acme(), 1_000);
     assert!(db.put_keyed(&revoked, "r1", &key("k2")).await.unwrap());
-    assert!(db.revoke("t-2", 2_000).await.unwrap());
+    assert!(db.revoke("t-2", 2_000, None).await.unwrap());
     assert!(!db.replace_unused_value("t-2", "r1", "r2").await.unwrap());
 
     tdb.cleanup().await;

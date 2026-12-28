@@ -428,8 +428,8 @@ address. The user menu links the pages you may use:
   (your own tokens) and Appearance.
 - **Organization settings**, for the admins of an org, under `/orgs/<org>/settings/<section>`:
   Connections, Members, Environments, Plugins, Libraries, Secrets, API tokens (every token issued
-  in the org) and Security (the step-up settings, then the newest ten events of the org's security
-  event log; **View all** opens the whole log with its filters, and **Refusals, last 24h** filters
+  in the org) and Security (the step-up settings, then the newest ten events of the org's
+  [security event log](#the-security-event-log); **View all** opens the whole log with its filters, and **Refusals, last 24h** filters
   it to recent refusals). `/orgs/<org>/settings` opens
   Connections. The old address `/orgs/<org>/settings/events` opens Security. The org
   dropdown at the top of the sidebar switches org and keeps the section. For a global admin its
@@ -573,6 +573,34 @@ organization…, and anyone else their profile. The old addresses (`/account`, `
 `/settings/libraries/review`, and `/settings/server/connect-forge` from the former Server
 administration page) redirect to the new ones. The UI shows only the pages you may use; the
 server checks every request.
+
+### The security event log
+
+Each change someone makes to an org's settings through the API or the UI leaves one record in the
+org's security event log: who made it, the operation and what it changed. This includes changes
+that ask for no passkey, such as revoking an API token, killing or suspending a plugin, removing or
+yanking a library, and making protection rules stricter. A change confirmed with a passkey also has
+its confirmation in the log. No event holds a secret's value or a token.
+
+Most changes are shown as **Completed** (`op.completed`), with the operation in `op` and its target
+in `target`. Some have a kind of their own, such as `fork_run_approval.changed`. A change that was
+confirmed with a passkey and then failed is shown as **Failed**, with the HTTP status. A request that
+changes nothing leaves no event, and neither does a refused one, except a request that needed a
+passkey confirmation (`step_up.refused`).
+
+- Changes to your own account, such as removing a passkey or unlinking a sign-in, are in your own
+  log under Account settings › Security. Revoking one of your own tokens or connected apps is also in
+  the org's log while you hold a role there.
+- What someone does to a Run, such as cancelling it, approving a gate or pinning its workspace
+  snapshots, is in the Run's own log.
+- The log is kept whenever login is on.
+- If the log cannot be written, a change that asks for no passkey still goes through, such as a
+  revoke, a kill, a suspend or a yank. The server's log then has the error, with who made the change
+  and to what.
+- A change that asks for a passkey is refused instead, such as deleting a secret, changing a role
+  binding, loosening protection rules, re-enabling a plugin or resetting someone's passkeys.
+- A development server with login on and no passkeys (`SCARAB_DEV_INSECURE=1`) asks for none. There
+  most records are written after the change, so one can be missing if the server stops in between.
 
 ### Appearance
 

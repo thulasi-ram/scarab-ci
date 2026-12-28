@@ -86,6 +86,7 @@ pub(super) async fn world() -> Option<World> {
         },
         "seed",
         0,
+        None,
     )
     .await
     .unwrap();
@@ -204,6 +205,7 @@ impl World {
                 },
                 "seed",
                 0,
+                None,
             )
             .await
             .unwrap();

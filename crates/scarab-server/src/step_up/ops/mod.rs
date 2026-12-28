@@ -17,6 +17,10 @@
 //! ([`RUN_READ`], [`STEP_LOGS_READ`], …), except the debug shell
 //! ([`STEP_ATTACH`], [`STEP_DEBUG_POD`]): a WebSocket upgrade that opens a
 //! shell in a step Pod.
+//!
+//! Each operation also says how it is recorded ([`Recorded`]): a new route
+//! cannot be added without answering who keeps the record of what it
+//! changes.
 
 mod catalog;
 mod describe;
@@ -98,6 +102,41 @@ impl Class {
         match self {
             Class::CrownJewel(m) | Class::Conditional { mode: m, .. } => Some(*m),
             _ => None,
+        }
+    }
+}
+
+/// Who keeps the record of what an operation changed: that it was done, by
+/// whom and to what. One of them does, never two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    /// The guard: `op.completed` in the OrgSecurityEventLog once the handler
+    /// answers, best-effort. A handler that finds nothing to change must say
+    /// so ([`GuardCtx::unchanged`](super::GuardCtx::unchanged)), and there is
+    /// no row: rows are never deleted, so a request that can be sent again
+    /// and again to no effect must not add one each time.
+    ByGuard,
+    /// The store that makes the change: an OrgSecurityEventLog event in the
+    /// change's own transaction.
+    InTransaction,
+    /// The handler, or the service it calls: an OrgSecurityEventLog event of
+    /// its own, in a statement of its own.
+    ByHandler,
+    /// The Run's log.
+    InRunLog,
+    /// Nobody. The reason.
+    No(&'static str),
+}
+
+impl Recorded {
+    /// A short code for tables and tests: `GUARD`, `TX`, `OWN`, `RUN`, `NO`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Recorded::ByGuard => "GUARD",
+            Recorded::InTransaction => "TX",
+            Recorded::ByHandler => "OWN",
+            Recorded::InRunLog => "RUN",
+            Recorded::No(_) => "NO",
         }
     }
 }
@@ -295,6 +334,8 @@ pub struct Op {
     /// Human label (`Write a secret`).
     pub label: &'static str,
     pub class: Class,
+    /// Who keeps the record of the change.
+    pub recorded: Recorded,
     /// The ADR-0073 §3 item (or the reason it is not one).
     pub adr: &'static str,
     /// The lowest role that can ever pass the handler's own authorization.

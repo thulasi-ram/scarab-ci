@@ -7,7 +7,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use scarab_identity::{Authenticator, IdentityError, Principal, Session, SessionStore};
+use scarab_identity::{
+    Authenticator, ChangeRecord, IdentityError, Principal, Session, SessionStore,
+};
+
+use crate::step_up::{ChangeLog, InMemorySecurityEvents};
 
 /// An [`Authenticator`] that maps a seeded credential string to a [`Principal`]
 /// — the login boundary mocked for tests (no real OAuth round-trip).
@@ -122,11 +126,17 @@ pub struct InMemoryApiTokens {
     after_key_lookup: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
     /// While set, `touch` fails, as it does while the store is away.
     touches_fail: std::sync::atomic::AtomicBool,
+    changes: ChangeLog,
 }
 
 impl InMemoryApiTokens {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Write the event of each revocation to `log`.
+    pub fn record_changes_in(&self, log: Arc<InMemorySecurityEvents>) {
+        self.changes.wire(log);
     }
 
     /// Make `touch` fail while `fail` holds.
@@ -278,8 +288,17 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
         Ok(out)
     }
 
-    async fn revoke(&self, id: &str, now_ms: i64) -> Result<bool, IdentityError> {
-        Ok(self.revoke_live(now_ms, |t| t == id) > 0)
+    async fn revoke(
+        &self,
+        id: &str,
+        now_ms: i64,
+        record: Option<&ChangeRecord>,
+    ) -> Result<bool, IdentityError> {
+        let revoked = self.revoke_live(now_ms, |t| t == id) > 0;
+        if revoked {
+            self.changes.write(record)?;
+        }
+        Ok(revoked)
     }
 
     async fn touch(&self, id: &str, now_ms: i64, uses: u64) -> Result<(), IdentityError> {
@@ -1356,6 +1375,7 @@ impl scarab_identity::RbacStore for InMemoryRbac {
 pub struct InMemoryOAuth {
     state: Mutex<InMemoryOAuthState>,
     tokens: Arc<InMemoryApiTokens>,
+    changes: ChangeLog,
 }
 
 #[derive(Default)]
@@ -1379,9 +1399,14 @@ impl InMemoryOAuth {
     /// authenticates with.
     pub fn with_api_tokens(tokens: Arc<InMemoryApiTokens>) -> Self {
         Self {
-            state: Mutex::default(),
             tokens,
+            ..Self::default()
         }
+    }
+
+    /// Write the event of each change that carries one to `log`.
+    pub fn record_changes_in(&self, log: Arc<InMemorySecurityEvents>) {
+        self.changes.wire(log);
     }
 
     /// Revoke every live access token minted for one of `grant_ids`.
@@ -1464,6 +1489,7 @@ impl scarab_identity::OAuthStore for InMemoryOAuth {
         expected_old: bool,
         _by: &str,
         now_ms: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<scarab_identity::LoopbackRedirectsSet, IdentityError> {
         let mut st = self.state.lock().unwrap();
         let old = st.loopback_redirects.get(org).copied().unwrap_or(true);
@@ -1473,11 +1499,21 @@ impl scarab_identity::OAuthStore for InMemoryOAuth {
                 revoked_grants: 0,
             });
         }
+        let turned_off = old && !allowed;
+        let live_loopback = |g: &scarab_identity::OAuthGrant| {
+            g.org == org && g.revoked_at.is_none() && g.loopback_redirect != Some(false)
+        };
+        let ending = st
+            .grants
+            .values()
+            .filter(|g| turned_off && live_loopback(g));
+        let record = record.map(|r| r.noting("grants_revoked", ending.count().into()));
+        self.changes.write(record.as_ref())?;
         st.loopback_redirects.insert(org.to_string(), allowed);
         let mut revoked = Vec::new();
-        if old && !allowed {
+        if turned_off {
             for g in st.grants.values_mut() {
-                if g.org == org && g.revoked_at.is_none() && g.loopback_redirect != Some(false) {
+                if live_loopback(g) {
                     g.revoked_at = Some(now_ms);
                     g.revoked_reason = Some("loopback redirects turned off".to_string());
                     revoked.push(g.id.clone());
@@ -1698,6 +1734,7 @@ impl scarab_identity::OAuthStore for InMemoryOAuth {
         id: &str,
         reason: &str,
         now_ms: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<scarab_identity::OAuthGrant>, IdentityError> {
         let mut st = self.state.lock().unwrap();
         let revoked = match st.grants.get_mut(id) {
@@ -1710,6 +1747,7 @@ impl scarab_identity::OAuthStore for InMemoryOAuth {
         };
         if revoked.is_some() {
             self.revoke_grant_tokens(&st, &[id.to_string()], now_ms);
+            self.changes.write(record)?;
         }
         Ok(revoked)
     }

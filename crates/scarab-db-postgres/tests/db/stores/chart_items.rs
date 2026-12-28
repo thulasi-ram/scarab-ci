@@ -361,7 +361,7 @@ async fn every_write_of_a_chart_item_is_refused_until_it_is_released() {
         overlay: &overlay,
         expected: Some(None),
     };
-    db.change_environment_governance(tighten, "amy", 20)
+    db.change_environment_governance(tighten, "amy", 20, None)
         .await
         .unwrap();
     let copy = NewOrgEnvironmentName::parse("copy").unwrap();
@@ -462,11 +462,13 @@ async fn environment_writes(
             },
         ),
     ] {
-        let result = db.change_environment_governance(change, "amy", 20).await;
+        let result = db
+            .change_environment_governance(change, "amy", 20, None)
+            .await;
         check(what, result.map(|_| ()));
     }
     let ungrant = db
-        .delete_environment_project_privilege_grant("acme", "production", "web")
+        .delete_environment_project_privilege_grant("acme", "production", "web", None)
         .await;
     check("ungrant", ungrant.map(|_| ()));
     let delete = db.delete_org_environment("acme", "production").await;

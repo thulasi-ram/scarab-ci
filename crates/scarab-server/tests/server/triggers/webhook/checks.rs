@@ -546,6 +546,7 @@ async fn a_refusal_after_a_later_success_on_the_same_commit_is_posted_again() {
                     },
                     "admin",
                     2_000,
+                    None,
                 )
                 .await
                 .expect("eligibility")

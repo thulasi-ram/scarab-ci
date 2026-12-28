@@ -384,7 +384,7 @@ async fn the_runtime_leaves_the_workload_of_an_unreadable_installation_alone() {
     let kill = |org: &'static str, name: &'static str| {
         let pg = pg.clone();
         async move {
-            pg.set_installation_state(org, name, InstallationState::Killed, "amy", 1)
+            pg.set_installation_state(org, name, InstallationState::Killed, "amy", 1, None)
                 .await
                 .unwrap()
                 .expect("installed")
@@ -410,7 +410,7 @@ async fn the_runtime_leaves_the_workload_of_an_unreadable_installation_alone() {
     runtime.reconcile_once().await.unwrap();
     assert_eq!(kube.state(&newer), (Some(0), false), "an admin killed it");
 
-    pg.uninstall("acme", "argocd-new", "amy", 2)
+    pg.uninstall("acme", "argocd-new", "amy", 2, None)
         .await
         .unwrap()
         .expect("installed");

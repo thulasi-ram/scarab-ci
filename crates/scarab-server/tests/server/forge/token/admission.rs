@@ -524,7 +524,8 @@ async fn trust_follows_the_source_across_upgrades() {
     libs.untrust_source(
         "acme",
         "github.com/acme/libs//pusher.yaml",
-        scarab_policy::library::TrustGrant::ForgeCredentials,
+        &[scarab_policy::library::TrustGrant::ForgeCredentials],
+        None,
     )
     .await
     .unwrap();
@@ -607,6 +608,7 @@ async fn prod(allowed_refs: &[&str], approvers: &[&str]) -> InMemoryEnvironmentG
         },
         "amy",
         1,
+        None,
     )
     .await
     .unwrap();
@@ -693,6 +695,7 @@ async fn write_needs_a_manual_gate_where_the_environment_has_approvers() {
         },
         "amy",
         2,
+        None,
     )
     .await
     .unwrap();
@@ -765,6 +768,7 @@ async fn write_with_no_approval_is_refused_at_launch_and_an_excluded_one_is_admi
         },
         "amy",
         3,
+        None,
     )
     .await
     .unwrap();
@@ -810,6 +814,7 @@ async fn without_approvers(gov: &InMemoryEnvironmentGovernance) -> EnvironmentPr
         },
         "amy",
         2,
+        None,
     )
     .await
     .unwrap();

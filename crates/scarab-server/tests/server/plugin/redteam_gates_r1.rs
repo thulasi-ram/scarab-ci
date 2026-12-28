@@ -592,13 +592,16 @@ async fn yanked_world() -> Option<World> {
     .unwrap();
     let pipeline = "on: { push: {} }\nsteps: [{ id: ship, invoke: lib:acme/deploy }]\n";
     let w = world(pipeline, Some(libs.clone()), false).await?;
-    libs.yank(&LibraryYank {
-        org: "acme".into(),
-        content_hash: content_hash(MIXED_LIB),
-        reason: "SECRET-YANK-REASON".into(),
-        yanked_by: "amy".into(),
-        yanked_at: 2,
-    })
+    libs.yank(
+        &LibraryYank {
+            org: "acme".into(),
+            content_hash: content_hash(MIXED_LIB),
+            reason: "SECRET-YANK-REASON".into(),
+            yanked_by: "amy".into(),
+            yanked_at: 2,
+        },
+        None,
+    )
     .await
     .unwrap();
     Some(w)

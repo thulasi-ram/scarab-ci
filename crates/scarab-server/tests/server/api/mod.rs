@@ -9,4 +9,5 @@ mod redteam_open_bugs_final;
 mod redteam_open_bugs_round2;
 mod rest;
 mod retention;
+mod retention_cold_residue;
 mod slice5_acceptance;

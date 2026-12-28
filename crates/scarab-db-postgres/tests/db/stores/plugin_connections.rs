@@ -280,7 +280,7 @@ async fn unbind_and_uninstall_return_the_credential_keys() {
     );
 
     let uninstalled = db
-        .uninstall("acme", "argocd", "amy", 4_000)
+        .uninstall("acme", "argocd", "amy", 4_000, None)
         .await
         .unwrap()
         .expect("it existed");
@@ -330,7 +330,9 @@ async fn the_journal_keeps_order_outlives_an_uninstall_and_is_pruned_by_age() {
     assert_eq!(journal(&db, "0000000001", 1).await.len(), 1);
 
     // Audit outlives the installation.
-    db.uninstall("acme", "argocd", "amy", 3_000).await.unwrap();
+    db.uninstall("acme", "argocd", "amy", 3_000, None)
+        .await
+        .unwrap();
     assert_eq!(journal(&db, "0000000001", 10).await.len(), 2);
 
     assert_eq!(db.prune_broker_journal(1_600).await.unwrap(), 2);
@@ -855,7 +857,7 @@ async fn dropping_a_slot_or_uninstalling_returns_every_connections_key() {
         db.put_connection(&named("0000000002", name)).await.unwrap();
     }
     let uninstalled = db
-        .uninstall("acme", "flux", "amy", 9_500)
+        .uninstall("acme", "flux", "amy", 9_500, None)
         .await
         .unwrap()
         .unwrap();
@@ -976,13 +978,19 @@ async fn suspend_keeps_the_first_and_a_rebind_does_not_resume() {
     };
     let suspend = |by: &str, at: i64| ConnectionSuspension { by: by.into(), at };
     let got = db
-        .set_connection_suspended("0000000001", "argocd", "qa", Some(&first))
+        .set_connection_suspended("0000000001", "argocd", "qa", Some(&first), None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(got.suspended, Some(first.clone()));
     let again = db
-        .set_connection_suspended("0000000001", "argocd", "qa", Some(&suspend("bob", 20)))
+        .set_connection_suspended(
+            "0000000001",
+            "argocd",
+            "qa",
+            Some(&suspend("bob", 20)),
+            None,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -1015,15 +1023,21 @@ async fn suspend_keeps_the_first_and_a_rebind_does_not_resume() {
     );
 
     let resumed = db
-        .set_connection_suspended("0000000001", "argocd", "qa", None)
+        .set_connection_suspended("0000000001", "argocd", "qa", None, None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(resumed.suspended, None);
     assert_eq!(
-        db.set_connection_suspended("0000000001", "argocd", "zz", Some(&suspend("amy", 30)))
-            .await
-            .unwrap(),
+        db.set_connection_suspended(
+            "0000000001",
+            "argocd",
+            "zz",
+            Some(&suspend("amy", 30)),
+            None
+        )
+        .await
+        .unwrap(),
         None
     );
     tdb.cleanup().await;

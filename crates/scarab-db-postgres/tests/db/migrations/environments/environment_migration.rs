@@ -622,6 +622,7 @@ async fn a_fresh_database_migrates_and_governance_writes_need_an_environment() {
             },
             "amy",
             1,
+            None,
         )
         .await
         .unwrap_err();

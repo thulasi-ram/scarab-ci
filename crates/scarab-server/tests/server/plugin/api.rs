@@ -639,7 +639,7 @@ async fn plugin_api_refuses_an_unproven_installation_handle_or_token_before_any_
         .execute(&w.tdb.pool)
         .await
         .unwrap();
-    ApiTokenStore::revoke(&*w.pg, "t-revoked", CLOCK_START_MS)
+    ApiTokenStore::revoke(&*w.pg, "t-revoked", CLOCK_START_MS, None)
         .await
         .unwrap();
 
@@ -1008,8 +1008,22 @@ async fn kill_upgrade_uninstall_and_delisting_end_open_handles() {
     assert_eq!(status, StatusCode::OK, "still listed here: {body}");
 
     // Kill, then enable: the handle open before the kill stays refused.
-    let (status, body) = admin(&w.public, "POST", "/v1/orgs/acme/plugins/mcp/kill", None).await;
-    assert!(status.is_success(), "{body}");
+    // A kill reads no body, whatever is sent with it: 3 MiB, over every
+    // body limit, and not JSON.
+    let kill = Request::builder()
+        .method("POST")
+        .uri("/v1/orgs/acme/plugins/mcp/kill")
+        .body(Body::from(vec![b'{'; 3 * 1024 * 1024]))
+        .unwrap();
+    let (status, body) = read(send(&w.public, kill).await).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM org_security_events WHERE op = 'plugin.kill' AND org = 'acme'",
+    )
+    .fetch_one(&w.tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(recorded, 1);
     assert_eq!(open_handles(&w.tdb.pool, &w.mcp.id).await, 0);
     let killed = w.installation("mcp").await;
     let refused = mint_delegated_caller_handle(

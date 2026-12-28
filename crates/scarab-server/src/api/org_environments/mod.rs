@@ -50,7 +50,7 @@ pub use maintainers::{EnvironmentMaintainerDto, GrantEnvironmentMaintainerReques
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use axum::Json;
+use axum::{Extension, Json};
 use scarab_identity::Action;
 use scarab_project::{
     normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentId,
@@ -67,6 +67,7 @@ use crate::base::orgs::rbac_scope;
 use crate::base::people::{ApproverDto, ShowsPeople};
 use crate::base::write_headers::etag::{etag_header_of, write_precondition};
 use crate::govern::state::GovernState;
+use crate::step_up::GuardCtx;
 
 use crate::api::org_environments::chart_items::{ChartItems, ManagedByChartDto, OrgChartItems};
 use crate::api::org_environments::duplicate::refuse_leftover_secrets;
@@ -623,6 +624,7 @@ pub(super) fn etag_header(env: &OrgEnvironment) -> HeaderMap {
 )]
 pub(crate) async fn put_org_environment(
     State(st): State<GovernState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
     Json(body): Json<PutOrgEnvironmentRequest>,
@@ -652,26 +654,33 @@ pub(crate) async fn put_org_environment(
     chart(&st)
         .refuse_environment(&environment.org, &environment.name)
         .await?;
+    let before = store
+        .get_org_environment(&environment.org, &environment.name)
+        .await?;
     // A reserved name may not be created; an Environment that already has
     // it (created before the rule) can still be written.
-    if let Err(reserved) = NewOrgEnvironmentName::parse(&environment.name) {
-        let exists = store
-            .get_org_environment(&environment.org, &environment.name)
-            .await?
-            .is_some();
-        if !exists {
-            return Err(ApiError::from(reserved));
-        }
+    if let (Err(reserved), None) = (NewOrgEnvironmentName::parse(&environment.name), &before) {
+        return Err(ApiError::from(reserved));
+    }
+    // Saving what is stored writes nothing and leaves no event. A
+    // precondition that does not hold is the store's to refuse.
+    let same = before.as_ref().filter(|stored| {
+        stored.display_name == environment.display_name
+            && stored.description == environment.description
+            && precondition.holds(Some(&stored.etag()))
+    });
+    if let Some(stored) = same {
+        guard.unchanged("nothing changes");
+        let dto: OrgEnvironmentDto = stored.into();
+        return Ok((
+            etag_header(stored),
+            Json(st.approvers().shown(&stored.org, dto, true).await),
+        ));
     }
     // Held through the write and released before the answer. Only a create
     // claims: a Duplicate never writes under a name that exists.
     let claim = match st.environment_governance.as_deref() {
-        Some(governance)
-            if store
-                .get_org_environment(&environment.org, &environment.name)
-                .await?
-                .is_none() =>
-        {
+        Some(governance) if before.is_none() => {
             let Some(claim) = governance
                 .claim_environment_name(&environment.org, &environment.name)
                 .await?

@@ -154,6 +154,7 @@ async fn require_approvers(governance: &InMemoryEnvironmentGovernance, approvers
             },
             "seed",
             0,
+            None,
         )
         .await
         .unwrap();

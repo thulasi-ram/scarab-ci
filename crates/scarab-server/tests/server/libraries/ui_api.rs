@@ -113,13 +113,16 @@ async fn installed(content: &str) -> InMemoryLibraries {
 }
 
 async fn yank(libs: &dyn LibraryStore) {
-    libs.yank(&LibraryYank {
-        org: "acme".into(),
-        content_hash: content_hash(DEPLOY),
-        reason: "writes the token to the log".into(),
-        yanked_by: "amy".into(),
-        yanked_at: 2,
-    })
+    libs.yank(
+        &LibraryYank {
+            org: "acme".into(),
+            content_hash: content_hash(DEPLOY),
+            reason: "writes the token to the log".into(),
+            yanked_by: "amy".into(),
+            yanked_at: 2,
+        },
+        None,
+    )
     .await
     .unwrap();
 }

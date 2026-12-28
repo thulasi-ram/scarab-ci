@@ -567,7 +567,8 @@ fn planned_steps(
 
 /// **Pin** a Run's Workspace Snapshots (ADR-0061 s5): keep them past the cold
 /// tier's retention TTL so an investigation is not raced by the sweeper.
-/// Durable fact + audit event, in that order. `Ok(false)` = no such Run.
+/// The fact and its audit event land in one transaction. `Ok(false)` = no such
+/// Run.
 ///
 /// The pin acts on the cold tier's *time* bound only — it says nothing about the
 /// warm workspace service, which is bounded by space and evicts LRU. That is the
@@ -581,17 +582,16 @@ pub async fn pin_run_snapshots(
     via: Option<DelegationTrail>,
 ) -> Result<bool, DbError> {
     let now = clock.now().await;
-    if !db.pin_run_snapshots(run, by.as_deref(), now).await? {
-        return Ok(false);
-    }
-    db.append_event(&EventKind {
+    let event = EventKind {
         version: EVENT_VERSION,
         run: run.clone(),
-        kind: EventPayload::RunSnapshotsPinned { by, via },
+        kind: EventPayload::RunSnapshotsPinned {
+            by: by.clone(),
+            via,
+        },
         at: now,
-    })
-    .await?;
-    Ok(true)
+    };
+    db.pin_run_snapshots(run, by.as_deref(), now, &event).await
 }
 
 /// Release a [pin](pin_run_snapshots), returning the Run's Workspace Snapshots
@@ -603,18 +603,13 @@ pub async fn unpin_run_snapshots(
     by: Option<String>,
     via: Option<DelegationTrail>,
 ) -> Result<bool, DbError> {
-    if !db.unpin_run_snapshots(run).await? {
-        return Ok(false);
-    }
-    let now = clock.now().await;
-    db.append_event(&EventKind {
+    let event = EventKind {
         version: EVENT_VERSION,
         run: run.clone(),
         kind: EventPayload::RunSnapshotsUnpinned { by, via },
-        at: now,
-    })
-    .await?;
-    Ok(true)
+        at: clock.now().await,
+    };
+    db.unpin_run_snapshots(run, &event).await
 }
 
 /// Rerun a step (ADR-0027): re-arm `target` and every step that transitively

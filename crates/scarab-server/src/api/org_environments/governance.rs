@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use scarab_engine::DbError;
-use scarab_identity::Action;
+use scarab_identity::{Action, ChangeRecord};
 use scarab_project::{
     EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
@@ -14,13 +14,13 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::{authenticate, authorize_scoped};
+use crate::auth::{authenticate, authorize_scoped, authorize_scoped_caller, Caller};
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::base::people::ApproverDto;
 use crate::base::write_headers::etag::{etag_header_of, write_precondition};
 use crate::govern::state::GovernState;
-use crate::step_up::GuardCtx;
+use crate::step_up::{change_event, ops, GuardCtx};
 
 use crate::api::org_environments::maintainer_change::{
     baseline_authority, names_rules_read, BaselineAuthority, MaintainerChange,
@@ -124,7 +124,7 @@ pub(crate) async fn put_environment_eligibility(
     Json(body): Json<EnvironmentEligibilityDto>,
 ) -> Result<(HeaderMap, Json<EnvironmentEligibilityDto>), ApiError> {
     let scope = rbac_scope(&org, None);
-    let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, Some(&scope)).await?;
     super::chart(&st).refuse_environment(&org, &env).await?;
     let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
@@ -151,8 +151,15 @@ pub(crate) async fn put_environment_eligibility(
         eligibility: &eligibility,
         expected: Some(&current.eligibility),
     };
-    step_up_unless_tightening(&guard, change.loosenings()).await?;
-    let stored = changed_environment(&st, store, change, &principal.subject).await?;
+    let write = GovernanceWrite {
+        guard: &guard,
+        caller: &caller,
+        store,
+    };
+    let loosenings = change.loosenings();
+    let stored = write
+        .make_to_environment(&st, change, loosenings, &current)
+        .await?;
     Ok((etag_header(&stored), Json((&stored.eligibility).into())))
 }
 
@@ -170,15 +177,7 @@ fn unchanged_since_read(
     current: Option<&str>,
     what: &str,
 ) -> Result<(), ApiError> {
-    let holds = match (precondition, current) {
-        (WritePrecondition::Any, _) => true,
-        (WritePrecondition::Absent, current) => current.is_none(),
-        (WritePrecondition::Matches(tags), Some(current)) => {
-            tags.iter().any(|t| t == "*" || t == current)
-        }
-        (WritePrecondition::Matches(_), None) => false,
-    };
-    if holds {
+    if precondition.holds(current) {
         Ok(())
     } else if matches!(precondition, WritePrecondition::Absent) {
         Err(ApiError::PreconditionFailed(format!(
@@ -285,40 +284,149 @@ fn no_such_project(org: &str, typed: &str) -> ApiError {
     ))
 }
 
-/// ADR-0073 §3: a conditional crown jewel's one decision. A write that
-/// loosens nothing is exempt; one that loosens needs a step-up, and the
-/// human confirms exactly what loosens (the summary's changes).
-async fn step_up_unless_tightening(
-    guard: &GuardCtx,
-    loosenings: Vec<Loosening>,
-) -> Result<(), ApiError> {
-    if loosenings.is_empty() {
-        guard.exempt("tightening");
-        return Ok(());
-    }
-    guard
-        .require(loosenings.into_iter().map(|l| l.what).collect())
-        .await
+/// A governance write by `caller`, whose passkey confirmation `guard` holds.
+struct GovernanceWrite<'a> {
+    guard: &'a GuardCtx,
+    caller: &'a Caller,
+    store: &'a dyn EnvironmentGovernanceStore,
 }
 
-/// Make a baseline or eligibility `change` now, as `updated_by`, and answer
-/// the Environment as stored.
-async fn changed_environment(
-    st: &GovernState,
-    store: &dyn EnvironmentGovernanceStore,
-    change: EnvironmentGovernanceChange<'_>,
-    updated_by: &str,
-) -> Result<OrgEnvironment, ApiError> {
-    let now = st.clock.now().await.0;
-    store
-        .change_environment_governance(change, updated_by, now)
-        .await?
-        .ok_or_else(|| {
-            ApiError::Db(DbError::Other(
+impl GovernanceWrite<'_> {
+    /// Make `change` now, recorded in the org's security events, and answer
+    /// the Environment as stored for a baseline or an eligibility.
+    ///
+    /// ADR-0073 §3: a conditional crown jewel's one decision. A write that
+    /// loosens nothing is exempt, and is made even when its record cannot
+    /// be. One that loosens needs a step-up, where the human confirms
+    /// exactly what loosens, and is not made without its record. One that
+    /// changes nothing is not written, so the Environment keeps the name of
+    /// whoever changed it last, and leaves no record: the answer is `None`.
+    async fn make(
+        self,
+        st: &GovernState,
+        change: EnvironmentGovernanceChange<'_>,
+        loosenings: Vec<Loosening>,
+    ) -> Result<Option<OrgEnvironment>, ApiError> {
+        let Self {
+            guard,
+            caller,
+            store,
+        } = self;
+        if change.changes_nothing() {
+            guard.unchanged("nothing changes");
+            return Ok(None);
+        }
+        let loosens = !loosenings.is_empty();
+        if loosens {
+            guard
+                .require(loosenings.into_iter().map(|l| l.what).collect())
+                .await?;
+        } else {
+            guard.exempt("tightening");
+        }
+        let now = st.clock.now().await.0;
+        let (org, env, project) = change.target();
+        let target: Vec<&str> = [org, env].into_iter().chain(project).collect();
+        let mut event = change_event(
+            caller,
+            guard.op,
+            Some(org.to_string()),
+            &target,
+            guard.confirmation_id(),
+            now,
+        );
+        event.detail = serde_json::json!({ "changed": changed_fields(&change) });
+        let record = if loosens {
+            // Said with ids: the prompt's names are not kept in a record.
+            let ways: Vec<String> = change.loosenings().into_iter().map(|l| l.what).collect();
+            ChangeRecord::required(event).noting("loosens", ways.into())
+        } else {
+            ChangeRecord::best_effort(event)
+        };
+        Ok(store
+            .change_environment_governance(change, &caller.principal.subject, now, Some(&record))
+            .await?)
+    }
+
+    /// [`make`](Self::make) a baseline or eligibility `change` of `current`.
+    async fn make_to_environment(
+        self,
+        st: &GovernState,
+        change: EnvironmentGovernanceChange<'_>,
+        loosenings: Vec<Loosening>,
+        current: &OrgEnvironment,
+    ) -> Result<OrgEnvironment, ApiError> {
+        match self.make(st, change, loosenings).await? {
+            Some(stored) => Ok(stored),
+            None if change.changes_nothing() => Ok(current.clone()),
+            None => Err(ApiError::Db(DbError::Other(
                 "the governance store answered an Environment change without the Environment"
                     .into(),
-            ))
+            ))),
+        }
+    }
+}
+
+/// The most bytes of old and new settings one record holds.
+const MAX_RECORDED_CHANGE: usize = 16 * 1024;
+
+/// What `change` changes, for its record: each field that differs with its
+/// `old` and `new` value, approvers as they are stored. Only the names of
+/// the fields when the values are longer than [`MAX_RECORDED_CHANGE`]: a
+/// record is never deleted, and a list of refs has no other limit.
+fn changed_fields(change: &EnvironmentGovernanceChange<'_>) -> serde_json::Value {
+    use serde_json::{json, Value};
+    use EnvironmentGovernanceChange::{
+        Baseline, Eligibility, ProjectOverlay, ProjectPrivilegeGrant,
+    };
+    fn fields(dto: impl Serialize) -> serde_json::Map<String, Value> {
+        match serde_json::to_value(dto) {
+            Ok(Value::Object(fields)) => fields,
+            _ => Default::default(),
+        }
+    }
+    let (old, new) = match *change {
+        Baseline {
+            rules, expected, ..
+        } => (
+            expected.map(|r| fields(EnvironmentProtectionRulesDto::from(r))),
+            fields(EnvironmentProtectionRulesDto::from(rules)),
+        ),
+        Eligibility {
+            eligibility,
+            expected,
+            ..
+        } => (
+            expected.map(|e| fields(EnvironmentEligibilityDto::from(e))),
+            fields(EnvironmentEligibilityDto::from(&**eligibility)),
+        ),
+        ProjectOverlay { overlay, expected } => (
+            expected
+                .flatten()
+                .map(|o| fields(EnvironmentProjectOverlayDto::from(o))),
+            fields(EnvironmentProjectOverlayDto::from(overlay)),
+        ),
+        ProjectPrivilegeGrant { grant, expected } => (
+            expected
+                .flatten()
+                .map(|g| fields(EnvironmentProjectPrivilegeGrantDto::from(g))),
+            fields(EnvironmentProjectPrivilegeGrantDto::from(grant)),
+        ),
+    };
+    let old = old.unwrap_or_default();
+    let changed: serde_json::Map<String, Value> = new
+        .into_iter()
+        .filter_map(|(field, new)| {
+            let old = old.get(&field).cloned().unwrap_or(Value::Null);
+            (old != new).then(|| (field, json!({ "old": old, "new": new })))
         })
+        .collect();
+    let names: Vec<String> = changed.keys().cloned().collect();
+    let changed = Value::Object(changed);
+    if changed.to_string().len() > MAX_RECORDED_CHANGE {
+        return names.into();
+    }
+    changed
 }
 
 /// A baseline (`…/protection`) body: the four rules and the approval gate
@@ -596,8 +704,14 @@ pub(crate) async fn put_environment_protection(
     let loosenings = change.loosenings_naming_approvers(|a| named_approver(&people, a));
     let stored = match authority {
         BaselineAuthority::Admin => {
-            step_up_unless_tightening(&guard, loosenings).await?;
-            changed_environment(&st, store, change, &caller.principal.subject).await?
+            let write = GovernanceWrite {
+                guard: &guard,
+                caller: &caller,
+                store,
+            };
+            write
+                .make_to_environment(&st, change, loosenings, &current)
+                .await?
         }
         BaselineAuthority::Maintainer(maintainers) => {
             MaintainerChange {
@@ -744,7 +858,7 @@ pub(crate) async fn put_environment_project_overlay(
     // role there learns nothing about which Projects exist.
     let stored = stored_project_name(&st, &org, &project).await?;
     let scope = rbac_scope(&org, Some(stored.as_deref().unwrap_or(&project)));
-    let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, Some(&scope)).await?;
     let project = stored.ok_or_else(|| no_such_project(&org, &project))?;
     let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
@@ -804,15 +918,13 @@ pub(crate) async fn put_environment_project_overlay(
         overlay: &overlay,
         expected: Some(governance.overlay.as_ref()),
     };
-    step_up_unless_tightening(
-        &guard,
-        change.loosenings_naming_approvers(|a| named_approver(&people, a)),
-    )
-    .await?;
-    let now = st.clock.now().await.0;
-    store
-        .change_environment_governance(change, &principal.subject, now)
-        .await?;
+    let write = GovernanceWrite {
+        guard: &guard,
+        caller: &caller,
+        store,
+    };
+    let loosenings = change.loosenings_naming_approvers(|a| named_approver(&people, a));
+    write.make(&st, change, loosenings).await?;
     let dto: EnvironmentProjectOverlayDto = (&overlay).into();
     Ok((
         overlay_etag_header(&overlay),
@@ -950,7 +1062,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
     Json(body): Json<PutEnvironmentProjectPrivilegeGrantRequest>,
 ) -> Result<(HeaderMap, Json<EnvironmentProjectPrivilegeGrantDto>), ApiError> {
     let scope = rbac_scope(&org, None);
-    let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, Some(&scope)).await?;
     super::chart(&st).refuse_environment(&org, &env).await?;
     let project = stored_project_name(&st, &org, &project)
         .await?
@@ -1008,11 +1120,13 @@ pub(crate) async fn put_environment_project_privilege_grant(
         grant: &grant,
         expected: Some(old.as_ref()),
     };
-    step_up_unless_tightening(&guard, change.loosenings()).await?;
-    let now = st.clock.now().await.0;
-    store
-        .change_environment_governance(change, &principal.subject, now)
-        .await?;
+    let write = GovernanceWrite {
+        guard: &guard,
+        caller: &caller,
+        store,
+    };
+    let loosenings = change.loosenings();
+    write.make(&st, change, loosenings).await?;
     Ok((
         etag_header_of(&privilege_grant_etag(&grant)),
         Json((&grant).into()),
@@ -1042,10 +1156,18 @@ pub(crate) async fn delete_environment_project_privilege_grant(
     Path((org, env, project)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let scope = rbac_scope(&org, None);
-    authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let caller = authorize_scoped_caller(&st, &headers, Action::Administer, Some(&scope)).await?;
     super::chart(&st).refuse_environment(&org, &env).await?;
+    let record = ChangeRecord::best_effort(change_event(
+        &caller,
+        &ops::PRIVILEGE_GRANT_DELETE,
+        Some(org.clone()),
+        &[&org, &env, &project],
+        None,
+        st.clock.now().await.0,
+    ));
     if governance_store(&st)?
-        .delete_environment_project_privilege_grant(&org, &env, &project)
+        .delete_environment_project_privilege_grant(&org, &env, &project, Some(&record))
         .await?
     {
         Ok(StatusCode::NO_CONTENT)

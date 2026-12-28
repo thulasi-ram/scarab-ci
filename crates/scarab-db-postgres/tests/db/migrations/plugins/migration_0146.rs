@@ -454,6 +454,7 @@ async fn the_0146_revert_refuses_before_the_0150_revert_and_changes_nothing() {
             by: "amy".into(),
             at: 8,
         }),
+        None,
     )
     .await
     .unwrap()
@@ -495,7 +496,7 @@ async fn the_0146_revert_refuses_before_the_0150_revert_and_changes_nothing() {
     let message = refused(revert_0150).await;
     assert!(message.contains("suspended"), "{message}");
 
-    db.set_connection_suspended("0000000001", "argocd", DEFAULT_CONNECTION, None)
+    db.set_connection_suspended("0000000001", "argocd", DEFAULT_CONNECTION, None, None)
         .await
         .unwrap()
         .unwrap();

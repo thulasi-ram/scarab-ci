@@ -331,6 +331,7 @@ async fn linking_proves_and_merges_an_imported_account_without_email() {
         },
         "amy",
         0,
+        None,
     )
     .await
     .unwrap();

@@ -9902,14 +9902,17 @@ export interface components {
             detail: Record<string, never>;
             id: string;
             /**
-             * @description `step_up.confirmed`, `step_up.refused`, `op.authorised`,
-             *     `op.completed`, `request.raised|confirmed|executed|failed`,
-             *     `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected`,
+             * @description `op.completed` (a change was made, or a confirmed one failed with
+             *     `detail.status`: `op` says which, `target` to what),
+             *     `op.authorised` (it was confirmed, before it was made),
+             *     `step_up.confirmed`, `step_up.refused`,
+             *     `request.raised|confirmed|executed|failed`,
+             *     `passkey.enrolled|removed|reset|break_glass_reset|clone_suspected|counter_regressed|moved_on_merge|removed_on_merge`,
              *     `guard.not_consulted`, `binding.operator_grant`,
              *     `secret.match_checked`, `secret.match_limits_changed`,
              *     `fork_run_approval.changed`, `oauth.loopback_redirects.changed`,
              *     `left_org.binding_removed|approver_removed|approver_kept|token_revoked|group_member_removed|environment_maintainer_removed`,
-             *     `member_group.created|renamed|deleted|member_removed`,
+             *     `member_group.created|renamed|deleted|member_added|member_removed`,
              *     `environment_maintainer.granted|moved|revoked|rules_changed`,
              *     `forge_group.added|members_changed`,
              *     `chart_item.applied|taken_over|released|approver_confirmed`,
@@ -16319,13 +16322,6 @@ export interface operations {
             };
             /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description the switch changed, and its security event could not be recorded after three tries */
-            500: {
                 headers: {
                     [name: string]: unknown;
                 };

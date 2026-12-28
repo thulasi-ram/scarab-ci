@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use scarab_identity::ChangeRecord;
 use scarab_pipeline::{InstalledLibrary, OriginEntry, OriginKind};
 
 pub use scarab_pipeline::{library_name_error, LIBRARY_NAME_RULE};
@@ -764,16 +765,23 @@ pub trait LibraryStore: Send + Sync {
     /// Removes the installation with this id; the removed one, or `None`.
     /// By id, so a remove never takes an installation made under the same
     /// name after the caller looked. Its version stays stored, so Runs that
-    /// used it still show what they ran.
+    /// used it still show what they ran. `record` is written with the
+    /// removal, naming the library.
     async fn remove(
         &self,
         org: &str,
         id: &str,
+        record: Option<&ChangeRecord>,
     ) -> Result<Option<LibraryInstallation>, LibraryStoreError>;
 
     /// Yanks a stored version. Yanking a yanked version keeps the first
-    /// yank and returns it.
-    async fn yank(&self, yank: &LibraryYank) -> Result<LibraryYank, LibraryStoreError>;
+    /// yank, returns it and writes no `record`; a first yank writes it in
+    /// the same transaction.
+    async fn yank(
+        &self,
+        yank: &LibraryYank,
+        record: Option<&ChangeRecord>,
+    ) -> Result<LibraryYank, LibraryStoreError>;
 
     /// Lifts a yank; the lifted one, or `None`.
     async fn unyank(
@@ -821,16 +829,26 @@ pub trait LibraryStore: Send + Sync {
         ))
     }
 
-    /// Stops trusting a source with `grant`; the record removed, or `None`.
-    /// Its other grants stay.
+    /// Stops trusting a source with each of `grants`, all in one
+    /// transaction; the trusts removed, none when it held none of them. Its
+    /// other grants stay. `record` is written once, naming the grants
+    /// removed, when there are any.
     async fn untrust_source(
         &self,
         _org: &str,
         _source: &str,
-        _grant: TrustGrant,
-    ) -> Result<Option<TrustedSource>, LibraryStoreError> {
-        Ok(None)
+        _grants: &[TrustGrant],
+        _record: Option<&ChangeRecord>,
+    ) -> Result<Vec<TrustedSource>, LibraryStoreError> {
+        Ok(Vec::new())
     }
+}
+
+/// An untrust's event as its store writes it: `record` with the grants it
+/// removed.
+pub fn untrust_record(record: &ChangeRecord, removed: &[TrustedSource]) -> ChangeRecord {
+    let grants: Vec<&str> = removed.iter().map(|t| t.grant.as_str()).collect();
+    record.noting("grants_removed", grants.into())
 }
 
 /// The `lib:` content hashes in an `origin` chain.

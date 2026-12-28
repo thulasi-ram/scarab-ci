@@ -104,6 +104,27 @@ pub fn harness_with(extra: impl FnOnce(AppState) -> AppState) -> Harness {
     harness_on(Backend::Memory, extra)
 }
 
+/// A harness with step-up off, as `SCARAB_DEV_INSECURE=1` runs it: login and
+/// a security event log, and no passkey asked for. With the state its app
+/// serves.
+pub fn harness_off(extra: impl FnOnce(AppState) -> AppState) -> (Harness, AppState) {
+    let log = Arc::new(InMemorySecurityEvents::new());
+    let mut off = None;
+    let h = harness_with(|st| {
+        let st = extra(st);
+        off = Some(st.clone().with_security_events(log.clone()));
+        st
+    });
+    let st = off.expect("harness_with adjusts the state once");
+    let h = Harness {
+        app: router(st.clone()),
+        events: Some(log.clone()),
+        log,
+        ..h
+    };
+    (h, st)
+}
+
 /// [`harness_with`] over `backend`.
 pub fn harness_on(backend: Backend, extra: impl FnOnce(AppState) -> AppState) -> Harness {
     harness_on_wrapping_log(backend, |log| log, extra)
@@ -153,6 +174,8 @@ pub fn harness_on_wrapping(
     ) = match backend {
         Backend::Memory => {
             let m = MemStores::new();
+            m.passkeys.record_changes_in(m.events.clone());
+            tokens.record_changes_in(m.events.clone());
             (
                 Some(m.clone()),
                 m.rbac,

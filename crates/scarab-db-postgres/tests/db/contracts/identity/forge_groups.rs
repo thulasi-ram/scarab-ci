@@ -354,7 +354,7 @@ async fn due(s: &Stores<'_>) {
         },
     ] {
         s.governance
-            .change_environment_governance(change, "eve", 2)
+            .change_environment_governance(change, "eve", 2, None)
             .await
             .unwrap();
     }

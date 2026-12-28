@@ -1889,11 +1889,16 @@ impl LibraryStore for GrantMidInstall {
         &self,
         o: &str,
         id: &str,
+        record: Option<&scarab_identity::ChangeRecord>,
     ) -> Result<Option<LibraryInstallation>, LibraryStoreError> {
-        self.0.remove(o, id).await
+        self.0.remove(o, id, record).await
     }
-    async fn yank(&self, y: &LibraryYank) -> Result<LibraryYank, LibraryStoreError> {
-        self.0.yank(y).await
+    async fn yank(
+        &self,
+        y: &LibraryYank,
+        record: Option<&scarab_identity::ChangeRecord>,
+    ) -> Result<LibraryYank, LibraryStoreError> {
+        self.0.yank(y, record).await
     }
     async fn unyank(&self, o: &str, h: &str) -> Result<Option<LibraryYank>, LibraryStoreError> {
         self.0.unyank(o, h).await
@@ -1944,9 +1949,10 @@ impl LibraryStore for GrantMidInstall {
         &self,
         o: &str,
         s: &str,
-        g: TrustGrant,
-    ) -> Result<Option<TrustedSource>, LibraryStoreError> {
-        self.0.untrust_source(o, s, g).await
+        g: &[TrustGrant],
+        record: Option<&scarab_identity::ChangeRecord>,
+    ) -> Result<Vec<TrustedSource>, LibraryStoreError> {
+        self.0.untrust_source(o, s, g, record).await
     }
 }
 

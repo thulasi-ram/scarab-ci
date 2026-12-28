@@ -28,9 +28,9 @@ use crate::environment_governance::{
     write_baseline, write_eligibility,
 };
 use crate::identity::environment_maintainers::{end_on_environment, EndedBy, MaintainerEnd};
-use crate::identity::step_up::insert_security_event;
 use crate::org_environments::ORG_ENVIRONMENT_COLUMNS;
 use crate::policies::{insert_policy, policy_from_row, write_version, POLICY_COLUMNS};
+use crate::security_events::insert_security_event;
 use crate::PostgresDb;
 
 type Tx<'t> = sqlx::Transaction<'t, sqlx::Postgres>;

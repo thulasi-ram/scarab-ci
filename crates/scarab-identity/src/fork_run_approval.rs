@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::IdentityError;
+use crate::{ChangeRecord, IdentityError};
 
 /// The `name` of the `origin` link of the gate the setting adds to a Run
 /// (`kind: fork_run_approval_gate`).
@@ -97,6 +97,7 @@ pub trait ForkRunApprovalStore: Send + Sync {
     /// default when it has none): a compare-and-set, so a change decided
     /// (and confirmed) against one value never lands on another. `false`,
     /// with nothing written, when the setting is no longer `expected`.
+    /// `record` is written with the change.
     async fn put_fork_run_approval(
         &self,
         org: &str,
@@ -104,6 +105,7 @@ pub trait ForkRunApprovalStore: Send + Sync {
         new: ForkRunApproval,
         updated_by: &str,
         updated_at: i64,
+        record: Option<&ChangeRecord>,
     ) -> Result<bool, IdentityError>;
 }
 

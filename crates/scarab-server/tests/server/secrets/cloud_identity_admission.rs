@@ -969,6 +969,7 @@ async fn a_refresh_goes_on_after_the_approver_left_the_group() {
             },
             "seed",
             0,
+            None,
         )
         .await
         .unwrap();

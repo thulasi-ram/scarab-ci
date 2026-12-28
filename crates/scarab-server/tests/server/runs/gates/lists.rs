@@ -947,6 +947,7 @@ async fn a_gate_waiting_on_a_group_is_listed_for_its_members() {
                 },
                 "seed",
                 0,
+                None,
             )
             .await
             .unwrap();

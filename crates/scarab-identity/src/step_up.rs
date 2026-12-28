@@ -230,10 +230,22 @@ pub trait PasskeyStore: Send + Sync {
     async fn mark_clone(&self, id: &str, now_ms: i64) -> Result<bool, IdentityError>;
 
     /// Remove one of `principal`'s passkeys. `false` if it holds no such one.
-    async fn remove(&self, principal: &str, id: &str) -> Result<bool, IdentityError>;
+    /// `record` is written with the removal.
+    async fn remove(
+        &self,
+        principal: &str,
+        id: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<bool, IdentityError>;
 
-    /// Remove every passkey of `principal`. Returns how many.
-    async fn remove_all(&self, principal: &str) -> Result<u64, IdentityError>;
+    /// Remove every passkey of `principal`. Returns how many. `record` is
+    /// written with the removal, also when there was none to remove, with the
+    /// number as `removed` in its detail.
+    async fn remove_all(
+        &self,
+        principal: &str,
+        record: Option<&ChangeRecord>,
+    ) -> Result<u64, IdentityError>;
 
     /// Which of `subjects` hold at least one **usable** (unflagged) passkey.
     async fn principals_with_passkeys(
@@ -689,6 +701,11 @@ pub mod security_event_kind {
     pub const STEP_UP_CONFIRMED: &str = "step_up.confirmed";
     pub const STEP_UP_REFUSED: &str = "step_up.refused";
     pub const OP_AUTHORISED: &str = "op.authorised";
+    /// An operation of the route catalog was done: `op` says which, and the
+    /// target what it was done to. Written by the guard once the handler has
+    /// answered, or by the operation's store with the change itself
+    /// ([`ChangeRecord`](super::ChangeRecord)). The detail holds the answer's
+    /// `status` only when the guard wrote it.
     pub const OP_COMPLETED: &str = "op.completed";
     pub const REQUEST_RAISED: &str = "request.raised";
     pub const REQUEST_CONFIRMED: &str = "request.confirmed";
@@ -877,6 +894,90 @@ pub struct SecurityEvent {
     pub detail: serde_json::Value,
 }
 
+impl SecurityEvent {
+    /// What the server's own log says of an event the OrgSecurityEventLog did
+    /// not take, as JSON: who, what, on what, in which Org and the HTTP
+    /// status. The detail is left out, as it may hold what a person typed,
+    /// and so is an email address in the target (a role binding names one).
+    pub fn for_server_log(&self) -> String {
+        let target = self.target.as_deref().map(|target| {
+            let parts: Vec<&str> = target
+                .split('/')
+                .map(|part| if has_address(part) { "<address>" } else { part })
+                .collect();
+            parts.join("/")
+        });
+        serde_json::json!({
+            "kind": self.kind,
+            "op": self.op,
+            "target": target,
+            "org": self.org,
+            "subject": self.subject,
+            "caller": self.caller,
+            "status": self.detail.get("status"),
+        })
+        .to_string()
+    }
+}
+
+/// Does `part` of a target hold an email address: an `@` with a domain after
+/// it? A library source pinned to a commit has an `@` and no domain.
+fn has_address(part: &str) -> bool {
+    part.rsplit_once('@')
+        .is_some_and(|(_, domain)| domain.contains('.'))
+}
+
+/// The event a store appends with a change, in the change's own transaction:
+/// a change that did not happen (a second revoke, a name that is not there)
+/// leaves no event. The store fills in what only it knows
+/// ([`noting`](Self::noting)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeRecord {
+    pub event: SecurityEvent,
+    /// Whether the change stands when the log does not take the event.
+    pub when_unrecorded: WhenUnrecorded,
+}
+
+/// What a store does with a change whose event the log does not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenUnrecorded {
+    /// The change stands, and the failure is logged. For what stops something
+    /// (a kill, a suspend, a revoke): it must work when the log does not.
+    KeepChange,
+    /// Nothing is written, and the store's call fails.
+    RefuseChange,
+}
+
+impl ChangeRecord {
+    /// A change that takes effect with or without its event.
+    pub fn best_effort(event: SecurityEvent) -> Self {
+        Self {
+            event,
+            when_unrecorded: WhenUnrecorded::KeepChange,
+        }
+    }
+
+    /// A change that is not made unless its event is.
+    pub fn required(event: SecurityEvent) -> Self {
+        Self {
+            event,
+            when_unrecorded: WhenUnrecorded::RefuseChange,
+        }
+    }
+
+    /// This record with `value` under `key` in the event's detail.
+    pub fn noting(&self, key: &str, value: serde_json::Value) -> Self {
+        let mut noted = self.clone();
+        match noted.event.detail.as_object_mut() {
+            Some(detail) => {
+                detail.insert(key.to_string(), value);
+            }
+            None => noted.event.detail = serde_json::json!({ key: value }),
+        }
+        noted
+    }
+}
+
 /// Which events [`OrgSecurityEventLog::list`] returns, newest first.
 ///
 /// - `org: Some(o)` — the **Org log**: events of `o`, plus Org-less events
@@ -912,7 +1013,8 @@ pub struct SecurityEventFilter {
 /// The append-only OrgSecurityEventLog. There is no update and no delete.
 #[async_trait]
 pub trait OrgSecurityEventLog: Send + Sync {
-    /// Append `event`; returns its assigned `seq`.
+    /// Append `event`; returns its assigned `seq`. A log that is locked
+    /// fails it within seconds: the caller holds a connection meanwhile.
     async fn append(&self, event: &SecurityEvent) -> Result<i64, IdentityError>;
 
     async fn list(&self, filter: &SecurityEventFilter)
@@ -933,6 +1035,38 @@ pub trait OrgSecurityEventLog: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kills: the server's log holding an email address, or a detail; a
+    /// pinned library source hidden as if it were one.
+    #[test]
+    fn a_lost_event_is_logged_without_an_address_or_its_detail() {
+        let event = |target: &str| SecurityEvent {
+            seq: 0,
+            id: "e1".into(),
+            org: Some("acme".into()),
+            at: 1,
+            kind: security_event_kind::OP_COMPLETED.into(),
+            subject: "p-1".into(),
+            caller: "session:cookie".into(),
+            op: Some("binding.put".into()),
+            target: Some(target.into()),
+            confirmation_id: None,
+            request_id: None,
+            passkey_id: None,
+            session_hash: None,
+            detail: serde_json::json!({ "status": 204, "note": "typed text" }),
+        };
+        let line = event("acme/oidc:amy@example.com").for_server_log();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({
+                "kind": "op.completed", "op": "binding.put", "target": "acme/<address>",
+                "org": "acme", "subject": "p-1", "caller": "session:cookie", "status": 204,
+            })
+        );
+        let source = "acme/github.com/acme/lib/build.yaml@0a1b2c";
+        assert!(event(source).for_server_log().contains(source));
+    }
 
     #[test]
     fn enum_wire_names_round_trip() {
