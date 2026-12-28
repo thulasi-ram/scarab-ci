@@ -1005,6 +1005,12 @@ const envGate = (id: string, approval: boolean, extra: Record<string, unknown> =
   attempt_list: [{ id: "a1", started_at: ago(3 * min), finished_at: null, failed: false, outcome: "running" }],
   ...extra,
 });
+/** What the build step was launched with, by name. */
+const BUILD_GIVEN = {
+  secrets: ["NPM_TOKEN"],
+  cloud_identities: [{ name: "aws-app-secrets-read", id: "cit4g7e2t5s3a6c4c7o2u5n3t6", target: "web" }],
+  forge_token: { repository: "acme/scarab", access: "read", minted: true },
+};
 export const envGateRunStatus: RunStatusDto = {
   id: ENV_GATE_RUN_ID,
   status: "suspended",
@@ -1024,6 +1030,7 @@ export const envGateRunStatus: RunStatusDto = {
       attempt_list: [
         { id: "a1", started_at: ago(5 * min), finished_at: ago(3 * min + 10000), failed: false, outcome: "succeeded" },
       ],
+      credentials: BUILD_GIVEN,
     },
     envGate("qa", false),
     { id: "smoke", status: "pending", attempts: 0, needs: ["qa"], attempt_list: [] },
@@ -1058,6 +1065,7 @@ export const envGateEventsBody = [
     },
   }),
   egv(ago(5 * min), { AttemptStarted: { step: "build", attempt: "a1" } }),
+  egv(ago(5 * min), { Raw: { event: "StepCredentials", v: 1, step: "build", attempt: "a1", ...BUILD_GIVEN } }),
   egv(ago(3 * min + 10000), { AttemptFinished: { step: "build", attempt: "a1" } }),
   egv(ago(3 * min + 9000), { StepTransitioned: { step: "build", from: "Running", to: "Succeeded" } }),
   ...["qa", "environment-approval"].map((g) =>

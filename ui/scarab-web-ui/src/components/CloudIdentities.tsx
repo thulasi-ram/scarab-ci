@@ -35,6 +35,7 @@ import {
   onlyProject,
   onOrgPage,
   sortIdentities,
+  heldTargets,
   type EnvironmentChoice,
 } from "../cloud-identities";
 import { absTime, relTime } from "../fmt";
@@ -327,6 +328,7 @@ function IdentityRow(props: {
   onDelete: () => void;
 }) {
   const i = () => props.identity;
+  const targets = () => heldTargets(i());
   const detailId = createUniqueId();
   const onKey = (e: KeyboardEvent) => {
     // Only the row itself: Enter on Edit opens the dialog.
@@ -411,8 +413,27 @@ function IdentityRow(props: {
               </dd>
               <dt>Form</dt>
               <dd>{i().form}</dd>
-              <dt>{i().form === "token" ? "Audience" : "Plugin"}</dt>
-              <dd class="m">{i().form === "token" ? i().audience : i().plugin}</dd>
+              <Show when={i().form === "certificate" || targets().length === 0}>
+                <dt>{i().form === "token" ? "Audience" : "Plugin"}</dt>
+                <dd class="m">{i().form === "token" ? i().audience : i().plugin}</dd>
+              </Show>
+              <Show when={targets().length > 0}>
+                <dt>Targets</dt>
+                <dd>
+                  <For each={targets()}>
+                    {(t) => (
+                      <div>
+                        <span class="mono">{t.name}</span>
+                        <Show when={t.audience}>
+                          {" "}
+                          · <span class="mono">{t.audience}</span>
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                  <div class="subtle">A step gets credentials for the target its Pipeline names.</div>
+                </dd>
+              </Show>
               {/* The two columns a phone has no room for. */}
               <dt class="narrow-row">Given to</dt>
               <dd class="narrow-row">

@@ -57,9 +57,9 @@ pub use event::{
     gate_rejection, guarded_off_steps, open_infra_condition, skip_when_reach, skipped_by_condition,
     skipped_by_condition_cascade, DelegationTrail, EventKind, EventPayload, GateAskedAgain,
     GateCondition, GateConditionNotApproved, SkipWhenAskedAnyway, SkipWhenNotSkipped,
-    SkipWhenReach, StepGuardedOff, StepSkippedByCondition, WorkspaceCollision, GATE_ASKED_AGAIN,
-    GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY, SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF,
-    STEP_SKIPPED_BY_CONDITION,
+    SkipWhenReach, StepCredentials, StepCredentialsLog, StepGuardedOff, StepSkippedByCondition,
+    WorkspaceCollision, GATE_ASKED_AGAIN, GATE_CONDITION_NOT_APPROVED, SKIP_WHEN_ASKED_ANYWAY,
+    SKIP_WHEN_NOT_SKIPPED, STEP_GUARDED_OFF, STEP_SKIPPED_BY_CONDITION,
 };
 pub use gate_stop::{
     failed_gate_verdicts, gate_stop, gate_stop_of, FailedGateVerdict, GateStop, GateStopOutcome,
@@ -1087,6 +1087,10 @@ pub struct StepSpec {
     /// [`admitted_identities`](Self::admitted_identities).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identities: Vec<String>,
+    /// The target the Step names for each of [`identities`](Self::identities)
+    /// that has targets, by the identity's name (ADR 0105).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub identity_targets: std::collections::BTreeMap<String, String>,
     /// The identities this launch admitted, each with the token signed for
     /// it, decided by the launch path just before the Pod starts (and again
     /// at each refresh) — **never serialized**, like
@@ -1629,6 +1633,10 @@ pub struct RegistryAuthConfig {
     /// stored, so a stored spec never carries it.
     #[serde(skip)]
     pub credential_eligible: bool,
+    /// Set at LAUNCH, like `credential_eligible`: no secret resolved, and a
+    /// placement profile of the Step carries its login.
+    #[serde(skip)]
+    pub from_placement_profile: bool,
 }
 
 impl RegistryAuthConfig {

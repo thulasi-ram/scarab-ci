@@ -2,6 +2,7 @@
 // page show it, and what an install sends for the state of each row. Pure, so
 // the no-DOM vitest tier covers it. The server checks everything again and
 // its answer wins.
+import { targetNames } from "./cloud-identities";
 import { trustCovers, type FromRepository } from "./libraries";
 import type { CloudIdentity, LibraryPermission, LibraryPermissions, TrustGrant } from "./api/client";
 
@@ -163,6 +164,26 @@ export function identityNames(identities: readonly CloudIdentity[]): { name: str
     return { name, where: where.join(" and ") };
   });
 }
+
+/** The targets the identities named `name` have, sorted, each with the
+ *  Environments of the scopes that have it: "data, web (Environment
+ *  staging)". `null` when none has any. */
+export function identityTargets(name: string, identities: readonly CloudIdentity[]): string | null {
+  const scopes = identities
+    .filter((i) => i.name === name && targetNames(i).length > 0)
+    .map((i) => {
+      const at = [
+        ...(i.project ? [`Project ${i.project}`] : []),
+        ...(i.environment ? [`Environment ${i.environment}`] : []),
+      ];
+      return `${targetNames(i).join(", ")}${at.length > 0 ? ` (${at.join(", ")})` : ""}`;
+    });
+  return scopes.length > 0 ? [...new Set(scopes)].sort().join("; ") : null;
+}
+
+/** Whether a library `p`'s one invokes has a cloud identity. */
+export const innerHasIdentity = (p: LibraryPermissions | null | undefined): boolean =>
+  !!p?.inner.some((l) => l.entries.some((e) => e.kind === "cloud_identity" && !!e.identity));
 
 /** Who can use the identity `name` when it is chosen for `library`:
  *  - `undefined`: no scope defines it.

@@ -4303,6 +4303,10 @@ button.rh-lane:focus-visible { outline: 2px solid var(--emerald); outline-offset
 .ci-setting .f-l { margin-bottom: 0; }
 .ci-setting .f-err { grid-column: 2; }
 .dlg-sec-b:has(> .ci-setting) { gap: 8px; }
+/* One target of an identity: its name with Remove beside it, then its values. */
+.ci-target { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-bottom: 16px; border-bottom: 1px solid var(--border-soft); }
+.ci-target-h { display: flex; gap: 12px; align-items: flex-end; }
+.ci-target-h > .f { flex: 1; min-width: 0; }
 @media (max-width: 560px) {
   .ci-pair { grid-template-columns: 1fr; }
   .f.ci-setting { grid-template-columns: 1fr; row-gap: 5px; }

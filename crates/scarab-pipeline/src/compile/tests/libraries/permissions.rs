@@ -5,11 +5,13 @@
 use crate::compile::permissions::{
     asked_permissions, permission_changes, AskedPermission, PermissionChange,
 };
-use crate::compile::tests::{errors, step_by_id, BUILD_LIBRARY, CLONE_LIBRARY};
+use crate::compile::tests::{
+    errors, errors_with, library_errors, step_by_id, BUILD_LIBRARY, CLONE_LIBRARY,
+};
 use crate::compile::{
     check_installed_library, compile_with_libraries, InstalledLibrary, Libraries,
 };
-use crate::ir::{PipelineIr, IR_VERSION_LIBRARY_PERMISSIONS};
+use crate::ir::{PipelineIr, IR_VERSION_IDENTITY_TARGETS, IR_VERSION_LIBRARY_PERMISSIONS};
 use crate::render::decide_library_identities;
 use crate::step::StepSpec;
 use serde_json::json;
@@ -395,6 +397,170 @@ steps:
     );
     assert!(ir.steps[0].library_requests.is_empty());
     assert!(ir.ir_version < IR_VERSION_LIBRARY_PERMISSIONS);
+}
+
+/// ADR 0105: the invoke Step names the target of each entry, which each copy
+/// of the library's Steps gets, one per matrix leg of the invoke Step. A
+/// library that one invokes is given none by the Pipeline, and an entry with
+/// no target keeps none.
+/// Kills: one copy's target on every leg; an inner library's entry of the
+/// same name that takes the outer one's target.
+#[test]
+fn an_invoke_step_names_the_target_of_a_librarys_identity() {
+    let ir = compile_lib(
+        r#"
+environment: prod
+steps:
+  - id: app
+    invoke: lib:image
+    with: { push: true }
+    targets: { registry: "${{ matrix.account }}" }
+    matrix: { dimensions: { account: [data, web] } }
+"#,
+        &[(
+            "image",
+            library(SOURCE, IMAGE_LIB, &[("registry", "ecr-push")]),
+        )],
+    );
+    assert_eq!(ir.ir_version, IR_VERSION_IDENTITY_TARGETS);
+    for account in ["data", "web"] {
+        let push = step_by_id(&ir, &format!("app[account={account}]/push"));
+        assert_eq!(push.identity_names(), ["ecr-push"], "{account}");
+        assert_eq!(push.identities[0].target.as_deref(), Some(account));
+        let request = &push.library_requests[0];
+        assert_eq!(request.name.as_deref(), Some("registry"), "{account}");
+        assert_eq!(request.target.as_deref(), Some(account));
+        let build = step_by_id(&ir, &format!("app[account={account}]/build"));
+        assert!(build.identities.is_empty(), "{account}");
+    }
+
+    let outer = r#"
+kind: library
+requires: { scarab: ">=0.26.0" }
+permissions:
+  cloud_identities:
+    - { name: registry, reason: Signs the image }
+    - { name: log, reason: Writes the log }
+steps:
+  - { id: image, invoke: lib:image, with: { push: true } }
+  - { id: sign, image: cosign:1, identities: [registry, log] }
+"#;
+    let ir = compile_lib(
+        "environment: prod\nsteps: [{ id: app, invoke: lib:outer, targets: { registry: data } }]",
+        &[
+            (
+                "outer",
+                library(
+                    "github.com/acme/outer//outer.yaml@1",
+                    outer,
+                    &[("registry", "sign"), ("log", "log")],
+                ),
+            ),
+            (
+                "image",
+                library(SOURCE, IMAGE_LIB, &[("registry", "ecr-push")]),
+            ),
+        ],
+    );
+    let targets = |id: &str| -> Vec<(String, Option<String>)> {
+        step_by_id(&ir, id)
+            .identities
+            .iter()
+            .map(|i| (i.name.clone(), i.target.clone()))
+            .collect()
+    };
+    assert_eq!(
+        targets("app/sign"),
+        [
+            ("sign".to_string(), Some("data".to_string())),
+            ("log".to_string(), None),
+        ]
+    );
+    assert_eq!(targets("app/image/push"), [("ecr-push".to_string(), None)]);
+}
+
+/// Where `targets` and a `target` are refused, each message naming what is
+/// wrong: an entry the library does not list, a library that asks for no
+/// identity, a file of the repository, and a library that names a target
+/// itself.
+/// Kills: a misspelt entry that is dropped, so that the Run is refused for a
+/// missing target the author has written; the advice to write `targets` on an
+/// invoke Step that would refuse them.
+#[test]
+fn targets_that_choose_nothing_are_refused() {
+    let invoke = "environment: prod\nsteps: [{ id: app, invoke: lib:image, with: { push: true }, \
+                  targets: { registri: data } }]";
+    let refused = |content: &str| {
+        library_errors(
+            invoke,
+            &Libraries {
+                installed: [(
+                    "image".to_string(),
+                    library(SOURCE, content, &[("registry", "ecr-push")]),
+                )]
+                .into(),
+                ..Default::default()
+            },
+        )
+    };
+    let named = with(
+        IMAGE_LIB,
+        "identities: [{ name: registry, if",
+        "identities: [{ name: registry, target: data, if",
+    );
+    let nested = "kind: library\nsteps:\n  - { id: a, invoke: lib:image, targets: { registry: \
+                  data } }\n";
+    for (content, says) in [
+        (
+            IMAGE_LIB,
+            &["`targets` names `registri`", "it lists `registry`"][..],
+        ),
+        (
+            "kind: library\nsteps: [{ id: a, image: busybox }]\n",
+            &["library `lib:image` asks for no cloud identity"][..],
+        ),
+        (
+            named.as_str(),
+            &[
+                "step `push`: `identities` entry `registry` has a `target`",
+                "with `targets: { registry: <target> }` on the invoke step",
+            ][..],
+        ),
+        (
+            nested,
+            &["step `a`: `targets` can be written only in a Pipeline file"][..],
+        ),
+    ] {
+        let e = refused(content);
+        assert!(
+            e.iter().any(|d| says.iter().all(|s| d.contains(s))),
+            "{says:?}: {e:?}"
+        );
+    }
+
+    let file = |content: &str, targets: &str| {
+        let files = [(".scarab/lib/a.yaml".to_string(), content.to_string())].into();
+        errors_with(
+            &format!("steps: [{{ id: app, invoke: file:.scarab/lib/a.yaml{targets} }}]"),
+            &files,
+        )
+    };
+    let e = file(
+        "kind: library\nsteps: [{ id: a, image: busybox }]\n",
+        ", targets: { registry: data }",
+    );
+    assert!(
+        e.iter().any(|d| d.contains("is a file of the repository")),
+        "{e:?}"
+    );
+    let e = file(
+        "kind: library\nsteps: [{ id: a, image: busybox, identities: [{ name: registry, target: \
+         data }] }]\n",
+        "",
+    );
+    let about: Vec<_> = e.iter().filter(|d| d.contains("has a `target`")).collect();
+    assert_eq!(about.len(), 1, "{e:?}");
+    assert!(!about[0].contains("on the invoke step"), "{e:?}");
 }
 
 /// A Pipeline with no Environment gets no secrets: it may invoke a library

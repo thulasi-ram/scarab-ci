@@ -11,6 +11,7 @@ use scarab_cloud_identity::{
 };
 use scarab_db_postgres::PostgresDb;
 use scarab_secrets::SecretScope;
+use serde_json::json;
 
 fn identity(seed: u8, scope: SecretScope, audience: &str) -> CloudIdentity {
     CloudIdentity {
@@ -115,13 +116,92 @@ async fn a_change_that_did_not_see_the_limit_does_not_remove_it() {
         }),
         ..open.clone()
     };
-    assert!(db.update_cloud_identity(&limited, None).await.unwrap());
-    assert!(!db.update_cloud_identity(&open, None).await.unwrap());
+    assert!(db.update_cloud_identity(&limited, &open).await.unwrap());
+    assert!(!db.update_cloud_identity(&open, &open).await.unwrap());
     let read = db.cloud_identity("acme", &open.id).await.unwrap();
     assert_eq!(read.unwrap().only_library, limited.only_library);
-    let seen = limited.only_library.as_ref();
-    assert!(db.update_cloud_identity(&open, seen).await.unwrap());
+    assert!(db.update_cloud_identity(&open, &limited).await.unwrap());
     let read = db.cloud_identity("acme", &open.id).await.unwrap();
     assert_eq!(read.unwrap().only_library, None);
+    tdb.cleanup().await;
+}
+
+/// Targets of both forms read back as they were written, and a change made
+/// from targets that are no longer the stored ones is refused: nothing is
+/// written over.
+/// Kills: a column lost or read into the plain settings; an update that does
+/// not compare, which takes off a target added a moment before, puts back
+/// one just removed, or takes them all off for a caller that saw none.
+#[tokio::test]
+async fn targets_are_kept_and_a_change_that_did_not_see_them_is_refused() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let org = SecretScope::Org { org: "acme".into() };
+    let role = |account: &str| json!({"role_arn": format!("arn:aws:iam::{account}:role/read")});
+    let web = role("111122223333");
+    let data = role("444455556666");
+    let audience = |aud: &str| json!({ "audience": aud });
+    // Each: the form, its plugin, the identity with none, and four sets of
+    // targets. A change is made from the first of them.
+    for (seed, form, plugin, plain, sets) in [
+        (
+            1,
+            CloudIdentityForm::Certificate,
+            Some("aws".to_string()),
+            CloudIdentityService::new(
+                CloudIdentityForm::Certificate,
+                None,
+                Some("aws".into()),
+                Some(web.clone()),
+            ),
+            [
+                json!({"web": web, "data": data}),
+                json!({"web": web, "data": data, "prod": role("777788889999")}),
+                json!({ "web": web }),
+                json!({"web": web, "data": role("777788889999")}),
+            ],
+        ),
+        (
+            2,
+            CloudIdentityForm::Token,
+            None,
+            CloudIdentityService::new(CloudIdentityForm::Token, Some("w".into()), None, None),
+            [
+                json!({"web": audience("w"), "data": audience("d")}),
+                json!({"web": audience("w"), "data": audience("d"), "prod": audience("p")}),
+                json!({ "web": audience("w") }),
+                json!({"web": audience("w"), "data": audience("p")}),
+            ],
+        ),
+    ] {
+        let of = |service: CloudIdentityService| CloudIdentity {
+            name: CloudIdentityName::parse(form.as_str()).unwrap(),
+            service,
+            ..identity(seed, org.clone(), "unused")
+        };
+        let plain = of(plain.unwrap());
+        let [read, added, removed, changed] = sets.map(|targets| {
+            of(CloudIdentityService::with_targets(form, plugin.clone(), targets).unwrap())
+        });
+        assert!(db.insert_cloud_identity(&read).await.unwrap());
+        let stored = || async { db.cloud_identity("acme", &read.id).await.unwrap().unwrap() };
+        assert_eq!(stored().await, read);
+
+        let mut now = read.clone();
+        for meanwhile in [&added, &removed, &changed, &plain] {
+            assert!(db.update_cloud_identity(meanwhile, &now).await.unwrap());
+            now = meanwhile.clone();
+            assert!(!db.update_cloud_identity(&read, &read).await.unwrap());
+            assert_eq!(stored().await, now, "nothing is written over");
+        }
+        // The first targets, given while a caller that saw none changes it.
+        assert!(db.update_cloud_identity(&read, &plain).await.unwrap());
+        assert!(!db.update_cloud_identity(&plain, &plain).await.unwrap());
+        assert_eq!(stored().await, read);
+    }
     tdb.cleanup().await;
 }

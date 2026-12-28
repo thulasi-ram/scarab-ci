@@ -10,7 +10,7 @@ use tower::ServiceExt;
 
 use crate::common::fresh_pg;
 use scarab_server::{router, AppState, LogService};
-use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};
+use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore, InMemorySecurityEvents};
 
 const BASE: &str = "/v1/orgs/acme/cloud-identities";
 
@@ -41,6 +41,25 @@ async fn call(
     (status, body)
 }
 
+/// The API over `pg` with no login, its operations recorded in `log`.
+fn open_app(
+    pg: std::sync::Arc<scarab_db_postgres::PostgresDb>,
+    log: std::sync::Arc<InMemorySecurityEvents>,
+) -> axum::Router {
+    let db = std::sync::Arc::new(InMemoryDb::new());
+    let logs = std::sync::Arc::new(LogService::new(
+        std::sync::Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    router(
+        AppState::new(db, std::sync::Arc::new(FakeClock::new(5)), logs)
+            .with_cloud_identities(pg.clone())
+            .with_org_environments(pg.clone())
+            .with_environment_governance(pg)
+            .with_security_events(log),
+    )
+}
+
 /// Kills: a PUT that lets the form or name change, a token that takes a
 /// plugin, an Environment scope with no Environment, two identities of one
 /// name in one scope.
@@ -49,17 +68,7 @@ async fn define_read_change_delete_under_the_scope_and_form_rules() {
     let Some((tdb, pg)) = fresh_pg().await else {
         return;
     };
-    let db = std::sync::Arc::new(InMemoryDb::new());
-    let logs = std::sync::Arc::new(LogService::new(
-        std::sync::Arc::new(InMemoryObjectStore::new()),
-        db.clone(),
-    ));
-    let app = router(
-        AppState::new(db, std::sync::Arc::new(FakeClock::new(5)), logs)
-            .with_cloud_identities(pg.clone())
-            .with_org_environments(pg.clone())
-            .with_environment_governance(pg.clone()),
-    );
+    let app = open_app(pg, std::sync::Arc::new(InMemorySecurityEvents::new()));
     let token = json!({"name": "deploy", "form": "token", "audience": "sts.example"});
 
     let (st, made) = call(&app, "POST", BASE, Some(token.clone()), None).await;
@@ -135,6 +144,113 @@ async fn define_read_change_delete_under_the_scope_and_form_rules() {
     assert_eq!(st, StatusCode::NO_CONTENT);
     let (st, _) = call(&app, "GET", &one, None, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+    tdb.cleanup().await;
+}
+
+/// ADR 0105: an identity's targets are read whole or refused, naming the one
+/// that is wrong; two that are for the same place are refused, naming both. A
+/// client that does not know of targets cannot remove them. Each change is
+/// recorded with the names it added, changed and removed, and no audience.
+/// Kills: a PUT from an older client that makes an identity with targets a
+/// plain one; two names for one account, which a cloud's rule that pins one
+/// refuses at random; a record that says "changed" and not what.
+#[tokio::test]
+async fn targets_are_changed_only_on_purpose_and_recorded_by_name() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        return;
+    };
+    let log = std::sync::Arc::new(InMemorySecurityEvents::new());
+    let app = open_app(pg, log.clone());
+    let a = |audience: &str| json!({ "audience": audience });
+    let role = json!({ "role": "role/deploy" });
+    for (body, says) in [
+        (
+            json!({"form": "token", "targets": {"data": a("d.example"), "web": a("w x")}}),
+            &["target `web`", "audience must be"][..],
+        ),
+        (
+            json!({"form": "token", "targets": {"Data": a("d.example")}}),
+            &["`Data`"][..],
+        ),
+        (
+            json!({"form": "token", "targets": {}}),
+            &["1-32 targets"][..],
+        ),
+        (
+            json!({"form": "token", "audience": "x", "targets": {"data": a("d.example")}}),
+            &["leave `audience` and `settings` out"][..],
+        ),
+        (
+            json!({"form": "token", "targets": {"data": a("d.example"), "web": a("d.example")}}),
+            &["targets `data` and `web` have the same audience"][..],
+        ),
+        (
+            json!({"form": "certificate", "plugin": "cloud",
+                   "targets": {"data": role, "web": role}}),
+            &["targets `data` and `web` have the same settings"][..],
+        ),
+    ] {
+        let mut body = body;
+        body["name"] = "deploy".into();
+        let (st, b) = call(&app, "POST", BASE, Some(body.clone()), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {b}");
+        for part in says {
+            assert!(b.to_string().contains(part), "{body}: {b}");
+        }
+    }
+
+    let two = json!({"name": "deploy", "form": "token",
+                     "targets": {"data": a("d.example"), "web": a("w.example")}});
+    let (st, made) = call(&app, "POST", BASE, Some(two.clone()), None).await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    assert_eq!(made["targets"], two["targets"]);
+    assert_eq!(made["audience"], Value::Null);
+    let one = format!("{BASE}/{}", made["id"].as_str().unwrap());
+    let old_client = json!({"audience": "x"});
+    let (st, b) = call(&app, "PUT", &one, Some(old_client), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("has targets (`data`, `web`)"), "{b}");
+
+    for body in [
+        json!({"targets": {"data": a("new.example"), "ops": a("o.example")}}),
+        json!({"audience": "plain.example", "targets": null}),
+        json!({"targets": {"data": a("d.example")}}),
+    ] {
+        let (st, b) = call(&app, "PUT", &one, Some(body.clone()), None).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        assert_eq!(b["targets"], body["targets"], "{b}");
+        let audience = body.get("audience").cloned().unwrap_or_default();
+        assert_eq!(b["audience"], audience, "{b}");
+        let (_, stored) = call(&app, "GET", &one, None, None).await;
+        assert_eq!(stored, b);
+    }
+    let (st, _) = call(&app, "DELETE", &one, None, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let recorded: Vec<Value> = log
+        .all()
+        .into_iter()
+        .filter(|e| e.kind == "op.completed")
+        .map(|e| {
+            assert!(!e.detail.to_string().contains(".example"), "{}", e.detail);
+            let names = |key: &str| e.detail.get(key).cloned().unwrap_or(json!([]));
+            json!([
+                names("targets_added"),
+                names("targets_changed"),
+                names("targets_removed")
+            ])
+        })
+        .collect();
+    assert_eq!(
+        json!(recorded),
+        json!([
+            [["data", "web"], [], []],
+            [["ops"], ["data"], ["web"]],
+            [[], [], ["data", "ops"]],
+            [["data"], [], []],
+            [[], [], ["data"]]
+        ])
+    );
     tdb.cleanup().await;
 }
 

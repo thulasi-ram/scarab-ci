@@ -6,7 +6,7 @@
 //! from state read at launch is the launch's record on the event log
 //! ([`scarab_engine::WithheldLog`]), for the Step's latest Attempt.
 
-use scarab_engine::{DeployContext, StepRun, StepSpec, Withheld, WithheldLog};
+use scarab_engine::{DeployContext, StepCredentials, StepRun, StepSpec, Withheld, WithheldLog};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -59,7 +59,9 @@ pub struct RunWithheldDto {
 /// its stored Run says (in a Run with deploy context `ctx`, where it asked
 /// `asked_forge_token` in the stored Pipeline, and is the repository's own
 /// Step when `written_by_repository`), then what its latest Attempt's launch
-/// recorded in `log`. Each once.
+/// recorded in `log`. Each once. `given` is that launch's record of what it
+/// gave, when there is one: an identity the Step got and a refresh withheld
+/// later is one it held.
 pub(crate) fn step_withheld(
     step: &StepRun,
     spec: Option<&StepSpec>,
@@ -67,6 +69,7 @@ pub(crate) fn step_withheld(
     asked_forge_token: Option<scarab_pipeline::ForgeToken>,
     written_by_repository: bool,
     log: &WithheldLog,
+    given: Option<&StepCredentials>,
 ) -> Vec<WithheldDto> {
     let mut out: Vec<Withheld> = Vec::new();
     let recorded = step
@@ -79,7 +82,14 @@ pub(crate) fn step_withheld(
         out.extend(spec.library.withheld.iter().cloned());
         out.extend(stored::stored_forge_token(spec, asked_forge_token));
         out.extend(spec.registry_auth.as_ref().and_then(|c| {
-            let held = stored::held_identities(&spec.identities, recorded);
+            let held = match given {
+                Some(given) => given
+                    .cloud_identities
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect(),
+                None => stored::held_identities(&spec.identities, recorded),
+            };
             stored::stored_registry_credential(c, written_by_repository, &held)
         }));
     }

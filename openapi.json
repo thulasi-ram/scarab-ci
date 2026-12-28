@@ -2442,7 +2442,7 @@
             }
           },
           "400": {
-            "description": "a name, form, audience, plugin or settings that break their rules, or settings the plugin does not declare or accept"
+            "description": "a name, form, audience, plugin, settings or targets that break their rules, or settings the plugin does not declare or accept"
           },
           "403": {
             "description": "no Administer on the Project (on the Org for a scope that names an Environment), or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2597,7 +2597,7 @@
           "Cloud Identities"
         ],
         "summary": "Change a cloud identity",
-        "description": "Only these four change. Its scope, name and form are fixed: to move\nit to another scope, create a new identity there, which gets a new id,\nso the cloud's trust rule has to be changed on purpose to trust it.",
+        "description": "Only these five change. Its scope, name and form are fixed: to move\nit to another scope, create a new identity there, which gets a new id,\nso the cloud's trust rule has to be changed on purpose to trust it.",
         "operationId": "update_cloud_identity",
         "parameters": [
           {
@@ -2641,7 +2641,7 @@
             }
           },
           "400": {
-            "description": "no `only_library` for an identity that has a limit, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"
+            "description": "no `only_library` for an identity that has a limit, no `targets` for one that has targets, an audience, plugin or settings its form does not take, or settings the plugin does not declare or accept"
           },
           "403": {
             "description": "no Administer on its Project (on the Org for a scope that names an Environment), or no step-up — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2657,7 +2657,7 @@
             "description": "no such identity, or not configured"
           },
           "409": {
-            "description": "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or the limit was changed by someone else since"
+            "description": "the plugin is not installed or does not provide step credentials, the library in `only_library` is not installed or its repository's id is not recorded, or someone changed the limit or the targets since the request read them"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -16220,7 +16220,15 @@
             "description": "For an Environment+Project identity: whether the Project may deploy\ninto the Environment now. While it may not, no Run of the Project\nruns in the Environment, so no Step gets the identity; it is kept,\nand used again once the Project is eligible. `null` for every other\nscope, and when this server does not govern Environments."
           },
           "settings": {
-            "type": "object"
+            "type": "object",
+            "description": "Empty for an identity with targets."
+          },
+          "targets": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Its targets, by name: each one's plugin settings, or\n`{\"audience\": \"...\"}` for a `token` identity. `null` for none."
           },
           "updated_at": {
             "type": "integer",
@@ -16851,6 +16859,13 @@
               "null"
             ],
             "description": "The plugin's settings (for AWS: the role, profile and trust anchor\nARNs and the region), a JSON object of strings. Scarab checks them\nagainst the settings the plugin's manifest declares (no other key,\nevery required one, each value matching its pattern) and reads\nnothing else in them. Refused for `token` unless empty."
+          },
+          "targets": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The identity's targets, 1 to 32: an object of a target's name (the rule\nof `name`) to what it has, a `certificate` identity's plugin settings\n(each checked as `settings` is) or a `token` one's\n`{\"audience\": \"...\"}`. A Step then names the target it gets\ncredentials for. `audience` and `settings` are left out: each target\nhas its own. `null` or left out: an identity with no targets."
           }
         },
         "additionalProperties": false
@@ -19093,6 +19108,53 @@
               "null"
             ],
             "description": "Why the installations could not be listed, when they could not."
+          }
+        }
+      },
+      "GivenCloudIdentityDto": {
+        "type": "object",
+        "description": "A cloud identity a Step got a credential for.",
+        "required": [
+          "name",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The subject of its credentials, which the cloud's own log shows."
+          },
+          "name": {
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The identity's target the credential is for. Absent for an identity\nwith no targets."
+          }
+        }
+      },
+      "GivenForgeTokenDto": {
+        "type": "object",
+        "description": "The forge token a Step got.",
+        "required": [
+          "repository",
+          "access",
+          "minted"
+        ],
+        "properties": {
+          "access": {
+            "type": "string",
+            "description": "`read` or `write`: what the Step got, which can be less than its\nPipeline asks for."
+          },
+          "minted": {
+            "type": "boolean",
+            "description": "Made for this launch. `false`: the forge connection's own token."
+          },
+          "repository": {
+            "type": "string",
+            "description": "The one repository it is for, `<owner>/<name>`."
           }
         }
       },
@@ -26075,6 +26137,42 @@
           }
         }
       },
+      "StepCredentialsDto": {
+        "type": "object",
+        "description": "The credentials a Step's latest Attempt was launched with. Names only,\nnever a value.",
+        "properties": {
+          "cloud_identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GivenCloudIdentityDto"
+            }
+          },
+          "forge_token": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GivenForgeTokenDto"
+              }
+            ]
+          },
+          "registry_credential": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where its registry credential is from: `secret` (a `REGISTRY_AUTH`\nsecret), `forge` (the forge's own registry) or `placement_profile`\n(the operator's placement config). Other values may follow. Absent\nwhen it got none."
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The secrets, by name."
+          }
+        }
+      },
       "StepDto": {
         "type": "object",
         "description": "One step (IR subset): the step contract is an OCI `image` + `command`.",
@@ -26340,6 +26438,17 @@
               "null"
             ],
             "description": "The Check lane the step counts toward (`check_lanes` has its\nverdict). Absent for a step of the default lane, whose verdict is\nthe Run's status."
+          },
+          "credentials": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StepCredentialsDto",
+                "description": "The credentials this Step's latest Attempt was given, by name. Absent\nwhen it got none."
+              }
+            ]
           },
           "deploy": {
             "type": "boolean",
@@ -26917,7 +27026,7 @@
       },
       "UpdateCloudIdentityRequest": {
         "type": "object",
-        "description": "`PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new\naudience, plugin, settings and library limit, under the rules of its form. Another key\n(`name`, `form`, `project`, `environment`) is 400, naming it.",
+        "description": "`PUT /v1/orgs/{org}/cloud-identities/{id}` body: the identity's new\naudience, plugin, settings, targets and library limit, under the rules of its form. Another key\n(`name`, `form`, `project`, `environment`) is 400, naming it.",
         "properties": {
           "audience": {
             "type": [
@@ -26947,6 +27056,13 @@
               "object",
               "null"
             ]
+          },
+          "targets": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Every target the identity has from now on, as in the request that\ndefines one, or `null` for none. An identity that has targets is\nchanged only by a request that has this field: left out, the request\nis refused with 400, so a client that does not know of them cannot\nremove them."
           }
         },
         "additionalProperties": false

@@ -6,6 +6,7 @@
 use super::credentials::IdentityRef;
 use super::{is_false, StepSpec};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The prefix of the env names that tell a library Step which cloud identity
 /// it got for an entry of its library's list ([`library_identity_env`]).
@@ -179,6 +180,11 @@ pub struct LibraryRequest {
     /// none, and for a grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
+    /// The target the Pipeline names for the entry where it invokes the
+    /// library ([`StepSpec::targets`]). `None` when it names none, and always
+    /// in a library that another library invokes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     /// The `if` of the Step's entry, `${{ inputs.<name> }}`, until Run
     /// creation decides it
     /// ([`decide_library_identities`](crate::decide_library_identities)).
@@ -193,6 +199,15 @@ impl StepSpec {
     /// The names of the cloud identities this Step asks for.
     pub fn identity_names(&self) -> Vec<String> {
         self.identities.iter().map(|i| i.name.clone()).collect()
+    }
+
+    /// The target this Step names for each cloud identity it asks for, by the
+    /// identity's name; none for an identity it names no target for.
+    pub fn identity_targets(&self) -> BTreeMap<String, String> {
+        self.identities
+            .iter()
+            .filter_map(|i| Some((i.name.clone(), i.target.clone()?)))
+            .collect()
     }
 
     /// Whether this Step uses an entry of its library's `cloud_identities`,
@@ -233,7 +248,8 @@ impl StepSpec {
 
     /// Set a library Step's `identities` and its `SCARAB_LIBRARY_IDENTITY_*`
     /// from the identities its requests give it: an identity two entries
-    /// name is asked for once.
+    /// name with one target is asked for once. With two targets it is listed
+    /// twice, and Run creation refuses the Step, naming both entries.
     pub(crate) fn sync_library_identities(&mut self) {
         self.env
             .retain(|(name, _)| !name.starts_with(LIBRARY_IDENTITY_ENV_PREFIX));
@@ -248,8 +264,12 @@ impl StepSpec {
             };
             self.env
                 .push((library_identity_env(entry), identity.clone()));
-            if !identities.iter().any(|i| &i.name == identity) {
-                identities.push(IdentityRef::named(identity));
+            let asked = IdentityRef {
+                target: r.target.clone(),
+                ..IdentityRef::named(identity)
+            };
+            if !identities.contains(&asked) {
+                identities.push(asked);
             }
         }
         self.identities = identities;

@@ -309,6 +309,38 @@ impl Stack {
             .unwrap();
     }
 
+    /// Leave the identity `name`, at the org or its `prod`, with `targets`,
+    /// each with the audience `<target>.sts.example`; `None` with the one
+    /// audience [`token_identity`] gives.
+    async fn targets(&self, name: &str, targets: Option<&[&str]>) {
+        let name = CloudIdentityName::parse(name).unwrap();
+        let found = self
+            .pg
+            .resolve_cloud_identity("acme", "web", Some("prod"), &name)
+            .await
+            .unwrap();
+        let was = found.expect("defined");
+        let form = CloudIdentityForm::Token;
+        let service = match targets {
+            None => CloudIdentityService::new(form, Some("sts.example".into()), None, None),
+            Some(names) => {
+                let targets: serde_json::Map<String, Value> = names
+                    .iter()
+                    .map(|t| {
+                        let audience = format!("{t}.sts.example");
+                        (t.to_string(), serde_json::json!({ "audience": audience }))
+                    })
+                    .collect();
+                CloudIdentityService::with_targets(form, None, targets.into())
+            }
+        };
+        let now = CloudIdentity {
+            service: service.unwrap(),
+            ..was.clone()
+        };
+        assert!(self.pg.update_cloud_identity(&now, &was).await.unwrap());
+    }
+
     async fn build_attempts(&self, run: &RunId) -> Vec<scarab_engine::Attempt> {
         self.db
             .attempts_of_step(run, &StepId("build".into()))
@@ -458,6 +490,122 @@ async fn run_creation_refuses_an_identity_the_run_cannot_have() {
             .len(),
         1
     );
+}
+
+/// ADR 0105: a Step names a target of an identity that has them, and none of
+/// one that has none; Run creation refuses any other, with the names it can
+/// use. A fork's pull request runs all the same, and its Run page does not
+/// tell the names.
+/// Kills: a default target, which gives a Step the wrong account; a refusal
+/// of a fork's Run, whose message tells the org's accounts to its author.
+#[tokio::test]
+async fn run_creation_refuses_a_target_the_identity_does_not_have() {
+    let Some(s) = Stack::new(true).await else {
+        return;
+    };
+    s.targets("deploy-aws", Some(&["data", "web"])).await;
+    for (identities, why) in [
+        ("[deploy-aws]", "needs a target; it has `data`, `web`"),
+        (
+            "[{ name: deploy-aws, target: prod }]",
+            "has no target `prod`; it has `data`, `web`",
+        ),
+        ("[{ name: sccache, target: data }]", "has no targets"),
+    ] {
+        let yaml = pipeline("prod", identities);
+        assert!(s.trigger(&yaml, &push()).await.is_empty(), "{identities}");
+        let refused = s.refusal().await;
+        assert!(
+            refused.contains("step `build`") && refused.contains(why),
+            "{identities}: {refused}"
+        );
+        let runs = s.trigger(&yaml, &fork_pr()).await;
+        assert_eq!(runs.len(), 1, "{identities}");
+        assert!(s.launch(&runs[0]).await.is_empty(), "{identities}");
+        for (_, _, reason) in s.withheld(&runs[0]).await {
+            assert!(
+                !reason.contains("`web`") && !reason.contains("it has"),
+                "{identities}: {reason}"
+            );
+        }
+    }
+    let yaml = pipeline("prod", "[sccache, { name: deploy-aws, target: web }]");
+    let run = s.trigger(&yaml, &push()).await[0].clone();
+    let named: Vec<(String, Value, Value)> = s
+        .launch(&run)
+        .await
+        .iter()
+        .map(|given| {
+            let c = claims(given.token().unwrap());
+            let target = c["scarab"]["target"].clone();
+            (given.name.clone(), c["aud"].clone(), target)
+        })
+        .collect();
+    let of = |name: &str, aud: &str, target: Value| (name.to_string(), Value::from(aud), target);
+    assert_eq!(
+        named,
+        [
+            of("sccache", "sts.example", Value::Null),
+            of("deploy-aws", "web.sts.example", "web".into()),
+        ]
+    );
+}
+
+/// What an identity's targets become after a Run was created decides at its
+/// launch, and at each refresh of a Step that runs: the target the Step names
+/// is gone, or a plain identity has targets now. The Step gets no credential,
+/// or keeps the one it has until it expires, and the Run page says which.
+/// Kills: a launch or a refresh that takes another target, or the identity as
+/// it was; "gets no credential" said of a Step that was given one.
+#[tokio::test]
+async fn a_target_removed_after_the_run_was_created_withholds_the_identity() {
+    for (identities, before, after, why) in [
+        (
+            "[{ name: deploy-aws, target: web }]",
+            Some(&["data", "web"][..]),
+            Some(&["data"][..]),
+            "cloud identity `deploy-aws` has no target `web`; it has `data`",
+        ),
+        (
+            "[deploy-aws]",
+            None,
+            Some(&["data"][..]),
+            "cloud identity `deploy-aws` needs a target; it has `data`",
+        ),
+    ] {
+        let Some(s) = Stack::new(true).await else {
+            return;
+        };
+        s.targets("deploy-aws", before).await;
+        let yaml = pipeline("prod", identities);
+        let waiting = s.trigger(&yaml, &push()).await[0].clone();
+        let running = s.trigger(&yaml, &push()).await[0].clone();
+        s.tick(&running, ExecState::Running).await;
+        let (_, handle) = s.build(&running).await;
+        let renewed = s.refresh(&running).await;
+        assert!(
+            matches!(renewed, IdentityRefresh::Replaced { .. }),
+            "{identities}: {renewed:?}"
+        );
+
+        s.targets("deploy-aws", after).await;
+        assert!(s.launch(&waiting).await.is_empty(), "{identities}");
+        assert_eq!(s.refresh(&running).await, IdentityRefresh::Stopped);
+        assert_eq!(s.backend.identity_refreshes(&handle).len(), 1);
+        for (run, then) in [
+            (&waiting, "this step gets no credential for it"),
+            (&running, "its credential is not renewed"),
+        ] {
+            let withheld = s.withheld(run).await;
+            let told = format!("{why}, so {then}");
+            assert!(
+                withheld
+                    .iter()
+                    .any(|(k, c, r)| k == "cloud_identity" && c == "not_set" && r.contains(&told)),
+                "{told}: {withheld:?}"
+            );
+        }
+    }
 }
 
 /// git-bug 5eeceea: a Step with `identities:` runs without the ServiceAccount

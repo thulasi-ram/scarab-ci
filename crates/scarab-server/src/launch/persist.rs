@@ -752,6 +752,7 @@ async fn write_run_from_ir(
                     derived_auth: None,
                     // Decided at each launch, never at Run creation.
                     credential_eligible: false,
+                    from_placement_profile: false,
                 });
             // Admission refused the Run already if a Step may not have what
             // it asks for; what is left to refuse here would be a mistake in
@@ -833,6 +834,11 @@ async fn write_run_from_ir(
                     Vec::new()
                 } else {
                     step.identity_names()
+                },
+                identity_targets: if off {
+                    Default::default()
+                } else {
+                    step.identity_targets()
                 },
                 admitted_identities: Vec::new(),
                 // What the Step's library was given, which each launch checks

@@ -291,6 +291,31 @@ for can list it on a step of its own. To prevent that,
 [limit the identity to the library](/scarab-ci/usage/cloud-identities/#limit-an-identity-to-one-library).
 When the chosen identity is limited to another library, the entry counts as missing.
 
+#### A target for a library's cloud identity
+
+A chosen identity can have [targets](/scarab-ci/usage/cloud-identities/#one-identity-for-several-accounts), such as one per
+AWS account. The org admin chooses the identity, and the Pipeline names the target where it invokes the library, by the
+entry's name:
+
+```yaml
+environment: staging
+steps:
+  - id: image
+    matrix:
+      dimensions:
+        cluster: [web, data]
+    invoke: lib:scarab-ci::image::build
+    targets: { registry: "${{ matrix.cluster }}" }
+    with: { image: "…", push: true }
+```
+
+- A target is fixed text or exactly one matrix value of the invoke step. The matrix copies the whole library, so this
+  example builds the image once per target.
+- Choosing the identity covers every target it has now and any added later. The library's page lists them.
+- Only a Pipeline file names a target, and only for a library it invokes itself. A library file never does,
+  `file:` ones included, and a library that another library invokes gets no target: invoke it from the Pipeline.
+- When two entries of a library are given the same identity, a step that uses both must get the same target for each.
+
 A Run keeps the identity it was created with. When the choice is changed or cleared after that, a
 step that requires it is refused at launch, and one that does not runs without it. A Retry or Rerun
 never takes the new choice: start a new Run.
@@ -302,6 +327,7 @@ Scarab decides this when it creates the Run, for the steps that will run:
 | Missing | Required | Optional |
 |---|---|---|
 | no cloud identity chosen, or the chosen one is not defined for this Project | the Run is refused | the step runs without it, and the Run page says so |
+| a target the Pipeline does not name, or names and the identity does not have | the Run is refused | the Run is refused |
 | the registry credential or the forge credentials not given to the source | the Run is refused | the step runs without it, and the Run page says so |
 | the build sandbox not given to the source | the Run is refused | cannot be optional |
 | a secret that is not set for the Run's Environment, the Project or the org | the Run is refused | the step runs without it, and the Run page says so |
@@ -348,6 +374,8 @@ after any approval.
   to push to the forge's own registry; there it must be optional.
 - A library that invokes another does not repeat the other's list. Each is reviewed when it is
   installed.
+- A library cannot name a cloud identity's target, in `identities:` or as `targets:` on an invoke step. The Pipeline that
+  invokes the library does.
 - An org chooses identities only for installed libraries. In a library file of the repository
   (`invoke: file:`), an optional identity is left out and a required one refuses the Run.
 

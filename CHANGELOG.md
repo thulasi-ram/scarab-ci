@@ -18,6 +18,20 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **A cloud identity can have several targets**, such as one per AWS account, each with its own plugin settings or audience. A step
+  names the one it gets (`identities: [{ name: aws-app-secrets-read, target: data }]`), as text or from its matrix, and a
+  Pipeline names it for a library with `targets:` on the invoke step. A Run that names none, or one the identity does not
+  have, is refused with the valid names. All targets share the identity's id and approval. The certificate's UID and the token's
+  `scarab.target` name the target. An identity with no targets is stored and signed as before.
+  Upgrade every server first, then give an identity its first target. When an identity in use gets its first targets, a
+  Pipeline that names none is refused, and its steps under way lose the credential.
+  See [One identity for several accounts](https://thulasi-ram.github.io/scarab-ci/usage/cloud-identities/#one-identity-for-several-accounts).
+- **The Run page shows which credentials each step was given**, by name: secrets, cloud identities with their id and target, the forge
+  token and the registry credential. The Run's event log keeps the record for each attempt.
+  See [What a step was given](https://thulasi-ram.github.io/scarab-ci/usage/runs/#what-a-step-was-given).
+
 ### Enhancement
 
 - **Every change to an org's settings is in its security event log**, also one that asks for no passkey: revoking

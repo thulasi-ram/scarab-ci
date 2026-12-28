@@ -11,8 +11,9 @@ use crate::compile::limits::{
 use crate::ir::SIDECAR_LOG_SEPARATOR;
 use crate::scope::{BoundValue, ScopeInputs};
 use crate::step::{
-    exact_input_name, AllowFailure, CoordinatePlacement, Matrix, MatrixDimension,
-    PlacementProfiles, StepSpec,
+    exact_input_name, exact_matrix_dimension, is_cloud_identity_target_name, AllowFailure,
+    CoordinatePlacement, Matrix, MatrixDimension, PlacementProfiles, StepSpec,
+    MAX_CLOUD_IDENTITY_NAME_CHARS,
 };
 use crate::validate::interface::MATRIX_INPUT_VALUE_FORBIDDEN;
 use std::collections::{BTreeMap, BTreeSet};
@@ -180,6 +181,7 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
     let Some(matrix) = &step.matrix else {
         let mut base = step.clone();
         base.matrix = None;
+        resolve_targets(&mut base, &BTreeMap::new())?;
         return Ok(vec![base]);
     };
 
@@ -357,9 +359,9 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
         }
     }
 
-    Ok(coordinates
+    coordinates
         .into_iter()
-        .map(|(coord, allowed)| {
+        .map(|(coord, allowed)| -> Result<StepSpec, String> {
             let suffix = coord
                 .iter()
                 .map(|(k, v)| format!("{k}={v}"))
@@ -368,6 +370,7 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
             let mut instance = step.clone();
             instance.id = format!("{}[{suffix}]", step.id);
             instance.matrix = None;
+            resolve_targets(&mut instance, &coord)?;
             // An instance keeps `allow_failure` where its `when` held, and
             // never the `when` itself.
             instance.allow_failure = match instance.allow_failure.take() {
@@ -387,9 +390,78 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
             if let Some(scope) = &mut instance.scope {
                 scope.matrix = coord;
             }
-            instance
+            Ok(instance)
         })
-        .collect())
+        .collect()
+}
+
+/// Write the cloud identity targets of `step`, its own and those it names as
+/// an invoke step, as the text they are for its coordinate `coord` (empty for
+/// a Step with no matrix). A target decides which account a credential is
+/// for, so the compiled Pipeline holds it as text that Run creation and a
+/// Policy read.
+fn resolve_targets(step: &mut StepSpec, coord: &BTreeMap<String, String>) -> Result<(), String> {
+    let id = &step.id;
+    for i in &mut step.identities {
+        if let Some(target) = &mut i.target {
+            *target = target_text(target, coord).map_err(|why| {
+                format!(
+                    "step `{id}`: target of cloud identity `{}` {why}",
+                    cel::shown(&i.name)
+                )
+            })?;
+        }
+    }
+    for (entry, target) in &mut step.targets {
+        *target = target_text(target, coord)
+            .map_err(|why| format!("step `{id}`: target for `{}` {why}", cel::shown(entry)))?;
+    }
+    Ok(())
+}
+
+/// The cloud identity target `text` names at `coord`: the text itself, or the
+/// value of the one matrix dimension it reads. The error is the end of a
+/// sentence whose subject is the target.
+fn target_text(text: &str, coord: &BTreeMap<String, String>) -> Result<String, String> {
+    let (found, unterminated) = cel::scan_interpolations(text);
+    let value = if found.is_empty() && unterminated.is_none() {
+        text
+    } else if let Some(dim) = exact_matrix_dimension(text) {
+        coord.get(&dim).map(String::as_str).ok_or_else(|| {
+            format!("reads `matrix.{dim}`, and the step has no matrix dimension `{dim}`")
+        })?
+    } else {
+        let reads: Vec<String> = found
+            .iter()
+            .filter_map(|i| cel::reads(text[i.inner.clone()].trim()).ok())
+            .flatten()
+            .map(|r| r.var)
+            .collect();
+        let read = |var: &str| reads.iter().any(|r| r == var);
+        return Err(if read("outputs") {
+            "reads a step's output, which is not known when the Run is created and checked; \
+             write it as text, or as exactly `${{ matrix.<dimension> }}`"
+                .to_string()
+        } else if read("inputs") {
+            "reads an input; write it as text, or as exactly `${{ matrix.<dimension> }}`, so that \
+             whoever starts a Run does not choose the account"
+                .to_string()
+        } else {
+            format!(
+                "is `{}`; write it as text, or as exactly `${{{{ matrix.<dimension> }}}}`",
+                cel::shown(text)
+            )
+        });
+    };
+    if is_cloud_identity_target_name(value) {
+        Ok(value.to_string())
+    } else {
+        Err(format!(
+            "is `{}`; a target's name is 1-{MAX_CLOUD_IDENTITY_NAME_CHARS} characters of `a-z`, \
+             `0-9` and `-`, starting with a letter or digit",
+            cel::shown(&value.escape_debug().to_string())
+        ))
+    }
 }
 
 /// A matrix's combinations, for evaluating a predicate over them. A

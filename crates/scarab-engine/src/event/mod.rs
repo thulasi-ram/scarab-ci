@@ -6,12 +6,17 @@ use crate::{AttemptId, FailureKind, RunId, RunStatus, StepId, StepStatus, Timest
 
 mod guarded_off;
 mod skip_condition;
+mod step_credentials;
 
 pub use guarded_off::guarded_off_steps;
 pub(crate) use skip_condition::skip_when_refusal;
 pub use skip_condition::{
     gate_rejection, skip_when_reach, skipped_by_condition, skipped_by_condition_cascade,
     SkipWhenReach,
+};
+pub use step_credentials::{
+    GivenCloudIdentity, GivenForgeToken, GivenRegistryCredential, StepCredentials,
+    StepCredentialsLog,
 };
 
 /// An entry in the append-only event log that is the run's source of truth.

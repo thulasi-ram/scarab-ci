@@ -9,6 +9,7 @@ import {
   segmentsText,
   type DelegationTrailLike,
 } from "./gates";
+import { givenSummary, type GivenCredentials } from "./step-credentials";
 
 /** A Run or Step status read from an event payload, in the form the UI
  * compares: the server writes the engine's names (`Running`, `DeadLettered`),
@@ -82,6 +83,8 @@ export function describeEvent(e: RunEvent): string {
       if (v.event === "SharedServiceFailed") return `shared service \`${s(v.service)}\` failed: ${s(v.reason)}`;
       // A launch gave the step less than the pipeline declares, and why.
       if (v.event === "StepWithheld") return `${s(v.step)} — ${s(v.reason)}`;
+      // What a launch gave the step, by name.
+      if (v.event === "StepCredentials") return `${s(v.step)} — given ${givenSummary(v as GivenCredentials)}`;
       // The step's inputs could not be fetched because the Data Depot was
       // unavailable: it waits, and its next launch uses no attempt.
       if (v.event === "StepRetryDeferred")

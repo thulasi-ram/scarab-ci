@@ -132,19 +132,30 @@ pub fn is_cloud_identity_name(name: &str) -> bool {
         && name.len() <= MAX_CLOUD_IDENTITY_NAME_CHARS
 }
 
+/// Whether `name` is the name of a cloud identity target (ADR 0105): the rule
+/// of an identity's name ([`is_cloud_identity_name`]). Credentials carry it,
+/// and an AWS account's 12 digits are one.
+pub fn is_cloud_identity_target_name(name: &str) -> bool {
+    is_cloud_identity_name(name)
+}
+
 /// One entry of a Step's `identities:`. In a Pipeline file it is the name of
-/// a cloud identity. In a library it names an entry of the library's
+/// a cloud identity, or `{ name: aws, target: data }` for one that has
+/// targets (ADR 0105), where the target may be `${{ matrix.<dim> }}`. In a
+/// library it names an entry of the library's
 /// `cloud_identities`, and may be written `{ name: registry, if: "${{
 /// inputs.push }}" }`: the Step asks for it only when that `boolean` input of
-/// the library is true (ADR 0099 §1). A compiled Step holds identity names,
-/// and no `if`.
+/// the library is true (ADR 0099 §1). A compiled Step holds identity names
+/// and targets as text, and no `if`.
 ///
-/// Serialized as the bare name when it has no `if`, the shape stored before
-/// the map form existed.
+/// Serialized as the bare name when it has no `if` and no target, the shape
+/// stored before the map form existed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityRef {
     pub name: String,
     pub only_if: Option<String>,
+    /// Which of the identity's targets the Step gets credentials for.
+    pub target: Option<String>,
 }
 
 impl IdentityRef {
@@ -152,6 +163,7 @@ impl IdentityRef {
         Self {
             name: name.into(),
             only_if: None,
+            target: None,
         }
     }
 
@@ -170,14 +182,19 @@ impl From<&str> for IdentityRef {
 
 impl Serialize for IdentityRef {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let Some(only_if) = &self.only_if else {
+        if self.only_if.is_none() && self.target.is_none() {
             return s.serialize_str(&self.name);
-        };
-        use serde::ser::SerializeStruct;
-        let mut st = s.serialize_struct("IdentityRef", 2)?;
-        st.serialize_field("name", &self.name)?;
-        st.serialize_field("if", only_if)?;
-        st.end()
+        }
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(None)?;
+        map.serialize_entry("name", &self.name)?;
+        if let Some(only_if) = &self.only_if {
+            map.serialize_entry("if", only_if)?;
+        }
+        if let Some(target) = &self.target {
+            map.serialize_entry("target", target)?;
+        }
+        map.end()
     }
 }
 
@@ -189,14 +206,16 @@ impl<'de> Deserialize<'de> for IdentityRef {
             name: String,
             #[serde(default, rename = "if")]
             only_if: Option<String>,
+            #[serde(default)]
+            target: Option<String>,
         }
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
             type Value = IdentityRef;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
                 f.write_str(
-                    "a cloud identity name, or (in a library) `{ name: ENTRY, if: \"${{ \
-                     inputs.<name> }}\" }`",
+                    "a cloud identity name, `{ name: NAME, target: TARGET }`, or (in a library) \
+                     `{ name: ENTRY, if: \"${{ inputs.<name> }}\" }`",
                 )
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<IdentityRef, E> {
@@ -210,6 +229,7 @@ impl<'de> Deserialize<'de> for IdentityRef {
                 Ok(IdentityRef {
                     name: e.name,
                     only_if: e.only_if,
+                    target: e.target,
                 })
             }
         }

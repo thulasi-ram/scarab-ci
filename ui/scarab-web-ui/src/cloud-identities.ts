@@ -239,13 +239,99 @@ export function filledSettings(rules: readonly SettingRule[], values: Record<str
   return out;
 }
 
-/** The settings an identity holds, as strings, for an edit form. */
-export function heldSettings(identity: CloudIdentity): Record<string, string> {
+const strings = (values: unknown): Record<string, string> => {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(identity.settings as Record<string, unknown>)) {
+  for (const [k, v] of Object.entries((values ?? {}) as Record<string, unknown>)) {
     if (typeof v === "string") out[k] = v;
   }
   return out;
+};
+
+/** The settings an identity holds, as strings, for an edit form. */
+export const heldSettings = (identity: Pick<CloudIdentity, "settings">): Record<string, string> =>
+  strings(identity.settings);
+
+/** The names of an identity's targets, sorted; empty for one with none. */
+export const targetNames = (identity: Pick<CloudIdentity, "targets">): string[] =>
+  Object.keys(identity.targets ?? {}).sort();
+
+/** The most targets one identity takes: the server's rule. */
+export const MAX_TARGETS = 32;
+
+/** One target as the form holds it: a token identity's audience, or a
+ *  certificate one's settings. */
+export type TargetDraft = { name: string; audience: string; settings: Record<string, string> };
+
+/** The targets an identity holds, for an edit form. */
+export function heldTargets(identity: Pick<CloudIdentity, "form" | "targets">): TargetDraft[] {
+  const held = (identity.targets ?? {}) as Record<string, unknown>;
+  return targetNames(identity).map((name) => {
+    const values = strings(held[name]);
+    return identity.form === "token"
+      ? { name, audience: values.audience ?? "", settings: {} }
+      : { name, audience: "", settings: values };
+  });
+}
+
+/** Why the target at `index` cannot have its name, or `null`. As for an
+ *  identity's name, empty is not a problem to show. */
+export function targetNameError(drafts: readonly TargetDraft[], index: number): string | null {
+  const name = drafts[index]?.name.trim() ?? "";
+  if (name === "") return null;
+  if (drafts.some((d, i) => i < index && d.name.trim() === name)) return `Another target is named ${name}.`;
+  return nameError(name);
+}
+
+/** Whether the targets can be sent: at least one, each with a name of its own
+ *  and an audience, or settings its plugin's `rules` take (`null` for a token
+ *  identity, which has none). */
+export function targetsReady(drafts: readonly TargetDraft[], rules: readonly SettingRule[] | null): boolean {
+  return (
+    drafts.length > 0 &&
+    drafts.length <= MAX_TARGETS &&
+    drafts.every(
+      (d, i) =>
+        d.name.trim() !== "" &&
+        targetNameError(drafts, i) === null &&
+        (rules === null
+          ? d.audience.trim() !== ""
+          : rules.every((r) => settingError(r, (d.settings[r.name] ?? "").trim()) === null)),
+    )
+  );
+}
+
+/** What a save does to Steps that use an identity as it is now, one line
+ *  each. `was` is the names it has, empty with `had` set for an identity that
+ *  exists with none; a new identity has no Steps yet. */
+export function targetChangeNotes(
+  had: boolean,
+  was: readonly string[],
+  now: readonly string[],
+): string[] {
+  if (!had) return [];
+  const underWay = (which: string) =>
+    `In Runs under way, a step that names ${which} gets no credential if it has not started, and a running one's is not renewed.`;
+  if (was.length === 0) {
+    return now.length === 0
+      ? []
+      : [
+          "A Pipeline that uses this identity is refused until it names a target: `target` on the step, or `targets` where it invokes a library.",
+          underWay("no target"),
+        ];
+  }
+  if (now.length === 0) {
+    return ["A Pipeline that names a target of this identity is refused until it names none.", underWay("a target")];
+  }
+  const notes: string[] = [];
+  const removed = was.filter((t) => !now.includes(t));
+  if (removed.length > 0) {
+    const names = removed.join(" or ");
+    notes.push(`A Pipeline that names ${names} is refused.`, underWay(names));
+  }
+  if (now.some((t) => !was.includes(t))) {
+    notes.push("Every step and library that may have this identity can use a target you add.");
+  }
+  return notes;
 }
 
 /** The JWKS as text to paste into a cloud. */

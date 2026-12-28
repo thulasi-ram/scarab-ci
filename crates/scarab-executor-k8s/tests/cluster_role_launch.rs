@@ -173,6 +173,7 @@ fn spec() -> StepSpec {
         org: None,
         project: None,
         identities: vec!["deploy-aws".into()],
+        identity_targets: Default::default(),
         admitted_identities: vec![AdmittedCloudIdentity {
             name: "deploy-aws".into(),
             id: "ciabc".into(),

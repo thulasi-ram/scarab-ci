@@ -236,6 +236,12 @@ function failedStatus(e: EventLike): number | null {
   return status === 101 || (status >= 200 && status < 300) ? null : status;
 }
 
+const TARGET_CHANGES = [
+  ["targets_added", "targets added:"],
+  ["targets_changed", "targets changed:"],
+  ["targets_removed", "targets removed:"],
+] as const;
+
 /** The "note" cell: the refusal mode and reason the server recorded, which is
  * the whole answer to "why was I asked". */
 function noteOf(e: EventLike): string {
@@ -245,6 +251,11 @@ function noteOf(e: EventLike): string {
   if (typeof d.mode === "string") parts.push(`mode ${d.mode}`);
   if (typeof d.reason === "string") parts.push(d.reason);
   if (typeof d.kind === "string") parts.push(d.kind);
+  // Which targets of a cloud identity the operation touched, by name.
+  for (const [key, words] of TARGET_CHANGES) {
+    const names = d[key];
+    if (Array.isArray(names) && names.length > 0) parts.push(`${words} ${names.join(", ")}`);
+  }
   const failed = failedStatus(e);
   if (failed !== null) parts.push(`answered ${failed}`);
   return parts.join(" · ");

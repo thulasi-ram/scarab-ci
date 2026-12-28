@@ -12,7 +12,7 @@ use x509_parser::prelude::FromDer;
 use x509_parser::x509::SubjectPublicKeyInfo;
 
 use super::{CredentialStep, SigningError};
-use crate::CloudIdentityId;
+use crate::{CloudIdentityId, CloudIdentityTargetName};
 
 /// How long before the signing time a certificate is valid from: a minute,
 /// for clocks that run behind.
@@ -28,6 +28,9 @@ const CA_LIFETIME_DAYS: i64 = 3_653;
 /// The longest L of a certificate's subject, in characters (X.520,
 /// `ub-locality-name`).
 const MAX_LOCALITY_CHARS: usize = 128;
+
+/// The attribute type of UID (RFC 4519 §2.39), which carries the target.
+const UID: [u64; 7] = [0, 9, 2342, 19_200_300, 100, 1, 1];
 
 /// The smallest RSA modulus, in bits, a CSR's key may have.
 const MIN_RSA_KEY_BITS: usize = 2048;
@@ -128,13 +131,15 @@ impl CertificateAuthority {
     /// nothing else in it is used. Its subject and extensions are ignored:
     /// the leaf's subject is CN = the identity id, OU = the Environment id
     /// or `none`, O = the org, L = the Project, ST = the forge's id of the
-    /// repository. A Project whose name is not fit for L gives no L, and a
+    /// repository, UID = the name of the identity's target the credential is
+    /// for. An identity with no targets gives no UID. A Project whose name is not fit for L gives no L, and a
     /// Step with no repository id no ST: a name cut short or a placeholder
     /// could be another repository's. Only a P-256 ECDSA or
     /// an RSA key of at least 2048 bits is accepted.
     pub(super) fn sign_leaf(
         &self,
         identity: &CloudIdentityId,
+        target: Option<&CloudIdentityTargetName>,
         step: &CredentialStep,
         csr_der: &[u8],
         now: i64,
@@ -152,6 +157,9 @@ impl CertificateAuthority {
             }
             if let Some(id) = step.repository_id {
                 dn.push(DnType::StateOrProvinceName, id.to_string());
+            }
+            if let Some(target) = target {
+                dn.push(DnType::CustomDnType(UID.to_vec()), target.as_str());
             }
             dn
         };

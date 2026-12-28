@@ -17,6 +17,7 @@
 //! rest, does no I/O and reads no clock.
 
 mod exchange;
+mod service;
 pub mod signing;
 
 pub use exchange::{
@@ -25,9 +26,14 @@ pub use exchange::{
     MAX_EXCHANGE_CALLS, MAX_EXCHANGE_RESPONSE_STRINGS, STEP_CREDENTIAL_EXCHANGE_TTL_MS,
 };
 
+pub use service::{
+    target_changes, CloudIdentityService, CloudIdentityTargetName, TargetChanges, TargetRefusal,
+    MAX_CLOUD_IDENTITY_AUDIENCE_CHARS, MAX_CLOUD_IDENTITY_SETTINGS_BYTES,
+    MAX_CLOUD_IDENTITY_TARGETS,
+};
+
 use async_trait::async_trait;
 use scarab_secrets::SecretScope;
-use serde_json::{Map, Value};
 
 /// What an identity id starts with.
 pub const CLOUD_IDENTITY_ID_PREFIX: &str = "ci";
@@ -38,12 +44,6 @@ pub const CLOUD_IDENTITY_ID_RANDOM_CHARS: usize = 24;
 
 /// The longest identity name, in characters: the Pipeline's rule.
 pub const MAX_CLOUD_IDENTITY_NAME_CHARS: usize = scarab_pipeline::MAX_CLOUD_IDENTITY_NAME_CHARS;
-
-/// The longest token audience, in characters.
-pub const MAX_CLOUD_IDENTITY_AUDIENCE_CHARS: usize = 512;
-
-/// The most bytes a certificate identity's plugin settings take as JSON.
-pub const MAX_CLOUD_IDENTITY_SETTINGS_BYTES: usize = 16 * 1024;
 
 /// Why a part of a cloud identity was refused, or why the store failed.
 #[derive(Debug, thiserror::Error)]
@@ -172,130 +172,6 @@ impl CloudIdentityForm {
     }
 }
 
-/// What serves an identity: for a token, the audience it carries; for a
-/// certificate, the PluginInstallation that exchanges it and that plugin's
-/// settings. The parts an identity's PUT may change.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CloudIdentityService(Service);
-
-#[derive(Debug, Clone, PartialEq)]
-enum Service {
-    Token {
-        audience: String,
-    },
-    Certificate {
-        plugin: String,
-        settings: Map<String, Value>,
-    },
-}
-
-impl CloudIdentityService {
-    /// The service of a `form` identity from its parts as given. A token
-    /// needs an audience and takes no plugin and no settings (an empty
-    /// object counts as none); a certificate needs a plugin (the name of
-    /// the org's PluginInstallation that serves it) and takes no audience.
-    /// Settings are a JSON object, opaque to core; an absent one is empty.
-    pub fn new(
-        form: CloudIdentityForm,
-        audience: Option<String>,
-        plugin: Option<String>,
-        settings: Option<Value>,
-    ) -> Result<Self, CloudIdentityError> {
-        let invalid = |m: String| Err(CloudIdentityError::Invalid(m));
-        let settings = match settings {
-            None | Some(Value::Null) => Map::new(),
-            Some(Value::Object(map)) => map,
-            Some(_) => return invalid("settings must be a JSON object".into()),
-        };
-        match form {
-            CloudIdentityForm::Token => {
-                if plugin.is_some() {
-                    return invalid(
-                        "a token identity is served by core and takes no plugin; \
-                         use form `certificate` for a plugin"
-                            .into(),
-                    );
-                }
-                if !settings.is_empty() {
-                    return invalid("a token identity takes no plugin settings".into());
-                }
-                let Some(audience) = audience else {
-                    return invalid("a token identity needs an audience".into());
-                };
-                let printable = audience.bytes().all(|b| b.is_ascii_graphic());
-                if audience.is_empty()
-                    || !printable
-                    || audience.len() > MAX_CLOUD_IDENTITY_AUDIENCE_CHARS
-                {
-                    return invalid(format!(
-                        "audience must be 1-{MAX_CLOUD_IDENTITY_AUDIENCE_CHARS} printable ASCII \
-                         characters, without spaces"
-                    ));
-                }
-                Ok(Self(Service::Token { audience }))
-            }
-            CloudIdentityForm::Certificate => {
-                if audience.is_some() {
-                    return invalid(
-                        "a certificate identity takes no audience; its plugin's settings \
-                         say what the cloud needs"
-                            .into(),
-                    );
-                }
-                let Some(plugin) = plugin else {
-                    return invalid(
-                        "a certificate identity needs a plugin: the name of the org's \
-                         plugin installation that serves it"
-                            .into(),
-                    );
-                };
-                if let Err(e) = scarab_plugin::validate_installation_name(&plugin) {
-                    return invalid(format!("plugin: {e}"));
-                }
-                let bytes = Value::Object(settings.clone()).to_string().len();
-                if bytes > MAX_CLOUD_IDENTITY_SETTINGS_BYTES {
-                    return invalid(format!(
-                        "settings take {bytes} bytes as JSON; at most \
-                         {MAX_CLOUD_IDENTITY_SETTINGS_BYTES}"
-                    ));
-                }
-                Ok(Self(Service::Certificate { plugin, settings }))
-            }
-        }
-    }
-
-    pub fn form(&self) -> CloudIdentityForm {
-        match &self.0 {
-            Service::Token { .. } => CloudIdentityForm::Token,
-            Service::Certificate { .. } => CloudIdentityForm::Certificate,
-        }
-    }
-
-    /// A token identity's audience.
-    pub fn audience(&self) -> Option<&str> {
-        match &self.0 {
-            Service::Token { audience } => Some(audience),
-            Service::Certificate { .. } => None,
-        }
-    }
-
-    /// The PluginInstallation that serves a certificate identity.
-    pub fn plugin(&self) -> Option<&str> {
-        match &self.0 {
-            Service::Certificate { plugin, .. } => Some(plugin),
-            Service::Token { .. } => None,
-        }
-    }
-
-    /// A certificate identity's plugin settings; empty for a token one.
-    pub fn settings(&self) -> Value {
-        match &self.0 {
-            Service::Certificate { settings, .. } => Value::Object(settings.clone()),
-            Service::Token { .. } => Value::Object(Map::new()),
-        }
-    }
-}
-
 /// The one library whose Steps may have an identity (git-bug 488444c).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryLimit {
@@ -387,13 +263,14 @@ pub trait CloudIdentityStore: Send + Sync {
     ) -> Result<Vec<CloudIdentity>, CloudIdentityError>;
 
     /// Store the service, the library limit and `updated_at` of `changed`
-    /// over the identity with its org, id and form. `false`, and nothing
-    /// changed, when there is none now, or its limit is no longer `was`: a
-    /// limit set since is never written over by a change that did not see it.
+    /// over the identity with its org, id and form. `was` is the identity as it
+    /// was read for the change. `false`, and nothing changed, when there is
+    /// none now, or its library limit or its targets are no longer those of
+    /// `was`: neither is ever written over by a change that did not see it.
     async fn update_cloud_identity(
         &self,
         changed: &CloudIdentity,
-        was: Option<&LibraryLimit>,
+        was: &CloudIdentity,
     ) -> Result<bool, CloudIdentityError>;
 
     /// Delete identity `id` of `org`. `Ok(false)` when there is none.
@@ -437,7 +314,7 @@ pub trait CloudIdentityStore: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     #[test]
     fn an_id_is_the_prefix_and_24_base32_characters() {

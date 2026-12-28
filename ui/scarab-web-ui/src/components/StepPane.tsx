@@ -92,6 +92,7 @@ import Icon from "./Icon";
 import { loadRunManifest } from "./RunManifest";
 import { pipelineShortName } from "../schedules";
 import TryStrip from "./TryStrip";
+import GivenCredentials from "./GivenCredentials";
 import { StepWithheld } from "./Withheld";
 import { type FilmstripTry } from "../attempts";
 import Pill from "./Pill";
@@ -921,6 +922,7 @@ export default function StepPane(props: {
               )}
             </Show>
             {props.note}
+            <GivenCredentials step={s()} />
             <StepWithheld step={s()} />
             <PrivilegedPlacement step={s()} />
             <Show when={props.gateLabel}>

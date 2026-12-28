@@ -10,6 +10,7 @@ import {
   LIBRARIES_DOCS,
   identityNames,
   identityRows,
+  identityTargets,
   kindLabel,
   noIdentityNote,
   plainRows,
@@ -272,6 +273,21 @@ export function IdentityPicker(props: {
       </>
     );
   };
+  // The Pipeline picks the target, so approving the identity approves them all.
+  const Targets = () => (
+    <Show when={identityTargets(props.value, props.identities ?? [])}>
+      {(targets) => (
+        <p class="lib-ask">
+          <span class="mono">{props.value}</span> has targets: {targets()}. The library's steps can use any of
+          them, and any added later. The Pipeline picks one where it invokes the library, with{" "}
+          <span class="mono">
+            targets: {"{"} {props.entry.name}: {"<target>"} {"}"}
+          </span>
+          .
+        </p>
+      )}
+    </Show>
+  );
   const label = () => (
     <>
       Identity for <span class="mono">{props.entry.name}</span>
@@ -314,13 +330,22 @@ export function IdentityPicker(props: {
           </For>
         </Select>
       </Field>
+      <Targets />
     </Show>
   );
 }
 
 /** The lists of the libraries this one invokes. Read-only: each is reviewed
  *  and given its permissions on its own page. */
-export function InnerLibraries(props: { p: LibraryPermissions; href: (library: string) => string | null }) {
+export function InnerLibraries(props: {
+  p: LibraryPermissions;
+  href: (library: string) => string | null;
+  /** The org's identities, for what a nested library's cannot do. */
+  identities: readonly CloudIdentity[] | undefined;
+}) {
+  // Only a library the Pipeline invokes itself can be given a target.
+  const noTarget = (l: { entries: readonly LibraryPermission[] }) =>
+    l.entries.some((e) => e.kind === "cloud_identity" && e.identity && identityTargets(e.identity, props.identities ?? []));
   return (
     <For each={props.p.inner}>
       {(l) => (
@@ -357,6 +382,12 @@ export function InnerLibraries(props: { p: LibraryPermissions; href: (library: s
                   </span>
                 )}
               />
+              <Show when={noTarget(l)}>
+                <p class="kv-note">
+                  Its cloud identity has targets, and a Pipeline cannot give one here. Invoke{" "}
+                  <span class="mono">lib:{l.library}</span> from the Pipeline.
+                </p>
+              </Show>
             </Show>
           </Show>
         </div>

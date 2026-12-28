@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CloudIdentity, LibraryPermission, LibraryPermissions, TrustGrant } from "./api/client";
 import {
   identityNames,
+  identityTargets,
   installGives,
   openReview,
   plainRows,
@@ -175,6 +176,15 @@ describe("the rows", () => {
     const library = { source: `${FILE}@${"1".repeat(40)}`, repository_id: 100 };
     expect(identityUse("ecr-push", all, library)).toEqual({ others: "Any Pipeline in Projects api, web" });
     expect(identityUse("nope", all, library)).toBe("undefined");
+  });
+
+  // Kills: the targets of one scope shown as if every Run had them.
+  it("lists the targets of an identity, with the scope of each list", () => {
+    const at = (targets: Record<string, unknown> | null, environment?: string, name = "ecr-push") =>
+      ({ name, environment, targets }) as CloudIdentity;
+    const all = [at({ web: {}, data: {} }), at({ web: {} }, "staging"), at({ x: {} }, undefined, "deploy"), at(null, "dev")];
+    expect(identityTargets("ecr-push", all)).toBe("data, web; web (Environment staging)");
+    expect(identityTargets("ecr-push", [at(null)])).toBeNull();
   });
 
   // Kills: a limit matched by the file alone, which says a library in another

@@ -153,9 +153,10 @@ fn pipeline_with(on: &str, extra: &str) -> String {
 fn every_yaml_and_json_block_on_the_page_parses() {
     let yaml = yaml_blocks();
     // The ServiceAccount, the chart values, the Pipeline, the
-    // multi-architecture step, the profile's Policy, the cloud identity's Policy, and for
-    // private base images the pull profile's chart values, its placement map and its Policy.
-    assert_eq!(yaml.len(), 9, "{yaml:?}");
+    // multi-architecture step, the profile's Policy, the step for registries in two
+    // accounts, the cloud identity's Policy, and for private base images the pull
+    // profile's chart values, its placement map and its Policy.
+    assert_eq!(yaml.len(), 10, "{yaml:?}");
     let json = blocks("json");
     // The push role's policy and its hardened variant.
     assert_eq!(json.len(), 2);

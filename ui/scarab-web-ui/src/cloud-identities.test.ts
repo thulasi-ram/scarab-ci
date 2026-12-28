@@ -15,6 +15,9 @@ import {
   pickedPlugin,
   settingError,
   sortIdentities,
+  targetChangeNotes,
+  targetNameError,
+  targetNames,
 } from "./cloud-identities";
 
 describe("settings", () => {
@@ -64,6 +67,45 @@ describe("the library an identity is limited to", () => {
     expect(limitChoices([], held).map((c) => c.limit)).toEqual([held]);
     expect(limitChoices([lib("image", null)], null)[0]!.limit).toBeNull();
     expect(limitKey(null)).toBe("");
+  });
+});
+
+describe("an identity's targets", () => {
+  // Kills: two targets of one name, of which the server keeps the last; a
+  // name refused only once the dialog is sent.
+  it("lists their names sorted, and takes each name once", () => {
+    const two = { targets: { web: {}, data: {} } } as unknown as CloudIdentity;
+    expect(targetNames(two)).toEqual(["data", "web"]);
+    expect(targetNames({ targets: null })).toEqual([]);
+    const drafts = ["data", " data ", "Data", ""].map((name) => ({ name, audience: "", settings: {} }));
+    expect(drafts.map((_, i) => targetNameError(drafts, i))).toEqual([
+      null,
+      "Another target is named data.",
+      nameError("Data"),
+      null,
+    ]);
+    expect(nameError("Data")).not.toBeNull();
+  });
+
+  // Kills: a save that breaks every Pipeline of an identity and says nothing;
+  // a warning on a save that breaks none.
+  it("says before a save what it does to pipelines, and to runs under way", () => {
+    const noted = (was: string[], now: string[]) => targetChangeNotes(true, was, now).join(" ");
+    const underWay = (which: string) => `a step that names ${which} gets no credential if it has not started`;
+
+    expect(noted([], ["data"])).toContain("refused until it names a target");
+    expect(noted([], ["data"])).toContain(underWay("no target"));
+    expect(noted(["data"], [])).toContain("refused until it names none");
+    expect(noted(["data"], [])).toContain(underWay("a target"));
+    expect(noted(["data", "ops", "web"], ["web"])).toContain("A Pipeline that names data or ops is refused.");
+    expect(noted(["data", "ops", "web"], ["web"])).toContain(underWay("data or ops"));
+    const added = noted(["data"], ["data", "web"]);
+    expect(added).toContain("can use a target you add");
+    expect(added).not.toContain("refused");
+
+    expect(targetChangeNotes(true, ["data"], ["data"])).toEqual([]);
+    expect(targetChangeNotes(true, [], [])).toEqual([]);
+    expect(targetChangeNotes(false, [], ["data"])).toEqual([]);
   });
 });
 

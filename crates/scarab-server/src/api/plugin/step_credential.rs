@@ -102,6 +102,7 @@ pub(crate) async fn sign(
     let leaf = signer
         .sign_certificate_for(
             &exchange.identity_id,
+            exchange.target.as_ref(),
             &exchange.step,
             &csr,
             now / 1000,
@@ -131,6 +132,7 @@ pub(crate) async fn sign(
     tracing::info!(
         installation = %installation.id,
         identity = %exchange.identity_id,
+        target = exchange.target.as_ref().map(|t| t.as_str()),
         run = %exchange.step.run_id,
         step = %exchange.step.step_id,
         "step credential: signed a certificate for an exchange"

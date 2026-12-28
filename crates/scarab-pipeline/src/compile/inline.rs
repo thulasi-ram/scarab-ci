@@ -348,6 +348,15 @@ fn inline_level(
                     step.id
                 ));
             }
+            // In a library, its permissions check refuses them.
+            if !step.targets.is_empty() && level.library.is_none() {
+                diagnostics.push(format!(
+                    "step `{}`: `targets` names targets for the cloud identities of an invoked \
+                     library and is only valid on an `invoke` step; write `identities: \
+                     [{{ name: <identity>, target: <target> }}]`",
+                    step.id
+                ));
+            }
             let mut step = step.clone();
             match level.library {
                 Some((label, declared)) => {
@@ -406,6 +415,12 @@ fn inline_level(
                     step.id
                 )
             });
+        }
+        if plugin && !step.targets.is_empty() {
+            diagnostics.push(format!(
+                "step `{}`: a plugin gate cannot set `targets`; it has no cloud identity",
+                step.id
+            ));
         }
         // A plugin gate is one Step and takes a `skip_when`; a library has
         // no Step of its own at run time to own it (ADR-0094 §5).
@@ -631,10 +646,21 @@ fn inline_level(
 
         // The library's list against its own Steps (ADR 0099 §2).
         diagnostics.extend(
-            permissions::check(&lib)
+            permissions::check(&lib, kind == OriginKind::Library)
                 .into_iter()
                 .map(|e| format!("step `{}`: library `{label}`: {e}", step.id)),
         );
+
+        // The Pipeline's targets for the library's cloud identities (ADR
+        // 0105). Those a library writes are refused by its own check.
+        if level.library.is_none() {
+            diagnostics.extend(permissions::invoke_target_problems(
+                step,
+                &label,
+                kind == OriginKind::Library,
+                &lib,
+            ));
+        }
 
         // Interface (ADR-0038): validate the caller's `with:` inputs and the
         // library's declared/exposed outputs at compile — explicit over ambient.
@@ -800,6 +826,11 @@ fn inline_level(
             for ls in &resolved {
                 let mut inst = ls.clone();
                 inst.id = ns(&ls.id);
+                // This copy's targets, on the invoked library's own Steps: a
+                // Step of an inner library has an origin by now.
+                if inst.origin.is_empty() {
+                    permissions::set_targets(&inv.targets, &mut inst);
+                }
                 inst.origin.insert(0, link.clone());
                 // `deploy: true` on the invoke step, or on the library
                 // pipeline, marks every Step it inlines that runs something

@@ -266,6 +266,21 @@ A refused approval by condition does not fail the gate: it waits for a person, a
 shows the Policy's message as the reason. A rule can also name one gate (`gate.id == 'approve'`)
 or read a value (`condition.values.exists(v, v.read == 'outputs.coverage.percent')`).
 
+### Rules over cloud identity targets
+
+A step's `identities` lists its [cloud identities](/scarab-ci/usage/cloud-identities/) by name. For each one it names a
+[target](/scarab-ci/usage/cloud-identities/#one-identity-for-several-accounts) of, `identity_targets` has
+`<identity>/<target>`. Both are on `steps` at `run.create` and on `step` at `step.admit`, steps of a library
+included, and both can be absent, so test with `has()`. This rule keeps everybody but one Project out of a target:
+
+```yaml
+- when: >-
+    project.name != 'data-platform' &&
+    steps.exists(s, has(s.identity_targets) && 'aws-app-secrets-read/data' in s.identity_targets)
+  effect: deny
+  message: "Only data-platform may use the data account."
+```
+
 ### Rules over chosen connections
 
 A plugin gate's step can choose one of several connections of its installation

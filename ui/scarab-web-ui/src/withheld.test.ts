@@ -130,7 +130,7 @@ describe("wording", () => {
       expect(text).not.toContain(cause);
     }
     expect(withheldEntryText({ kind: "cloud_identity", cause: "not_set" })).toBe(
-      "a cloud identity: no identity of that name is defined at a scope the step reads",
+      "a cloud identity: no identity of that name is defined at a scope the step reads, or its targets do not match what the step names",
     );
     // The plugin of a certificate identity cannot serve it: the words name
     // the plugin, not a form this server lacks.

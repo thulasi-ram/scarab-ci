@@ -472,6 +472,17 @@ env form are covered under
     - "*.txt"
 ```
 
+A step asks for a role in an outside cloud with `identities:`, a list of
+[cloud identities](/scarab-ci/usage/cloud-identities/) by name. For an identity that has
+[targets](/scarab-ci/usage/cloud-identities/#one-identity-for-several-accounts), the entry is a map that
+names one, as fixed text or exactly one value of the step's `matrix`:
+
+```yaml
+identities:
+  - deploy-gcp
+  - { name: aws-app-secrets-read, target: data }
+```
+
 A step asks for privilege above the hardened baseline under `security:`. `run_as_root` is
 self-service (root inside the unprivileged sandbox, with its capabilities already dropped, does not escape it);
 `add_capabilities` and `privileged` are governed and take effect only if the environment whitelists
@@ -1281,7 +1292,9 @@ the caller's scope when the library step launches, then checked against the inpu
 `validate:`. The inputs also reach each inlined step as `SCARAB_PARAM_<NAME>`.
 
 **What the invoke step carries.** An invoke step may set `needs`, `with`, `matrix`, `when`,
-`deploy`, `timeout`, `resources` and `placement_profiles`. Its `timeout`, `resources` and
+`deploy`, `timeout`, `resources`, `placement_profiles` and `targets`. `targets` names the target of each cloud
+identity an installed library asks for, by the library's name for it
+([Libraries](/scarab-ci/usage/libraries/#a-target-for-a-librarys-cloud-identity)). Its `timeout`, `resources` and
 `placement_profiles` apply to each inlined step that leaves them unset (the library's own value
 wins), and never to a gate. `resources` applies per axis: an inlined step that sets its CPU request
 or limit keeps its own CPU request and limit, and one that sets neither gets the invoke step's

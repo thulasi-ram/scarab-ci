@@ -242,9 +242,9 @@ fn read(lib: &PipelineIr) -> AskedPermissions {
 /// What is wrong with the permissions of `lib`, one line each: a Step that
 /// uses something the list does not have, an entry no Step uses, a malformed
 /// entry. Empty for a library with no list whose Steps ask for no cloud
-/// identity.
-pub(crate) fn check(lib: &PipelineIr) -> Vec<String> {
-    let mut out = Vec::new();
+/// identity. `installed`: not a file of the repository.
+pub(crate) fn check(lib: &PipelineIr, installed: bool) -> Vec<String> {
+    let mut out = target_problems(lib, installed);
     let Some(list) = &lib.permissions else {
         for step in lib.steps.iter().filter(|s| !s.identities.is_empty()) {
             out.push(format!(
@@ -332,6 +332,105 @@ pub(crate) fn check(lib: &PipelineIr) -> Vec<String> {
         out.extend(identity_problems(step, lib));
     }
     out
+}
+
+/// A library that names a cloud identity target: the Pipeline does, where it
+/// invokes the library (ADR 0105). It cannot for a file of the repository
+/// ([`invoke_target_problems`]), so that message does not send its author there.
+fn target_problems(lib: &PipelineIr, installed: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for step in &lib.steps {
+        if !step.targets.is_empty() {
+            out.push(format!(
+                "step `{}`: `targets` can be written only in a Pipeline file; a library never \
+                 names a cloud identity target",
+                step.id
+            ));
+        }
+        for i in step.identities.iter().filter(|i| i.target.is_some()) {
+            let name = shown(&i.name);
+            let instead = if installed {
+                format!(
+                    "; the Pipeline that invokes it does, with `targets: {{ {name}: <target> }}` \
+                     on the invoke step"
+                )
+            } else {
+                String::new()
+            };
+            out.push(format!(
+                "step `{}`: `identities` entry `{name}` has a `target`, and a library never \
+                 names one{instead}",
+                step.id
+            ));
+        }
+    }
+    out
+}
+
+/// What is wrong with the `targets` of the invoke step `step`, whose target
+/// `label` is the library `lib`: `installed`, or a file of the repository.
+/// A name the library does not list would choose nothing, so it is refused.
+pub(crate) fn invoke_target_problems(
+    step: &StepSpec,
+    label: &str,
+    installed: bool,
+    lib: &PipelineIr,
+) -> Vec<String> {
+    if step.targets.is_empty() {
+        return Vec::new();
+    }
+    if !installed {
+        return vec![format!(
+            "step `{}`: `targets`: an org chooses cloud identities only for an installed library, \
+             and `{label}` is a file of the repository",
+            step.id
+        )];
+    }
+    let entries: Vec<String> = lib
+        .permissions
+        .iter()
+        .flat_map(|p| &p.cloud_identities)
+        .map(|e| format!("`{}`", shown(&e.name)))
+        .collect();
+    if entries.is_empty() {
+        return vec![format!(
+            "step `{}`: `targets`: library `{label}` asks for no cloud identity",
+            step.id
+        )];
+    }
+    step.targets
+        .keys()
+        .map(|entry| format!("`{}`", shown(entry)))
+        .filter(|entry| !entries.contains(entry))
+        .map(|entry| {
+            format!(
+                "step `{}`: `targets` names {entry}, which library `{label}` does not list in \
+                 `permissions.cloud_identities`; it lists {}",
+                step.id,
+                entries.join(", ")
+            )
+        })
+        .collect()
+}
+
+/// Give `step`, one of the invoked library's own Steps, the targets the
+/// invoke step names for its entries.
+pub(crate) fn set_targets(targets: &BTreeMap<String, String>, step: &mut StepSpec) {
+    if targets.is_empty() || !step.asks_library_identity() {
+        return;
+    }
+    for r in step
+        .library_requests
+        .iter_mut()
+        .filter(|r| r.kind == PermissionKind::CloudIdentity)
+    {
+        r.target = r
+            .name
+            .as_ref()
+            .and_then(|entry| targets.get(entry))
+            .cloned();
+    }
+    step.sync_library_identities();
 }
 
 fn entry_problems(key: &PermissionKey, reason: &str, optional: bool) -> Vec<String> {
@@ -448,6 +547,8 @@ pub(crate) fn resolve_requests(
             optional,
             given: !is_identity || identity.is_some(),
             identity,
+            // The Pipeline's, set for each copy of the library it invokes.
+            target: None,
             only_if: only_if.get(entry).copied().flatten().cloned(),
             name: key.name,
         });

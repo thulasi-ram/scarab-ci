@@ -1,4 +1,4 @@
-//! [`CloudIdentityStore`] on Postgres (migrations 0136, 0159): `scope` is the
+//! [`CloudIdentityStore`] on Postgres (migrations 0136, 0159, 0177): `scope` is the
 //! scope's key as the identity was made, `scope_match` the key of its
 //! [`SecretScope::project_folded`] form, which every lookup and the unique
 //! name per scope use.
@@ -15,7 +15,21 @@ use crate::PostgresDb;
 
 const COLUMNS: &str =
     "id, org, scope, name, form, audience, plugin, settings, created_by, created_at, updated_at, \
-     library_source, library_repository_id";
+     library_source, library_repository_id, targets";
+
+/// The audience stored for a `token` identity with targets, whose audiences
+/// are in `targets`. A server from before targets takes a token row without
+/// an audience for a corrupt one and lists none of the org's identities. No
+/// cloud accepts this one.
+const TARGETS_AUDIENCE: &str = "scarab:targets";
+
+/// What `audience` holds for `service`.
+fn audience_column(service: &CloudIdentityService) -> Option<&str> {
+    match service.form() {
+        CloudIdentityForm::Token if !service.target_names().is_empty() => Some(TARGETS_AUDIENCE),
+        _ => service.audience(),
+    }
+}
 
 fn store_err(e: sqlx::Error) -> CloudIdentityError {
     CloudIdentityError::Backend(e.to_string())
@@ -60,12 +74,17 @@ fn identity_from_row(row: sqlx::postgres::PgRow) -> Result<CloudIdentity, CloudI
     let form: String = row.try_get("form").map_err(store_err)?;
     let unreadable =
         |e: CloudIdentityError| corrupt(format!("`{id}` this server cannot read: {e}"));
-    let service = CloudIdentityService::new(
-        CloudIdentityForm::parse(&form).map_err(unreadable)?,
-        row.try_get("audience").map_err(store_err)?,
-        row.try_get("plugin").map_err(store_err)?,
-        Some(row.try_get("settings").map_err(store_err)?),
-    )
+    let form = CloudIdentityForm::parse(&form).map_err(unreadable)?;
+    let plugin = row.try_get("plugin").map_err(store_err)?;
+    let service = match row.try_get("targets").map_err(store_err)? {
+        Some(targets) => CloudIdentityService::with_targets(form, plugin, targets),
+        None => CloudIdentityService::new(
+            form,
+            row.try_get("audience").map_err(store_err)?,
+            plugin,
+            Some(row.try_get("settings").map_err(store_err)?),
+        ),
+    }
     .map_err(unreadable)?;
     let limit: (Option<String>, Option<i64>) = (
         row.try_get("library_source").map_err(store_err)?,
@@ -104,8 +123,8 @@ impl CloudIdentityStore for PostgresDb {
         let inserted = sqlx::query(
             "INSERT INTO cloud_identities
                  (id, org, scope, scope_match, name, form, audience, plugin, settings,
-                  created_by, created_at, updated_at, library_source, library_repository_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                  created_by, created_at, updated_at, library_source, library_repository_id, targets)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
              ON CONFLICT (org, scope_match, name) DO NOTHING",
         )
         .bind(identity.id.as_str())
@@ -114,7 +133,7 @@ impl CloudIdentityStore for PostgresDb {
         .bind(scope_match(&identity.scope))
         .bind(identity.name.as_str())
         .bind(service.form().as_str())
-        .bind(service.audience())
+        .bind(audience_column(service))
         .bind(service.plugin())
         .bind(service.settings())
         .bind(&identity.created_by)
@@ -122,6 +141,7 @@ impl CloudIdentityStore for PostgresDb {
         .bind(identity.updated_at)
         .bind(library_source)
         .bind(library_repository_id)
+        .bind(service.targets())
         .execute(self.pool())
         .await
         .map_err(store_err)?
@@ -203,23 +223,24 @@ impl CloudIdentityStore for PostgresDb {
     async fn update_cloud_identity(
         &self,
         changed: &CloudIdentity,
-        was: Option<&LibraryLimit>,
+        was: &CloudIdentity,
     ) -> Result<bool, CloudIdentityError> {
         let service = &changed.service;
         let (library_source, library_repository_id) = limit_columns(changed.only_library.as_ref())?;
-        let (was_source, was_repository_id) = limit_columns(was)?;
+        let (was_source, was_repository_id) = limit_columns(was.only_library.as_ref())?;
         let updated = sqlx::query(
             "UPDATE cloud_identities
              SET audience = $4, plugin = $5, settings = $6, updated_at = $7,
-                 library_source = $8, library_repository_id = $9
+                 library_source = $8, library_repository_id = $9, targets = $12
              WHERE org = $1 AND id = $2 AND form = $3
                AND library_source IS NOT DISTINCT FROM $10
-               AND library_repository_id IS NOT DISTINCT FROM $11",
+               AND library_repository_id IS NOT DISTINCT FROM $11
+               AND targets IS NOT DISTINCT FROM $13",
         )
         .bind(changed.scope.org())
         .bind(changed.id.as_str())
         .bind(service.form().as_str())
-        .bind(service.audience())
+        .bind(audience_column(service))
         .bind(service.plugin())
         .bind(service.settings())
         .bind(changed.updated_at)
@@ -227,6 +248,8 @@ impl CloudIdentityStore for PostgresDb {
         .bind(library_repository_id)
         .bind(was_source)
         .bind(was_repository_id)
+        .bind(service.targets())
+        .bind(was.service.targets())
         .execute(self.pool())
         .await
         .map_err(store_err)?

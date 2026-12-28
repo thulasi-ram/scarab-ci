@@ -22,6 +22,7 @@ use std::sync::Arc;
 use scarab_cloud_identity::signing::{CloudIdentitySigner, CredentialEnvironment, CredentialStep};
 use scarab_cloud_identity::{
     CloudIdentity, CloudIdentityForm, CloudIdentityName, CloudIdentityStore, LibraryLimit,
+    TargetRefusal,
 };
 use scarab_engine::{
     AdmittedCloudIdentity, AdmittedCredential, Db, DeployContext, ExecError, InfraCondition,
@@ -80,7 +81,10 @@ fn from_before_limits(name: &str, limit: &LibraryLimit) -> String {
 /// signer or store, a name that resolves to nothing for the Run's org,
 /// Project and Environment (`tenant` and `environment`), and a `certificate`
 /// identity whose plugin does not serve it now ([`serving`]; `plugins`
-/// `None`: no plugin is installed). An identity defined at an
+/// `None`: no plugin is installed). So is a target the identity does not
+/// have, one named for an identity with no targets, and none named for one
+/// with targets, unless the Run builds fork code (`fork`): it gets no
+/// identity, and the refusal would name the org's targets. An identity defined at an
 /// Environment scope resolves to nothing in a Run with no Environment. One
 /// limited to a library is refused: a Step checked here is the Pipeline's own.
 /// So is a Step whose identities set a variable twice
@@ -107,9 +111,10 @@ pub(crate) async fn cloud_identity_refusals(
         !s.identities.is_empty() && !s.asks_library_identity() && !guarded_off.contains(&s.id)
     }) {
         let refused = refusals.len();
-        for name in step.identities.iter().map(|i| &i.name) {
-            match lookup.missing(name, None).await? {
+        for (name, target) in step.identities.iter().map(|i| (&i.name, &i.target)) {
+            match lookup.missing(name, target.as_deref(), None).await? {
                 None => {}
+                Some(IdentityMissing::Target(_)) if fork => {}
                 Some(IdentityMissing::NotSetUp) => {
                     refusals.push(format!(
                         "step `{}`: asks for cloud identities, and {NOT_SET_UP}",
@@ -191,6 +196,9 @@ pub(crate) enum IdentityMissing {
     NotServed { plugin: String, why: String },
     /// It is limited to a library the Step is not from.
     OtherLibrary(LibraryLimit),
+    /// It does not have the target the Step names, or the Step names none and
+    /// it has targets.
+    Target(TargetRefusal),
 }
 
 impl IdentityMissing {
@@ -198,31 +206,25 @@ impl IdentityMissing {
     pub(crate) fn cause(&self) -> Cause {
         match self {
             IdentityMissing::NotSetUp => Cause::NotSetUp,
-            IdentityMissing::NotAName(_) | IdentityMissing::NotDefined => Cause::NotSet,
+            IdentityMissing::NotAName(_)
+            | IdentityMissing::NotDefined
+            | IdentityMissing::Target(_) => Cause::NotSet,
             IdentityMissing::NotServed { .. } => Cause::FormNotServed,
             IdentityMissing::OtherLibrary(_) => Cause::OtherLibrary,
         }
     }
 }
 
-/// What a Run's lookup of one name found, whichever Step asks.
-#[derive(Default)]
-struct LookedUp {
-    /// The limit of the identity it resolved to.
-    limit: Option<LibraryLimit>,
-    missing: Option<IdentityMissing>,
-    /// The variables its plugin binds for it. Empty for a `token` identity,
-    /// and for one a launch would withhold.
-    sets: Vec<String>,
-}
-
-impl From<IdentityMissing> for LookedUp {
-    fn from(missing: IdentityMissing) -> Self {
-        Self {
-            missing: Some(missing),
-            ..Self::default()
-        }
-    }
+/// What a Run's lookup of one name found, whichever Step asks and whichever
+/// target it names.
+enum LookedUp {
+    Found {
+        identity: Box<CloudIdentity>,
+        /// The installation that serves a `certificate` identity, or why none
+        /// does now. `None` for a `token` identity.
+        plugin: Option<Result<Box<PluginInstallation>, IdentityMissing>>,
+    },
+    Missing(IdentityMissing),
 }
 
 /// The cloud identities one Run can have when it is created, each name looked
@@ -255,25 +257,35 @@ impl<'a> IdentityLookup<'a> {
         }
     }
 
-    /// Why a Step of the Run cannot have the identity `name`; `None` when it
-    /// can. `written_by` is the installed library version that wrote the
-    /// Step ([`within`]).
+    /// Why a Step of the Run cannot have the identity `name` with the target
+    /// it names (`None`: it names none); `None` when it can. `written_by` is
+    /// the installed library version that wrote the Step ([`within`]).
     pub(crate) async fn missing(
         &mut self,
         name: &str,
+        target: Option<&str>,
         written_by: Option<&VersionHolds>,
     ) -> Result<Option<IdentityMissing>, String> {
         if !self.seen.contains_key(name) {
             let found = self.look_up(name).await?;
             self.seen.insert(name.to_string(), found);
         }
-        let found = &self.seen[name];
-        if let Some(limit) = &found.limit {
+        let (identity, plugin) = match &self.seen[name] {
+            LookedUp::Found { identity, plugin } => (identity, plugin),
+            LookedUp::Missing(missing) => return Ok(Some(missing.clone())),
+        };
+        if let Some(limit) = &identity.only_library {
             if !within(limit, written_by) {
                 return Ok(Some(IdentityMissing::OtherLibrary(limit.clone())));
             }
         }
-        Ok(found.missing.clone())
+        if let Err(why) = identity.service.for_target(target) {
+            return Ok(Some(IdentityMissing::Target(why)));
+        }
+        Ok(match plugin {
+            Some(Err(missing)) => Some(missing.clone()),
+            _ => None,
+        })
     }
 
     /// The variables `step`'s identities set that something else in the Step
@@ -288,7 +300,9 @@ impl<'a> IdentityLookup<'a> {
     /// or a Retry of a stored Run does not pass Run creation.
     pub(crate) fn clashes(&self, step: &scarab_pipeline::StepSpec) -> Vec<VariableClash> {
         let mut clashes = Vec::new();
-        for (i, name) in step.identities.iter().map(|i| &i.name).enumerate() {
+        for (i, asked) in step.identities.iter().enumerate() {
+            let name = &asked.name;
+            let ours = self.sets(asked);
             let mut clash = |variable: &str, with: SetBy| {
                 clashes.push(VariableClash {
                     identity: name.clone(),
@@ -296,7 +310,7 @@ impl<'a> IdentityLookup<'a> {
                     with,
                 })
             };
-            for variable in self.sets(name) {
+            for variable in &ours {
                 if step.env.iter().any(|(n, _)| n == variable) {
                     clash(variable, SetBy::Env);
                 }
@@ -304,45 +318,60 @@ impl<'a> IdentityLookup<'a> {
                     clash(variable, SetBy::Secret);
                 }
             }
-            for other in step.identities[i + 1..].iter().map(|i| &i.name) {
+            for other in &step.identities[i + 1..] {
                 let theirs = self.sets(other);
-                if let Some(variable) = self.sets(name).iter().find(|v| theirs.contains(v)) {
-                    clash(variable, SetBy::Identity(other.clone()));
+                if let Some(variable) = ours.iter().find(|v| theirs.contains(v)) {
+                    clash(variable, SetBy::Identity(other.name.clone()));
                 }
             }
         }
         clashes
     }
 
-    /// The variables [`missing`](Self::missing) found the identity `name`
-    /// sets.
-    fn sets(&self, name: &str) -> &[String] {
-        match self.seen.get(name) {
-            Some(found) => &found.sets,
-            None => &[],
-        }
+    /// The variables the plugin that serves the identity `asked` names binds
+    /// for it. None for a `token` identity, for one [`missing`](Self::missing)
+    /// was not asked for, and for one a launch would withhold: a target it
+    /// does not have, or settings the plugin no longer accepts.
+    fn sets(&self, asked: &scarab_pipeline::IdentityRef) -> Vec<String> {
+        let Some(LookedUp::Found {
+            identity,
+            plugin: Some(Ok(installation)),
+        }) = self.seen.get(&asked.name)
+        else {
+            return Vec::new();
+        };
+        let Ok(service) = identity.service.for_target(asked.target.as_deref()) else {
+            return Vec::new();
+        };
+        let identity = CloudIdentity {
+            service,
+            ..(**identity).clone()
+        };
+        bound_env(&identity, installation)
+            .map(|(env, _)| env.into_iter().map(|(name, _)| name).collect())
+            .unwrap_or_default()
     }
 
     async fn look_up(&self, name: &str) -> Result<LookedUp, String> {
         let Some(store) = self.store else {
-            return Ok(IdentityMissing::NotSetUp.into());
+            return Ok(LookedUp::Missing(IdentityMissing::NotSetUp));
         };
         let parsed = match CloudIdentityName::parse(name) {
             Ok(parsed) => parsed,
-            Err(e) => return Ok(IdentityMissing::NotAName(e.to_string()).into()),
+            Err(e) => return Ok(LookedUp::Missing(IdentityMissing::NotAName(e.to_string()))),
         };
         let Some(identity) = store
             .resolve_cloud_identity(self.org, self.project, self.environment, &parsed)
             .await
             .map_err(|e| e.to_string())?
         else {
-            return Ok(IdentityMissing::NotDefined.into());
+            return Ok(LookedUp::Missing(IdentityMissing::NotDefined));
         };
-        let limit = identity.only_library.clone();
+        let identity = Box::new(identity);
         if identity.form() != CloudIdentityForm::Certificate {
-            return Ok(LookedUp {
-                limit,
-                ..LookedUp::default()
+            return Ok(LookedUp::Found {
+                identity,
+                plugin: None,
             });
         }
         let plugin = identity.service.plugin().unwrap_or_default().to_string();
@@ -352,21 +381,12 @@ impl<'a> IdentityLookup<'a> {
                 .map_err(|why| why.to_string()),
             None => Err(format!("plugin `{plugin}` is not installed in the org")),
         };
-        Ok(match served {
-            // Settings the plugin no longer accepts withhold the identity at
-            // the launch, so it sets nothing.
-            Ok(serving) => LookedUp {
-                limit,
-                missing: None,
-                sets: bound_env(&identity, &serving.installation)
-                    .map(|(env, _)| env.into_iter().map(|(name, _)| name).collect())
-                    .unwrap_or_default(),
-            },
-            Err(why) => LookedUp {
-                limit,
-                missing: Some(IdentityMissing::NotServed { plugin, why }),
-                sets: Vec::new(),
-            },
+        Ok(LookedUp::Found {
+            identity,
+            plugin: Some(match served {
+                Ok(serving) => Ok(Box::new(serving.installation)),
+                Err(why) => Err(IdentityMissing::NotServed { plugin, why }),
+            }),
         })
     }
 
@@ -392,6 +412,7 @@ impl<'a> IdentityLookup<'a> {
                  in org `{org}`: {why}"
             ),
             IdentityMissing::OtherLibrary(limit) => outside_limit(name, limit),
+            IdentityMissing::Target(why) => format!("cloud identity `{name}` {why}"),
         }
     }
 }
@@ -562,7 +583,8 @@ impl CloudIdentityLaunch {
             .map_err(|e| {
                 let installation = &plugin.installation;
                 let seen = e.seen(&installation.name);
-                tracing::warn!(identity = %identity.id, plugin = %installation.name,
+                let target = identity.service.target().map(|t| t.as_str());
+                tracing::warn!(identity = %identity.id, target, plugin = %installation.name,
                     error = %e.detail, seen = %seen, plugin_said = %e.said(),
                     "cloud identity: the step credential exchange failed");
                 NotAdmitted::Exchange(ExchangeGaveNone {
@@ -576,26 +598,41 @@ impl CloudIdentityLaunch {
 
 /// What the identities are decided for.
 pub(crate) enum Occasion<'a> {
-    /// A launch of a Step that asks for `names`, whose own `env:` is
-    /// `step_env` and whose secrets are `secrets` (each with `env: true`
-    /// sets the variable of its name).
+    /// A launch of a Step that asks for `names`, each with its target in
+    /// `targets` when it names one, whose own `env:` is `step_env` and whose
+    /// secrets are `secrets` (each with `env: true` sets the variable of its
+    /// name).
     Launch {
         names: &'a [String],
+        targets: &'a BTreeMap<String, String>,
         step_env: &'a [(String, String)],
         secrets: &'a [scarab_pipeline::SecretRef],
     },
     /// A refresh of `held`, the identities the unit holds a credential
-    /// for, each with the id it was made for. It writes no environment:
-    /// the Pod's was set at its launch.
-    Refresh { held: &'a [HeldIdentity] },
+    /// for, each with the id it was made for and its target in `targets`, as
+    /// the Step was stored. It writes no environment: the Pod's was set at
+    /// its launch.
+    Refresh {
+        held: &'a [HeldIdentity],
+        targets: &'a BTreeMap<String, String>,
+    },
 }
 
 impl Occasion<'_> {
     fn names(&self) -> Vec<&str> {
         match self {
             Occasion::Launch { names, .. } => names.iter().map(String::as_str).collect(),
-            Occasion::Refresh { held } => held.iter().map(|h| h.identity.name.as_str()).collect(),
+            Occasion::Refresh { held, .. } => {
+                held.iter().map(|h| h.identity.name.as_str()).collect()
+            }
         }
+    }
+
+    /// The target the Step names for its identity `name`, as Run creation
+    /// stored it.
+    fn target(&self, name: &str) -> Option<&str> {
+        let (Occasion::Launch { targets, .. } | Occasion::Refresh { targets, .. }) = self;
+        targets.get(name).map(String::as_str)
     }
 
     /// The environment variables the Step sets itself at a launch: its
@@ -629,11 +666,20 @@ impl Occasion<'_> {
         }
     }
 
+    /// What a decision to withhold an identity means for the Step: at a
+    /// refresh it was given the credential, which now runs out.
+    fn without_it(&self) -> &'static str {
+        match self {
+            Occasion::Launch { .. } => "this step gets no credential for it",
+            Occasion::Refresh { .. } => "its credential is not renewed",
+        }
+    }
+
     /// The id `name` was launched with, at a refresh.
     fn launched_id(&self, name: &str) -> Option<&str> {
         match self {
             Occasion::Launch { .. } => None,
-            Occasion::Refresh { held } => held
+            Occasion::Refresh { held, .. } => held
                 .iter()
                 .find(|h| h.identity.name == name)
                 .map(|h| h.identity.id.as_str()),
@@ -692,7 +738,10 @@ pub(crate) enum CloudIdentityDecision {
 ///
 /// Each name is resolved again, for the Run's org, Project and Environment:
 /// one deleted since Run creation is withheld, and so is a `certificate`
-/// identity whose plugin does not serve it now ([`serving`]).
+/// identity whose plugin does not serve it now ([`serving`]). An identity
+/// that no longer has the Step's stored target, or that got targets when the
+/// Step names none, is withheld: it never gives way to another target, nor to
+/// an identity of the name at a wider scope.
 /// At a refresh, a name that resolves to another id than the one the unit
 /// holds a credential for (deleted and created again, perhaps in another
 /// form, or a more specific identity of the name defined since) is
@@ -890,6 +939,23 @@ pub(crate) async fn decide_cloud_identities(
                 ),
             )),
             Some(identity) => {
+                let service = match identity.service.for_target(occasion.target(name)) {
+                    Ok(service) => service,
+                    Err(why) => {
+                        decisions.push(CloudIdentityDecision::Withheld(withheld::cloud_identity(
+                            Cause::NotSet,
+                            format!(
+                                "cloud identity `{name}` {why}, so {}",
+                                occasion.without_it()
+                            ),
+                        )));
+                        continue;
+                    }
+                };
+                let identity = CloudIdentity {
+                    service,
+                    ..identity
+                };
                 let serving = launch.serving_plugin(&org, &identity).await?;
                 match serving {
                     Ok(plugin) => CloudIdentityDecision::Admitted(Box::new(CredentialToMake {
@@ -922,11 +988,13 @@ pub(crate) async fn decide_cloud_identities(
                 match &environment {
                     Some(CredentialEnvironment { name: env, .. }) => format!(
                         "cloud identity `{name}` is not defined for Environment `{env}`, this \
-                         repository or its org, so this step gets no credential for it"
+                         repository or its org, so {}",
+                        occasion.without_it()
                     ),
                     None => format!(
                         "cloud identity `{name}` is not defined for this repository or its org, \
-                         so this step gets no credential for it"
+                         so {}",
+                        occasion.without_it()
                     ),
                 },
             )),
@@ -1221,6 +1289,8 @@ fn certificate_env(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{no_longer_admitted, Occasion};
     use crate::logs::HeldIdentity;
     use scarab_cloud_identity::CloudIdentityForm;
@@ -1267,6 +1337,7 @@ mod tests {
     #[test]
     fn a_launch_checks_identity_variables_against_env_and_env_secrets() {
         let names = Vec::new();
+        let targets = BTreeMap::new();
         let step_env = vec![("REGION".to_string(), "eu".to_string())];
         let secrets = vec![
             SecretRef::file_and_env("AWS_PROFILE"),
@@ -1274,10 +1345,15 @@ mod tests {
         ];
         let launch = Occasion::Launch {
             names: &names,
+            targets: &targets,
             step_env: &step_env,
             secrets: &secrets,
         };
         assert_eq!(launch.step_env_names(), Some(vec!["REGION", "AWS_PROFILE"]));
-        assert_eq!(Occasion::Refresh { held: &[] }.step_env_names(), None);
+        let refresh = Occasion::Refresh {
+            held: &[],
+            targets: &targets,
+        };
+        assert_eq!(refresh.step_env_names(), None);
     }
 }
